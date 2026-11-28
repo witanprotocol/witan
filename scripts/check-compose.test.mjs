@@ -13,3 +13,8 @@ test("every host port binding of the app service is loopback only", () => {
   assert.ok(ports.length > 0);
   for (const p of ports) assert.match(p, /^127\.0\.0\.1:/, `port ${p} must bind 127.0.0.1`);
 });
+
+test("the database volume mounts at /var/lib/postgresql (the Postgres 18 image layout)", () => {
+  const db = compose.split(/\n {2}db:\n/)[1].split(/\n {2}\w+:\n/)[0];
+  assert.match(db, /^\s+- witan-db:\/var\/lib\/postgresql$/m);
+});
