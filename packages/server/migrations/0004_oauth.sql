@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Up Migration
 -- ES256 signing keys for access tokens. Slice 1 stores the private JWK as plain JSON;
 -- sealing it with the key provider is part of the encryption slice (Cass to review).

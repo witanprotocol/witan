@@ -39,11 +39,15 @@ export function registerTestSeam(
   if (deps.env !== "test") throw new SeamRefused("the test seam starts only with WITAN_ENV=test");
   const { pool, clock } = deps;
 
-  // Replaces the whole directory (and everything that hangs off it). `parent` is accepted but the
-  // built-in directory has flat groups in slice 1, so nesting is recorded by the fixture only.
+  // Replaces the whole directory (and everything that hangs off it). The built-in directory has flat
+  // groups in slice 1, so a group with `parent` is refused until nested groups exist.
   app.post("/__test/seed-directory", async (req, reply) => {
     const seed = parseSeed(req.body);
     if (!seed) return reply.code(400).send({ error: "bad_request" });
+    // Nested groups do not exist yet (Kai F4): refuse instead of silently flattening the fixture.
+    if (seed.groups.some((g) => g.parent !== undefined)) {
+      return reply.code(400).send({ error: "nested_groups_unsupported" });
+    }
     const hashes = await Promise.all(seed.users.map((u) => hashPassword(u.password)));
     const client = await pool.connect();
     try {

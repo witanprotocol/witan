@@ -30,7 +30,7 @@ export interface FixtureAgent {
 const pw = (u: string): string => `${u}-conformance-pw`;
 
 export const FIXTURE_DIRECTORY: DirectoryFixture = {
-  groups: [{ name: "G-fin" }, { name: "G-sales" }, { name: "G-fin-sub", parent: "G-fin" }],
+  groups: [{ name: "G-fin" }, { name: "G-sales" }],
   users: [
     { username: "alice", password: pw("alice"), groups: ["G-fin"] },
     { username: "bob", password: pw("bob"), groups: ["G-sales"] },
@@ -38,9 +38,8 @@ export const FIXTURE_DIRECTORY: DirectoryFixture = {
     { username: "dave", password: pw("dave"), groups: [], admin: true },
     { username: "erin", password: pw("erin"), groups: [] },
     { username: "frank", password: pw("frank"), groups: ["G-sales"], steward: "S-sales" },
-    // gina is in G-fin-sub, nested inside G-fin. The built-in directory is flat in slice 1, so the
-    // seam records membership of G-fin-sub only; nested-group cases wait for a ruling on nesting.
-    { username: "gina", password: pw("gina"), groups: ["G-fin-sub"] },
+    // gina (member of G-fin-sub, nested inside G-fin) returns with nested groups. The seam refuses `parent`
+    // until they exist, so the fixture leaves her out rather than flatten her silently.
   ],
 };
 

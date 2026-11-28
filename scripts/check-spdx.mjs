@@ -16,7 +16,7 @@ function walk(dir, out) {
   }
 }
 
-/** Returns the paths of packages/**\/src/**\/*.ts files missing either header line. */
+/** Returns the paths of packages/**\/src/**\/*.ts files missing either header line, and migrations missing the SPDX line. */
 export function checkSpdx(root) {
   const pkgs = join(root, "packages");
   const files = [];
@@ -28,7 +28,12 @@ export function checkSpdx(root) {
   const bad = [];
   for (const f of files) {
     const rel = relative(root, f).split(sep);
-    if (!f.endsWith(".ts") || rel[0] !== "packages" || rel[2] !== "src") continue;
+    if (rel[0] !== "packages") continue;
+    if (f.endsWith(".sql") && rel[2] === "migrations") {
+      if (!readFileSync(f, "utf8").split("\n").slice(0, 3).join("\n").includes("-- SPDX-License-Identifier: Apache-2.0")) bad.push(f);
+      continue;
+    }
+    if (!f.endsWith(".ts") || rel[2] !== "src") continue;
     const head = readFileSync(f, "utf8").split("\n").slice(0, 3).join("\n");
     if (!head.includes(SPDX) || !head.includes(COPYRIGHT)) bad.push(f);
   }

@@ -17,7 +17,7 @@ describe("test seam", () => {
   });
 
   const body = {
-    groups: [{ name: "G-fin" }, { name: "G-fin-sub", parent: "G-fin" }],
+    groups: [{ name: "G-fin" }, { name: "G-fin-sub" }],
     users: [
       { username: "alice", password: "alice-test-password", groups: ["G-fin"] },
       { username: "dave", password: "dave-test-password", groups: [], admin: true },
@@ -51,6 +51,20 @@ describe("test seam", () => {
     expect(rows[0].n).toBe(2);
     const c = await db.pool.query("select redirect_uris from oauth_clients where client_id = 'conformance-client'");
     expect(c.rows[0].redirect_uris).toEqual(["http://localhost:8080/cb"]);
+  });
+
+  it("seed-directory refuses a group with a parent until nested groups exist, and changes nothing", async () => {
+    const { app } = build("test");
+    await app.inject({ method: "POST", url: "/__test/seed-directory", payload: body });
+    const res = await app.inject({
+      method: "POST",
+      url: "/__test/seed-directory",
+      payload: { ...body, groups: [{ name: "G-fin" }, { name: "G-fin-sub", parent: "G-fin" }] },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: "nested_groups_unsupported" });
+    const { rows } = await db.pool.query("select count(*)::int as n from users");
+    expect(rows[0].n).toBe(2);
   });
 
   it("seed-directory rejects a malformed body", async () => {

@@ -8,7 +8,8 @@ import { runMigrations } from "../db/migrate.js";
 import { hashPassword, newPersonHandle } from "../directory/builtin.js";
 import type { PersonHandle } from "../directory/types.js";
 
-export const MIN_PASSWORD_LENGTH = 12;
+/** Minimum length when the password is the only factor, counted in Unicode code points (not UTF-16 units). */
+export const MIN_PASSWORD_LENGTH = 15;
 const SETUP_LOCK = 7_340_001;
 
 export class SetupRefused extends Error {}
@@ -16,7 +17,7 @@ export class SetupRefused extends Error {}
 /** Creates the first admin. Refuses if any user exists. */
 export async function runSetup(pool: Pool, opts: { admin: string; password: string }): Promise<PersonHandle> {
   if (opts.admin.trim() === "") throw new SetupRefused("admin username is required");
-  if (opts.password.length < MIN_PASSWORD_LENGTH) {
+  if ([...opts.password].length < MIN_PASSWORD_LENGTH) {
     throw new SetupRefused(`password must be at least ${MIN_PASSWORD_LENGTH} characters`);
   }
   const passwordHash = await hashPassword(opts.password);

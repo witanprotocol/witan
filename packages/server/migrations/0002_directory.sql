@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Up Migration
 create table persons (
   id uuid primary key default gen_random_uuid(),

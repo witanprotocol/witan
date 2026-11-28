@@ -86,7 +86,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.")));
     }
     const session = await sessions.createPageSession(handle, {});
-    reply.clearCookie(CSRF_COOKIE, { path: "/" });
+    reply.clearCookie(CSRF_COOKIE, { path: "/", secure: true });
     reply.setCookie(SESSION_COOKIE, session.cookie, COOKIE_OPTS);
     return reply.code(303).header("location", returnTo).send();
   });
@@ -95,7 +95,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     if (!csrfOk(req)) return sendHtml(reply, 403, page("Forbidden", "<h1>Forbidden</h1>"));
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (session) await sessions.revokeSessionsFor(session.handle);
-    reply.clearCookie(SESSION_COOKIE, { path: "/" });
+    reply.clearCookie(SESSION_COOKIE, { path: "/", secure: true });
     return reply.code(303).header("location", "/signin").send();
   });
 

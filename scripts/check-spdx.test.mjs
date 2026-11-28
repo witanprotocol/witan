@@ -32,3 +32,13 @@ test("returns [] for a file with both header lines", () => {
   );
   assert.deepEqual(checkSpdx(root), []);
 });
+
+test("returns a SQL migration lacking the header and accepts one with it", () => {
+  const root = mkdtempSync(join(tmpdir(), "spdx-"));
+  const dir = join(root, "packages", "p", "migrations");
+  mkdirSync(dir, { recursive: true });
+  const bad = join(dir, "0001_a.sql");
+  writeFileSync(bad, "-- Up Migration\nselect 1;\n");
+  writeFileSync(join(dir, "0002_b.sql"), "-- SPDX-License-Identifier: Apache-2.0\n-- Up Migration\nselect 1;\n");
+  assert.deepEqual(checkSpdx(root), [bad]);
+});

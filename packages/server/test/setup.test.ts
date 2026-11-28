@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { runSetup, SetupRefused } from "../src/cli/setup.js";
+import { MIN_PASSWORD_LENGTH, runSetup, SetupRefused } from "../src/cli/setup.js";
 import { BuiltinDirectory } from "../src/directory/builtin.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
 
@@ -44,5 +44,15 @@ describe("first-run setup", () => {
 
   it("refuses a short password", async () => {
     await expect(runSetup(db.pool, { admin: "ana", password: "short" })).rejects.toBeInstanceOf(SetupRefused);
+  });
+
+  it("counts the minimum length in Unicode code points, not UTF-16 units (15)", async () => {
+    // 14 emoji are 14 code points but 28 UTF-16 units: refused.
+    await expect(runSetup(db.pool, { admin: "ana", password: "😀".repeat(14) })).rejects.toBeInstanceOf(SetupRefused);
+    await expect(runSetup(db.pool, { admin: "ana", password: "a".repeat(14) })).rejects.toBeInstanceOf(SetupRefused);
+    expect(MIN_PASSWORD_LENGTH).toBe(15);
+    await runSetup(db.pool, { admin: "ana", password: "😀".repeat(15) });
+    const { rowCount } = await db.pool.query("select 1 from users");
+    expect(rowCount).toBe(1);
   });
 });

@@ -72,6 +72,8 @@ describe("sign-in page and sessions", () => {
     expect(cookie).toMatchObject({ httpOnly: true, secure: true, sameSite: "Lax", path: "/" });
     expect(cookie?.domain).toBeUndefined();
     expect(await sessions.getPageSession(cookie?.value ?? "")).not.toBeNull();
+    // The CSRF cookie is cleared on sign-in; a __Host- cookie can only be cleared with Secure.
+    expect(ok.cookies.find((c) => c.name === "__Host-witan_csrf")).toMatchObject({ secure: true, path: "/" });
 
     for (const evil of ["https://evil.example/x", "//evil.example/x", "/\\evil.example", "javascript:alert(1)"]) {
       const b = await csrf();
@@ -142,6 +144,7 @@ describe("sign-in page and sessions", () => {
     });
     expect(out.statusCode).toBe(303);
     expect(spy).toHaveBeenCalledWith(session?.handle);
+    expect(out.cookies.find((c) => c.name === "__Host-witan_session")).toMatchObject({ secure: true, path: "/", value: "" });
     expect(await sessions.getPageSession(token)).toBeNull();
   });
 
