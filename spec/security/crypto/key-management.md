@@ -2,7 +2,7 @@
 
 # Witan Protocol v0.1: encryption at rest, key management and crypto-shredding
 
-Status: draft 2, 2026-11-28. Normative unless marked informative.
+Status: draft 3, 2026-11-28. Normative unless marked informative. Draft 3 applies the erasure bound ruling (`open-questions.md` C10).
 Owner: crypto-architect. Companion files: `operator-access.md`, `conformance-cases.md`, `open-questions.md` in this folder. Builds on `spec/security/access-model.md` and `spec/security/threat-model.md` (authz-architect), and on `spec/provenance.md` and `spec/erasure.md` (spec author).
 
 ## 0. Conventions
@@ -90,6 +90,8 @@ Informative (Postgres, the reference storage): the three stores can be two or th
 **REQ-CRYPT-016.** Server-observed reads are kept in two different places with different lifetimes, and an implementation MUST NOT merge them:
 1. The **read log** (which items were returned to which person handle, and when) is the input to the laundering check of REQ-SEC-035. It lives only in the search projection, MUST be deleted as each entry passes the observation window (8 hours), is never backed up (REQ-CRYPT-012), and MUST be deleted for a person on erasure.
 2. The **observed sources of a version** (`provenance.observed_sources`, REQ-PROV-007) are copied from the read log when the version is written. They are class M item metadata in the item store, persist for the life of the version, are backed up with the item store, and are what the erasure cascade of REQ-ERA-011 follows.
+
+The source chain of a version (REQ-SEC-059) is class M item metadata on the same terms as its observed sources: it holds only random version and scope IDs, is needed in plaintext for the removed-source walk, is deleted with its version from the live item store, and, like all class M metadata, is not removed from item-store backups by crypto-shredding.
 
 Informative: after a restore the read log is empty, so reads in the last window before the restore are not observed for versions written right after it. This is residual risk R10 in `threat-model.md`. The per-version copy is unaffected.
 
@@ -283,20 +285,26 @@ Step 2 comes before step 3 so that a failure part-way leaves the person's data u
 **REQ-CRYPT-057.** The erasure confirmation shown to the admin, and the server's documentation, MUST state at least:
 - shared items the person wrote stay, and personal data inside their content is not removed (REQ-SEC-045);
 - copies held by AI clients and model providers (conversation history, client logs, provider caches, an admin-configured embedding provider) are outside the server's reach;
-- backups hold the person's key until the erasure bound date, after which the person's private data in every backup is unreadable;
+- the erasure bound in force (in days) and the resulting calendar date: backups hold the person's key until that date, after which the person's private data in every backup is unreadable;
 - before that date, a party holding both a keyring backup from before the erasure and the KEK (or the escrow key) could read it; in provider-managed mode that party includes us.
 
 ## 7. Backups
 
 **REQ-CRYPT-060.** Item-store backups and keyring backups MUST each be encrypted as a whole with an AEAD scheme under a backup key that is not the KEK, not the org key and not stored with the backup. Sealing to a public recipient key (`age` or HPKE) is RECOMMENDED, so that the backup job can write backups it cannot read. If a backup tool's own encryption is not authenticated (for example a CBC mode), its output MUST be additionally sealed with `age` or equivalent.
 
-**REQ-CRYPT-061.** Keyring backups MUST be retained for no longer than the configured **erasure bound**, which MUST NOT exceed 30 days and MAY be set lower. Keyring backups MUST be taken at least as often as item-store backups. After the bound, no backup holds a destroyed person key, item data key or read audit period key. Item-store backups MAY be kept longer, because without the keyring they hold only ciphertext and class M metadata.
+**REQ-CRYPT-061.** Keyring backups MUST be retained for no longer than the configured **erasure bound**. Keyring backups MUST be taken at least as often as item-store backups. After the bound, no backup holds a destroyed person key, item data key or read audit period key. Item-store backups MAY be kept longer, because without the keyring they hold only ciphertext and class M metadata. The bound is set as follows:
+1. The default is 30 days. Any deployment MAY set it lower.
+2. In a deployment we operate (provider-managed or bring-your-own-key mode, REQ-CRYPT-039), 30 days is a hard cap: the bound MUST NOT exceed 30 days, and no customer request or contract term raises it.
+3. In a self-managed deployment, the admin MAY raise the bound to at most 90 days. The server MUST refuse to start, or MUST reject the configuration change, if the configured bound exceeds 90 days, or exceeds 30 days in a deployment we operate.
+4. The server MUST show the bound in force on the admin page and MUST record every change of the bound (old value, new value, acting admin handle, time) in the key lifecycle log (REQ-CRYPT-072).
+5. A decrease applies at once to every retained keyring backup. An increase applies only to keyring backups taken after the change, so no backup is kept past the date already given in an earlier erasure confirmation (REQ-CRYPT-057).
+6. When a deployment changes to a mode with a lower cap (for example a self-managed deployment that we start to operate), every keyring backup older than the new bound MUST be destroyed before the change takes effect.
 
 **REQ-CRYPT-062.** A restore MUST restore the keyring from a backup no older than the item-store backup, MUST replay the erasure log (REQ-SEC-042), and MUST rebuild the search projection only from items whose data key is present. Rows whose data key is absent MUST be treated as erased and purged.
 
 **REQ-CRYPT-063.** The KEK (or its provider reference), the backup private key and the recovery escrow private key MUST be kept apart from the backups they unlock. For the `local` provider, the KEK file MUST be backed up separately from the data, and the install SHOULD print a one-time recovery kit at first run.
 
-Informative: the erasure bound is a data-loss trade-off. If every keyring backup within the bound is lost, private items are lost (escrow, REQ-CRYPT-038, recovers shared items). This is the cost of making erasure real in backups. Customers in a regulated setting should have their data protection officer confirm that "unreadable in every backup within 30 days" meets their policy.
+Informative: the erasure bound is a data-loss trade-off. If every keyring backup within the bound is lost, private items are lost (escrow, REQ-CRYPT-038, recovers shared items). This is the cost of making erasure real in backups. A longer bound lowers that risk and lengthens, by the same amount, the time during which a party holding an old keyring backup and the KEK (or the escrow key) can still read an erased person's private data (CA2+). A self-managed organisation that raises the bound above 30 days takes that trade-off on itself and should check it against the response period its own regulator applies. Customers in a regulated setting should have their data protection officer confirm that "unreadable in every backup within N days", with N the bound in force, meets their policy.
 
 ## 8. Logs, telemetry and the audit log
 
@@ -339,7 +347,7 @@ Informative: the erasure bound is a data-loss trade-off. If every keyring backup
 |---|---|---|
 | What is encrypted, transit | REQ-CRYPT-010 to 027, 070 to 082 | TC-CRYPT-001 to 003, 011, 014, 015, 017, 023 |
 | Key hierarchy, rotation, provider interface | REQ-CRYPT-030 to 046 | TC-CRYPT-008 to 010, 016, 024 |
-| Crypto-shredding | REQ-CRYPT-050 to 063 | TC-CRYPT-004, 005, 012, 022 |
+| Crypto-shredding | REQ-CRYPT-050 to 063 | TC-CRYPT-004, 005, 012, 022, 025 |
 | Operator access and key ownership modes | `operator-access.md` REQ-CRYPT-090 to 097, 100 to 109 | TC-CRYPT-009, 018 to 021 |
 | Integrity | REQ-CRYPT-002, 022, 071 | TC-CRYPT-006, 007, 013 |
 

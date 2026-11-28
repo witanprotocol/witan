@@ -2,7 +2,7 @@
 
 # Witan Protocol v0.1: operator access and key ownership
 
-Status: draft 2, 2026-11-28. Sections 1 to 3 informative; sections 4 and 5 normative for deployments we operate. Requirement IDs `REQ-CRYPT-nnn` continue `key-management.md`.
+Status: draft 3, 2026-11-28. Draft 3 applies the break-glass and key service rulings (`open-questions.md` C8 and C9). Sections 1 to 3 informative; sections 4 and 5 normative for deployments we operate. Requirement IDs `REQ-CRYPT-nnn` continue `key-management.md`.
 
 ## 1. The question
 
@@ -52,7 +52,11 @@ Things a customer should know about O2 with Azure Key Vault:
 1. be requested by one named engineer and approved by a different named engineer (two-person rule);
 2. be time-boxed to at most 4 hours and expire automatically;
 3. be recorded (who, when, why, which systems, session log) in a log the requester and approver cannot rewrite;
-4. be disclosed to the customer in writing with the reason: in bring-your-own-key and O6 deployments, approved by the customer per event before it starts; in provider-managed deployments, notified before it starts, or within 24 hours when an ongoing incident leaves no time.
+4. be disclosed to the customer in writing with the reason, as follows:
+   - in bring-your-own-key and O6 deployments, approved by the customer per event before it starts;
+   - in provider-managed deployments, by default notified to the customer before it starts, or within 24 hours of its start when an ongoing incident leaves no time. We MUST offer the customer, at onboarding, approval per event instead of notification; a customer who chooses it gets the same rule as bring your own key. The customer's choice MUST be recorded in the written disclosure of REQ-CRYPT-095, and MAY be changed later in writing.
+
+Informative: under approval per event, a customer who cannot be reached delays every break-glass session. Incident actions that need no access to data, keys or containers (for example stopping the brain or cutting its network access) stay available without approval. Under notification, the customer learns of every session but cannot stop one in advance; the log of item 3, the key service log (REQ-CRYPT-103) and the 4-hour limit of item 2 are what bound it.
 
 ## 5. Key ownership modes
 
@@ -63,16 +67,22 @@ Things a customer should know about O2 with Azure Key Vault:
 **REQ-CRYPT-101.** Where our KEK lives. In provider-managed mode the KEK MUST live in a key service we run (the reference setup is Vault or OpenBao transit with key type `aes256-gcm96`; an HSM through PKCS#11 is also acceptable) that:
 1. runs on hosts, under cloud accounts and with administrative credentials separate from those that run the brain, its stores and its backups, so that no single compromised host, account or credential gives both the KEK and the data;
 2. holds one KEK per customer deployment, never shared between customers, and limits each brain identity by policy to its own KEK;
-3. is itself protected by a seal that needs a quorum to open: Shamir unseal key shares, or auto-unseal through an HSM or key management service with recovery key shares, with a threshold of at least 2 shares held by different named people.
-The product stays cloud independent: an auto-unseal service, if used, is part of our key service, never a dependency of the brain.
+3. is auto-unsealed through an HSM or a cloud key management service in an account we own, separate from the accounts of item 1, and is initialised with recovery key shares with a threshold of at least 2, held by different named people. The recovery quorum MUST be required for generating a root token (REQ-CRYPT-102) and for rekeying the recovery shares;
+4. protects the unseal key: it MUST be non-exportable, usable only by the identities of the key service nodes, logged on every use by the HSM or cloud service, and protected against deletion (deletion locked for every standing identity, and where the service offers a waiting period before deletion, the longest one offered);
+5. keeps its storage snapshots and backups out of reach of every identity that can use the unseal key, and the unseal key out of reach of every identity that can read those snapshots;
+6. runs highly available with at least 3 voting nodes, an odd number, in separate failure domains, so that the restart or loss of one node does not stop wrap and unwrap.
+Where an HSM holds the KEK directly, items 3 to 5 apply to the HSM's own administration instead: changes to keys or policy need at least 2 named people, and its backups are kept apart from whoever can activate them.
+The product stays cloud independent: the auto-unseal service is a dependency of our key service only, never of the brain, which talks only to Vault or OpenBao (or the HSM) through the provider interface (REQ-CRYPT-035).
+
+Informative, what auto-unseal changes. Restarts are unattended, so a key service restart does not become a brain outage under the 15-minute bound of REQ-CRYPT-034. The price is trust: anyone who can use the unseal key and also holds a copy of the key service's storage can decrypt that copy offline, outside every policy and outside the recovery quorum, and so obtain every customer KEK. Items 4 and 5 exist to keep those two apart; the quorum of item 3 guards root tokens and recovery rekeys, not routine unsealing. Recovery shares cannot unseal the service if the unseal key is unavailable, and if the unseal key is destroyed the key service cannot be recovered even from its backups (HashiCorp Vault seal documentation). Losing it would therefore make every provider-managed KEK unusable; the per-deployment recovery escrow (REQ-CRYPT-104) is what then recovers each org key, which is why it is held offline and separately. HashiCorp recommends 5 nodes for a standard production deployment of integrated storage; 3 nodes tolerate the loss of one.
 
 **REQ-CRYPT-102.** No export. The KEK MUST be created non-exportable (for Vault or OpenBao transit: `exportable` and `allow_plaintext_backup` false; for an HSM: non-extractable). Because transit allows both flags to be switched on later through the key's `config` path and never switched off again, no identity (the brain, CI, or any engineer) MAY hold standing permission on the KEK's `config`, `export`, `backup`, `delete` or policy paths. The initial root token MUST be revoked after setup; any such operation MUST need a new root token generated with the quorum of REQ-CRYPT-101 item 3, which is itself a break-glass event (REQ-CRYPT-097).
 
 **REQ-CRYPT-103.** Logged use. The key service MUST log every operation on the customer's KEK (time, operation, KEK version, calling identity, request ID, success or failure) through an audit device, MUST fail closed if no audit device can write, and MUST ship the log to append-only storage that no single engineer can rewrite, retained at least 12 months. The customer MUST be able to read the log for their KEK, through continuous delivery to their own log workspace or an export at least monthly. Every operation by the brain's identity MUST match an entry in the brain's key lifecycle log (REQ-CRYPT-072), and every operation by any other identity MUST match a break-glass record (REQ-CRYPT-097); an unmatched entry is a security incident and MUST be reported to the customer.
 
-**REQ-CRYPT-104.** Escrow. In provider-managed mode the recovery escrow private key (REQ-CRYPT-038) MUST be held offline by us under two-person control (for example split into shares with a threshold of 2 held by different named custodians), never on networked infrastructure, and MUST NOT be held by a single person who also holds a seal share of REQ-CRYPT-101 item 3.
+**REQ-CRYPT-104.** Escrow. In provider-managed mode the recovery escrow private key (REQ-CRYPT-038) MUST be held offline by us under two-person control (for example split into shares with a threshold of 2 held by different named custodians), never on networked infrastructure, and MUST NOT be held by a single person who also holds a recovery share of REQ-CRYPT-101 item 3, or who can use the unseal key of REQ-CRYPT-101 item 4.
 
-**REQ-CRYPT-105.** In provider-managed mode the customer SHOULD be able to ask in writing for their KEK to be disabled, and we SHOULD disable it within 4 hours of the request. Informative: this is a contractual kill switch, not a technical one; only bring your own key gives the customer a switch that does not depend on us.
+**REQ-CRYPT-105.** In provider-managed mode the customer MUST be able to ask in writing for their KEK to be disabled, and we MUST disable it within 4 hours of the request. Informative: this is a contractual kill switch, not a technical one; only bring your own key gives the customer a switch that does not depend on us.
 
 ### 5.2 Bring your own key
 
@@ -96,7 +106,7 @@ The reverse switch, from bring your own key to provider-managed, follows the sam
 
 ### 5.5 What is verified where
 
-Conformance cases TC-CRYPT-018 to 021 test what a running system shows (non-exportable keys, per-deployment isolation, mode switch without migration, matching key-use logs). The two-person rule, notification, disclosure and end-of-contract destruction are operating procedures; they are verified by an operations review against REQ-CRYPT-092, 095, 097, 104 and 109, not by the conformance suite.
+Conformance cases TC-CRYPT-018 to 021 test what a running system shows (non-exportable keys, per-deployment isolation, mode switch without migration, matching key-use logs). The two-person rule, notification, disclosure and end-of-contract destruction are operating procedures; they are verified by an operations review against REQ-CRYPT-092, 095, 097, 101 items 3 to 6, 104 and 109, not by the conformance suite. The 30-day cap on the erasure bound in deployments we operate (REQ-CRYPT-061 item 2) is tested by TC-CRYPT-025.
 
 ## Sources
 
@@ -108,3 +118,5 @@ Conformance cases TC-CRYPT-018 to 021 test what a running system shows (non-expo
 - AWS KMS concepts (envelope encryption, encryption context). https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html
 - HashiCorp Vault transit secrets engine API (`exportable` and `allow_plaintext_backup`: "Once set, this cannot be disabled"; `POST /transit/keys/:name/config`). https://developer.hashicorp.com/vault/api-docs/secret/transit
 - HashiCorp Vault, `operator generate-root` (new root token by combining a quorum of share holders). https://developer.hashicorp.com/vault/docs/commands/operator/generate-root
+- HashiCorp Vault, Seal/Unseal concepts: auto-unseal, "Recovery keys cannot decrypt the root key", recovery keys are not sufficient to unseal if auto-unseal is not working, recovery keys authorise `generate-root` and rekey, and a permanently deleted seal key means "the Vault cluster cannot be recovered, even from backups". https://developer.hashicorp.com/vault/docs/concepts/seal
+- HashiCorp Vault, Integrated storage (Raft): quorum and failure tolerance table (3 servers tolerate 1 failure), odd node count, at least 5 servers recommended for standard production. https://developer.hashicorp.com/vault/docs/internals/integrated-storage

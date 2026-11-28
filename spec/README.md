@@ -4,7 +4,7 @@ Witan Protocol: the governed company brain.
 
 Version: 0.1 (draft). Date: 2026-11-28. Status: draft for review, not stable.
 
-Spec prose is licensed CC-BY-4.0. Schemas under `schemas/` are licensed Apache-2.0.
+Licensed Apache-2.0. This covers the specification, including its prose and code samples, and the schemas under `schemas/`.
 
 ## Abstract
 

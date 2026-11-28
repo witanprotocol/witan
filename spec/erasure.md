@@ -41,9 +41,9 @@ The security requirements for all three are REQ-SEC-038 to REQ-SEC-047 in `spec/
 
 1. move D to `withheld` if D is `published` (T10) or `superseded` in a group or org scope (T13), and apply this rule again with D in place of V;
 2. return D to `private` if D is `pending` (T4, a system reject under `REQ-WRT-041`), voiding the declassifications and links of that proposal;
-3. leave D unchanged if D is `private` or a superseded private draft.
+3. leave D unchanged if D is `private` or a superseded private draft. If the writer later proposes D, V is checked under `REQ-WRT-037`.
 
-Exception: when V is in a private scope (`private`, `pending`, or a superseded private draft), its removal MUST NOT change any D. Only its writer could read it (and, for a pending version, the target scope's stewards, who are covered by REQ-SEC-052), and its own sources were already copied into each dependant's `observed_sources` at write time (`REQ-PROV-007`), so the cascade still follows the shared sources behind V. A version withheld by `REQ-ERA-032` does not trigger this rule. The server MUST NOT erase any D automatically, and restoring V MUST NOT restore any D (`REQ-WRT-061`).
+Exception: when V is in a private scope (`private`, `pending`, or a superseded private draft), its removal MUST NOT change any D. Only its writer could read it (and, for a pending version, the target scope's stewards, who are covered by REQ-SEC-052), and its own sources were already copied into each dependant's `observed_sources` at write time (`REQ-PROV-007`), so the cascade still follows the shared sources behind V. A version withheld by `REQ-ERA-032` does not trigger this rule. The server MUST NOT erase any D automatically, and restoring V MUST NOT restore any D (`REQ-WRT-061`). Each D keeps its own source chain (REQ-SEC-059, `REQ-PROV-011`), so erasing V does not lose the versions behind V: when D is later restored or proposed, the removed-source walk passes through V and the other removed versions and stops at a version that is still `published` or `superseded`.
 
 **REQ-ERA-012.** Deleting a `published` version MUST NOT restore its predecessor: the predecessor stays `superseded`.
 

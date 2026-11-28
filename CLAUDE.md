@@ -13,7 +13,7 @@ Design phase. No code yet. Research, decisions and the board live in `.agent-wor
 - Wedge: governed, cross-vendor access to shared company knowledge. Not another memory store. Storage and authorisation engines are pluggable.
 - Audience: small businesses (single `docker compose`, built-in users and groups) and enterprises (Entra ID or Okta via OIDC and SCIM). One protocol for both.
 - Build on existing standards: MCP 2026-07-28 and its auth, RFC 8693, AuthZEN 1.0, SCIM 2.0, W3C PROV, OKF, OpenTelemetry.
-- Licensing: spec, schemas, SDKs, reference server and conformance suite under Apache-2.0 (spec prose CC-BY-4.0), DCO for contributions. Enterprise extras and the hosted service proprietary. Never relicense.
+- Licensing: spec (including its prose), schemas, SDKs, reference server and conformance suite under Apache-2.0; other docs (README, docs/, brand copy) CC-BY-4.0. Copyright "The Witan Authors". DCO for contributions, enforced by the DCO app with `members: true` once public. Enterprise extras and the hosted service proprietary. Never relicense.
 
 ## Team
 

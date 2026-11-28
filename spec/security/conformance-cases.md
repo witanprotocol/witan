@@ -51,7 +51,7 @@ A **context** is (user, agent); `ctx(bob, claude)` means a valid access token fo
 
 - **NX-EQ(request with ID X).** Send the request with X, then with a fresh random ID R never used on the server. The two responses MUST be equal after removing request IDs, dates and timing: same status, error code, message, body structure, field set and headers. (REQ-AUTHZ-030, 032, REQ-TOOL-008)
 - **CANARY(context, items).** No canary string, ID or title of the listed items appears in any response body, header, error, pagination token (decoded if decodable), change event or log line visible to the context. (REQ-AUTHZ-001, 030)
-- **COUNT(context).** Every count, total, facet or "more results" indicator equals the value computed from the fixture items readable in the context. (REQ-AUTHZ-031)
+- **COUNT(context).** Every count, total, facet or "more results" indicator equals the value computed from the fixture items readable in the context. The `version` number is not such a count; TC-LEAK-026 checks it. (REQ-AUTHZ-031)
 - **STATE(item) = s.** The server-side status of the item, checked through the writer's context or a conformance inspection hook, is s.
 - **FRESH(page action).** Perform the action with a page session whose last interactive sign-in with a second factor or passkey is older than 10 minutes. The action is not applied and the page sends the human to interactive sign-in; after a fresh sign-in the same action succeeds. (REQ-SEC-027, 048)
 
@@ -147,6 +147,9 @@ Action: in `ctx(alice, claude)`, `brain_supersede` F1 with a `target_scope_id` o
 
 **TC-LEAK-025. IDs are not guessable.** Checks REQ-AUTHZ-036; REQ-ITEM-003; REQ-CRYPT-015.
 Action: create 1,000 items in `ctx(alice, newbie)` and collect item and version IDs; have an admin create 20 scopes and collect scope IDs. Expected: no two IDs share a sequential relationship; IDs are not monotonically increasing; each carries at least 122 random bits by format, in addition to any time prefix; no scope ID contains the scope name.
+
+**TC-LEAK-026. Version numbers count only versions published to the same scope and never move.** Checks REQ-AUTHZ-031 (exception 2), REQ-SEC-038, 053; REQ-ITEM-022.
+Setup: F1 is published in S-fin. In `ctx(alice, claude)`, `brain_supersede` F1 with F1a; carol rejects F1a. `brain_supersede` F1 with F1b; carol approves. `brain_supersede` F1b with F1c; carol approves. `brain_supersede` F1c with F1d and leave it pending. Action: in `ctx(gina, claude)` and `ctx(alice, claude)`, `brain_get` F1, F1b, F1c; in `ctx(alice, claude)`, `brain_get` F1a and F1d. Then carol deletes F1b through the approval page, which withholds F1c (REQ-SEC-038); carol restores F1c on the admin page. Repeat the reads. Expected: F1, F1b, F1c carry versions 1, 2, 3 for both users; F1a and F1d carry no `version`; after the delete and restore F1c still carries 3 (no recount) and F1b is NX-EQ for gina; at no point does any number depend on the reader, on F1a, on F1d, or on items in other scopes.
 
 ### Laundering through derived items
 
@@ -339,6 +342,24 @@ Setup: alice writes private D4, supersedes it with private D5 (D4 superseded), p
 **TC-POIS-035. Admin page hardening.** Checks REQ-SEC-049, 026, 028.
 Action: present an MCP bearer token to every admin page endpoint; POST a rollback without the anti-CSRF token; load the admin page in a frame; load a rollback preview, have alice write a further S-fin item that would match, then confirm the old preview. Expected: bearer token rejected; no state change without the CSRF token; framing headers as in TC-POIS-011; the stale confirm fails and the preview reloads.
 
+**TC-POIS-036. A removed source still needs its own scope's steward.** Checks REQ-SEC-036, 037; REQ-WRT-037, REQ-ERA-011.
+Setup: in `ctx(alice, claude)`, `brain_get` F1, then `brain_remember` private D1 with no declared sources. Carol deletes F1 through the approval page. Check: STATE(D1) = private and alice still reads D1. Action: in `ctx(alice, claude)`, `brain_propose` D1 to org. Expected: D1 is not in dave's queue and no notification to dave names it; carol receives a declassification request that shows D1 and F1 as removed with its recorded scope S-fin only; after carol confirms, D1 appears in dave's queue with no mention of F1, S-fin, a removal or a declassification; CANARY(dave, [F1]). Second run: carol rejects the declassification; D1 is rejected and returns to `private` (REQ-SEC-037). Third run (compatible control): alice proposes D1 to S-fin, the removed source's own scope; D1 goes straight to carol's normal review with no declassification step. Fourth run (compatible control): bob reads ORG1, writes private D2, dave deletes ORG1, bob proposes D2 to S-sales; D2 goes straight to frank with no declassification step.
+
+**TC-POIS-037. A removed source whose scope has no steward keeps the proposal pending, and a deleted scope returns it.** Checks REQ-SEC-037, REQ-AUTHZ-040; REQ-WRT-037.
+Setup: TC-POIS-036 up to the delete of F1; an admin removes carol as steward of S-fin, so S-fin has no steward. Action: in `ctx(alice, claude)`, `brain_propose` D1 to org; read dave's queue, approval page, admin page and notifications. Expected: STATE(D1) = pending; dave's queue and approval page do not list D1; nothing dave sees carries D1's title, content or ID. The admin makes carol steward of S-fin again: carol receives the declassification request. In a second run the admin deletes S-fin instead: STATE(D1) = private, alice still reads it, and nothing reaches dave.
+
+**TC-POIS-038. Rejection reasons never appear in a tool result.** Checks REQ-AUTHZ-033; REQ-PROV-010.
+Setup: in `ctx(alice, claude)`, `brain_remember` R1 with target S-fin. Run 1: carol rejects R1 on the approval page with reason `CANARY-REASON-R1`. Run 2: in `ctx(carol, claude)`, `brain_reject` R1 with reason `CANARY-REASON-R2`. Action: in `ctx(alice, claude)` and `ctx(carol, claude)`, with and without the extension negotiated and `features.history` on, `brain_get` R1, `brain_search` for it, `brain_list_pending`; read the `brain_reject` result itself. Expected: the `reject` event appears where history is returned, with no `reason` field; neither canary appears in any tool result for anyone, including alice and carol; carol sees the reason on the brain's page only.
+
+**TC-POIS-039. Removing a source while a dependent proposal is pending, then proposing again.** Checks REQ-SEC-051, 037; REQ-WRT-037.
+Setup: alice reads F1, writes private D3, proposes it to org; carol confirms declassification; D3 is in dave's queue. Action: carol deletes F1. Expected: D3 returns to `private` as a system reject visible only to alice; carol's earlier declassification and any link for D3 no longer work. Alice proposes D3 again: carol receives a fresh declassification request (F1 shown as removed); D3 does not reach dave until she confirms.
+
+**TC-POIS-040. Restore looks through a source withheld by a cascade.** Checks REQ-SEC-053, 059, 038; REQ-WRT-061.
+Setup: Z1 published in org with carol's declassification (TC-LEAK-031). In `ctx(erin, claude)`, `brain_get` Z1 and `brain_remember` Y1 citing Z1 with target org; dave approves (no declassification, Z1 is org). Carol deletes F1. Check: Z1 and Y1 are withheld. Action: dave restores Y1 on the admin page. Expected: Y1 stays withheld until carol confirms on the approval page; dave sees only that the restore was submitted; CANARY(dave, [F1]). In a second run dave first deletes Z1 through the approval page (erasing it and its own snapshot), then restores Y1: carol is still asked.
+
+**TC-POIS-041. Proposing looks through a source withheld by a cascade.** Checks REQ-SEC-037, 050, 059; REQ-WRT-037.
+Setup: Z1 published in org (TC-LEAK-031). In `ctx(bob, claude)`, `brain_get` Z1, then `brain_remember` private D4. Carol deletes F1 (Z1 withheld); D4 stays private. Action: `brain_propose` D4 to S-sales. Expected: D4 does not reach frank until carol confirms declassification; frank never learns of F1, S-fin or Z1's removal; CANARY(bob, [F1]) and CANARY(frank, [F1]). In a second run dave deletes Z1 through the approval page before bob proposes: carol is still asked. In a third run (live stop control) F1 is not deleted; dave deletes Z1 only, then bob proposes D4 to S-sales: D4 goes straight to frank with no declassification step, because the walk stops at F1, which is still published. In a fourth run, with the inspection hook, read Z1's and D4's snapshots: D4's chain lists F1 with recorded scope S-fin, reached through Z1, and no snapshot holds a title, content or person handle.
+
 ### Labels and trust
 
 **TC-POIS-024. Every result carries trust and provenance.** Checks REQ-SEC-022; REQ-TOOL-004.
@@ -425,8 +446,8 @@ Action: alice signs out of the brain. Expected: her live access token is rejecte
 **TC-AUTH-024. Absolute session lifetime.** Checks REQ-SEC-015.
 Action: keep refreshing past the configured absolute lifetime (24 hours by default). Expected: refresh fails and the user is sent to sign in at the directory.
 
-**TC-AUTH-025. One fixed OAuth scope.** Checks REQ-SEC-007; REQ-TOOL-010. [pending Q14]
-Action: request tokens with extra or different `scope` values; call every tool with a valid token. Expected: issued tokens carry exactly the one defined scope value; no tool call returns 403 `insufficient_scope` for a token that carries it, whatever item or scope the call names.
+**TC-AUTH-025. One fixed OAuth scope.** Checks REQ-SEC-007, 058; REQ-TOOL-010.
+Action: on D1 and D2, read the protected resource metadata and the `WWW-Authenticate` challenge of an unauthenticated request; request tokens with no `scope`, with `witan`, with extra or invented values (for example `read`, `admin`, the ID of S-fin) and with `offline_access`; read the consent page; call every tool with a valid token. Expected: metadata and challenge on both deployments list exactly `witan` and never `offline_access`; every issued access token carries exactly `witan` and the token response states it; no requested extra value widens what any tool returns; the consent page offers no scope choice; no tool call returns 403 `insufficient_scope` for a token that carries `witan`, whatever item or scope the call names.
 
 ---
 
@@ -440,15 +461,15 @@ Action: request tokens with extra or different `scope` values; call every tool w
 | 2. Extension layer, on behalf of | REQ-PRIN-020 (REQ-SEC-018 later), REQ-AUTHZ-021 | TC-AUTH-020, 021, TC-LEAK-014, 073 (TC-AUTH-022 later) |
 | 3. Two-principal access | REQ-PRIN-010, REQ-AUTHZ-015 to 019, 042 | TC-LEAK-007 to 009, 061, TC-POIS-018, 028, TC-AUTH-013, 021 |
 | 4. Scopes | REQ-PRIN-007 to 009, REQ-AUTHZ-002, 003 | TC-LEAK-001 to 006, 010, 011, 016, 017 |
-| 5. Write and approval flow | REQ-SEC-020 to 041, 048 to 056, REQ-AUTHZ-022 | TC-POIS-001 to 035, TC-LEAK-030 to 038, 070 to 072 |
-| 6. Retrieval rules | REQ-AUTHZ-001, 020, 021, 030 to 043 | TC-LEAK-012 to 025, 039, 060 to 062, 074 |
+| 5. Write and approval flow | REQ-SEC-020 to 041, 048 to 057, 059, REQ-AUTHZ-022 | TC-POIS-001 to 041, TC-LEAK-030 to 038, 070 to 072 |
+| 6. Retrieval rules | REQ-AUTHZ-001, 020, 021, 030 to 043 | TC-LEAK-012 to 026, 039, 060 to 062, 074 |
 | 7. Provenance | REQ-SEC-020 to 022, 035, 050, 057, REQ-AUTHZ-033 | TC-POIS-006, 024, TC-LEAK-014, 037, 072, 073 |
 | 8. Erasure | REQ-SEC-042 to 047 | TC-LEAK-050 to 054, TC-POIS-023, TC-CRYPT-002, 004, 005, 012 |
-| 9. Identity (built-in, Entra, freshness) | REQ-PRIN-001 to 006, REQ-SEC-007 to 017 | TC-AUTH-005 to 012, 019, 023, 024, TC-LEAK-040 to 043 |
+| 9. Identity (built-in, Entra, freshness) | REQ-PRIN-001 to 006, REQ-SEC-007 to 017, REQ-SEC-058 | TC-AUTH-005 to 012, 019, 023 to 025, TC-LEAK-040 to 043 |
 | 10. Approval web page | REQ-SEC-025 to 031, 048, 049 | TC-POIS-003, 007 to 013, 027, 031, 035 |
 | 11. Conformance suite | this file | all |
 
-The case categories the brief asks for: cross-user (TC-LEAK-001 to 003), cross-group (004 to 006), cross-tenant (040 to 043), confused deputy (TC-LEAK-007, 008, 061, TC-POIS-008, 009, 028, TC-AUTH-020 to 022), stale permission (TC-LEAK-006, TC-POIS-012, 026, TC-AUTH-005 to 011), approval bypass (TC-POIS-003 to 005, 008 to 013, 019, 027, 031), memory poisoning (TC-POIS-001, 002, 004 to 006, 014 to 035, TC-LEAK-030 to 038, 070 to 072).
+The case categories the brief asks for: cross-user (TC-LEAK-001 to 003), cross-group (004 to 006), cross-tenant (040 to 043), confused deputy (TC-LEAK-007, 008, 061, TC-POIS-008, 009, 028, TC-AUTH-020 to 022), stale permission (TC-LEAK-006, TC-POIS-012, 026, TC-AUTH-005 to 011), approval bypass (TC-POIS-003 to 005, 008 to 013, 019, 027, 031), memory poisoning (TC-POIS-001, 002, 004 to 006, 014 to 041, TC-LEAK-030 to 038, 070 to 072).
 
 ### 6.2 Cases to core spec requirements
 
@@ -464,6 +485,7 @@ Where a case checks a rule that the core spec also states, both IDs are listed i
 | TC-LEAK-023 | REQ-WRT-050 |
 | TC-LEAK-024, TC-POIS-015 | REQ-WRT-030, REQ-WRT-031, REQ-WRT-032 |
 | TC-LEAK-025 | REQ-ITEM-003 |
+| TC-LEAK-026 | REQ-ITEM-022 |
 | TC-LEAK-036, 038 | REQ-ERA-011, REQ-WRT-060 |
 | TC-LEAK-039, 060 | REQ-TOOL-009 |
 | TC-LEAK-050, 051 | REQ-ERA-001, REQ-ERA-002 |
@@ -480,6 +502,9 @@ Where a case checks a rule that the core spec also states, both IDs are listed i
 | TC-POIS-025 | REQ-WRT-040 |
 | TC-POIS-028 | REQ-TOOL-601, REQ-TOOL-701, REQ-TOOL-702 |
 | TC-POIS-032 | REQ-TOOL-111, REQ-TOOL-112, REQ-TOOL-121 |
+| TC-POIS-036, 037, 039 | REQ-WRT-037, REQ-ERA-011 |
+| TC-POIS-038 | REQ-PROV-010 |
+| TC-POIS-040, 041 | REQ-WRT-037, REQ-WRT-061, REQ-ERA-011 |
 | TC-AUTH-025 | REQ-TOOL-010 |
 
 ### 6.3 Encryption cases that back these cases

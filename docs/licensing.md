@@ -6,8 +6,10 @@ This page says which license covers which part of the repository, where the open
 
 | License | SPDX ID | File | Covers |
 |---|---|---|---|
-| Apache License 2.0 | `Apache-2.0` | `LICENSE` | Code, schemas, examples, conformance test material, build and configuration files |
-| Creative Commons Attribution 4.0 International | `CC-BY-4.0` | `LICENSE-CC-BY-4.0` | Specification prose and documentation |
+| Apache License 2.0 | `Apache-2.0` | `LICENSE` | The specification (prose, code samples, examples and conformance cases), schemas, code, SDKs, the reference server, the conformance suite, build and configuration files |
+| Creative Commons Attribution 4.0 International | `CC-BY-4.0` | `LICENSE-CC-BY-4.0` | Other documentation: `README.md`, `CONTRIBUTING.md`, `docs/` and brand copy |
+
+The specification is Apache-2.0 as a whole, prose included, in the same way as the Model Context Protocol specification. One license for the spec means implementers can copy requirement text, examples and test cases into software without tracking a second set of terms, and they get the Apache-2.0 patent grant (section 3) for the spec too.
 
 Copyright notices read `Copyright 2026 The Witan Authors`. "The Witan Authors" means the people and organisations who contributed to this repository, as recorded in its git history. Each contributor keeps the copyright in their own contribution.
 
@@ -15,14 +17,13 @@ Copyright notices read `Copyright 2026 The Witan Authors`. "The Witan Authors" m
 
 | Path | License | Notes |
 |---|---|---|
-| `spec/**/*.md` | CC-BY-4.0 | Specification prose. See the exceptions below for code samples and conformance cases. |
-| `spec/security/conformance-cases.md`, `spec/security/crypto/conformance-cases.md` | Apache-2.0 | Conformance cases are test material. See "Paths that need care". |
-| `docs/**` | CC-BY-4.0 | Project documentation, including this page. |
+| `spec/**` | Apache-2.0 | The whole specification, including prose, code samples, JSON examples, `spec/README.md` and the conformance case files. |
 | `schemas/**` | Apache-2.0 | JSON schemas, `schemas/examples/`, and `schemas/README.md`. |
-| `conformance/**` (future) | Apache-2.0 | The conformance suite. |
+| `conformance/**` (future) | Apache-2.0 | The conformance suite. The conformance case files move here from `spec/security/` later. |
 | Source code, SDKs and the reference server (future, for example `packages/**`, `server/**`) | Apache-2.0 | |
-| `README.md`, `CONTRIBUTING.md` and other Markdown at the repository root | CC-BY-4.0 | Documentation. |
-| `NOTICE` | Apache-2.0 | Required notice file for Apache-2.0 (section 4(d)). |
+| `docs/**` | CC-BY-4.0 | Project documentation and brand copy, including this page. |
+| `README.md`, `CONTRIBUTING.md` and other Markdown at the repository root | CC-BY-4.0 | Documentation. `CLAUDE.md` is the exception (see below). |
+| `NOTICE` | Apache-2.0 | Notice file read under Apache-2.0 section 4(d). |
 | `CLAUDE.md`, `.claude/**`, `.github/**`, build and configuration files | Apache-2.0 | Tooling and configuration. |
 | `LICENSE`, `LICENSE-CC-BY-4.0` | Their own terms | The license texts are not relicensed by this repository. |
 
@@ -30,15 +31,20 @@ A new file takes the license of the path it is added to. A file that should be d
 
 ## Paths that need care
 
-1. **Conformance cases written as prose.** `spec/security/conformance-cases.md` and `spec/security/crypto/conformance-cases.md` are normative text and also the source of the conformance suite. They are listed as Apache-2.0 so test code can be derived from them without mixing in CC-BY-4.0 attribution terms. Until they carry an SPDX header, readers may assume the `spec/` default (CC-BY-4.0). The cleanest long-term fix is to move them under `conformance/`.
-2. **Code samples and JSON examples inside the spec.** Every example in the spec is also stored under `schemas/examples/`, which is Apache-2.0. Implementers should copy from there. We intend to also offer code samples embedded in spec prose under Apache-2.0, so they can be pasted into software; this needs a one-line statement in `spec/README.md`.
-3. **Text quoted from other standards.** The spec quotes the BCP 14 (RFC 2119, RFC 8174) keyword boilerplate and refers to MCP, W3C PROV and other standards. Quoted text stays under its own terms. Do not copy larger passages from other specifications without checking their license.
+1. **Conformance case files.** `spec/security/conformance-cases.md` and `spec/security/crypto/conformance-cases.md` are Apache-2.0 like the rest of `spec/`, so test code can be derived from them freely. They move under `conformance/` when the suite is built; the license does not change when they move.
+2. **Code samples and JSON examples.** Samples inside the spec and the copies under `schemas/examples/` are all Apache-2.0. Implementers may copy from either.
+3. **Spec text copied into documentation.** A passage of the spec quoted in `docs/` or the README keeps its Apache-2.0 license. Say where it comes from. Do not move documentation text into `spec/` unless its author contributed it, because that changes its license from CC-BY-4.0 to Apache-2.0.
+4. **Text quoted from other standards.** The spec quotes the BCP 14 (RFC 2119, RFC 8174) keyword boilerplate and refers to MCP, W3C PROV and other standards. Quoted text stays under its own terms. Do not copy larger passages from other specifications without checking their license.
 
-## How to attribute the specification
+## How to attribute
 
-When you share or adapt the specification under CC-BY-4.0, attribute it like this:
+**The specification (Apache-2.0).** When you redistribute the spec or a modified copy, include a copy of `LICENSE`, keep the copyright notices, mark files you changed, and include `NOTICE` (Apache-2.0 section 4). A suggested credit line:
 
-> Witan Protocol Specification, by The Witan Authors, licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Source: this repository.
+> Based on the Witan Protocol Specification, Copyright 2026 The Witan Authors, licensed under the Apache License 2.0.
+
+**Other documentation (CC-BY-4.0).** When you share or adapt it, attribute it like this:
+
+> From the Witan project documentation, by The Witan Authors, licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Source: this repository.
 
 Say whether you changed it. CC-BY-4.0 does not license patents or trademarks (section 2(b)(2)).
 
@@ -46,7 +52,7 @@ Say whether you changed it. CC-BY-4.0 does not license patents or trademarks (se
 
 Witan is open source first. Some later products are not:
 
-- **Open (this repository, Apache-2.0 and CC-BY-4.0):** the specification, schemas, conformance suite, SDKs and the self-hostable reference server.
+- **Open (this repository, Apache-2.0 and CC-BY-4.0):** the specification, schemas, conformance suite, SDKs, the self-hostable reference server and the documentation.
 - **Proprietary (never in this repository):** enterprise extras and the hosted service.
 
 Rules that keep the boundary clean:
@@ -88,7 +94,7 @@ Development-only tools that are never shipped (linters, test runners) may use an
 
 ## Contribution check (DCO)
 
-Every commit needs a `Signed-off-by` line (see `CONTRIBUTING.md`). Recommended enforcement:
+Every commit needs a `Signed-off-by` line (see `CONTRIBUTING.md`). Enforcement starts once the repository is public:
 
 - **The DCO GitHub app** (`github.com/apps/dco`), made a required status check on `main`. It checks every commit in a pull request and skips merge commits and bot accounts. Settings in `.github/dco.yml`:
 
@@ -117,7 +123,7 @@ We follow the REUSE specification (https://reuse.software/spec-3.3/) so that eve
   ```
   Add the header when the file is created. Do not add a full license boilerplate block.
 - **JSON schemas and examples:** JSON has no comments, so these are covered by a `REUSE.toml` file at the repository root instead of headers. Do not add license fields inside schemas.
-- **Specification and documentation Markdown:** covered by `REUSE.toml`. Files that differ from their directory default (the conformance case files) also get an HTML comment header such as `<!-- SPDX-License-Identifier: Apache-2.0 -->` so the license travels with the file.
+- **Specification and documentation Markdown:** covered by `REUSE.toml`. No per-file headers are needed, because every file under `spec/` and `docs/` follows its directory default.
 - **License files:** REUSE expects copies in `LICENSES/Apache-2.0.txt` and `LICENSES/CC-BY-4.0.txt`. The root `LICENSE` stays for GitHub's license detection.
 
 Proposed `REUSE.toml` (the last matching entry wins):
@@ -131,14 +137,14 @@ SPDX-FileCopyrightText = "2026 The Witan Authors"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
-path = ["spec/**.md", "docs/**", "*.md"]
+path = ["docs/**", "*.md"]
 SPDX-FileCopyrightText = "2026 The Witan Authors"
 SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
-path = ["CLAUDE.md", "spec/security/conformance-cases.md", "spec/security/crypto/conformance-cases.md"]
+path = "CLAUDE.md"
 SPDX-FileCopyrightText = "2026 The Witan Authors"
 SPDX-License-Identifier = "Apache-2.0"
 ```
 
-`reuse lint` in CI then reports any file without licensing information.
+`spec/**` and `schemas/**` fall under the first entry. `reuse lint` in CI then reports any file without licensing information.
