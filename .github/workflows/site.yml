@@ -1,15 +1,12 @@
 name: site
 
-# Preview channel for pull requests, live deploy on push to main.
-# Skips cleanly while the FIREBASE_SERVICE_ACCOUNT_WITANPROTOCOL secret is not set.
+# Live deploy to Firebase Hosting on push to main, or by hand.
+# No PR previews: Firebase runs hosting hooks from the PR's firebase.json with
+# the deploy credential, so untrusted PR code must never see it.
+# Skips cleanly while FIREBASE_SERVICE_ACCOUNT_WITANPROTOCOL is not set in the
+# `production` environment.
 
 on:
-  pull_request:
-    paths:
-      - "site/**"
-      - "firebase.json"
-      - ".firebaserc"
-      - ".github/workflows/site.yml"
   push:
     branches: [main]
     paths:
@@ -17,17 +14,19 @@ on:
       - "firebase.json"
       - ".firebaserc"
       - ".github/workflows/site.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: site-${{ github.ref }}
-  cancel-in-progress: true
+  group: site-deploy
+  cancel-in-progress: false
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    environment: production
     env:
       HAS_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WITANPROTOCOL != '' }}
     steps:
@@ -35,23 +34,15 @@ jobs:
         if: env.HAS_SECRET != 'true'
         run: echo "FIREBASE_SERVICE_ACCOUNT_WITANPROTOCOL is not set; skipping deploy."
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         if: env.HAS_SECRET == 'true'
-
-      - name: Deploy preview channel
-        if: env.HAS_SECRET == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: FirebaseExtended/action-hosting-deploy@v0
         with:
-          repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WITANPROTOCOL }}
-          projectId: witanprotocol
-          expires: 14d
+          persist-credentials: false
 
       - name: Deploy live
-        if: env.HAS_SECRET == 'true' && github.event_name == 'push'
-        uses: FirebaseExtended/action-hosting-deploy@v0
+        if: env.HAS_SECRET == 'true'
+        uses: FirebaseExtended/action-hosting-deploy@500ac625ca2dd40cbd15f7659af953801858032a # v0
         with:
-          repoToken: ${{ secrets.GITHUB_TOKEN }}
           firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WITANPROTOCOL }}
           projectId: witanprotocol
           channelId: live

@@ -1,8 +1,7 @@
-@font-face{font-family:"Newsreader";font-style:normal;font-weight:400 600;font-display:swap;src:url(fonts/newsreader-latin-wght-normal.woff2) format("woff2")}
-@font-face{font-family:"Newsreader";font-style:italic;font-weight:400 600;font-display:swap;src:url(fonts/newsreader-latin-wght-italic.woff2) format("woff2")}
-@font-face{font-family:"Public Sans";font-style:normal;font-weight:400 600;font-display:swap;src:url(fonts/public-sans-latin-wght-normal.woff2) format("woff2")}
-@font-face{font-family:"IBM Plex Mono";font-style:normal;font-weight:400;font-display:swap;src:url(fonts/ibm-plex-mono-latin-400-normal.woff2) format("woff2")}
-@font-face{font-family:"IBM Plex Mono";font-style:normal;font-weight:500;font-display:swap;src:url(fonts/ibm-plex-mono-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:"Newsreader";font-style:normal;font-weight:400 600;font-display:swap;src:url(fonts/newsreader-latin-wght-normal.62981321.woff2) format("woff2")}
+@font-face{font-family:"Newsreader";font-style:italic;font-weight:400 600;font-display:swap;src:url(fonts/newsreader-latin-wght-italic.48bc8861.woff2) format("woff2")}
+@font-face{font-family:"Public Sans";font-style:normal;font-weight:400 600;font-display:swap;src:url(fonts/public-sans-latin-wght-normal.5ed4d31c.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Mono";font-style:normal;font-weight:400;font-display:swap;src:url(fonts/ibm-plex-mono-latin-400-normal.08949f72.woff2) format("woff2")}
 /* Layout: a calm civic document. One narrow reading column, the four-step story as the one wide moment, ink on paper. */
 :root{
   --paper:#f5f4ef;--paper-2:#ebe9e1;--ink:#1c2a3f;--ink-soft:#4a5668;--rule:#cfd2d4;
@@ -29,12 +28,12 @@ code{font-family:var(--mono);font-size:.88em}
 header.top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-block:22px}
 .brand{display:flex;align-items:center;gap:12px;font-family:var(--display);font-size:1.45rem;font-weight:600;letter-spacing:.01em}
 .brand svg{width:34px;height:34px;flex:none}
-nav.top{display:flex;gap:20px;font-size:.92rem;flex-wrap:wrap}
-nav.top a{color:var(--ink-soft);text-decoration:none}
+nav.top{display:flex;column-gap:8px;font-size:.92rem;flex-wrap:wrap}
+nav.top a{color:var(--ink-soft);text-decoration:none;display:inline-block;padding:6px 8px;min-height:32px}
 nav.top a:hover{color:var(--ink);text-decoration:underline}
 .hero{padding-block:56px 64px;display:grid;gap:28px}
 .eyebrow{font-size:.8rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft)}
-.hero h1{font-size:clamp(2.3rem,5.4vw,3.9rem);max-width:15ch}
+.hero h1{font-size:clamp(2.3rem,5.4vw,3.9rem);max-width:20ch}
 .hero h1 em{font-style:italic;color:var(--seat)}
 .hero .sub{font-size:1.15rem;color:var(--ink-soft);max-width:60ch}
 .actions{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
@@ -65,6 +64,7 @@ section .lead{font-size:1.12rem;color:var(--ink-soft);margin-top:16px;max-width:
 .rule{display:grid;gap:10px;align-content:start;border-top:2px solid var(--ink);padding-top:16px;min-width:0}
 .rule p{color:var(--ink-soft);font-size:.97rem}
 .limits{margin-top:18px;font-size:.92rem}
+.limits a{display:inline-block;padding:4px 0}
 .aud{margin-top:28px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px}
 .aud > div{min-width:0;display:grid;gap:14px;align-content:start}
 .aud .tag{font-size:.8rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft)}
@@ -87,16 +87,33 @@ td:first-child{font-weight:600;width:24%}
 footer{border-top:1px solid var(--rule);padding-block:40px 56px;display:grid;gap:28px}
 footer .closing{font-family:var(--display);font-size:1.6rem}
 .fcols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;font-size:.92rem}
-.fcols h4{margin:0 0 8px;font-size:.78rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft);font-weight:600}
-.fcols ul{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.fcols .fh{display:block;margin:0 0 8px;font-size:.78rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft);font-weight:600}
+.fcols ul{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.fcols a,.limits a,.prose a.solo{display:inline-block;padding:4px 0;min-height:32px}
 .fine{font-size:.82rem;color:var(--ink-soft)}
 @media (max-width:860px){.story{grid-template-columns:repeat(2,minmax(0,1fr))}.rules,.aud,.twocol{grid-template-columns:1fr}}
 @media (max-width:480px){.story,.fcols,.name-story{grid-template-columns:1fr}nav.top{display:none}}
-@media (prefers-reduced-motion:no-preference){.seat-open{animation:breathe 4s ease-in-out infinite}@keyframes breathe{0%,100%{opacity:.35}50%{opacity:.9}}}
-.mark .seat{fill:var(--seat)}.mark .open{fill:none;stroke:var(--seat);stroke-width:1.2}
+@media (prefers-reduced-motion:no-preference){.seat-open{animation:breathe 4s ease-in-out 3}@keyframes breathe{0%,100%{opacity:.35}50%{opacity:.9}}}
+.mark .seat{fill:var(--seat)}.mark .open{opacity:.9;fill:none;stroke:var(--seat);stroke-width:1.2}
 .skip{position:absolute;left:-999px}.skip:focus{left:16px;top:8px;background:var(--paper);padding:6px 10px;z-index:1}
 body{margin:0}
 .btn:focus-visible{outline:2px solid var(--seat);outline-offset:3px}
 .btn.secondary{border-color:var(--ink)}
 .fine a,.fcols a,.limits a,.prose a{overflow-wrap:anywhere}
-.center{max-width:680px;margin:96px auto;padding-inline:0}
+.center{max-width:680px;margin:48px 0 96px}
+ol.story{list-style:none;padding:0;margin:32px 0 0}
+.fcols .fh{margin:0 0 8px}
+table caption{text-align:left;font-size:.85rem;color:var(--ink-soft);padding:0 0 8px}
+@media (max-width:640px){
+ .tablewrap{overflow:visible}
+ table{min-width:0}
+ thead{position:absolute;left:-999px}
+ table,tbody,tr,td{display:block;width:auto}
+ tr{border-bottom:1px solid var(--rule);padding:12px 0}
+ td{border:0;padding:4px 0}
+ td:first-child{width:auto}
+ td:nth-child(2)::before{content:"What it is: ";font-weight:600;color:var(--ink)}
+ td:nth-child(3)::before{content:"How Witan differs: ";font-weight:600;color:var(--ink)}
+}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+a.brand{color:var(--ink);text-decoration:none}
