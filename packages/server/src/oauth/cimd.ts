@@ -5,7 +5,6 @@ import { defaultLookup, resolvePublicAddress, UnsafeTarget, type Lookup } from "
 
 export const CIMD_MAX_BYTES = 64 * 1024;
 export const CIMD_TIMEOUT_MS = 5000;
-const MAX_REDIRECTS = 3;
 
 export interface ClientMetadata {
   clientId: string;
@@ -118,7 +117,7 @@ export function isValidClientIdUrl(clientId: string): boolean {
   );
 }
 
-/** Fetches and validates a client ID metadata document. Every hop passes the SSRF guard. */
+/** Fetches and validates a client ID metadata document. The URL passes the SSRF guard; the fetch is one request and follows no redirect. */
 export async function fetchClientMetadata(url: URL, deps: CimdDeps = {}): Promise<ClientMetadata> {
   const lookup = deps.lookup ?? defaultLookup;
   const transport = deps.transport ?? httpsTransport;
@@ -133,22 +132,13 @@ export async function fetchClientMetadata(url: URL, deps: CimdDeps = {}): Promis
     }, timeoutMs);
   });
   const work = async (): Promise<ClientMetadata> => {
-    let current = url;
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const address = await resolvePublicAddress(current, lookup);
-      const res = await transport(current, address, { timeoutMs, maxBytes, signal: ctl.signal });
-      if (res.status >= 300 && res.status < 400 && res.location) {
-        const next = new URL(res.location, current);
-        // A metadata document is served from its client_id's origin; a redirect elsewhere is refused.
-        if (next.origin !== url.origin) throw new UnsafeTarget("redirect leaves the client_id origin");
-        current = next;
-        continue;
-      }
-      if (res.status !== 200) throw new Error(`client metadata fetch failed with status ${res.status}`);
-      if (res.body.length > maxBytes) throw new Error("client metadata document too large");
-      return parseDocument(url, res.body);
-    }
-    throw new UnsafeTarget("too many redirects");
+    const address = await resolvePublicAddress(url, lookup);
+    const res = await transport(url, address, { timeoutMs, maxBytes, signal: ctl.signal });
+    // A metadata document is fetched once, from its own URL. Any 3xx is refused, so no second request is ever made (ruling #69).
+    if (res.status >= 300 && res.status < 400) throw new UnsafeTarget("client metadata redirects are refused");
+    if (res.status !== 200) throw new Error(`client metadata fetch failed with status ${res.status}`);
+    if (res.body.length > maxBytes) throw new Error("client metadata document too large");
+    return parseDocument(url, res.body);
   };
   try {
     return await Promise.race([work(), deadline]);

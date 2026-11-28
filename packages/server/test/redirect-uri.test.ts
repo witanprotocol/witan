@@ -22,7 +22,8 @@ describe("item 11: redirect URI matching (ruling #61)", () => {
   it.each([
     ["http://127.0.0.1:49152/cb", true],
     ["http://localhost:61000/cb", true],
-    ["http://127.0.0.1/cb", true], // exact, no port
+    ["http://127.0.0.1/cb", false], // loopback needs an explicit port, even when listed
+    ["http://localhost/cb", false],
     ["http://127.0.0.1:49152/cb2", false], // other path
     ["http://127.0.0.1:49152/cb?x=1", false], // other query
     ["https://127.0.0.1:49152/cb", false], // https is not flexible
@@ -43,12 +44,64 @@ describe("item 11: redirect URI matching (ruling #61)", () => {
 
   it("marks loopback matches, and only those", () => {
     expect(matchRedirectUri(REG, "http://127.0.0.1:49152/cb").loopback).toBe(true);
-    expect(matchRedirectUri(REG, "http://localhost/cb").loopback).toBe(true);
+    expect(matchRedirectUri(REG, "http://localhost:3000/cb").loopback).toBe(true);
     expect(matchRedirectUri(REG, "https://client.example/cb").loopback).toBe(false);
   });
 
   it("a registered URI with userinfo or fragment never gets port flexibility", () => {
     expect(matchRedirectUri(["http://u@127.0.0.1/cb"], "http://u@127.0.0.1:9/cb").ok).toBe(false);
+  });
+});
+
+describe("fix round 2, item 6: loopback shape rules apply before the exact match", () => {
+  const listed = (u: string) => matchRedirectUri([u], u);
+
+  it.each([
+    "http://127.0.0.1/cb",
+    "http://localhost/cb",
+    "http://[::1]/cb",
+    "http://127.0.0.1:5000/cb#frag",
+    "http://u@127.0.0.1:5000/cb",
+    "http://u:p@localhost:5000/cb",
+    "http://127.0.0.1:0/cb",
+    "http://127.0.0.1:99999/cb",
+    "http://127.0.0.1:/cb",
+  ])("a listed loopback URI %s is refused", (u) => {
+    expect(listed(u).ok).toBe(false);
+  });
+
+  it("a listed, well-formed loopback URI is accepted and gets the A3 flag", () => {
+    expect(listed("http://127.0.0.1:5000/cb")).toEqual({ ok: true, loopback: true });
+    expect(listed("http://[::1]:5000/cb")).toEqual({ ok: true, loopback: true });
+    expect(listed("http://localhost:80/cb")).toEqual({ ok: true, loopback: true }); // :80 is an explicit port until ruled otherwise
+  });
+
+  it("a refused loopback URI is still flagged as loopback", () => {
+    expect(listed("http://127.0.0.1/cb").loopback).toBe(true);
+  });
+
+  it("the port exception compares path and query as sent: URIs that normalise to the same value are different", () => {
+    const reg = ["http://127.0.0.1:5000/cb"];
+    for (const p of ["/./cb", "/a/../cb", "/cb/", "/CB", "/%63b", "//cb"]) {
+      expect(matchRedirectUri(reg, `http://127.0.0.1:6000${p}`).ok, p).toBe(false);
+    }
+    expect(matchRedirectUri(["http://127.0.0.1:5000/cb?a=1"], "http://127.0.0.1:6000/cb?a=1").ok).toBe(true);
+    expect(matchRedirectUri(["http://127.0.0.1:5000/cb?a=1"], "http://127.0.0.1:6000/cb?a=%31").ok).toBe(false);
+  });
+
+  it("host is compared as sent: an upper-case or look-alike host does not borrow another entry's port exception", () => {
+    expect(matchRedirectUri(["http://127.0.0.1:5000/cb"], "http://LOCALHOST:6000/cb").ok).toBe(false);
+    expect(matchRedirectUri(["http://localhost:5000/cb"], "http://LOCALHOST:6000/cb").ok).toBe(false);
+  });
+
+  it("userinfo cannot smuggle a loopback host in front of another one", () => {
+    const m = matchRedirectUri(["http://127.0.0.1:5000/cb"], "http://127.0.0.1@evil.example:6000/cb");
+    expect(m).toEqual({ ok: false, loopback: false });
+  });
+
+  it("an explicit default port is a port: http://localhost:80/cb matches itself and other ports of the same path", () => {
+    expect(matchRedirectUri(["http://localhost:80/cb"], "http://localhost:80/cb").ok).toBe(true);
+    expect(matchRedirectUri(["http://localhost:80/cb"], "http://localhost:6000/cb").ok).toBe(true);
   });
 });
 

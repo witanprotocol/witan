@@ -109,7 +109,7 @@ describe("fetchClientMetadata (TC-AUTH-014)", () => {
     expect(transport).not.toHaveBeenCalled();
   });
 
-  it("(c) refuses a redirect to a private address after one public hop", async () => {
+  it("(c) refuses a redirect to a private address without following it", async () => {
     const lookup = vi.fn(async (host: string) => (host === "client.example" ? [PUBLIC] : ["192.168.0.10"]));
     const transport = vi.fn<Transport>(async () => ({
       status: 302,

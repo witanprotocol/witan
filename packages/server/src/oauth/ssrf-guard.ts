@@ -56,6 +56,7 @@ blockedV6.addSubnet("::", 96, "ipv6"); // ::, ::1 and IPv4-compatible ::a.b.c.d
 blockedV6.addSubnet("64:ff9b::", 96, "ipv6"); // NAT64
 blockedV6.addSubnet("64:ff9b:1::", 48, "ipv6"); // local-use NAT64
 blockedV6.addSubnet("2002::", 16, "ipv6"); // 6to4
+blockedV6.addSubnet("2001::", 32, "ipv6"); // Teredo
 blockedV6.addSubnet("fec0::", 10, "ipv6"); // site-local
 blockedV6.addSubnet("fc00::", 7, "ipv6");
 blockedV6.addSubnet("fe80::", 10, "ipv6");

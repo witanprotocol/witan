@@ -10,26 +10,21 @@ const body = Buffer.from(
   JSON.stringify({ client_id: DOC_URL, client_name: "C", redirect_uris: ["https://client.example/cb"] }),
 );
 
-describe("item 8: redirects may not leave the client_id origin", () => {
+describe("fix round 2, item 7: a metadata document is never fetched through a redirect (ruling #69)", () => {
   it.each([
-    "https://other.example/metadata.json", // other host
-    "https://client.example:8443/metadata.json", // other port
-    "http://client.example/metadata.json", // other scheme
-    "//other.example/metadata.json", // network-path reference
-  ])("refuses a redirect to %s", async (location) => {
-    const transport = vi.fn<Transport>(async () => ({ status: 302, location, body: Buffer.alloc(0) }));
-    await expect(fetchClientMetadata(new URL(DOC_URL), { lookup: async () => [PUBLIC], transport })).rejects.toThrow();
+    [301, "https://other.example/metadata.json"], // other host
+    [302, "https://client.example:8443/metadata.json"], // other port
+    [303, "http://client.example/metadata.json"], // other scheme
+    [307, "//other.example/metadata.json"], // network-path reference
+    [308, "/other/path.json"], // same origin: refused too
+    [302, "https://client.example/metadata.json"], // same URL
+    [302, undefined], // no Location at all
+  ])("a %i answer to %s is refused after exactly one outbound request", async (status, location) => {
+    const lookup = vi.fn(async () => [PUBLIC]);
+    const transport = vi.fn<Transport>(async () => ({ status, ...(location ? { location } : {}), body }));
+    await expect(fetchClientMetadata(new URL(DOC_URL), { lookup, transport })).rejects.toThrow();
     expect(transport).toHaveBeenCalledTimes(1);
-  });
-
-  it("follows a same-origin redirect", async () => {
-    const transport = vi
-      .fn<Transport>()
-      .mockResolvedValueOnce({ status: 302, location: "/other/path.json", body: Buffer.alloc(0) })
-      .mockResolvedValueOnce({ status: 200, body });
-    const m = await fetchClientMetadata(new URL(DOC_URL), { lookup: async () => [PUBLIC], transport });
-    expect(m.clientId).toBe(DOC_URL);
-    expect(transport).toHaveBeenCalledTimes(2);
+    expect(lookup).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -52,11 +47,14 @@ describe("item 9: IPv6 guard gaps", () => {
     "0:0::ffff:10.0.0.1",
     "::ffff:169.254.169.254",
     "::ffff:c0a8:1",
+    "2001::1", // Teredo (2001::/32), which embeds an IPv4 server and client
+    "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    "2001:0:ffff:ffff:ffff:ffff:ffff:ffff",
   ])("blocks %s", (ip) => {
     expect(isBlockedAddress(ip)).toBe(true);
   });
 
-  it.each(["2606:4700::1111", "2001:4860:4860::8888", "::ffff:8.8.8.8", "0:0:0:0:0:ffff:808:808", "2a00:1450::1"])(
+  it.each(["2606:4700::1111", "2001:4860:4860::8888", "2001:1::1", "::ffff:8.8.8.8", "0:0:0:0:0:ffff:808:808", "2a00:1450::1"])(
     "allows %s",
     (ip) => {
       expect(isBlockedAddress(ip)).toBe(false);
