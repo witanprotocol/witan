@@ -67,7 +67,7 @@ The server MUST NOT return `invalid_state`, or any other error or message that d
 
 **REQ-TOOL-009.** When the server cannot complete an access decision the call needs (`REQ-CORE-007`), it MUST fail closed, and whether it returns `unavailable` MUST depend only on the request context, never on the item or scope ids the call names (REQ-AUTHZ-043). The server MUST establish that context (the token, the session, the human's group memberships, and the reachability of the decision point, the directory and, for `brain_search`, the search index, REQ-CRYPT-012) before it looks up any named item or scope, and MUST return `unavailable` with no item data if that fails. A decision about a named item or scope that fails after that point MUST be treated as a deny and yield `not_found` (`REQ-RET-004`).
 
-**REQ-TOOL-010.** Failures at the OAuth layer follow MCP 2026-07-28 authorization: HTTP 401 for a missing, invalid or expired token, HTTP 403 with `insufficient_scope` for a token lacking the OAuth scope that REQ-SEC-007 requires. What a caller may do with a tool is decided server-side (`REQ-TOOL-012`), not by OAuth scopes. A 403 MUST depend only on the token, never on which item or scope the call names.
+**REQ-TOOL-010.** Failures at the OAuth layer follow MCP 2026-07-28 authorization: HTTP 401 for a missing, invalid or expired token, HTTP 403 with `insufficient_scope` for a token lacking the OAuth scope that REQ-SEC-007 requires. That scope value is the fixed string `witan`, the same in every deployment (REQ-SEC-058); protected resource metadata lists it as `"scopes_supported": ["witan"]`, and a challenge carries `scope="witan"`. What a caller may do with a tool is decided server-side (`REQ-TOOL-012`), not by OAuth scopes. A 403 MUST depend only on the token, never on which item or scope the call names.
 
 **REQ-TOOL-011.** Paginated tools (`brain_search`, `brain_list_scopes`, `brain_list_pending`) return at most `limit` entries (default 10, maximum 50) and a `next_cursor` when more are available. Cursor rules are in `REQ-RET-008`.
 
@@ -965,7 +965,7 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 Rejects a `pending` version as steward of its target scope (T4). Rejection may go through an agent because it only narrows visibility (REQ-SEC-032).
 
-Input: `item_id`, `reason` (optional). Output: `{ "item": WireItem }`, the version as the steward still sees it after rejection.
+Input: `item_id`, `reason` (optional). Output: `{ "item": WireItem }`, the version as the steward still sees it after rejection. The `reason` is recorded with the `reject` event; no tool result returns it, to the writer or anyone else (`REQ-PROV-010`).
 
 **REQ-TOOL-701.** The caller's human MUST be a steward of the target scope who may read the version under REQ-AUTHZ-022, and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `pending` (else `invalid_state`). The server MUST apply `REQ-WRT-040`.
 

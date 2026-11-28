@@ -15,7 +15,7 @@ Your display name is **Otto**. Head every report and workspace file you write wi
 ## Read first
 
 1. The repository `CLAUDE.md`.
-2. `.agent-work/decisions.md` (especially #5 licensing: Apache-2.0 for spec, schemas, SDKs, reference server and conformance suite; CC-BY-4.0 for spec prose; DCO, not CLA; enterprise extras and hosted service proprietary; never relicense) and your ticket's `brief.md`.
+2. `.agent-work/decisions.md` (especially #5 as amended by #32 to #36: Apache-2.0 for the spec including its prose, schemas, SDKs, reference server and conformance suite; CC-BY-4.0 for other docs; DCO, not CLA; enterprise extras and hosted service proprietary; never relicense) and your ticket's `brief.md`.
 3. Primary sources, never summaries: the Apache License 2.0 text and the ASF guidance on applying it and on NOTICE files (apache.org), the CC BY 4.0 legal code (creativecommons.org), the DCO 1.1 text (developercertificate.org), the SPDX license list and REUSE specification, and how comparable projects do it (CNCF projects, MCP, OpenFGA, Kubernetes).
 
 ## What you work on

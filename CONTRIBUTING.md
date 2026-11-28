@@ -16,8 +16,8 @@ Specification changes follow the writing rules in the spec: normative text uses 
 
 You contribute under the same license that already covers the files you change. There is no separate contributor license agreement.
 
-- Code, JSON schemas, examples and conformance test material: Apache License 2.0 (`LICENSE`).
-- Specification prose and documentation: Creative Commons Attribution 4.0 International (`LICENSE-CC-BY-4.0`).
+- The specification under `spec/` (prose, code samples and conformance cases), JSON schemas, examples, code and conformance test material: Apache License 2.0 (`LICENSE`).
+- Other documentation (`README.md`, `CONTRIBUTING.md`, `docs/`, brand copy): Creative Commons Attribution 4.0 International (`LICENSE-CC-BY-4.0`).
 
 The exact path map is in [`docs/licensing.md`](docs/licensing.md). If you add a new file, it takes the license of the path it lives in. Do not add code or text you copied from elsewhere unless its license allows it and you say so in the pull request.
 
@@ -90,6 +90,8 @@ If the DCO check fails on your pull request:
 - Several commits: `git rebase --signoff main`, then `git push --force-with-lease`.
 
 Only you can sign off your own work. Nobody else may add your `Signed-off-by` line for you.
+
+The check applies to everyone, maintainers included. Commits from bots such as Dependabot are skipped by the check, but a person reviews them, and a maintainer who adds commits to a bot's branch signs off those commits.
 
 ### AI-assisted contributions
 

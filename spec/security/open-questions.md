@@ -9,9 +9,10 @@ Status: draft, 2026-11-28. Informative. Each question gives options, their secur
 | Q11 Rollback and the replaced version | Resolved 2026-11-28: option D |
 | Q12 Restore across scopes | Resolved 2026-11-28: yes |
 | Q13 Person handles | Resolved 2026-11-28: one random handle from day one |
-| Q14 OAuth scope | Open |
+| Q14 OAuth scope | Resolved 2026-11-28: option A |
+| Q15 Removed sources withheld by a cascade | Resolved 2026-11-28: option B |
 
-Questions 1 to 4 are the open questions in `docs/scope.md` section 10. Questions 5 to 9 came up while writing the model. Questions 10 to 13 came up in the review of the core specification. Question 14 is new in this revision.
+Questions 1 to 4 are the open questions in `docs/scope.md` section 10. Questions 5 to 9 came up while writing the model. Questions 10 to 13 came up in the review of the core specification. Question 14 came up in the second revision. Question 15 came up while mirroring REQ-WRT-037 (ruling on OI-16) in this model.
 
 ---
 
@@ -181,13 +182,15 @@ The closure through the writer's own private versions (REQ-SEC-050) is needed un
 
 ## Q12. Restoring a version withheld because of a source in another scope
 
-**Resolved 2026-11-28:** yes, the source scope's steward must also confirm. Rationale: only that steward may let the source scope's knowledge back out. Written as REQ-SEC-053, TC-POIS-033. Without it, an org steward could put Finance-derived content back into the org after a Finance steward deleted the source. Residual: the restoring steward learns that further confirmations are needed (R11 in `threat-model.md`).
+**Resolved 2026-11-28:** yes, the source scope's steward must also confirm. Rationale: only that steward may let the source scope's knowledge back out. Written as REQ-SEC-053, TC-POIS-033. Without it, an org steward could put Finance-derived content back into the org after a Finance steward deleted the source. Residual: the restoring steward learns that further confirmations are needed (R11 in `threat-model.md`), accepted on 2026-11-28 as a known limit with no uniform delay.
 
 ## Q13. How pseudonyms are made
 
 **Resolved 2026-11-28:** one random person handle from day one, used in every record; erasure destroys the person record, person key and lookup entry and rewrites nothing. Written as REQ-PRIN-003, REQ-SEC-043, REQ-SEC-046, with REQ-CRYPT-050 to 053. Replacing the identity with a new random ID at erasure bought nothing: version IDs already link records from before and after the erasure, and older backups hold the old ID anyway.
 
 ## Q14. OAuth scopes in v0.1
+
+**Resolved 2026-11-28:** option A. One fixed OAuth scope value in v0.1; all permissions are decided server side. Rationale: a token can never claim more than the grants allow, and a 403 can never depend on which item or scope a call names. Written as REQ-SEC-007, REQ-SEC-058 and TC-AUTH-025. The value's name is still for the core specification to define (REQ-TOOL-010).
 
 The core specification lets the MCP endpoint answer HTTP 403 `insufficient_scope` (REQ-TOOL-010), but nothing defines which OAuth scope values exist. Clients such as Claude and ChatGPT request the scopes advertised in protected resource metadata.
 
@@ -197,7 +200,25 @@ The core specification lets the MCP endpoint answer HTTP 403 `insufficient_scope
 | B | Coarse scopes such as `read` and `write` | + A client can ask for less. - Two places that grant access (OAuth scopes and agent grants) must be intersected correctly; consent screens imply the user decides what the admin decided. |
 | C | Per-scope or per-action OAuth scopes | - Scope names in tokens and metadata reveal confidential scope names (REQ-AUTHZ-035); tokens grow with the org. Not acceptable. |
 
-**Recommendation: A.** The value's name is for the core specification to define. Written as REQ-SEC-007 [pending Q14] and TC-AUTH-025.
+**Recommendation: A.** The value's name is for the core specification to define.
+
+## Q15. Removed sources that were themselves withheld by a cascade
+
+**Resolved 2026-11-28:** option B. Each version records its full source chain (IDs and recorded scopes only) at write time; restore and propose walk through removed versions. Rationale: only the stewards whose knowledge was withdrawn are asked, and the rule survives erasure of an intermediate. Written as REQ-SEC-059, REQ-SEC-037, REQ-SEC-053, TC-POIS-040 and TC-POIS-041; the core specification mirrors it in REQ-WRT-037, REQ-WRT-061 and REQ-ERA-011.
+
+REQ-SEC-053 (restore) and REQ-WRT-037 with REQ-SEC-037 (proposing a version with a removed source) check each removed source against its recorded scope. They do not look behind a removed source that is withheld only because one of its own sources was removed (REQ-SEC-038). The source snapshot of REQ-SEC-050 carries sources forward only through the writer's own private versions, so the cause of the cascade is not in the dependant's snapshot.
+
+**Abuse path (restore).** Carol declassifies Z1 (org) from F1 (S-fin), as in TC-LEAK-031. Erin reads Z1 and publishes Y in org, citing Z1 (compatible, no declassification). Carol deletes F1: Z1 and Y become withheld. Dave restores Y: its only removed source is Z1, recorded scope org, compatible, so dave restores Y alone. Finance-derived content is back in the org after the Finance steward withdrew it, which is what Q12 was ruled to prevent.
+
+**Abuse path (propose).** Bob reads Z1 while it is published and keeps a private note D. Carol deletes F1; Z1 is withheld; D stays private (REQ-ERA-011 item 3). Bob proposes D to S-sales: Z1 is org, compatible, so frank approves it with nobody from S-fin involved. The same works when Z1 is later erased, because Z1's own snapshot is erased with it.
+
+| | Option | Security trade-off |
+|---|---|---|
+| A | **Keep the direct check only** (current text) | + Simplest. - Both paths above leak deliberately withdrawn knowledge one hop away from the source. Breaks the overriding rule of decision 11 for derived content. |
+| B | **Walk through removed sources.** Record in each version's snapshot, at write time, the full ancestry of its sources (version IDs and recorded scopes only, no content or read times). For restore and for proposing, the set to check is every removed version reached from the version through removed versions only; each one is checked under REQ-SEC-036 against its recorded scope. A live ancestor ends the walk. | + Closes both paths, also after an intermediate is erased, because the ancestry lives in the dependant's own snapshot. + Asks only the stewards whose knowledge was withdrawn; no new confirmations while every intermediate is live. - Larger snapshots; one more rule to test. - The ancestry records that a derivation chain existed, which is metadata kept for the life of the dependant (same class as the existing snapshot). |
+| C | **Block instead of walk.** A version with a removed source that is itself withheld by a cascade can be neither restored nor proposed until that source is restored. | + Simple, fails closed. - A restore can be stuck forever when the cause was erased; the writer of a private note cannot propose it at all. - Does not cover the case where the intermediate is erased rather than withheld, unless erasure also blocks, which makes it worse. |
+
+**Recommendation: B.** It is the same rule as today applied to the right versions. Cases TC-POIS-040 and TC-POIS-041 are written to it.
 
 ---
 

@@ -2,7 +2,7 @@
 
 # Witan Protocol v0.1: encryption conformance cases (TC-CRYPT)
 
-Status: draft 2, 2026-11-28. These cases apply to servers that claim the storage profile of `key-management.md`. They are implementation-neutral and use the fixture, contexts and assertions of `spec/security/conformance-cases.md` (users alice to gina, items PA, PB, F1, SA1, ORG1, PF, canary strings, NX-EQ, CANARY).
+Status: draft 3, 2026-11-28. These cases apply to servers that claim the storage profile of `key-management.md`. They are implementation-neutral and use the fixture, contexts and assertions of `spec/security/conformance-cases.md` (users alice to gina, items PA, PB, F1, SA1, ORG1, PF, canary strings, NX-EQ, CANARY).
 
 **v0.1 release gate:** TC-CRYPT-004, 005, 006, 011 and 012, because each catches a leakage or a failed erasure. The other cases are conformance cases for the storage profile. Cases 019 to 021 apply to deployments we operate (`operator-access.md`).
 
@@ -89,3 +89,6 @@ Action: carol reads F1; take an item-store backup B1; check the live read audit 
 
 **TC-CRYPT-024. Org key and person key rotation keep data readable.** Checks REQ-CRYPT-042, 045.
 Action: trigger org key rotation and, separately, person key replacement for alice; restart. Expected: every fixture item is readable exactly as before by the same contexts; alice and bob sign in to the same handles as before (lookup index recomputed); the old org key and alice's old person key are absent from the keyring; the key lifecycle log records each step; the audit chain still verifies across the epoch change.
+
+**TC-CRYPT-025. Erasure bound is capped, stated and never extended backwards.** Checks REQ-CRYPT-061, 057.
+Action: (a) in a self-managed deployment, configure an erasure bound of 91 days; then 90 days. (b) In a deployment in provider-managed or bring-your-own-key mode, configure 31 days. (c) In the self-managed deployment with the bound at 30 days, take keyring backups daily; erase alice on day 10 and read the erasure confirmation; then raise the bound to 90 days; advance the clock to day 41. (d) Lower the bound to 7 days. Expected: (a) 91 days is refused (the server does not start, or the change is rejected) and 90 days is accepted, shown on the admin page and recorded in the key lifecycle log with the acting admin's handle; (b) 31 days is refused; (c) the confirmation states 30 days and the resulting date, and on day 41 no retained keyring backup taken before the raise contains alice's person key ID or lookup entry; (d) right after the change no retained keyring backup is older than 7 days.
