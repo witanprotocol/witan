@@ -21,8 +21,10 @@
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
     "@fastify/formbody": "^9.0.2",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@node-rs/argon2": "^2.2.2",
     "fastify": "^5.12.8",
+    "jose": "^6.2.18",
     "node-pg-migrate": "^9.0.0",
     "pg": "^8.23.1"
   }

@@ -28,7 +28,7 @@ function sameToken(a: unknown, b: unknown): boolean {
   return timingSafeEqual(Buffer.from(a), Buffer.from(b));
 }
 
-function csrfOk(req: FastifyRequest): boolean {
+export function csrfOk(req: FastifyRequest): boolean {
   const body = (req.body ?? {}) as Record<string, unknown>;
   return sameToken(req.cookies[CSRF_COOKIE], body["csrf"]);
 }
@@ -45,7 +45,7 @@ ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ""}
 </form>`;
 }
 
-function issueCsrf(reply: FastifyReply): string {
+export function issueCsrf(reply: FastifyReply): string {
   const token = randomBytes(32).toString("base64url");
   reply.setCookie(CSRF_COOKIE, token, COOKIE_OPTS);
   return token;

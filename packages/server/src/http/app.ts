@@ -7,6 +7,13 @@ import cookie from "@fastify/cookie";
 import formbody from "@fastify/formbody";
 import type { Sessions } from "../auth/sessions.js";
 import type { Directory } from "../directory/types.js";
+import { systemClock, type Clock } from "../clock.js";
+import { registerAuthorize } from "../oauth/authorize.js";
+import type { CimdDeps } from "../oauth/cimd.js";
+import { registerMetadata } from "../oauth/metadata.js";
+import { createOAuthStore } from "../oauth/refresh.js";
+import { registerToken } from "../oauth/token.js";
+import { createTokenService, type TokenService } from "../oauth/tokens.js";
 import { registerSignin } from "../web/signin.js";
 import { registerHealth } from "./health.js";
 
@@ -15,6 +22,11 @@ export interface AppDeps {
   pool: Pool;
   directory?: Directory;
   sessions?: Sessions;
+  /** Source of "now" for expiry decisions; the test seam moves it. */
+  clock?: Clock;
+  tokens?: TokenService;
+  /** Overrides for the CIMD fetch (tests only). */
+  cimd?: CimdDeps;
 }
 
 /** Postgres connection-level failures: the request cannot be answered, so 503 and no body content. */
@@ -48,10 +60,20 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
   registerHealth(app, deps.pool);
   if (deps.directory && deps.sessions) {
+    // Narrowed here so the closures below need no non-null assertions.
     void app.register(cookie);
     void app.register(formbody);
+    const { cfg, pool, directory, sessions } = deps;
+    const clock = deps.clock ?? systemClock;
+    const tokens = deps.tokens ?? createTokenService({ cfg, pool, clock });
+    const store = createOAuthStore(pool, clock);
+    // Sign-out and admin revocation end OAuth sessions too (REQ-SEC-016).
+    sessions.addRevoker((handle) => store.revokeFamiliesFor(handle));
     void app.register(async (scope) => {
-      registerSignin(scope, { cfg: deps.cfg, directory: deps.directory!, sessions: deps.sessions! });
+      registerSignin(scope, { cfg, directory, sessions });
+      registerMetadata(scope, cfg);
+      registerAuthorize(scope, { cfg, pool, clock, sessions, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
+      registerToken(scope, { cfg, pool, clock, directory, tokens, store });
     });
   }
   return app;

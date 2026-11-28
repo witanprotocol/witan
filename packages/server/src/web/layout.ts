@@ -32,12 +32,23 @@ ${body}
 }
 
 /** Sends a server-rendered page with the no-script, no-store, no-framing policy. */
-export function sendHtml(reply: FastifyReply, status: number, html: string): FastifyReply {
+export function sendHtml(
+  reply: FastifyReply,
+  status: number,
+  html: string,
+  opts: { formAction?: string } = {},
+): FastifyReply {
+  // Browsers apply form-action to the redirect that follows a form post, so a page whose form
+  // ends in a redirect to a client names that target.
+  const formAction = opts.formAction ? `'self' ${opts.formAction}` : "'self'";
   return reply
     .code(status)
     .header("content-type", "text/html; charset=utf-8")
     .header("cache-control", "no-store")
-    .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+    .header(
+      "content-security-policy",
+      `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`,
+    )
     .header("x-content-type-options", "nosniff")
     .header("referrer-policy", "no-referrer")
     .send(html);
