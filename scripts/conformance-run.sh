@@ -4,6 +4,7 @@
 # Builds the TEST image (WITAN_TEST_SEAM=1), starts it with Postgres, runs the conformance suite against it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+PG_IMAGE="$(sed -n 's/^ *image: \(pgvector\/pgvector:[^ ]*\)$/\1/p' deploy/compose/compose.yaml)" # the single pin Dependabot tracks
 
 IMG=witan-conformance
 NET=witan-conformance-net
@@ -21,7 +22,7 @@ cleanup
 docker build -q -f packages/server/Dockerfile --build-arg WITAN_TEST_SEAM=1 -t "$IMG" .
 docker network create "$NET" >/dev/null
 docker run -d --name "$PG" --network "$NET" -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
-  pgvector/pgvector:0.8.7-pg18 >/dev/null
+  "$PG_IMAGE" >/dev/null
 for _ in $(seq 1 30); do
   if docker exec "$PG" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
   sleep 1

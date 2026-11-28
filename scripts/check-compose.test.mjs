@@ -18,3 +18,16 @@ test("the database volume mounts at /var/lib/postgresql (the Postgres 18 image l
   const db = compose.split(/\n {2}db:\n/)[1].split(/\n {2}\w+:\n/)[0];
   assert.match(db, /^\s+- witan-db:\/var\/lib\/postgresql$/m);
 });
+
+test("the Postgres image is pinned once, in compose.yaml, which Dependabot tracks", async () => {
+  const { readdirSync } = await import("node:fs");
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const files = [
+    ...readdirSync(`${root}scripts`).filter((f) => f.endsWith(".sh")).map((f) => `scripts/${f}`),
+    "packages/server/test/helpers/db.ts",
+  ];
+  for (const f of files) {
+    assert.doesNotMatch(readFileSync(`${root}${f}`, "utf8"), /pgvector\/pgvector:\d/, `${f} must read the image from compose.yaml`);
+  }
+  assert.match(compose, /^\s+image: pgvector\/pgvector:\d[^\s]*$/m);
+});
