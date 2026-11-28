@@ -15,9 +15,11 @@ Design phase. No code yet. Research, decisions and the board live in `.agent-wor
 
 ## Team
 
-The standard agent team (see the `agent-workspace` skill) plus two project agents in `.claude/agents/`:
+The standard agent team (see the `agent-workspace` skill) plus four project agents in `.claude/agents/`:
 - **Ada** (`spec-author`): writes the spec and schemas.
 - **Kai** (`authz-architect`): principal and permission model, threat model, conformance tests; reviews every spec section touching access, identity, provenance or erasure.
+- **Cass** (`crypto-architect`): encryption at rest, key management, crypto-shredding for erasure, operator-access design for hosting; reviews sections touching storage, erasure or hosting.
+- **Mira** (`brand-strategist`): positioning, naming, README and landing copy, quickstart and demo path, launch plan. Never publishes.
 
 ## Writing rules
 
