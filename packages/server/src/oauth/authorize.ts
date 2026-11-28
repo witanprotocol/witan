@@ -9,6 +9,7 @@ import { csrfOk, issueCsrf } from "../web/signin.js";
 import { esc, page, sendHtml } from "../web/layout.js";
 import { resolveClient, UnknownClient, type Client } from "./clients.js";
 import type { CimdDeps } from "./cimd.js";
+import { matchRedirectUri } from "./redirect.js";
 import { hashSecret, newSecret } from "./refresh.js";
 import { issuerOf, resourceOf } from "./tokens.js";
 
@@ -28,6 +29,8 @@ type Params = Record<string, string | undefined>;
 interface Valid {
   client: Client;
   redirectUri: string;
+  /** The redirect URI is an http loopback URI: the client is A3 (REQ-PRIN-012, 013). */
+  loopback: boolean;
   challenge: string;
   state: string | undefined;
   resource: string;
@@ -73,7 +76,8 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
         page: `This application asks to authenticate with ${client.tokenEndpointAuthMethod}, which this server does not support yet. It cannot connect.`,
       };
     }
-    if (!client.redirectUris.includes(redirectUri)) return { ok: false, page: "The redirect address is not registered for this application." };
+    const match = matchRedirectUri(client.redirectUris, redirectUri);
+    if (!match.ok) return { ok: false, page: "The redirect address is not registered for this application." };
     const state = str(p["state"]);
     const back = (error: string) => ({ ok: false as const, redirect: { redirectUri, state, error } });
     if (p["response_type"] !== "code") return back("unsupported_response_type");
@@ -81,7 +85,7 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     if (!challenge || p["code_challenge_method"] !== "S256" || !CHALLENGE.test(challenge)) return back("invalid_request");
     const resource = str(p["resource"]) ?? resourceOf(cfg);
     if (resource !== resourceOf(cfg)) return back("invalid_target");
-    return { ok: true, v: { client, redirectUri, challenge, state, resource } };
+    return { ok: true, v: { client, redirectUri, loopback: match.loopback, challenge, state, resource } };
   }
 
   app.get("/authorize", async (req, reply) => {
@@ -99,8 +103,11 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
       value === undefined ? "" : `<input type="hidden" name="${name}" value="${esc(value)}">\n`;
     const redirectHost = new URL(redirectUri).host || new URL(redirectUri).protocol;
     const formAction = /^https?:$/.test(new URL(redirectUri).protocol) ? new URL(redirectUri).origin : new URL(redirectUri).protocol;
+    const a3Warning = r.v.loopback
+      ? `<p class="warning" role="note" data-warning="a3"><strong>This application runs on your own computer.</strong> Another program on this computer could pretend to be it and receive the access you approve. Approve only if you just started this sign-in yourself. It begins with the least access, your private notes only, until an administrator grants more.</p>\n`
+      : "";
     const body = `<h1>Allow ${esc(client.name)}?</h1>
-<p><strong>${esc(client.name)}</strong> ${client.host ? `(client document at <strong>${esc(client.host)}</strong>)` : "(registered with this server)"} asks to connect to your Witan brain. After approval it returns to <strong>${esc(redirectHost)}</strong>.</p>
+${a3Warning}<p><strong>${esc(client.name)}</strong> ${client.host ? `(client document at <strong>${esc(client.host)}</strong>)` : "(registered with this server)"} asks to connect to your Witan brain. After approval it returns to <strong>${esc(redirectHost)}</strong>.</p>
 <p>This application will act as you. It gets only the access an administrator has granted it in your organisation; approving does not widen that.</p>
 <form method="post" action="/authorize">
 <input type="hidden" name="csrf" value="${esc(csrf)}">
