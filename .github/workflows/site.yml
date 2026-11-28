@@ -1,0 +1,57 @@
+name: site
+
+# Preview channel for pull requests, live deploy on push to main.
+# Skips cleanly while the FIREBASE_SERVICE_ACCOUNT_WITANPROTOCOL secret is not set.
+
+on:
+  pull_request:
+    paths:
+      - "site/**"
+      - "firebase.json"
+      - ".firebaserc"
+      - ".github/workflows/site.yml"
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "firebase.json"
+      - ".firebaserc"
+      - ".github/workflows/site.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HAS_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WITANPROTOCOL != '' }}
+    steps:
+      - name: Note missing secret
+        if: env.HAS_SECRET != 'true'
+        run: echo "FIREBASE_SERVICE_ACCOUNT_WITANPROTOCOL is not set; skipping deploy."
+
+      - uses: actions/checkout@v4
+        if: env.HAS_SECRET == 'true'
+
+      - name: Deploy preview channel
+        if: env.HAS_SECRET == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WITANPROTOCOL }}
+          projectId: witanprotocol
+          expires: 14d
+
+      - name: Deploy live
+        if: env.HAS_SECRET == 'true' && github.event_name == 'push'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WITANPROTOCOL }}
+          projectId: witanprotocol
+          channelId: live
