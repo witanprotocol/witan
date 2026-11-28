@@ -7,8 +7,8 @@ import { registerTestSeam } from "./index.js";
 
 async function main(): Promise<void> {
   const clock = new OffsetClock();
-  const { cfg, app, pool } = await createServer(process.env, clock);
-  registerTestSeam(app, { pool, clock, env: process.env["WITAN_ENV"] });
+  const { cfg, app, pool, sessions } = await createServer(process.env, clock);
+  registerTestSeam(app, { pool, clock, env: process.env["WITAN_ENV"], sessions });
   await app.listen({ port: cfg.port, host: "0.0.0.0" });
 }
 

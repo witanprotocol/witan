@@ -34,10 +34,12 @@ export const FIXTURE_DIRECTORY: DirectoryFixture = {
   users: [
     { username: "alice", password: pw("alice"), groups: ["G-fin"] },
     { username: "bob", password: pw("bob"), groups: ["G-sales"] },
-    { username: "carol", password: pw("carol"), groups: ["G-fin"], steward: "S-fin" },
+    { username: "carol", password: pw("carol"), groups: ["G-fin"] },
     { username: "dave", password: pw("dave"), groups: [], admin: true },
     { username: "erin", password: pw("erin"), groups: [] },
-    { username: "frank", password: pw("frank"), groups: ["G-sales"], steward: "S-sales" },
+    { username: "frank", password: pw("frank"), groups: ["G-sales"] },
+    // carol and frank are stewards of S-fin and S-sales once scopes exist; the seam refuses `steward` until then
+    // rather than drop the role silently, so the fixture leaves it out.
     // gina (member of G-fin-sub, nested inside G-fin) returns with nested groups. The seam refuses `parent`
     // until they exist, so the fixture leaves her out rather than flatten her silently.
   ],

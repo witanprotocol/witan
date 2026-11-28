@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Fastify from "fastify";
+import { createSessions } from "../src/auth/sessions.js";
 import { OffsetClock } from "../src/clock.js";
 import { BuiltinDirectory } from "../src/directory/builtin.js";
 import { registerTestSeam, SeamRefused } from "../src/test-seam/index.js";
@@ -27,7 +28,7 @@ describe("test seam", () => {
   function build(env: string | undefined) {
     const app = Fastify();
     const clock = new OffsetClock();
-    registerTestSeam(app, { pool: db.pool, clock, env });
+    registerTestSeam(app, { pool: db.pool, clock, env, sessions: createSessions(db.pool, clock) });
     return { app, clock };
   }
 
@@ -81,5 +82,92 @@ describe("test seam", () => {
     expect(Math.abs(clock.now().getTime() - at.getTime())).toBeLessThan(2000);
     const bad = await app.inject({ method: "POST", url: "/__test/clock", payload: { at: "yesterday-ish" } });
     expect(bad.statusCode).toBe(400);
+  });
+
+  it("seed-directory refuses a steward until stewards exist, and changes nothing", async () => {
+    const { app } = build("test");
+    await app.inject({ method: "POST", url: "/__test/seed-directory", payload: body });
+    const res = await app.inject({
+      method: "POST",
+      url: "/__test/seed-directory",
+      payload: { ...body, users: [{ ...body.users[0], steward: "S-fin" }] },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: "stewards_unsupported" });
+    expect((await db.pool.query("select count(*)::int as n from users")).rows[0].n).toBe(2);
+  });
+
+  describe("single changes without reseeding (fix round 2, item 13)", () => {
+    type App = ReturnType<typeof build>["app"];
+    const post = (app: App, url: string, payload?: object) =>
+      app.inject({ method: "POST", url, ...(payload === undefined ? {} : { payload }) });
+    const del = (app: App, url: string) => app.inject({ method: "DELETE", url });
+    const seeded = async () => {
+      const { app } = build("test");
+      await post(app, "/__test/seed-directory", body);
+      return { app };
+    };
+    const facts = async (username: string) => {
+      const dir = new BuiltinDirectory(db.pool);
+      const h = await dir.authenticate(username, `${username}-test-password`);
+      return h ? dir.facts(h) : null;
+    };
+
+    it("creates a user without touching the others, and refuses a duplicate or an unknown group", async () => {
+      const { app } = await seeded();
+      const user = { username: "erin", password: "erin-test-password", groups: ["G-fin"] };
+      expect((await post(app, "/__test/users", user)).statusCode).toBe(204);
+      expect((await facts("erin"))?.groupIds).toHaveLength(1);
+      expect((await facts("alice"))?.status).toBe("active");
+      expect((await post(app, "/__test/users", user)).statusCode).toBe(409);
+      expect((await post(app, "/__test/users", { ...user, username: "x", groups: ["nope"] })).statusCode).toBe(400);
+      expect((await post(app, "/__test/users", { ...user, username: "y", steward: "S" })).statusCode).toBe(400);
+      expect((await db.pool.query("select count(*)::int as n from users")).rows[0].n).toBe(3);
+    });
+
+    it("deletes a user and leaves the others", async () => {
+      const { app } = await seeded();
+      expect((await del(app, "/__test/users/alice")).statusCode).toBe(204);
+      expect(await facts("alice")).toBeNull();
+      expect((await facts("dave"))?.status).toBe("active");
+      expect((await del(app, "/__test/users/alice")).statusCode).toBe(404);
+    });
+
+    it("disables a user", async () => {
+      const { app } = await seeded();
+      expect((await post(app, "/__test/users/alice/disable")).statusCode).toBe(204);
+      const { rows } = await db.pool.query("select status from users where username = 'alice'");
+      expect(rows[0].status).toBe("disabled");
+      expect((await facts("dave"))?.status).toBe("active");
+      expect((await post(app, "/__test/users/nobody/disable")).statusCode).toBe(404);
+    });
+
+    it("adds and removes a group member", async () => {
+      const { app } = await seeded();
+      expect((await post(app, "/__test/groups/G-fin-sub/members", { username: "alice" })).statusCode).toBe(204);
+      expect((await facts("alice"))?.groupIds).toHaveLength(2);
+      expect((await del(app, "/__test/groups/G-fin/members/alice")).statusCode).toBe(204);
+      expect((await facts("alice"))?.groupIds).toHaveLength(1);
+      expect((await post(app, "/__test/groups/nope/members", { username: "alice" })).statusCode).toBe(404);
+      expect((await post(app, "/__test/groups/G-fin/members", { username: "nobody" })).statusCode).toBe(404);
+    });
+
+    it("revokes the sessions of one user only", async () => {
+      const { app } = await seeded();
+      const people = await db.pool.query<{ id: string; username: string }>("select person_id as id, username from users");
+      const id = (u: string) => people.rows.find((r) => r.username === u)?.id;
+      for (const u of ["alice", "dave"]) {
+        await db.pool.query("insert into page_sessions (token_hash, person_id, created_at) values ($1, $2, now())", [`h-${u}`, id(u)]);
+      }
+      expect((await post(app, "/__test/users/alice/revoke-sessions")).statusCode).toBe(204);
+      const { rows } = await db.pool.query<{ token_hash: string; revoked_at: Date | null }>(
+        "select token_hash, revoked_at from page_sessions where token_hash like 'h-%' order by token_hash",
+      );
+      expect(rows.map((r) => [r.token_hash, r.revoked_at !== null])).toEqual([
+        ["h-alice", true],
+        ["h-dave", false],
+      ]);
+      expect((await post(app, "/__test/users/nobody/revoke-sessions")).statusCode).toBe(404);
+    });
   });
 });
