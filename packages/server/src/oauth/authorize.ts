@@ -22,6 +22,7 @@ export interface AuthorizeDeps {
 }
 
 const CODE_LIFETIME_MS = 60_000;
+const CONSENT_LIFETIME_MS = 10 * 60_000;
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 
 type Params = Record<string, string | undefined>;
@@ -34,6 +35,11 @@ interface Valid {
   challenge: string;
   state: string | undefined;
   resource: string;
+}
+
+/** Identifies the request the user is shown, so an approval cannot be applied to a different one. */
+function requestHash(v: Valid): string {
+  return hashSecret(JSON.stringify([v.client.clientId, v.redirectUri, v.challenge, v.state ?? "", v.resource]));
 }
 
 function str(v: unknown): string | undefined {
@@ -99,6 +105,11 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
     const { client, redirectUri } = r.v;
     const csrf = issueCsrf(reply);
+    const nonce = newSecret();
+    await pool.query(
+      "insert into oauth_consents (nonce_hash, page_session_id, request_hash, expires_at) values ($1, $2, $3, $4)",
+      [hashSecret(nonce), session.id, requestHash(r.v), new Date(clock.now().getTime() + CONSENT_LIFETIME_MS)],
+    );
     const hidden = (name: string, value: string | undefined) =>
       value === undefined ? "" : `<input type="hidden" name="${name}" value="${esc(value)}">\n`;
     const redirectHost = new URL(redirectUri).host || new URL(redirectUri).protocol;
@@ -111,6 +122,7 @@ ${a3Warning}<p><strong>${esc(client.name)}</strong> ${client.host ? `(client doc
 <p>This application will act as you. It gets only the access an administrator has granted it in your organisation; approving does not widen that.</p>
 <form method="post" action="/authorize">
 <input type="hidden" name="csrf" value="${esc(csrf)}">
+<input type="hidden" name="consent" value="${esc(nonce)}">
 ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${hidden("code_challenge", r.v.challenge)}${hidden("code_challenge_method", "S256")}${hidden("state", r.v.state)}${hidden("resource", r.v.resource)}${hidden("response_type", "code")}<button type="submit" name="decision" value="approve">Approve</button>
 <button type="submit" name="decision" value="deny">Cancel</button>
 </form>`;
@@ -126,6 +138,18 @@ ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${h
     if (!r.ok) {
       if ("page" in r) return errorPage(reply, r.page);
       return redirectBack(reply, 303, r.redirect, { error: r.redirect.error });
+    }
+    // The nonce was issued to this page session for exactly this request, and works once.
+    const nonce = str(body["consent"]);
+    const used = nonce
+      ? await pool.query(
+          `update oauth_consents set used_at = $4
+            where nonce_hash = $1 and page_session_id = $2 and request_hash = $3 and used_at is null and expires_at > $4`,
+          [hashSecret(nonce), session.id, requestHash(r.v), clock.now()],
+        )
+      : null;
+    if (used?.rowCount !== 1) {
+      return errorPage(reply, "This approval request is no longer valid. Start again from the application.");
     }
     if (body["decision"] !== "approve") return redirectBack(reply, 303, r.v, { error: "access_denied" });
     const code = newSecret();
