@@ -87,7 +87,7 @@ The principal and permission model (who may see, propose, steward and administer
 
 **REQ-CORE-005.** Conformance is judged only on behaviour observable at the interfaces this specification defines (MCP messages, the approval page, admin operations). A server MAY use any storage, index or authorisation engine that meets these requirements.
 
-**REQ-CORE-006.** A brain holds the knowledge of exactly one organisation in version 0.1. Every item carries the deployment's organisation identifier in `org_id`, and the server MUST NOT return an item whose `org_id` differs from it.
+**REQ-CORE-006.** A brain holds the knowledge of exactly one organisation in version 0.1. Every item carries the deployment's organisation identifier in `org_id`, and the server MUST NOT return an item whose `org_id` differs from it. The server MUST generate the organisation identifier once per deployment, at first-run setup, from a cryptographically secure random source with the same entropy as item and scope ids (at least 122 random bits, REQ-ITEM-003). It MUST NOT be a constant, a counter or a value derived from a name, and it MUST NOT change for the life of the deployment.
 
 **REQ-CORE-007.** Where this specification requires an access decision and the decision cannot be made (an error, a timeout, an unreachable directory or group check, an unknown result), the server MUST treat the decision as a deny, as `spec/security/access-model.md` also requires of its decision point. Retrieval-specific behaviour is in `REQ-RET-004`.
 
