@@ -348,7 +348,7 @@ Informative: the erasure bound is a data-loss trade-off. If every keyring backup
 | What is encrypted, transit | REQ-CRYPT-010 to 027, 070 to 082 | TC-CRYPT-001 to 003, 011, 014, 015, 017, 023 |
 | Key hierarchy, rotation, provider interface | REQ-CRYPT-030 to 046 | TC-CRYPT-008 to 010, 016, 024 |
 | Crypto-shredding | REQ-CRYPT-050 to 063 | TC-CRYPT-004, 005, 012, 022, 025 |
-| Operator access and key ownership modes | `operator-access.md` REQ-CRYPT-090 to 097, 100 to 109 | TC-CRYPT-009, 018 to 021 |
+| Operator access and key ownership modes | `operator-access.md` REQ-CRYPT-090 to 097, 100 to 110 | TC-CRYPT-009, 018 to 021 |
 | Integrity | REQ-CRYPT-002, 022, 071 | TC-CRYPT-006, 007, 013 |
 
 v0.1 release gate: TC-CRYPT-004, 005, 006, 011 and 012 (`open-questions.md` C7).

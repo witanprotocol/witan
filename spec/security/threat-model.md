@@ -126,7 +126,8 @@ Each abuse case lists the actor, the path, the mitigation and the tests.
 | AB39 | A writer keeps a private note from a group item, the group steward deletes the item, and the writer proposes the note into the org or another group. | SEC-036, SEC-037; WRT-037 | TC-POIS-036, 037, 039 |
 | AB40 | A token or metadata invents extra OAuth scopes (for example a confidential scope name or `admin`) that a client requests to widen access or that leak scope names. | SEC-007, SEC-058, AUTHZ-035 | TC-AUTH-025 |
 | AB41 | Content derived from an item that was itself declassified from a group comes back through restore or proposal after the group steward deleted the original, because only the direct (compatible) intermediate is checked. | SEC-037, SEC-053, SEC-059; WRT-037, WRT-061 | TC-POIS-040, 041 |
-| AB42 | T6 guesses a built-in password online, or fails 100 times on purpose to lock out the sole admin, possibly rotating `X-Forwarded-For` to evade the per-source limit or timing responses to find valid account names. | SEC-017, SEC-062, SEC-063 | TC-AUTH-030, 031 |
+| AB42 | T6 guesses a built-in password online, or fails 100 times on purpose to lock out the sole admin, possibly rotating `X-Forwarded-For` to evade the per-source limit or timing responses to find valid account names, or asks the operator's support to re-enable the account for another run. | SEC-017, SEC-062, SEC-063, SEC-064, CRYPT-110 | TC-AUTH-030, 031 |
+| AB43 | T9, or an attacker holding the operator's support tooling, uses a re-enable or another support action to let someone in: enrols an authenticator on an admin, changes their recovery address, adds a membership or issues a session, then signs in and grants scopes. | SEC-062 item 4, CRYPT-097, CRYPT-110 | TC-AUTH-030 (g); operational parts by operations review (`crypto/operator-access.md` section 5.5) |
 
 ## 7. Residual risk (v0.1)
 

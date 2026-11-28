@@ -54,9 +54,14 @@ Things a customer should know about O2 with Azure Key Vault:
 3. be recorded (who, when, why, which systems, session log) in a log the requester and approver cannot rewrite;
 4. be disclosed to the customer in writing with the reason, as follows:
    - in bring-your-own-key and O6 deployments, approved by the customer per event before it starts;
-   - in provider-managed deployments, by default notified to the customer before it starts, or within 24 hours of its start when an ongoing incident leaves no time. We MUST offer the customer, at onboarding, approval per event instead of notification; a customer who chooses it gets the same rule as bring your own key. The customer's choice MUST be recorded in the written disclosure of REQ-CRYPT-095, and MAY be changed later in writing.
+   - in provider-managed deployments, by default notified to the customer before it starts, or within 24 hours of its start when an ongoing incident leaves no time. We MUST offer the customer, at onboarding, approval per event instead of notification; a customer who chooses it gets the same rule as bring your own key. The customer's choice MUST be recorded in the written disclosure of REQ-CRYPT-095, and MAY be changed later in writing;
+   - in every mode, whatever the customer chose above, a session in which we change an account's authenticators, contact or recovery address, roles or group membership, approved by the customer in writing per event before it starts (REQ-CRYPT-110). Notification after the fact is too late for an account takeover.
 
 Informative: under approval per event, a customer who cannot be reached delays every break-glass session. Incident actions that need no access to data, keys or containers (for example stopping the brain or cutting its network access) stay available without approval. Under notification, the customer learns of every session but cannot stop one in advance; the log of item 3, the key service log (REQ-CRYPT-103) and the 4-hour limit of item 2 are what bound it.
+
+**REQ-CRYPT-110.** In a deployment we operate, re-enabling password sign-in for an account (REQ-SEC-062 item 4) MUST be done only on a request from a customer contact named in the written disclosure of REQ-CRYPT-095 and verified outside the brain, MUST NOT be started by us without such a request, and MUST use a tool that can do nothing but clear the disable for the named account. It MUST NOT be done through a shell or exec session on the brain's hosts, containers or volumes; such a session is break-glass (REQ-CRYPT-097). The tool MUST record each use, with the engineer's identity and the request reference, in our operations log and in the org's audit log. Any change to an account's authenticators, contact or recovery address, roles or group membership made by us MUST have the customer's written approval per event before it starts, in every key ownership mode.
+
+Informative: clearing the disable touches no item, key, keyring or KEK, so the tool of REQ-CRYPT-110 is not break-glass and needs no entry under REQ-CRYPT-103. It runs on an authenticated operator channel (for example a signed CI job or an internal endpoint on a management network), never on the brain's public listener. Hosted onboarding should steer each org towards a second admin and a passkey on every admin, so that this tool is rarely needed.
 
 ## 5. Key ownership modes
 
@@ -106,7 +111,7 @@ The reverse switch, from bring your own key to provider-managed, follows the sam
 
 ### 5.5 What is verified where
 
-Conformance cases TC-CRYPT-018 to 021 test what a running system shows (non-exportable keys, per-deployment isolation, mode switch without migration, matching key-use logs). The two-person rule, notification, disclosure and end-of-contract destruction are operating procedures; they are verified by an operations review against REQ-CRYPT-092, 095, 097, 101 items 3 to 6, 104 and 109, not by the conformance suite. The 30-day cap on the erasure bound in deployments we operate (REQ-CRYPT-061 item 2) is tested by TC-CRYPT-025.
+Conformance cases TC-CRYPT-018 to 021 test what a running system shows (non-exportable keys, per-deployment isolation, mode switch without migration, matching key-use logs). The two-person rule, notification, disclosure and end-of-contract destruction are operating procedures; they are verified by an operations review against REQ-CRYPT-092, 095, 097, 101 items 3 to 6, 104, 109 and 110, not by the conformance suite. The 30-day cap on the erasure bound in deployments we operate (REQ-CRYPT-061 item 2) is tested by TC-CRYPT-025.
 
 ## Sources
 
