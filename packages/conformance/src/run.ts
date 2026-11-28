@@ -20,8 +20,21 @@ describe("adapter smoke (slice 1)", () => {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
         authorization: `Bearer ${t.access_token}`,
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "tools/list",
       },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { name: "witan-conformance", version: "0" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      }),
     });
     expect(res.status).toBe(200);
     expect(((await res.json()) as { result: { tools: unknown[] } }).result.tools).toEqual([]);

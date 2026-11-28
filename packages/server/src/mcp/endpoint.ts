@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import type { FastifyInstance } from "fastify";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { Readable } from "node:stream";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import type { Config } from "../config.js";
 import type { Directory } from "../directory/types.js";
 import type { OAuthStore } from "../oauth/refresh.js";
@@ -17,26 +17,37 @@ export interface McpDeps {
   store: OAuthStore;
 }
 
-/** Stateless Streamable HTTP at /mcp. Slice 1 registers no tools. */
+/** The web-standard request the SDK handler serves, rebuilt from the already-verified Fastify request. */
+function toWebRequest(req: FastifyRequest, cfg: Config): Request {
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(req.headers)) {
+    if (typeof v === "string") headers.set(k, v);
+    else if (Array.isArray(v)) for (const item of v) headers.append(k, item);
+  }
+  return new Request(new URL("/mcp", cfg.publicBaseUrl), { method: "POST", headers, body: JSON.stringify(req.body ?? null) });
+}
+
+/**
+ * Stateless MCP at /mcp, served by the official SDK (`@modelcontextprotocol/server`): 2026-07-28 per-request
+ * envelope and `server/discover`, with the SDK's stateless legacy fallback for older clients. Slice 1 registers no tools.
+ */
 export function mountMcp(app: FastifyInstance, deps: McpDeps): void {
   const guard = requireToken(deps.cfg, deps.tokens, deps.directory, deps.store);
+  // A fresh server instance per request: no session state to leak between principals.
+  const handler = createMcpHandler(() => new McpServer({ name: "witan", version: "0.0.0" }, { capabilities: { tools: {} } }));
+  app.addHook("onClose", async () => {
+    await handler.close();
+  });
 
-  app.post("/mcp", { onRequest: guard }, async (req, reply) => {
-    const server = new Server({ name: "witan", version: "0.0.0" }, { capabilities: { tools: {} } });
-    server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [] }));
-    // A fresh transport per request: no session state to leak between principals.
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    reply.hijack();
-    reply.raw.on("close", () => {
-      void transport.close();
-      void server.close();
-    });
-    await server.connect(transport);
-    await transport.handleRequest(req.raw, reply.raw, req.body);
+  app.post("/mcp", { onRequest: guard }, async (req: FastifyRequest, reply: FastifyReply) => {
+    const res = await handler.fetch(toWebRequest(req, deps.cfg), { parsedBody: req.body });
+    reply.code(res.status);
+    res.headers.forEach((value, key) => void reply.header(key, value));
+    return reply.send(res.body ? Readable.fromWeb(res.body as NodeReadableStream) : undefined);
   });
 
   const notAllowed = { onRequest: guard };
-  const refuse = async (_req: unknown, reply: import("fastify").FastifyReply) =>
+  const refuse = async (_req: unknown, reply: FastifyReply) =>
     reply.code(405).header("allow", "POST").send({ error: "method_not_allowed" });
   app.get("/mcp", notAllowed, refuse);
   app.delete("/mcp", notAllowed, refuse);

@@ -40,6 +40,12 @@ describe("MCP endpoint behind the token check", () => {
     clientInfo: { name: "t", version: "0" },
   });
 
+  /** The legacy (2025-era) fallback answers over SSE: read the JSON-RPC message from the `data:` line. */
+  const rpcJson = (res: { body: string }) => {
+    const data = res.body.split("\n").find((l) => l.startsWith("data:"));
+    return JSON.parse(data ? data.slice(5) : res.body);
+  };
+
   function post(body: unknown, token?: string) {
     return env.app.inject({
       method: "POST",
@@ -130,17 +136,17 @@ describe("MCP endpoint behind the token check", () => {
     const tok = await fullFlow(env);
     const init = await post(INIT, tok.access_token);
     expect(init.statusCode).toBe(200);
-    expect(init.json().result.serverInfo.name).toBe("witan");
+    expect(rpcJson(init).result.serverInfo.name).toBe("witan");
     const list = await post(rpc("tools/list", 2), tok.access_token);
     expect(list.statusCode).toBe(200);
-    expect(list.json().result.tools).toEqual([]);
+    expect(rpcJson(list).result.tools).toEqual([]);
   });
 
   it("a tool call is refused as an unknown tool, never executed", async () => {
     const tok = await fullFlow(env);
     const res = await post(rpc("tools/call", 3, { name: "brain_get", arguments: {} }), tok.access_token);
-    expect(res.json().error).toBeDefined();
-    expect(res.json().result).toBeUndefined();
+    expect(rpcJson(res).error).toBeDefined();
+    expect(rpcJson(res).result).toBeUndefined();
   });
 
   it("GET and DELETE on /mcp are 405 (stateless, no server stream)", async () => {

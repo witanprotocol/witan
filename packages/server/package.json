@@ -21,7 +21,7 @@
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
     "@fastify/formbody": "^9.0.2",
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/server": "2.4.0",
     "@node-rs/argon2": "^2.2.2",
     "fastify": "^5.12.8",
     "jose": "^6.2.18",
