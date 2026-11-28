@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_search.input.schema.json",
+  "$id": "https://witanprotocol.dev/schemas/0.1/tools/brain_search.input.schema.json",
   "title": "brain_search input",
   "description": "Search knowledge the caller may see: published items in the caller's scopes, plus the caller's own private and pending items.",
   "type": "object",

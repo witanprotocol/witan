@@ -1,7 +1,7 @@
-# BrainProtocol v0.1: principal and permission model
+# Witan Protocol v0.1: principal and permission model
 
-Status: first draft (BP-5), 2026-11-28. Normative unless marked informative.
-Owner: authz-architect. Companion files: `threat-model.md`, `conformance-cases.md`, `open-questions.md`.
+Status: draft, 2026-11-28. Normative unless marked informative.
+Owner: authz-architect. Companion files: `threat-model.md`, `conformance-cases.md`, `open-questions.md`, and the encryption design in `crypto/`.
 
 ## 0. Conventions
 
@@ -9,70 +9,79 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 
 Requirement IDs in this file use three prefixes:
 
-- `BP-PRIN-nnn`: principals and how they are identified.
-- `BP-AUTHZ-nnn`: permission model, evaluation and non-disclosure.
-- `BP-SEC-nnn`: sign-in, tokens, freshness, write lifecycle security, erasure.
+- `REQ-PRIN-nnn`: principals and how they are identified.
+- `REQ-AUTHZ-nnn`: permission model, evaluation and non-disclosure.
+- `REQ-SEC-nnn`: sign-in, tokens, freshness, write lifecycle security, erasure.
 
-A requirement tagged **[pending Qn]** follows a recommendation in `open-questions.md` that the project owner has not yet ruled on. It is written as recommended so that tests can be drafted, and it changes if the ruling differs.
+IDs are stable: a requirement keeps its number when text around it changes, so new requirements may appear out of numeric order.
 
-This file depends on the core specification (item model, write flow, retrieval, erasure sections). Where it names an item field or state (for example `status`, `scope`, `supersedes`, `sources`), the core specification defines the field; this file defines who may see or change it.
+A requirement tagged **[pending Qn]** follows a recommendation in `open-questions.md` that the project owner has not yet ruled on. It is written as recommended so that tests can be drafted, and it changes if the ruling differs. Questions already ruled are marked resolved there.
+
+This file depends on the core specification (`spec/item-model.md`, `spec/write-approval.md`, `spec/tools.md`, `spec/retrieval.md`, `spec/provenance.md`, `spec/erasure.md`). Where it names an item field or state (for example `status`, `scope`, `supersedes`, `sources`, `provenance.writer`), the core specification defines the field; this file defines who may see or change it. Lifecycle states are named, not numbered, so the core specification's transition table stays the single list of transitions.
 
 ### 0.1 The overriding rule
 
-**BP-AUTHZ-001.** A server MUST NOT disclose any item, or any part of an item, to a principal that this model does not permit to read it. When any input to an access decision is missing, unknown, stale, malformed or errors, the decision MUST be deny. No configuration option MAY change this.
+**REQ-AUTHZ-001.** A server MUST NOT disclose any item, or any part of an item, to a principal that this model does not permit to read it. When any input to an access decision is missing, unknown, stale, malformed or errors, the decision MUST be deny. No configuration option MAY change this.
 
-Every other requirement in this file is a consequence of BP-AUTHZ-001. When two requirements appear to conflict, the reading that discloses less wins.
+Every other requirement in this file is a consequence of REQ-AUTHZ-001. When two requirements appear to conflict, the reading that discloses less wins.
 
 ## 1. Terms
 
-- **Server**: a BrainProtocol server. It contains a resource server (the MCP endpoint), an authorization server (the brain's own OAuth front door), a policy decision point (PDP), the item store and search index, the approval page and the admin page.
+- **Server**: a Witan server. It contains a resource server (the MCP endpoint), an authorization server (the brain's own OAuth front door), a policy decision point (PDP), the item store, keyring and search projection (`crypto/key-management.md`), the approval page and the admin page.
 - **Org**: the organisation a deployment serves. v0.1 has one org per deployment.
 - **User**: a human with an account in the org's directory (built-in or enterprise identity provider).
+- **Person handle**: the random identifier the server assigns to a user at first sign-in and uses for that user in every record (REQ-PRIN-003).
 - **Group**: a set of users, defined in the directory.
 - **Scope**: a visibility container defined in the brain: the `private` scope of each user, zero or more group scopes, and one org scope.
+- **Version**: one stored version of an item, with its own status. The core specification calls it an item version; this file says "item" where the difference does not matter.
+- **Writer**: the human in `provenance.writer` of a version.
+- **Owner**: a term only, not a field. The owner of a version in a private scope (status `private`, `pending`, or a `superseded` private draft) is its writer.
 - **Agent**: the OAuth client a request comes through (Claude, ChatGPT, a custom app).
 - **Steward**: a user assigned by an admin to approve items into one scope.
 - **Admin**: a user who manages scopes, stewards and agent grants.
 - **Request context**: the pair (user, agent) plus org, session and token facts, derived only from a verified token.
 - **Effective permission**: what the user may do AND what the agent is granted, minus any explicit deny.
+- **Readable set**: the versions some principal could read under this model at a given moment. A version **leaves the readable set** when it is erased, withheld, or rolled back.
 
 ## 2. Principals
 
 ### 2.1 Org
 
-**BP-PRIN-001.** Every principal, scope, item, grant and token MUST carry the identifier of exactly one org. The server MUST reject any token, item reference or grant whose org identifier differs from the deployment's org.
+**REQ-PRIN-001.** Every principal, scope, item, grant and token MUST carry the identifier of exactly one org. The server MUST reject any token, item reference or grant whose org identifier differs from the deployment's org.
 
-**BP-PRIN-002.** v0.1 deployments serve one org. A server MUST NOT accept tokens issued by another deployment's authorization server, even if both deployments use the same upstream identity provider tenant.
+**REQ-PRIN-002.** v0.1 deployments serve one org. A server MUST NOT accept tokens issued by another deployment's authorization server, even if both deployments use the same upstream identity provider tenant.
 
 ### 2.2 User
 
-**BP-PRIN-003.** A user principal identifier MUST be stable, immutable and never reassigned. It MUST be derived from the directory's immutable subject identifier:
+**REQ-PRIN-003.** A user is recognised by the directory's immutable subject identifier, used only as a lookup key:
 
 - Built-in directory: a server-generated random identifier created with the account.
 - Entra ID: the pair (`tid`, `oid`) from a validated ID token. `oid` is immutable and never reused, and differs per tenant (Microsoft, ID token claims reference).
 - Other OIDC providers: the pair (`iss`, `sub`).
 
-**BP-PRIN-004.** A server MUST NOT identify, match, link or merge user principals by email address, UPN, `preferred_username`, display name or any other mutable attribute. Microsoft states that `email` and `preferred_username` are mutable and must not be used for authorization. A recycled email address MUST NOT give a new person access to a former person's items.
+The server MUST map the lookup key to a random person handle through the keyed lookup index (REQ-CRYPT-050, REQ-CRYPT-052), assigned when the user is first seen. The person handle is the user principal identifier in every record the server keeps and in every token and result it issues: provenance, history, audit, steward roles, sessions, grants and AuthZEN requests. Directory identifiers MUST NOT appear in any of these. A handle is never reassigned. After a personal-data erasure (REQ-SEC-043) the lookup entry is destroyed, so a later sign-in with the same directory subject receives a new handle and nothing of the old one.
 
-**BP-PRIN-005.** In Entra ID mode the server MUST accept users only from the configured tenant. It MUST validate that the ID token's `tid` equals the configured tenant ID and MUST NOT use the `common` or `organizations` endpoints for sign-in.
+**REQ-PRIN-004.** A server MUST NOT identify, match, link or merge user principals by email address, UPN, `preferred_username`, display name or any other mutable attribute. Microsoft states that `email` and `preferred_username` are mutable and must not be used for authorization. A recycled email address MUST NOT give a new person access to a former person's items.
 
-**BP-PRIN-006.** Guest accounts (Entra `userType` Guest, or users whose home tenant differs from the configured tenant) MUST be denied by default. An admin MAY admit guests explicitly. An admitted guest is a user like any other and gets no access through their home tenant.
+**REQ-PRIN-005.** In Entra ID mode the server MUST accept users only from the configured tenant. It MUST validate that the ID token's `tid` equals the configured tenant ID and MUST NOT use the `common` or `organizations` endpoints for sign-in.
+
+**REQ-PRIN-006.** Guest accounts (Entra `userType` Guest, or users whose home tenant differs from the configured tenant) MUST be denied by default. An admin MAY admit guests explicitly. An admitted guest is a user like any other and gets no access through their home tenant.
 
 ### 2.3 Group and scope
 
-**BP-PRIN-007.** Scopes are brain objects. A group scope MUST be defined by an admin in the brain and mapped to one or more directory groups. A directory group that is not mapped to a scope grants nothing.
+**REQ-PRIN-007.** Scopes are brain objects. A group scope MUST be defined by an admin in the brain and mapped to one or more directory groups. A directory group that is not mapped to a scope grants nothing.
 
-**BP-PRIN-008.** A user is a member of a group scope if the directory reports them as a transitive member of at least one of the scope's mapped groups at the most recent successful freshness check (section 4). A user is a member of the org scope if they are an active, admitted user of the org. Each user is the only member of their own private scope.
+**REQ-PRIN-008.** A user is a member of a group scope if the directory reports them as a transitive member of at least one of the scope's mapped groups at the most recent successful freshness check (section 3.3). A user is a member of the org scope if they are an active, admitted user of the org. Each user is the only member of their own private scope.
 
-**BP-PRIN-009.** A scope with no mapped groups, or whose mapped groups the server cannot resolve, MUST have no members.
+**REQ-PRIN-009.** A scope with no mapped groups, or whose mapped groups the server cannot resolve, MUST have no members.
 
 ### 2.4 Agent
 
-**BP-PRIN-010.** The agent principal of a request MUST be the OAuth client identifier recorded in the access token by the brain's authorization server at issuance. It MUST NOT be taken from any request field, header, MCP `_meta` value (including `clientInfo`), tool argument or user-agent string.
+**REQ-PRIN-010.** The agent principal of a request MUST be the OAuth client identifier recorded in the access token by the brain's authorization server at issuance. It MUST NOT be taken from any request field, header, MCP `_meta` value (including `clientInfo`), tool argument or user-agent string.
 
-**BP-PRIN-011.** The server MUST keep an agent registry. Each entry records: client identifier, registration kind (pre-registered, client ID metadata document, dynamic registration), client authentication method, redirect URI hosts, assurance level, status (`new`, `approved`, `blocked`), first-seen time and grants.
+**REQ-PRIN-011.** The server MUST keep an agent registry. Each entry records: client identifier, registration kind (pre-registered, client ID metadata document, dynamic registration), client authentication method, redirect URI hosts, assurance level, status (`new`, `approved`, `blocked`), first-seen time and grants.
 
-**BP-PRIN-012.** Assurance levels, from strongest to weakest:
+**REQ-PRIN-012.** Assurance levels, from strongest to weakest:
 
 | Level | Registration and client authentication | Why |
 |---|---|---|
@@ -81,86 +90,86 @@ Every other requirement in this file is a consequence of BP-AUTHZ-001. When two 
 | A3 | Client ID metadata document or pre-registration with loopback-only redirect URIs | Any local process can bind a loopback port and claim the identity (MCP authorization security considerations: "Client ID Metadata Documents cannot prevent localhost URL impersonation by themselves"). |
 | A4 | Dynamic client registration | Client metadata is self-asserted at registration. |
 
-**BP-PRIN-013.** Display names in client metadata are self-asserted. Wherever the server shows an agent to a human (consent page, admin page, approval page), it MUST show the client identifier's host and the redirect URI host next to any display name, and MUST show a warning for A3 and A4 clients.
+**REQ-PRIN-013.** Display names in client metadata are self-asserted. Wherever the server shows an agent to a human (consent page, admin page, approval page), it MUST show the client identifier's host and the redirect URI host next to any display name, and MUST show a warning for A3 and A4 clients.
 
-**BP-PRIN-014.** Tokens without a human user (for example the `client_credentials` grant) MUST be rejected in v0.1. Autonomous agents are out of scope. (Claude also does not support `client_credentials` for connectors.)
+**REQ-PRIN-014.** Tokens without a human user (for example the `client_credentials` grant) MUST be rejected in v0.1. Autonomous agents are out of scope. (Claude also does not support `client_credentials` for connectors.)
 
 ### 2.5 Steward
 
-**BP-PRIN-015.** A steward role is a binding (user, scope) created by an admin on the admin page. The org scope's stewards are the admins. A private scope has no steward.
+**REQ-PRIN-015.** A steward role is a binding (user, scope) created by an admin on the admin page. The org scope's stewards are the admins. A private scope has no steward.
 
-**BP-PRIN-016.** A steward role is effective only while the steward is a current member of the stewarded scope. A steward who loses membership loses the role for every purpose, without an admin action.
+**REQ-PRIN-016.** A steward role is effective only while the steward is a current member of the stewarded scope. A steward who loses membership loses the role for every purpose, without an admin action.
 
 ### 2.6 Admin
 
-**BP-PRIN-017.** Admin is an org-level role assigned in the brain (in enterprise mode it MAY be mapped to a directory group). The first admin is set at installation.
+**REQ-PRIN-017.** Admin is an org-level role assigned in the brain (in enterprise mode it MAY be mapped to a directory group). The first admin is set at installation.
 
-**BP-PRIN-018.** Admin is not a read override. An admin reads items only through the same rules as any user: membership of the item's scope, or ownership of a private item. An admin MAY see scope-level aggregates that this model explicitly allows (BP-AUTHZ-031) but never another user's private items, nor titles or content of items in scopes the admin is not a member of. v0.1 has no break-glass read.
+**REQ-PRIN-018.** Admin is not a read override. An admin reads items only through the same rules as any user: membership of the item's scope, or ownership of a private item. An admin MAY see scope-level aggregates that this model explicitly allows (REQ-AUTHZ-031) but never another user's private items, nor titles or content of items in scopes the admin is not a member of. The protocol offers no break-glass read: no role, setting or page in the product reads items outside this model. Operator access to the infrastructure of a deployment someone else runs for the org (for example an operator's two-person break-glass) is outside this model and is governed by `crypto/operator-access.md` (REQ-CRYPT-092, REQ-CRYPT-094, REQ-CRYPT-097).
 
 ### 2.7 Request context
 
-**BP-PRIN-019.** For every MCP request the server MUST build the request context only from the validated access token and server-side state keyed by it: user principal, agent principal, org, session identifier, token issue and expiry time, and the membership snapshot of the session (section 4). Any request field that names a user, group, scope membership, role, agent or org (for example `user_id`, `on_behalf_of`, `as_user`) MUST NOT change the request context. The server SHOULD reject such a request.
+**REQ-PRIN-019.** For every MCP request the server MUST build the request context only from the validated access token and server-side state keyed by it: user principal, agent principal, org, session identifier, token issue and expiry time, and the membership snapshot of the session (section 3.3). Any request field that names a user, group, scope membership, role, agent or org (for example `user_id`, `on_behalf_of`, `as_user`) MUST NOT change the request context. The server MUST reject such a request with `invalid_input` when the field is a tool argument (REQ-TOOL-006), and SHOULD reject it elsewhere.
 
-**BP-PRIN-020.** A client acts on behalf of a user only through a token whose subject is that user, issued by the brain's authorization server. In v0.1 that is the sign-in flow of section 3.1, used by stock clients and custom apps alike. RFC 8693 token exchange (section 3.6) is specified for a later version. There is no other on-behalf-of mechanism.
+**REQ-PRIN-020.** A client acts on behalf of a user only through a token whose subject is that user, issued by the brain's authorization server. In v0.1 that is the sign-in flow of section 3.1, used by stock clients and custom apps alike. RFC 8693 token exchange (section 3.6) is specified for a later version. There is no other on-behalf-of mechanism.
 
 ## 3. Sign-in and tokens
 
 ### 3.1 The brain's authorization server (front door)
 
-**BP-SEC-001.** [pending Q1] A server MUST act as the OAuth 2.1 authorization server for its own MCP endpoint and issue its own access tokens. The MCP endpoint MUST accept only tokens issued by this authorization server with an audience equal to the endpoint's canonical URI (MCP 2026-07-28 authorization, token handling; RFC 8707). Tokens issued by Entra ID, Okta or any other party MUST be rejected at the MCP endpoint (no token passthrough).
+**REQ-SEC-001.** A server MUST act as the OAuth 2.1 authorization server for its own MCP endpoint and issue its own access tokens. The MCP endpoint MUST accept only tokens issued by this authorization server with an audience equal to the endpoint's canonical URI (MCP 2026-07-28 authorization, token handling; RFC 8707). Tokens issued by Entra ID, Okta or any other party MUST be rejected at the MCP endpoint (no token passthrough).
 
-**BP-SEC-002.** The authorization server MUST authenticate users by delegating to the configured directory: OIDC authorization code flow with PKCE to Entra ID (or another OIDC provider), or the built-in directory. In both cases the result is a user principal per BP-PRIN-003.
+**REQ-SEC-002.** The authorization server MUST authenticate users by delegating to the configured directory: OIDC authorization code flow with PKCE to Entra ID (or another OIDC provider), or the built-in directory. In both cases the result is a user principal per REQ-PRIN-003.
 
-**BP-SEC-003.** The authorization server MUST support client ID metadata documents (CIMD) for public clients (`token_endpoint_auth_method` `none`) and for `private_key_jwt`, and MUST support pre-registered clients. It MUST advertise `client_id_metadata_document_supported: true`, `none` and `private_key_jwt` in `token_endpoint_auth_methods_supported`, and `code_challenge_methods_supported: ["S256"]`. Claude selects CIMD only when both of the first two are advertised; ChatGPT prefers CIMD and authenticates with `none` or `private_key_jwt`.
+**REQ-SEC-003.** The authorization server MUST support client ID metadata documents (CIMD) for public clients (`token_endpoint_auth_method` `none`) and for `private_key_jwt`, and MUST support pre-registered clients. It MUST advertise `client_id_metadata_document_supported: true`, `none` and `private_key_jwt` in `token_endpoint_auth_methods_supported`, and `code_challenge_methods_supported: ["S256"]`. Claude selects CIMD only when both of the first two are advertised; ChatGPT prefers CIMD and authenticates with `none` or `private_key_jwt`.
 
-**BP-SEC-004.** Dynamic client registration MUST be disabled by default. If an admin enables it, clients registered that way are assurance level A4 and MUST NOT receive any grant beyond the new-agent default (BP-AUTHZ-012) unless an admin grants it explicitly after a warning.
+**REQ-SEC-004.** Dynamic client registration MUST be disabled by default. If an admin enables it, clients registered that way are assurance level A4 and MUST NOT receive any grant beyond the new-agent default (REQ-AUTHZ-012) unless an admin grants it explicitly after a warning.
 
-**BP-SEC-005.** The authorization server MUST: require PKCE with S256; validate redirect URIs by exact match against the registration or the fetched metadata document; validate that a CIMD document's `client_id` equals its URL; include `iss` in authorization responses and advertise `authorization_response_iss_parameter_supported: true` (RFC 9207); bind the issued token's audience to the `resource` parameter; guard CIMD fetches against SSRF (no private, loopback or link-local targets; size and time limits); and show the client host and redirect host on the consent page.
+**REQ-SEC-005.** The authorization server MUST: require PKCE with S256; validate redirect URIs by exact match against the registration or the fetched metadata document; validate that a CIMD document's `client_id` equals its URL; include `iss` in authorization responses and advertise `authorization_response_iss_parameter_supported: true` (RFC 9207); bind the issued token's audience to the `resource` parameter; guard CIMD fetches against SSRF (no private, loopback or link-local targets; size and time limits); and show the client host and redirect host on the consent page.
 
-**BP-SEC-006.** The consent page MUST state that the agent will act as the signed-in user and list what the agent is granted in this org. Consent MUST NOT widen the agent's grants; grants come only from the admin (BP-AUTHZ-011).
+**REQ-SEC-006.** The consent page MUST state that the agent will act as the signed-in user and list what the agent is granted in this org. Consent MUST NOT widen the agent's grants; grants come only from the admin (REQ-AUTHZ-011).
 
 ### 3.2 Access token contents
 
-**BP-SEC-007.** An access token MUST carry: issuer (the brain), audience (the MCP endpoint canonical URI), subject (the user principal), client identifier (the agent principal), org identifier, session identifier, issue time, expiry and a unique token identifier. It MUST NOT carry group memberships, scope memberships, roles or grants; these are server-side state evaluated per request.
+**REQ-SEC-007.** An access token MUST carry: issuer (the brain), audience (the MCP endpoint canonical URI), subject (the user's person handle, REQ-PRIN-003), client identifier (the agent principal), org identifier, session identifier, issue time, expiry and a unique token identifier. It MUST NOT carry group memberships, scope memberships, roles, grants or directory identifiers; these are server-side state evaluated per request. [pending Q14] v0.1 defines exactly one OAuth scope value, which every brain token carries; OAuth scopes never express per-scope or per-action permissions, which stay server-side (REQ-AUTHZ-010). A 403 `insufficient_scope` (REQ-TOOL-010) can therefore occur only for a token that lacks that one value.
 
-**BP-SEC-008.** An access token's lifetime MUST NOT exceed 15 minutes (decision #14). An admin MAY configure a shorter lifetime.
+**REQ-SEC-008.** An access token's lifetime MUST NOT exceed 15 minutes. An admin MAY configure a shorter lifetime.
 
 ### 3.3 Refresh and freshness
 
-**BP-SEC-009.** On every refresh, and at initial sign-in, the authorization server MUST re-establish the user's directory facts before issuing an access token:
+**REQ-SEC-009.** On every refresh, and at initial sign-in, the authorization server MUST re-establish the user's directory facts before issuing an access token:
 
 1. The account exists, is enabled, and (Entra) its sign-in sessions were not revoked after the brain session began (`signInSessionsValidFromDateTime`).
 2. Transitive membership of every directory group mapped to any scope.
 
 Only if all checks complete successfully MAY a new access token be issued, and the result becomes the session's membership snapshot.
 
-**BP-SEC-010.** In Entra ID mode the server MUST resolve membership through Microsoft Graph with its own application credentials (for example `checkMemberGroups`, which is transitive, takes at most 20 group IDs per request, and needs `User.ReadBasic.All` and `GroupMember.Read.All` as application permissions for other users). It MUST NOT use the `groups` claim of the ID token for authorization, so the groups overage case (more than 200 groups in a JWT, where Entra omits the claim and returns `_claim_names` / `_claim_sources` or `hasgroups`) and claim filtering settings cannot change a decision.
+**REQ-SEC-010.** In Entra ID mode the server MUST resolve membership through Microsoft Graph with its own application credentials (for example `checkMemberGroups`, which is transitive, takes at most 20 group IDs per request, and needs `User.ReadBasic.All` and `GroupMember.Read.All` as application permissions for other users). It MUST NOT use the `groups` claim of the ID token for authorization, so the groups overage case (more than 200 groups in a JWT, where Entra omits the claim and returns `_claim_names` / `_claim_sources` or `hasgroups`) and claim filtering settings cannot change a decision.
 
-**BP-SEC-011.** If Graph (or the built-in directory) is unreachable, times out, throttles, returns an error for any batch, or returns a partial answer, the refresh MUST fail and no access token MAY be issued. The server SHOULD answer with a server error that keeps the refresh token usable for a later retry, rather than `invalid_grant`, so an outage does not force every user to sign in again. Access continues to be denied until a check succeeds.
+**REQ-SEC-011.** If Graph (or the built-in directory) is unreachable, times out, throttles, returns an error for any batch, or returns a partial answer, the refresh MUST fail and no access token MAY be issued. The server SHOULD answer with a server error that keeps the refresh token usable for a later retry, rather than `invalid_grant`, so an outage does not force every user to sign in again. Access continues to be denied until a check succeeds.
 
-**BP-SEC-012.** A mapped group whose membership the server's Graph credentials cannot evaluate (for example a hidden-membership group without `Member.Read.Hidden`, for which Graph silently omits the group from the answer) MUST be treated as unresolvable: BP-PRIN-009 applies, and the admin page MUST show the scope as broken. Admin tooling SHOULD refuse to map such a group.
+**REQ-SEC-012.** A mapped group whose membership the server's Graph credentials cannot evaluate (for example a hidden-membership group without `Member.Read.Hidden`, for which Graph silently omits the group from the answer) MUST be treated as unresolvable: REQ-PRIN-009 applies, and the admin page MUST show the scope as broken. Admin tooling SHOULD refuse to map such a group.
 
-**BP-SEC-013.** Directory facts used for a decision MUST be no older than the access token's lifetime plus a clock skew of at most 60 seconds. Brain-held state (scope definitions and mappings, steward roles, agent grants and status, item state) MUST be evaluated live on every request; a change to it MUST take effect on the next request, not at the next refresh.
+**REQ-SEC-013.** Directory facts used for a decision MUST be no older than the access token's lifetime plus a clock skew of at most 60 seconds. Brain-held state (scope definitions and mappings, steward roles, agent grants and status, item state) MUST be evaluated live on every request; a change to it MUST take effect on the next request, not at the next refresh.
 
-**BP-SEC-014.** In built-in directory mode, membership and account status MUST be read live on every request.
+**REQ-SEC-014.** In built-in directory mode, membership and account status MUST be read live on every request.
 
-**BP-SEC-015.** Refresh tokens issued to public clients MUST be rotated on use (MCP 2026-07-28 authorization security considerations). Reuse of a rotated refresh token MUST revoke the whole session family. A session MUST have an absolute lifetime after which the user signs in to the directory again [pending Q5, recommended default 24 hours].
+**REQ-SEC-015.** Refresh tokens issued to public clients MUST be rotated on use (MCP 2026-07-28 authorization security considerations). Reuse of a rotated refresh token MUST revoke the whole session family. A session MUST have an absolute lifetime after which the user signs in to the directory again; the default is 24 hours, an admin MAY configure it shorter, and it SHOULD NOT exceed the tenant's own sign-in frequency when one is set. Refresh tokens, authorization codes and session identifiers MUST be stored only as hashes (or as keyed MACs), so a reader of the store cannot use them.
 
-**BP-SEC-016.** Signing out, an admin "revoke sessions" action, blocking the agent, or disabling the user in the brain MUST revoke the affected sessions; the next request with an existing access token MUST be denied (BP-SEC-013 applies because sessions are brain-held state).
+**REQ-SEC-016.** Signing out, an admin "revoke sessions" action, blocking the agent, or disabling the user in the brain MUST revoke the affected sessions; the next request with an existing access token MUST be denied (REQ-SEC-013 applies because sessions are brain-held state).
 
 ### 3.4 Built-in directory
 
-**BP-SEC-017.** The built-in directory MUST store passwords with a memory-hard hash (Argon2id or scrypt), MUST offer a second factor (TOTP or WebAuthn), and SHOULD require one for admins and stewards. It is the identity provider for the same front door; the rest of this model does not change.
+**REQ-SEC-017.** The built-in directory MUST store passwords with a memory-hard hash (Argon2id or scrypt), MUST offer a second factor (TOTP or WebAuthn), and SHOULD require one for admins and stewards. It is the identity provider for the same front door; the rest of this model does not change.
 
 ### 3.5 Enterprise-Managed Authorization (informative for v0.1)
 
-Clients that support the MCP Enterprise-Managed Authorization extension present an ID-JAG through the RFC 7523 jwt-bearer grant. v0.1 does not require it. If a server adds it later, the identity in an identity-provider-issued ID-JAG maps to a user principal by (`iss`, `sub`) and BP-PRIN-004 still applies. Claude-issued assertions identify users by email only, which BP-PRIN-004 forbids unless the email is on a domain the org has verified; this needs its own ruling before support is added.
+Clients that support the MCP Enterprise-Managed Authorization extension present an ID-JAG through the RFC 7523 jwt-bearer grant. v0.1 does not require it. If a server adds it later, the identity in an identity-provider-issued ID-JAG maps to a user principal by (`iss`, `sub`) and REQ-PRIN-004 still applies. Claude-issued assertions identify users by email only, which REQ-PRIN-004 forbids unless the email is on a domain the org has verified; this needs its own ruling before support is added.
 
 ### 3.6 Token exchange (extension layer, specified, not tested in v0.1)
 
-User ruling 2026-11-28: the design partner's custom app signs users in through the brain like a stock client, so token exchange is not needed for v0.1. This section stays as the specification for a later version; v0.1 servers MAY omit it and its case (TC-AUTH-022) is not part of the v0.1 release gate.
+Custom apps sign users in through the brain like a stock client, so token exchange is not needed for v0.1. This section stays as the specification for a later version; v0.1 servers MAY omit it and its case (TC-AUTH-022) is not part of the v0.1 release gate.
 
-**BP-SEC-018.** If a server supports RFC 8693 token exchange, the `subject_token` MUST be a token whose audience is the brain's authorization server, the requesting client MUST be authenticated (A1), and the issued token MUST name the user as subject and the requesting client as current actor (`act`). For access control the server MUST consider only the top-level claims and the current actor; nested `act` claims are informational only (RFC 8693 section 4.1). The current actor is the agent principal.
+**REQ-SEC-018.** If a server supports RFC 8693 token exchange, the `subject_token` MUST be a token whose audience is the brain's authorization server, the requesting client MUST be authenticated (A1), and the issued token MUST name the user as subject and the requesting client as current actor (`act`). For access control the server MUST consider only the top-level claims and the current actor; nested `act` claims are informational only (RFC 8693 section 4.1). The current actor is the agent principal.
 
 ## 4. Permission model
 
@@ -169,47 +178,70 @@ User ruling 2026-11-28: the design partner's custom app signs users in through t
 | Action | Meaning |
 |---|---|
 | `read` | Learn anything about an item: existence, ID, content, metadata, provenance, counts that include it. Search, get, list, citations, change notifications. |
-| `write_private` | Create an item in the user's own private scope. |
-| `propose` | Ask that a private item be published into a group or org scope. |
-| `supersede` | Propose a new item that replaces an existing one. |
+| `write_private` | Create a version in the user's own private scope; withdraw the user's own proposal. |
+| `propose` | Ask that a private version be published into a group or org scope. |
+| `supersede` | Propose a new version that replaces a published one. |
 | `reject` | Decline a pending proposal. |
-| `delete` | Remove an item (BP-SEC-040). |
-| `approve` | Publish a pending item into its target scope. Human only, on the approval page. |
+| `delete` | Remove a version (REQ-SEC-040, REQ-SEC-056). |
+| `approve` | Publish a pending version into its target scope. Human only, on the approval page. |
 | `declassify` | Confirm, as steward of a source scope, that content derived from that scope may go to a broader scope (section 6.4). Human only, on the approval page. |
+| `restore` | Return a withheld version to retrieval (REQ-SEC-053). Human only, on the admin page. |
 | `rollback` | Withdraw everything a given user or agent wrote in a scope. Human only, on the admin page. |
 | `erase` | Personal-data erasure (section 6.6). Admin only, on the admin page. |
 | `manage` | Change scopes, mappings, stewards, agent grants and status. Admin only, on the admin page. |
 
 ### 4.2 What the user may do
 
-**BP-AUTHZ-002.** User permissions for an item with scope `S`, owner `O` (the human writer) and core status `status`:
+**REQ-AUTHZ-002.** User permissions for a version with scope `S`, writer `W` (`provenance.writer`) and core status `status`:
 
 | Status | `read` | Other actions |
 |---|---|---|
-| private | user == O | O: `propose`, `delete`. |
-| pending | user == O; or a steward of the target scope, subject to BP-AUTHZ-022 | O: withdraw, `delete`. Steward of target: `reject` (agent or page), `approve` (page only). |
-| published | user is a member of S | Member of S: `supersede`. Steward of S: `delete`, `rollback`. |
-| superseded | user is a member of S | none |
-| withheld (section 6.5) | nobody through retrieval; stewards of S on the admin page | Steward of S: restore or `delete`. |
-| erased | nobody | none |
+| `private` | user == W | W: `propose` (to a scope W is a member of), `delete`; `supersede` where the core specification allows a private version to be superseded. |
+| `pending` | user == W; or a steward of the target scope, subject to REQ-AUTHZ-022 | W: withdraw, `delete`. Steward of target: `reject` (agent or page), `approve` (page only). |
+| `published` | user is a member of S | Member of S: `supersede`. Steward of S: `delete` (confirmed on the page), `rollback` (admin page). |
+| `superseded`, S a group or org scope | user is a member of S | Steward of S: `delete` (confirmed on the page), `rollback` (admin page). |
+| `superseded`, S the writer's private scope | user == W | W: `delete`. |
+| `withheld` (section 6.5) | nobody through any tool; stewards of S on the admin page, within REQ-AUTHZ-033 | Steward of S: `restore` (REQ-SEC-053) or `delete`. |
+| `erased` | nobody | none |
 
-**BP-AUTHZ-003.** A user MAY propose an item only into a scope they are a member of.
+**REQ-AUTHZ-003.** A user MAY propose a version only into a scope they are a member of.
 
 ### 4.3 What the agent is granted
 
-**BP-AUTHZ-010.** An agent grant is a tuple (agent, scope selector, action set, effect). Scope selectors: `private` (the signed-in user's own private scope), `scope:<id>`, `groups` (every group scope), `org`. Grantable actions: `read`, `write_private`, `propose`, `supersede`, `reject`, `delete`. Effect: `allow` or `deny`.
+**REQ-AUTHZ-010.** An agent grant is a tuple (agent, scope selector, action set, effect). Scope selectors: `private` (the signed-in user's own private scope), `scope:<id>`, `groups` (every group scope), `org`. Grantable actions: `read`, `write_private`, `propose`, `supersede`, `reject`, `delete`. Effect: `allow` or `deny`.
 
-**BP-AUTHZ-011.** Only an admin MAY create, change or remove agent grants, and only on the admin page. No MCP tool, extension method or token claim MAY create, widen or remove a grant.
+**REQ-AUTHZ-011.** Only an admin MAY create, change or remove agent grants, and only on the admin page. No MCP tool, extension method or token claim MAY create, widen or remove a grant.
 
-**BP-AUTHZ-012.** [pending Q3] A newly seen agent (status `new`) MUST receive exactly: `allow` {`read`, `write_private`, `delete`} on `private`. It MUST NOT read group or org scopes or propose until an admin grants it. The admin is told about the new agent on the admin page.
+**REQ-AUTHZ-012.** A newly seen agent (status `new`) MUST receive exactly: `allow` {`read`, `write_private`, `delete`} on `private`. It MUST NOT read group or org scopes or propose until an admin grants it. The admin is told about the new agent on the admin page, with the warnings of REQ-PRIN-013 for A3 and A4 clients.
 
-**BP-AUTHZ-013.** `approve`, `declassify`, `rollback`, `erase` and `manage` are not grantable to any agent. This is a protocol rule, not a setting. A server that offers a way to grant them does not conform.
+**REQ-AUTHZ-013.** `approve`, `declassify`, `restore`, `rollback`, `erase` and `manage` are not grantable to any agent. This is a protocol rule, not a setting. A server that offers a way to grant them does not conform.
 
-**BP-AUTHZ-014.** A `blocked` agent has no permissions. Its existing sessions are revoked (BP-SEC-016).
+**REQ-AUTHZ-014.** A `blocked` agent has no permissions. Its existing sessions are revoked (REQ-SEC-016).
+
+**REQ-AUTHZ-042.** Each tool call is permitted only when both the user action and the agent grant in this table hold, evaluated under REQ-AUTHZ-015 for every version and scope the call names. `scope_class` is as defined in REQ-AUTHZ-015. Every call that names a version also needs agent `read` on that version's `scope_class`; without it the call returns `not_found` (REQ-AUTHZ-032). Tool descriptions in the core specification defer to this table rather than restating roles.
+
+| Tool | User action (REQ-AUTHZ-002) | Agent grants needed |
+|---|---|---|
+| `brain_remember`, no target | create in own private scope | `write_private` on `private` |
+| `brain_remember`, with target `T` | create, then `propose` to `T` (member of `T`, REQ-AUTHZ-003) | `write_private` on `private`; `propose` on `T` |
+| `brain_propose` | `propose` own private version to `T` | `read` and `write_private` on `private`; `propose` on `T` |
+| `brain_withdraw` | withdraw own pending version | `read` and `write_private` on `private` |
+| `brain_search`, `brain_get` | `read` | `read` on each version's `scope_class` (REQ-AUTHZ-020) |
+| `brain_list_scopes` | member of each listed scope | `read` on each listed scope (REQ-AUTHZ-035) |
+| `brain_list_pending`, as writer | `read` own pending versions | `read` on `private` |
+| `brain_list_pending`, as steward | steward of `T`, `read` under REQ-AUTHZ-022 | `read` on `T` |
+| `brain_approve` | steward of `T`, `read` under REQ-AUTHZ-022; returns a link only | `read` on `T` |
+| `brain_reject` | steward of `T`, `read` under REQ-AUTHZ-022 | `read` and `reject` on `T` |
+| `brain_supersede` of a published version in `S` | `supersede` (member of `S`) | `read` and `supersede` on `S` |
+| `brain_supersede` of an own private version, where allowed | `supersede` own private version | `read` and `write_private` on `private`; `propose` on `T` if a target is given |
+| `brain_delete` of an own private-scope version | `delete` (REQ-SEC-056) | `read` and `delete` on `private` |
+| `brain_delete` of a published or superseded version in `S`; returns a link only | steward of `S` | `read` and `delete` on `S` |
+
+The approval page and the admin page are not tools and need no agent grant; they are human-only (REQ-SEC-026, REQ-SEC-049).
 
 ### 4.4 Two-principal evaluation
 
-**BP-AUTHZ-015.** For an action `a` on an item `i` in request context (user `u`, agent `g`):
+**REQ-AUTHZ-015.** For an action `a` on an item `i` in request context (user `u`, agent `g`):
 
 ```
 permit(u, g, a, i) =
@@ -220,141 +252,189 @@ permit(u, g, a, i) =
   AND every input above evaluated without error
 ```
 
-`scope_class(i)` is `private` when the item is in the signed-in user's own private scope, otherwise the item's scope. For a pending item, `scope_class` is `private` for its owner and the target scope for a steward. Any other combination is deny.
+`scope_class(i)` is `private` when the version is in the signed-in user's own private scope, otherwise the version's scope. For a pending version, `scope_class` is `private` for its writer and the target scope for a steward. Any other combination is deny.
 
-**BP-AUTHZ-016.** An explicit `deny` grant MUST override every `allow` grant that matches the same agent, action and scope, regardless of selector specificity.
+**REQ-AUTHZ-016.** An explicit `deny` grant MUST override every `allow` grant that matches the same agent, action and scope, regardless of selector specificity.
 
-**BP-AUTHZ-017.** The user's permission MUST NOT be widened by the agent's grant, and the agent's grant MUST NOT be widened by the user's permission. An agent granted `read` on `org` and `groups` sees, for a given user, only the scopes that user is a member of.
+**REQ-AUTHZ-017.** The user's permission MUST NOT be widened by the agent's grant, and the agent's grant MUST NOT be widened by the user's permission. An agent granted `read` on `org` and `groups` sees, for a given user, only the scopes that user is a member of.
 
 ### 4.5 Mapping to AuthZEN 1.0
 
-The PDP interface follows the OpenID AuthZEN Authorization API 1.0. The PEP is the server's single enforcement point (BP-AUTHZ-020).
+The PDP interface follows the OpenID AuthZEN Authorization API 1.0. The PEP is the server's single enforcement point (REQ-AUTHZ-021).
 
-**BP-AUTHZ-018.** Two-principal checks MUST be sent as an Access Evaluations request with two evaluations and `options.evaluations_semantic` = `deny_on_first_deny`: one with `subject` `{type: "user", id: <user principal>}`, one with `subject` `{type: "agent", id: <client identifier>}`, sharing `action` `{name: <action>}`, `resource` `{type: "item", id: <item id>, properties: {scope, status, owner, target_scope}}` and `context` `{org, session, freshness}`. The PEP permits only if the response contains exactly two decisions and both are `true`.
+**REQ-AUTHZ-018.** Two-principal checks MUST be sent as an Access Evaluations request with two evaluations and `options.evaluations_semantic` = `deny_on_first_deny`: one with `subject` `{type: "user", id: <person handle>}`, one with `subject` `{type: "agent", id: <client identifier>}`, sharing `action` `{name: <action>}`, `resource` `{type: "item", id: <version id>, properties: {scope, status, writer, target_scope}}` and `context` `{org, session, freshness}`. The PEP permits only if the response contains exactly two decisions and both are `true`.
 
 Rationale: AuthZEN defines one subject per evaluation and no standard for evaluating a pair. Putting the agent only in `context` would let a PDP that ignores unknown context permit on the user alone. Two evaluations make the agent check impossible to skip silently.
 
-**BP-AUTHZ-019.** The PEP MUST treat as deny: a transport error, a non-200 response, a missing or non-boolean `decision`, fewer or more decisions than requested, a per-evaluation error in `context`, or a `context` it does not understand (AuthZEN 1.0 sections 5.5, 7.2.1 and 10.1.2).
+**REQ-AUTHZ-019.** The PEP MUST treat as deny: a transport error, a non-200 response, a missing or non-boolean `decision`, fewer or more decisions than requested, a per-evaluation error in `context`, or a `context` it does not understand (AuthZEN 1.0 sections 5.5, 7.2.1 and 10.1.2).
 
-**BP-AUTHZ-020.** Retrieval pre-filters MUST use the AuthZEN Resource Search API with resource type `scope`, once for the user and once for the agent, and take the intersection. The permitted set for a search is: items with status published or superseded in the intersected scopes, plus the user's own private and pending items if the agent holds `read` on `private`, plus pending items under BP-AUTHZ-022 for a steward. A PDP response `page.total` or `page.count` MUST NOT be passed to a client.
+**REQ-AUTHZ-043.** Whether a call returns `unavailable` (REQ-TOOL-009) MUST depend only on the request context and on server-wide state, never on any version or scope the call names. A server MUST establish, before it looks up any named version or scope, that it can decide for this context: the token and session are valid, the membership snapshot is fresh, the PDP and the key provider are reachable (REQ-CRYPT-034), and the search projection is not rebuilding (REQ-CRYPT-012, for search only). If any of these fails, the call returns `unavailable`. A decision about a named version or scope that fails after that point (REQ-AUTHZ-019) MUST be returned as `not_found`, exactly as for a random unused ID. Otherwise `unavailable` versus `not_found` tells a caller which IDs exist.
+
+**REQ-AUTHZ-020.** Retrieval pre-filters MUST use the AuthZEN Resource Search API with resource type `scope`, once for the user and once for the agent, and take the intersection. The permitted set for `brain_search` is: `published` versions in the intersected scopes, plus the user's own `private` and `pending` versions if the agent holds `read` on `private`. `superseded` versions are never in search results (REQ-RET-003); they are read through `brain_get` and `superseded_by` links under REQ-AUTHZ-002. Pending versions of other writers never appear in search, including for stewards, who read them through `brain_list_pending`, `brain_get` and the approval page (REQ-WRT-004). A PDP response `page.total` or `page.count` MUST NOT be passed to a client.
 
 ### 4.6 Single enforcement point
 
-**BP-AUTHZ-021.** Every path that returns item data or item metadata MUST pass through the same enforcement point before the data leaves the server: tools, MCP resources (list, read, templates), `subscriptions/listen` change events, extension methods, the approval page, the admin page, export, audit views and error messages. Filtering MUST happen before ranking, snippet generation, counting, deduplication or any model call. Post-retrieval filtering by a client is never sufficient.
+**REQ-AUTHZ-021.** Every path that returns item data or item metadata MUST pass through the same enforcement point before the data leaves the server: tools, extension-only fields in `structuredContent`, MCP resources (list, read, templates), `subscriptions/listen` change events, extension methods, the approval page, the admin page, export, audit views and error messages. Filtering MUST happen before ranking, snippet generation, counting, deduplication or any model call. Post-retrieval filtering by a client is never sufficient.
 
 ## 5. Non-disclosure (the leakage oracle)
 
 This section refines the starting oracle in `docs/scope.md` section 9. An item is **hidden** from a request context when `permit(u, g, read, i)` is false.
 
-**BP-AUTHZ-030.** For every hidden item, the response to any request MUST be identical to the response the server would give if the item had never existed, in: status code, error code, error message, body structure, field presence, result order among visible items, counts, totals, facets, "more results" flags, pagination tokens' behaviour, cache headers and change events. Request IDs, dates and timing are excluded (timing is a known limit, section 5.1).
+**REQ-AUTHZ-030.** For every hidden item, the response to any request MUST be identical to the response the server would give if the item had never existed, in: status code, error code, error message, body structure, field presence, result order among visible items, counts, totals, facets, "more results" flags, pagination tokens' behaviour, cache headers and change events. Request IDs, dates and timing are excluded (timing is a known limit, section 5.1).
 
 Consequences, each a MUST:
 
-- **BP-AUTHZ-031.** Counts (search totals, pending counts, scope item counts, "N more") include only items readable in the request context. Exception: on the admin page an admin MAY see, per scope, the number of pending items in a scope with no steward, with no titles, content or IDs.
-- **BP-AUTHZ-032.** `get`, `supersede`, `reject`, `approve`, `delete` and any other call naming a hidden item return the same not-found error as for a random unused ID. Not-found and forbidden are one error.
-- **BP-AUTHZ-033.** Citations, `sources`, `supersedes` and `superseded_by` links, and provenance of a visible item that refer to a hidden item are omitted entirely: no ID, title, placeholder, "redacted" marker or count.
-- **BP-AUTHZ-034.** A write that cites a hidden item as a source, or names a scope the user is not a member of, fails with the same error as for a nonexistent item or scope.
-- **BP-AUTHZ-035.** Scope listings return only scopes the user is a member of and the agent may read. Scope names are confidential.
-- **BP-AUTHZ-036.** Item IDs are server-generated with at least 122 bits of randomness (for example UUIDv4). Clients cannot choose IDs. IDs MUST NOT be sequential.
-- **BP-AUTHZ-037.** Deduplication, conflict detection and "similar item exists" hints consider only readable items.
-- **BP-AUTHZ-038.** Pagination tokens are bound to the request context and query; a token presented in a different context behaves as an invalid token for any context.
-- **BP-AUTHZ-039.** Responses carrying item data use MCP `cacheScope: "private"` and HTTP `Cache-Control: private, no-store`.
-- **BP-AUTHZ-040.** Notifications to admins or stewards (for example "scope has no steward") contain no item content, title or ID unless the recipient can read the item.
-- **BP-AUTHZ-041.** Superseded versions follow the scope of the version. An item's visible status MUST NOT reveal a successor the viewer cannot read; the core flow keeps the predecessor's status unchanged until the successor is published, and the successor's scope MUST equal the predecessor's scope [pending Q2].
+- **REQ-AUTHZ-031.** Counts (search totals, pending counts, scope item counts, "N more") include only items readable in the request context. Exception: on the admin page an admin MAY see, per scope, the number of pending items in a scope with no steward, with no titles, content or IDs.
+- **REQ-AUTHZ-032.** `brain_get`, `brain_propose`, `brain_withdraw`, `brain_supersede`, `brain_reject`, `brain_approve`, `brain_delete` and any other call naming a hidden item, or an item the context may not act on, return the same `not_found` error as for a random unused ID (REQ-TOOL-008). Not-found and forbidden are one error.
+- **REQ-AUTHZ-033.** Citations, `sources`, `supersedes` and `superseded_by` links, and provenance of a visible item that refer to a hidden item are omitted entirely: no ID, title, placeholder, "redacted" marker or count. In addition:
+  - `withhold` and `restore` events, and every `reason` text, are shown only to stewards of the version's scope on the admin page, never in a tool result or extension field. A server-generated withhold reason names a source only to a steward who may read that source; otherwise it says only that the version was withheld by the system.
+  - Personal-data erasure adds no event to any version's history; it is recorded in the audit log only (REQ-SEC-047).
+  - Declassification requests, confirmations and rejections by source-scope stewards, and system rejects caused by source removal (REQ-SEC-051), are never recorded in a version's history, so they are never visible to the target scope.
+- **REQ-AUTHZ-034.** A write that cites a hidden item as a source, or names a scope the user is not a member of, fails with the same error as for a nonexistent item or scope.
+- **REQ-AUTHZ-035.** Scope listings return only scopes the user is a member of and the agent may read. Scope names are confidential.
+- **REQ-AUTHZ-036.** Item, version and scope IDs and person handles are server-generated and carry at least 122 bits from a cryptographically secure random source, in addition to any time prefix (REQ-CRYPT-015). A UUIDv7 or ULID alone does not meet this. Clients cannot choose IDs. IDs MUST NOT be sequential and MUST NOT encode names, titles or directory identifiers.
+- **REQ-AUTHZ-037.** Deduplication, conflict detection and "similar item exists" hints consider only readable items.
+- **REQ-AUTHZ-038.** Pagination tokens are AEAD-sealed (REQ-CRYPT-025), not only signed, and bound to the request context and query; a token presented in a different context behaves as an invalid token for any context.
+- **REQ-AUTHZ-039.** Any MCP result that carries caching hints and contains item data MUST declare `cacheScope: "private"` (MCP 2026-07-28 caching utility, which defines `ttlMs` and `cacheScope` for list, read and discovery results). Every HTTP response that contains item data MUST carry `Cache-Control: private, no-store`. Results that carry no item data, such as `tools/list` (REQ-TOOL-002), are not covered.
+- **REQ-AUTHZ-040.** Notifications to admins or stewards (for example "scope has no steward") contain no item content, title or ID unless the recipient can read the item.
+- **REQ-AUTHZ-041.** Superseded versions follow the scope of the version. An item's visible status MUST NOT reveal a successor the viewer cannot read; the predecessor's status stays unchanged until the successor is published, and the successor's scope MUST equal the predecessor's scope.
 
 ### 5.1 Known limits (v0.1)
 
 - Response timing may differ between hidden and nonexistent items.
 - Ranking statistics (for example inverse document frequency in keyword search, or vector index structure) may be computed over a corpus that includes hidden items. Scores are not returned by default; if returned, they are a side channel.
 - A human who can read an item can always retell it. The protocol stops automated and accidental laundering, not deliberate human disclosure.
+- A steward who restores a withheld version learns whether the restore completed at once or waits for other confirmations (REQ-SEC-053), which hints that the version had a source the steward cannot see.
 
 ## 6. Write lifecycle security
 
 ### 6.1 Writing
 
-**BP-SEC-020.** Every write through an agent creates an item in the writer's private scope, owned by the user principal from the token. Status, scope, owner, writer, agent, approver, timestamps, trust level and the agent-written flag are set by the server. Any client-supplied value for these fields MUST NOT be stored; the server SHOULD reject the request.
+**REQ-SEC-020.** Every write through an agent creates a version in the writer's private scope, with `provenance.writer` set to the user principal from the token. Status, scope, writer, agent, approver, timestamps, trust level, observed sources and the agent-written flag are set by the server. A request that supplies any of these MUST be rejected with `invalid_input` (REQ-TOOL-006); nothing from it is stored.
 
-**BP-SEC-021.** Every item written through an MCP token is flagged agent-written and records the agent principal and its assurance level at write time.
+**REQ-SEC-021.** Every version written through an MCP token is flagged agent-written and records the agent principal and its assurance level at write time.
 
-**BP-SEC-022.** Every item carries a trust level set by the server: `unreviewed` until a steward approves it, `reviewed` after. Results MUST return status, scope, sensitivity label, trust level, agent-written flag and provenance (filtered per BP-AUTHZ-033) with every item, so a client can treat unreviewed content as untrusted data.
+**REQ-SEC-022.** Every version carries a trust level set by the server: `unreviewed` until a steward approves it, `reviewed` after. Results MUST return status, scope, sensitivity label (labels are defined per deployment), trust level, agent-written flag and provenance (filtered per REQ-AUTHZ-033) with every item, so a client can treat unreviewed content as untrusted data.
 
-**BP-SEC-023.** No sequence of MCP tool calls or extension methods, with any arguments, MAY change an item's status to published or move it into a group or org scope. Only the approval page can (BP-SEC-030).
+**REQ-SEC-023.** No sequence of MCP tool calls or extension methods, with any arguments, MAY change a version's status to `published` or move it into a group or org scope. Only the approval page can (REQ-SEC-030).
 
 ### 6.2 Proposing and the approval page
 
-**BP-SEC-024.** `propose` moves the owner's private item to pending with a target scope. The item stays readable only by the owner and, through BP-AUTHZ-022, by stewards of the target scope.
+**REQ-SEC-024.** `brain_propose` moves the writer's own `private` version to `pending` with a target scope, without creating a new version: the version keeps the source set recorded when it was written (REQ-SEC-035, REQ-SEC-050). `brain_remember` with a target creates the version directly in `pending`. A pending version stays readable only by its writer and, through REQ-AUTHZ-022, by stewards of the target scope. `brain_withdraw` moves the writer's own `pending` version back to `private`; it voids every confirmation link, open page confirm and declassification of that proposal, and the writer keeps the version.
 
-**BP-AUTHZ-022.** A steward of target scope `T` may read a pending item only after every source-scope confirmation required by section 6.4 is complete. Before that, the item is hidden from the steward of `T` (it does not appear in their queue or counts).
+**REQ-AUTHZ-022.** A steward of target scope `T` may read a pending version only after every source-scope confirmation required by section 6.4 is complete. Before that, the version is hidden from the steward of `T` (it does not appear in their tool results, their approval page queue (REQ-WRT-024) or any count).
 
-**BP-SEC-025.** The `approve` action available through MCP MUST return only a link to the approval page and MUST NOT change any state. The link MUST carry no credential or authority; it identifies the pending item and the item version.
+**REQ-SEC-025.** `brain_approve` MUST return only a link to the approval page and MUST NOT change any state; the link is returned in the tool result only, never through URL-mode elicitation. The link MUST:
 
-**BP-SEC-026.** The approval page MUST authenticate the human with a browser session established by interactive sign-in at the brain's authorization server, separate from any MCP access token. The page MUST NOT accept bearer tokens, and the MCP endpoint MUST NOT accept the page's session cookie.
+1. carry only an opaque reference with at least 128 bits from a cryptographically secure random source, resolved server-side (or AEAD-sealed, REQ-CRYPT-025), and no credential, authority, title, content or personal data (REQ-WRT-025);
+2. be bound to the human who requested it: when another human opens it, the page behaves exactly as for a random reference and accepts no confirmation through it (REQ-WRT-026);
+3. identify one proposal of one version; a withdraw, a reject, a new proposal of the same version, or the version leaving `pending` voids it;
+4. expire after 1 hour by default, at most 24 hours as configured by an admin, and stop working once used (REQ-WRT-027).
 
-**BP-SEC-027.** [pending Q6] Approving MUST require that the steward authenticated interactively within the last 10 minutes (OIDC `max_age` or `prompt=login` with the directory, or a WebAuthn user-verification assertion in built-in mode). Within that window each item needs one click.
+The same rules apply to the link `brain_delete` returns for a published or superseded version (REQ-SEC-040).
 
-**BP-SEC-028.** The approval page MUST: change state only on POST with an anti-CSRF token; never change state on GET; send `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`; show the full content, target scope, writer, agent (BP-PRIN-013) and visible sources; and show nothing for an item the signed-in user may not act on (BP-AUTHZ-032 applies to the page).
+**REQ-SEC-026.** The approval page MUST authenticate the human with a browser session established by interactive sign-in at the brain's authorization server, separate from any MCP access token. The page MUST NOT accept bearer tokens, and the MCP endpoint MUST NOT accept the page's session cookie.
 
-**BP-SEC-029.** The confirm action MUST be bound to the item version shown. If the item changed after the page loaded, the confirm MUST fail and the page MUST reload. A confirm MUST be single-use.
+**REQ-SEC-027.** Approving MUST require that the steward authenticated interactively, with a second factor or a passkey, within the last 10 minutes (OIDC `max_age` or `prompt=login` with the directory, or a WebAuthn user-verification assertion in built-in mode). Within that window each item needs one click. REQ-SEC-048 extends this freshness rule to every other widening or destructive page action.
 
-**BP-SEC-030.** At the moment of confirmation the server MUST re-evaluate: the confirming user is a steward of the target scope (BP-PRIN-016, live), the item is still pending with the same version, every required source-scope confirmation is still valid, and the writer is still a member of the target scope. If any check fails the item stays pending.
+**REQ-SEC-048.** Every state-changing action on the approval page or the admin page MUST require the browser session of REQ-SEC-026 and the freshness window of REQ-SEC-027, except actions that only narrow visibility or access. Fresh sign-in is required for: approve, declassify, confirmed delete, restore, rollback, personal-data erasure, granting or widening an agent grant, removing a deny grant, approving or unblocking an agent, creating or changing scopes, mappings and steward roles, and admitting guests. Fresh sign-in is not required for: reject, rejecting a declassification, blocking an agent, revoking sessions, removing an allow grant and adding a deny grant, so incident response is not slowed.
 
-**BP-SEC-031.** A steward proposing into a scope they steward still confirms on the approval page (decision #13). The item is flagged agent-written.
+**REQ-SEC-049.** The admin page MUST meet REQ-SEC-026, REQ-SEC-028, REQ-SEC-029 and REQ-SEC-048 as the approval page does. An admin page confirm (rollback, erasure, restore, delete) MUST be bound to the selection the human was shown, MUST fail if that selection changed, and MUST be single-use.
 
-**BP-SEC-032.** `reject` MAY be done through an agent with the steward's identity and a `reject` grant, because its effect only narrows visibility. A rejected item returns to private, owned by the writer.
+**REQ-SEC-028.** The approval page MUST: change state only on POST with an anti-CSRF token; never change state on GET; send `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`; show the full content, target scope, writer, agent (REQ-PRIN-013) and visible sources; and show nothing for an item the signed-in user may not act on (REQ-AUTHZ-032 applies to the page).
+
+**REQ-SEC-029.** The confirm action MUST be bound to the version and the proposal shown. If the version or the proposal changed after the page loaded (including a withdraw and re-propose of the same version), the confirm MUST fail and the page MUST reload. A confirm MUST be single-use.
+
+**REQ-SEC-030.** At the moment of confirmation the server MUST re-evaluate: the confirming user is a steward of the target scope (REQ-PRIN-016, live), the version is still pending under the same proposal, every required source-scope confirmation is still valid (none voided under REQ-SEC-051), and the writer is still a member of the target scope. If any check fails the version stays pending.
+
+**REQ-SEC-031.** A steward proposing into a scope they steward still confirms on the approval page. The version is flagged agent-written.
+
+**REQ-SEC-032.** `reject` MAY be done through an agent with the steward's identity and the agent grants of REQ-AUTHZ-042, because its effect only narrows visibility. A rejected version returns to private, written by the same writer.
 
 ### 6.3 Superseding
 
-**BP-SEC-033.** Shared items are never edited in place. Any MCP or extension call that would change a published item's content, scope or provenance MUST fail. A correction is a new item with `supersedes` set, flowing through propose and approval. The predecessor stays published and unchanged until the successor is approved, and then becomes superseded.
+**REQ-SEC-033.** Shared items are never edited in place. Any MCP or extension call that would change a published version's content, scope or provenance MUST fail. A correction is a new version with `supersedes` set, flowing through propose and approval. The predecessor stays published and unchanged until the successor is approved, and then becomes superseded.
 
-**BP-SEC-034.** A `supersedes` link is a declared source (section 6.4).
+**REQ-SEC-034.** A `supersedes` link is a declared source (section 6.4).
 
 ### 6.4 Derived items and laundering
 
 Scope question 2: an agent reads an item in group A and writes a summary to the org.
 
-**BP-SEC-035.** Each pending item has a source set: the brain items it declares as sources (including `supersedes`), plus [pending Q2] the items the server returned to the same user, through any agent, within the observation window before the item was written (recommended: 8 hours). The server records observed sources in provenance, visible only to readers of each source (BP-AUTHZ-033).
+**REQ-SEC-035.** Every version, private ones included, has a source set fixed when it is written: the brain versions it declares as sources (including `supersedes`), plus the versions the server returned to the same user, through any agent, within the observation window before the write (default 8 hours, configurable by an admin). The server MUST record both in the version's provenance at write time (REQ-PROV-005, REQ-PROV-007) and return each source only to readers of that source (REQ-AUTHZ-033).
 
-**BP-SEC-036.** A source `s` is **compatible** with target scope `T` when: `scope(s)` is the org scope, or `scope(s) == T`, or `s` is a private item owned by the writer.
+**REQ-SEC-057.** The server keeps two different records for REQ-SEC-035, and they MUST NOT be confused (REQ-CRYPT-016):
 
-**BP-SEC-037.** For every incompatible source, a steward of the source's scope MUST confirm declassification on the approval page before the proposal reaches the stewards of `T` (BP-AUTHZ-022). The declassification page shows the proposal and the source. If any declassification is rejected, the proposal is rejected. The stewards of `T` never learn that a declassification happened or was needed.
+1. The **read log**: which version was returned to which person handle and when. It exists only to compute observed sources. It lives in the search projection, MUST expire at the end of the observation window, MUST NOT be backed up (REQ-CRYPT-010, REQ-CRYPT-012), and MUST be deleted for a person on their erasure.
+2. The **source snapshot** in each version's provenance: the source version IDs and, for each, the scope it was in at write time. It is item metadata in the item store, persists for the life of the version, and is erased with it. It holds no read times. Compatibility (REQ-SEC-036), declassification (REQ-SEC-037), cascades (REQ-SEC-038) and restore (REQ-SEC-053) all use the snapshot, never the read log, so they work after the window has passed and after the source is removed.
 
-**BP-SEC-038.** When a source is deleted, rolled back or erased, or its own source set later changes, every published item that lists it as a declared or observed source MUST become withheld (section 6.5) until a steward of the derived item's scope restores or deletes it.
+The content-free read audit (REQ-CRYPT-073) is a separate record kept for accountability. It MUST NOT be used to compute observed sources, and the read log MUST NOT be kept longer by reading it back from the audit.
 
-### 6.5 Withheld items, rollback and deletion
+**REQ-SEC-050.** The effective source set of a version is its own source set plus, recursively, the effective source sets of every source that is a version in the writer's own private scope (`private`, `pending` or a `superseded` private draft). The server MUST compute this closure at write time and store it in the source snapshot, so taint picked up by a private note is never lost when that note is proposed, superseded, cited or later deleted. Compatibility and every rule below apply to the effective source set.
 
-**BP-SEC-039.** A withheld item is hidden from all retrieval (BP-AUTHZ-030 applies) and shown only to stewards of its scope on the admin page.
+**REQ-SEC-036.** A source `s` is **compatible** with target scope `T` when its recorded scope is the org scope, or equals `T`, or is the writer's own private scope. A pending version of another writer that the user read as a steward of its target scope (REQ-AUTHZ-022) has as recorded scope that target scope (REQ-SEC-052).
 
-**BP-SEC-040.** Deleting a published or superseded item requires a steward of its scope and an out-of-agent confirmation on the approval page [pending Q7]. Through MCP, `delete` on such an item returns a link only. The owner MAY delete their own private or pending item through an agent.
+**REQ-SEC-037.** For every incompatible source, a steward of the source's recorded scope MUST confirm declassification on the approval page before the proposal reaches the stewards of `T` (REQ-AUTHZ-022). The declassification page shows the proposal and the source; a source that has since left the readable set is shown as removed, with its recorded scope only. If any declassification is rejected, the proposal is rejected. If the recorded scope no longer exists, the proposal cannot be declassified and is returned to `private` (REQ-SEC-051). The stewards of `T` never learn that a declassification happened or was needed.
 
-**BP-SEC-041.** A steward MAY roll back, on the admin page, every item in the scopes they steward whose provenance names a given user or a given agent, optionally within a time range. Rolled-back items become withheld or deleted (steward's choice), BP-SEC-038 applies to their derived items, and the action is recorded in the audit log. An admin MAY do the same across all scopes. Rollback MUST still work after the writer's personal data is erased (BP-SEC-046).
+**REQ-SEC-052.** A `pending` version of another writer counts as being in its target scope when it is an observed source. It MUST NOT be declassified while it is pending: a proposal that depends on it waits until it is published. If it is withdrawn, rejected or erased instead, REQ-SEC-051 applies to the dependent proposal. A declared citation of another writer's pending version MUST fail with `not_found`, as for a nonexistent item.
+
+**REQ-SEC-038.** When a version leaves the readable set (deleted, erased, withheld or rolled back), every `published` or `superseded` version whose effective source set contains it, including its successors through `supersedes`, MUST become `withheld` (section 6.5), and the rule applies again to versions derived from those. The server MUST NOT erase derived versions automatically. Exception: when the version that leaves is in a private scope (status `private`, `pending`, or a `superseded` private draft), nothing cascades from it. Only its writer could read it (or, for a pending version, the target stewards under REQ-SEC-052, who are covered there), its own sources were copied into every dependant's snapshot by REQ-SEC-050, and so cascades from the real shared sources still reach the dependants.
+
+**REQ-SEC-051.** When a version leaves the readable set and a `pending` version has it in its effective source set (subject to the private-scope exception of REQ-SEC-038), the server MUST void every declassification and link of that proposal and return the pending version to `private` as a system reject. The writer keeps it and may propose it again, which starts declassification afresh from the source snapshot. The reject is visible only to the writer and is not recorded in history (REQ-AUTHZ-033). Removing a source never erases another writer's version (REQ-ERA-001 removes only the erased version's own proposal and declassification records).
+
+### 6.5 Withheld items, restore, rollback and deletion
+
+**REQ-SEC-039.** A withheld version is hidden from all retrieval (REQ-AUTHZ-030 applies) and shown only to stewards of its scope on the admin page. Both `published` and `superseded` versions can become withheld; withholding does not change the version's scope or keys.
+
+**REQ-SEC-053.** A steward of the version's scope restores a withheld version on the admin page. When the version was withheld because a source left the readable set (REQ-SEC-038), restoring it MUST also require, for every such source that is incompatible with the version's scope (REQ-SEC-036), a confirmation by a steward of that source's recorded scope on the approval page, as for declassification. If a required source scope has no steward or no longer exists, the version stays withheld. The derived scope's steward sees the restore as submitted and learns nothing else about the other confirmations. A restored version returns to `published` if no published successor of it exists in its scope, and otherwise to `superseded`.
+
+**REQ-SEC-040.** Deleting a published or superseded version in a group or org scope requires a steward of its scope and an out-of-agent confirmation on the approval page with fresh sign-in (REQ-SEC-048). Through MCP, `brain_delete` on such a version returns a link only (REQ-SEC-025) and needs the agent grants of REQ-AUTHZ-042. Deleting a version never restores its predecessor: the predecessor stays `superseded`.
+
+**REQ-SEC-056.** The writer MAY delete their own private-scope versions in any status (`private`, `pending`, or a `superseded` private draft) through an agent, at once. Nothing cascades from such a delete (REQ-SEC-038).
+
+**REQ-SEC-041.** A steward MAY roll back, on the admin page, every `published` or `superseded` version in the scopes they steward whose provenance names a given writer or a given agent, optionally within a time range. An admin MAY do the same across all scopes. On confirmation (REQ-SEC-049):
+
+1. each selected version becomes `withheld` or is erased, as the steward chooses, and REQ-SEC-038 applies to its dependants;
+2. every `pending` version that targets one of the selected scopes and whose provenance names the same writer or agent returns to `private` as a system reject (REQ-SEC-051 wording applies), so a flood of proposals is cleared in one step;
+3. REQ-SEC-054 applies to predecessors;
+4. the action is recorded in the audit log (REQ-SEC-047).
+
+Rollback MUST still work after the writer's personal data is erased, by selecting on the person handle (REQ-SEC-046).
+
+**REQ-SEC-054.** When rollback removes a version whose predecessor is `superseded` and not itself selected, the predecessor MUST move from `superseded` to `withheld`, never straight to `published`. The rollback preview MUST list these predecessors, and the steward MAY restore each one in the same session under REQ-SEC-053; it then returns to `published`. Rollback never republishes content without a steward seeing it. Withholding a predecessor under this rule does not cascade (REQ-SEC-038): the predecessor is held for review, not found faulty.
 
 ### 6.6 Erasure
 
-Decision #15 sets the semantics; this section sets the security requirements.
+The semantics are set in `spec/erasure.md`; this section sets the security requirements.
 
-**BP-SEC-042.** Deleting an item MUST remove its content, every version, every chunk, its search index and embedding entries, cached responses, and any pending proposal or declassification referencing it, from every store the server controls, before the delete is reported complete. A restore from backup MUST replay the erasure log before the restored data is served.
+**REQ-SEC-042.** Deleting a version MUST remove its content, every chunk, its search projection and embedding entries, cached responses, and its own pending proposal and declassification records, from every store the server controls, before the delete is reported complete. The deletion MUST destroy the version's data key in the keyring in the same operation (REQ-CRYPT-054), so every copy in an item-store backup becomes unreadable at once. The erasure log lives in the keyring; a restore from backup MUST replay it before restored data is served (REQ-CRYPT-062), as a second line of defence.
 
-**BP-SEC-043.** A personal-data erasure of a user MUST delete all their private and pending items (BP-SEC-042 applies to each), revoke their sessions, and replace their identity in all provenance, history and audit records with a pseudonym.
+**REQ-SEC-043.** A personal-data erasure of a user MUST delete every version in their private scope, whatever its status (REQ-SEC-042 applies to each), delete their read log entries (REQ-SEC-057), revoke their sessions, and destroy their person record, person key and lookup index entry (REQ-CRYPT-050 to REQ-CRYPT-052). Provenance, history and audit records are not rewritten: they already name the user only by person handle, and once the person record is gone the handle no longer resolves to a name or directory identifier. Keyring backups are kept no longer than the erasure bound (REQ-CRYPT-061), so the erasure reaches every backup within that bound.
 
-**BP-SEC-044.** Items the user wrote that were already published into a group or org scope stay (decision #15). They are not withheld by the erasure.
+**REQ-SEC-044.** Versions the user wrote that were already published into a group or org scope stay, including superseded ones. They are not withheld by the erasure, because no cascade starts from private-scope versions (REQ-SEC-038), whichever tool was used to propose them.
 
-**BP-SEC-045.** Erasure does not detect personal data about the person inside the content of shared items. This is a known limit for v0.1 (see `open-questions.md` Q4).
+**REQ-SEC-045.** Erasure does not detect personal data about the person inside the content of shared items. This is a known limit for v0.1. Also out of reach, and stated in the erasure confirmation (REQ-CRYPT-057): copies in clients' chat history, model provider caches, and an embedding provider an admin configured.
 
-**BP-SEC-046.** The pseudonym MUST be random, MUST be the same for every record of the erased person (so rollback by writer still works), and the server MUST NOT keep any mapping from pseudonym to the former identity.
+**REQ-SEC-046.** The pseudonym of an erased person is their person handle. It MUST be random (REQ-AUTHZ-036), assigned at first sign-in and the same in every record of that person (so rollback by writer still works), and after erasure the server MUST NOT keep any mapping from the handle to the former identity. Tool results and pages after erasure MUST NOT contain the person's former display name or directory identifiers (REQ-ERA-021).
 
-**BP-SEC-047.** Every delete, rollback and erasure MUST write an audit record with time, acting human, action, the affected item IDs and counts, and no content, title or personal data of the erased person.
+**REQ-SEC-047.** Every delete, restore, rollback and erasure MUST write an audit record with time, acting human (by handle), action, the affected version IDs and counts, and no content, title or personal data. Logs, traces and error reports follow REQ-CRYPT-070.
 
 ## 7. One model for small businesses and enterprises
 
-**BP-PRIN-021.** The protocol, the token format, the decision function and every conformance case MUST be identical in built-in and enterprise modes. The modes differ only in where BP-SEC-002 and BP-SEC-009 get directory facts. A client MUST NOT be able to tell which mode a server uses from anything except the sign-in page.
+**REQ-PRIN-021.** The protocol, the token format, the decision function and every conformance case MUST be identical in built-in and enterprise modes. The modes differ only in where REQ-SEC-002 and REQ-SEC-009 get directory facts. A client MUST NOT be able to tell which mode a server uses from anything except the sign-in page. The same holds for the key mode (bring your own key or provider-managed key, `crypto/`): it changes where the key-encryption key lives (REQ-CRYPT-039), never a decision in this model.
 
 ## 8. Requirements this model places on the core specification
 
 Informative list for the spec author. The core spec defines the fields; these are the constraints.
 
-1. Item fields: `owner` (user principal), `agent` (client identifier and assurance level), `status` including a withheld state, `target_scope` for pending items, `sources` (brain item IDs, declared), observed sources (server-set), `trust_level`, `version`, `supersedes`.
-2. All of the above except declared `sources`, content, label and target scope are server-set and read-only to clients.
-3. The `approve` and shared-item `delete` tools return a link object, not a result state.
-4. The error model has one not-found error for missing and forbidden.
-5. Successor scope equals predecessor scope (BP-AUTHZ-041).
-6. The extension layer's on-behalf-of mechanism is token-based only (BP-PRIN-020).
+1. Version fields: `provenance.writer` (person handle), `agent` (client identifier and assurance level), `status` including `withheld`, reachable from both `published` and `superseded`, `target_scope` for pending versions, declared `sources`, the source snapshot with recorded scopes (server-set, REQ-SEC-050, REQ-SEC-057), `trust_level`, `version`, `supersedes`.
+2. All of the above except declared `sources`, content, label and target scope are server-set; a client that supplies one gets `invalid_input`.
+3. `brain_approve` and the shared-version `brain_delete` return a link object, not a result state; the link follows REQ-SEC-025.
+4. `brain_propose` and `brain_withdraw` change the status of the same version; they do not create versions.
+5. The error model has one `not_found` for missing and forbidden, and `unavailable` depends only on the context (REQ-AUTHZ-043).
+6. Successor scope equals predecessor scope (REQ-AUTHZ-041).
+7. Cascades cover `published` and `superseded` versions and follow `supersedes`; none start from private-scope versions; pending dependants return to `private` (REQ-SEC-038, REQ-SEC-051).
+8. Rollback moves a removed successor's predecessor to `withheld`; restore needs source-scope stewards for incompatible removed sources (REQ-SEC-053, REQ-SEC-054).
+9. History never shows `withhold` or `restore` events, reasons, declassification events or erasure events to non-stewards (REQ-AUTHZ-033).
+10. Tool descriptions defer to the tool-to-grant table (REQ-AUTHZ-042).
+11. The extension layer's on-behalf-of mechanism is token-based only (REQ-PRIN-020).

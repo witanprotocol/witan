@@ -1,6 +1,6 @@
 # Write and approval flow
 
-Requirement prefix: `BP-WRT-`.
+Requirement prefix: `REQ-WRT-`.
 
 ## Purpose
 
@@ -9,8 +9,8 @@ Defines how knowledge enters the brain and how it becomes shared. Knowledge writ
 ## Builds on
 
 - MCP 2026-07-28 tools for the agent-side actions (`spec/tools.md`).
-- The MCP URL-mode elicitation security rules (2026-07-28, client/elicitation, "Safe URL Handling" and "Phishing") for the confirmation link: the link is not pre-authenticated, carries no personal data, and the server verifies that the human who opens it is the human it was minted for. BrainProtocol applies the same rules to a link returned in a tool result.
-- OAuth 2.1 and OpenID Connect sign-in for the approval page, as defined in `spec/security/`.
+- The MCP URL-mode elicitation security rules (2026-07-28, client/elicitation, "Safe URL Handling" and "Phishing") for the confirmation link: the link is not pre-authenticated, carries no personal data, and the server verifies that the human who opens it is the human it was minted for. Witan Protocol applies the same rules to a link returned in a tool result. Version 0.1 does not use URL-mode elicitation itself (`REQ-WRT-028`).
+- OAuth 2.1 and OpenID Connect sign-in for the approval page and the admin page, as defined in `spec/security/`.
 - New here: the lifecycle state machine and the rule that approval is a human act outside the agent. No existing standard defines a governed publish step for agent-written knowledge.
 
 ## Lifecycle state machine
@@ -20,142 +20,166 @@ States are the values of `status` (`schemas/common.schema.json#/$defs/Status`).
 | State | Meaning | Visible to |
 |---|---|---|
 | `private` | Held in the writer's private scope, not proposed | The writer |
-| `pending` | Held in the writer's private scope, proposed to `target_scope` | The writer; stewards of the target scope (for review only, `BP-WRT-004`) |
+| `pending` | Held in the writer's private scope, proposed to `target_scope` | The writer; stewards of the target scope (for review only, `REQ-WRT-004`) |
 | `published` | Shared in a group or org scope | Members of that scope |
-| `superseded` | Replaced by a newer published (or private) version; kept as history | Whoever could see it before |
-| `withheld` | Hidden from all retrieval because a source was removed or the version was rolled back (BP-SEC-038, BP-SEC-041) | Nobody through any tool; stewards of its scope on the admin page (BP-SEC-039) |
+| `superseded` | Replaced by a newer version; kept as history. A superseded shared version stays in its group or org scope; a superseded private draft stays in the private scope | Whoever could see it before |
+| `withheld` | Hidden from all retrieval because a source was removed, the version was rolled back, or rollback removed its successor (REQ-SEC-038, REQ-SEC-041) | Nobody through any tool; stewards of its scope on the admin page (REQ-SEC-039) |
 | `erased` | Removed (`spec/erasure.md`) | Nobody, through any tool |
 
 Visibility is always also subject to the agent grant and the rest of the permission model in `spec/security/`.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> private: T1 remember, no target
-    [*] --> pending: T2 remember with target, or supersede
+    [*] --> private: T1 remember without target, or supersede a private version
+    [*] --> pending: T2 remember with target, or supersede a published version
+    private --> pending: T14 propose
+    pending --> private: T15 withdraw
     pending --> published: T3 steward confirms on approval page
-    pending --> private: T4 steward rejects
+    pending --> private: T4 steward or system rejects
     published --> superseded: T5 successor published
-    private --> superseded: T6 successor created or published
+    private --> superseded: T6 private successor created
     private --> erased: T7 writer deletes, or personal-data erasure
     pending --> erased: T7
+    superseded --> erased: T7 (private draft) or T8 (shared)
     published --> erased: T8 confirmed delete, or rollback
-    superseded --> erased: T8
-    superseded --> published: T9 restore during rollback
     published --> withheld: T10 source removed, or rollback
+    superseded --> withheld: T13 source removed, or rollback
     withheld --> published: T11 steward restores
+    withheld --> superseded: T11 steward restores
     withheld --> erased: T12 steward deletes
     erased --> [*]
 ```
 
 | # | From | To | Trigger | Who |
 |---|---|---|---|---|
-| T1 | (new) | `private` | `brain_remember` without `target_scope_id`; `brain_supersede` of a private version without `target_scope_id` | Writer, through an agent |
-| T2 | (new) | `pending` | `brain_remember` with `target_scope_id`; `brain_supersede` of a published version, or of a private version with `target_scope_id` | Writer, through an agent |
+| T1 | (new) | `private` | `brain_remember` without `target_scope_id`; `brain_supersede` of a `private` version | Writer, through an agent |
+| T2 | (new) | `pending` | `brain_remember` with `target_scope_id`; `brain_supersede` of a `published` version | Writer, through an agent |
 | T3 | `pending` | `published` | Confirmation on the approval page | A steward of the target scope, in a browser, never through an agent |
-| T4 | `pending` | `private` | Rejection on the approval page, or `brain_reject` (BP-SEC-032) | A steward of the target scope |
-| T5 | `published` | `superseded` | Its successor reaches `published` (atomic with the successor's T3) | (follows T3) |
-| T6 | `private` | `superseded` | Its successor is created as `private` (T1), or its successor reaches `published` | (follows T1 or T3) |
-| T7 | `private`, `pending` | `erased` | `brain_delete` by the writer; personal-data erasure | Writer; admin |
-| T8 | `published`, `superseded` | `erased` | Delete confirmed on the approval page (BP-SEC-040); rollback with "delete" chosen (BP-SEC-041) | A steward of the item's scope |
-| T9 | `superseded` | `published` | Rollback that removes its successor (**Provisional**, OI-06) | A steward of the item's scope |
-| T10 | `published` | `withheld` | A declared or observed source is deleted, rolled back or erased (BP-SEC-038); rollback with "withhold" chosen (BP-SEC-041) | (system); a steward of the item's scope |
-| T11 | `withheld` | `published` | Restore on the admin page | A steward of the item's scope |
+| T4 | `pending` | `private` | Rejection on the approval page, or `brain_reject` (REQ-SEC-032); a source of the version was removed (`REQ-ERA-011`); rollback (`REQ-ERA-031`) | A steward of the target scope; (system) |
+| T5 | `published` | `superseded` | Its successor reaches `published` (atomic with the successor's T3), or a later version of its chain is restored to `published` (T11) | (follows T3 or T11) |
+| T6 | `private` | `superseded` | Its successor is created as `private` (T1) | (follows T1) |
+| T7 | `private`, `pending`, or `superseded` in a private scope | `erased` | `brain_delete` by the writer; personal-data erasure | Writer; admin |
+| T8 | `published`, or `superseded` in a group or org scope | `erased` | Delete confirmed on the approval page (REQ-SEC-040); rollback with "delete" chosen (REQ-SEC-041) | A steward of the item's scope |
+| T9 | | | Removed. Earlier drafts returned a superseded version to `published` during rollback; rollback now uses T13 and T11 (`REQ-ERA-032`) | |
+| T10 | `published` | `withheld` | A source is removed (`REQ-ERA-011`); rollback with "withhold" chosen (REQ-SEC-041) | (system); a steward of the item's scope |
+| T11 | `withheld` | `published` or `superseded` | Restore on the admin page (`REQ-WRT-061`) | A steward of the item's scope, and where `REQ-WRT-061` requires it a steward of the removed source's scope |
 | T12 | `withheld` | `erased` | Delete on the admin page | A steward of the item's scope |
+| T13 | `superseded` in a group or org scope | `withheld` | A source is removed (`REQ-ERA-011`); rollback selected it (REQ-SEC-041); rollback removed its successor (`REQ-ERA-032`) | (system); a steward of the item's scope |
+| T14 | `private` | `pending` | `brain_propose` (`REQ-WRT-035`) | Writer, through an agent |
+| T15 | `pending` | `private` | `brain_withdraw` (`REQ-WRT-036`) | Writer, through an agent |
+
+T14 and T15 change the state of the same version: its id, content, declared sources and observed sources stay as they are.
 
 ## Normative requirements
 
 ### General
 
-**BP-WRT-001.** The server MUST perform only the transitions T1 to T12. A request for any other transition on a version the caller may act on MUST fail with `invalid_state` and leave the version unchanged. Every transition MUST be atomic.
+**REQ-WRT-001.** The server MUST perform only the transitions T1 to T8 and T10 to T15. A request for any other transition on a version the caller may act on MUST fail with `invalid_state` and leave the version unchanged. Every transition MUST be atomic.
 
-**BP-WRT-002.** Every transition MUST be recorded as an event in the version's provenance (`BP-PROV-003`).
+**REQ-WRT-002.** Every transition MUST be recorded as an event in the version's provenance (`REQ-PROV-003`), except a system reject (`REQ-WRT-041`), which is recorded only in the audit log.
 
-**BP-WRT-003.** A write MUST create a version in `private` or `pending`. No write, by any human in any role (writer, steward or admin), creates a `published` version directly.
+**REQ-WRT-003.** A write MUST create a version in `private` or `pending`. No write, by any human in any role (writer, steward or admin), creates a `published` version directly.
 
-**BP-WRT-004.** The writer MUST be able to read their own `private` and `pending` versions through `brain_get`, `brain_search` and `brain_list_pending` immediately after the write returns. A steward of the target scope who may read a `pending` version under BP-AUTHZ-022 (that is, after any source-scope declassification it needs, BP-SEC-037) MUST be able to read it through `brain_get`, `brain_list_pending` and the approval page; before that, it is hidden from them. `pending` versions MUST NOT appear in `brain_search` results for anyone except the writer.
+**REQ-WRT-004.** The writer MUST be able to read their own `private` and `pending` versions through `brain_get`, `brain_search` and `brain_list_pending` immediately after the write returns. A steward of the target scope who may read a `pending` version under REQ-AUTHZ-022 (that is, after any source-scope declassification it needs, REQ-SEC-037) MUST be able to read it through `brain_get`, `brain_list_pending` and the approval page; before that, it is hidden from them. `pending` versions MUST NOT appear in `brain_search` results for anyone except the writer.
 
 ### Approval happens outside the agent
 
-**BP-WRT-010.** Transition T3 MUST happen only as the result of a confirmation submitted on the approval page by a human who, at the moment of confirmation, is a steward of the version's target scope. No tool call, tool argument, MCP message, extension or client capability can cause T3 (BP-SEC-023). This is a protocol rule: a server MUST NOT offer a setting that disables it.
+**REQ-WRT-010.** Transition T3 MUST happen only as the result of a confirmation submitted on the approval page by a human who, at the moment of confirmation, is a steward of the version's target scope. No tool call, tool argument, MCP message, extension or client capability can cause T3 (REQ-SEC-023). This is a protocol rule: a server MUST NOT offer a setting that disables it.
 
-**BP-WRT-011.** `brain_approve` MUST NOT change the state of any version. It only returns a confirmation link (`spec/tools.md`).
+**REQ-WRT-011.** `brain_approve` MUST NOT change the state of any version. It only returns a confirmation link (`spec/tools.md`).
 
-**BP-WRT-012.** A steward writing into a scope they steward follows the same flow: the write creates a `pending` version and the steward confirms it on the approval page. `agent_written` is set by `BP-ITEM-040` as for any other write.
+**REQ-WRT-012.** A steward writing into a scope they steward follows the same flow: the write creates a `pending` version and the steward confirms it on the approval page. `agent_written` is set by `REQ-ITEM-040` as for any other write.
 
-**BP-WRT-013.** When a version is published, the server MUST set `provenance.approver` to the confirming steward, `provenance.approved_at` to the time of confirmation and `trust_level` to `reviewed`, and MUST move the version into the target scope.
+**REQ-WRT-013.** When a version is published, the server MUST set `provenance.approver` to the confirming steward, `provenance.approved_at` to the time of confirmation, `trust_level` to `reviewed` and `version` per `REQ-ITEM-022`, and MUST move the version into the target scope.
 
-### The approval page
+### The approval page and the admin page
 
-The security requirements for the page are BP-SEC-026 to BP-SEC-030 in `spec/security/access-model.md`: a browser session from interactive sign-in that is separate from any MCP token, fresh interactive sign-in with a second factor or passkey within the last 10 minutes before approving (BP-SEC-027), POST with anti-CSRF token, no state change on GET, no framing, a confirm bound to the version shown and single-use, and a full re-check at confirm time. The requirements below add only what the core flow needs.
+The security requirements for both pages are REQ-SEC-026 to REQ-SEC-030 in `spec/security/access-model.md`: a browser session from interactive sign-in that is separate from any MCP token, fresh interactive sign-in with a second factor or passkey within the last 10 minutes (REQ-SEC-027), POST with anti-CSRF token, no state change on GET, no framing, a confirm bound to the version shown and single-use, and a full re-check at confirm time. The requirements below add only what the core flow needs.
 
-**BP-WRT-020.** The approval page MUST be served by the brain over HTTPS and MUST meet BP-SEC-026, BP-SEC-028 and BP-SEC-029.
+**REQ-WRT-020.** The approval page and the admin page MUST be served by the brain over HTTPS and MUST meet REQ-SEC-026, REQ-SEC-027, REQ-SEC-028 and REQ-SEC-029 (for the admin page, REQ-SEC-049). Every state-changing action on either page MUST require the fresh sign-in of REQ-SEC-027 (REQ-SEC-048): confirm, declassify, confirmed delete, withhold, restore, rollback, personal-data erasure, and changes to stewards, grants and scopes. Reject MAY be accepted without the freshness window, because it only narrows visibility.
 
-**BP-WRT-021.** Before offering confirmation, the page MUST show the steward the version's title, content, target scope, writer, agent (shown as BP-PRIN-013 requires), label, trust level, and those cited sources that are visible to the steward.
+**REQ-WRT-021.** Before offering confirmation, the page MUST show the steward the version's title, content, target scope, writer, agent (shown as REQ-PRIN-013 requires), label, trust level, and those cited sources that are visible to the steward.
 
-**BP-WRT-022.** The page MUST offer reject as well as confirm, and both MUST be recorded as provenance events with `channel: "approval_page"` and `agent: null`.
+**REQ-WRT-022.** The page MUST offer reject as well as confirm, and both MUST be recorded as provenance events with `channel: "approval_page"` and `agent: null`.
 
-**BP-WRT-023.** At the moment of confirmation the server MUST perform the checks of BP-SEC-030 and, for a successor, check that `BP-WRT-031` holds. If any check fails the server MUST NOT publish, and the page MUST say that the item is no longer available for confirmation without revealing why.
+**REQ-WRT-023.** At the moment of confirmation the server MUST perform the checks of REQ-SEC-030 and, for a successor, check that `REQ-WRT-031` holds. If any check fails the server MUST NOT publish, and the page MUST say that the item is no longer available for confirmation without revealing why.
 
-**BP-WRT-024.** The page MUST list the `pending` versions whose target scopes the signed-in human stewards, so a steward can confirm or reject without a link.
+**REQ-WRT-024.** The page MUST list the `pending` versions the signed-in human may review under REQ-AUTHZ-022: those whose target scope they steward and which need no source-scope declassification, or whose declassifications are complete (REQ-SEC-037). A steward can then confirm or reject without a link.
 
 ### The confirmation link
 
-**BP-WRT-025.** A confirmation link (BP-SEC-025) MUST be an HTTPS URL on the approval page origin that carries only an opaque, unguessable reference to the pending version (at least 128 bits from a cryptographically secure random source). It MUST NOT contain the item's title or content, personal data, or any credential. Opening it without signing in MUST reveal nothing about the item.
+**REQ-WRT-025.** A confirmation link (REQ-SEC-025) MUST be an HTTPS URL on the approval page origin that carries only an opaque, unguessable reference to the pending version (at least 128 bits from a cryptographically secure random source). It MUST NOT contain the item's title or content, personal data, or any credential. Opening it without signing in MUST reveal nothing about the item.
 
-**BP-WRT-026.** A confirmation link MUST be bound to the human who requested it. If a different human signs in and opens it, the page MUST NOT show the item through that link and MUST NOT accept a confirmation through it. (That human may still see the item in their own list under `BP-WRT-024` if they are a steward of its target scope.)
+**REQ-WRT-026.** A confirmation link MUST be bound to the human who requested it and to one proposal: the version in the state it had when the link was minted, for that one proposal (REQ-SEC-025). A link minted for a proposal that was withdrawn, rejected or voided MUST NOT work for a later proposal of the same version. If a different human signs in and opens it, the page MUST NOT show the item through that link and MUST NOT accept a confirmation through it. (That human may still see the item in their own list under `REQ-WRT-024` if they are a steward of its target scope.)
 
-**BP-WRT-027.** A confirmation link MUST expire. The server MUST document the lifetime, which SHOULD NOT exceed 24 hours (OI-15). A link MUST stop working once it has been used, or once the version leaves `pending`.
+**REQ-WRT-027.** A confirmation link MUST expire. Its lifetime MUST be 1 hour unless an admin configures another value, and the server MUST NOT accept a configured lifetime above 24 hours. A link MUST stop working once it has been used, or once the version leaves the state it was in when the link was minted (`pending` for an approval link, `published` or `superseded` for a delete link), even if the version later returns to that state.
+
+**REQ-WRT-028.** In version 0.1 the server MUST deliver confirmation links only in the tool result (`spec/tools.md`). It MUST NOT send them through MCP URL-mode elicitation.
 
 ### Supersede
 
-**BP-WRT-030.** (BP-AUTHZ-041.) A successor of a `published` version MUST be proposed to the predecessor's scope: its `target_scope` is the predecessor's `scope`, and a `target_scope_id` argument is rejected with `invalid_input`. A successor of a `private` version is `private` (T1) unless `target_scope_id` is given (T2).
+**REQ-WRT-030.** (REQ-AUTHZ-041.) A successor of a `published` version MUST be proposed to the predecessor's scope: its `target_scope` is the predecessor's `scope`. A successor of a `private` version is `private` (T1); the writer proposes it with `brain_propose`. `brain_supersede` takes no target scope. A private version whose predecessor is in a group or org scope (a rejected or withdrawn correction) MUST be proposed only to that predecessor's scope; `brain_propose` with any other `target_scope_id` MUST fail with `invalid_input`.
 
-**BP-WRT-031.** A successor can be published only while its predecessor is still current: `published`, or for a private predecessor, `private`. When a successor is published, the predecessor MUST move to `superseded` in the same atomic step (T5 or T6), and the server MUST set the predecessor's `provenance.superseded_at`. If two successors of one predecessor are pending, at most one can be published; confirming the other MUST fail under `BP-WRT-023`, and it stays `pending` until the writer deletes it.
+**REQ-WRT-031.** A successor can be published only while its predecessor is still current: `published`. When a successor is published, the predecessor MUST move to `superseded` in the same atomic step (T5), and the server MUST set the predecessor's `provenance.superseded_at`. If two successors of one predecessor are pending, at most one can be published; confirming the other MUST fail under `REQ-WRT-023`, and it stays `pending` until the writer withdraws or deletes it. When a private successor is created (T1), its private predecessor moves to `superseded` at once (T6).
 
-**BP-WRT-032.** While a successor is `pending`, its predecessor MUST stay in its current state and remain visible as before. A rejected successor (T4) MUST leave its predecessor unchanged.
+**REQ-WRT-032.** While a successor is `pending`, its predecessor MUST stay in its current state and remain visible as before. A rejected or withdrawn successor (T4, T15) MUST leave its predecessor unchanged.
 
-**BP-WRT-033.** A `pending` or `superseded` version cannot be superseded: `brain_supersede` on it MUST fail with `invalid_state`. Superseding a `published` version is open to any caller who may propose to its scope (`spec/security/`). Superseding a `private` version is open only to its writer.
+**REQ-WRT-033.** A `pending` or `superseded` version cannot be superseded: `brain_supersede` on it MUST fail with `invalid_state`. Superseding a `published` version is open to any caller who may propose to its scope (`spec/security/`). Superseding a `private` version is open only to its writer.
+
+### Propose and withdraw
+
+**REQ-WRT-035.** Proposing (T14) is open only to the writer of a version, and only while the version is `private`. The server MUST check the target scope as for `brain_remember` (`REQ-TOOL-102`) and apply `REQ-WRT-030`. It MUST set `target_scope`, keep the version's id, content, `sources` and `observed_sources` unchanged, and record a `propose` event. The source checks of `spec/security/access-model.md` (REQ-SEC-035 to REQ-SEC-037) apply to the proposed version exactly as to a version written with a target scope.
+
+**REQ-WRT-036.** Withdrawing (T15) is open only to the writer of a version, and only while the version is `pending`. The server MUST move it back to `private` in the writer's private scope, remove `target_scope`, record a `withdraw` event, and void any declassification recorded for that proposal (REQ-SEC-024). Confirmation links for the version stop working (`REQ-WRT-027`). The writer keeps the version and may propose it again (T14).
 
 ### Reject
 
-**BP-WRT-040.** A rejection (T4) MUST move the version back to the writer's private scope with status `private`, remove `target_scope`, and record a `reject` event with the steward as actor and the reason, if one was given. The writer keeps the version and may propose it again with `brain_supersede` and a `target_scope_id`.
+**REQ-WRT-040.** A rejection (T4) by a steward MUST move the version back to the writer's private scope with status `private`, remove `target_scope`, and record a `reject` event with the steward as actor and the reason, if one was given. The writer keeps the version and may propose it again with `brain_propose` (T14).
+
+**REQ-WRT-041.** A rejection (T4) by the system, because a source of the pending version was removed (`REQ-ERA-011`), MUST have the same effect as `REQ-WRT-040`, and MUST void every declassification and confirmation link of that proposal (REQ-SEC-051). It MUST NOT erase the version. It MUST NOT be recorded in the version's history, because a later reader of the published version would learn from it that a source they cannot see was removed (REQ-AUTHZ-033); the server records it in the audit log and shows it to the writer only.
 
 ### Scopes without a steward
 
-**BP-WRT-050.** A version proposed to a scope that has no steward MUST stay `pending`. The server MUST tell the admins, showing only the number of such pending versions per scope, with no title, content or id (BP-AUTHZ-031, BP-AUTHZ-040). The version becomes reviewable once an admin assigns a steward. Admins are stewards of the org scope (BP-PRIN-015), so the org scope always has stewards.
+**REQ-WRT-050.** A version proposed to a scope that has no steward MUST stay `pending`. The server MUST tell the admins, showing only the number of such pending versions per scope, with no title, content or id (REQ-AUTHZ-031, REQ-AUTHZ-040). The version becomes reviewable once an admin assigns a steward. Admins are stewards of the org scope (REQ-PRIN-015), so the org scope always has stewards.
 
 ### Withheld versions
 
-**BP-WRT-060.** A `withheld` version MUST be treated by every tool as if it did not exist (`not_found`, never in results or counts). Withholding, restoring and deleting a withheld version happen only on the admin page (BP-SEC-038, BP-SEC-039, BP-SEC-041) and are recorded as `withhold`, `restore` and `delete` events.
+**REQ-WRT-060.** A `withheld` version MUST be treated by every tool as if it did not exist (`not_found`, never in results or counts). The system withholds under `REQ-ERA-011`; a steward withholds, restores and deletes a withheld version only on the admin page (REQ-SEC-038, REQ-SEC-039, REQ-SEC-041). These steps are recorded as `withhold`, `restore` and `delete` events, which tool results never carry (`REQ-PROV-010`).
+
+**REQ-WRT-061.** A withheld version MUST be restored (T11) only on the admin page, by a steward of its scope. When the version was withheld because a source in another scope was removed, and that source was not compatible with the version's scope under REQ-SEC-036, the restore MUST also be confirmed by a steward of the source's scope (REQ-SEC-053); if that scope has no steward, the version MUST stay withheld. The restored version MUST become `superseded` if a later version of its chain is `published`, and `published` otherwise; when it becomes `published` and an earlier version of its chain is `published`, that earlier version MUST move to `superseded` in the same atomic step (T5). Restoring a version MUST NOT restore any other version that was withheld because of it.
 
 ## Data shapes
 
-The states and the fields that change on transitions are defined in `schemas/item.schema.json` and `schemas/provenance.schema.json`. The schema enforces `BP-ITEM-012` (pending versions carry a target scope and sit in a private scope) and `BP-WRT-013` (published shared versions carry an approver). The approval page is HTML and has no schema; its observable requirements are `BP-WRT-020` to `BP-WRT-027`.
+The states and the fields that change on transitions are defined in `schemas/item.schema.json` and `schemas/provenance.schema.json`. The schema enforces `REQ-ITEM-012` (pending versions carry a target scope and sit in a private scope), `REQ-ITEM-022` (only group and org versions carry a version number) and `REQ-WRT-013` (published shared versions carry an approver). The approval page and the admin page are HTML and have no schema; their observable requirements are `REQ-WRT-020` to `REQ-WRT-028` and `REQ-WRT-061`.
 
 ## Examples
 
 Example flow, all messages shown in full in `spec/tools.md`:
 
-1. Dana's agent calls `brain_remember` with `target_scope_id: "scp_sales_emea"`. The result is a `pending` version in Dana's private scope (T2).
+1. Dana's agent calls `brain_remember` with a `target_scope_id` for Sales EMEA. The result is a `pending` version in Dana's private scope (T2).
 2. Priya, a steward of Sales EMEA, asks her agent what is waiting. It calls `brain_list_pending` with `relation: "steward"` and shows her Dana's item.
 3. Priya asks her agent to approve it. The agent calls `brain_approve` and gets back a confirmation link. The item is still `pending`.
-4. Priya opens the link in her browser, signs in, reads the item and presses Confirm. The item becomes `published` in Sales EMEA (T3) with Priya as approver. Her agent played no part in that step.
+4. Priya opens the link in her browser, signs in (with a second factor, as REQ-SEC-027 requires), reads the item and presses Confirm. The item becomes `published` in Sales EMEA (T3) with Priya as approver and `version` 1. Her agent played no part in that step.
+
+A second flow: Dana wrote a private note yesterday. Today her agent calls `brain_propose` for that note with the Sales EMEA scope, and the same version becomes `pending` (T14). She changes her mind and her agent calls `brain_withdraw`; the version is `private` again and still hers (T15).
 
 ## Error cases
 
 | Situation | Result |
 |---|---|
-| Any action on a version the caller cannot see or may not act on | `not_found` (`BP-TOOL-008`) |
-| Transition not in T1 to T12, for example `brain_reject` on a `published` version by its steward | `invalid_state` |
-| Superseding a `pending` or `superseded` version | `invalid_state` (`BP-WRT-033`) |
-| `target_scope_id` given when superseding a `published` version | `invalid_input` (`BP-WRT-030`) |
-| Confirmation on the page after the version left `pending`, after the predecessor stopped being current, by a human who is no longer a steward, or through an expired or foreign link | No state change; the page says the item is not available for confirmation (`BP-WRT-023`, `BP-WRT-026`, `BP-WRT-027`) |
+| Any action on a version the caller cannot see or may not act on | `not_found` (`REQ-TOOL-008`) |
+| Transition not in the table, for example `brain_reject` on a `published` version by its steward, or `brain_propose` on a `pending` version | `invalid_state` |
+| Superseding a `pending` or `superseded` version | `invalid_state` (`REQ-WRT-033`) |
+| Proposing a rejected correction to a scope other than its predecessor's | `invalid_input` (`REQ-WRT-030`) |
+| Confirmation on the page after the version left `pending`, after the predecessor stopped being current, by a human who is no longer a steward, without a fresh sign-in, or through an expired or foreign link | No state change; the page says the item is not available for confirmation (`REQ-WRT-020`, `REQ-WRT-023`, `REQ-WRT-026`, `REQ-WRT-027`) |
+| Restore of a version withheld because of a removed source in another scope, without that scope's steward | No state change; the version stays withheld (`REQ-WRT-061`) |
 
 ## Security considerations
 
-- **The agent never approves.** The guarantee rests on the agent having no control over the steward's signed-in browser session. An agent with browser or computer-use control on the steward's machine could drive the page. BP-SEC-027 (fresh sign-in with a second factor or passkey within 10 minutes) raises the cost of that; it does not remove it if the agent controls the browser while the human completes the sign-in.
-- **Phishing and confused deputy.** A link sent to another steward does not work for them (`BP-WRT-026`). A link carries no credential, so leaking it reveals nothing (`BP-WRT-025`). The page re-checks everything at confirm time, so a link minted while the human was a steward does not outlive their removal (`BP-WRT-023`).
-- **Clickjacking** is blocked by `frame-ancestors 'none'` and `X-Frame-Options: DENY` (BP-SEC-028).
-- **Laundering through derived items.** A writer can propose to the org scope a summary of an item from a group the org steward cannot see. `BP-WRT-021` shows the steward only the sources visible to them. The security model handles this with declared plus server-observed sources and a declassification step by a steward of the source scope before the target steward sees the proposal (BP-SEC-035 to BP-SEC-037, BP-AUTHZ-022).
+- **The agent never approves.** The guarantee rests on the agent having no control over the steward's signed-in browser session. An agent with browser or computer-use control on the steward's machine could drive the page. REQ-SEC-027 (fresh sign-in with a second factor or passkey within 10 minutes), applied to every state-changing page action (`REQ-WRT-020`), raises the cost of that for approvals, shared deletes, restores, rollbacks and erasure alike; it does not remove it if the agent controls the browser while the human completes the sign-in.
+- **Phishing and confused deputy.** A link sent to another steward does not work for them (`REQ-WRT-026`). A link carries no credential, so leaking it reveals nothing (`REQ-WRT-025`). The page re-checks everything at confirm time, so a link minted while the human was a steward does not outlive their removal (`REQ-WRT-023`). A short default lifetime (`REQ-WRT-027`) limits how long a leaked link is useful; the page lists pending items without a link anyway (`REQ-WRT-024`).
+- **Clickjacking** is blocked by `frame-ancestors 'none'` and `X-Frame-Options: DENY` (REQ-SEC-028).
+- **Laundering through derived items.** A writer can propose to the org scope a summary of an item from a group the org steward cannot see, directly or by first writing it into a private note and proposing that note later. `REQ-WRT-021` shows the steward only the sources visible to them. The security model handles this with declared plus server-observed sources, carried through the writer's own private and pending versions (`REQ-PROV-007`), and a declassification step by a steward of the source scope before the target steward sees the proposal (REQ-SEC-035 to REQ-SEC-037, REQ-AUTHZ-022). Propose and withdraw keep the version and its recorded sources (`REQ-WRT-035`, `REQ-WRT-036`), so they cannot be used to shed them.
+- **Restores are widening actions.** A restore makes content visible again, so it needs a fresh sign-in, and a version derived from another scope's removed source needs that scope's steward too (`REQ-WRT-061`). Rollback never republishes a version without a steward step (`REQ-ERA-032`).
 - **Stale stewardship.** Steward checks follow the group freshness rules in `spec/security/`.
-- For review by the security model owner: all of `BP-WRT-004`, `BP-WRT-010` to `BP-WRT-027`, `BP-WRT-033` and `BP-WRT-050`.
+- For review by the security model owner: all of `REQ-WRT-004`, `REQ-WRT-010` to `REQ-WRT-028`, `REQ-WRT-030` to `REQ-WRT-036`, `REQ-WRT-041`, `REQ-WRT-050` and `REQ-WRT-061`.

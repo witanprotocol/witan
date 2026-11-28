@@ -6,20 +6,20 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ\",\"status\":\"pending\",\"confirmation_url\":\"https://brain.example.com/confirm/c_9Qx2LmT4vR8sKp1Z\",\"expires_at\":\"2026-11-29T10:20:00Z\",\"message\":\"Not yet approved. Open the link in your browser, sign in, review the item and confirm. The item stays pending until you do.\"}"
+        "text": "{\"item_id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"status\":\"pending\",\"confirmation_url\":\"https://brain.example.com/confirm/c_kvprdmbt4w9whk6kpwxbkc592v\",\"expires_at\":\"2026-11-28T11:20:00Z\",\"message\":\"Not yet approved. Open the link in your browser, sign in, review the item and confirm. The item stays pending until you do.\"}"
       }
     ],
     "structuredContent": {
-      "item_id": "itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ",
+      "item_id": "itm_bk94q3t07fg3msygcmzkfg1vh3",
       "status": "pending",
-      "confirmation_url": "https://brain.example.com/confirm/c_9Qx2LmT4vR8sKp1Z",
-      "expires_at": "2026-11-29T10:20:00Z",
+      "confirmation_url": "https://brain.example.com/confirm/c_kvprdmbt4w9whk6kpwxbkc592v",
+      "expires_at": "2026-11-28T11:20:00Z",
       "message": "Not yet approved. Open the link in your browser, sign in, review the item and confirm. The item stays pending until you do."
     },
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }

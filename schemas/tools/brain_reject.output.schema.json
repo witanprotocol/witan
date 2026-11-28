@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_reject.output.schema.json",
+  "$id": "https://witanprotocol.dev/schemas/0.1/tools/brain_reject.output.schema.json",
   "title": "brain_reject output",
   "description": "structuredContent of a brain_reject result. A result with isError true carries the error shape.",
   "oneOf": [

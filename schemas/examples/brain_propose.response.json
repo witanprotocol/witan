@@ -1,0 +1,55 @@
+{
+  "jsonrpc": "2.0",
+  "id": 13,
+  "result": {
+    "resultType": "complete",
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"item\":{\"id\":\"itm_jv9q3bf699g44q0yr06rg8ys11\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"title\":\"Renewal quotes reuse last year's discount\",\"content\":\"For EMEA renewals, start the quote from last year's agreed discount and adjust from there.\",\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-27T16:05:00Z\",\"sources\":[]},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"}}}"
+      }
+    ],
+    "structuredContent": {
+      "item": {
+        "id": "itm_jv9q3bf699g44q0yr06rg8ys11",
+        "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
+        "status": "pending",
+        "scope": {
+          "id": "scp_atk243d0wchc1k1g4czxz2yetq",
+          "type": "private",
+          "name": "Private (Dana Lee)"
+        },
+        "title": "Renewal quotes reuse last year's discount",
+        "content": "For EMEA renewals, start the quote from last year's agreed discount and adjust from there.",
+        "agent_written": true,
+        "trust_level": "unreviewed",
+        "provenance": {
+          "writer": {
+            "id": "usr_77myd823y1fgdh651n6391xnzs",
+            "type": "user",
+            "display_name": "Dana Lee"
+          },
+          "agent": {
+            "client_id": "https://chat.example.com/oauth/client-metadata.json",
+            "name": "Example Chat",
+            "assurance": "A2"
+          },
+          "created_at": "2026-11-27T16:05:00Z",
+          "sources": []
+        },
+        "target_scope": {
+          "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
+          "type": "group",
+          "name": "Sales EMEA"
+        }
+      }
+    },
+    "isError": false,
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "witan-reference",
+        "version": "0.1.0"
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_get.output.schema.json",
+  "$id": "https://witanprotocol.dev/schemas/0.1/tools/brain_get.output.schema.json",
   "title": "brain_get output",
   "description": "structuredContent of a brain_get result. A result with isError true carries the error shape.",
   "oneOf": [

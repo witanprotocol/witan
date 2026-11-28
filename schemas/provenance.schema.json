@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://brainprotocol.org/schemas/0.1/provenance.schema.json",
-  "title": "BrainProtocol provenance",
+  "$id": "https://witanprotocol.dev/schemas/0.1/provenance.schema.json",
+  "title": "Witan Protocol provenance",
   "description": "Provenance of one item version. Mapped to W3C PROV in spec/provenance.md.",
   "$ref": "#/$defs/Provenance",
   "$defs": {
@@ -18,7 +18,7 @@
           "$ref": "common.schema.json#/$defs/PrincipalRef"
         },
         "agent": {
-          "description": "The agent that submitted the write, with its assurance level at write time (BP-SEC-021). Null only when a human wrote directly in a server user interface.",
+          "description": "The agent that submitted the write, with its assurance level at write time (REQ-SEC-021). Null only when a human wrote directly in a server user interface.",
           "oneOf": [
             {
               "allOf": [
@@ -57,14 +57,14 @@
           }
         },
         "observed_sources": {
-          "description": "Server-set: brain items the server returned to the writer shortly before the write (BP-SEC-035). Filtered per BP-AUTHZ-033.",
+          "description": "Server-set at write time and stored with the version for its whole life (REQ-PROV-007): brain items the server returned to the writer within the observation window before the write, plus the declared and observed sources of any of the writer's own private or pending versions among the sources, recursively. Filtered per REQ-RET-007.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/ItemCitation"
           }
         },
         "history": {
-          "description": "Full event history. Returned only when the extension is negotiated (BP-EXT-007).",
+          "description": "Event history as permitted in tool results (REQ-PROV-010). Returned only when the extension is negotiated (REQ-EXT-007).",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Event"
@@ -109,7 +109,7 @@
       "additionalProperties": false
     },
     "ExternalCitation": {
-      "description": "A reference to an outside document. A reference only: the server never fetches or copies it (BP-PROV-006).",
+      "description": "A reference to an outside document. A reference only: the server never fetches or copies it (REQ-PROV-006).",
       "type": "object",
       "required": [
         "type",
@@ -148,6 +148,7 @@
           "enum": [
             "write",
             "propose",
+            "withdraw",
             "approve",
             "reject",
             "supersede",
@@ -155,8 +156,7 @@
             "restore",
             "delete",
             "erase",
-            "rollback",
-            "pseudonymise"
+            "rollback"
           ]
         },
         "at": {
@@ -198,7 +198,7 @@
       "additionalProperties": false,
       "allOf": [
         {
-          "description": "BP-PROV-004: approvals happen only on the approval page and never through an agent.",
+          "description": "REQ-PROV-004: approvals happen only on the approval page and never through an agent.",
           "if": {
             "properties": {
               "activity": {
@@ -218,6 +218,33 @@
                 "$ref": "common.schema.json#/$defs/PrincipalRef"
               }
             }
+          }
+        }
+      ]
+    },
+    "WireEvent": {
+      "description": "An event as tool results may carry it (REQ-PROV-010): no withhold, restore, rollback, delete or erase events, and no reason text.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/Event"
+        },
+        {
+          "properties": {
+            "activity": {
+              "enum": [
+                "write",
+                "propose",
+                "withdraw",
+                "approve",
+                "reject",
+                "supersede"
+              ]
+            }
+          },
+          "not": {
+            "required": [
+              "reason"
+            ]
           }
         }
       ]

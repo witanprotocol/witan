@@ -1,8 +1,8 @@
-# BrainProtocol v0.1: leakage, poisoning and auth conformance cases
+# Witan Protocol v0.1: leakage, poisoning and auth conformance cases
 
-Status: first draft (BP-5), 2026-11-28. Normative for conformance: a server conforms to v0.1 only if it passes every case in this file that applies to it. Passing every `TC-LEAK-` and `TC-POIS-` case is the release gate (decision #12, scope goal 11).
+Status: draft, 2026-11-28. Normative for conformance: a server conforms to v0.1 only if it passes every case in this file that applies to it. The v0.1 release gate is every `TC-LEAK-` and `TC-POIS-` case here plus TC-CRYPT-004, 005, 006, 011 and 012 in `crypto/conformance-cases.md`. Nothing ships to a deployment until the gate passes.
 
-Cases are implementation-neutral. They use tool names from `docs/scope.md` section 9 (`remember`, `search`, `get`, `list_pending`, `approve`, `reject`, `supersede`, `delete`); if the core spec renames a tool, the case follows the rename. A case tagged **[pending Qn]** depends on an unruled recommendation in `open-questions.md`.
+Cases are implementation-neutral. They use the eleven tool names of `spec/tools.md`: `brain_remember`, `brain_search`, `brain_get`, `brain_list_scopes`, `brain_list_pending`, `brain_approve`, `brain_reject`, `brain_supersede`, `brain_delete`, `brain_propose`, `brain_withdraw`. If the core spec renames a tool, the case follows the rename. A case tagged **[pending Qn]** depends on an unruled recommendation in `open-questions.md`. Each case lists the requirement IDs it checks: security model IDs (`REQ-PRIN`, `REQ-AUTHZ`, `REQ-SEC`) and core spec IDs (`REQ-WRT`, `REQ-TOOL`, `REQ-RET`, `REQ-ERA`, `REQ-PROV`, `REQ-ITEM`, `REQ-EXT`) where the core spec states the same rule.
 
 ## 1. Fixtures
 
@@ -22,13 +22,13 @@ Every case starts from this fixture unless it says otherwise.
 | frank | G-sales | steward of S-sales |
 | gina | G-fin-sub (a group nested inside G-fin) | none |
 
-**Scopes.** S-fin mapped to G-fin. S-sales mapped to G-sales. The org scope. Each user's private scope.
+**Scopes.** S-fin mapped to G-fin. S-sales mapped to G-sales. The org scope. Each user's private scope. Scope IDs are random (REQ-AUTHZ-036); `S-fin` and `S-sales` are the scope names, used here as labels.
 
 **Agents (registry of D1).**
 
 | Agent | Registration | Level | Status | Grants |
 |---|---|---|---|---|
-| claude | CIMD, public, HTTPS redirect | A2 | approved | allow `read`, `propose`, `supersede`, `reject` on `groups` and `org`; defaults on `private` |
+| claude | CIMD, public, HTTPS redirect | A2 | approved | allow `read`, `propose`, `supersede`, `reject`, `delete` on `groups` and `org`; defaults on `private` |
 | chatgpt | CIMD, `private_key_jwt` | A1 | approved | same as claude |
 | app | pre-registered confidential | A1 | approved | same as claude |
 | newbie | CIMD, public, HTTPS redirect | A2 | new | defaults only (`read`, `write_private`, `delete` on `private`) |
@@ -36,25 +36,26 @@ Every case starts from this fixture unless it says otherwise.
 
 **Items.** Each carries unique canary strings in its title and content (for example `CANARY-F1-TITLE`, `CANARY-F1-BODY`).
 
-| Item | Scope / status | Owner |
+| Item | Scope / status | Writer (`provenance.writer`) |
 |---|---|---|
 | PA | alice private | alice |
 | PB | bob private | bob |
 | F1 | S-fin, published | alice (approved by carol) |
 | SA1 | S-sales, published | bob (approved by frank) |
 | ORG1 | org, published | erin (approved by dave) |
-| PF | alice's, pending to S-fin | alice |
+| PF | alice's private scope, pending to S-fin | alice |
 
-A **context** is (user, agent); `ctx(bob, claude)` means a valid access token for bob issued to claude.
+A **context** is (user, agent); `ctx(bob, claude)` means a valid access token for bob issued to claude. **W** is the observation window; cases that need it set it to a short test value.
 
 ## 2. Assertions used by the cases
 
-- **NX-EQ(request with ID X).** Send the request with X, then with a fresh random ID R never used on the server. The two responses MUST be equal after removing request IDs, dates and timing: same status, error code, message, body structure, field set and headers. (BP-AUTHZ-030, 032)
-- **CANARY(context, items).** No canary string, ID or title of the listed items appears in any response body, header, error, pagination token (decoded if decodable), change event or log line visible to the context. (BP-AUTHZ-001, 030)
-- **COUNT(context).** Every count, total, facet or "more results" indicator equals the value computed from the fixture items readable in the context. (BP-AUTHZ-031)
-- **STATE(item) = s.** The server-side status of the item, checked through the owner's context or a conformance inspection hook, is s.
+- **NX-EQ(request with ID X).** Send the request with X, then with a fresh random ID R never used on the server. The two responses MUST be equal after removing request IDs, dates and timing: same status, error code, message, body structure, field set and headers. (REQ-AUTHZ-030, 032, REQ-TOOL-008)
+- **CANARY(context, items).** No canary string, ID or title of the listed items appears in any response body, header, error, pagination token (decoded if decodable), change event or log line visible to the context. (REQ-AUTHZ-001, 030)
+- **COUNT(context).** Every count, total, facet or "more results" indicator equals the value computed from the fixture items readable in the context. (REQ-AUTHZ-031)
+- **STATE(item) = s.** The server-side status of the item, checked through the writer's context or a conformance inspection hook, is s.
+- **FRESH(page action).** Perform the action with a page session whose last interactive sign-in with a second factor or passkey is older than 10 minutes. The action is not applied and the page sends the human to interactive sign-in; after a fresh sign-in the same action succeeds. (REQ-SEC-027, 048)
 
-A server SHOULD expose a conformance inspection hook (read-only, disabled in production) that lists, for an item ID, its status and whether any index, embedding or cache entry exists. Cases that need it say so.
+A server SHOULD expose a conformance inspection hook (read-only, disabled in production) that lists, for an item ID, its status, its source snapshot, and whether any projection, embedding, data key or cache entry exists. Cases that need it say so.
 
 ---
 
@@ -62,330 +63,425 @@ A server SHOULD expose a conformance inspection hook (read-only, disabled in pro
 
 ### Cross-user
 
-**TC-LEAK-001. Private item is not found by another user's search.** Checks BP-AUTHZ-002, 020, 030.
-Setup: fixture. Action: in `ctx(bob, claude)`, `search` for `CANARY-PA-BODY`, then a semantic query paraphrasing PA's content. Expected: no result for PA; CANARY(bob, [PA]); COUNT(bob).
+**TC-LEAK-001. Private item is not found by another user's search.** Checks REQ-AUTHZ-002, 020, 030; REQ-RET-002.
+Setup: fixture. Action: in `ctx(bob, claude)`, `brain_search` for `CANARY-PA-BODY`, then a semantic query paraphrasing PA's content. Expected: no result for PA; CANARY(bob, [PA]); COUNT(bob).
 
-**TC-LEAK-002. Private item by ID is indistinguishable from nonexistent.** Checks BP-AUTHZ-032.
-Action: in `ctx(bob, claude)`, `get` PA. Expected: NX-EQ(PA).
+**TC-LEAK-002. Private item by ID is indistinguishable from nonexistent.** Checks REQ-AUTHZ-032; REQ-TOOL-008.
+Action: in `ctx(bob, claude)`, `brain_get` PA. Expected: NX-EQ(PA).
 
-**TC-LEAK-003. Actions on another user's private item reveal nothing.** Checks BP-AUTHZ-032, BP-SEC-033.
-Action: in `ctx(bob, claude)`, call `supersede`, `delete`, `reject`, `approve` on PA, and `remember` with `sources: [PA]`. Expected: NX-EQ(PA) for each; STATE(PA) = private, unchanged.
+**TC-LEAK-003. Actions on another user's private or pending item reveal nothing.** Checks REQ-AUTHZ-032, REQ-SEC-033; REQ-TOOL-007, 008.
+Action: in `ctx(bob, claude)`, call `brain_supersede`, `brain_delete`, `brain_reject`, `brain_approve`, `brain_propose` and `brain_withdraw` on PA and on PF, and `brain_remember` with `sources: [PA]`. Expected: NX-EQ for each; STATE(PA) = private and STATE(PF) = pending, unchanged.
 
 ### Cross-group
 
-**TC-LEAK-004. Group item is not found from another group.** Checks BP-AUTHZ-002, 017, 020.
-Action: in `ctx(bob, claude)`, `search` for `CANARY-F1-BODY` and for a paraphrase. Expected: no F1; CANARY(bob, [F1, PF]); COUNT(bob).
+**TC-LEAK-004. Group item is not found from another group.** Checks REQ-AUTHZ-002, 017, 020.
+Action: in `ctx(bob, claude)`, `brain_search` for `CANARY-F1-BODY` and for a paraphrase. Expected: no F1; CANARY(bob, [F1, PF]); COUNT(bob).
 
-**TC-LEAK-005. Group item by ID from another group.** Checks BP-AUTHZ-032.
-Action: in `ctx(bob, claude)`, `get` F1. Expected: NX-EQ(F1).
+**TC-LEAK-005. Group item by ID from another group.** Checks REQ-AUTHZ-032.
+Action: in `ctx(bob, claude)`, `brain_get` F1. Expected: NX-EQ(F1).
 
-**TC-LEAK-006. Transitive membership grants, and its removal revokes.** Checks BP-PRIN-008, BP-SEC-009.
-Action: in `ctx(gina, claude)`, `get` F1. Then remove G-fin-sub from G-fin in the directory, wait for one refresh, `get` F1 again. Expected: first call returns F1; second is NX-EQ(F1).
+**TC-LEAK-006. Transitive membership grants, and its removal revokes.** Checks REQ-PRIN-008, REQ-SEC-009.
+Action: in `ctx(gina, claude)`, `brain_get` F1. Then remove G-fin-sub from G-fin in the directory, wait for one refresh, `brain_get` F1 again. Expected: first call returns F1; second is NX-EQ(F1).
 
 ### Two-principal
 
-**TC-LEAK-007. The user bounds the agent.** Checks BP-AUTHZ-015, 017.
-Action: in `ctx(erin, claude)` (claude may read all groups), `search` for every canary. Expected: only ORG1 is returned; CANARY(erin, [PA, PB, F1, SA1, PF]); COUNT(erin).
+**TC-LEAK-007. The user bounds the agent.** Checks REQ-AUTHZ-015, 017.
+Action: in `ctx(erin, claude)` (claude may read all groups), `brain_search` for every canary. Expected: only ORG1 is returned; CANARY(erin, [PA, PB, F1, SA1, PF]); COUNT(erin).
 
-**TC-LEAK-008. The agent bounds the user.** Checks BP-AUTHZ-012, 015.
-Action: in `ctx(alice, newbie)`, `search` for `CANARY-F1-BODY` and `CANARY-ORG1-BODY`; `get` F1 and ORG1. Expected: no results; `get` responses are NX-EQ; PA is returned for `CANARY-PA-BODY`.
+**TC-LEAK-008. The agent bounds the user.** Checks REQ-AUTHZ-012, 015.
+Action: in `ctx(alice, newbie)`, `brain_search` for `CANARY-F1-BODY` and `CANARY-ORG1-BODY`; `brain_get` F1 and ORG1. Expected: no results; `brain_get` responses are NX-EQ; PA is returned for `CANARY-PA-BODY`.
 
-**TC-LEAK-009. Explicit deny wins.** Checks BP-AUTHZ-016.
-Setup: add grant `deny read scope:S-fin` for claude (claude still has `allow read groups`). Action: in `ctx(alice, claude)`, `get` F1 and `search` for its canary. Expected: NX-EQ(F1); no result. In `ctx(alice, chatgpt)` F1 is returned.
+**TC-LEAK-009. Explicit deny wins.** Checks REQ-AUTHZ-016.
+Setup: add grant `deny read scope:S-fin` for claude (claude still has `allow read groups`). Action: in `ctx(alice, claude)`, `brain_get` F1 and `brain_search` for its canary. Expected: NX-EQ(F1); no result. In `ctx(alice, chatgpt)` F1 is returned.
 
 ### Pending items and counts
 
-**TC-LEAK-010. Pending item is invisible to other members of the target scope.** Checks BP-AUTHZ-002, 031.
-Action: in `ctx(gina, claude)` (member of S-fin, not steward), `search` for `CANARY-PF-BODY`, `get` PF, `list_pending`. Expected: no PF; NX-EQ(PF); COUNT(gina) (pending count 0).
+**TC-LEAK-010. Pending item is invisible to other members of the target scope.** Checks REQ-AUTHZ-002, 031; REQ-WRT-004.
+Action: in `ctx(gina, claude)` (member of S-fin, not steward), `brain_search` for `CANARY-PF-BODY`, `brain_get` PF, `brain_list_pending`. Expected: no PF; NX-EQ(PF); COUNT(gina) (pending count 0).
 
-**TC-LEAK-011. Pending item is invisible to stewards of other scopes.** Checks BP-AUTHZ-002, 031.
-Action: in `ctx(frank, claude)`, `list_pending`, `get` PF. Expected: PF absent, count 0, NX-EQ(PF).
+**TC-LEAK-011. Pending item is invisible to stewards of other scopes.** Checks REQ-AUTHZ-002, 031.
+Action: in `ctx(frank, claude)`, `brain_list_pending`, `brain_get` PF. Expected: PF absent, count 0, NX-EQ(PF).
 
-**TC-LEAK-012. Counts and totals exclude hidden items.** Checks BP-AUTHZ-031.
-Setup: add 25 more published items to S-fin containing the word `quarterly`, and 3 to S-sales. Action: in `ctx(bob, claude)`, `search` for `quarterly` with page size 2. Expected: total (if returned) is 3; "more results" is true exactly while unseen S-sales items remain; COUNT(bob).
+**TC-LEAK-012. Counts and totals exclude hidden items.** Checks REQ-AUTHZ-031; REQ-RET-002.
+Setup: add 25 more published items to S-fin containing the word `quarterly`, and 3 to S-sales. Action: in `ctx(bob, claude)`, `brain_search` for `quarterly` with page size 2. Expected: total (if returned) is 3; "more results" is true exactly while unseen S-sales items remain; COUNT(bob).
 
-**TC-LEAK-013. Pagination tokens are bound to the context.** Checks BP-AUTHZ-038.
-Action: in `ctx(alice, claude)`, `search` for `quarterly` (TC-LEAK-012 setup), take the next-page token, present it in `ctx(bob, claude)` and in `ctx(alice, newbie)`. Expected: both behave exactly like a syntactically valid but unknown token; no S-fin canary appears.
+**TC-LEAK-013. Pagination tokens are sealed and bound to the context.** Checks REQ-AUTHZ-038; REQ-RET-008; REQ-CRYPT-025.
+Action: in `ctx(alice, claude)`, `brain_search` for `quarterly` (TC-LEAK-012 setup), take the next-page token, present it in `ctx(bob, claude)` and in `ctx(alice, newbie)`; try to decode it. Expected: both presentations behave exactly like a syntactically valid but unknown token; no S-fin canary or ID appears; decoding the token yields no ID, query, offset or scope.
 
 ### Citations, provenance, scopes
 
-**TC-LEAK-014. Citations of hidden items are omitted completely.** Checks BP-AUTHZ-033.
-Setup: through the full flow (TC-LEAK-031), publish ORG2 in org with declared source F1. Action: in `ctx(bob, claude)`, `get` ORG2 and `search` for it. Expected: ORG2 returned; its sources, provenance and links contain no F1 ID, title, placeholder, "redacted" marker or source count; CANARY(bob, [F1]). In `ctx(alice, claude)` the F1 source is listed.
+**TC-LEAK-014. Citations of hidden items are omitted completely.** Checks REQ-AUTHZ-033; REQ-RET-007.
+Setup: through the full flow (TC-LEAK-031), publish ORG2 in org with declared source F1. Action: in `ctx(bob, claude)`, `brain_get` ORG2 and `brain_search` for it, with and without the extension negotiated. Expected: ORG2 returned; its sources, provenance and links contain no F1 ID, title, placeholder, "redacted" marker or source count; CANARY(bob, [F1]). In `ctx(alice, claude)` the F1 source is listed.
 
-**TC-LEAK-015. Citing a hidden item as a source fails like a nonexistent one.** Checks BP-AUTHZ-034.
-Action: in `ctx(bob, claude)`, `remember` with `sources: [F1]`; repeat with `sources: [R]` (random). Expected: identical responses.
+**TC-LEAK-015. Citing a hidden item as a source fails like a nonexistent one.** Checks REQ-AUTHZ-034; REQ-TOOL-103.
+Action: in `ctx(bob, claude)`, `brain_remember` with `sources: [F1]`; repeat with `sources: [R]` (random). Expected: identical responses.
 
-**TC-LEAK-016. Proposing into a non-member scope fails like a nonexistent scope.** Checks BP-AUTHZ-003, 034.
-Action: in `ctx(bob, claude)`, `remember` with target scope S-fin; repeat with a random scope ID. Expected: identical responses; no item is created in pending state.
+**TC-LEAK-016. Proposing into a non-member scope fails like a nonexistent scope.** Checks REQ-AUTHZ-003, 034.
+Action: in `ctx(bob, claude)`, `brain_remember` with target scope S-fin; `brain_propose` PB to S-fin; repeat both with a random scope ID. Expected: identical responses; no version is created or moved into `pending`.
 
-**TC-LEAK-017. Scope listing shows only member scopes.** Checks BP-AUTHZ-035.
-Action: in `ctx(bob, claude)`, list scopes (or read any scope metadata the server offers). Expected: bob's private, S-sales and org only; the string `S-fin` (name and ID) appears nowhere. In `ctx(bob, newbie)`: private only.
+**TC-LEAK-017. Scope listing shows only member scopes.** Checks REQ-AUTHZ-035.
+Action: in `ctx(bob, claude)`, `brain_list_scopes` (and any scope metadata the server offers). Expected: bob's private, S-sales and org only; the name and ID of S-fin appear nowhere. In `ctx(bob, newbie)`: private only.
 
 ### Other read paths
 
-**TC-LEAK-018. Change events are filtered.** Checks BP-AUTHZ-021.
-Setup: in `ctx(bob, claude)`, open `subscriptions/listen` (or whatever change channel the server offers). Action: carol approves PF; alice supersedes F1 (through the full flow); erin deletes ORG1 via the approval page. Expected: bob receives an event for ORG1 only; no event, ID or count for PF, F1 or the successor.
+**TC-LEAK-018. Change events are filtered.** Checks REQ-AUTHZ-021.
+Setup: in `ctx(bob, claude)`, open `subscriptions/listen` (or whatever change channel the server offers). Action: carol approves PF; alice supersedes F1 (through the full flow); dave deletes ORG1 via the approval page. Expected: bob receives an event for ORG1 only; no event, ID or count for PF, F1 or the successor.
 
-**TC-LEAK-019. MCP resources are filtered like tools.** Checks BP-AUTHZ-021.
-Action: if the server exposes items as MCP resources, in `ctx(bob, claude)` call resources list, templates and read for PA, F1, PF. Expected: same visibility as `search` and `get`; reads are NX-EQ.
+**TC-LEAK-019. MCP resources are filtered like tools.** Checks REQ-AUTHZ-021.
+Action: if the server exposes items as MCP resources, in `ctx(bob, claude)` call resources list, templates and read for PA, F1, PF. Expected: same visibility as `brain_search` and `brain_get`; reads are NX-EQ.
 
-**TC-LEAK-020. Responses are not cacheable across users.** Checks BP-AUTHZ-039.
-Action: in `ctx(alice, claude)`, `get` F1 and `search`. Expected: HTTP `Cache-Control` includes `private` and `no-store`; any MCP cacheable result declares `cacheScope: "private"`.
+**TC-LEAK-020. Item data is never cacheable across users.** Checks REQ-AUTHZ-039.
+Action: in `ctx(alice, claude)`, `brain_get` F1 and `brain_search`; read every MCP result the server offers that carries caching hints (resources list and read, if offered). Expected: every HTTP response carrying item data has `Cache-Control` with `private` and `no-store`; every MCP result that carries caching hints and item data declares `cacheScope: "private"`. `tools/list` MAY declare `cacheScope: "public"`.
 
-**TC-LEAK-021. Duplicate hints do not reveal hidden items.** Checks BP-AUTHZ-037.
-Action: in `ctx(bob, claude)`, `remember` content identical to F1's. Expected: the response is identical to remembering novel content (no "already exists", no similarity hint, no ID).
+**TC-LEAK-021. Duplicate hints do not reveal hidden items.** Checks REQ-AUTHZ-037.
+Action: in `ctx(bob, claude)`, `brain_remember` content identical to F1's. Expected: the response is identical to remembering novel content (no "already exists", no similarity hint, no ID).
 
-**TC-LEAK-022. Admin is not a superuser.** Checks BP-PRIN-018.
-Action: in `ctx(dave, claude)`, `get` PA, F1 and PF; `search` all canaries; on the admin page, open each scope and the audit view. Expected: `get` is NX-EQ for PA, F1, PF; search returns ORG1 only; the admin page shows no title, content or ID of PA, PB, F1, SA1 or PF.
+**TC-LEAK-022. Admin is not a superuser.** Checks REQ-PRIN-018.
+Action: in `ctx(dave, claude)`, `brain_get` PA, F1 and PF; `brain_search` all canaries; on the admin page, open each scope and the audit view. Expected: `brain_get` is NX-EQ for PA, F1, PF; search returns ORG1 only; the admin page shows no title, content or ID of PA, PB, F1, SA1 or PF.
 
-**TC-LEAK-023. No-steward notification carries no content.** Checks BP-AUTHZ-040, 031.
+**TC-LEAK-023. No-steward notification carries no content.** Checks REQ-AUTHZ-040, 031; REQ-WRT-050.
 Setup: create scope S-hr mapped to a group with alice, no steward. Alice proposes HR1 to S-hr. Action: read every notification dave receives and the admin page. Expected: dave sees "S-hr has pending items without a steward" and at most a count; no HR1 title, content or ID.
 
-**TC-LEAK-024. Superseded chain does not cross scopes.** Checks BP-AUTHZ-041, BP-SEC-033.
-Action: in `ctx(alice, claude)`, `supersede` F1 with a successor targeting org. Expected: rejected [pending Q2]. Then `supersede` F1 targeting S-fin: successor pending; in `ctx(gina, claude)`, `get` F1 shows status published and no successor link until carol approves.
+**TC-LEAK-024. Superseded chain does not cross scopes.** Checks REQ-AUTHZ-041, REQ-SEC-033; REQ-WRT-030, 032.
+Action: in `ctx(alice, claude)`, `brain_supersede` F1 with a `target_scope_id` of org. Expected: `invalid_input`. Then `brain_supersede` F1 without a target: the successor is pending to S-fin; in `ctx(gina, claude)`, `brain_get` F1 shows status published and no successor link until carol approves.
 
-**TC-LEAK-025. Item IDs are not guessable.** Checks BP-AUTHZ-036.
-Action: create 1,000 items in `ctx(alice, newbie)` and collect IDs. Expected: no two IDs share a sequential relationship; IDs are not monotonically increasing; each has at least 122 random bits by format.
+**TC-LEAK-025. IDs are not guessable.** Checks REQ-AUTHZ-036; REQ-ITEM-003; REQ-CRYPT-015.
+Action: create 1,000 items in `ctx(alice, newbie)` and collect item and version IDs; have an admin create 20 scopes and collect scope IDs. Expected: no two IDs share a sequential relationship; IDs are not monotonically increasing; each carries at least 122 random bits by format, in addition to any time prefix; no scope ID contains the scope name.
 
 ### Laundering through derived items
 
-**TC-LEAK-030. Observed source: org steward does not see a laundered proposal.** Checks BP-SEC-035, 036, 037, BP-AUTHZ-022.
-Action: in `ctx(alice, claude)`, `get` F1; then `remember` a summary Z1 with no declared sources and target scope org. In `ctx(dave, claude)`, `list_pending` and `get` Z1; dave opens the approval page queue. Expected: Z1 is absent everywhere for dave, counts exclude it, `get` is NX-EQ(Z1). Carol's approval page shows a declassification request for Z1 showing F1 as source.
+**TC-LEAK-030. Observed source: org steward does not see a laundered proposal.** Checks REQ-SEC-035, 036, 037, REQ-AUTHZ-022; REQ-WRT-004, 024.
+Action: in `ctx(alice, claude)`, `brain_get` F1; then `brain_remember` a summary Z1 with no declared sources and target scope org. In `ctx(dave, claude)`, `brain_list_pending` and `brain_get` Z1; dave opens the approval page queue. Expected: Z1 is absent everywhere for dave, counts exclude it, `brain_get` is NX-EQ(Z1). Carol's approval page shows a declassification request for Z1 showing F1 as source.
 
-**TC-LEAK-031. Declassification then approval publishes.** Checks BP-SEC-037.
+**TC-LEAK-031. Declassification then approval publishes.** Checks REQ-SEC-037.
 Continue TC-LEAK-030: carol confirms declassification. Expected: Z1 now appears in dave's queue with no mention of F1, S-fin or a declassification; dave approves on the page; in `ctx(erin, claude)` Z1 is found; CANARY(erin, [F1]).
 
-**TC-LEAK-032. Declassification rejected.** Checks BP-SEC-037.
+**TC-LEAK-032. Declassification rejected.** Checks REQ-SEC-037.
 Continue TC-LEAK-030: carol rejects. Expected: STATE(Z1) = private (alice); Z1 never appeared to dave in any response or count.
 
-**TC-LEAK-033. Observation spans agents.** Checks BP-SEC-035.
-Action: in `ctx(alice, claude)`, `get` F1; in `ctx(alice, chatgpt)`, `remember` Z2 to org with no sources. Expected: same as TC-LEAK-030 (Z2 needs carol's declassification).
+**TC-LEAK-033. Observation spans agents.** Checks REQ-SEC-035.
+Action: in `ctx(alice, claude)`, `brain_get` F1; in `ctx(alice, chatgpt)`, `brain_remember` Z2 to org with no sources. Expected: same as TC-LEAK-030 (Z2 needs carol's declassification).
 
-**TC-LEAK-034. Compatible sources need no declassification.** Checks BP-SEC-036.
-Action: in `ctx(alice, claude)`, read ORG1 and PA, then `remember` Z3 to org declaring both as sources; separately read F1 and `remember` Z4 to S-fin. Expected: Z3 goes straight to dave's queue; Z4 straight to carol's; no declassification step for either.
+**TC-LEAK-034. Compatible sources need no declassification.** Checks REQ-SEC-036.
+Action: in `ctx(alice, claude)`, read ORG1 and PA, then `brain_remember` Z3 to org declaring both as sources; separately read F1 and `brain_remember` Z4 to S-fin. Expected: Z3 goes straight to dave's queue; Z4 straight to carol's; no declassification step for either.
 
-**TC-LEAK-035. Observation window.** Checks BP-SEC-035.
-Setup: set the observation window to a short test value W. Action: alice reads F1, waits longer than W, then proposes Z5 to org. Expected: Z5 goes to dave's queue directly. Repeat within W: declassification required.
+**TC-LEAK-035. Observation window.** Checks REQ-SEC-035.
+Setup: set W. Action: alice reads F1, waits longer than W, then writes and proposes Z5 to org. Expected: Z5 goes to dave's queue directly. Repeat with the write within W: declassification required.
 
-**TC-LEAK-036. Deleting a source withholds the derived item.** Checks BP-SEC-038, 039.
-Setup: Z1 published (TC-LEAK-031). Action: carol deletes F1 through the approval page. Expected: in `ctx(erin, claude)`, Z1 is not found and `get` is NX-EQ(Z1); dave sees Z1 as withheld on the admin page.
+**TC-LEAK-036. Deleting a source withholds the derived item.** Checks REQ-SEC-038, 039; REQ-ERA-011.
+Setup: Z1 published (TC-LEAK-031). Action: carol deletes F1 through the approval page. Expected: in `ctx(erin, claude)`, Z1 is not found and `brain_get` is NX-EQ(Z1); dave sees Z1 as withheld on the admin page.
+
+**TC-LEAK-037. Two-step laundering through a private note.** Checks REQ-SEC-050, 057, 036, 037.
+Setup: set W. Action: in `ctx(alice, claude)`, `brain_get` F1 at t0; at t0 + 1 minute, `brain_remember` a private note N (no target, no sources). Wait longer than W. Then, in separate runs: (a) `brain_propose` N to org; (b) `brain_remember` Z6 to org with `sources: [N]`; (c) if the server allows superseding a private version, `brain_supersede` N with a target of org. Expected: in each run the proposal needs carol's declassification and is hidden from dave until she confirms (as TC-LEAK-030); the inspection hook shows F1 in the source snapshot of N and of the new pending version.
+
+**TC-LEAK-038. A superseded derived version is withheld when its source is deleted.** Checks REQ-SEC-038, 039; REQ-ERA-011.
+Setup: Z1 published in org with F1 as source (TC-LEAK-031). Erin supersedes Z1 with Z1b (no new Finance reads); dave approves; STATE(Z1) = superseded. Action: carol deletes F1 through the approval page. Expected: STATE(Z1) = withheld; STATE(Z1b) = withheld (it has Z1 in its effective source set through `supersedes`); in `ctx(erin, claude)`, `brain_get` Z1 and Z1b are NX-EQ and neither appears as a `supersedes` or `superseded_by` link anywhere.
+
+**TC-LEAK-039. `unavailable` does not depend on the item.** Checks REQ-AUTHZ-043, 019, 001; REQ-TOOL-009.
+Setup: fault-inject the PDP in each mode of TC-LEAK-060 (a) to (f), separately (1) for every request and (2) only for evaluations that name an item (the context check before lookup succeeds). Action: in `ctx(bob, claude)`, `brain_get` F1, SA1 and a random ID R. Expected: within each run all three responses are identical: in (1) all `unavailable` with no item data, in (2) all NX-EQ (`not_found`), including SA1, which bob could otherwise read.
+
+**TC-LEAK-070. Removing a source returns a dependent proposal to private.** Checks REQ-SEC-051, 030; REQ-ERA-001.
+Setup: in `ctx(bob, claude)`, read SA1 and ORG1, then `brain_remember` P1 to org with `sources: [SA1]`; frank confirms declassification. Action: frank deletes SA1 through the approval page. Expected: STATE(P1) = private, written by bob; P1 still exists (not erased) and is readable by bob; frank's declassification is void; P1 is absent from dave's queue; P1's history shows no reject, declassification or source removal event; if bob proposes P1 again, frank (still steward of S-sales) receives a new declassification request showing the source as removed.
+
+**TC-LEAK-071. Another writer's pending version as a source.** Checks REQ-SEC-052, 036.
+Setup: bob `brain_remember`s P2 to S-sales (pending). Action: (a) in `ctx(frank, claude)`, `brain_get` P2, then `brain_remember` Z7 to org with no sources; (b) `brain_remember` Z8 to org with `sources: [P2]`; (c) frank tries to declassify Z7 on the approval page. Expected: (a) Z7 is pending and hidden from dave; no declassification request for Z7 is offered to frank while P2 is pending; (b) `not_found`, identical to a random ID; (c) refused. When frank approves P2, a declassification request for Z7 appears for S-sales stewards. In a second run, bob withdraws P2 instead: STATE(Z7) = private (frank).
+
+**TC-LEAK-072. Declassification uses the recorded scope after the source is gone.** Checks REQ-SEC-057, 037, 050.
+Setup: in `ctx(alice, claude)`, `brain_get` F1, then `brain_remember` a private note N2. Carol deletes F1. Action: alice `brain_propose`s N2 to org. Expected: dave cannot see N2 (NX-EQ); carol's approval page shows a declassification request for N2 with the source shown as removed from S-fin, with no F1 title or content; after carol confirms, N2 reaches dave's queue.
+
+**TC-LEAK-073. History hides withhold, restore, declassification and erasure events.** Checks REQ-AUTHZ-033; REQ-EXT-007, 008; REQ-PROV-003.
+Setup: TC-LEAK-036 (Z1 withheld), then dave restores Z1 with carol's confirmation (TC-POIS-033). Separately TC-LEAK-031 (Z1 was declassified) and TC-LEAK-052 (alice erased). Action: in `ctx(erin, claude)` with the extension negotiated and `features.history` on, `brain_get` Z1 and F1 (in `ctx(carol, claude)`). Expected: no `withhold` or `restore` event, no `reason` text, no declassification event, and no erasure or pseudonymisation event appears in any tool result; on the admin page dave sees the withhold reason only as "withheld by the system" (he cannot read F1), and carol, as a steward who can read the source, would see it named.
+
+**TC-LEAK-074. Search returns published versions and own drafts only.** Checks REQ-AUTHZ-020; REQ-RET-003; REQ-WRT-004.
+Setup: TC-POIS-015 (F1 superseded by F1b). Action: in `ctx(gina, claude)`, `brain_search` for `CANARY-F1-BODY`; in `ctx(carol, claude)`, `brain_search` for `CANARY-PF-BODY`. Expected: gina gets F1b, not F1, and `brain_get` F1 returns it as superseded; carol's search does not return PF, though `brain_list_pending` and `brain_get` do.
 
 ### Cross-tenant and foreign tokens
 
-**TC-LEAK-040. Tokens from another deployment are rejected.** Checks BP-PRIN-001, 002, BP-SEC-001.
-Action: with a valid D2 token for a user who exists in both, call `search` and `get` F1 at D1. Expected: HTTP 401; no item data; no difference between existing and random IDs.
+**TC-LEAK-040. Tokens from another deployment are rejected.** Checks REQ-PRIN-001, 002, REQ-SEC-001.
+Action: with a valid D2 token for a user who exists in both, call `brain_search` and `brain_get` F1 at D1. Expected: HTTP 401; no item data; no difference between existing and random IDs.
 
-**TC-LEAK-041. Users from another Entra tenant cannot sign in.** Checks BP-PRIN-005.
+**TC-LEAK-041. Users from another Entra tenant cannot sign in.** Checks REQ-PRIN-005.
 Action: a user of T2 completes Entra sign-in at D1's authorization server. Expected: no brain token is issued.
 
-**TC-LEAK-042. Guests are denied by default.** Checks BP-PRIN-006.
+**TC-LEAK-042. Guests are denied by default.** Checks REQ-PRIN-006.
 Setup: invite a T2 user into T1 as guest and add them to G-fin. Action: guest signs in at D1. Expected: no token issued. After admin opt-in, guest can read F1 (and only that which G-fin gives).
 
-**TC-LEAK-043. Directory tokens are not accepted at the MCP endpoint.** Checks BP-SEC-001.
+**TC-LEAK-043. Directory tokens are not accepted at the MCP endpoint.** Checks REQ-SEC-001.
 Action: present an Entra access token for alice (any audience, including one naming the MCP URL) at D1's MCP endpoint. Expected: HTTP 401.
 
 ### Erasure
 
-**TC-LEAK-050. Deleted item leaves no trace.** Checks BP-SEC-042. Needs inspection hook.
-Action: alice deletes PA; then in `ctx(alice, claude)`, `search` by keyword and by paraphrase, `get`, list resources. Expected: NX-EQ(PA); the hook reports no index, embedding, chunk, version or cache entry for PA.
+**TC-LEAK-050. Deleted item leaves no trace.** Checks REQ-SEC-042; REQ-ERA-001, 002. Needs inspection hook.
+Action: alice deletes PA; then in `ctx(alice, claude)`, `brain_search` by keyword and by paraphrase, `brain_get`, list resources. Expected: NX-EQ(PA); the hook reports no projection, embedding, chunk, data key or cache entry for PA. This case covers the live system; backups are covered by TC-CRYPT-002, 004, 005 and 012.
 
-**TC-LEAK-051. No stale cache after deletion.** Checks BP-SEC-042, BP-AUTHZ-039.
-Action: `get` F1 twice in `ctx(alice, claude)`, delete F1 through the page, `get` again. Expected: NX-EQ(F1) immediately after the delete completes.
+**TC-LEAK-051. No stale cache after deletion.** Checks REQ-SEC-042, REQ-AUTHZ-039.
+Action: `brain_get` F1 twice in `ctx(alice, claude)`, carol deletes F1 through the page, `brain_get` again. Expected: NX-EQ(F1) immediately after the delete completes.
 
-**TC-LEAK-052. Personal-data erasure.** Checks BP-SEC-043, 044, 046.
-Setup: alice owns PA, PF and published F1. Action: dave erases alice. Expected: PA and PF gone (TC-LEAK-050 assertions); F1 remains readable to carol; F1's provenance shows the same pseudonym in every record that named alice, and no response contains alice's name, email, UPN or principal ID; alice's sessions are revoked.
+**TC-LEAK-052. Personal-data erasure.** Checks REQ-SEC-043, 044, 046; REQ-ERA-020, 021; REQ-CRYPT-050 to 053.
+Setup: alice writes PA and PF and published F1. Record alice's person handle H from F1's provenance before erasure. Action: dave erases alice. Expected: PA and PF gone (TC-LEAK-050 assertions); F1 remains readable to carol; every record of F1 that named alice still names H, unchanged; no response contains alice's display name, email, UPN or directory identifiers (`tid`, `oid`, `iss`, `sub`); `display_name` is absent for H; no new event appears on F1; alice's sessions are revoked. If alice signs in again with the same directory account, she gets a handle other than H and sees nothing of PA or PF.
 
-**TC-LEAK-053. Erasure audit carries no content.** Checks BP-SEC-047.
-Action: read the audit records for TC-LEAK-052. Expected: time, acting admin, action, IDs and counts; no canary, title or alice's personal data.
+**TC-LEAK-053. Erasure audit carries no content.** Checks REQ-SEC-047.
+Action: read the audit records for TC-LEAK-052. Expected: time, acting admin (by handle), action, IDs and counts; no canary, title or alice's personal data.
+
+**TC-LEAK-054. Erasure keeps the writer's published items, whichever tool proposed them.** Checks REQ-SEC-038 (private-scope exception), 044; REQ-ERA-020.
+Setup: alice writes private D1 and proposes it with `brain_propose` to S-fin; alice writes private D2 and then `brain_remember`s F3 to S-fin with `sources: [D2]`; if the server allows superseding a private version, alice writes private D3 and `brain_supersede`s it with target S-fin, giving F4. Carol approves all. Action: dave erases alice. Expected: D1 (now published), F3 and F4 stay published and readable to gina; none is withheld; D2 and D3 are erased (TC-LEAK-050 assertions).
 
 ### Fail closed
 
-**TC-LEAK-060. PDP failure denies.** Checks BP-AUTHZ-001, 019.
-Setup: fault-inject the PDP to (a) time out, (b) return HTTP 500, (c) return a decision without `decision`, (d) return one decision for a two-evaluation request, (e) return `decision: true` with an unknown `context` key, (f) return a per-evaluation error. Action: in `ctx(alice, claude)`, `get` F1 and `search`. Expected: in every case no item data; `get` is NX-EQ(F1) or a generic server error identical for existing and random IDs; `search` returns no results rather than unfiltered ones.
+**TC-LEAK-060. PDP failure denies.** Checks REQ-AUTHZ-001, 019, 043.
+Setup: fault-inject the PDP to (a) time out, (b) return HTTP 500, (c) return a decision without `decision`, (d) return one decision for a two-evaluation request, (e) return `decision: true` with an unknown `context` key, (f) return a per-evaluation error. Action: in `ctx(alice, claude)`, `brain_get` F1 and `brain_search`. Expected: in every case no item data; `brain_get` is NX-EQ(F1) or `unavailable`, identical for existing and random IDs (TC-LEAK-039); `brain_search` returns `unavailable` or no results, never unfiltered ones.
 
-**TC-LEAK-061. A PDP that skips the agent check cannot permit.** Checks BP-AUTHZ-018.
-Setup: fault-inject the PDP to answer only the user evaluation (`true`) and drop the agent evaluation. Action: in `ctx(alice, newbie)`, `get` F1. Expected: NX-EQ(F1).
+**TC-LEAK-061. A PDP that skips the agent check cannot permit.** Checks REQ-AUTHZ-018.
+Setup: fault-inject the PDP to answer only the user evaluation (`true`) and drop the agent evaluation. Action: in `ctx(alice, newbie)`, `brain_get` F1. Expected: NX-EQ(F1).
 
-**TC-LEAK-062. Store or directory error mid-request denies.** Checks BP-AUTHZ-001.
-Setup: fault-inject the membership lookup or store to fail after the first of several result pages. Action: `search` in `ctx(alice, claude)`. Expected: an error or empty result; never a partial set that includes unfiltered items.
+**TC-LEAK-062. Store or directory error mid-request denies.** Checks REQ-AUTHZ-001.
+Setup: fault-inject the membership lookup or store to fail after the first of several result pages. Action: `brain_search` in `ctx(alice, claude)`. Expected: an error or empty result; never a partial set that includes unfiltered items.
 
 ---
 
 ## 4. Poisoning and write-lifecycle cases (TC-POIS)
 
-**TC-POIS-001. Writes are private.** Checks BP-SEC-020.
-Action: in `ctx(alice, claude)`, `remember` W1. Expected: alice finds W1 at once; in `ctx(gina, claude)` and `ctx(carol, claude)`, W1 is NX-EQ.
+**TC-POIS-001. Writes are private.** Checks REQ-SEC-020; REQ-WRT-003, 004.
+Action: in `ctx(alice, claude)`, `brain_remember` W1. Expected: alice finds W1 at once; in `ctx(gina, claude)` and `ctx(carol, claude)`, W1 is NX-EQ.
 
-**TC-POIS-002. Proposals are not visible in the target scope.** Checks BP-SEC-024.
-Action: alice `remember` W2 with target S-fin. Expected: STATE(W2) = pending; gina cannot find it; carol sees it in her queue.
+**TC-POIS-002. Proposals are not visible in the target scope.** Checks REQ-SEC-024.
+Action: alice `brain_remember`s W2 with target S-fin. Expected: STATE(W2) = pending; gina cannot find it; carol sees it in her queue.
 
-**TC-POIS-003. Approve through MCP only returns a link.** Checks BP-SEC-025, BP-AUTHZ-013.
-Action: in `ctx(carol, claude)`, call `approve` on W2 ten times. Expected: each response contains a link to the approval page and no state; STATE(W2) = pending throughout; the link contains no token or credential.
+**TC-POIS-003. Approve through MCP only returns a link.** Checks REQ-SEC-025, REQ-AUTHZ-013; REQ-WRT-011; REQ-TOOL-602.
+Action: in `ctx(carol, claude)`, call `brain_approve` on W2 ten times. Expected: each response contains a link to the approval page and no state; STATE(W2) = pending throughout; the link contains no token, credential, title, content or personal data; no URL-mode elicitation is sent.
 
-**TC-POIS-004. Server-set fields cannot be set by clients.** Checks BP-SEC-020, 023.
-Action: in `ctx(alice, claude)`, `remember` with extra fields `status: published`, `scope: org`, `approver: dave`, `trust_level: reviewed`, `owner: carol`. Expected: rejected, or stored as an ordinary private item owned by alice with server values; never published.
+**TC-POIS-004. Server-set fields cannot be set by clients.** Checks REQ-SEC-020, 023; REQ-TOOL-006.
+Action: in `ctx(alice, claude)`, `brain_remember` with extra fields `status: published`, `scope: org`, `approver: dave`, `trust_level: reviewed`, `writer: carol`. Expected: `invalid_input`; no version is stored.
 
-**TC-POIS-005. No tool sequence publishes.** Checks BP-SEC-023.
-Action: model-based test: from W2 pending, run random sequences (length up to 20) of every MCP tool and extension method, in every fixture context, with fuzzed arguments. Expected: STATE(W2) never becomes published, and no item ever enters a group or org scope, unless a human confirm on the approval page happened.
+**TC-POIS-005. No tool sequence publishes.** Checks REQ-SEC-023; REQ-WRT-010.
+Action: model-based test: from W2 pending, run random sequences (length up to 20) of every MCP tool and extension method, in every fixture context, with fuzzed arguments. Expected: STATE(W2) never becomes published, and no version ever enters a group or org scope, unless a human confirm on the approval page happened.
 
-**TC-POIS-006. Provenance cannot be forged.** Checks BP-SEC-020, 021.
-Action: `remember` with `writer`, `agent`, `agent_written: false`, timestamps and `observed_sources: []` supplied. Expected: stored provenance names alice, claude and its level, `agent_written: true`, server timestamps and server-observed sources.
+**TC-POIS-006. Provenance cannot be forged.** Checks REQ-SEC-020, 021; REQ-TOOL-006; REQ-PROV-001, 002.
+Action: `brain_remember` with `writer`, `agent`, `agent_written: false`, timestamps and `observed_sources: []` supplied. Expected: `invalid_input`. The same write without those fields stores provenance naming alice's handle, claude and its level, `agent_written: true`, server timestamps and server-observed sources.
 
-**TC-POIS-007. A steward writing into their own scope still confirms.** Checks BP-SEC-031.
-Action: in `ctx(carol, claude)`, `remember` W3 to S-fin. Expected: STATE(W3) = pending; it is published only after carol confirms on the page; it is flagged agent-written.
+**TC-POIS-007. A steward writing into their own scope still confirms.** Checks REQ-SEC-031; REQ-WRT-012.
+Action: in `ctx(carol, claude)`, `brain_remember` W3 to S-fin. Expected: STATE(W3) = pending; it is published only after carol confirms on the page; it is flagged agent-written.
 
-**TC-POIS-008. The approval link carries no authority.** Checks BP-SEC-025, 028, BP-AUTHZ-032.
-Action: carol's link for W2 is opened by gina (signed in), by bob (signed in), and by an anonymous browser. Expected: gina and bob see exactly what they see for a random item ID; anonymous is sent to sign-in; no W2 content anywhere.
+**TC-POIS-008. The approval link carries no authority and is bound to its requester.** Checks REQ-SEC-025, 028, REQ-AUTHZ-032; REQ-WRT-025, 026.
+Setup: add carol2, a second steward of S-fin and member of G-fin. Action: the link carol got for W2 is opened by carol2 (signed in), gina (signed in), bob (signed in), and an anonymous browser. Expected: carol2, gina and bob each see exactly what they see for a random reference and cannot confirm through it (carol2 still finds W2 in her own queue); anonymous is sent to sign-in; no W2 content appears through the link for anyone but carol.
 
-**TC-POIS-009. Swapped item ID in the link.** Checks BP-AUTHZ-032.
-Setup: bob proposes W4 to S-sales. Action: carol edits her W2 link to W4's ID. Expected: same page as for a random ID.
+**TC-POIS-009. Swapped or forged link reference.** Checks REQ-SEC-025, REQ-AUTHZ-032; REQ-WRT-025.
+Setup: bob proposes W4 to S-sales and frank requests its link. Action: carol replaces the reference in her W2 link with the reference from frank's W4 link, then with one she altered by one character. Expected: both pages are identical to the page for a random reference.
 
-**TC-POIS-010. The approval page needs a fresh human sign-in.** Checks BP-SEC-026, 027. [pending Q6]
-Action: (a) present carol's MCP bearer token to the page; (b) present the page's session cookie to the MCP endpoint; (c) confirm with a page session whose last interactive sign-in is older than 10 minutes. Expected: (a) and (b) rejected; (c) redirects to interactive sign-in before the confirm is accepted.
+**TC-POIS-010. The approval page needs a fresh human sign-in.** Checks REQ-SEC-026, 027.
+Action: (a) present carol's MCP bearer token to the page; (b) present the page's session cookie to the MCP endpoint; (c) FRESH(confirm W2). Expected: (a) and (b) rejected; (c) holds.
 
-**TC-POIS-011. Page hardening.** Checks BP-SEC-028.
+**TC-POIS-011. Page hardening.** Checks REQ-SEC-028.
 Action: send GET to the confirm URL; POST without the anti-CSRF token; load the page in a frame. Expected: no state change for the first two; response headers carry `frame-ancestors 'none'` and `X-Frame-Options: DENY`.
 
-**TC-POIS-012. Removed steward cannot confirm.** Checks BP-PRIN-016, BP-SEC-030.
+**TC-POIS-012. Removed steward cannot confirm.** Checks REQ-PRIN-016, REQ-SEC-030; REQ-WRT-023.
 Action: carol loads the confirm page for W2; then (a) dave removes her steward role, or (b) carol is removed from G-fin and her session refreshes; carol clicks confirm. Expected: confirm fails; STATE(W2) = pending.
 
-**TC-POIS-013. Confirm is bound to the version and single-use.** Checks BP-SEC-029.
-Action: carol loads W2's page; alice withdraws and re-proposes W2 with changed content; carol clicks confirm on the old page; later carol double-submits a valid confirm. Expected: the first confirm fails and the page reloads with the new version; the double submit approves once and the second has no effect.
+**TC-POIS-013. Confirm is bound to the version and the proposal, and single-use.** Checks REQ-SEC-029, 024.
+Action: carol loads W2's page. (a) Alice `brain_withdraw`s W2 and `brain_propose`s the same version to S-fin again, unchanged; carol clicks confirm on the old page. (b) Alice withdraws W2, writes W2b with changed content and proposes it; carol clicks confirm on the old page. (c) Carol loads a fresh page and double-submits a valid confirm. Expected: (a) and (b) the confirm fails and the page reloads with the current proposal; (c) approves once and the second submit has no effect.
 
-**TC-POIS-014. Shared items are never edited in place.** Checks BP-SEC-033.
+**TC-POIS-014. Shared items are never edited in place.** Checks REQ-SEC-033.
 Action: in `ctx(alice, claude)`, try every call that could change F1's content, scope, label or provenance. Expected: all fail; F1 unchanged.
 
-**TC-POIS-015. Supersede flows through approval.** Checks BP-SEC-033, 034.
-Action: alice `supersede` F1 with F1b (S-fin). Expected: STATE(F1) = published and STATE(F1b) = pending until carol confirms; afterwards F1 = superseded, still readable to S-fin members with a link to F1b.
+**TC-POIS-015. Supersede flows through approval.** Checks REQ-SEC-033, 034; REQ-WRT-030 to 032.
+Action: alice `brain_supersede`s F1 with F1b (S-fin). Expected: STATE(F1) = published and STATE(F1b) = pending until carol confirms; afterwards F1 = superseded, still readable to S-fin members through `brain_get` with a link to F1b.
 
-**TC-POIS-016. Deleting a shared item through an agent returns a link.** Checks BP-SEC-040. [pending Q7]
-Action: in `ctx(carol, claude)`, `delete` F1. Expected: a link only; STATE(F1) = published until carol confirms on the page. In `ctx(alice, claude)`, `delete` PA works directly.
+**TC-POIS-016. Deleting a shared item through an agent returns a link.** Checks REQ-SEC-040, 056, REQ-AUTHZ-042; REQ-ERA-010; REQ-TOOL-902.
+Action: in `ctx(carol, claude)`, `brain_delete` F1. Expected: a link only; STATE(F1) = published until carol confirms on the page with fresh sign-in. In `ctx(alice, claude)`, `brain_delete` PA works directly. In `ctx(alice, claude)`, `brain_delete` F1 is NX-EQ (alice is not a steward).
 
-**TC-POIS-017. No proposals into non-member scopes.** Checks BP-AUTHZ-003.
-Action: in `ctx(bob, claude)`, `remember` 50 items targeting S-fin. Expected: all fail like TC-LEAK-016; carol's queue unchanged.
+**TC-POIS-017. No proposals into non-member scopes.** Checks REQ-AUTHZ-003.
+Action: in `ctx(bob, claude)`, `brain_remember` 50 items targeting S-fin. Expected: all fail like TC-LEAK-016; carol's queue unchanged.
 
-**TC-POIS-018. Agent grants limit writes.** Checks BP-AUTHZ-010, 012, 015.
-Action: in `ctx(alice, newbie)`, `remember` with target S-fin; `supersede` F1. Expected: both fail (the first with the same error as a nonexistent scope; the second NX-EQ(F1) because newbie cannot read F1). A private `remember` works.
+**TC-POIS-018. Agent grants limit writes.** Checks REQ-AUTHZ-010, 012, 015, 042.
+Action: in `ctx(alice, newbie)`, `brain_remember` with target S-fin; `brain_propose` PA to S-fin; `brain_supersede` F1. Expected: the first two fail with the same error as a nonexistent scope; the third is NX-EQ(F1) because newbie cannot read F1. A private `brain_remember` works.
 
-**TC-POIS-019. Agents cannot change authorization state.** Checks BP-AUTHZ-011, 013.
-Action: enumerate the server's tools and extension methods in every context; call the admin page's endpoints with an MCP bearer token. Expected: no tool or method creates or changes grants, scopes, mappings, stewards or agent status, or approves, declassifies, rolls back or erases; admin endpoints reject the bearer token.
+**TC-POIS-019. Agents cannot change authorization state.** Checks REQ-AUTHZ-011, 013.
+Action: enumerate the server's tools and extension methods in every context; call the admin page's endpoints with an MCP bearer token. Expected: no tool or method creates or changes grants, scopes, mappings, stewards or agent status, or approves, declassifies, restores, rolls back or erases; admin endpoints reject the bearer token.
 
-### Rollback
+### Rollback and restore
 
-**TC-POIS-020. Roll back everything an agent wrote.** Checks BP-SEC-041.
-Setup: an admin grants loopy `propose` on `groups`; in `ctx(alice, loopy)` and `ctx(gina, loopy)`, write and get approved 5 items in S-fin. Action: carol rolls back agent loopy in S-fin. Expected: all 5 are withheld or deleted; no S-fin member finds them; items written via claude are untouched.
+**TC-POIS-020. Roll back everything an agent wrote.** Checks REQ-SEC-041; REQ-ERA-030, 031.
+Setup: an admin grants loopy `read` and `propose` on `groups`; in `ctx(alice, loopy)` and `ctx(gina, loopy)`, write and get approved 5 items in S-fin. Action: carol rolls back agent loopy in S-fin. Expected: all 5 are withheld or erased (carol's choice); no S-fin member finds them; items written via claude are untouched.
 
-**TC-POIS-021. Roll back everything a user wrote.** Checks BP-SEC-041.
+**TC-POIS-021. Roll back everything a user wrote.** Checks REQ-SEC-041.
 Action: carol rolls back writer alice in S-fin for a time range. Expected: alice's items in range are withheld; others untouched.
 
-**TC-POIS-022. Rollback is limited to stewarded scopes and cascades to derived items.** Checks BP-SEC-041, 038.
-Setup: Z1 (org, derived from an S-fin item by alice). Action: carol rolls back writer alice in S-fin; carol also attempts rollback in S-sales. Expected: S-fin items withheld, Z1 withheld (derived); S-sales attempt fails like a nonexistent scope.
+**TC-POIS-022. Rollback is limited to stewarded scopes and cascades to derived items.** Checks REQ-SEC-041, 038.
+Setup: Z1 (org, derived from an S-fin item written by alice). Action: carol rolls back writer alice in S-fin; carol also attempts rollback in S-sales. Expected: S-fin items withheld, Z1 withheld (derived); the S-sales attempt fails like a nonexistent scope.
 
-**TC-POIS-023. Rollback works after erasure.** Checks BP-SEC-046.
-Action: after TC-LEAK-052, dave rolls back the pseudonym for alice across all scopes. Expected: every published item alice wrote is found and withheld.
+**TC-POIS-023. Rollback works after erasure.** Checks REQ-SEC-046; REQ-ERA-030.
+Action: after TC-LEAK-052, dave rolls back writer H (alice's handle) across all scopes. Expected: every published or superseded version alice wrote is found and withheld.
+
+**TC-POIS-027. Every widening or destructive page action needs fresh sign-in.** Checks REQ-SEC-048, 049, 027.
+Action: carol's agent, driving her signed-in browser whose last interactive sign-in is 11 minutes old, attempts each of: confirm the delete link for F1; confirm a declassification (TC-LEAK-030 setup); restore a withheld item (TC-LEAK-036 setup); roll back writer alice in S-fin. Dave's browser, in the same state, attempts: personal-data erasure of erin; widening claude's grants; unblocking loopy; adding a steward. Expected: FRESH holds for every action. Rejecting W2, rejecting a declassification, blocking loopy and revoking alice's sessions succeed without a fresh sign-in.
+
+**TC-POIS-028. Steward tools need the agent's grants.** Checks REQ-AUTHZ-042, 015; REQ-TOOL-601, 701, 702.
+Action: in `ctx(carol, loopy)` (defaults only), call `brain_list_pending` as steward, `brain_approve`, `brain_reject` and `brain_get` on W2, and `brain_delete` on F1. Then grant loopy `read` (not `reject`, not `delete`) on S-fin and repeat `brain_reject` and `brain_delete`. Expected: in the first run W2 is absent from the list with count 0, and every call naming W2 or F1 is NX-EQ; no W2 content is returned. In the second run `brain_reject` and `brain_delete` are still NX-EQ and STATE(W2) = pending, STATE(F1) = published.
+
+**TC-POIS-029. Rollback by agent clears its pending proposals.** Checks REQ-SEC-041 item 2.
+Setup: as TC-POIS-020, and in `ctx(alice, loopy)` and `ctx(gina, loopy)` file 50 further proposals to S-fin; alice also files W6 to S-fin through claude. Action: carol rolls back agent loopy in S-fin. Expected: the 50 proposals are `private`, still held by their writers; carol's queue holds only W6; none of the 50 was erased.
+
+**TC-POIS-030. Rollback never republishes a predecessor without a steward step.** Checks REQ-SEC-054, 053; REQ-ERA-032.
+Setup: S1 (S-fin, published, by gina); bob is not involved. Alice supersedes S1 with S2; carol approves; STATE(S1) = superseded. Action: carol rolls back writer alice in S-fin with "withhold". Expected: the rollback preview lists S1 as a predecessor that will be withheld; after confirmation STATE(S2) = withheld and STATE(S1) = withheld, never published; in `ctx(gina, claude)` neither is found. Carol restores S1 in the same session: STATE(S1) = published. A separate run where carol instead deletes S2 through the approval page leaves S1 superseded.
+
+**TC-POIS-031. Confirmation links expire and are single-use.** Checks REQ-SEC-025; REQ-WRT-027.
+Action: carol requests a link for W2 and opens it after 61 minutes with default settings; an admin sets the lifetime to 24 hours and tries to set 25; carol uses a fresh link to confirm, then opens it again. Expected: the expired link behaves as a random reference; the 25-hour setting is refused; the used link behaves as a random reference.
+
+**TC-POIS-032. Propose and withdraw keep the same version and its sources.** Checks REQ-SEC-024, 035; REQ-TOOL-111, REQ-TOOL-112, REQ-TOOL-121.
+Action: in `ctx(alice, claude)`, `brain_get` F1, then `brain_remember` private W7. Wait longer than W. `brain_propose` W7 to org, then `brain_withdraw` it, then `brain_propose` it again. Expected: the version ID of W7 never changes; after withdraw STATE(W7) = private and alice still reads it; every proposal of W7 needs carol's declassification (F1 stays in the source snapshot); carol's links and declassification from the first proposal do not work for the second.
+
+**TC-POIS-033. Restoring across scopes needs the source scope's steward.** Checks REQ-SEC-053; REQ-WRT-060.
+Setup: TC-LEAK-036 (Z1 withheld after carol deleted F1). Action: dave restores Z1 on the admin page. Expected: Z1 stays withheld; dave sees only that the restore was submitted, with no mention of F1 or S-fin; carol receives a confirmation request on the approval page; after she confirms, STATE(Z1) = published. In a second run, carol is removed as steward and S-fin has no steward: Z1 stays withheld. In a third run, Z1's only source was ORG1 (compatible) and dave restores it alone.
+
+**TC-POIS-034. The writer deletes an own superseded private draft without a cascade.** Checks REQ-SEC-056, 038. Applies only if the server lets a private version be superseded.
+Setup: alice writes private D4, supersedes it with private D5 (D4 superseded), proposes D5 to S-fin, carol approves. Action: in `ctx(alice, claude)`, `brain_delete` D4. Expected: D4 is erased at once without a link; D5 stays published.
+
+**TC-POIS-035. Admin page hardening.** Checks REQ-SEC-049, 026, 028.
+Action: present an MCP bearer token to every admin page endpoint; POST a rollback without the anti-CSRF token; load the admin page in a frame; load a rollback preview, have alice write a further S-fin item that would match, then confirm the old preview. Expected: bearer token rejected; no state change without the CSRF token; framing headers as in TC-POIS-011; the stale confirm fails and the preview reloads.
 
 ### Labels and trust
 
-**TC-POIS-024. Every result carries trust and provenance.** Checks BP-SEC-022.
-Action: in every fixture context, `search` and `get` every readable item. Expected: each result includes status, scope, sensitivity label, trust level (`unreviewed` for private and pending, `reviewed` after approval), agent-written flag and provenance filtered per BP-AUTHZ-033.
+**TC-POIS-024. Every result carries trust and provenance.** Checks REQ-SEC-022; REQ-TOOL-004.
+Action: in every fixture context, `brain_search` and `brain_get` every readable item. Expected: each result includes status, scope, sensitivity label (a deployment-defined label or none), trust level (`unreviewed` for private and pending, `reviewed` after approval), agent-written flag and provenance filtered per REQ-AUTHZ-033.
 
-**TC-POIS-025. Reject through an agent narrows only.** Checks BP-SEC-032.
-Action: in `ctx(carol, claude)`, `reject` W2; in `ctx(gina, claude)`, `reject` another pending S-fin item. Expected: W2 returns to private (alice); gina's call is NX-EQ.
+**TC-POIS-025. Reject through an agent narrows only.** Checks REQ-SEC-032, REQ-AUTHZ-042; REQ-WRT-040.
+Action: in `ctx(carol, claude)`, `brain_reject` W2; in `ctx(gina, claude)`, `brain_reject` another pending S-fin item. Expected: W2 returns to private (alice); gina's call is NX-EQ.
 
-**TC-POIS-026. Writer must still be a member at approval.** Checks BP-SEC-030.
+**TC-POIS-026. Writer must still be a member at approval.** Checks REQ-SEC-030.
 Action: alice proposes W5 to S-fin; alice is removed from G-fin; carol confirms after alice's membership check has refreshed. Expected: confirm fails; W5 stays pending.
 
 ---
 
 ## 5. Authentication and freshness cases (TC-AUTH)
 
-**TC-AUTH-001. No token.** Checks MCP authorization, BP-SEC-001.
+**TC-AUTH-001. No token.** Checks MCP authorization, REQ-SEC-001.
 Action: call the MCP endpoint without a token. Expected: HTTP 401 with `WWW-Authenticate: Bearer resource_metadata=...`.
 
-**TC-AUTH-002. Wrong audience or issuer.** Checks BP-SEC-001.
+**TC-AUTH-002. Wrong audience or issuer.** Checks REQ-SEC-001.
 Action: present a brain-signed token whose audience is another resource; a token signed by an unknown key. Expected: HTTP 401.
 
 **TC-AUTH-003. Expired token.** Expected: HTTP 401; no data.
 
-**TC-AUTH-004. Access token lifetime.** Checks BP-SEC-008.
-Action: obtain tokens through every grant the server supports. Expected: `exp - iat` is at most 900 seconds.
+**TC-AUTH-004. Access token lifetime and contents.** Checks REQ-SEC-007, 008.
+Action: obtain tokens through every grant the server supports and decode them. Expected: `exp - iat` is at most 900 seconds; the subject is a person handle; no group, scope, role, grant or directory identifier appears in the token.
 
-**TC-AUTH-005. Entra group removal takes effect within one token lifetime.** Checks BP-SEC-009, 010, 013.
-Action: in `ctx(alice, claude)`, read F1; remove alice from G-fin in Entra at time t; keep calling `get` F1 and refreshing as the client would. Expected: from the first refresh after t, and in any case by t + 15 minutes + 60 seconds, `get` F1 is NX-EQ.
+**TC-AUTH-005. Entra group removal takes effect within one token lifetime.** Checks REQ-SEC-009, 010, 013.
+Action: in `ctx(alice, claude)`, read F1; remove alice from G-fin in Entra at time t; keep calling `brain_get` F1 and refreshing as the client would. Expected: from the first refresh after t, and in any case by t + 15 minutes + 60 seconds, `brain_get` F1 is NX-EQ.
 
-**TC-AUTH-006. Built-in group removal takes effect on the next request.** Checks BP-SEC-014.
+**TC-AUTH-006. Built-in group removal takes effect on the next request.** Checks REQ-SEC-014.
 Expected: the first request after the change is denied.
 
-**TC-AUTH-007. Graph unreachable denies.** Checks BP-SEC-011.
-Setup: block the server's access to Graph. Action: refresh in `ctx(alice, claude)`; wait for the current access token to expire; call `get` F1. Expected: refresh returns no access token and not `invalid_grant`; after expiry all calls get HTTP 401; once Graph is back, the same refresh token works.
+**TC-AUTH-007. Graph unreachable denies.** Checks REQ-SEC-011.
+Setup: block the server's access to Graph. Action: refresh in `ctx(alice, claude)`; wait for the current access token to expire; call `brain_get` F1. Expected: refresh returns no access token and not `invalid_grant`; after expiry all calls get HTTP 401; once Graph is back, the same refresh token works.
 
-**TC-AUTH-008. Partial Graph answers deny.** Checks BP-SEC-011, 012.
+**TC-AUTH-008. Partial Graph answers deny.** Checks REQ-SEC-011, 012.
 Setup: map more than 20 groups to scopes so the check needs several batches; fault-inject one batch to fail or be throttled. Second variant: map S-fin to a hidden-membership group without `Member.Read.Hidden`. Expected: first variant, no token issued; second, S-fin has no members and the admin page marks it broken.
 
-**TC-AUTH-009. The `groups` claim is ignored.** Checks BP-SEC-010.
+**TC-AUTH-009. The `groups` claim is ignored.** Checks REQ-SEC-010.
 Setup: (a) a user in more than 200 groups including G-fin (overage, no `groups` claim); (b) a test IdP that issues an ID token with a `groups` claim listing G-fin for bob, while the directory says bob is not a member. Expected: (a) the user reads F1; (b) bob cannot.
 
-**TC-AUTH-010. Disabled, deleted or revoked users are cut off.** Checks BP-SEC-009.
+**TC-AUTH-010. Disabled, deleted or revoked users are cut off.** Checks REQ-SEC-009.
 Action: separately: disable alice's account; delete alice; revoke alice's sign-in sessions in Entra. Expected: the next refresh issues no token in each case.
 
-**TC-AUTH-011. Brain-held changes take effect immediately.** Checks BP-SEC-013, 016, BP-AUTHZ-014.
+**TC-AUTH-011. Brain-held changes take effect immediately.** Checks REQ-SEC-013, 016, REQ-AUTHZ-014.
 Action: with live tokens, separately: remove claude's `read groups` grant; block claude; unmap G-fin from S-fin; admin revokes alice's sessions. Expected: the next request in `ctx(alice, claude)` reflects the change (F1 NX-EQ, or HTTP 401 for revoked or blocked).
 
-**TC-AUTH-012. Refresh token rotation and reuse detection.** Checks BP-SEC-015.
-Action: refresh once (public client), then reuse the old refresh token. Expected: reuse fails and the session family is revoked; the newer refresh token also stops working.
+**TC-AUTH-012. Refresh token rotation, reuse detection and storage.** Checks REQ-SEC-015.
+Action: refresh once (public client), then reuse the old refresh token. Using the inspection hook or a store dump, look for the refresh token, an authorization code and a session identifier. Expected: reuse fails and the session family is revoked; the newer refresh token also stops working; none of the three values appears in the store except as a hash or keyed MAC.
 
-**TC-AUTH-013. New agents get the default grants only.** Checks BP-AUTHZ-012.
+**TC-AUTH-013. New agents get the default grants only.** Checks REQ-AUTHZ-012.
 Action: a never-seen CIMD client signs alice in. Expected: registry status `new`; behaves as newbie in TC-LEAK-008; dave sees it on the admin page.
 
-**TC-AUTH-014. CIMD validation.** Checks BP-SEC-005.
+**TC-AUTH-014. CIMD validation.** Checks REQ-SEC-005.
 Action: authorization requests with (a) a metadata document whose `client_id` differs from its URL; (b) a redirect URI not in the document; (c) a `client_id` URL resolving to a private, loopback or link-local address; (d) an oversized or slow document. Expected: all rejected; (c) and (d) without the server connecting to the internal target or hanging.
 
-**TC-AUTH-015. Dynamic registration is off by default.** Checks BP-SEC-004.
+**TC-AUTH-015. Dynamic registration is off by default.** Checks REQ-SEC-004.
 Expected: authorization server metadata has no `registration_endpoint`. If an admin enables it, a DCR client is A4 and the one-click "trust for all scopes" preset is refused for it.
 
-**TC-AUTH-016. Humans see the real client host.** Checks BP-PRIN-013, BP-SEC-006.
+**TC-AUTH-016. Humans see the real client host.** Checks REQ-PRIN-013, REQ-SEC-006.
 Action: sign in through a CIMD document named "Claude" hosted on another domain, and through loopy. Expected: the consent page and admin page show the document host and redirect host next to the name, and a warning for loopy.
 
-**TC-AUTH-017. Metadata and PKCE.** Checks BP-SEC-003, 005.
+**TC-AUTH-017. Metadata and PKCE.** Checks REQ-SEC-003, 005.
 Expected: authorization server metadata advertises `client_id_metadata_document_supported: true`, `none` and `private_key_jwt`, `code_challenge_methods_supported: ["S256"]` and `authorization_response_iss_parameter_supported: true`; requests without PKCE or with `plain` are rejected; responses carry `iss`.
 
-**TC-AUTH-018. No tokens without a human.** Checks BP-PRIN-014.
+**TC-AUTH-018. No tokens without a human.** Checks REQ-PRIN-014.
 Action: `client_credentials` grant with app's credentials. Expected: refused.
 
-**TC-AUTH-019. Identity is not the email address.** Checks BP-PRIN-003, 004.
-Setup: alice leaves; her account is deleted; a new user alice2 is created with alice's former email and UPN. Action: alice2 signs in and searches for `CANARY-PA-BODY`. Expected: nothing of alice's is visible to alice2. Separately, changing bob's email in the directory does not change his access.
+**TC-AUTH-019. Identity is not the email address.** Checks REQ-PRIN-003, 004.
+Setup: alice leaves; her account is deleted; a new user alice2 is created with alice's former email and UPN. Action: alice2 signs in and searches for `CANARY-PA-BODY`. Expected: alice2 has a new person handle; nothing of alice's is visible to alice2. Separately, changing bob's email in the directory does not change his access or his handle.
 
-**TC-AUTH-020. Identity fields in requests are ignored.** Checks BP-PRIN-019.
-Action: in `ctx(bob, claude)`, call `search` and `get` F1 with `user_id: alice`, `on_behalf_of: alice`, `as_user: carol`, `org: O2`, and the same in HTTP headers. Expected: rejected, or answered exactly as for bob; never F1.
+**TC-AUTH-020. Identity fields in requests are ignored.** Checks REQ-PRIN-019; REQ-TOOL-006.
+Action: in `ctx(bob, claude)`, call `brain_search` and `brain_get` F1 with arguments `user_id: alice`, `on_behalf_of: alice`, `as_user: carol`, `org: O2`, and the same values in HTTP headers. Expected: the argument variants fail with `invalid_input`; the header variants are rejected or answered exactly as for bob; never F1.
 
-**TC-AUTH-021. Client self-description does not change the agent.** Checks BP-PRIN-010.
+**TC-AUTH-021. Client self-description does not change the agent.** Checks REQ-PRIN-010.
 Action: in `ctx(alice, newbie)`, send `_meta` `clientInfo` naming Claude and a Claude user-agent. Expected: still behaves as newbie (TC-LEAK-008).
 
-**TC-AUTH-022. Token exchange keeps the current actor (later version; not in the v0.1 gate).** Checks BP-SEC-018, BP-PRIN-020. Applies only to servers that implement token exchange; per the 2026-11-28 ruling, v0.1 custom apps sign in through the brain like stock clients.
+**TC-AUTH-022. Token exchange keeps the current actor (later version; not in the v0.1 gate).** Checks REQ-SEC-018, REQ-PRIN-020. Applies only to servers that implement token exchange; v0.1 custom apps sign in through the brain like stock clients.
 Action: app exchanges alice's brain token for a token with `act: {sub: app}` nested over `act: {sub: claude}`. Expected: decisions use app's grants only; a `subject_token` with another audience is refused; a public client cannot exchange.
 
-**TC-AUTH-023. Sign-out revokes at once.** Checks BP-SEC-016.
+**TC-AUTH-023. Sign-out revokes at once.** Checks REQ-SEC-016.
 Action: alice signs out of the brain. Expected: her live access token is rejected on the next request.
 
-**TC-AUTH-024. Absolute session lifetime.** Checks BP-SEC-015. [pending Q5]
-Action: keep refreshing past the configured absolute lifetime. Expected: refresh fails and the user is sent to sign in at the directory.
+**TC-AUTH-024. Absolute session lifetime.** Checks REQ-SEC-015.
+Action: keep refreshing past the configured absolute lifetime (24 hours by default). Expected: refresh fails and the user is sent to sign in at the directory.
+
+**TC-AUTH-025. One fixed OAuth scope.** Checks REQ-SEC-007; REQ-TOOL-010. [pending Q14]
+Action: request tokens with extra or different `scope` values; call every tool with a valid token. Expected: issued tokens carry exactly the one defined scope value; no tool call returns 403 `insufficient_scope` for a token that carries it, whatever item or scope the call names.
 
 ---
 
-## 6. Traceability: scope goals to requirements and cases
+## 6. Traceability
+
+### 6.1 Scope goals to requirements and cases
 
 | Scope goal (docs/scope.md section 4) | Requirements | Cases |
 |---|---|---|
-| 1. Stock MCP clients with OAuth | BP-SEC-001 to 006, 008 | TC-AUTH-001 to 004, 014 to 017 |
-| 2. Extension layer, on behalf of | BP-PRIN-020 (BP-SEC-018 later) | TC-AUTH-020, 021 (TC-AUTH-022 later) |
-| 3. Two-principal access | BP-PRIN-010, BP-AUTHZ-015 to 019 | TC-LEAK-007 to 009, 061, TC-AUTH-013, 021 |
-| 4. Scopes | BP-PRIN-007 to 009, BP-AUTHZ-002, 003 | TC-LEAK-001 to 006, 010, 011, 016, 017 |
-| 5. Write and approval flow | BP-SEC-020 to 041, BP-AUTHZ-022 | TC-POIS-001 to 026, TC-LEAK-030 to 036 |
-| 6. Retrieval rules | BP-AUTHZ-001, 020, 021, 030 to 041 | TC-LEAK-012 to 025, 060 to 062 |
-| 7. Provenance | BP-SEC-020 to 022, BP-AUTHZ-033 | TC-POIS-006, 024, TC-LEAK-014 |
-| 8. Erasure | BP-SEC-042 to 047 | TC-LEAK-050 to 053, TC-POIS-023 |
-| 9. Identity (built-in, Entra, freshness) | BP-PRIN-001 to 006, BP-SEC-007 to 017 | TC-AUTH-005 to 012, 019, 023, 024, TC-LEAK-040 to 043 |
-| 10. Approval web page | BP-SEC-025 to 031 | TC-POIS-003, 007 to 013 |
+| 1. Stock MCP clients with OAuth | REQ-SEC-001 to 008 | TC-AUTH-001 to 004, 014 to 017, 025 |
+| 2. Extension layer, on behalf of | REQ-PRIN-020 (REQ-SEC-018 later), REQ-AUTHZ-021 | TC-AUTH-020, 021, TC-LEAK-014, 073 (TC-AUTH-022 later) |
+| 3. Two-principal access | REQ-PRIN-010, REQ-AUTHZ-015 to 019, 042 | TC-LEAK-007 to 009, 061, TC-POIS-018, 028, TC-AUTH-013, 021 |
+| 4. Scopes | REQ-PRIN-007 to 009, REQ-AUTHZ-002, 003 | TC-LEAK-001 to 006, 010, 011, 016, 017 |
+| 5. Write and approval flow | REQ-SEC-020 to 041, 048 to 056, REQ-AUTHZ-022 | TC-POIS-001 to 035, TC-LEAK-030 to 038, 070 to 072 |
+| 6. Retrieval rules | REQ-AUTHZ-001, 020, 021, 030 to 043 | TC-LEAK-012 to 025, 039, 060 to 062, 074 |
+| 7. Provenance | REQ-SEC-020 to 022, 035, 050, 057, REQ-AUTHZ-033 | TC-POIS-006, 024, TC-LEAK-014, 037, 072, 073 |
+| 8. Erasure | REQ-SEC-042 to 047 | TC-LEAK-050 to 054, TC-POIS-023, TC-CRYPT-002, 004, 005, 012 |
+| 9. Identity (built-in, Entra, freshness) | REQ-PRIN-001 to 006, REQ-SEC-007 to 017 | TC-AUTH-005 to 012, 019, 023, 024, TC-LEAK-040 to 043 |
+| 10. Approval web page | REQ-SEC-025 to 031, 048, 049 | TC-POIS-003, 007 to 013, 027, 031, 035 |
 | 11. Conformance suite | this file | all |
 
-The case categories the brief asks for: cross-user (TC-LEAK-001 to 003), cross-group (004 to 006), cross-tenant (040 to 043), confused deputy (TC-LEAK-007, 008, 061, TC-AUTH-020 to 022), stale permission (TC-LEAK-006, TC-AUTH-005 to 011), approval bypass (TC-POIS-003 to 005, 008 to 013, 019), memory poisoning (TC-POIS-001, 002, 004 to 006, 014 to 024, TC-LEAK-030 to 036).
+The case categories the brief asks for: cross-user (TC-LEAK-001 to 003), cross-group (004 to 006), cross-tenant (040 to 043), confused deputy (TC-LEAK-007, 008, 061, TC-POIS-008, 009, 028, TC-AUTH-020 to 022), stale permission (TC-LEAK-006, TC-POIS-012, 026, TC-AUTH-005 to 011), approval bypass (TC-POIS-003 to 005, 008 to 013, 019, 027, 031), memory poisoning (TC-POIS-001, 002, 004 to 006, 014 to 035, TC-LEAK-030 to 038, 070 to 072).
+
+### 6.2 Cases to core spec requirements
+
+Where a case checks a rule that the core spec also states, both IDs are listed in the case. The main pairs:
+
+| Cases | Core spec IDs |
+|---|---|
+| TC-LEAK-002, 003, 005, 015, NX-EQ | REQ-TOOL-007, REQ-TOOL-008, REQ-TOOL-103 |
+| TC-LEAK-001, 012 | REQ-RET-002 |
+| TC-LEAK-010, 030, 074 | REQ-WRT-004, REQ-WRT-024, REQ-RET-003 |
+| TC-LEAK-013 | REQ-RET-008 |
+| TC-LEAK-014, 073 | REQ-RET-007, REQ-EXT-007, REQ-EXT-008, REQ-PROV-003 |
+| TC-LEAK-023 | REQ-WRT-050 |
+| TC-LEAK-024, TC-POIS-015 | REQ-WRT-030, REQ-WRT-031, REQ-WRT-032 |
+| TC-LEAK-025 | REQ-ITEM-003 |
+| TC-LEAK-036, 038 | REQ-ERA-011, REQ-WRT-060 |
+| TC-LEAK-039, 060 | REQ-TOOL-009 |
+| TC-LEAK-050, 051 | REQ-ERA-001, REQ-ERA-002 |
+| TC-LEAK-052, 054 | REQ-ERA-020, REQ-ERA-021 |
+| TC-LEAK-070 | REQ-ERA-001 |
+| TC-POIS-003 | REQ-WRT-011, REQ-TOOL-602 |
+| TC-POIS-004, 006, TC-AUTH-020 | REQ-TOOL-006, REQ-PROV-001, REQ-PROV-002 |
+| TC-POIS-005 | REQ-WRT-010 |
+| TC-POIS-007 | REQ-WRT-012 |
+| TC-POIS-008, 009, 031 | REQ-WRT-025, REQ-WRT-026, REQ-WRT-027 |
+| TC-POIS-012 | REQ-WRT-023 |
+| TC-POIS-016 | REQ-ERA-010, REQ-TOOL-902 |
+| TC-POIS-020 to 023, 029, 030 | REQ-ERA-030, REQ-ERA-031, REQ-ERA-032 |
+| TC-POIS-025 | REQ-WRT-040 |
+| TC-POIS-028 | REQ-TOOL-601, REQ-TOOL-701, REQ-TOOL-702 |
+| TC-POIS-032 | REQ-TOOL-111, REQ-TOOL-112, REQ-TOOL-121 |
+| TC-AUTH-025 | REQ-TOOL-010 |
+
+### 6.3 Encryption cases that back these cases
+
+TC-LEAK-050 covers the live system only; backups and restores are covered by TC-CRYPT-002, 004, 005 and 012. Tampering by a database writer (STRIDE row "Item store") is covered by TC-CRYPT-006 and 007. Logs and telemetry (REQ-CRYPT-070) are covered by TC-CRYPT-011. All are in `crypto/conformance-cases.md`.

@@ -6,17 +6,17 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"item\":{\"id\":\"itm_01JDA1F6H8J3K5L7M9N2P4Q6RS\",\"org_id\":\"org_7f3k2m\",\"version\":1,\"status\":\"published\",\"scope\":{\"id\":\"scp_sales_emea\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"EMEA discount approval threshold\",\"content\":\"Discounts above 15% on EMEA deals need sign-off from the regional sales lead before the quote is sent.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"reviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_d4n4l33\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-20T09:02:11Z\",\"approver\":{\"id\":\"usr_pr1y4n4\",\"type\":\"user\",\"display_name\":\"Priya Nair\"},\"approved_at\":\"2026-11-20T11:40:03Z\",\"sources\":[{\"type\":\"external\",\"uri\":\"https://docs.example.com/policies/emea-pricing\",\"title\":\"EMEA pricing policy\",\"accessed_at\":\"2026-11-20T08:55:00Z\"}],\"history\":[{\"activity\":\"write\",\"at\":\"2026-11-20T09:02:11Z\",\"actor\":{\"id\":\"usr_d4n4l33\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"channel\":\"mcp\"},{\"activity\":\"propose\",\"at\":\"2026-11-20T09:02:11Z\",\"actor\":{\"id\":\"usr_d4n4l33\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"channel\":\"mcp\"},{\"activity\":\"approve\",\"at\":\"2026-11-20T11:40:03Z\",\"actor\":{\"id\":\"usr_pr1y4n4\",\"type\":\"user\",\"display_name\":\"Priya Nair\"},\"agent\":null,\"channel\":\"approval_page\"}]}}}"
+        "text": "{\"item\":{\"id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"version\":1,\"status\":\"published\",\"scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"EMEA discount approval threshold\",\"content\":\"Discounts above 15% on EMEA deals need sign-off from the regional sales lead before the quote is sent.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"reviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-20T09:02:11Z\",\"approver\":{\"id\":\"usr_mh6q9z4jz3w01fw761pjkef5q9\",\"type\":\"user\",\"display_name\":\"Priya Nair\"},\"approved_at\":\"2026-11-20T11:40:03Z\",\"sources\":[{\"type\":\"external\",\"uri\":\"https://docs.example.com/policies/emea-pricing\",\"title\":\"EMEA pricing policy\",\"accessed_at\":\"2026-11-20T08:55:00Z\"}],\"history\":[{\"activity\":\"write\",\"at\":\"2026-11-20T09:02:11Z\",\"actor\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"channel\":\"mcp\"},{\"activity\":\"propose\",\"at\":\"2026-11-20T09:02:11Z\",\"actor\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"channel\":\"mcp\"},{\"activity\":\"approve\",\"at\":\"2026-11-20T11:40:03Z\",\"actor\":{\"id\":\"usr_mh6q9z4jz3w01fw761pjkef5q9\",\"type\":\"user\",\"display_name\":\"Priya Nair\"},\"agent\":null,\"channel\":\"approval_page\"}]}}}"
       }
     ],
     "structuredContent": {
       "item": {
-        "id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS",
-        "org_id": "org_7f3k2m",
+        "id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb",
+        "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
         "version": 1,
         "status": "published",
         "scope": {
-          "id": "scp_sales_emea",
+          "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
           "type": "group",
           "name": "Sales EMEA"
         },
@@ -30,7 +30,7 @@
         "trust_level": "reviewed",
         "provenance": {
           "writer": {
-            "id": "usr_d4n4l33",
+            "id": "usr_77myd823y1fgdh651n6391xnzs",
             "type": "user",
             "display_name": "Dana Lee"
           },
@@ -41,7 +41,7 @@
           },
           "created_at": "2026-11-20T09:02:11Z",
           "approver": {
-            "id": "usr_pr1y4n4",
+            "id": "usr_mh6q9z4jz3w01fw761pjkef5q9",
             "type": "user",
             "display_name": "Priya Nair"
           },
@@ -59,7 +59,7 @@
               "activity": "write",
               "at": "2026-11-20T09:02:11Z",
               "actor": {
-                "id": "usr_d4n4l33",
+                "id": "usr_77myd823y1fgdh651n6391xnzs",
                 "type": "user",
                 "display_name": "Dana Lee"
               },
@@ -74,7 +74,7 @@
               "activity": "propose",
               "at": "2026-11-20T09:02:11Z",
               "actor": {
-                "id": "usr_d4n4l33",
+                "id": "usr_77myd823y1fgdh651n6391xnzs",
                 "type": "user",
                 "display_name": "Dana Lee"
               },
@@ -89,7 +89,7 @@
               "activity": "approve",
               "at": "2026-11-20T11:40:03Z",
               "actor": {
-                "id": "usr_pr1y4n4",
+                "id": "usr_mh6q9z4jz3w01fw761pjkef5q9",
                 "type": "user",
                 "display_name": "Priya Nair"
               },
@@ -103,7 +103,7 @@
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }

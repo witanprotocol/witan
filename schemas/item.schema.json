@@ -1,13 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://brainprotocol.org/schemas/0.1/item.schema.json",
-  "title": "BrainProtocol item",
+  "$id": "https://witanprotocol.dev/schemas/0.1/item.schema.json",
+  "title": "Witan Protocol item",
   "description": "One immutable version of a knowledge item. See spec/item-model.md.",
   "type": "object",
   "required": [
     "id",
     "org_id",
-    "version",
     "status",
     "scope",
     "title",
@@ -24,16 +23,16 @@
       "$ref": "common.schema.json#/$defs/Id"
     },
     "version": {
-      "description": "Version number as visible to the caller. See BP-ITEM-022.",
+      "description": "Number of this version among the versions of its chain published in the same scope (REQ-ITEM-022). Present exactly for versions in a group or org scope.",
       "type": "integer",
       "minimum": 1
     },
     "supersedes": {
-      "description": "Id of the version this one replaces. Omitted when that version is not visible to the caller (BP-ITEM-021).",
+      "description": "Id of the version this one replaces. Omitted when that version is not visible to the caller (REQ-ITEM-021).",
       "$ref": "common.schema.json#/$defs/Id"
     },
     "superseded_by": {
-      "description": "Id of the version that replaced this one. Omitted when that version is not visible to the caller (BP-ITEM-021).",
+      "description": "Id of the version that replaced this one. Omitted when that version is not visible to the caller (REQ-ITEM-021).",
       "$ref": "common.schema.json#/$defs/Id"
     },
     "status": {
@@ -57,7 +56,7 @@
       "$ref": "common.schema.json#/$defs/Label"
     },
     "agent_written": {
-      "description": "True when the content was submitted through an agent. Set by the server only (BP-ITEM-040).",
+      "description": "True when the content was submitted through an agent. Set by the server only (REQ-ITEM-040).",
       "type": "boolean"
     },
     "trust_level": {
@@ -70,7 +69,7 @@
   "additionalProperties": false,
   "$defs": {
     "WireItem": {
-      "description": "An item as returned by a tool. Never in the erased state (BP-ERA-004).",
+      "description": "An item as returned by a tool. Never withheld or erased (REQ-ERA-004); history carries only wire events (REQ-PROV-010).",
       "allOf": [
         {
           "$ref": "#"
@@ -79,6 +78,15 @@
           "properties": {
             "status": {
               "$ref": "common.schema.json#/$defs/WireStatus"
+            },
+            "provenance": {
+              "properties": {
+                "history": {
+                  "items": {
+                    "$ref": "provenance.schema.json#/$defs/WireEvent"
+                  }
+                }
+              }
             }
           }
         }
@@ -87,7 +95,7 @@
   },
   "allOf": [
     {
-      "description": "BP-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+      "description": "REQ-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
       "if": {
         "properties": {
           "status": {
@@ -111,7 +119,7 @@
       }
     },
     {
-      "description": "BP-WRT-010: a published or superseded shared version carries its approver.",
+      "description": "REQ-WRT-013: a published or superseded shared version carries its approver.",
       "if": {
         "properties": {
           "status": {
@@ -144,7 +152,7 @@
       }
     },
     {
-      "description": "BP-ITEM-011: private-scope versions are never in the published state.",
+      "description": "REQ-ITEM-011: private-scope versions are never in the published state.",
       "if": {
         "properties": {
           "scope": {
@@ -170,7 +178,7 @@
       }
     },
     {
-      "description": "BP-ITEM-043: versions in a group or org scope got there only through approval and are reviewed; versions in a private scope are unreviewed.",
+      "description": "REQ-ITEM-043: versions in a group or org scope got there only through approval and are reviewed; versions in a private scope are unreviewed.",
       "if": {
         "properties": {
           "scope": {
@@ -195,6 +203,32 @@
             "const": "reviewed"
           }
         }
+      }
+    },
+    {
+      "description": "REQ-ITEM-022: only versions in a group or org scope carry a version number.",
+      "if": {
+        "properties": {
+          "scope": {
+            "properties": {
+              "type": {
+                "const": "private"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "version"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "version"
+        ]
       }
     }
   ]

@@ -1,14 +1,16 @@
 # Plain MCP tool layer
 
-Requirement prefix: `BP-TOOL-`. Schemas: `schemas/tools/<tool>.input.schema.json` and `schemas/tools/<tool>.output.schema.json`, error shape `schemas/error.schema.json`.
+Requirement prefix: `REQ-TOOL-`. Schemas: `schemas/tools/<tool>.input.schema.json` and `schemas/tools/<tool>.output.schema.json`, error shape `schemas/error.schema.json`.
 
 ## Purpose
 
-Defines the nine MCP tools every BrainProtocol server offers. They work with any MCP 2026-07-28 client over remote MCP with OAuth, with no client changes: Claude, ChatGPT, other stock clients and custom agents all see the same tools. Clients that also negotiate the extension get the same tools with richer results (`spec/layers.md`).
+Defines the eleven MCP tools every Witan server offers. They work with any MCP 2026-07-28 client over remote MCP with OAuth, with no client changes: stock commercial clients and custom agents all see the same tools. Clients that also negotiate the extension get the same tools with richer results (`spec/layers.md`).
 
 | Tool | Does |
 |---|---|
 | `brain_remember` | Write a new item, private or proposed to a scope |
+| `brain_propose` | Propose one of the caller's private items to a scope |
+| `brain_withdraw` | Withdraw one of the caller's pending proposals; the item stays private |
 | `brain_search` | Search the knowledge the caller may see |
 | `brain_get` | Read one item version |
 | `brain_list_scopes` | List the scopes the caller belongs to, can propose to, or stewards |
@@ -27,11 +29,13 @@ Tool names use the `brain_` prefix to avoid collisions in clients that aggregate
 
 ## General requirements
 
-**BP-TOOL-001.** The server MUST offer exactly the nine tools listed above, with these names, with the input and output schemas in `schemas/tools/`, and with the annotations in the table below.
+**REQ-TOOL-001.** The server MUST offer exactly the eleven tools listed above, with these names, with the input and output schemas in `schemas/tools/`, and with the annotations in the table below.
 
 | Tool | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
 |---|---|---|---|---|
 | `brain_remember` | false | false | false | false |
+| `brain_propose` | false | false | true | false |
+| `brain_withdraw` | false | false | true | false |
 | `brain_search` | true | | | false |
 | `brain_get` | true | | | false |
 | `brain_list_scopes` | true | | | false |
@@ -41,17 +45,17 @@ Tool names use the `brain_` prefix to avoid collisions in clients that aggregate
 | `brain_supersede` | false | false | false | false |
 | `brain_delete` | false | true | false | false |
 
-**BP-TOOL-002.** `tools/list` MUST return the same tools, in the same order, to every caller. The tool list does not depend on the caller's roles, so it reveals nothing about them, and the server MAY mark it `cacheScope: "public"`.
+**REQ-TOOL-002.** `tools/list` MUST return the same tools, in the same order, to every caller. The tool list does not depend on the caller's roles, so it reveals nothing about them, and the server MAY mark it `cacheScope: "public"`.
 
-**BP-TOOL-003.** The `inputSchema` and `outputSchema` published in `tools/list` MUST be self-contained: every `$ref` MUST resolve inside the published schema (bundled into `$defs`), and MUST be equivalent to the schema files in `schemas/tools/`.
+**REQ-TOOL-003.** The `inputSchema` and `outputSchema` published in `tools/list` MUST be self-contained: every `$ref` MUST resolve inside the published schema (bundled into `$defs`), and MUST be equivalent to the schema files in `schemas/tools/`.
 
-**BP-TOOL-004.** Every `tools/call` result MUST carry `structuredContent` that conforms to the tool's output schema, and a `content` array whose first block is a `text` block holding the JSON serialisation of `structuredContent`. Clients that pass only `content` to the model therefore still pass the labels and provenance.
+**REQ-TOOL-004.** Every `tools/call` result MUST carry `structuredContent` that conforms to the tool's output schema, and a `content` array whose first block is a `text` block holding the JSON serialisation of `structuredContent`. Clients that pass only `content` to the model therefore still pass the labels and provenance.
 
-**BP-TOOL-005.** A tool execution error MUST be returned as a result with `isError: true` and a `structuredContent` that conforms to `schemas/error.schema.json`, with the same text block rule as `BP-TOOL-004`. Malformed JSON-RPC, a missing required `_meta` field and an unknown tool name are protocol errors and follow MCP 2026-07-28 (JSON-RPC error `-32602`).
+**REQ-TOOL-005.** A tool execution error MUST be returned as a result with `isError: true` and a `structuredContent` that conforms to `schemas/error.schema.json`, with the same text block rule as `REQ-TOOL-004`. Malformed JSON-RPC, a missing required `_meta` field and an unknown tool name are protocol errors and follow MCP 2026-07-28 (JSON-RPC error `-32602`).
 
-**BP-TOOL-006.** Arguments that do not conform to the input schema, including any property the schema does not define, MUST be rejected with `invalid_input`. In particular, a client cannot supply a writer, agent, approver, timestamp, status, scope or `agent_written` value.
+**REQ-TOOL-006.** Arguments that do not conform to the input schema, including any property the schema does not define, MUST be rejected with `invalid_input`. In particular, a client cannot supply a writer, agent, approver, timestamp, status, scope or `agent_written` value.
 
-**BP-TOOL-007.** The server MUST check a call in this order and return the first error found:
+**REQ-TOOL-007.** The server MUST check a call in this order and return the first error found:
 
 1. Validation of the arguments on their own, without consulting stored state: `invalid_input`.
 2. For each item or scope the call references: whether it exists, is not erased, is visible to the caller, and the caller may perform this action on it. If any of these fails: `not_found`.
@@ -59,24 +63,26 @@ Tool names use the `brain_` prefix to avoid collisions in clients that aggregate
 
 The server MUST NOT return `invalid_state`, or any other error or message that depends on stored state, for an item or scope that fails step 2.
 
-**BP-TOOL-008.** (BP-AUTHZ-032.) For an item or scope id that does not exist, has been erased, is not visible to the caller, or that the caller may not act on, the server MUST return the same result: the `not_found` code with the same `message`. Two such results MUST be identical except for the JSON-RPC `id`.
+**REQ-TOOL-008.** (REQ-AUTHZ-032.) For an item or scope id that does not exist, has been erased, is not visible to the caller, or that the caller may not act on, the server MUST return the same result: the `not_found` code with the same `message`. Two such results MUST be identical except for the JSON-RPC `id`.
 
-**BP-TOOL-009.** When the server cannot complete an access decision the call needs (`BP-CORE-007`), it MUST return `unavailable` and no item data.
+**REQ-TOOL-009.** When the server cannot complete an access decision the call needs (`REQ-CORE-007`), it MUST fail closed, and whether it returns `unavailable` MUST depend only on the request context, never on the item or scope ids the call names (REQ-AUTHZ-043). The server MUST establish that context (the token, the session, the human's group memberships, and the reachability of the decision point, the directory and, for `brain_search`, the search index, REQ-CRYPT-012) before it looks up any named item or scope, and MUST return `unavailable` with no item data if that fails. A decision about a named item or scope that fails after that point MUST be treated as a deny and yield `not_found` (`REQ-RET-004`).
 
-**BP-TOOL-010.** Failures at the OAuth layer follow MCP 2026-07-28 authorization: HTTP 401 for a missing, invalid or expired token, HTTP 403 with `insufficient_scope` for a token lacking an OAuth scope the tool needs. A 403 MUST depend only on the token, never on which item or scope the call names.
+**REQ-TOOL-010.** Failures at the OAuth layer follow MCP 2026-07-28 authorization: HTTP 401 for a missing, invalid or expired token, HTTP 403 with `insufficient_scope` for a token lacking the OAuth scope that REQ-SEC-007 requires. What a caller may do with a tool is decided server-side (`REQ-TOOL-012`), not by OAuth scopes. A 403 MUST depend only on the token, never on which item or scope the call names.
 
-**BP-TOOL-011.** Paginated tools (`brain_search`, `brain_list_scopes`, `brain_list_pending`) return at most `limit` entries (default 10, maximum 50) and a `next_cursor` when more are available. Cursor rules are in `BP-RET-008`.
+**REQ-TOOL-011.** Paginated tools (`brain_search`, `brain_list_scopes`, `brain_list_pending`) return at most `limit` entries (default 10, maximum 50) and a `next_cursor` when more are available. Cursor rules are in `REQ-RET-008`.
+
+**REQ-TOOL-012.** For every tool call, the server MUST check that the human may perform the user action, and the agent holds the grant, that `spec/security/access-model.md` assigns to that tool (REQ-AUTHZ-015; tool-to-action table REQ-AUTHZ-042), on the scope of each item or scope the call names. The role conditions stated for each tool below apply in addition to that check, never instead of it. For a named item or scope a failed check is `not_found` (step 2 of `REQ-TOOL-007`); for searches and lists it limits what is returned.
 
 ### Error codes
 
 | Code | Meaning |
 |---|---|
 | `invalid_input` | Arguments fail the input schema, a size limit, an unknown label name, or a rule that depends only on the arguments |
-| `not_found` | The item or scope does not exist, is erased, is not visible to the caller, or the caller may not act on it. Deliberately one code (`BP-TOOL-008`) |
+| `not_found` | The item or scope does not exist, is erased, is not visible to the caller, or the caller may not act on it. Deliberately one code (`REQ-TOOL-008`) |
 | `invalid_state` | The caller may act on the item, but not in its current state |
 | `unavailable` | An access decision or a dependency it needs failed; the server failed closed |
 
-Servers SHOULD use these fixed messages so that `BP-TOOL-008` holds trivially: `not_found`: "No item with this id is available to you."; `unavailable`: "The brain cannot check access right now. Try again later."
+Servers SHOULD use these fixed messages so that `REQ-TOOL-008` holds trivially: `not_found`: "No item with this id is available to you."; `unavailable`: "The brain cannot check access right now. Try again later."
 
 ## Tools
 
@@ -86,11 +92,11 @@ Writes a new item version. Without `target_scope_id` it is `private` (T1). With 
 
 Input: `title`, `content` (required); `target_scope_id`, `label`, `sources` (optional). Output: `{ "item": WireItem }`.
 
-**BP-TOOL-101.** The server MUST set the writer and agent from the access token (`BP-CORE-003`), `created_at` to the time of the write, and `agent_written` per `BP-ITEM-040`.
+**REQ-TOOL-101.** The server MUST set the writer and agent from the access token (`REQ-CORE-003`), `created_at` to the time of the write, and `agent_written` per `REQ-ITEM-040`.
 
-**BP-TOOL-102.** `target_scope_id` MUST name a group or org scope the caller is a member of and may propose to (BP-AUTHZ-003, and the agent grant per `spec/security/`). Otherwise the server MUST return `not_found`, whether or not the scope exists.
+**REQ-TOOL-102.** `target_scope_id` MUST name a group or org scope the human is a member of and may propose to (REQ-AUTHZ-003, REQ-SEC-024), with the agent grant `REQ-TOOL-012` requires. Otherwise the server MUST return `not_found`, whether or not the scope exists.
 
-**BP-TOOL-103.** Every item citation in `sources` MUST name a version visible to the caller at the time of the write. Otherwise the server MUST reject the whole write with `not_found` (BP-AUTHZ-034). External citations follow `BP-PROV-006`.
+**REQ-TOOL-103.** Every item citation in `sources` MUST name a version that is visible to the caller at the time of the write and is not a `pending` version written by someone else (a steward may read another writer's proposal for review, but cannot cite it before it is published). Otherwise the server MUST reject the whole write with `not_found` (REQ-AUTHZ-034). External citations follow `REQ-PROV-006`.
 
 Request:
 
@@ -105,12 +111,12 @@ Request:
     "arguments": {
       "title": "Trade fair leads go to the events queue",
       "content": "Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.",
-      "target_scope_id": "scp_sales_emea",
+      "target_scope_id": "scp_2d89jyapp79btcgaw8h2v5twdy",
       "label": "internal",
       "sources": [
         {
           "type": "item",
-          "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS"
+          "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb"
         }
       ]
     },
@@ -138,22 +144,21 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item\":{\"id\":\"itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ\",\"org_id\":\"org_7f3k2m\",\"version\":1,\"status\":\"pending\",\"scope\":{\"id\":\"scp_u_d4n4l33\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"target_scope\":{\"id\":\"scp_sales_emea\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_d4n4l33\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_01JDA1F6H8J3K5L7M9N2P4Q6RS\"}]}}}"
+        "text": "{\"item\":{\"id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}]}}}"
       }
     ],
     "structuredContent": {
       "item": {
-        "id": "itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ",
-        "org_id": "org_7f3k2m",
-        "version": 1,
+        "id": "itm_bk94q3t07fg3msygcmzkfg1vh3",
+        "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
         "status": "pending",
         "scope": {
-          "id": "scp_u_d4n4l33",
+          "id": "scp_atk243d0wchc1k1g4czxz2yetq",
           "type": "private",
           "name": "Private (Dana Lee)"
         },
         "target_scope": {
-          "id": "scp_sales_emea",
+          "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
           "type": "group",
           "name": "Sales EMEA"
         },
@@ -167,7 +172,7 @@ Response:
         "trust_level": "unreviewed",
         "provenance": {
           "writer": {
-            "id": "usr_d4n4l33",
+            "id": "usr_77myd823y1fgdh651n6391xnzs",
             "type": "user",
             "display_name": "Dana Lee"
           },
@@ -180,7 +185,7 @@ Response:
           "sources": [
             {
               "type": "item",
-              "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS"
+              "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb"
             }
           ]
         }
@@ -189,7 +194,7 @@ Response:
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }
@@ -199,15 +204,214 @@ Response:
 
 Errors: `invalid_input` (schema, sizes, unknown label), `not_found` (target scope or cited item not available), `unavailable`.
 
+### brain_propose
+
+Proposes one of the caller's `private` versions to a group or org scope (T14). The same version, with the same id, becomes `pending` and waits for a steward of the target scope.
+
+Input: `item_id`, `target_scope_id` (both required). Output: `{ "item": WireItem }`, the version now `pending`.
+
+**REQ-TOOL-111.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`); `target_scope_id` MUST meet `REQ-TOOL-102` (else `not_found`); the version MUST be `private` (else `invalid_state`). For a version whose predecessor is in a group or org scope, `target_scope_id` MUST be that scope (`REQ-WRT-030`, else `invalid_input`, checked after step 2 of `REQ-TOOL-007`). The server MUST apply `REQ-WRT-035`.
+
+**REQ-TOOL-112.** The returned item MUST have the same `id` as `item_id`, status `pending`, and a `target_scope`.
+
+Request:
+
+<!-- include: brain_propose.request.json -->
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 13,
+  "method": "tools/call",
+  "params": {
+    "name": "brain_propose",
+    "arguments": {
+      "item_id": "itm_jv9q3bf699g44q0yr06rg8ys11",
+      "target_scope_id": "scp_2d89jyapp79btcgaw8h2v5twdy"
+    },
+    "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": {
+        "name": "ExampleChat",
+        "version": "1.0.0"
+      },
+      "io.modelcontextprotocol/clientCapabilities": {}
+    }
+  }
+}
+```
+
+Response:
+
+<!-- include: brain_propose.response.json -->
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 13,
+  "result": {
+    "resultType": "complete",
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"item\":{\"id\":\"itm_jv9q3bf699g44q0yr06rg8ys11\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"title\":\"Renewal quotes reuse last year's discount\",\"content\":\"For EMEA renewals, start the quote from last year's agreed discount and adjust from there.\",\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-27T16:05:00Z\",\"sources\":[]},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"}}}"
+      }
+    ],
+    "structuredContent": {
+      "item": {
+        "id": "itm_jv9q3bf699g44q0yr06rg8ys11",
+        "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
+        "status": "pending",
+        "scope": {
+          "id": "scp_atk243d0wchc1k1g4czxz2yetq",
+          "type": "private",
+          "name": "Private (Dana Lee)"
+        },
+        "title": "Renewal quotes reuse last year's discount",
+        "content": "For EMEA renewals, start the quote from last year's agreed discount and adjust from there.",
+        "agent_written": true,
+        "trust_level": "unreviewed",
+        "provenance": {
+          "writer": {
+            "id": "usr_77myd823y1fgdh651n6391xnzs",
+            "type": "user",
+            "display_name": "Dana Lee"
+          },
+          "agent": {
+            "client_id": "https://chat.example.com/oauth/client-metadata.json",
+            "name": "Example Chat",
+            "assurance": "A2"
+          },
+          "created_at": "2026-11-27T16:05:00Z",
+          "sources": []
+        },
+        "target_scope": {
+          "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
+          "type": "group",
+          "name": "Sales EMEA"
+        }
+      }
+    },
+    "isError": false,
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "witan-reference",
+        "version": "0.1.0"
+      }
+    }
+  }
+}
+```
+
+Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
+
+### brain_withdraw
+
+Withdraws one of the caller's `pending` versions (T15). The same version returns to `private` and the caller keeps it.
+
+Input: `item_id`. Output: `{ "item": WireItem }`, the version now `private`.
+
+**REQ-TOOL-121.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `pending` (else `invalid_state`). The server MUST apply `REQ-WRT-036` and return the version with the same `id`, status `private` and no `target_scope`.
+
+Request:
+
+<!-- include: brain_withdraw.request.json -->
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 14,
+  "method": "tools/call",
+  "params": {
+    "name": "brain_withdraw",
+    "arguments": {
+      "item_id": "itm_bk94q3t07fg3msygcmzkfg1vh3"
+    },
+    "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": {
+        "name": "ExampleChat",
+        "version": "1.0.0"
+      },
+      "io.modelcontextprotocol/clientCapabilities": {}
+    }
+  }
+}
+```
+
+Response:
+
+<!-- include: brain_withdraw.response.json -->
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 14,
+  "result": {
+    "resultType": "complete",
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"item\":{\"id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"private\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}]}}}"
+      }
+    ],
+    "structuredContent": {
+      "item": {
+        "id": "itm_bk94q3t07fg3msygcmzkfg1vh3",
+        "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
+        "status": "private",
+        "scope": {
+          "id": "scp_atk243d0wchc1k1g4czxz2yetq",
+          "type": "private",
+          "name": "Private (Dana Lee)"
+        },
+        "title": "Trade fair leads go to the events queue",
+        "content": "Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.",
+        "label": {
+          "name": "internal",
+          "rank": 1
+        },
+        "agent_written": true,
+        "trust_level": "unreviewed",
+        "provenance": {
+          "writer": {
+            "id": "usr_77myd823y1fgdh651n6391xnzs",
+            "type": "user",
+            "display_name": "Dana Lee"
+          },
+          "agent": {
+            "client_id": "https://chat.example.com/oauth/client-metadata.json",
+            "name": "Example Chat",
+            "assurance": "A2"
+          },
+          "created_at": "2026-11-28T10:15:00Z",
+          "sources": [
+            {
+              "type": "item",
+              "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb"
+            }
+          ]
+        }
+      }
+    },
+    "isError": false,
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "witan-reference",
+        "version": "0.1.0"
+      }
+    }
+  }
+}
+```
+
+Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
+
 ### brain_search
 
 Searches the knowledge the caller may see. Retrieval rules are in `spec/retrieval.md`.
 
 Input: `query` (required); `scope_ids`, `limit`, `cursor` (optional). Output: `{ "results": [WireItem], "next_cursor"?: string }`, ordered by relevance.
 
-**BP-TOOL-201.** Results MUST follow `BP-RET-001` to `BP-RET-010`.
+**REQ-TOOL-201.** Results MUST follow `REQ-RET-001` to `REQ-RET-010`.
 
-**BP-TOOL-202.** Ids in `scope_ids` that do not exist or that name a scope the caller cannot see MUST be ignored, and the result MUST be the same as if they had not been given. `brain_search` never returns `not_found` for a scope id.
+**REQ-TOOL-202.** Ids in `scope_ids` that do not exist or that name a scope the caller cannot see MUST be ignored, and the result MUST be the same as if they had not been given. `brain_search` never returns `not_found` for a scope id.
 
 Request:
 
@@ -247,18 +451,18 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"results\":[{\"id\":\"itm_01JDA1F6H8J3K5L7M9N2P4Q6RS\",\"org_id\":\"org_7f3k2m\",\"version\":1,\"status\":\"published\",\"scope\":{\"id\":\"scp_sales_emea\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"EMEA discount approval threshold\",\"content\":\"Discounts above 15% on EMEA deals need sign-off from the regional sales lead before the quote is sent.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"reviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_d4n4l33\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-20T09:02:11Z\",\"approver\":{\"id\":\"usr_pr1y4n4\",\"type\":\"user\",\"display_name\":\"Priya Nair\"},\"approved_at\":\"2026-11-20T11:40:03Z\",\"sources\":[{\"type\":\"external\",\"uri\":\"https://docs.example.com/policies/emea-pricing\",\"title\":\"EMEA pricing policy\",\"accessed_at\":\"2026-11-20T08:55:00Z\"}]}}]}"
+        "text": "{\"results\":[{\"id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"version\":1,\"status\":\"published\",\"scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"EMEA discount approval threshold\",\"content\":\"Discounts above 15% on EMEA deals need sign-off from the regional sales lead before the quote is sent.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"reviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-20T09:02:11Z\",\"approver\":{\"id\":\"usr_mh6q9z4jz3w01fw761pjkef5q9\",\"type\":\"user\",\"display_name\":\"Priya Nair\"},\"approved_at\":\"2026-11-20T11:40:03Z\",\"sources\":[{\"type\":\"external\",\"uri\":\"https://docs.example.com/policies/emea-pricing\",\"title\":\"EMEA pricing policy\",\"accessed_at\":\"2026-11-20T08:55:00Z\"}]}}]}"
       }
     ],
     "structuredContent": {
       "results": [
         {
-          "id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS",
-          "org_id": "org_7f3k2m",
+          "id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb",
+          "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
           "version": 1,
           "status": "published",
           "scope": {
-            "id": "scp_sales_emea",
+            "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
             "type": "group",
             "name": "Sales EMEA"
           },
@@ -272,7 +476,7 @@ Response:
           "trust_level": "reviewed",
           "provenance": {
             "writer": {
-              "id": "usr_d4n4l33",
+              "id": "usr_77myd823y1fgdh651n6391xnzs",
               "type": "user",
               "display_name": "Dana Lee"
             },
@@ -283,7 +487,7 @@ Response:
             },
             "created_at": "2026-11-20T09:02:11Z",
             "approver": {
-              "id": "usr_pr1y4n4",
+              "id": "usr_mh6q9z4jz3w01fw761pjkef5q9",
               "type": "user",
               "display_name": "Priya Nair"
             },
@@ -303,7 +507,7 @@ Response:
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }
@@ -319,7 +523,7 @@ Reads one item version in any wire state the caller may see, including `supersed
 
 Input: `item_id`. Output: `{ "item": WireItem }`.
 
-**BP-TOOL-301.** The server MUST return the version if it is visible to the caller, and `not_found` otherwise.
+**REQ-TOOL-301.** The server MUST return the version if it is visible to the caller, and `not_found` otherwise.
 
 Request:
 
@@ -332,7 +536,7 @@ Request:
   "params": {
     "name": "brain_get",
     "arguments": {
-      "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS"
+      "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb"
     },
     "_meta": {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -358,17 +562,17 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item\":{\"id\":\"itm_01JDA1F6H8J3K5L7M9N2P4Q6RS\",\"org_id\":\"org_7f3k2m\",\"version\":1,\"status\":\"published\",\"scope\":{\"id\":\"scp_sales_emea\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"EMEA discount approval threshold\",\"content\":\"Discounts above 15% on EMEA deals need sign-off from the regional sales lead before the quote is sent.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"reviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_d4n4l33\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-20T09:02:11Z\",\"approver\":{\"id\":\"usr_pr1y4n4\",\"type\":\"user\",\"display_name\":\"Priya Nair\"},\"approved_at\":\"2026-11-20T11:40:03Z\",\"sources\":[{\"type\":\"external\",\"uri\":\"https://docs.example.com/policies/emea-pricing\",\"title\":\"EMEA pricing policy\",\"accessed_at\":\"2026-11-20T08:55:00Z\"}]}}}"
+        "text": "{\"item\":{\"id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"version\":1,\"status\":\"published\",\"scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"EMEA discount approval threshold\",\"content\":\"Discounts above 15% on EMEA deals need sign-off from the regional sales lead before the quote is sent.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"reviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-20T09:02:11Z\",\"approver\":{\"id\":\"usr_mh6q9z4jz3w01fw761pjkef5q9\",\"type\":\"user\",\"display_name\":\"Priya Nair\"},\"approved_at\":\"2026-11-20T11:40:03Z\",\"sources\":[{\"type\":\"external\",\"uri\":\"https://docs.example.com/policies/emea-pricing\",\"title\":\"EMEA pricing policy\",\"accessed_at\":\"2026-11-20T08:55:00Z\"}]}}}"
       }
     ],
     "structuredContent": {
       "item": {
-        "id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS",
-        "org_id": "org_7f3k2m",
+        "id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb",
+        "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
         "version": 1,
         "status": "published",
         "scope": {
-          "id": "scp_sales_emea",
+          "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
           "type": "group",
           "name": "Sales EMEA"
         },
@@ -382,7 +586,7 @@ Response:
         "trust_level": "reviewed",
         "provenance": {
           "writer": {
-            "id": "usr_d4n4l33",
+            "id": "usr_77myd823y1fgdh651n6391xnzs",
             "type": "user",
             "display_name": "Dana Lee"
           },
@@ -393,7 +597,7 @@ Response:
           },
           "created_at": "2026-11-20T09:02:11Z",
           "approver": {
-            "id": "usr_pr1y4n4",
+            "id": "usr_mh6q9z4jz3w01fw761pjkef5q9",
             "type": "user",
             "display_name": "Priya Nair"
           },
@@ -412,7 +616,7 @@ Response:
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }
@@ -431,7 +635,7 @@ Error example: the same response is returned whether `itm_01JDZZZ...` does not e
   "params": {
     "name": "brain_get",
     "arguments": {
-      "item_id": "itm_01JDZZZZZZZZZZZZZZZZZZZZZZ"
+      "item_id": "itm_62s10wwvs9eebk7ns8hffatv7e"
     },
     "_meta": {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -467,7 +671,7 @@ Error example: the same response is returned whether `itm_01JDZZZ...` does not e
     "isError": true,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }
@@ -479,11 +683,11 @@ Errors: `invalid_input`, `not_found`, `unavailable`.
 
 ### brain_list_scopes
 
-Lists the scopes the caller has a relation to, so an agent can find a `target_scope_id`. **Provisional** (OI-10): this tool is an addition to the starting tool list in the scope document.
+Lists the scopes the caller has a relation to, so an agent can find a `target_scope_id`. Scope names are not unique and are confidential (REQ-AUTHZ-035), so tools take scope ids, never names.
 
 Input: `limit`, `cursor` (optional). Output: `{ "scopes": [{ "scope", "relations", "can_propose" }], "next_cursor"? }`.
 
-**BP-TOOL-401.** The server MUST list exactly the scopes BP-AUTHZ-035 allows: those the human is a member of and the agent may read (including the caller's own private scope), with `relations` including `steward` where the human also stewards the scope and `can_propose` true when the caller may propose to that scope (`spec/security/`). The private scope always has `can_propose: false`, because private items are written, not proposed. The server MUST NOT list scopes the caller has no relation to, and MUST NOT return members or stewards of any scope.
+**REQ-TOOL-401.** The server MUST list exactly the scopes REQ-AUTHZ-035 allows: those the human is a member of and the agent may read (including the caller's own private scope), with `relations` including `steward` where the human also stewards the scope and `can_propose` true when the caller may propose to that scope (`spec/security/`). The private scope always has `can_propose: false`, because private items are written, not proposed. The server MUST NOT list scopes the caller has no relation to, and MUST NOT return members or stewards of any scope.
 
 Request:
 
@@ -520,14 +724,14 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"scopes\":[{\"scope\":{\"id\":\"scp_u_d4n4l33\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"relations\":[\"member\"],\"can_propose\":false},{\"scope\":{\"id\":\"scp_sales_emea\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"relations\":[\"member\"],\"can_propose\":true},{\"scope\":{\"id\":\"scp_org\",\"type\":\"org\",\"name\":\"Whole company\"},\"relations\":[\"member\"],\"can_propose\":true}]}"
+        "text": "{\"scopes\":[{\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"relations\":[\"member\"],\"can_propose\":false},{\"scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"relations\":[\"member\"],\"can_propose\":true},{\"scope\":{\"id\":\"scp_wf9yv177gt29k3wp9h0ndgthmq\",\"type\":\"org\",\"name\":\"Whole company\"},\"relations\":[\"member\"],\"can_propose\":true}]}"
       }
     ],
     "structuredContent": {
       "scopes": [
         {
           "scope": {
-            "id": "scp_u_d4n4l33",
+            "id": "scp_atk243d0wchc1k1g4czxz2yetq",
             "type": "private",
             "name": "Private (Dana Lee)"
           },
@@ -538,7 +742,7 @@ Response:
         },
         {
           "scope": {
-            "id": "scp_sales_emea",
+            "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
             "type": "group",
             "name": "Sales EMEA"
           },
@@ -549,7 +753,7 @@ Response:
         },
         {
           "scope": {
-            "id": "scp_org",
+            "id": "scp_wf9yv177gt29k3wp9h0ndgthmq",
             "type": "org",
             "name": "Whole company"
           },
@@ -563,7 +767,7 @@ Response:
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }
@@ -579,9 +783,9 @@ Lists `pending` versions the caller wrote (`relation: "writer"`) or whose target
 
 Input: `relation`, `scope_id`, `limit`, `cursor` (optional). Output: `{ "items": [{ "item", "relation" }], "next_cursor"? }`.
 
-**BP-TOOL-501.** The server MUST list exactly the `pending` versions that are visible to the caller in the requested relation. A `scope_id` the caller cannot see MUST give the same empty result as a scope with no pending items.
+**REQ-TOOL-501.** The server MUST list exactly the `pending` versions that are visible to the caller in the requested relation. A `scope_id` the caller cannot see MUST give the same empty result as a scope with no pending items.
 
-**BP-TOOL-502.** A version the caller both wrote and stewards MUST be listed once, with `relation: "writer"`.
+**REQ-TOOL-502.** A version the caller both wrote and stewards MUST be listed once, with `relation: "writer"`.
 
 Request (Priya, steward of Sales EMEA):
 
@@ -620,24 +824,23 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"items\":[{\"item\":{\"id\":\"itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ\",\"org_id\":\"org_7f3k2m\",\"version\":1,\"status\":\"pending\",\"scope\":{\"id\":\"scp_u_d4n4l33\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"target_scope\":{\"id\":\"scp_sales_emea\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_d4n4l33\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_01JDA1F6H8J3K5L7M9N2P4Q6RS\"}]}},\"relation\":\"steward\"}]}"
+        "text": "{\"items\":[{\"item\":{\"id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}]}},\"relation\":\"steward\"}]}"
       }
     ],
     "structuredContent": {
       "items": [
         {
           "item": {
-            "id": "itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ",
-            "org_id": "org_7f3k2m",
-            "version": 1,
+            "id": "itm_bk94q3t07fg3msygcmzkfg1vh3",
+            "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
             "status": "pending",
             "scope": {
-              "id": "scp_u_d4n4l33",
+              "id": "scp_atk243d0wchc1k1g4czxz2yetq",
               "type": "private",
               "name": "Private (Dana Lee)"
             },
             "target_scope": {
-              "id": "scp_sales_emea",
+              "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
               "type": "group",
               "name": "Sales EMEA"
             },
@@ -651,7 +854,7 @@ Response:
             "trust_level": "unreviewed",
             "provenance": {
               "writer": {
-                "id": "usr_d4n4l33",
+                "id": "usr_77myd823y1fgdh651n6391xnzs",
                 "type": "user",
                 "display_name": "Dana Lee"
               },
@@ -664,7 +867,7 @@ Response:
               "sources": [
                 {
                   "type": "item",
-                  "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS"
+                  "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb"
                 }
               ]
             }
@@ -676,7 +879,7 @@ Response:
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }
@@ -688,15 +891,15 @@ Errors: `invalid_input`, `unavailable`.
 
 ### brain_approve
 
-Returns a confirmation link for a `pending` version. **It does not approve.** The steward approves by opening the link in a browser, signing in and confirming (`BP-WRT-010`).
+Returns a confirmation link for a `pending` version. **It does not approve.** The steward approves by opening the link in a browser, signing in and confirming (`REQ-WRT-010`).
 
 Input: `item_id`. Output: `{ "item_id", "status": "pending", "confirmation_url", "expires_at", "message" }`.
 
-**BP-TOOL-601.** The caller's human MUST be a steward of the version's target scope, and the caller's agent MUST be allowed to act for stewards (`spec/security/`). Otherwise the server MUST return `not_found`.
+**REQ-TOOL-601.** The caller's human MUST be a steward of the version's target scope who may read the version under REQ-AUTHZ-022, and the call MUST pass `REQ-TOOL-012`. Otherwise the server MUST return `not_found`.
 
-**BP-TOOL-602.** The version MUST be `pending`; otherwise `invalid_state`. The server MUST return a confirmation link that meets `BP-WRT-025` to `BP-WRT-027` and MUST NOT change the version (`BP-WRT-011`). Calling the tool again for the same version MAY return the same link while it is valid.
+**REQ-TOOL-602.** The version MUST be `pending`; otherwise `invalid_state`. The server MUST return a confirmation link that meets `REQ-WRT-025` to `REQ-WRT-028` and MUST NOT change the version (`REQ-WRT-011`). Calling the tool again for the same version MAY return the same link while it is valid.
 
-**BP-TOOL-603.** The `message` MUST state that the item is not yet approved and that the steward must open the link and confirm.
+**REQ-TOOL-603.** The `message` MUST state that the item is not yet approved and that the steward must open the link and confirm.
 
 Request:
 
@@ -709,7 +912,7 @@ Request:
   "params": {
     "name": "brain_approve",
     "arguments": {
-      "item_id": "itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ"
+      "item_id": "itm_bk94q3t07fg3msygcmzkfg1vh3"
     },
     "_meta": {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -735,20 +938,20 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ\",\"status\":\"pending\",\"confirmation_url\":\"https://brain.example.com/confirm/c_9Qx2LmT4vR8sKp1Z\",\"expires_at\":\"2026-11-29T10:20:00Z\",\"message\":\"Not yet approved. Open the link in your browser, sign in, review the item and confirm. The item stays pending until you do.\"}"
+        "text": "{\"item_id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"status\":\"pending\",\"confirmation_url\":\"https://brain.example.com/confirm/c_kvprdmbt4w9whk6kpwxbkc592v\",\"expires_at\":\"2026-11-28T11:20:00Z\",\"message\":\"Not yet approved. Open the link in your browser, sign in, review the item and confirm. The item stays pending until you do.\"}"
       }
     ],
     "structuredContent": {
-      "item_id": "itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ",
+      "item_id": "itm_bk94q3t07fg3msygcmzkfg1vh3",
       "status": "pending",
-      "confirmation_url": "https://brain.example.com/confirm/c_9Qx2LmT4vR8sKp1Z",
-      "expires_at": "2026-11-29T10:20:00Z",
+      "confirmation_url": "https://brain.example.com/confirm/c_kvprdmbt4w9whk6kpwxbkc592v",
+      "expires_at": "2026-11-28T11:20:00Z",
       "message": "Not yet approved. Open the link in your browser, sign in, review the item and confirm. The item stays pending until you do."
     },
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }
@@ -760,13 +963,13 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 ### brain_reject
 
-Rejects a `pending` version as steward of its target scope (T4). Rejection may go through an agent because it only narrows visibility (BP-SEC-032).
+Rejects a `pending` version as steward of its target scope (T4). Rejection may go through an agent because it only narrows visibility (REQ-SEC-032).
 
 Input: `item_id`, `reason` (optional). Output: `{ "item": WireItem }`, the version as the steward still sees it after rejection.
 
-**BP-TOOL-701.** The caller's human MUST be a steward of the target scope (else `not_found`) and the version MUST be `pending` (else `invalid_state`). The server MUST apply `BP-WRT-040`.
+**REQ-TOOL-701.** The caller's human MUST be a steward of the target scope who may read the version under REQ-AUTHZ-022, and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `pending` (else `invalid_state`). The server MUST apply `REQ-WRT-040`.
 
-**BP-TOOL-702.** The returned item is the version as it was at the moment of rejection, now in `private` state. After the call the version is no longer visible to the steward: later calls by the steward for this id return `not_found`.
+**REQ-TOOL-702.** The returned item is the version as it was at the moment of rejection, now in `private` state. After the call the version is no longer visible to the steward: later calls by the steward for this id return `not_found`.
 
 Request:
 
@@ -779,7 +982,7 @@ Request:
   "params": {
     "name": "brain_reject",
     "arguments": {
-      "item_id": "itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ",
+      "item_id": "itm_bk94q3t07fg3msygcmzkfg1vh3",
       "reason": "Covered by the existing events playbook."
     },
     "_meta": {
@@ -806,17 +1009,16 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item\":{\"id\":\"itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ\",\"org_id\":\"org_7f3k2m\",\"version\":1,\"status\":\"private\",\"scope\":{\"id\":\"scp_u_d4n4l33\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_d4n4l33\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_01JDA1F6H8J3K5L7M9N2P4Q6RS\"}]}}}"
+        "text": "{\"item\":{\"id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"private\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}]}}}"
       }
     ],
     "structuredContent": {
       "item": {
-        "id": "itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ",
-        "org_id": "org_7f3k2m",
-        "version": 1,
+        "id": "itm_bk94q3t07fg3msygcmzkfg1vh3",
+        "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
         "status": "private",
         "scope": {
-          "id": "scp_u_d4n4l33",
+          "id": "scp_atk243d0wchc1k1g4czxz2yetq",
           "type": "private",
           "name": "Private (Dana Lee)"
         },
@@ -830,7 +1032,7 @@ Response:
         "trust_level": "unreviewed",
         "provenance": {
           "writer": {
-            "id": "usr_d4n4l33",
+            "id": "usr_77myd823y1fgdh651n6391xnzs",
             "type": "user",
             "display_name": "Dana Lee"
           },
@@ -843,7 +1045,7 @@ Response:
           "sources": [
             {
               "type": "item",
-              "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS"
+              "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb"
             }
           ]
         }
@@ -852,7 +1054,7 @@ Response:
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }
@@ -864,13 +1066,13 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 ### brain_supersede
 
-Writes a corrected version of an existing one. The new version follows the write flow; the predecessor stays as it is until the new version is published (`BP-WRT-030` to `BP-WRT-033`).
+Writes a corrected version of an existing one. A correction of a `published` version is `pending`, proposed to the predecessor's scope (T2), and the predecessor stays as it is until the correction is published. A correction of one of the caller's `private` versions is `private` (T1), and the private predecessor becomes `superseded` (T6). See `REQ-WRT-030` to `REQ-WRT-033`.
 
-Input: `item_id`, `title`, `content` (required); `label`, `sources`, `target_scope_id` (optional). Output: `{ "item": WireItem, "predecessor_id" }`.
+Input: `item_id`, `title`, `content` (required); `label`, `sources` (optional). There is no target scope argument (`REQ-WRT-030`). Output: `{ "item": WireItem, "predecessor_id" }`.
 
-**BP-TOOL-801.** The caller MUST be allowed to supersede the version under `BP-WRT-033` (else `not_found`), and the version MUST be `published` or `private` (else `invalid_state`). `target_scope_id` is accepted only for a `private` predecessor; for a `published` one it is `invalid_input` under `BP-WRT-030`, checked after step 2 of `BP-TOOL-007`.
+**REQ-TOOL-801.** The caller MUST be allowed to supersede the version under `REQ-WRT-033` and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `published` or `private` (else `invalid_state`).
 
-**BP-TOOL-802.** The new version MUST set `supersedes` to `item_id`. `BP-TOOL-101` to `BP-TOOL-103` apply to it as to `brain_remember`.
+**REQ-TOOL-802.** The new version MUST set `supersedes` to `item_id`. `REQ-TOOL-101` to `REQ-TOOL-103` apply to it as to `brain_remember`.
 
 Request:
 
@@ -883,14 +1085,14 @@ Request:
   "params": {
     "name": "brain_supersede",
     "arguments": {
-      "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS",
+      "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb",
       "title": "EMEA discount approval threshold",
       "content": "Discounts above 12% on EMEA deals need sign-off from the regional sales lead before the quote is sent.",
       "label": "internal",
       "sources": [
         {
           "type": "item",
-          "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS"
+          "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb"
         },
         {
           "type": "external",
@@ -924,23 +1126,22 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item\":{\"id\":\"itm_01JDQ4W2X5Y8Z1A3B6C9D2E5FG\",\"org_id\":\"org_7f3k2m\",\"version\":2,\"supersedes\":\"itm_01JDA1F6H8J3K5L7M9N2P4Q6RS\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_u_d4n4l33\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"target_scope\":{\"id\":\"scp_sales_emea\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"EMEA discount approval threshold\",\"content\":\"Discounts above 12% on EMEA deals need sign-off from the regional sales lead before the quote is sent.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_d4n4l33\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:30:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_01JDA1F6H8J3K5L7M9N2P4Q6RS\"},{\"type\":\"external\",\"uri\":\"https://docs.example.com/policies/emea-pricing\",\"title\":\"EMEA pricing policy\",\"accessed_at\":\"2026-11-28T10:28:00Z\"}]}},\"predecessor_id\":\"itm_01JDA1F6H8J3K5L7M9N2P4Q6RS\"}"
+        "text": "{\"item\":{\"id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"supersedes\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"EMEA discount approval threshold\",\"content\":\"Discounts above 12% on EMEA deals need sign-off from the regional sales lead before the quote is sent.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:30:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"},{\"type\":\"external\",\"uri\":\"https://docs.example.com/policies/emea-pricing\",\"title\":\"EMEA pricing policy\",\"accessed_at\":\"2026-11-28T10:28:00Z\"}]}},\"predecessor_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}"
       }
     ],
     "structuredContent": {
       "item": {
-        "id": "itm_01JDQ4W2X5Y8Z1A3B6C9D2E5FG",
-        "org_id": "org_7f3k2m",
-        "version": 2,
-        "supersedes": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS",
+        "id": "itm_g9nwp9d0p2ff2qx5msq20w8mas",
+        "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
+        "supersedes": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb",
         "status": "pending",
         "scope": {
-          "id": "scp_u_d4n4l33",
+          "id": "scp_atk243d0wchc1k1g4czxz2yetq",
           "type": "private",
           "name": "Private (Dana Lee)"
         },
         "target_scope": {
-          "id": "scp_sales_emea",
+          "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
           "type": "group",
           "name": "Sales EMEA"
         },
@@ -954,7 +1155,7 @@ Response:
         "trust_level": "unreviewed",
         "provenance": {
           "writer": {
-            "id": "usr_d4n4l33",
+            "id": "usr_77myd823y1fgdh651n6391xnzs",
             "type": "user",
             "display_name": "Dana Lee"
           },
@@ -967,7 +1168,7 @@ Response:
           "sources": [
             {
               "type": "item",
-              "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS"
+              "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb"
             },
             {
               "type": "external",
@@ -978,12 +1179,12 @@ Response:
           ]
         }
       },
-      "predecessor_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS"
+      "predecessor_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb"
     },
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }
@@ -995,13 +1196,13 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 ### brain_delete
 
-Deletes an item version. The writer's own `private` or `pending` versions are erased at once (T7). A `published` or `superseded` shared version is erased only after a steward of its scope confirms on the approval page (T8). Erasure semantics are in `spec/erasure.md`.
+Deletes an item version. The writer's own versions in their private scope (`private`, `pending`, or a superseded private draft) are erased at once (T7). A `published` version, or a `superseded` version in a group or org scope, is erased only after a steward of its scope confirms on the approval page (T8). Deleting never restores an earlier version (`REQ-ERA-012`). Erasure semantics are in `spec/erasure.md`.
 
 Input: `item_id`, `reason` (optional). Output: `{ "item_id", "outcome": "erased" | "confirmation_required", "confirmation_url"?, "expires_at"?, "message"? }`.
 
-**BP-TOOL-901.** For a `private` or `pending` version, only its writer may delete it (else `not_found`); the server MUST erase it before returning `outcome: "erased"`.
+**REQ-TOOL-901.** For a version in the caller's private scope (`private`, `pending`, or `superseded`), only its writer may delete it, and the call MUST pass `REQ-TOOL-012` (else `not_found`); the server MUST erase it before returning `outcome: "erased"` (T7). Erasing it MUST NOT withhold any other version (`REQ-ERA-011`).
 
-**BP-TOOL-902.** (BP-SEC-040.) For a `published` or `superseded` version, only a steward of its scope may request deletion (else `not_found`). The server MUST NOT erase it on the tool call; it MUST return `outcome: "confirmation_required"` with a confirmation link that meets `BP-WRT-025` to `BP-WRT-027`. The approval page rules `BP-WRT-020` to `BP-WRT-023` apply to the delete confirmation.
+**REQ-TOOL-902.** (REQ-SEC-040.) For a `published` version, or a `superseded` version in a group or org scope, only a steward of its scope may request deletion, and the call MUST pass `REQ-TOOL-012` (else `not_found`). The server MUST NOT erase it on the tool call; it MUST return `outcome: "confirmation_required"` with a confirmation link that meets `REQ-WRT-025` to `REQ-WRT-028`. The page rules `REQ-WRT-020` to `REQ-WRT-023` apply to the delete confirmation, including the fresh sign-in.
 
 Request (writer deleting her own pending version):
 
@@ -1014,7 +1215,7 @@ Request (writer deleting her own pending version):
   "params": {
     "name": "brain_delete",
     "arguments": {
-      "item_id": "itm_01JDQ4W2X5Y8Z1A3B6C9D2E5FG",
+      "item_id": "itm_g9nwp9d0p2ff2qx5msq20w8mas",
       "reason": "Wrote it against the wrong policy."
     },
     "_meta": {
@@ -1041,17 +1242,17 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_01JDQ4W2X5Y8Z1A3B6C9D2E5FG\",\"outcome\":\"erased\"}"
+        "text": "{\"item_id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"outcome\":\"erased\"}"
       }
     ],
     "structuredContent": {
-      "item_id": "itm_01JDQ4W2X5Y8Z1A3B6C9D2E5FG",
+      "item_id": "itm_g9nwp9d0p2ff2qx5msq20w8mas",
       "outcome": "erased"
     },
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }
@@ -1070,7 +1271,7 @@ Request (steward deleting a published version):
   "params": {
     "name": "brain_delete",
     "arguments": {
-      "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS",
+      "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb",
       "reason": "Policy withdrawn."
     },
     "_meta": {
@@ -1097,20 +1298,20 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_01JDA1F6H8J3K5L7M9N2P4Q6RS\",\"outcome\":\"confirmation_required\",\"confirmation_url\":\"https://brain.example.com/confirm/c_4Hn8QwE2tY6uIo0P\",\"expires_at\":\"2026-11-29T10:40:00Z\",\"message\":\"Not yet deleted. Open the link in your browser, sign in and confirm the deletion.\"}"
+        "text": "{\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"outcome\":\"confirmation_required\",\"confirmation_url\":\"https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8\",\"expires_at\":\"2026-11-28T11:40:00Z\",\"message\":\"Not yet deleted. Open the link in your browser, sign in and confirm the deletion.\"}"
       }
     ],
     "structuredContent": {
-      "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS",
+      "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb",
       "outcome": "confirmation_required",
-      "confirmation_url": "https://brain.example.com/confirm/c_4Hn8QwE2tY6uIo0P",
-      "expires_at": "2026-11-29T10:40:00Z",
+      "confirmation_url": "https://brain.example.com/confirm/c_4a48bh275z1289wdrqr3762mx8",
+      "expires_at": "2026-11-28T11:40:00Z",
       "message": "Not yet deleted. Open the link in your browser, sign in and confirm the deletion."
     },
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }
@@ -1122,9 +1323,11 @@ Errors: `invalid_input`, `not_found`, `unavailable`.
 
 ## Security considerations
 
-- **Uniform `not_found`.** The check order (`BP-TOOL-007`) and the identical result (`BP-TOOL-008`) mean that probing ids teaches a caller nothing. Implementers must take care that error messages, `invalid_state` and validation that looks at stored data never run before the visibility check.
+- **Uniform `not_found`.** The check order (`REQ-TOOL-007`) and the identical result (`REQ-TOOL-008`) mean that probing ids teaches a caller nothing. Implementers must take care that error messages, `invalid_state` and validation that looks at stored data never run before the visibility check.
 - **Timing.** Response time may still differ between a missing and a hidden item. Timing side channels are a known limit of version 0.1 and are listed in `spec/security/`.
-- **No forged provenance.** Clients cannot set provenance fields (`BP-TOOL-006`). The only provenance a client contributes is `sources`, and item citations are checked for visibility (`BP-TOOL-103`).
+- **No forged provenance.** Clients cannot set provenance fields (`REQ-TOOL-006`). The only provenance a client contributes is `sources`, and item citations are checked for visibility (`REQ-TOOL-103`).
 - **Tool annotations are hints.** MCP 2026-07-28 says clients must treat them as untrusted. Nothing in this protocol depends on a client honouring `destructiveHint`; the confirmation step for approval and shared deletion is enforced by the server.
+- **The agent grant counts for every tool.** A steward signed in through a newly seen agent with a private-only grant cannot list, approve or reject the scope's pending items through it (`REQ-TOOL-012`). Checking only the human's role would let that agent read every pending item in the queue.
+- **`unavailable` is not an oracle.** It depends only on the request context (`REQ-TOOL-009`), so a fault in the decision point does not tell existing ids from random ones.
 - **Model-facing text.** Item content in results is written by other people and their agents. Clients should present it to the model as quoted data.
-- For review by the security model owner: `BP-TOOL-006` to `BP-TOOL-010`, `BP-TOOL-102`, `BP-TOOL-103`, `BP-TOOL-401`, `BP-TOOL-501`, `BP-TOOL-601`, `BP-TOOL-701`, `BP-TOOL-801`, `BP-TOOL-901`, `BP-TOOL-902`.
+- For review by the security model owner: `REQ-TOOL-006` to `REQ-TOOL-012`, `REQ-TOOL-102`, `REQ-TOOL-103`, `REQ-TOOL-111`, `REQ-TOOL-121`, `REQ-TOOL-401`, `REQ-TOOL-501`, `REQ-TOOL-601`, `REQ-TOOL-701`, `REQ-TOOL-801`, `REQ-TOOL-901`, `REQ-TOOL-902`.

@@ -11,7 +11,7 @@
         "listChanged": false
       },
       "extensions": {
-        "org.brainprotocol/brain": {
+        "dev.witanprotocol/witan": {
           "revision": "0.1",
           "features": {
             "history": true
@@ -21,7 +21,7 @@
     },
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     },

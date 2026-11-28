@@ -7,12 +7,12 @@
     "arguments": {
       "title": "Trade fair leads go to the events queue",
       "content": "Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.",
-      "target_scope_id": "scp_sales_emea",
+      "target_scope_id": "scp_2d89jyapp79btcgaw8h2v5twdy",
       "label": "internal",
       "sources": [
         {
           "type": "item",
-          "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS"
+          "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb"
         }
       ]
     },

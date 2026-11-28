@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://brainprotocol.org/schemas/0.1/common.schema.json",
-  "title": "BrainProtocol common definitions",
+  "$id": "https://witanprotocol.dev/schemas/0.1/common.schema.json",
+  "title": "Witan Protocol common definitions",
   "description": "Shared definitions used by the item, provenance, error and tool schemas. See spec/item-model.md.",
   "$defs": {
     "Id": {
-      "description": "Opaque, server-minted identifier. Clients MUST NOT parse it (BP-ITEM-002).",
+      "description": "Opaque, server-minted identifier with at least 122 random bits in addition to any time prefix (REQ-ITEM-003). Clients MUST NOT parse it (REQ-ITEM-002).",
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
     },
@@ -45,7 +45,7 @@
       "additionalProperties": false
     },
     "PrincipalRef": {
-      "description": "A human principal. The id is the brain's own principal identifier, never an identity provider claim (BP-CORE-003).",
+      "description": "A human principal. The id is the person's random handle, assigned at first sign-in and never an identity provider claim (REQ-CRYPT-050, REQ-PROV-009).",
       "type": "object",
       "required": [
         "id",
@@ -61,14 +61,37 @@
         "display_name": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 200,
+          "description": "Resolved when the result is built. Absent once the person has been erased (REQ-PROV-009)."
         },
         "pseudonymised": {
-          "description": "True when the identity was replaced by a pseudonym after a personal-data erasure (BP-ERA-020).",
+          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
           "type": "boolean"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "description": "REQ-PROV-009: an erased person has no display name.",
+          "if": {
+            "properties": {
+              "pseudonymised": {
+                "const": true
+              }
+            },
+            "required": [
+              "pseudonymised"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "display_name"
+              ]
+            }
+          }
+        }
+      ]
     },
     "AgentRef": {
       "description": "The agent, identified by the OAuth client that presented the access token.",
@@ -89,7 +112,7 @@
           "maxLength": 200
         },
         "assurance": {
-          "description": "Agent assurance level at the time of the recorded action, as defined in spec/security/access-model.md (BP-PRIN-012).",
+          "description": "Agent assurance level at the time of the recorded action, as defined in spec/security/access-model.md (REQ-PRIN-012).",
           "enum": [
             "A1",
             "A2",
@@ -101,7 +124,7 @@
       "additionalProperties": false
     },
     "Label": {
-      "description": "Sensitivity label. Metadata only in v0.1: it never grants or restricts access (BP-ITEM-030).",
+      "description": "Sensitivity label. Metadata only in v0.1: it never grants or restricts access (REQ-ITEM-030).",
       "type": "object",
       "required": [
         "name"
@@ -138,7 +161,7 @@
       ]
     },
     "WireStatus": {
-      "description": "States that tool results may carry. Withheld and erased items are never returned by tools (BP-ERA-004, BP-SEC-039).",
+      "description": "States that tool results may carry. Withheld and erased versions are never returned by tools (REQ-ERA-004, REQ-WRT-060).",
       "enum": [
         "private",
         "pending",
@@ -163,7 +186,7 @@
       "maxLength": 1000
     },
     "Cursor": {
-      "description": "Opaque pagination cursor, bound to the caller (BP-RET-008).",
+      "description": "Opaque pagination cursor, bound to the caller (REQ-RET-008).",
       "type": "string",
       "minLength": 1,
       "maxLength": 2048
@@ -180,7 +203,7 @@
       "pattern": "^https://"
     },
     "TrustLevel": {
-      "description": "Server-set review state (BP-SEC-022): unreviewed until a steward approves the version, reviewed after.",
+      "description": "Server-set review state (REQ-SEC-022): unreviewed until a steward approves the version, reviewed after.",
       "enum": [
         "unreviewed",
         "reviewed"

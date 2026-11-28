@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_supersede.input.schema.json",
+  "$id": "https://witanprotocol.dev/schemas/0.1/tools/brain_supersede.input.schema.json",
   "title": "brain_supersede input",
-  "description": "Write a corrected version of an item. The new version goes through the same approval flow; the old version stays until the new one is published.",
+  "description": "Write a corrected version of an item. A correction of a published item is proposed to the same scope and goes through the same approval flow; the old version stays until the new one is published. A correction of one of the caller's private items stays private.",
   "type": "object",
   "properties": {
     "item_id": {
@@ -24,11 +24,7 @@
       "items": {
         "$ref": "../provenance.schema.json#/$defs/Citation"
       },
-      "description": "Brain items and outside documents this item draws on. Declared by the writer (BP-PROV-005)."
-    },
-    "target_scope_id": {
-      "$ref": "../common.schema.json#/$defs/Id",
-      "description": "Only when replacing one of the caller's private items: the scope to propose the new version to."
+      "description": "Brain items and outside documents this item draws on. Declared by the writer (REQ-PROV-005)."
     }
   },
   "required": [

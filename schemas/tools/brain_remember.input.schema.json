@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_remember.input.schema.json",
+  "$id": "https://witanprotocol.dev/schemas/0.1/tools/brain_remember.input.schema.json",
   "title": "brain_remember input",
   "description": "Write a new knowledge item. Private to the caller unless target_scope_id is given, in which case it is proposed to that scope and stays pending until a steward confirms it outside the agent.",
   "type": "object",
@@ -24,7 +24,7 @@
       "items": {
         "$ref": "../provenance.schema.json#/$defs/Citation"
       },
-      "description": "Brain items and outside documents this item draws on. Declared by the writer (BP-PROV-005)."
+      "description": "Brain items and outside documents this item draws on. Declared by the writer (REQ-PROV-005)."
     }
   },
   "required": [

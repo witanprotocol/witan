@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://witanprotocol.dev/schemas/0.1/tools/brain_propose.output.schema.json",
+  "title": "brain_propose output",
+  "description": "structuredContent of a brain_propose result. A result with isError true carries the error shape.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "item": {
+          "$ref": "../item.schema.json#/$defs/WireItem"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "$ref": "../error.schema.json"
+    }
+  ]
+}

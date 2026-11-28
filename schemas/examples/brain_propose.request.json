@@ -1,0 +1,20 @@
+{
+  "jsonrpc": "2.0",
+  "id": 13,
+  "method": "tools/call",
+  "params": {
+    "name": "brain_propose",
+    "arguments": {
+      "item_id": "itm_jv9q3bf699g44q0yr06rg8ys11",
+      "target_scope_id": "scp_2d89jyapp79btcgaw8h2v5twdy"
+    },
+    "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": {
+        "name": "ExampleChat",
+        "version": "1.0.0"
+      },
+      "io.modelcontextprotocol/clientCapabilities": {}
+    }
+  }
+}

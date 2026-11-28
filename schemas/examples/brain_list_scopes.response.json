@@ -6,14 +6,14 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"scopes\":[{\"scope\":{\"id\":\"scp_u_d4n4l33\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"relations\":[\"member\"],\"can_propose\":false},{\"scope\":{\"id\":\"scp_sales_emea\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"relations\":[\"member\"],\"can_propose\":true},{\"scope\":{\"id\":\"scp_org\",\"type\":\"org\",\"name\":\"Whole company\"},\"relations\":[\"member\"],\"can_propose\":true}]}"
+        "text": "{\"scopes\":[{\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"relations\":[\"member\"],\"can_propose\":false},{\"scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"relations\":[\"member\"],\"can_propose\":true},{\"scope\":{\"id\":\"scp_wf9yv177gt29k3wp9h0ndgthmq\",\"type\":\"org\",\"name\":\"Whole company\"},\"relations\":[\"member\"],\"can_propose\":true}]}"
       }
     ],
     "structuredContent": {
       "scopes": [
         {
           "scope": {
-            "id": "scp_u_d4n4l33",
+            "id": "scp_atk243d0wchc1k1g4czxz2yetq",
             "type": "private",
             "name": "Private (Dana Lee)"
           },
@@ -24,7 +24,7 @@
         },
         {
           "scope": {
-            "id": "scp_sales_emea",
+            "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
             "type": "group",
             "name": "Sales EMEA"
           },
@@ -35,7 +35,7 @@
         },
         {
           "scope": {
-            "id": "scp_org",
+            "id": "scp_wf9yv177gt29k3wp9h0ndgthmq",
             "type": "org",
             "name": "Whole company"
           },
@@ -49,7 +49,7 @@
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }

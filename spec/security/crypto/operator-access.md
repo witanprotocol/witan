@@ -1,61 +1,110 @@
 # Cass (crypto-architect)
 
-# BrainProtocol v0.1: operator access
+# Witan Protocol v0.1: operator access and key ownership
 
-Status: first draft (BP-9), 2026-11-28. Sections 1 and 2 informative; section 4 normative for deployments we operate. Recommendation not yet ruled (`open-questions.md` C1).
+Status: draft 2, 2026-11-28. Sections 1 to 3 informative; sections 4 and 5 normative for deployments we operate. Requirement IDs `REQ-CRYPT-nnn` continue `key-management.md`.
 
 ## 1. The question
 
-We operate the design partner's single-tenant deployment (decision #20). "Can the operator read the data?" is therefore a v0.1 question. The operator here is us and whoever hosts our infrastructure. Two constraints are fixed: server-side keyword and vector search must work, and stock MCP clients (Claude, ChatGPT) must work unchanged. Both mean the server must see plaintext while it serves a request. No option below makes a running, operator-controlled server unable to read data; they differ in how much an operator can do silently, offline, or after the customer says stop.
+When we operate a customer's deployment, "can the operator read the data?" is a v0.1 question. The operator is us and whoever hosts our infrastructure (actor T9 in `threat-model.md`). Two constraints are fixed: server-side keyword and vector search must work, and stock MCP clients must work unchanged. Both mean the server must see plaintext while it serves a request. No option below makes a running, operator-controlled server unable to read data; they differ in how much an operator can do silently, offline, or after the customer says stop.
 
 ## 2. Options
 
 | | Option | What the operator can still do | Search and stock clients | Cost and operations | Cloud independence |
 |---|---|---|---|---|---|
-| O1 | **Operator-held keys.** KEK in our Vault/OpenBao or a local file. | Everything, live and offline, including from backups. Only contract and process stop us. | Unaffected | Lowest. One key service we run. | Yes |
-| O2 | **Customer-held KEK, audited unwrap.** KEK in the customer's own key service (for the design partner, Azure Key Vault in their tenant; or their Vault). The brain's identity may only get, wrap and unwrap. | Read live data through the running process (memory, debugger, modified image). Cannot read disks, dumps or backups without the customer's vault. Every unwrap appears in the customer's vault log. The customer can disable the key and stop the service within about 15 minutes (BP-CRYPT-034). | Unaffected | Low. Customer creates a key and one role assignment; we federate an identity. A few unwrap calls per hour. Outage of the customer's vault takes the brain down after 15 minutes. | Yes: the provider interface is pluggable and the vault is the customer's choice, not a dependency of the server. |
-| O3 | **O2 plus operating controls.** No standing human access to production data stores or containers; break-glass access only with the customer's per-event approval, time-boxed and logged to the customer; signed images with a deployment log the customer can read; content-free logs (BP-CRYPT-070); two-person rule for production changes. | As O2, but every path to live data needs an action the customer sees: a deployment or a break-glass session. A determined insider can still hide changes in a signed release. | Unaffected | Moderate: process, tooling for just-in-time access, release discipline. | Yes |
-| O4 | **Confidential computing with attested key release.** Brain and database run in AMD SEV-SNP or Intel TDX confidential VMs or confidential containers; the KEK is released only to a guest whose attestation matches measurements the customer approved (Azure Key Vault Secure Key Release with Microsoft Azure Attestation, or a cloud-neutral key broker such as Confidential Containers Trustee). | Host and hypervisor access no longer reveal memory. The operator still builds the image: unless the customer reviews and approves each measurement, a backdoored release is attested like a good one. Side-channel research on SEV and TDX is active. | Unaffected in principle; the local embedding model runs inside the guest on CPU. | High: confidential VM sizes cost more, attestation and measurement pinning for every release, debugging without shell access, database in the enclave too. | Partly. SEV-SNP and TDX exist across major clouds, but key release services are cloud-specific (Azure SKR only trusts Azure Attestation); the neutral broker path is less mature. Conflicts with "no dependency on one cloud's managed services" unless we use the neutral path. |
+| O1 | **Provider-managed key.** KEK in a key service we run for this customer alone, non-exportable, separate from the brain's hosts (section 5). | Read live data through the running process. Offline (disks, dumps, backups), only by also using our key service, which needs a two-person break-glass that is logged and disclosed to the customer. The customer cannot revoke the key on their own; they rely on us and on the contract. | Unaffected | Lowest. One key service we run for all customers, one key per customer. | Yes |
+| O2 | **Bring your own key.** KEK in the customer's own key service (for example Azure Key Vault in their tenant, or their Vault or OpenBao). The brain's identity may only read key metadata, wrap and unwrap. | Read live data through the running process (memory, debugger, modified image). Cannot read disks, dumps or backups without the customer's key service. Every unwrap appears in the customer's log. The customer can disable the key and stop the service within about 15 minutes (REQ-CRYPT-034). | Unaffected | Low. Customer creates a key and one role assignment; we federate an identity. A few unwrap calls per hour. An outage of the customer's key service takes the brain down after 15 minutes. | Yes: the provider interface is pluggable and the key service is the customer's choice, not a dependency of the server. |
+| O3 | **Operating controls**, added to O1 or O2. No standing human access to production data stores or containers; break-glass only by two named engineers, time-boxed, logged, disclosed to the customer (and approved by them under O2); signed images with a deployment log the customer can read; content-free logs (REQ-CRYPT-070). | As O1 or O2, but every path to live data needs an action the customer sees: a deployment or a break-glass session. A determined insider can still hide changes in a signed release. | Unaffected | Moderate: process, tooling for just-in-time access, release discipline. | Yes |
+| O4 | **Confidential computing with attested key release.** Brain and database run in AMD SEV-SNP or Intel TDX confidential VMs or confidential containers; the KEK is released only to a guest whose attestation matches measurements the customer approved (Azure Key Vault Secure Key Release with Microsoft Azure Attestation, or a cloud-neutral key broker such as Confidential Containers Trustee). | Host and hypervisor access no longer reveal memory. The operator still builds the image: unless the customer reviews and approves each measurement, a backdoored release is attested like a good one. Side-channel research on SEV and TDX is active. | Unaffected in principle; the local embedding model runs inside the guest on CPU. | High: confidential VM sizes cost more, attestation and measurement pinning for every release, debugging without shell access, database in the enclave too. | Partly. SEV-SNP and TDX exist across major clouds, but key release services are cloud-specific (Azure SKR only trusts Azure Attestation); the neutral broker path is less mature. |
 | O5 | **End-to-end encryption.** Clients encrypt; the server never holds keys. | Nothing from content, but the server cannot index. | **Breaks both constraints.** Server-side search is impossible without searchable or homomorphic schemes that are not vetted for this use; stock MCP clients cannot hold keys or decrypt; content still reaches the model provider in plaintext. | High, and needs custom clients. | Yes |
-| O6 | **Customer-owned infrastructure, we operate.** Containers run in the customer's own cloud subscription or data centre; we have delegated, revocable admin access. Combine with O2 and O3. | As O3, but the customer also owns the hosts, disks, backups and network, and can see or cut our access at the infrastructure layer. | Unaffected | Moderate: per-customer infrastructure, access through their tenant. Changes what "we host" means in decision #20. | Yes |
+| O6 | **Customer-owned infrastructure, we operate.** Containers run in the customer's own cloud subscription or data centre; we have delegated, revocable admin access. Combine with O2 and O3. | As O2 with O3, but the customer also owns the hosts, disks, backups and network, and can see or cut our access at the infrastructure layer. | Unaffected | Moderate: per-customer infrastructure, access through their tenant. | Yes |
 
 ## 3. Recommendation
 
-**Design partner, v0.1: O2 plus O3.** The KEK is an RSA 3072 (or HSM-backed) key in an Azure Key Vault in the design partner's own tenant, with purge protection on. The brain authenticates with workload identity federation or a certificate and holds only the role that allows get, wrap and unwrap. The partner routes the vault's AuditEvent logs to their own workspace. We run with no standing access to data stores and use break-glass only with their approval. This gives them three real properties: disks, dumps and backups in our custody are unreadable without their key; every key release is in their log; and they can stop the service by disabling the key. We state plainly that while the service runs, we could read data if we chose to, and that the controls make doing so visible, not impossible.
+**Deployments we operate, v0.1: O1 with O3 by default; O2 with O3 on request.** A provider-managed key is the simple default and never blocks onboarding; a customer who wants to hold the key brings their own, at onboarding or later, without data migration (REQ-CRYPT-107). Both modes log every key use and allow no standing human access to data. We state plainly in both modes that while the service runs, we could read data if we chose to, and that the controls make doing so visible, not impossible. The difference the customer buys with their own key: disks, dumps and backups in our custody are unreadable without their key service, every key release is in their own log, and they can stop the service on their own by disabling the key.
 
-If the partner prefers to own the infrastructure as well, offer O6 with O2 and O3. It is the only option that also gives them the backups and hosts.
+If a customer wants to own the infrastructure as well, offer O6 with O2 and O3. It is the only option that also gives them the backups and hosts.
 
-Fallback if the partner will not hold a key: O1 with O3, with the partner told in writing that we hold the keys.
+**Later multi-tenant hosted service:** per-tenant org keys (already in the hierarchy, REQ-PRIN-001), a provider-managed KEK per tenant by default (O1 with O3 at the platform level), bring your own key per tenant as an enterprise option (O2), separate search projections per tenant (no shared index), and O4 evaluated as a premium tier once attested key release works through a cloud-neutral broker. O5 is not offered for the brain; a narrow client-side-encrypted item type could be considered later for a custom app, outside search.
 
-**Later multi-tenant hosted service:** per-tenant org keys (already in the hierarchy, BP-PRIN-001), a service-held KEK by default (O1 plus O3 at the platform level), customer-held KEK per tenant as an enterprise option (O2), separate search projections per tenant (no shared index), and O4 evaluated as a premium tier once attested key release works through a cloud-neutral broker. O5 is not offered for the brain; a narrow client-side-encrypted item type could be considered later for a custom app, outside search.
-
-Things the partner should know about O2 with Azure Key Vault:
+Things a customer should know about O2 with Azure Key Vault:
 - Disabling the key stops the brain within about 15 minutes; deleting it is a soft delete that stays recoverable for the vault's retention period (7 to 90 days) and, with purge protection, cannot be purged before then. A soft-deleted KEK is still the kill switch, because the brain cannot use it.
-- If the key is purged and no recovery escrow exists (BP-CRYPT-038), all data is lost. That is the intended effect of a customer-side shred, and should be a deliberate act.
-- A vault outage beyond 15 minutes is a brain outage (decision #11 prefers deny to serving on uncertain state; `open-questions.md` C4).
+- If the key is purged and the customer has lost the recovery escrow key (REQ-CRYPT-038), all data is lost. That is the intended effect of a customer-side shred, and should be a deliberate act.
+- An outage of their key service beyond 15 minutes is a brain outage (REQ-CRYPT-034).
 
-## 4. Requirements for deployments we operate
+## 4. Requirements for deployments we operate (both modes)
 
-**BP-CRYPT-090.** A deployment we operate MUST use an external key provider (not `local`), with the KEK either in the customer's key service (O2) or in a key service we run that no single engineer can export from (O1).
+**REQ-CRYPT-090.** A deployment we operate MUST use an external key provider (not `local`), in provider-managed mode (section 5.1) or bring-your-own-key mode (section 5.2).
 
-**BP-CRYPT-091.** The brain's identity at the key provider MUST be limited to key metadata read, wrap and unwrap. It MUST NOT be able to export, delete, purge, change the policy of, or create keys.
+**REQ-CRYPT-091.** The brain's identity at the key provider MUST be limited to key metadata read, wrap and unwrap of its own deployment's KEK. It MUST NOT be able to export, back up, delete, purge, change the configuration or policy of, or create keys. In Azure Key Vault this is the built-in role "Key Vault Crypto Service Encryption User" assigned on the key or the vault.
 
-**BP-CRYPT-092.** No engineer MAY have standing interactive access to the production item store, keyring, projection, application containers or their volumes. Access MUST be just-in-time, time-boxed, recorded, and, under O2 or O6, approved per event by the customer.
+**REQ-CRYPT-092.** No engineer MAY have standing interactive access to the production item store, keyring, projection, application containers or their volumes, or administrative access to the KEK. Access MUST be through the break-glass procedure of REQ-CRYPT-097.
 
-**BP-CRYPT-093.** Production images MUST be built by CI from a tagged commit, signed, and verified at deploy time. The deployment log (who, when, which image digest) MUST be available to the customer.
+**REQ-CRYPT-093.** Production images MUST be built by CI from a tagged commit, signed, and verified at deploy time. The deployment log (who, when, which image digest) MUST be available to the customer.
 
-**BP-CRYPT-094.** The admin role inside the brain gives no read access to items (BP-PRIN-018). Operator support tasks MUST be possible without reading item content; any task that needs content MUST go through the customer's own admin or a break-glass session under BP-CRYPT-092.
+**REQ-CRYPT-094.** The admin role inside the brain gives no read access to items (REQ-PRIN-018). Operator support tasks MUST be possible without reading item content; any task that needs content MUST go through the customer's own admin or a break-glass session under REQ-CRYPT-097.
 
-**BP-CRYPT-095.** The customer MUST be told in writing which of O1 to O6 applies, using the "what the operator can still do" column above, and the erasure bound (BP-CRYPT-061).
+**REQ-CRYPT-095.** Before the deployment holds any customer data, the customer MUST be told in writing: the key ownership mode (REQ-CRYPT-039) and which option of section 2 applies, using its "what the operator can still do" column; who holds the KEK and who holds the recovery escrow key; the break-glass procedure, including whether the customer approves or is only notified; the erasure bound (REQ-CRYPT-061); how to switch mode (REQ-CRYPT-107); and what happens to keys at the end of the contract (REQ-CRYPT-109). The customer MUST be told again in writing before any change to these.
 
-**BP-CRYPT-096.** A multi-tenant deployment MUST use a separate org key per tenant, MUST bind the org ID in every AAD (BP-CRYPT-022), and MUST NOT share a search projection index structure between tenants.
+**REQ-CRYPT-096.** A multi-tenant deployment MUST use a separate org key and a separate KEK per tenant, MUST bind the org ID in every AAD (REQ-CRYPT-022), and MUST NOT share a search projection index structure between tenants.
+
+**REQ-CRYPT-097.** Break-glass (both modes). Any session that gives a person access to production data stores, application containers or their volumes, or to KEK administration, MUST:
+1. be requested by one named engineer and approved by a different named engineer (two-person rule);
+2. be time-boxed to at most 4 hours and expire automatically;
+3. be recorded (who, when, why, which systems, session log) in a log the requester and approver cannot rewrite;
+4. be disclosed to the customer in writing with the reason: in bring-your-own-key and O6 deployments, approved by the customer per event before it starts; in provider-managed deployments, notified before it starts, or within 24 hours when an ongoing incident leaves no time.
+
+## 5. Key ownership modes
+
+### 5.1 Provider-managed key
+
+**REQ-CRYPT-100.** Provider-managed is the default mode for deployments we operate. Bring your own key MUST be offered and MUST NOT be a precondition for onboarding.
+
+**REQ-CRYPT-101.** Where our KEK lives. In provider-managed mode the KEK MUST live in a key service we run (the reference setup is Vault or OpenBao transit with key type `aes256-gcm96`; an HSM through PKCS#11 is also acceptable) that:
+1. runs on hosts, under cloud accounts and with administrative credentials separate from those that run the brain, its stores and its backups, so that no single compromised host, account or credential gives both the KEK and the data;
+2. holds one KEK per customer deployment, never shared between customers, and limits each brain identity by policy to its own KEK;
+3. is itself protected by a seal that needs a quorum to open: Shamir unseal key shares, or auto-unseal through an HSM or key management service with recovery key shares, with a threshold of at least 2 shares held by different named people.
+The product stays cloud independent: an auto-unseal service, if used, is part of our key service, never a dependency of the brain.
+
+**REQ-CRYPT-102.** No export. The KEK MUST be created non-exportable (for Vault or OpenBao transit: `exportable` and `allow_plaintext_backup` false; for an HSM: non-extractable). Because transit allows both flags to be switched on later through the key's `config` path and never switched off again, no identity (the brain, CI, or any engineer) MAY hold standing permission on the KEK's `config`, `export`, `backup`, `delete` or policy paths. The initial root token MUST be revoked after setup; any such operation MUST need a new root token generated with the quorum of REQ-CRYPT-101 item 3, which is itself a break-glass event (REQ-CRYPT-097).
+
+**REQ-CRYPT-103.** Logged use. The key service MUST log every operation on the customer's KEK (time, operation, KEK version, calling identity, request ID, success or failure) through an audit device, MUST fail closed if no audit device can write, and MUST ship the log to append-only storage that no single engineer can rewrite, retained at least 12 months. The customer MUST be able to read the log for their KEK, through continuous delivery to their own log workspace or an export at least monthly. Every operation by the brain's identity MUST match an entry in the brain's key lifecycle log (REQ-CRYPT-072), and every operation by any other identity MUST match a break-glass record (REQ-CRYPT-097); an unmatched entry is a security incident and MUST be reported to the customer.
+
+**REQ-CRYPT-104.** Escrow. In provider-managed mode the recovery escrow private key (REQ-CRYPT-038) MUST be held offline by us under two-person control (for example split into shares with a threshold of 2 held by different named custodians), never on networked infrastructure, and MUST NOT be held by a single person who also holds a seal share of REQ-CRYPT-101 item 3.
+
+**REQ-CRYPT-105.** In provider-managed mode the customer SHOULD be able to ask in writing for their KEK to be disabled, and we SHOULD disable it within 4 hours of the request. Informative: this is a contractual kill switch, not a technical one; only bring your own key gives the customer a switch that does not depend on us.
+
+### 5.2 Bring your own key
+
+**REQ-CRYPT-106.** In bring-your-own-key mode the KEK MUST live in a key service the customer controls, and the brain's identity MUST hold only the permissions of REQ-CRYPT-091. The customer SHOULD enable purge protection (or the provider's equivalent) and SHOULD route the key service's audit log to their own workspace. The recovery escrow key is the customer's (REQ-CRYPT-038).
+
+### 5.3 Switching mode without data migration
+
+**REQ-CRYPT-107.** A deployment MUST be able to switch from provider-managed to bring your own key without migrating or re-encrypting data. The switch MUST:
+1. after the customer grants the brain's identity wrap and unwrap on their KEK, unwrap the org key with our KEK and wrap it with theirs, verify the key-check value (REQ-CRYPT-033) through a fresh unwrap with their KEK, and replace the org key record in one keyring transaction;
+2. leave the item store, every wrapped person key, item data key and period key, and the search projection unchanged;
+3. re-seal the escrow to the customer's recovery public key, then destroy the escrow blobs sealed to our recovery key and our recovery private key for this deployment;
+4. disable our KEK at once, and destroy it after a restore with the customer's KEK has been tested, and no later than the erasure bound (REQ-CRYPT-061), after which no keyring backup wrapped under our KEK is retained;
+5. record each step in the key lifecycle log and confirm completion, with dates, to the customer in writing.
+The reverse switch, from bring your own key to provider-managed, follows the same steps in the other direction and MUST have the customer's written consent.
+
+**REQ-CRYPT-108.** The switch protects keys at rest from the moment our KEK and escrow are destroyed. It does not undo what an operator could have copied before: anyone who copied the org key or data keys while we held the KEK could still read data from item-store backups. The written confirmation of REQ-CRYPT-107 MUST say so, and MUST offer two optional follow-ups: org key rotation (REQ-CRYPT-042), which closes the path through the old org key but not through copied item data keys; and full re-encryption of every item version under new data keys (REQ-CRYPT-043), which closes both and runs in the background without downtime.
+
+### 5.4 End of contract
+
+**REQ-CRYPT-109.** At the end of a contract, after any data export the customer asked for, the KEK MUST be destroyed (by us in provider-managed mode; we MUST ask the customer to destroy or revoke theirs in bring-your-own-key mode and remove the brain's role assignment), and every escrow blob and recovery key we hold for the deployment MUST be destroyed. From then on every retained backup holds only ciphertext and class M metadata. We MUST confirm the destruction to the customer in writing with dates.
+
+### 5.5 What is verified where
+
+Conformance cases TC-CRYPT-018 to 021 test what a running system shows (non-exportable keys, per-deployment isolation, mode switch without migration, matching key-use logs). The two-person rule, notification, disclosure and end-of-contract destruction are operating procedures; they are verified by an operations review against REQ-CRYPT-092, 095, 097, 104 and 109, not by the conformance suite.
 
 ## Sources
 
+- Microsoft Learn, Azure Key Vault RBAC built-in roles (Key Vault Crypto Service Encryption User, ID e147488a-f6f5-4113-8e2d-b22465e65bf6: "Read metadata of keys and perform wrap/unwrap operations"). https://learn.microsoft.com/en-us/azure/key-vault/general/rbac-guide
 - Azure Key Vault soft-delete and purge protection. https://learn.microsoft.com/en-us/azure/key-vault/general/soft-delete-overview
-- Azure Key Vault RBAC built-in roles. https://learn.microsoft.com/en-us/azure/key-vault/general/rbac-guide
 - Secure Key Release with Azure Key Vault and Azure Confidential Computing. https://learn.microsoft.com/azure/confidential-computing/concept-skr-attestation
 - SKR flow for SEV-SNP confidential VMs. https://learn.microsoft.com/en-us/azure/confidential-computing/skr-flow-confidential-vm-sev-snp
 - Confidential Containers Trustee (key broker and attestation). https://github.com/confidential-containers/trustee
 - AWS KMS concepts (envelope encryption, encryption context). https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html
-- HashiCorp Vault transit secrets engine. https://developer.hashicorp.com/vault/docs/secrets/transit
+- HashiCorp Vault transit secrets engine API (`exportable` and `allow_plaintext_backup`: "Once set, this cannot be disabled"; `POST /transit/keys/:name/config`). https://developer.hashicorp.com/vault/api-docs/secret/transit
+- HashiCorp Vault, `operator generate-root` (new root token by combining a quorum of share holders). https://developer.hashicorp.com/vault/docs/commands/operator/generate-root

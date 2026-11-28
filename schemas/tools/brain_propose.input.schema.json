@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://witanprotocol.dev/schemas/0.1/tools/brain_propose.input.schema.json",
+  "title": "brain_propose input",
+  "description": "Propose one of the caller's private items to a group or org scope. The same version becomes pending and waits until a steward of that scope confirms it outside the agent.",
+  "type": "object",
+  "properties": {
+    "item_id": {
+      "$ref": "../common.schema.json#/$defs/Id",
+      "description": "The caller's private version to propose."
+    },
+    "target_scope_id": {
+      "$ref": "../common.schema.json#/$defs/Id",
+      "description": "Group or org scope to propose the item to."
+    }
+  },
+  "required": [
+    "item_id",
+    "target_scope_id"
+  ],
+  "additionalProperties": false
+}

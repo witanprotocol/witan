@@ -1,6 +1,6 @@
 # Provenance
 
-Requirement prefix: `BP-PROV-`. Schema: `schemas/provenance.schema.json`.
+Requirement prefix: `REQ-PROV-`. Schema: `schemas/provenance.schema.json`.
 
 ## Purpose
 
@@ -8,7 +8,7 @@ Every item version records who wrote it, through which agent, who approved it, w
 
 ## Builds on
 
-- **W3C PROV-DM and PROV-O** (Recommendations, 30 April 2013). BrainProtocol uses PROV's model (entities, activities, agents and the relations between them) and gives a normative mapping. It does not put PROV-O JSON-LD on the wire, because stock MCP clients pass tool results to models and a compact, fixed shape is easier to read and to validate.
+- **W3C PROV-DM and PROV-O** (Recommendations, 30 April 2013). Witan Protocol uses PROV's model (entities, activities, agents and the relations between them) and gives a normative mapping. It does not put PROV-O JSON-LD on the wire, because stock MCP clients pass tool results to models and a compact, fixed shape is easier to read and to validate.
 - **OpenTelemetry trace context** (`traceparent` in MCP `_meta`): a server MAY record the trace id of the request that caused an event, for correlation with its audit log. It is not part of the item.
 - New here: the compact wire form, the event list, and the rules on which provenance fields a client may supply.
 
@@ -18,40 +18,44 @@ Every item version records who wrote it, through which agent, who approved it, w
 
 | Field | Set by | Meaning |
 |---|---|---|
-| `writer` | server | The human the version was written for (the owner in `spec/security/`) |
+| `writer` | server | The human the version was written for, as a person handle (the owner of a private or pending version in `spec/security/`) |
 | `agent` | server | The OAuth client, with its assurance level at write time; null only for content typed into a brain user interface |
 | `created_at` | server | Time of the write |
 | `approver`, `approved_at` | server | The steward who confirmed it on the approval page, and when |
 | `superseded_at` | server | When a successor replaced it |
 | `sources` | writer | Declared sources: brain items and outside documents |
-| `observed_sources` | server | Brain items the server returned to the writer shortly before the write (BP-SEC-035) |
-| `history` | server | All events; extension layer only (`BP-EXT-007`) |
+| `observed_sources` | server | Brain items the server returned to the writer within the observation window before the write, plus the sources carried through the writer's own private and pending versions (`REQ-PROV-007`) |
+| `history` | server | The events `REQ-PROV-010` permits in tool results; extension layer only (`REQ-EXT-007`) |
 
-Each event in `history`: `activity` (`write`, `propose`, `approve`, `reject`, `supersede`, `withhold`, `restore`, `delete`, `erase`, `rollback`, `pseudonymise`), `at`, `actor` (the human on whose authority it happened), `agent`, `channel` (`mcp`, `approval_page`, `admin`, `system`) and an optional `reason`.
+Each recorded event: `activity` (`write`, `propose`, `withdraw`, `approve`, `reject`, `supersede`, `withhold`, `restore`, `delete`, `erase`, `rollback`), `at`, `actor` (the human on whose authority it happened, null for system steps), `agent`, `channel` (`mcp`, `approval_page`, `admin`, `system`) and an optional `reason`. Tool results carry only the subset defined by `REQ-PROV-010` (`schemas/provenance.schema.json#/$defs/WireEvent`).
 
 ## Normative requirements
 
-**BP-PROV-001.** Every version MUST carry provenance conforming to `schemas/provenance.schema.json#/$defs/Provenance`. All provenance fields except `sources` are server-set; a client cannot supply them (BP-SEC-020, `BP-TOOL-006`).
+**REQ-PROV-001.** Every version MUST carry provenance conforming to `schemas/provenance.schema.json#/$defs/Provenance`. All provenance fields except `sources` are server-set; a client cannot supply them (REQ-SEC-020, `REQ-TOOL-006`).
 
-**BP-PROV-002.** The server MUST set `writer` to the human and `agent` to the OAuth client of the access token of the write (BP-PRIN-010), with the agent's assurance level at write time (BP-SEC-021).
+**REQ-PROV-002.** The server MUST set `writer` to the human and `agent` to the OAuth client of the access token of the write (REQ-PRIN-010), with the agent's assurance level at write time (REQ-SEC-021).
 
-**BP-PROV-003.** The server MUST record every lifecycle transition (`spec/write-approval.md`) as an event. Events are append-only: the server MUST NOT change or remove an event, except to pseudonymise it (`BP-ERA-020`) or to remove it together with an erased version's tombstone (`BP-ERA-003`). Events MUST NOT contain the id, title or content of any other version.
+**REQ-PROV-003.** The server MUST record every lifecycle transition (`spec/write-approval.md`) as an event. Events are append-only: the server MUST NOT change or remove an event, except to remove it together with an erased version's tombstone (`REQ-ERA-003`). Personal-data erasure does not rewrite events (`REQ-PROV-009`). Events MUST NOT contain the id, title or content of any other version.
 
-**BP-PROV-004.** An `approve` event MUST have `channel: "approval_page"`, `agent: null` and the confirming steward as `actor`. A server that holds an `approve` event with any agent has broken `BP-WRT-010`. The schema rejects such an event.
+**REQ-PROV-004.** An `approve` event MUST have `channel: "approval_page"`, `agent: null` and the confirming steward as `actor`. A server that holds an `approve` event with any agent has broken `REQ-WRT-010`. The schema rejects such an event.
 
-**BP-PROV-005.** `sources` are declared by the writer. The server MUST check each item citation for visibility at write time (`BP-TOOL-103`) and MUST store the declared list as given. For a successor, the predecessor named by `supersedes` counts as a declared source even when it is not listed (BP-SEC-034).
+**REQ-PROV-005.** `sources` are declared by the writer. The server MUST check each item citation for visibility at write time (`REQ-TOOL-103`) and MUST store the declared list as given. For a successor, the predecessor named by `supersedes` counts as a declared source even when it is not listed (REQ-SEC-034).
 
-**BP-PROV-006.** An external citation is a reference only. The server MUST NOT fetch, dereference, crawl, preview or ingest the cited URI, and MUST NOT copy anything from it into the brain. The source system enforces its own permissions when a person opens the link.
+**REQ-PROV-006.** An external citation is a reference only. The server MUST NOT fetch, dereference, crawl, preview or ingest the cited URI, and MUST NOT copy anything from it into the brain. The source system enforces its own permissions when a person opens the link.
 
-**BP-PROV-007.** The server MUST record observed sources as BP-SEC-035 requires, and MUST return them only as `BP-RET-007` permits.
+**REQ-PROV-007.** The server MUST record `observed_sources` on every write, whatever the target (private, pending or a successor), as REQ-SEC-035 and REQ-SEC-050 require. The recorded set MUST contain the brain items the server returned to the writer, through any agent, within the observation window before the write, and, for every source (declared, observed or the `supersedes` predecessor) that is a version in the writer's own private scope (`private`, `pending` or a superseded private draft), that version's own declared sources and `observed_sources`, recursively. The server MUST copy this set into the version's provenance at write time. It is item metadata: it MUST persist for the life of the version, whether or not the sources still exist, and it is separate from the short-lived read log the server keeps to compute it, which expires at the end of the window (REQ-SEC-035, REQ-CRYPT-016). The server MUST return it only as `REQ-RET-007` permits.
 
-**BP-PROV-008.** A server that exports provenance in a W3C PROV serialisation (PROV-O as JSON-LD or Turtle) MUST use the mapping below. Export is OPTIONAL in version 0.1, and an export MUST go through the enforcement point like any other read (`BP-CORE-009`).
+**REQ-PROV-008.** A server that exports provenance in a W3C PROV serialisation (PROV-O as JSON-LD or Turtle) MUST use the mapping below. Export is OPTIONAL in version 0.1, and an export MUST go through the enforcement point like any other read (`REQ-CORE-009`), and MUST apply `REQ-RET-007` and `REQ-PROV-010` to what it exports.
+
+**REQ-PROV-009.** Every principal reference in provenance and history MUST store the person's handle (REQ-CRYPT-050) and nothing else that identifies the person. The server MUST resolve `display_name` when it builds a result. When the person has been erased, the server MUST return each reference to them with the same `id`, `pseudonymised: true` and no `display_name`; it MUST NOT rewrite stored records or replace the handle (REQ-CRYPT-051).
+
+**REQ-PROV-010.** In tool results, `provenance.history` MUST contain only `write`, `propose`, `withdraw`, `approve`, `reject` and `supersede` events, and no event's `reason`. The server MUST NOT return `withhold`, `restore`, `rollback`, `delete` or `erase` events, any `reason` text, or any record of a source-scope declassification in a tool result; these are shown only to stewards of the version's scope on the admin page (REQ-AUTHZ-033). The schema enforces the event subset and the absence of `reason`.
 
 ## Mapping to W3C PROV
 
-Namespace `prov:` is `http://www.w3.org/ns/prov#`. Namespace `bp:` is `https://brainprotocol.org/ns/0.1#` (**Provisional**, OI-08).
+Namespace `prov:` is `http://www.w3.org/ns/prov#`. Namespace `witan:` is `https://witanprotocol.dev/ns/0.1#`.
 
-| BrainProtocol | PROV |
+| Witan Protocol | PROV |
 |---|---|
 | Item version | `prov:Entity`, identified by an IRI built from its id |
 | Human (writer, approver, actor) | `prov:Person` |
@@ -59,11 +63,11 @@ Namespace `prov:` is `http://www.w3.org/ns/prov#`. Namespace `bp:` is `https://b
 | Organisation (`org_id`) | `prov:Organization` |
 | `write` event | `prov:Activity`; the version `prov:wasGeneratedBy` it; the activity `prov:wasAssociatedWith` the agent and the writer; `prov:generatedAtTime` is `created_at` |
 | `writer` | the version `prov:wasAttributedTo` the writer |
-| `approve` event | `prov:Activity` that `prov:used` the version and `prov:wasAssociatedWith` the steward, qualified with `prov:hadRole bp:approver` |
-| `reject` event | `prov:Activity` that `prov:used` the version |
+| `approve` event | `prov:Activity` that `prov:used` the version and `prov:wasAssociatedWith` the steward, qualified with `prov:hadRole witan:approver` |
+| `propose`, `withdraw`, `reject`, `restore` events | `prov:Activity` that `prov:used` the version |
 | `supersedes` | the successor `prov:wasRevisionOf` the predecessor |
 | `superseded_at` | the predecessor `prov:wasInvalidatedBy` the successor's approval activity, `prov:invalidatedAtTime` |
-| Item citation in `sources` or `observed_sources` | the version `prov:wasDerivedFrom` the cited version (observed ones qualified with `bp:observed`) |
+| Item citation in `sources` or `observed_sources` | the version `prov:wasDerivedFrom` the cited version (observed ones qualified with `witan:observed`) |
 | External citation | the version `prov:wasDerivedFrom` a `prov:Entity` identified by the cited URI |
 | `withhold`, `erase` events | the version `prov:wasInvalidatedBy` the activity |
 
@@ -81,17 +85,17 @@ Provenance as it appears on the item in `spec/tools.md` (`brain_get`), with the 
     "content": [
       {
         "type": "text",
-        "text": "{\"item\":{\"id\":\"itm_01JDA1F6H8J3K5L7M9N2P4Q6RS\",\"org_id\":\"org_7f3k2m\",\"version\":1,\"status\":\"published\",\"scope\":{\"id\":\"scp_sales_emea\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"EMEA discount approval threshold\",\"content\":\"Discounts above 15% on EMEA deals need sign-off from the regional sales lead before the quote is sent.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"reviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_d4n4l33\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-20T09:02:11Z\",\"approver\":{\"id\":\"usr_pr1y4n4\",\"type\":\"user\",\"display_name\":\"Priya Nair\"},\"approved_at\":\"2026-11-20T11:40:03Z\",\"sources\":[{\"type\":\"external\",\"uri\":\"https://docs.example.com/policies/emea-pricing\",\"title\":\"EMEA pricing policy\",\"accessed_at\":\"2026-11-20T08:55:00Z\"}],\"history\":[{\"activity\":\"write\",\"at\":\"2026-11-20T09:02:11Z\",\"actor\":{\"id\":\"usr_d4n4l33\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"channel\":\"mcp\"},{\"activity\":\"propose\",\"at\":\"2026-11-20T09:02:11Z\",\"actor\":{\"id\":\"usr_d4n4l33\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"channel\":\"mcp\"},{\"activity\":\"approve\",\"at\":\"2026-11-20T11:40:03Z\",\"actor\":{\"id\":\"usr_pr1y4n4\",\"type\":\"user\",\"display_name\":\"Priya Nair\"},\"agent\":null,\"channel\":\"approval_page\"}]}}}"
+        "text": "{\"item\":{\"id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"version\":1,\"status\":\"published\",\"scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"EMEA discount approval threshold\",\"content\":\"Discounts above 15% on EMEA deals need sign-off from the regional sales lead before the quote is sent.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"reviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-20T09:02:11Z\",\"approver\":{\"id\":\"usr_mh6q9z4jz3w01fw761pjkef5q9\",\"type\":\"user\",\"display_name\":\"Priya Nair\"},\"approved_at\":\"2026-11-20T11:40:03Z\",\"sources\":[{\"type\":\"external\",\"uri\":\"https://docs.example.com/policies/emea-pricing\",\"title\":\"EMEA pricing policy\",\"accessed_at\":\"2026-11-20T08:55:00Z\"}],\"history\":[{\"activity\":\"write\",\"at\":\"2026-11-20T09:02:11Z\",\"actor\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"channel\":\"mcp\"},{\"activity\":\"propose\",\"at\":\"2026-11-20T09:02:11Z\",\"actor\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"channel\":\"mcp\"},{\"activity\":\"approve\",\"at\":\"2026-11-20T11:40:03Z\",\"actor\":{\"id\":\"usr_mh6q9z4jz3w01fw761pjkef5q9\",\"type\":\"user\",\"display_name\":\"Priya Nair\"},\"agent\":null,\"channel\":\"approval_page\"}]}}}"
       }
     ],
     "structuredContent": {
       "item": {
-        "id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS",
-        "org_id": "org_7f3k2m",
+        "id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb",
+        "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
         "version": 1,
         "status": "published",
         "scope": {
-          "id": "scp_sales_emea",
+          "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
           "type": "group",
           "name": "Sales EMEA"
         },
@@ -105,7 +109,7 @@ Provenance as it appears on the item in `spec/tools.md` (`brain_get`), with the 
         "trust_level": "reviewed",
         "provenance": {
           "writer": {
-            "id": "usr_d4n4l33",
+            "id": "usr_77myd823y1fgdh651n6391xnzs",
             "type": "user",
             "display_name": "Dana Lee"
           },
@@ -116,7 +120,7 @@ Provenance as it appears on the item in `spec/tools.md` (`brain_get`), with the 
           },
           "created_at": "2026-11-20T09:02:11Z",
           "approver": {
-            "id": "usr_pr1y4n4",
+            "id": "usr_mh6q9z4jz3w01fw761pjkef5q9",
             "type": "user",
             "display_name": "Priya Nair"
           },
@@ -134,7 +138,7 @@ Provenance as it appears on the item in `spec/tools.md` (`brain_get`), with the 
               "activity": "write",
               "at": "2026-11-20T09:02:11Z",
               "actor": {
-                "id": "usr_d4n4l33",
+                "id": "usr_77myd823y1fgdh651n6391xnzs",
                 "type": "user",
                 "display_name": "Dana Lee"
               },
@@ -149,7 +153,7 @@ Provenance as it appears on the item in `spec/tools.md` (`brain_get`), with the 
               "activity": "propose",
               "at": "2026-11-20T09:02:11Z",
               "actor": {
-                "id": "usr_d4n4l33",
+                "id": "usr_77myd823y1fgdh651n6391xnzs",
                 "type": "user",
                 "display_name": "Dana Lee"
               },
@@ -164,7 +168,7 @@ Provenance as it appears on the item in `spec/tools.md` (`brain_get`), with the 
               "activity": "approve",
               "at": "2026-11-20T11:40:03Z",
               "actor": {
-                "id": "usr_pr1y4n4",
+                "id": "usr_mh6q9z4jz3w01fw761pjkef5q9",
                 "type": "user",
                 "display_name": "Priya Nair"
               },
@@ -178,7 +182,7 @@ Provenance as it appears on the item in `spec/tools.md` (`brain_get`), with the 
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }
@@ -190,27 +194,27 @@ The same provenance in PROV-O, JSON-LD (informative; no schema):
 
 ```json
 {
-  "@context": { "prov": "http://www.w3.org/ns/prov#", "bp": "https://brainprotocol.org/ns/0.1#" },
+  "@context": { "prov": "http://www.w3.org/ns/prov#", "witan": "https://witanprotocol.dev/ns/0.1#" },
   "@graph": [
-    { "@id": "bp:item/itm_01JDA1F6H8J3K5L7M9N2P4Q6RS", "@type": "prov:Entity",
-      "prov:wasAttributedTo": { "@id": "bp:user/usr_d4n4l33" },
-      "prov:wasGeneratedBy": { "@id": "bp:activity/write-itm_01JDA1F6H8J3K5L7M9N2P4Q6RS" },
+    { "@id": "witan:item/itm_7t0tk3v9kf56wmq5q5d7d1d4rb", "@type": "prov:Entity",
+      "prov:wasAttributedTo": { "@id": "witan:user/usr_77myd823y1fgdh651n6391xnzs" },
+      "prov:wasGeneratedBy": { "@id": "witan:activity/write-itm_7t0tk3v9kf56wmq5q5d7d1d4rb" },
       "prov:generatedAtTime": "2026-11-20T09:02:11Z",
       "prov:wasDerivedFrom": { "@id": "https://docs.example.com/policies/emea-pricing" } },
-    { "@id": "bp:user/usr_d4n4l33", "@type": "prov:Person" },
-    { "@id": "bp:user/usr_pr1y4n4", "@type": "prov:Person" },
+    { "@id": "witan:user/usr_77myd823y1fgdh651n6391xnzs", "@type": "prov:Person" },
+    { "@id": "witan:user/usr_mh6q9z4jz3w01fw761pjkef5q9", "@type": "prov:Person" },
     { "@id": "https://chat.example.com/oauth/client-metadata.json", "@type": "prov:SoftwareAgent",
-      "prov:actedOnBehalfOf": { "@id": "bp:user/usr_d4n4l33" } },
-    { "@id": "bp:activity/write-itm_01JDA1F6H8J3K5L7M9N2P4Q6RS", "@type": "prov:Activity",
+      "prov:actedOnBehalfOf": { "@id": "witan:user/usr_77myd823y1fgdh651n6391xnzs" } },
+    { "@id": "witan:activity/write-itm_7t0tk3v9kf56wmq5q5d7d1d4rb", "@type": "prov:Activity",
       "prov:endedAtTime": "2026-11-20T09:02:11Z",
       "prov:wasAssociatedWith": [
         { "@id": "https://chat.example.com/oauth/client-metadata.json" },
-        { "@id": "bp:user/usr_d4n4l33" } ] },
-    { "@id": "bp:activity/approve-itm_01JDA1F6H8J3K5L7M9N2P4Q6RS", "@type": "prov:Activity",
+        { "@id": "witan:user/usr_77myd823y1fgdh651n6391xnzs" } ] },
+    { "@id": "witan:activity/approve-itm_7t0tk3v9kf56wmq5q5d7d1d4rb", "@type": "prov:Activity",
       "prov:endedAtTime": "2026-11-20T11:40:03Z",
-      "prov:used": { "@id": "bp:item/itm_01JDA1F6H8J3K5L7M9N2P4Q6RS" },
+      "prov:used": { "@id": "witan:item/itm_7t0tk3v9kf56wmq5q5d7d1d4rb" },
       "prov:qualifiedAssociation": { "@type": "prov:Association",
-        "prov:agent": { "@id": "bp:user/usr_pr1y4n4" }, "prov:hadRole": { "@id": "bp:approver" } } }
+        "prov:agent": { "@id": "witan:user/usr_mh6q9z4jz3w01fw761pjkef5q9" }, "prov:hadRole": { "@id": "witan:approver" } } }
   ]
 }
 ```
@@ -219,14 +223,16 @@ The same provenance in PROV-O, JSON-LD (informative; no schema):
 
 | Situation | Result |
 |---|---|
-| Client supplies any provenance field other than `sources` | `invalid_input` (`BP-TOOL-006`) |
-| Item citation names a version the writer cannot see | `not_found`, whole write rejected (`BP-TOOL-103`) |
+| Client supplies any provenance field other than `sources` | `invalid_input` (`REQ-TOOL-006`) |
+| Item citation names a version the writer cannot see | `not_found`, whole write rejected (`REQ-TOOL-103`) |
 | External citation is not an `https` URI | `invalid_input` (schema) |
 
 ## Security considerations
 
-- **Forged provenance** is excluded structurally: the only client input is `sources`, and item citations are checked (`BP-PROV-001`, `BP-PROV-005`).
-- **Provenance as a leak path.** Citations and version links to hidden versions are omitted (`BP-RET-007`), and events never carry other items' ids (`BP-PROV-003`).
-- **Self-asserted names.** `agent.name` comes from client metadata and is display only; humans should rely on `client_id` and the assurance level (BP-PRIN-013).
-- **Outside documents.** Not fetching cited URIs (`BP-PROV-006`) keeps the brain from becoming a connector and avoids server-side request forgery through citations.
+- **Forged provenance** is excluded structurally: the only client input is `sources`, and item citations are checked (`REQ-PROV-001`, `REQ-PROV-005`).
+- **Provenance as a leak path.** Citations and version links to hidden versions are omitted (`REQ-RET-007`), and events never carry other items' ids (`REQ-PROV-003`). A `withhold` event or a steward's reason would tell readers that a hidden source existed, and an erasure event would tell them the writer asked to be erased, so tool results carry neither (`REQ-PROV-010`).
+- **Laundering through private notes.** Observed sources follow the writer's own private and pending versions (`REQ-PROV-007`), so a group item summarised into a private note and proposed later keeps its origin, and the snapshot survives deletion of the note.
+- **Person handles.** Provenance holds only a random handle, so stored records and backups contain no name or directory identifier; erasure removes the means to resolve the handle (`REQ-PROV-009`, `spec/security/crypto/`).
+- **Self-asserted names.** `agent.name` comes from client metadata and is display only; humans should rely on `client_id` and the assurance level (REQ-PRIN-013).
+- **Outside documents.** Not fetching cited URIs (`REQ-PROV-006`) keeps the brain from becoming a connector and avoids server-side request forgery through citations.
 - For review by the security model owner: all requirements in this section.

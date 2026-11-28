@@ -1,10 +1,10 @@
-# BrainProtocol: scope and v0.1 surface
+# Witan: scope and v0.1 surface
 
-Status: draft for approval (BP-2). Date: 2026-11-28.
+Status: approved 2026-11-28. Later rulings noted inline. The project was renamed from BrainProtocol to Witan on 2026-11-28.
 
 ## 1. Intent
 
-Companies now use several AI tools at once: Claude, ChatGPT, Copilot, and agents they build themselves. Each tool keeps its own memory, and none of them knows who in the company may see what. BrainProtocol is an open protocol, shipped as an MCP extension, plus a self-hostable reference server, for one shared company brain that any of those agents can read and write under the company's own access rules.
+Companies now use several AI tools at once: Claude, ChatGPT, Copilot, and agents they build themselves. Each tool keeps its own memory, and none of them knows who in the company may see what. Witan is an open protocol, shipped as an MCP extension, plus a self-hostable reference server, for one shared company brain that any of those agents can read and write under the company's own access rules.
 
 It is not another memory store. It is the governed layer: who may write, who may read, who approved, where it came from, and how it is removed.
 
@@ -23,7 +23,7 @@ Success for v0.1: at the design partner, staff use the brain from Claude and fro
 ## 4. Goals for v0.1
 
 1. **Works with stock MCP clients.** A plain MCP tool layer that Claude, ChatGPT and any MCP client can use over remote MCP with OAuth, with no client changes.
-2. **Extension layer for clients that know the protocol.** Richer item metadata, labels and provenance in responses, and acting on behalf of a user. Used by SDKs and custom agents.
+2. **Extension layer for clients that know the protocol.** Full provenance history and other richer metadata in responses. Used by SDKs and custom agents. Acting on behalf of a user (token exchange) is a later extension point, not v0.1.
 3. **Two-principal access.** Effective permission is what the human may see AND what the agent is granted. The human comes from the sign-in, the agent from the OAuth client.
 4. **Scopes:** private (user), group, org.
 5. **Write and approval flow** (section 6).
@@ -36,9 +36,9 @@ Success for v0.1: at the design partner, staff use the brain from Claude and fro
 
 ## 5. Non-goals for v0.1
 
-- **Connectors and ingestion.** The brain holds curated knowledge only. Google Drive, SharePoint, Notion and others are never ingested or mirrored. Users who want agents to reach them use those sources' own MCP servers next to BrainProtocol.
+- **Connectors and ingestion.** The brain holds curated knowledge only. Google Drive, SharePoint, Notion and others are never ingested or mirrored. Users who want agents to reach them use those sources' own MCP servers next to Witan.
 - SCIM provisioning and RFC 8693 token exchange as tested features (specced where needed, built later).
-- Okta testing, Purview label mapping, retention policies, multi-region, hosted service.
+- Okta testing, Purview label mapping, retention policies, multi-region, a multi-tenant hosted service. (We do operate single-tenant deployments for design partners, as containers, cloud independent.)
 - Pluggable storage and authorisation engines beyond the one reference implementation. The interfaces are specced; only one of each ships.
 - Server-side summarisation or fact merging. Agents summarise on their side.
 
@@ -89,7 +89,8 @@ Chosen by Sammy, 2026-11-28, because it is the only option that checks the anti-
 3. **Agent grants.** How an admin grants an agent (an OAuth client) read or write on a scope, and the default for a newly seen client (proposed: private scope only).
 4. **Erasure of derived items** when the derivation was not declared.
 
-## 11. Still open with the design partner (does not block the spec)
+## 11. Design partner setup
 
-1. **How the custom app calls the brain.** Working assumption: it signs users in through the brain like a stock client, so token exchange stays out of v0.1. If its backend calls on the user's behalf with Entra tokens (on-behalf-of), token exchange moves into v0.1 and into the leakage tests.
-2. **Hosting and timing:** who hosts the server, who grants admin consent for the Entra app registration and Graph permission, data residency rules, and the target date for first real use. This sets the order of the server work.
+1. **How the custom app calls the brain:** it signs users in through the brain like a stock client, so token exchange stays out of v0.1.
+2. **Hosting:** we host the design partner's deployment, single-tenant, shipped as containers, cloud independent. The master key is either provided by us or brought by the customer in their own key vault; bring your own key is offered, never a blocker.
+3. **Still open:** who grants admin consent for the Entra app registration and Graph permission, data residency rules, the target date for first real use, and confirmation of the 30-day backup erasure bound by their data protection officer.

@@ -6,17 +6,17 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"item_id\":\"itm_01JDQ4W2X5Y8Z1A3B6C9D2E5FG\",\"outcome\":\"erased\"}"
+        "text": "{\"item_id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"outcome\":\"erased\"}"
       }
     ],
     "structuredContent": {
-      "item_id": "itm_01JDQ4W2X5Y8Z1A3B6C9D2E5FG",
+      "item_id": "itm_g9nwp9d0p2ff2qx5msq20w8mas",
       "outcome": "erased"
     },
     "isError": false,
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {
-        "name": "brainprotocol-reference",
+        "name": "witan-reference",
         "version": "0.1.0"
       }
     }

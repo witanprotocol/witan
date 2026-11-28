@@ -5,7 +5,7 @@
   "params": {
     "name": "brain_get",
     "arguments": {
-      "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS"
+      "item_id": "itm_7t0tk3v9kf56wmq5q5d7d1d4rb"
     },
     "_meta": {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -15,7 +15,7 @@
       },
       "io.modelcontextprotocol/clientCapabilities": {
         "extensions": {
-          "org.brainprotocol/brain": {
+          "dev.witanprotocol/witan": {
             "revision": "0.1"
           }
         }
