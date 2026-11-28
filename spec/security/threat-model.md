@@ -36,7 +36,7 @@ Out of scope: connectors (the brain holds only curated knowledge), detection of 
 | T6 | External attacker | No account; network access to public endpoints; may host web content. |
 | T7 | Other tenant or deployment | Valid tokens for a different deployment or Entra tenant. |
 | T8 | Failing infrastructure dependency | Graph outage or error, PDP failure, key provider outage, embedding provider. |
-| T9 | Operator | The party that runs a deployment for the org (for the first enterprise deployment, the project team) and its hosting provider. Has infrastructure access, deploys code, runs backups. In the provider-managed key mode the operator also runs the key service that holds the KEK; with bring your own key the KEK is in the customer's vault. Same party as adversary CA5 in `crypto/key-management.md`. Controls: REQ-CRYPT-090 to 097 (REQ-CRYPT-097 is break-glass in both modes) and, for the provider-managed key mode, REQ-CRYPT-100 to 105. |
+| T9 | Operator | The party that runs a deployment for the org (for the first enterprise deployment, the project team) and its hosting provider. Has infrastructure access, deploys code, runs backups. In the provider-managed key mode the operator also runs the key service that holds the KEK; with bring your own key the KEK is in the customer's vault. Same party as adversary CA5 in `crypto/key-management.md`. Controls: REQ-CRYPT-090 to 097 (REQ-CRYPT-097 is break-glass in both modes), REQ-CRYPT-110 (support actions on accounts) and, for the provider-managed key mode, REQ-CRYPT-100 to 105. |
 
 ## 4. Trust boundaries
 
