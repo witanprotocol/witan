@@ -12,7 +12,7 @@ const COOKIE_OPTS = { httpOnly: true, secure: true, sameSite: "lax", path: "/" }
 
 /** Only same-origin targets are followed; everything else goes to "/". */
 export function safeReturnTo(raw: unknown, base: URL): string {
-  if (typeof raw !== "string" || raw === "" || /[\u0000-\u001f\\]/.test(raw)) return "/";
+  if (typeof raw !== "string" || raw === "" || [...raw].some((c) => c === "\\" || c.charCodeAt(0) < 32)) return "/";
   if (raw.startsWith("/") && !raw.startsWith("//")) return raw;
   try {
     const u = new URL(raw);
