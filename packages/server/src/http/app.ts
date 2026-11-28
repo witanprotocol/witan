@@ -3,11 +3,18 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import type { Config } from "../config.js";
+import cookie from "@fastify/cookie";
+import formbody from "@fastify/formbody";
+import type { Sessions } from "../auth/sessions.js";
+import type { Directory } from "../directory/types.js";
+import { registerSignin } from "../web/signin.js";
 import { registerHealth } from "./health.js";
 
 export interface AppDeps {
   cfg: Config;
   pool: Pool;
+  directory?: Directory;
+  sessions?: Sessions;
 }
 
 /** Postgres connection-level failures: the request cannot be answered, so 503 and no body content. */
@@ -40,5 +47,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return reply.code(status >= 400 && status < 500 ? status : 500).send({ error: status < 500 ? "bad_request" : "internal" });
   });
   registerHealth(app, deps.pool);
+  if (deps.directory && deps.sessions) {
+    void app.register(cookie);
+    void app.register(formbody);
+    void app.register(async (scope) => {
+      registerSignin(scope, { cfg: deps.cfg, directory: deps.directory!, sessions: deps.sessions! });
+    });
+  }
   return app;
 }
