@@ -12,7 +12,11 @@ COPY packages/conformance/package.json packages/conformance/
 RUN pnpm install --frozen-lockfile --filter server...
 COPY packages/server packages/server
 RUN pnpm --filter server build
-RUN pnpm --filter server deploy --prod --legacy /out && cp -r packages/server/dist packages/server/migrations /out/
+# Release contents: package metadata, production node_modules, dist and migrations. No src, no test, no tsconfig.
+RUN pnpm --filter server deploy --prod --legacy /deploy \
+ && mkdir /out \
+ && cp -r /deploy/node_modules /deploy/package.json /out/ \
+ && cp -r packages/server/dist packages/server/migrations /out/
 
 FROM node:26-slim
 ENV NODE_ENV=production

@@ -28,7 +28,7 @@ services:
       DATABASE_URL: postgres://witan:${POSTGRES_PASSWORD:-witan-local-dev}@db:5432/witan
       WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-http://localhost:3000}
     ports:
-      - "${WITAN_PORT:-3000}:3000"
+      - "127.0.0.1:${WITAN_PORT:-3000}:3000"
 
   caddy:
     image: caddy:2

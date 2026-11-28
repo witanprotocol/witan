@@ -22,13 +22,22 @@ cleanup
 
 docker build -q -f packages/server/Dockerfile -t "$IMG" .
 
-# Static check: the build output must not mention the seam at all.
-if docker run --rm --entrypoint sh "$IMG" -c 'grep -rq "__test" /app/dist'; then
-  echo "FAIL: the string __test appears in the release image's JS" >&2
+# Static check: no seam, no sources and no tests anywhere in the image filesystem (not only /app/dist).
+# Third-party packages under node_modules are not ours to police, so they are excluded.
+if docker run --rm --entrypoint sh "$IMG" -c 'grep -rIl "__test" /app --exclude-dir=node_modules | grep .'; then
+  echo "FAIL: the string __test appears in the release image's own files" >&2
   exit 1
 fi
-if docker run --rm --entrypoint sh "$IMG" -c 'test -e /app/dist/test-seam'; then
-  echo "FAIL: dist/test-seam exists in the release image" >&2
+found="$(docker run --rm --user root --entrypoint sh "$IMG" -c \
+  'find / -xdev \( -path /proc -o -path /sys -o -path /app/node_modules -o -path /usr/local/lib/node_modules \) -prune -o \
+     \( -name "*test-seam*" -o -name "*.test.ts" -o -name "__test*" \) -print')"
+if [ -n "$found" ]; then
+  echo "FAIL: seam or test files exist in the release image:" >&2
+  echo "$found" >&2
+  exit 1
+fi
+if docker run --rm --entrypoint sh "$IMG" -c 'test -e /app/src || test -e /app/test'; then
+  echo "FAIL: /app/src or /app/test exists in the release image" >&2
   exit 1
 fi
 
