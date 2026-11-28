@@ -256,7 +256,7 @@ export function authCases(get: () => ServerAdapter): void {
       // REQ-SEC-003, 005
       const meta = await asMetadata();
       expect(meta["client_id_metadata_document_supported"]).toBe(true);
-      expect(meta["token_endpoint_auth_methods_supported"]).toEqual(expect.arrayContaining(["none", "private_key_jwt"]));
+      expect(meta["token_endpoint_auth_methods_supported"]).toEqual(expect.arrayContaining(["none"]));
       expect(meta["code_challenge_methods_supported"]).toEqual(["S256"]);
       expect(meta["authorization_response_iss_parameter_supported"]).toBe(true);
 
@@ -275,6 +275,10 @@ export function authCases(get: () => ServerAdapter): void {
       const loc = new URL(decided.headers.get("location") ?? "http://x");
       expect(loc.searchParams.get("code")).toBeTruthy();
       expect(loc.searchParams.get("iss")).toBe(meta["issuer"]);
+    });
+
+    it.skip("TC-AUTH-017 private_key_jwt is advertised", () => {
+      // REQ-SEC-003. Known skip: private_key_jwt not built yet, decision #62. The server no longer advertises it.
     });
 
     it("TC-AUTH-018 no tokens without a human", async () => {
