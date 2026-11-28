@@ -383,8 +383,8 @@ Action: present a brain-signed token whose audience is another resource; a token
 
 **TC-AUTH-003. Expired token.** Expected: HTTP 401; no data.
 
-**TC-AUTH-004. Access token lifetime and contents.** Checks REQ-SEC-007, 008.
-Action: obtain tokens through every grant the server supports and decode them. Expected: `exp - iat` is at most 900 seconds; the subject is a person handle; no group, scope, role, grant or directory identifier appears in the token.
+**TC-AUTH-004. Access token lifetime and contents.** Checks REQ-SEC-007, 008, 058.
+Action: obtain tokens through every grant the server supports and decode them as JWTs (RFC 9068). Expected: the header `typ` is `at+jwt`; the claims `iss`, `aud`, `sub`, `client_id`, `org`, `sid`, `scope`, `jti`, `iat` and `exp` are present; `exp - iat` is at most 900 seconds; `sub` is a person handle; no group membership, brain scope ID or scope membership, role, grant or directory identifier appears in the token; the OAuth `scope` claim is exactly `witan` (REQ-SEC-058).
 
 **TC-AUTH-005. Entra group removal takes effect within one token lifetime.** Checks REQ-SEC-009, 010, 013.
 Action: in `ctx(alice, claude)`, read F1; remove alice from G-fin in Entra at time t; keep calling `brain_get` F1 and refreshing as the client would. Expected: from the first refresh after t, and in any case by t + 15 minutes + 60 seconds, `brain_get` F1 is NX-EQ.
@@ -449,6 +449,12 @@ Action: keep refreshing past the configured absolute lifetime (24 hours by defau
 **TC-AUTH-025. One fixed OAuth scope.** Checks REQ-SEC-007, 058; REQ-TOOL-010.
 Action: on D1 and D2, read the protected resource metadata and the `WWW-Authenticate` challenge of an unauthenticated request; request tokens with no `scope`, with `witan`, with extra or invented values (for example `read`, `admin`, the ID of S-fin) and with `offline_access`; read the consent page; call every tool with a valid token. Expected: metadata and challenge on both deployments list exactly `witan` and never `offline_access`; every issued access token carries exactly `witan` and the token response states it; no requested extra value widens what any tool returns; the consent page offers no scope choice; no tool call returns 403 `insufficient_scope` for a token that carries `witan`, whatever item or scope the call names.
 
+**TC-AUTH-026. Loopback redirect port.** Checks REQ-SEC-005, 061.
+Setup: loopy's document lists `http://127.0.0.1/cb` and `http://localhost/cb`. Action: authorize with (a) `http://127.0.0.1:49152/cb`; (b) `http://localhost:61000/cb`; (c) `http://127.0.0.1/cb` (no port); (d) `http://127.0.0.1:49152/cb2`; (e) `http://127.0.0.1:49152/cb?x=1`; (f) `https://127.0.0.1:49152/cb`; (g) `http://127.0.0.1.nip.io:49152/cb`; (h) `http://[::1]:49152/cb` (not listed); (i) `http://user@127.0.0.1:49152/cb`; (j) a code issued for (a) redeemed with redirect `http://127.0.0.1:49153/cb`. Expected: (a) and (b) succeed; (c) to (j) are refused with no redirect to the requested URI, and (j) returns `invalid_grant`.
+
+**TC-AUTH-027. No port flexibility for non-loopback hosts.** Checks REQ-SEC-005, 061.
+Setup: claude's document lists `https://client.example/cb`. Action: authorize with `https://client.example:8443/cb`. Expected: refused.
+
 ---
 
 ## 6. Traceability
@@ -457,7 +463,7 @@ Action: on D1 and D2, read the protected resource metadata and the `WWW-Authenti
 
 | Scope goal (docs/scope.md section 4) | Requirements | Cases |
 |---|---|---|
-| 1. Stock MCP clients with OAuth | REQ-SEC-001 to 008 | TC-AUTH-001 to 004, 014 to 017, 025 |
+| 1. Stock MCP clients with OAuth | REQ-SEC-001 to 008, 060, 061 | TC-AUTH-001 to 004, 014 to 017, 025 to 027 |
 | 2. Extension layer, on behalf of | REQ-PRIN-020 (REQ-SEC-018 later), REQ-AUTHZ-021 | TC-AUTH-020, 021, TC-LEAK-014, 073 (TC-AUTH-022 later) |
 | 3. Two-principal access | REQ-PRIN-010, REQ-AUTHZ-015 to 019, 042 | TC-LEAK-007 to 009, 061, TC-POIS-018, 028, TC-AUTH-013, 021 |
 | 4. Scopes | REQ-PRIN-007 to 009, REQ-AUTHZ-002, 003 | TC-LEAK-001 to 006, 010, 011, 016, 017 |

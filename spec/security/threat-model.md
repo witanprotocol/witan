@@ -92,7 +92,7 @@ Each abuse case lists the actor, the path, the mitigation and the tests.
 | AB05 | T2 calls `brain_approve` on its own proposal, or sends `status: published` in `brain_remember`. | SEC-023, SEC-025, AUTHZ-013 | TC-POIS-003 to 005 |
 | AB06 | T2 in a steward's browser clicks confirm on the approval page. | SEC-027, SEC-048 | TC-POIS-010, 027 |
 | AB07 | T2 writes forged provenance (other writer, `agent_written: false`, approver set). | SEC-020, SEC-021 | TC-POIS-006 |
-| AB08 | T3 hosts a lookalike client or binds a loopback port as a known client, gets a user to sign in, and reads shared knowledge. | PRIN-012, PRIN-013, AUTHZ-012, SEC-004 | TC-AUTH-013 to 016 |
+| AB08 | T3 hosts a lookalike client or binds a loopback port as a known client, gets a user to sign in, and reads shared knowledge. | PRIN-012, PRIN-013, AUTHZ-012, SEC-004, SEC-061 | TC-AUTH-013 to 016, 026 |
 | AB09 | T4 removed from a Finance group keeps reading Finance through a live refresh token. | SEC-008 to 011 | TC-AUTH-005 to 010 |
 | AB10 | T8: Graph down, so the brain falls back to the last known membership or the token's `groups` claim. | SEC-010, SEC-011 | TC-AUTH-007, 008, 009 |
 | AB11 | T5 admin reads another user's private items or a group they are not in. | PRIN-018 | TC-LEAK-022 |
