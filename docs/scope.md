@@ -12,9 +12,9 @@ It is not another memory store. It is the governed layer: who may write, who may
 
 - **Small businesses** running the reference server with stock commercial clients (Claude, ChatGPT and others), built-in users and groups, one `docker compose up`.
 - **Enterprises** using the same server from stock clients and from their own custom-built agents, with identity from their existing provider.
-- **First enterprise design partner:** a company on Entra ID that uses Claude and a custom-built ChatGPT-style app. v0.1 is proven at this partner before it is called done.
+- **First enterprise design partner:** v0.1 is proven at a design partner before it is called done.
 
-Success for v0.1: at the design partner, staff use the brain from Claude and from the custom app, knowledge written in one is found in the other, and no one has ever seen an item they should not see.
+Success for v0.1: at the design partner, staff use the brain from more than one AI tool, knowledge written in one is found in the other, and no one has ever seen an item they should not see.
 
 ## 3. Anti-goal (overrides everything)
 
@@ -91,6 +91,6 @@ Chosen by Sammy, 2026-11-28, because it is the only option that checks the anti-
 
 ## 11. Design partner setup
 
-1. **How the custom app calls the brain:** it signs users in through the brain like a stock client, so token exchange stays out of v0.1.
+1. **How custom-built clients call the brain:** they sign users in through the brain like a stock client, so token exchange stays out of v0.1.
 2. **Hosting:** we host the design partner's deployment, single-tenant, shipped as containers, cloud independent. The master key is either provided by us or brought by the customer in their own key vault; bring your own key is offered, never a blocker.
 3. **Still open:** who grants admin consent for the Entra app registration and Graph permission, data residency rules, the target date for first real use, and confirmation of the 30-day backup erasure bound by their data protection officer.
