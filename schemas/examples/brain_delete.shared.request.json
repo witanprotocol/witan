@@ -1,0 +1,20 @@
+{
+  "jsonrpc": "2.0",
+  "id": 11,
+  "method": "tools/call",
+  "params": {
+    "name": "brain_delete",
+    "arguments": {
+      "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS",
+      "reason": "Policy withdrawn."
+    },
+    "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": {
+        "name": "ExampleChat",
+        "version": "1.0.0"
+      },
+      "io.modelcontextprotocol/clientCapabilities": {}
+    }
+  }
+}

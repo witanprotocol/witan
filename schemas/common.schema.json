@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/common.schema.json",
+  "title": "BrainProtocol common definitions",
+  "description": "Shared definitions used by the item, provenance, error and tool schemas. See spec/item-model.md.",
+  "$defs": {
+    "Id": {
+      "description": "Opaque, server-minted identifier. Clients MUST NOT parse it (BP-ITEM-002).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "Timestamp": {
+      "description": "RFC 3339 date-time in UTC.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "ScopeType": {
+      "enum": [
+        "private",
+        "group",
+        "org"
+      ]
+    },
+    "ScopeRef": {
+      "description": "A scope as seen by the caller. Only scopes the caller may see are ever returned.",
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "type": {
+          "$ref": "#/$defs/ScopeType"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "additionalProperties": false
+    },
+    "PrincipalRef": {
+      "description": "A human principal. The id is the brain's own principal identifier, never an identity provider claim (BP-CORE-003).",
+      "type": "object",
+      "required": [
+        "id",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "type": {
+          "const": "user"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "pseudonymised": {
+          "description": "True when the identity was replaced by a pseudonym after a personal-data erasure (BP-ERA-020).",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentRef": {
+      "description": "The agent, identified by the OAuth client that presented the access token.",
+      "type": "object",
+      "required": [
+        "client_id"
+      ],
+      "properties": {
+        "client_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "name": {
+          "description": "Display name. Self-asserted by the client registration; display only.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "assurance": {
+          "description": "Agent assurance level at the time of the recorded action, as defined in spec/security/access-model.md (BP-PRIN-012).",
+          "enum": [
+            "A1",
+            "A2",
+            "A3",
+            "A4"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Label": {
+      "description": "Sensitivity label. Metadata only in v0.1: it never grants or restricts access (BP-ITEM-030).",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "rank": {
+          "description": "Position in the deployment's label order. Higher is more sensitive.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "LabelName": {
+      "description": "A label name as supplied by a client. The server resolves it against its configured label set.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "Status": {
+      "description": "Lifecycle state of an item version. See spec/write-approval.md.",
+      "enum": [
+        "private",
+        "pending",
+        "published",
+        "superseded",
+        "withheld",
+        "erased"
+      ]
+    },
+    "WireStatus": {
+      "description": "States that tool results may carry. Withheld and erased items are never returned by tools (BP-ERA-004, BP-SEC-039).",
+      "enum": [
+        "private",
+        "pending",
+        "published",
+        "superseded"
+      ]
+    },
+    "Title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "Content": {
+      "description": "Item body in Markdown (CommonMark).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16384
+    },
+    "Reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "Cursor": {
+      "description": "Opaque pagination cursor, bound to the caller (BP-RET-008).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "Limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50,
+      "default": 10
+    },
+    "HttpsUrl": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://"
+    },
+    "TrustLevel": {
+      "description": "Server-set review state (BP-SEC-022): unreviewed until a steward approves the version, reviewed after.",
+      "enum": [
+        "unreviewed",
+        "reviewed"
+      ]
+    }
+  }
+}

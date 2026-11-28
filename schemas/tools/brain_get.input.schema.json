@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_get.input.schema.json",
+  "title": "brain_get input",
+  "description": "Get one item version by id.",
+  "type": "object",
+  "properties": {
+    "item_id": {
+      "$ref": "../common.schema.json#/$defs/Id"
+    }
+  },
+  "required": [
+    "item_id"
+  ],
+  "additionalProperties": false
+}

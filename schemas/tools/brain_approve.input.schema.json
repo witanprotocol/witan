@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_approve.input.schema.json",
+  "title": "brain_approve input",
+  "description": "Request approval of a pending item. Does not approve: returns a link that the steward must open and confirm in a browser, outside the agent.",
+  "type": "object",
+  "properties": {
+    "item_id": {
+      "$ref": "../common.schema.json#/$defs/Id"
+    }
+  },
+  "required": [
+    "item_id"
+  ],
+  "additionalProperties": false
+}

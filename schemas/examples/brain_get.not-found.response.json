@@ -1,0 +1,26 @@
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "result": {
+    "resultType": "complete",
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"error\":{\"code\":\"not_found\",\"message\":\"No item with this id is available to you.\"}}"
+      }
+    ],
+    "structuredContent": {
+      "error": {
+        "code": "not_found",
+        "message": "No item with this id is available to you."
+      }
+    },
+    "isError": true,
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "brainprotocol-reference",
+        "version": "0.1.0"
+      }
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_approve.output.schema.json",
+  "title": "brain_approve output",
+  "description": "structuredContent of a brain_approve result. A result with isError true carries the error shape.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "item_id": {
+          "$ref": "../common.schema.json#/$defs/Id"
+        },
+        "status": {
+          "const": "pending"
+        },
+        "confirmation_url": {
+          "$ref": "../common.schema.json#/$defs/HttpsUrl"
+        },
+        "expires_at": {
+          "$ref": "../common.schema.json#/$defs/Timestamp"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "item_id",
+        "status",
+        "confirmation_url",
+        "expires_at",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "$ref": "../error.schema.json"
+    }
+  ]
+}

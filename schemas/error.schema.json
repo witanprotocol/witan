@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/error.schema.json",
+  "title": "BrainProtocol tool execution error",
+  "description": "structuredContent of a tool result with isError true. See spec/tools.md, section Errors.",
+  "type": "object",
+  "required": ["error"],
+  "properties": {
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "enum": ["invalid_input", "not_found", "invalid_state", "unavailable"]
+        },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

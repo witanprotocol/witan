@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/item.schema.json",
+  "title": "BrainProtocol item",
+  "description": "One immutable version of a knowledge item. See spec/item-model.md.",
+  "type": "object",
+  "required": [
+    "id",
+    "org_id",
+    "version",
+    "status",
+    "scope",
+    "title",
+    "content",
+    "agent_written",
+    "trust_level",
+    "provenance"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "common.schema.json#/$defs/Id"
+    },
+    "org_id": {
+      "$ref": "common.schema.json#/$defs/Id"
+    },
+    "version": {
+      "description": "Version number as visible to the caller. See BP-ITEM-022.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "supersedes": {
+      "description": "Id of the version this one replaces. Omitted when that version is not visible to the caller (BP-ITEM-021).",
+      "$ref": "common.schema.json#/$defs/Id"
+    },
+    "superseded_by": {
+      "description": "Id of the version that replaced this one. Omitted when that version is not visible to the caller (BP-ITEM-021).",
+      "$ref": "common.schema.json#/$defs/Id"
+    },
+    "status": {
+      "$ref": "common.schema.json#/$defs/Status"
+    },
+    "scope": {
+      "description": "The scope whose members may currently see this version.",
+      "$ref": "common.schema.json#/$defs/ScopeRef"
+    },
+    "target_scope": {
+      "description": "The scope the writer proposed. Present while pending.",
+      "$ref": "common.schema.json#/$defs/ScopeRef"
+    },
+    "title": {
+      "$ref": "common.schema.json#/$defs/Title"
+    },
+    "content": {
+      "$ref": "common.schema.json#/$defs/Content"
+    },
+    "label": {
+      "$ref": "common.schema.json#/$defs/Label"
+    },
+    "agent_written": {
+      "description": "True when the content was submitted through an agent. Set by the server only (BP-ITEM-040).",
+      "type": "boolean"
+    },
+    "trust_level": {
+      "$ref": "common.schema.json#/$defs/TrustLevel"
+    },
+    "provenance": {
+      "$ref": "provenance.schema.json#/$defs/Provenance"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "WireItem": {
+      "description": "An item as returned by a tool. Never in the erased state (BP-ERA-004).",
+      "allOf": [
+        {
+          "$ref": "#"
+        },
+        {
+          "properties": {
+            "status": {
+              "$ref": "common.schema.json#/$defs/WireStatus"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "description": "BP-ITEM-012: a pending version names its target scope and is still held in the writer's private scope.",
+      "if": {
+        "properties": {
+          "status": {
+            "const": "pending"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "target_scope"
+        ],
+        "properties": {
+          "scope": {
+            "properties": {
+              "type": {
+                "const": "private"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "description": "BP-WRT-010: a published or superseded shared version carries its approver.",
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "published",
+              "superseded"
+            ]
+          },
+          "scope": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "group",
+                  "org"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "provenance": {
+            "required": [
+              "approver",
+              "approved_at"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "description": "BP-ITEM-011: private-scope versions are never in the published state.",
+      "if": {
+        "properties": {
+          "scope": {
+            "properties": {
+              "type": {
+                "const": "private"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "enum": [
+              "private",
+              "pending",
+              "superseded",
+              "erased"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "description": "BP-ITEM-043: versions in a group or org scope got there only through approval and are reviewed; versions in a private scope are unreviewed.",
+      "if": {
+        "properties": {
+          "scope": {
+            "properties": {
+              "type": {
+                "const": "private"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "trust_level": {
+            "const": "unreviewed"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "trust_level": {
+            "const": "reviewed"
+          }
+        }
+      }
+    }
+  ]
+}

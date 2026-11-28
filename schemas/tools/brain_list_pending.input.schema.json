@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_list_pending.input.schema.json",
+  "title": "brain_list_pending input",
+  "description": "List pending items the caller wrote, or that await the caller's confirmation as steward.",
+  "type": "object",
+  "properties": {
+    "relation": {
+      "enum": [
+        "writer",
+        "steward"
+      ],
+      "description": "Omit to list both."
+    },
+    "scope_id": {
+      "$ref": "../common.schema.json#/$defs/Id",
+      "description": "Only items whose target scope is this scope."
+    },
+    "limit": {
+      "$ref": "../common.schema.json#/$defs/Limit"
+    },
+    "cursor": {
+      "$ref": "../common.schema.json#/$defs/Cursor"
+    }
+  },
+  "additionalProperties": false
+}

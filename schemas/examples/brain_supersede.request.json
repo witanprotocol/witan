@@ -1,0 +1,34 @@
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "method": "tools/call",
+  "params": {
+    "name": "brain_supersede",
+    "arguments": {
+      "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS",
+      "title": "EMEA discount approval threshold",
+      "content": "Discounts above 12% on EMEA deals need sign-off from the regional sales lead before the quote is sent.",
+      "label": "internal",
+      "sources": [
+        {
+          "type": "item",
+          "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS"
+        },
+        {
+          "type": "external",
+          "uri": "https://docs.example.com/policies/emea-pricing",
+          "title": "EMEA pricing policy",
+          "accessed_at": "2026-11-28T10:28:00Z"
+        }
+      ]
+    },
+    "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": {
+        "name": "ExampleChat",
+        "version": "1.0.0"
+      },
+      "io.modelcontextprotocol/clientCapabilities": {}
+    }
+  }
+}

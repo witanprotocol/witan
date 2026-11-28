@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_delete.input.schema.json",
+  "title": "brain_delete input",
+  "description": "Delete an item version. The caller's own private or pending items are erased at once; deleting a shared item returns a confirmation link.",
+  "type": "object",
+  "properties": {
+    "item_id": {
+      "$ref": "../common.schema.json#/$defs/Id"
+    },
+    "reason": {
+      "$ref": "../common.schema.json#/$defs/Reason"
+    }
+  },
+  "required": [
+    "item_id"
+  ],
+  "additionalProperties": false
+}

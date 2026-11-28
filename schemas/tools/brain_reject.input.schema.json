@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_reject.input.schema.json",
+  "title": "brain_reject input",
+  "description": "Reject a pending item as steward of its target scope. The item returns to the writer's private scope.",
+  "type": "object",
+  "properties": {
+    "item_id": {
+      "$ref": "../common.schema.json#/$defs/Id"
+    },
+    "reason": {
+      "$ref": "../common.schema.json#/$defs/Reason"
+    }
+  },
+  "required": [
+    "item_id"
+  ],
+  "additionalProperties": false
+}

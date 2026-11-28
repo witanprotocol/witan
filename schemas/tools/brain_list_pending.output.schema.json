@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_list_pending.output.schema.json",
+  "title": "brain_list_pending output",
+  "description": "structuredContent of a brain_list_pending result. A result with isError true carries the error shape.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": {
+              "item": {
+                "$ref": "../item.schema.json#/$defs/WireItem"
+              },
+              "relation": {
+                "enum": [
+                  "writer",
+                  "steward"
+                ]
+              }
+            },
+            "required": [
+              "item",
+              "relation"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "next_cursor": {
+          "$ref": "../common.schema.json#/$defs/Cursor"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "$ref": "../error.schema.json"
+    }
+  ]
+}

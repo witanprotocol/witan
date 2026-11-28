@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_list_scopes.output.schema.json",
+  "title": "brain_list_scopes output",
+  "description": "structuredContent of a brain_list_scopes result. A result with isError true carries the error shape.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "scopes": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "$ref": "../common.schema.json#/$defs/ScopeRef"
+              },
+              "relations": {
+                "type": "array",
+                "uniqueItems": true,
+                "minItems": 1,
+                "items": {
+                  "enum": [
+                    "member",
+                    "steward"
+                  ]
+                }
+              },
+              "can_propose": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "scope",
+              "relations",
+              "can_propose"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "next_cursor": {
+          "$ref": "../common.schema.json#/$defs/Cursor"
+        }
+      },
+      "required": [
+        "scopes"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "$ref": "../error.schema.json"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "jsonrpc": "2.0",
+  "id": 0,
+  "result": {
+    "resultType": "complete",
+    "supportedVersions": [
+      "2026-07-28"
+    ],
+    "capabilities": {
+      "tools": {
+        "listChanged": false
+      },
+      "extensions": {
+        "org.brainprotocol/brain": {
+          "revision": "0.1",
+          "features": {
+            "history": true
+          }
+        }
+      }
+    },
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "brainprotocol-reference",
+        "version": "0.1.0"
+      }
+    },
+    "ttlMs": 3600000,
+    "cacheScope": "public"
+  }
+}

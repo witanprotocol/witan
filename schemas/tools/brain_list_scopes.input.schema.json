@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_list_scopes.input.schema.json",
+  "title": "brain_list_scopes input",
+  "description": "List the scopes the caller belongs to, can propose to, or stewards.",
+  "type": "object",
+  "properties": {
+    "limit": {
+      "$ref": "../common.schema.json#/$defs/Limit"
+    },
+    "cursor": {
+      "$ref": "../common.schema.json#/$defs/Cursor"
+    }
+  },
+  "additionalProperties": false
+}

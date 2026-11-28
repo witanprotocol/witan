@@ -1,0 +1,226 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/provenance.schema.json",
+  "title": "BrainProtocol provenance",
+  "description": "Provenance of one item version. Mapped to W3C PROV in spec/provenance.md.",
+  "$ref": "#/$defs/Provenance",
+  "$defs": {
+    "Provenance": {
+      "type": "object",
+      "required": [
+        "writer",
+        "agent",
+        "created_at",
+        "sources"
+      ],
+      "properties": {
+        "writer": {
+          "$ref": "common.schema.json#/$defs/PrincipalRef"
+        },
+        "agent": {
+          "description": "The agent that submitted the write, with its assurance level at write time (BP-SEC-021). Null only when a human wrote directly in a server user interface.",
+          "oneOf": [
+            {
+              "allOf": [
+                {
+                  "$ref": "common.schema.json#/$defs/AgentRef"
+                },
+                {
+                  "required": [
+                    "assurance"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "approver": {
+          "$ref": "common.schema.json#/$defs/PrincipalRef"
+        },
+        "approved_at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "superseded_at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "sources": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/Citation"
+          }
+        },
+        "observed_sources": {
+          "description": "Server-set: brain items the server returned to the writer shortly before the write (BP-SEC-035). Filtered per BP-AUTHZ-033.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ItemCitation"
+          }
+        },
+        "history": {
+          "description": "Full event history. Returned only when the extension is negotiated (BP-EXT-007).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Event"
+          }
+        }
+      },
+      "dependentRequired": {
+        "approver": [
+          "approved_at"
+        ],
+        "approved_at": [
+          "approver"
+        ]
+      },
+      "additionalProperties": false
+    },
+    "Citation": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ItemCitation"
+        },
+        {
+          "$ref": "#/$defs/ExternalCitation"
+        }
+      ]
+    },
+    "ItemCitation": {
+      "description": "A brain item this item was derived from.",
+      "type": "object",
+      "required": [
+        "type",
+        "item_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "item"
+        },
+        "item_id": {
+          "$ref": "common.schema.json#/$defs/Id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ExternalCitation": {
+      "description": "A reference to an outside document. A reference only: the server never fetches or copies it (BP-PROV-006).",
+      "type": "object",
+      "required": [
+        "type",
+        "uri"
+      ],
+      "properties": {
+        "type": {
+          "const": "external"
+        },
+        "uri": {
+          "$ref": "common.schema.json#/$defs/HttpsUrl"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "accessed_at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Event": {
+      "description": "One recorded step in the life of an item version.",
+      "type": "object",
+      "required": [
+        "activity",
+        "at",
+        "actor",
+        "agent",
+        "channel"
+      ],
+      "properties": {
+        "activity": {
+          "enum": [
+            "write",
+            "propose",
+            "approve",
+            "reject",
+            "supersede",
+            "withhold",
+            "restore",
+            "delete",
+            "erase",
+            "rollback",
+            "pseudonymise"
+          ]
+        },
+        "at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "actor": {
+          "description": "The human on whose authority the step was taken. Null only for system steps.",
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/PrincipalRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/AgentRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "channel": {
+          "enum": [
+            "mcp",
+            "approval_page",
+            "admin",
+            "system"
+          ]
+        },
+        "reason": {
+          "$ref": "common.schema.json#/$defs/Reason"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "description": "BP-PROV-004: approvals happen only on the approval page and never through an agent.",
+          "if": {
+            "properties": {
+              "activity": {
+                "const": "approve"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "channel": {
+                "const": "approval_page"
+              },
+              "agent": {
+                "type": "null"
+              },
+              "actor": {
+                "$ref": "common.schema.json#/$defs/PrincipalRef"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

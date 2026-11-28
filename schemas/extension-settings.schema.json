@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/extension-settings.schema.json",
+  "title": "BrainProtocol extension settings objects",
+  "description": "Settings objects placed under the extension identifier in the MCP extensions capability map. See spec/layers.md.",
+  "$defs": {
+    "Revision": {
+      "description": "Extension revision. Absent means the initial revision, per the MCP extensions framework.",
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$"
+    },
+    "ServerSettings": {
+      "type": "object",
+      "required": ["revision", "features"],
+      "properties": {
+        "revision": { "$ref": "#/$defs/Revision" },
+        "features": {
+          "type": "object",
+          "description": "Optional features of this revision. Acting on behalf of a user (token exchange) is not a v0.1 feature; a later revision may add it here (spec/layers.md, Later extension points).",
+          "required": ["history"],
+          "properties": {
+            "history": {
+              "description": "The server returns provenance.history to clients that negotiate the extension.",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "ClientSettings": {
+      "type": "object",
+      "properties": {
+        "revision": { "$ref": "#/$defs/Revision" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

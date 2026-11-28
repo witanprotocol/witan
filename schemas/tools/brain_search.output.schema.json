@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_search.output.schema.json",
+  "title": "brain_search output",
+  "description": "structuredContent of a brain_search result. A result with isError true carries the error shape.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "results": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "../item.schema.json#/$defs/WireItem"
+          }
+        },
+        "next_cursor": {
+          "$ref": "../common.schema.json#/$defs/Cursor"
+        }
+      },
+      "required": [
+        "results"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "$ref": "../error.schema.json"
+    }
+  ]
+}

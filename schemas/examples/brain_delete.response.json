@@ -1,0 +1,24 @@
+{
+  "jsonrpc": "2.0",
+  "id": 9,
+  "result": {
+    "resultType": "complete",
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"item_id\":\"itm_01JDQ4W2X5Y8Z1A3B6C9D2E5FG\",\"outcome\":\"erased\"}"
+      }
+    ],
+    "structuredContent": {
+      "item_id": "itm_01JDQ4W2X5Y8Z1A3B6C9D2E5FG",
+      "outcome": "erased"
+    },
+    "isError": false,
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "brainprotocol-reference",
+        "version": "0.1.0"
+      }
+    }
+  }
+}

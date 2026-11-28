@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_supersede.output.schema.json",
+  "title": "brain_supersede output",
+  "description": "structuredContent of a brain_supersede result. A result with isError true carries the error shape.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "item": {
+          "$ref": "../item.schema.json#/$defs/WireItem"
+        },
+        "predecessor_id": {
+          "$ref": "../common.schema.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "item",
+        "predecessor_id"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "$ref": "../error.schema.json"
+    }
+  ]
+}

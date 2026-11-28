@@ -1,0 +1,57 @@
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+    "resultType": "complete",
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"scopes\":[{\"scope\":{\"id\":\"scp_u_d4n4l33\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"relations\":[\"member\"],\"can_propose\":false},{\"scope\":{\"id\":\"scp_sales_emea\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"relations\":[\"member\"],\"can_propose\":true},{\"scope\":{\"id\":\"scp_org\",\"type\":\"org\",\"name\":\"Whole company\"},\"relations\":[\"member\"],\"can_propose\":true}]}"
+      }
+    ],
+    "structuredContent": {
+      "scopes": [
+        {
+          "scope": {
+            "id": "scp_u_d4n4l33",
+            "type": "private",
+            "name": "Private (Dana Lee)"
+          },
+          "relations": [
+            "member"
+          ],
+          "can_propose": false
+        },
+        {
+          "scope": {
+            "id": "scp_sales_emea",
+            "type": "group",
+            "name": "Sales EMEA"
+          },
+          "relations": [
+            "member"
+          ],
+          "can_propose": true
+        },
+        {
+          "scope": {
+            "id": "scp_org",
+            "type": "org",
+            "name": "Whole company"
+          },
+          "relations": [
+            "member"
+          ],
+          "can_propose": true
+        }
+      ]
+    },
+    "isError": false,
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "brainprotocol-reference",
+        "version": "0.1.0"
+      }
+    }
+  }
+}

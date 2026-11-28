@@ -1,0 +1,20 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "tools/call",
+  "params": {
+    "name": "brain_reject",
+    "arguments": {
+      "item_id": "itm_01JDQ3V8K2M9X7T4R6P5N0B1CZ",
+      "reason": "Covered by the existing events playbook."
+    },
+    "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": {
+        "name": "ExampleChat",
+        "version": "1.0.0"
+      },
+      "io.modelcontextprotocol/clientCapabilities": {}
+    }
+  }
+}

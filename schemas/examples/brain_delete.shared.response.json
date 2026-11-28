@@ -1,0 +1,27 @@
+{
+  "jsonrpc": "2.0",
+  "id": 11,
+  "result": {
+    "resultType": "complete",
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"item_id\":\"itm_01JDA1F6H8J3K5L7M9N2P4Q6RS\",\"outcome\":\"confirmation_required\",\"confirmation_url\":\"https://brain.example.com/confirm/c_4Hn8QwE2tY6uIo0P\",\"expires_at\":\"2026-11-29T10:40:00Z\",\"message\":\"Not yet deleted. Open the link in your browser, sign in and confirm the deletion.\"}"
+      }
+    ],
+    "structuredContent": {
+      "item_id": "itm_01JDA1F6H8J3K5L7M9N2P4Q6RS",
+      "outcome": "confirmation_required",
+      "confirmation_url": "https://brain.example.com/confirm/c_4Hn8QwE2tY6uIo0P",
+      "expires_at": "2026-11-29T10:40:00Z",
+      "message": "Not yet deleted. Open the link in your browser, sign in and confirm the deletion."
+    },
+    "isError": false,
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "brainprotocol-reference",
+        "version": "0.1.0"
+      }
+    }
+  }
+}

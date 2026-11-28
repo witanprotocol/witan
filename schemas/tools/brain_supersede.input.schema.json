@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://brainprotocol.org/schemas/0.1/tools/brain_supersede.input.schema.json",
+  "title": "brain_supersede input",
+  "description": "Write a corrected version of an item. The new version goes through the same approval flow; the old version stays until the new one is published.",
+  "type": "object",
+  "properties": {
+    "item_id": {
+      "$ref": "../common.schema.json#/$defs/Id",
+      "description": "The version to replace."
+    },
+    "title": {
+      "$ref": "../common.schema.json#/$defs/Title"
+    },
+    "content": {
+      "$ref": "../common.schema.json#/$defs/Content"
+    },
+    "label": {
+      "$ref": "../common.schema.json#/$defs/LabelName"
+    },
+    "sources": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "$ref": "../provenance.schema.json#/$defs/Citation"
+      },
+      "description": "Brain items and outside documents this item draws on. Declared by the writer (BP-PROV-005)."
+    },
+    "target_scope_id": {
+      "$ref": "../common.schema.json#/$defs/Id",
+      "description": "Only when replacing one of the caller's private items: the scope to propose the new version to."
+    }
+  },
+  "required": [
+    "item_id",
+    "title",
+    "content"
+  ],
+  "additionalProperties": false
+}
