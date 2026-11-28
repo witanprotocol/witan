@@ -100,6 +100,24 @@ function parseDocument(url: URL, body: Buffer): ClientMetadata {
   };
 }
 
+/**
+ * client_id URL shape: https, normalised, a path other than the root, no userinfo, no fragment.
+ * The fragment test uses the raw string because URL.href drops an empty "#".
+ */
+export function isValidClientIdUrl(clientId: string): boolean {
+  if (!URL.canParse(clientId)) return false;
+  const u = new URL(clientId);
+  return (
+    u.protocol === "https:" &&
+    u.href === clientId &&
+    u.username === "" &&
+    u.password === "" &&
+    u.hash === "" &&
+    !clientId.includes("#") &&
+    u.pathname !== "/"
+  );
+}
+
 /** Fetches and validates a client ID metadata document. Every hop passes the SSRF guard. */
 export async function fetchClientMetadata(url: URL, deps: CimdDeps = {}): Promise<ClientMetadata> {
   const lookup = deps.lookup ?? defaultLookup;
@@ -120,7 +138,10 @@ export async function fetchClientMetadata(url: URL, deps: CimdDeps = {}): Promis
       const address = await resolvePublicAddress(current, lookup);
       const res = await transport(current, address, { timeoutMs, maxBytes, signal: ctl.signal });
       if (res.status >= 300 && res.status < 400 && res.location) {
-        current = new URL(res.location, current);
+        const next = new URL(res.location, current);
+        // A metadata document is served from its client_id's origin; a redirect elsewhere is refused.
+        if (next.origin !== url.origin) throw new UnsafeTarget("redirect leaves the client_id origin");
+        current = next;
         continue;
       }
       if (res.status !== 200) throw new Error(`client metadata fetch failed with status ${res.status}`);

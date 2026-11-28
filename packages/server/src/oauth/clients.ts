@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import type { Pool } from "pg";
-import { fetchClientMetadata, type CimdDeps } from "./cimd.js";
+import { fetchClientMetadata, isValidClientIdUrl, type CimdDeps } from "./cimd.js";
 
 export interface Client {
   clientId: string;
@@ -44,7 +44,7 @@ export async function resolveClient(pool: Pool, clientId: string, cimd: CimdDeps
       tokenEndpointAuthMethod: "none",
     };
   }
-  if (!URL.canParse(clientId) || new URL(clientId).href !== clientId) throw new UnknownClient("unknown client");
+  if (!isValidClientIdUrl(clientId)) throw new UnknownClient("unknown client");
   try {
     const m = await fetchClientMetadata(new URL(clientId), cimd);
     return {
