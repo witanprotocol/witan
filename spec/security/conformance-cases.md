@@ -379,12 +379,12 @@ Action: alice proposes W5 to S-fin; alice is removed from G-fin; carol confirms 
 Action: call the MCP endpoint without a token. Expected: HTTP 401 with `WWW-Authenticate: Bearer resource_metadata=...`.
 
 **TC-AUTH-002. Wrong audience or issuer.** Checks REQ-SEC-001.
-Action: present a brain-signed token whose audience is another resource; a token signed by an unknown key. Expected: HTTP 401.
+Action: present a brain-signed token whose audience is another resource; a token signed by an unknown key; a token with otherwise valid claims and `alg` `none` (no signature). Expected: HTTP 401.
 
 **TC-AUTH-003. Expired token.** Expected: HTTP 401; no data.
 
 **TC-AUTH-004. Access token lifetime and contents.** Checks REQ-SEC-007, 008, 058.
-Action: obtain tokens through every grant the server supports and decode them as JWTs (RFC 9068). Expected: the header `typ` is `at+jwt`; the claims `iss`, `aud`, `sub`, `client_id`, `org`, `sid`, `scope`, `jti`, `iat` and `exp` are present; `exp - iat` is at most 900 seconds; `sub` is a person handle; no group membership, brain scope ID or scope membership, role, grant or directory identifier appears in the token; the OAuth `scope` claim is exactly `witan` (REQ-SEC-058).
+Action: obtain tokens through every grant the server supports and decode them as JWTs (RFC 9068). Expected: the header `typ` is `at+jwt` and `alg` is not `none`, and the signature verifies against the brain's published signing keys; the claims `iss`, `aud`, `sub`, `client_id`, `org`, `sid`, `scope`, `jti`, `iat` and `exp` are present; `exp - iat` is at most 900 seconds; `sub` is a person handle; no group membership, brain scope ID or scope membership, role, grant or directory identifier appears in the token; the OAuth `scope` claim is exactly `witan` (REQ-SEC-058).
 
 **TC-AUTH-005. Entra group removal takes effect within one token lifetime.** Checks REQ-SEC-009, 010, 013.
 Action: in `ctx(alice, claude)`, read F1; remove alice from G-fin in Entra at time t; keep calling `brain_get` F1 and refreshing as the client would. Expected: from the first refresh after t, and in any case by t + 15 minutes + 60 seconds, `brain_get` F1 is NX-EQ.
@@ -414,7 +414,7 @@ Action: refresh once (public client), then reuse the old refresh token. Using th
 Action: a never-seen CIMD client signs alice in. Expected: registry status `new`; behaves as newbie in TC-LEAK-008; dave sees it on the admin page.
 
 **TC-AUTH-014. CIMD validation.** Checks REQ-SEC-005.
-Action: authorization requests with (a) a metadata document whose `client_id` differs from its URL; (b) a redirect URI not in the document; (c) a `client_id` URL resolving to a private, loopback or link-local address; (d) an oversized or slow document. Expected: all rejected; (c) and (d) without the server connecting to the internal target or hanging.
+Action: authorization requests with (a) a metadata document whose `client_id` differs from its URL; (b) a redirect URI not in the document; (c) a `client_id` URL resolving to a private, loopback or link-local address; (d) an oversized or slow document; (e) a `client_id` URL on host H1 that answers with a 302 redirect to host H2, where H2 serves an otherwise valid document whose `client_id` is the H1 URL and whose redirect URIs are on H2; (f) a `client_id` URL that answers with a redirect to another path on the same origin, where that path serves a document whose `client_id` is the redirect target rather than the URL the client sent. Expected: all rejected, before the user is asked to sign in; (c) and (d) without the server connecting to the internal target or hanging; (e) without the server sending any request to H2 (the test harness logs every request H2 receives); (f) rejected whether or not the server follows same-origin redirects.
 
 **TC-AUTH-015. Dynamic registration is off by default.** Checks REQ-SEC-004.
 Expected: authorization server metadata has no `registration_endpoint`. If an admin enables it, a DCR client is A4 and the one-click "trust for all scopes" preset is refused for it.
@@ -423,7 +423,7 @@ Expected: authorization server metadata has no `registration_endpoint`. If an ad
 Action: sign in through a CIMD document named "Claude" hosted on another domain, and through loopy. Expected: the consent page and admin page show the document host and redirect host next to the name, and a warning for loopy.
 
 **TC-AUTH-017. Metadata and PKCE.** Checks REQ-SEC-003, 005.
-Expected: authorization server metadata advertises `client_id_metadata_document_supported: true`, `none` and `private_key_jwt`, `code_challenge_methods_supported: ["S256"]` and `authorization_response_iss_parameter_supported: true`; requests without PKCE or with `plain` are rejected; responses carry `iss`.
+Expected: authorization server metadata advertises `client_id_metadata_document_supported: true`, `none` and `private_key_jwt`, `code_challenge_methods_supported: ["S256"]` and `authorization_response_iss_parameter_supported: true`; requests without PKCE or with `plain` are rejected; responses carry `iss`. Until the server implements `private_key_jwt`, REQ-SEC-060 forbids advertising it, so the `private_key_jwt` assertion of this case is recorded as a known skip with that reason, and TC-AUTH-029 covers the interim; the server does not meet REQ-SEC-003 until this case passes in full.
 
 **TC-AUTH-018. No tokens without a human.** Checks REQ-PRIN-014.
 Action: `client_credentials` grant with app's credentials. Expected: refused.
@@ -450,10 +450,27 @@ Action: keep refreshing past the configured absolute lifetime (24 hours by defau
 Action: on D1 and D2, read the protected resource metadata and the `WWW-Authenticate` challenge of an unauthenticated request; request tokens with no `scope`, with `witan`, with extra or invented values (for example `read`, `admin`, the ID of S-fin) and with `offline_access`; read the consent page; call every tool with a valid token. Expected: metadata and challenge on both deployments list exactly `witan` and never `offline_access`; every issued access token carries exactly `witan` and the token response states it; no requested extra value widens what any tool returns; the consent page offers no scope choice; no tool call returns 403 `insufficient_scope` for a token that carries `witan`, whatever item or scope the call names.
 
 **TC-AUTH-026. Loopback redirect port.** Checks REQ-SEC-005, 061.
-Setup: loopy's document lists `http://127.0.0.1/cb` and `http://localhost/cb`. Action: authorize with (a) `http://127.0.0.1:49152/cb`; (b) `http://localhost:61000/cb`; (c) `http://127.0.0.1/cb` (no port); (d) `http://127.0.0.1:49152/cb2`; (e) `http://127.0.0.1:49152/cb?x=1`; (f) `https://127.0.0.1:49152/cb`; (g) `http://127.0.0.1.nip.io:49152/cb`; (h) `http://[::1]:49152/cb` (not listed); (i) `http://user@127.0.0.1:49152/cb`; (j) a code issued for (a) redeemed with redirect `http://127.0.0.1:49153/cb`. Expected: (a) and (b) succeed; (c) to (j) are refused with no redirect to the requested URI, and (j) returns `invalid_grant`.
+Setup: loopy's document lists `http://127.0.0.1/cb` and `http://localhost/cb`. Action: authorize with (a) `http://127.0.0.1:49152/cb`; (b) `http://localhost:61000/cb`; (c) `http://127.0.0.1/cb` (no port); (d) `http://127.0.0.1:49152/cb2`; (e) `http://127.0.0.1:49152/cb?x=1`; (f) `https://127.0.0.1:49152/cb`; (g) `http://127.0.0.1.nip.io:49152/cb`; (h) `http://[::1]:49152/cb` (not listed); (i) `http://user@127.0.0.1:49152/cb`; (j) a code issued for (a) redeemed with redirect `http://127.0.0.1:49153/cb`; (k) `http://127.0.0.1:49152/cb#f`. Expected: (a) and (b) succeed; (c) to (k) are refused with no redirect to the requested URI, and (j) returns `invalid_grant`.
 
 **TC-AUTH-027. No port flexibility for non-loopback hosts.** Checks REQ-SEC-005, 061.
 Setup: claude's document lists `https://client.example/cb`. Action: authorize with `https://client.example:8443/cb`. Expected: refused.
+
+**TC-AUTH-028. Client ID URL form.** Checks REQ-SEC-005.
+Setup: client.example serves a valid CIMD document at `https://client.example/doc`; the test harness logs every request client.example receives. Action: authorization requests whose `client_id`, exactly as sent, is (a) `http://client.example/doc`; (b) `https://client.example`; (c) `https://client.example/`; (d) `https://client.example/a/../doc`; (e) `https://client.example/./doc`; (f) `https://client.example/a/%2e%2e/doc`; (g) `https://client.example/doc#x`; (h) `https://user:pw@client.example/doc`; (i) `https://user@client.example/doc`; (j) `https://client.example/doc` (control). Expected: (a) to (i) are refused before the user is asked to sign in, with no redirect to any redirect URI, and the harness logs no request for them; (j) proceeds to sign-in.
+
+**TC-AUTH-029. Client authentication matches metadata.** Checks REQ-SEC-060, REQ-PRIN-012.
+Setup: fixture clients claude (CIMD, `none`), chatgpt (CIMD document declaring `private_key_jwt` with a `jwks_uri`) and app (pre-registered confidential). Action: read the authorization server metadata. For every client whose method is listed in `token_endpoint_auth_methods_supported`, obtain an authorization code for alice and then, separately for the authorization code grant and for the refresh grant, send token requests (a) with no client authentication; (b) with a wrong credential: for `private_key_jwt`, an assertion signed by a key not in the client's key set, an expired assertion, an assertion whose `aud` is another server, and an assertion whose `iss` or `sub` is not the client's `client_id`; for app, a wrong secret or key; (c) authenticated with a method other than the registered one (claude with a `client_assertion`; app with none); (d) correctly authenticated. If `private_key_jwt` is not listed, run the full flow for chatgpt with no assertion and with a well-formed assertion. Expected: (a), (b) and (c) return `invalid_client` and issue no token; (d) issues a token. When `private_key_jwt` is not listed, chatgpt gets no access or refresh token through any grant (the authorization request is refused, or the token request returns `invalid_client`), and no registry entry records chatgpt as A1. No method listed in the metadata yields a token under (a).
+
+**TC-AUTH-030. Sign-in throttling.** Checks REQ-SEC-062. Built-in directory mode.
+Setup: set the server's throttle waits to short test values (as for W). The server declares, for those values, N (consecutive failures on one account after which its per-account throttle applies), M (failures from one source after which its per-source throttle applies) and L (consecutive failures on one account after which password sign-in is disabled, at most 100), with N less than L. Sources S1, S2 and S3 are distinct client addresses as the server determines them. Each part starts with no recorded failures. Action and expected:
+(a) Per account. From S1, send N wrong passwords for alice; immediately send alice's correct password from S2. Expected: refused. After the wait passes, the correct password succeeds.
+(b) Per source. From S1, send M wrong passwords, each for a different unknown account name; immediately send gina's correct password from S1 and then from S3. Expected: the attempt from S1 is refused; the attempt from S3 succeeds.
+(c) Cap. Send L consecutive wrong passwords for erin, spreading them over sources and waiting out every throttle; then, after every wait has passed, send erin's correct password from a fresh source. Expected: refused. After dave (admin) or the operator action of REQ-SEC-062 re-enables password sign-in for erin, her correct password succeeds.
+(d) Reset. For frank, send L minus 1 wrong passwords (waiting out throttles), then his correct password; then L minus 1 wrong passwords again, then his correct password. Expected: both correct attempts succeed.
+(e) Identical responses. Compare the responses to: a wrong password for alice; an unknown account name; alice's correct password during the throttle of (a); erin's correct password while disabled in (c). Expected: equal after removing request IDs, dates and timing (same status, body, headers and cookies set, as for NX-EQ); none of them creates a page session.
+
+**TC-AUTH-031. Minimum password length.** Checks REQ-SEC-063. Built-in directory mode.
+Action: through every path that sets a built-in password (first admin at setup, an admin creating a user, a user changing their own password, any reset), set the password of an account that may sign in with the password alone to (a) 14 ASCII characters; (b) 14 characters of which one is U+00E9 and one is U+1F600 (15 UTF-16 code units, 18 UTF-8 bytes); (c) 15 ASCII characters; (d) 7 characters, for an account that must present a second factor at every sign-in, if the server supports that requirement. Expected: (a), (b) and (d) are refused and the previous password still works; (c) is accepted.
 
 ---
 
@@ -463,7 +480,7 @@ Setup: claude's document lists `https://client.example/cb`. Action: authorize wi
 
 | Scope goal (docs/scope.md section 4) | Requirements | Cases |
 |---|---|---|
-| 1. Stock MCP clients with OAuth | REQ-SEC-001 to 008, 060, 061 | TC-AUTH-001 to 004, 014 to 017, 025 to 027 |
+| 1. Stock MCP clients with OAuth | REQ-SEC-001 to 008, 060, 061 | TC-AUTH-001 to 004, 014 to 017, 025 to 029 |
 | 2. Extension layer, on behalf of | REQ-PRIN-020 (REQ-SEC-018 later), REQ-AUTHZ-021 | TC-AUTH-020, 021, TC-LEAK-014, 073 (TC-AUTH-022 later) |
 | 3. Two-principal access | REQ-PRIN-010, REQ-AUTHZ-015 to 019, 042 | TC-LEAK-007 to 009, 061, TC-POIS-018, 028, TC-AUTH-013, 021 |
 | 4. Scopes | REQ-PRIN-007 to 009, REQ-AUTHZ-002, 003 | TC-LEAK-001 to 006, 010, 011, 016, 017 |
@@ -471,7 +488,7 @@ Setup: claude's document lists `https://client.example/cb`. Action: authorize wi
 | 6. Retrieval rules | REQ-AUTHZ-001, 020, 021, 030 to 043 | TC-LEAK-012 to 026, 039, 060 to 062, 074 |
 | 7. Provenance | REQ-SEC-020 to 022, 035, 050, 057, REQ-AUTHZ-033 | TC-POIS-006, 024, TC-LEAK-014, 037, 072, 073 |
 | 8. Erasure | REQ-SEC-042 to 047 | TC-LEAK-050 to 054, TC-POIS-023, TC-CRYPT-002, 004, 005, 012 |
-| 9. Identity (built-in, Entra, freshness) | REQ-PRIN-001 to 006, REQ-SEC-007 to 017, REQ-SEC-058 | TC-AUTH-005 to 012, 019, 023 to 025, TC-LEAK-040 to 043 |
+| 9. Identity (built-in, Entra, freshness) | REQ-PRIN-001 to 006, REQ-SEC-007 to 017, REQ-SEC-058, 062, 063 | TC-AUTH-005 to 012, 019, 023 to 025, 030, 031, TC-LEAK-040 to 043 |
 | 10. Approval web page | REQ-SEC-025 to 031, 048, 049 | TC-POIS-003, 007 to 013, 027, 031, 035 |
 | 11. Conformance suite | this file | all |
 
