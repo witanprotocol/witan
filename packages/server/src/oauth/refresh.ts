@@ -130,16 +130,41 @@ export function createOAuthStore(pool: Pool, clock: Clock): OAuthStore {
         if (e instanceof OAuthError && e.code === "invalid_grant") await revokeFamily(r.family_id);
         throw e;
       }
-      const used = await pool.query(
-        "update oauth_refresh_tokens set used_at = $2 where token_hash = $1 and used_at is null",
-        [hashSecret(token), clock.now()],
-      );
-      if (used.rowCount !== 1) {
+      // Consume and replace in one transaction: a failure issuing the replacement leaves the old token unused.
+      const sid = token.slice(0, token.indexOf("."));
+      const client = await pool.connect();
+      let failed = false;
+      let replacement: string | undefined;
+      try {
+        await client.query("begin");
+        const used = await client.query(
+          `update oauth_refresh_tokens r set used_at = $2
+             from oauth_sessions f
+            where r.token_hash = $1 and r.used_at is null and f.id = r.family_id and f.revoked_at is null`,
+          [hashSecret(token), clock.now()],
+        );
+        if (used.rowCount === 1) {
+          replacement = `${sid}.${newSecret()}`;
+          await client.query(
+            "insert into oauth_refresh_tokens (token_hash, family_id, created_at) values ($1, $2, $3)",
+            [hashSecret(replacement), r.family_id, clock.now()],
+          );
+        }
+        await client.query("commit");
+      } catch (e) {
+        failed = true;
+        await client.query("rollback").catch(() => undefined);
+        throw e;
+      } finally {
+        // A client that failed mid-transaction (possibly a stalled one) is destroyed, not reused.
+        client.release(failed);
+      }
+      if (replacement === undefined) {
+        // Lost a race: the token was used (or the family revoked) meanwhile. The revocation is committed before we answer.
         await revokeFamily(r.family_id);
         throw invalid();
       }
-      const sid = token.slice(0, token.indexOf("."));
-      return { familyId: r.family_id, sid, handle, refreshToken: await issueRefreshToken(r.family_id, sid) };
+      return { familyId: r.family_id, sid, handle, refreshToken: replacement };
     },
 
     async revokeByRefreshToken(token, clientId) {
