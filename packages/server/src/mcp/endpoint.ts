@@ -28,11 +28,27 @@ function toWebRequest(req: FastifyRequest, cfg: Config): Request {
 }
 
 /**
+ * Browsers send `Origin`; non-browser MCP clients do not. A request that carries one must name this server or a
+ * configured origin, otherwise a page on another site (or a rebinding hostname) could drive a signed-in browser.
+ * A request without `Origin` passes on to the token check. Runs before the protocol split, on every method.
+ */
+function requireAllowedOrigin(cfg: Config) {
+  const allowed = new Set([cfg.publicBaseUrl.origin, ...cfg.allowedOrigins]);
+  return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const origin = req.headers.origin;
+    if (origin === undefined) return;
+    if (typeof origin !== "string" || !allowed.has(origin)) {
+      return void reply.code(403).header("cache-control", "no-store").send({ error: "origin_not_allowed" });
+    }
+  };
+}
+
+/**
  * Stateless MCP at /mcp, served by the official SDK (`@modelcontextprotocol/server`): 2026-07-28 per-request
  * envelope and `server/discover`, with the SDK's stateless legacy fallback for older clients. Slice 1 registers no tools.
  */
 export function mountMcp(app: FastifyInstance, deps: McpDeps): void {
-  const guard = requireToken(deps.cfg, deps.tokens, deps.directory, deps.store);
+  const guard = [requireAllowedOrigin(deps.cfg), requireToken(deps.cfg, deps.tokens, deps.directory, deps.store)];
   // A fresh server instance per request: no session state to leak between principals.
   const handler = createMcpHandler(() => new McpServer({ name: "witan", version: "0.0.0" }, { capabilities: { tools: {} } }));
   app.addHook("onClose", async () => {

@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { SignJWT, exportJWK, generateKeyPair, importJWK, jwtVerify, type JWK, type CryptoKey } from "jose";
 import type { Pool } from "pg";
 import type { Clock } from "../clock.js";
-import type { Config } from "../config.js";
+import { MAX_ACCESS_TOKEN_TTL_SECONDS, type Config } from "../config.js";
 import type { PersonHandle } from "../directory/types.js";
 import { getOrgId } from "../directory/org.js";
 
@@ -118,6 +118,11 @@ export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock
         );
         claims = res.payload;
       } catch {
+        throw new InvalidToken("invalid token");
+      }
+      // REQ-SEC-008: refuse a token whose signed lifetime exceeds the cap, whatever this server would issue.
+      const { iat, exp } = claims;
+      if (typeof iat !== "number" || typeof exp !== "number" || exp - iat > MAX_ACCESS_TOKEN_TTL_SECONDS) {
         throw new InvalidToken("invalid token");
       }
       const sid = claims["sid"];

@@ -7,6 +7,8 @@ export interface Config {
   databaseUrl: string;
   port: number;
   accessTokenTtlSeconds: number;
+  /** Browser origins other than the server's own that may call /mcp (WITAN_ALLOWED_ORIGINS, comma separated). */
+  allowedOrigins: string[];
 }
 
 export const MAX_ACCESS_TOKEN_TTL_SECONDS = 900;
@@ -38,5 +40,14 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       `WITAN_ACCESS_TOKEN_TTL_SECONDS must be between 1 and ${MAX_ACCESS_TOKEN_TTL_SECONDS} (REQ-SEC-008)`,
     );
   }
-  return { publicBaseUrl, databaseUrl, port, accessTokenTtlSeconds };
+  const allowedOrigins = (env["WITAN_ALLOWED_ORIGINS"] ?? "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter((o) => o !== "")
+    .map((o) => {
+      const u = new URL(o);
+      if (u.origin === "null" || u.origin !== o.replace(/\/$/, "")) throw new Error(`WITAN_ALLOWED_ORIGINS entry "${o}" must be a bare origin`);
+      return u.origin;
+    });
+  return { publicBaseUrl, databaseUrl, port, accessTokenTtlSeconds, allowedOrigins };
 }

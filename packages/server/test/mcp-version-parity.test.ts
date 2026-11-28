@@ -67,20 +67,21 @@ describe("token checks are identical on 2026-07-28 and the legacy protocol", () 
     });
   }
 
-  async function resign(real: string, over: { iss?: string; aud?: string; org?: string }): Promise<string> {
+  async function resign(real: string, over: { iss?: string; aud?: string; org?: string; lifetime?: number; noIat?: boolean }): Promise<string> {
     const claims = decodeJwt(real);
     const { kid } = decodeProtectedHeader(real);
     const { rows } = await db.pool.query<{ private_jwk: JWK }>("select private_jwk from oauth_signing_keys where kid = $1", [kid]);
     const key = await importJWK({ ...rows[0]?.private_jwk, alg: "ES256" }, "ES256");
-    return new SignJWT({ client_id: claims["client_id"], org: over.org ?? claims["org"], sid: claims["sid"], scope: claims["scope"] })
+    const iat = claims.iat as number;
+    const jwt = new SignJWT({ client_id: claims["client_id"], org: over.org ?? claims["org"], sid: claims["sid"], scope: claims["scope"] })
       .setProtectedHeader({ alg: "ES256", kid: kid ?? "", typ: "at+jwt" })
       .setIssuer(over.iss ?? (claims.iss as string))
       .setAudience(over.aud ?? (claims.aud as string))
       .setSubject(claims.sub as string)
       .setJti(claims.jti as string)
-      .setIssuedAt(claims.iat as number)
-      .setExpirationTime(claims.exp as number)
-      .sign(key);
+      .setExpirationTime(over.lifetime !== undefined ? iat + over.lifetime : (claims.exp as number));
+    if (!over.noIat) jwt.setIssuedAt(iat);
+    return jwt.sign(key);
   }
 
   const refused = (res: { statusCode: number; headers: Record<string, unknown> }) => {
@@ -93,6 +94,10 @@ describe("token checks are identical on 2026-07-28 and the legacy protocol", () 
     { name: "wrong issuer", token: (r) => resign(r, { iss: "https://other.example" }) },
     { name: "wrong audience", token: (r) => resign(r, { aud: "http://localhost:3000/other" }) },
     { name: "org claim of a different organisation", token: (r) => resign(r, { org: "aaaaaaaaaaaaaaaaaaaaaaaaaa" }) },
+    // REQ-SEC-008: the signed lifetime is capped at 900 s, whatever the server is configured to issue.
+    { name: "signed lifetime of 901 s", token: (r) => resign(r, { lifetime: 901 }) },
+    { name: "signed lifetime of a day", token: (r) => resign(r, { lifetime: 86_400 }) },
+    { name: "no iat claim", token: (r) => resign(r, { noIat: true }) },
     {
       name: "expired",
       token: (r) => r,
@@ -116,6 +121,12 @@ describe("token checks are identical on 2026-07-28 and the legacy protocol", () 
       expect(bodies[0]).toBe(bodies[1]);
     });
   }
+
+  it("control: a signed lifetime of exactly 900 s is accepted on both versions", async () => {
+    const real = (await fullFlow(env)).access_token;
+    const token = await resign(real, { lifetime: 900 });
+    for (const v of VARIANTS) expect((await call(v, token)).statusCode).toBe(200);
+  });
 
   it("control: a valid token is accepted on both versions", async () => {
     const real = (await fullFlow(env)).access_token;
