@@ -69,13 +69,21 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const tokens = deps.tokens ?? createTokenService({ cfg, pool, clock });
     const store = createOAuthStore(pool, clock);
     // Sign-out and admin revocation end OAuth sessions too (REQ-SEC-016).
-    sessions.addRevoker((handle) => store.revokeFamiliesFor(handle));
+    sessions.addRevoker((handle, db) => store.revokeFamiliesFor(handle, db));
+    sessions.addRevoker(async (handle, db) => {
+      // Outstanding authorization codes die with the sign-out (they are also bound to the page session).
+      await db.query(
+        `update oauth_codes set used_at = coalesce(used_at, $2)
+          where person_id = (select id from persons where person_handle = $1)`,
+        [handle, clock.now()],
+      );
+    });
     void app.register(async (scope) => {
       registerSignin(scope, { cfg, directory, sessions });
       registerMetadata(scope, cfg);
       registerAuthorize(scope, { cfg, pool, clock, sessions, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store });
-      mountMcp(scope, { cfg, tokens });
+      mountMcp(scope, { cfg, tokens, directory, store });
     });
   }
   return app;

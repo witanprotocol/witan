@@ -15,7 +15,8 @@ export function registerMetadata(app: FastifyInstance, cfg: Config): void {
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
-    token_endpoint_auth_methods_supported: ["none", "private_key_jwt"],
+    // private_key_jwt is not advertised until it is implemented (ruling #62, TC-AUTH-017 is a known skip).
+    token_endpoint_auth_methods_supported: ["none"],
     scopes_supported: [OAUTH_SCOPE],
     client_id_metadata_document_supported: true,
     authorization_response_iss_parameter_supported: true,

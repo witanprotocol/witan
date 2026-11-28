@@ -66,6 +66,13 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
       if (e instanceof UnknownClient) return { ok: false, page: "This application is not known to Witan." };
       throw e;
     }
+    // Slice 1 serves public clients only. A client that declares any other method must not be treated as public (REQ-SEC-003, ruling #62).
+    if (client.tokenEndpointAuthMethod !== "none") {
+      return {
+        ok: false,
+        page: `This application asks to authenticate with ${client.tokenEndpointAuthMethod}, which this server does not support yet. It cannot connect.`,
+      };
+    }
     if (!client.redirectUris.includes(redirectUri)) return { ok: false, page: "The redirect address is not registered for this application." };
     const state = str(p["state"]);
     const back = (error: string) => ({ ok: false as const, redirect: { redirectUri, state, error } });
@@ -116,8 +123,8 @@ ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${h
     if (body["decision"] !== "approve") return redirectBack(reply, 303, r.v, { error: "access_denied" });
     const code = newSecret();
     const { rowCount } = await pool.query(
-      `insert into oauth_codes (code_hash, person_id, client_id, redirect_uri, code_challenge, resource, expires_at)
-       select $1, p.id, $3, $4, $5, $6, $7 from persons p where p.person_handle = $2`,
+      `insert into oauth_codes (code_hash, person_id, client_id, redirect_uri, code_challenge, resource, expires_at, page_session_id, auth_method)
+       select $1, p.id, $3, $4, $5, $6, $7, $8, $9 from persons p where p.person_handle = $2`,
       [
         hashSecret(code),
         session.handle,
@@ -126,6 +133,8 @@ ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${h
         r.v.challenge,
         r.v.resource,
         new Date(clock.now().getTime() + CODE_LIFETIME_MS),
+        session.id,
+        r.v.client.tokenEndpointAuthMethod,
       ],
     );
     if (rowCount !== 1) return errorPage(reply, "Your account could not be found.");

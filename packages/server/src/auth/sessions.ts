@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { createHash, randomBytes } from "node:crypto";
-import type { Pool } from "pg";
+import type { Pool, QueryResult, QueryResultRow } from "pg";
 import type { Clock } from "../clock.js";
 import type { PersonHandle } from "../directory/types.js";
 
@@ -16,7 +16,13 @@ export interface PageSession {
   secondFactorAt: Date | null;
 }
 
-export type Revoker = (handle: PersonHandle) => Promise<void>;
+/** A pool or a transaction client. */
+export interface Db {
+  query<R extends QueryResultRow = QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>>;
+}
+
+/** Runs inside the sign-out transaction, so every kind of session ends together or not at all. */
+export type Revoker = (handle: PersonHandle, db: Db) => Promise<void>;
 
 export interface Sessions {
   createPageSession(
@@ -72,12 +78,22 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
     },
 
     async revokeSessionsFor(handle) {
-      await pool.query(
-        `update page_sessions set revoked_at = $2
-          where revoked_at is null and person_id = (select id from persons where person_handle = $1)`,
-        [handle, clock.now()],
-      );
-      for (const fn of revokers) await fn(handle);
+      const db = await pool.connect();
+      try {
+        await db.query("begin");
+        await db.query(
+          `update page_sessions set revoked_at = $2
+            where revoked_at is null and person_id = (select id from persons where person_handle = $1)`,
+          [handle, clock.now()],
+        );
+        for (const fn of revokers) await fn(handle, db);
+        await db.query("commit");
+      } catch (e) {
+        await db.query("rollback").catch(() => undefined);
+        throw e;
+      } finally {
+        db.release();
+      }
     },
 
     addRevoker(fn) {

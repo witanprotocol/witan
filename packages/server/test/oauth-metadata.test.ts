@@ -24,7 +24,7 @@ describe("authorization server metadata", () => {
     expect(m["code_challenge_methods_supported"]).toEqual(["S256"]);
     expect(m["client_id_metadata_document_supported"]).toBe(true);
     expect(m["authorization_response_iss_parameter_supported"]).toBe(true);
-    expect(m["token_endpoint_auth_methods_supported"]).toEqual(["none", "private_key_jwt"]);
+    expect(m["token_endpoint_auth_methods_supported"]).toEqual(["none"]);
     expect(m["grant_types_supported"]).toEqual(["authorization_code", "refresh_token"]);
     expect(m).not.toHaveProperty("registration_endpoint");
   });

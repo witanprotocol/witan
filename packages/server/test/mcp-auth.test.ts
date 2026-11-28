@@ -77,7 +77,7 @@ describe("MCP endpoint behind the token check", () => {
     const other = await foreign.issueAccessToken({
       handle: "ph_x" as never,
       clientId: "test-client",
-      sessionId: "00000000-0000-4000-8000-000000000000",
+      sid: "A".repeat(43),
       orgId: "org_default",
     });
     const none = await post(INIT);

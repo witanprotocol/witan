@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Pool } from "pg";
+import { SESSION_LIFETIME_MS } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
@@ -38,8 +39,8 @@ async function requireActive(directory: Directory, handle: PersonHandle): Promis
 export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
   const { cfg, pool, clock, directory, tokens, store } = deps;
 
-  async function respond(handle: PersonHandle, clientId: string, familyId: string, refreshToken: string) {
-    const accessToken = await tokens.issueAccessToken({ handle, clientId, sessionId: familyId, orgId: ORG_ID });
+  async function respond(handle: PersonHandle, clientId: string, sid: string, refreshToken: string) {
+    const accessToken = await tokens.issueAccessToken({ handle, clientId, sid, orgId: ORG_ID });
     return {
       access_token: accessToken,
       token_type: "Bearer",
@@ -49,7 +50,7 @@ export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
     };
   }
 
-  async function codeGrant(form: Record<string, string>) {
+  async function codeGrant(form: Record<string, string>, presentedMethod: string) {
     const { code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier } = form;
     if (!code || !redirectUri || !clientId || !verifier) {
       throw new OAuthError("invalid_request", "code, redirect_uri, client_id and code_verifier are required.");
@@ -63,9 +64,15 @@ export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
       expires_at: Date;
       used_at: Date | null;
       family_id: string | null;
+      auth_method: string;
+      page_session_id: string;
+      session_created_at: Date;
+      session_revoked_at: Date | null;
     }>(
-      `select p.person_handle, c.client_id, c.redirect_uri, c.code_challenge, c.resource, c.expires_at, c.used_at, c.family_id
-         from oauth_codes c join persons p on p.id = c.person_id where c.code_hash = $1`,
+      `select p.person_handle, c.client_id, c.redirect_uri, c.code_challenge, c.resource, c.expires_at, c.used_at, c.family_id,
+              c.auth_method, c.page_session_id, ps.created_at as session_created_at, ps.revoked_at as session_revoked_at
+         from oauth_codes c join persons p on p.id = c.person_id
+         join page_sessions ps on ps.id = c.page_session_id where c.code_hash = $1`,
       [hashSecret(code)],
     );
     const row = rows[0];
@@ -86,6 +93,11 @@ export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
     ) {
       throw bad();
     }
+    // The code is only good while the sign-in that approved it is live, and the family ends with that sign-in (REQ-SEC-015, 016).
+    const sessionEnds = row.session_created_at.getTime() + SESSION_LIFETIME_MS;
+    if (row.session_revoked_at !== null || clock.now().getTime() > sessionEnds) throw bad();
+    // The method bound to the code must be the method presented now; /token never downgrades.
+    if (row.auth_method !== presentedMethod) throw new OAuthError("invalid_client", "Client authentication does not match.", 401);
     if (form["resource"] && form["resource"] !== row.resource) throw new OAuthError("invalid_target", "Unknown resource.");
     const handle = row.person_handle as PersonHandle;
     await requireActive(directory, handle);
@@ -94,27 +106,32 @@ export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
       clock.now(),
     ]);
     if (consumed.rowCount !== 1) throw bad();
-    const familyId = await store.startFamily(handle, clientId);
+    const { familyId, sid } = await store.startFamily(handle, clientId, {
+      expiresAt: new Date(sessionEnds),
+      authMethod: row.auth_method,
+      pageSessionId: row.page_session_id,
+    });
     await pool.query("update oauth_codes set family_id = $2 where code_hash = $1", [hashSecret(code), familyId]);
-    return respond(handle, clientId, familyId, await store.issueRefreshToken(familyId));
+    return respond(handle, clientId, sid, await store.issueRefreshToken(familyId, sid));
   }
 
-  async function refreshGrant(form: Record<string, string>) {
+  async function refreshGrant(form: Record<string, string>, presentedMethod: string) {
     const { refresh_token: token, client_id: clientId } = form;
     if (!token || !clientId) throw new OAuthError("invalid_request", "refresh_token and client_id are required.");
-    const r = await store.rotate(token, clientId, (h) => requireActive(directory, h));
-    return respond(r.handle, clientId, r.familyId, r.refreshToken);
+    const r = await store.rotate(token, clientId, (h) => requireActive(directory, h), presentedMethod);
+    return respond(r.handle, clientId, r.sid, r.refreshToken);
   }
 
   app.post("/token", async (req, reply) => {
     const form = (req.body ?? {}) as Record<string, string>;
     try {
       // Only public clients (auth method none) are supported in slice 1.
+      const method = "none";
       if (req.headers.authorization || form["client_assertion"] || form["client_secret"]) {
         throw new OAuthError("invalid_client", "Only public clients are supported.", 401);
       }
-      if (form["grant_type"] === "authorization_code") return send(reply, 200, await codeGrant(form));
-      if (form["grant_type"] === "refresh_token") return send(reply, 200, await refreshGrant(form));
+      if (form["grant_type"] === "authorization_code") return send(reply, 200, await codeGrant(form, method));
+      if (form["grant_type"] === "refresh_token") return send(reply, 200, await refreshGrant(form, method));
       throw new OAuthError("unsupported_grant_type", "Use authorization_code or refresh_token.");
     } catch (e) {
       if (e instanceof OAuthError) return send(reply, e.status, { error: e.code, error_description: e.message });

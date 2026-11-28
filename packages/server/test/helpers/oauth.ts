@@ -10,6 +10,7 @@ import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { buildApp } from "../../src/http/app.js";
 import { registerClient } from "../../src/oauth/clients.js";
 import { createTokenService, type TokenService } from "../../src/oauth/tokens.js";
+import type { CimdDeps } from "../../src/oauth/cimd.js";
 import type { Directory } from "../../src/directory/types.js";
 import type { TestDb } from "./testdb.js";
 
@@ -26,7 +27,11 @@ export interface OAuthEnv {
 }
 
 /** Resets the database, creates admin "ana", registers CLIENT_ID and builds the app. */
-export async function setupOAuth(db: TestDb, directoryOverride?: (d: Directory) => Directory): Promise<OAuthEnv> {
+export async function setupOAuth(
+  db: TestDb,
+  directoryOverride?: (d: Directory) => Directory,
+  cimd?: CimdDeps,
+): Promise<OAuthEnv> {
   await db.pool.query(
     "truncate oauth_refresh_tokens, oauth_codes, oauth_sessions, oauth_clients, page_sessions, users, persons cascade",
   );
@@ -34,7 +39,7 @@ export async function setupOAuth(db: TestDb, directoryOverride?: (d: Directory) 
   const sessions = createSessions(db.pool, clock);
   const directory = directoryOverride ? directoryOverride(new BuiltinDirectory(db.pool)) : new BuiltinDirectory(db.pool);
   const tokens = createTokenService({ cfg: db.cfg, pool: db.pool, clock });
-  const app = buildApp({ cfg: db.cfg, pool: db.pool, directory, sessions, clock, tokens });
+  const app = buildApp({ cfg: db.cfg, pool: db.pool, directory, sessions, clock, tokens, ...(cimd ? { cimd } : {}) });
   await runSetup(db.pool, { admin: "ana", password: PASSWORD });
   await registerClient(db.pool, { clientId: CLIENT_ID, name: "Test Client", redirectUris: [REDIRECT_URI] });
   return { app, clock, sessions, directory, tokens };

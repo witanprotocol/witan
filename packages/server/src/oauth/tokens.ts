@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { SignJWT, exportJWK, generateKeyPair, importJWK, jwtVerify, type JWK, type CryptoKey } from "jose";
 import type { Pool } from "pg";
-import { SESSION_LIFETIME_MS } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { PersonHandle } from "../directory/types.js";
@@ -21,13 +20,14 @@ export class InvalidToken extends Error {}
 export interface TokenContext {
   handle: PersonHandle;
   clientId: string;
+  /** Internal id of the session family (not the secret `sid` the token carries). */
   sessionId: string;
   orgId: string;
   tokenId: string;
 }
 
 export interface TokenService {
-  issueAccessToken(ctx: { handle: PersonHandle; clientId: string; sessionId: string; orgId: string }): Promise<string>;
+  issueAccessToken(ctx: { handle: PersonHandle; clientId: string; sid: string; orgId: string }): Promise<string>;
   /** Throws InvalidToken on any failure; database errors propagate (the caller answers 503). */
   verifyAccessToken(token: string): Promise<TokenContext>;
 }
@@ -38,7 +38,8 @@ interface Keys {
   verify: Map<string, CryptoKey>;
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SID = /^[A-Za-z0-9_-]{43}$/;
+const sha256 = (v: string): string => createHash("sha256").update(v).digest("hex");
 
 export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock }): TokenService {
   const { cfg, pool, clock } = deps;
@@ -84,7 +85,7 @@ export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock
     async issueAccessToken(ctx) {
       const k = await getKeys();
       const iat = Math.floor(clock.now().getTime() / 1000);
-      return new SignJWT({ client_id: ctx.clientId, org: ctx.orgId, sid: ctx.sessionId, scope: OAUTH_SCOPE })
+      return new SignJWT({ client_id: ctx.clientId, org: ctx.orgId, sid: ctx.sid, scope: OAUTH_SCOPE })
         .setProtectedHeader({ alg: "ES256", kid: k.signKid, typ: "at+jwt" })
         .setIssuer(issuer)
         .setAudience(audience)
@@ -120,17 +121,18 @@ export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock
         throw new InvalidToken("invalid token");
       }
       const sid = claims["sid"];
-      if (claims["scope"] !== OAUTH_SCOPE || typeof sid !== "string" || !UUID.test(sid)) throw new InvalidToken("invalid token");
+      if (claims["scope"] !== OAUTH_SCOPE || typeof sid !== "string" || !SID.test(sid)) throw new InvalidToken("invalid token");
       // Sessions are brain-held state: revocation is checked on every request (REQ-SEC-013, 016).
       const { rows } = await pool.query<{
+        id: string;
         person_handle: string;
         client_id: string;
-        created_at: Date;
+        expires_at: Date;
         revoked_at: Date | null;
       }>(
-        `select p.person_handle, s.client_id, s.created_at, s.revoked_at
-           from oauth_sessions s join persons p on p.id = s.person_id where s.id = $1`,
-        [sid],
+        `select s.id, p.person_handle, s.client_id, s.expires_at, s.revoked_at
+           from oauth_sessions s join persons p on p.id = s.person_id where s.sid_hash = $1`,
+        [sha256(sid)],
       );
       const s = rows[0];
       if (
@@ -138,14 +140,14 @@ export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock
         s.revoked_at !== null ||
         s.person_handle !== claims.sub ||
         s.client_id !== claims["client_id"] ||
-        clock.now().getTime() - s.created_at.getTime() > SESSION_LIFETIME_MS
+        clock.now().getTime() > s.expires_at.getTime()
       ) {
         throw new InvalidToken("invalid token");
       }
       return {
         handle: s.person_handle as PersonHandle,
         clientId: s.client_id,
-        sessionId: sid,
+        sessionId: s.id,
         orgId: String(claims["org"]),
         tokenId: String(claims.jti),
       };
