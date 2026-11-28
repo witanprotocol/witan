@@ -8,6 +8,7 @@ import formbody from "@fastify/formbody";
 import type { Sessions } from "../auth/sessions.js";
 import type { Directory } from "../directory/types.js";
 import { systemClock, type Clock } from "../clock.js";
+import { mountMcp } from "../mcp/endpoint.js";
 import { registerAuthorize } from "../oauth/authorize.js";
 import type { CimdDeps } from "../oauth/cimd.js";
 import { registerMetadata } from "../oauth/metadata.js";
@@ -74,6 +75,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       registerMetadata(scope, cfg);
       registerAuthorize(scope, { cfg, pool, clock, sessions, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store });
+      mountMcp(scope, { cfg, tokens });
     });
   }
   return app;
