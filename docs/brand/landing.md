@@ -1,8 +1,8 @@
 # Witan landing page: copy and visual direction
 
-Page: `https://witanprotocol.dev`. Draft 1, 2026-11-28.
+Page: `https://witanprotocol.dev`. Draft 2, 2026-11-28.
 
-This file is structured copy for a designer or builder. Each section gives the copy to use, then notes in *italics* that are not page text. Calls to action are marked `CTA` with their target. GitHub targets resolve once the repo is public.
+This file is structured copy for a designer or builder. Each section gives the copy to use, then notes in *italics* that are not page text. Calls to action are marked `CTA` with their target.
 
 Copy rules this page follows:
 
@@ -13,21 +13,35 @@ Copy rules this page follows:
 
 ---
 
+## 0. Page metadata and navigation
+
+**Page title:** Witan Protocol · the governed company brain
+
+**Meta description:** Witan is a draft open protocol, and a planned self-hosted server, for the knowledge your team teaches its AI tools. Your access rules decide who can find what.
+
+**Section nav:** How it works · Rules · Who it is for · Compare · Status
+
+*The meta description is what search results and link previews show, so it carries the status itself. Never describe the server in the present tense until it exists.*
+
+---
+
 ## 1. Hero
 
 **Eyebrow:** Witan Protocol · the governed company brain
 
 **Headline:** One company brain your AI tools share. Nobody sees what they are not allowed to see.
 
-**Subline:** Witan is an open protocol and a self-hosted server for the knowledge your team teaches its AI tools. It is designed for stock MCP clients such as Claude and ChatGPT, and for the agents you build yourself. Your access rules decide who can find what.
+**Subline:** Witan is an open protocol, with a self-hosted server in the works, for the knowledge your team teaches its AI tools. It is designed for AI tools that support MCP, such as Claude and ChatGPT, and for agents you build yourself. Your access rules decide who can find what.
 
 **Status chip (next to the CTAs, always visible):** Design phase. Spec draft v0.1. No server yet.
 
 **CTA 1 (primary):** Read the draft spec
-Target: `https://github.com/witanprotocol/witan/tree/main/spec` (the repo is private until launch; it resolves once the repo goes public).
+Target: `https://github.com/witanprotocol/witan/tree/main/spec`
 
-**CTA 2 (secondary):** Talk to us
-Target: `https://github.com/witanprotocol/witan/discussions` (Discussions are enabled when the repo goes public). No form.
+**CTA 2 (secondary):** Ask us on GitHub Discussions
+Target: `https://github.com/witanprotocol/witan/discussions`. No form.
+
+*Posting in Discussions needs a GitHub account. The label names the destination so nobody expects a form or an email address.*
 
 *When the quickstart exists, CTA 1 becomes "Try it in five minutes" (target: quickstart page) and "Read the spec" moves to CTA 2. Until then, no quickstart button, not even a disabled one.*
 
@@ -63,7 +77,7 @@ What is missing is one place your AI tools can share, that follows your company'
 Ben asks his AI tool to remember that new wholesale clients get 30-day payment terms, for the Sales team. The item is saved as private to Ben. He can use it straight away. Nobody else sees it yet.
 
 **Step 2. Approve.**
-Ana stewards the Sales team's knowledge. She opens a small approval page, signs in again, and sees the item with who wrote it, which AI tool wrote it and where it should go. She clicks Approve. No AI tool can do this step for her. An agent asked to approve can only hand back a link.
+Ana stewards the Sales team's knowledge: she looks after what the team shares. She opens a small approval page, signs in again, and sees the item with who wrote it, which AI tool wrote it and where it should go. She clicks Approve. No AI tool can do this step for her. An agent asked to approve can only hand back a link.
 
 **Step 3. Find.**
 Dev, also in Sales, asks a different AI tool about wholesale payment terms. He gets the item, with its history: written by Ben through one tool, approved by Ana.
@@ -71,11 +85,13 @@ Dev, also in Sales, asks a different AI tool about wholesale payment terms. He g
 **And the colleague outside Sales.**
 Chloe works in Finance. She asks the same question and gets nothing. Not a "you are not allowed", not a hidden count, not a title. To her, the item does not exist.
 
+*Keep the gloss in step 2 whenever the panel label says "Steward". A visitor should never meet the word without it.*
+
 *Visual: four small panels in a row (Ben, Ana, Dev, Chloe), the fourth one visibly empty. Use the fictional company "Harbour Lane Studio" from the planned demo. Never use a real company. When the demo exists, replace the panels with a 20-second silent recording of the same four steps.*
 
 ---
 
-## 4. What Witan promises
+## 4. Rules
 
 **Heading:** Three rules, written into the protocol
 
@@ -93,6 +109,8 @@ Every request is checked twice: what the person may see, and what that AI tool h
 ---
 
 ## 5. Who it is for
+
+**Lead (normal body size, directly under the heading):** What the first version is designed to do. None of it is built yet. See [where we are today](#status).
 
 ### 5.1 Small businesses
 
@@ -122,7 +140,7 @@ Every request is checked twice: what the person may see, and what that AI tool h
 
 **Honest line (keep on the page):** Okta is in the spec but not tested in the first version. SCIM provisioning, token exchange, Purview label mapping and retention policies come later. Sensitivity labels are metadata in the first version, not access rules. Witan has no certifications.
 
-*Every bullet above is a spec requirement, not shipped software. The status section says so. Do not lift these bullets onto another page without the status line.*
+*Every bullet in 5.1 and 5.2 is a spec requirement, not shipped software. The lead under the section heading says so, and links to Status. Do not lift these bullets onto another page without that lead.*
 
 ---
 
@@ -186,7 +204,13 @@ Target: `CONTRIBUTING.md` on GitHub (URL as above, under `https://github.com/wit
 **What comes next:** the reference server, built in TypeScript against the test cases, section by section. Nothing is called done until every leakage test passes. The first version is being proven with a design partner before release.
 
 **CTA:** Follow the work on GitHub
-Target: repo root on GitHub (URL as above, under `https://github.com/witanprotocol/witan`).
+Target: `https://github.com/witanprotocol/witan`
+
+**Want to know when you can try it?** Watch the repository on GitHub and choose Releases, or follow the Announcements category in GitHub Discussions. We post there when the server is ready to run. No form, no mailing list.
+
+Links: "Watch the repository" to `https://github.com/witanprotocol/witan`; "Announcements" to `https://github.com/witanprotocol/witan/discussions/categories/announcements`.
+
+*The Announcements category is a GitHub default; confirm it exists before the page goes live, and post there on every release.*
 
 *Update this section with every milestone. If the page and the repo disagree, the repo wins and the page is wrong. The design partner line stays exactly this vague: no sector, country, size or logo.*
 
@@ -209,8 +233,8 @@ A witan was the council of wise people who advised Anglo-Saxon kings. Witan give
 **Columns:**
 
 - **Protocol:** Spec · Schemas · Threat model · Known limits · Open issues
-- **Project:** GitHub · Contributing · Licensing
-- **Contact:** GitHub Discussions (same target as hero CTA 2)
+- **Project:** GitHub · Contributing · Licensing (target: `docs/licensing.md` on GitHub)
+- **Contact:** GitHub Discussions (same target as hero CTA 2) · Announcements (same target as in Status)
 
 **Small print:**
 Witan Protocol is an open specification. Spec, schemas and code Apache-2.0. Other documentation CC-BY-4.0. Copyright 2026 The Witan Authors.
@@ -219,7 +243,17 @@ Witan Protocol is an open specification. Spec, schemas and code Apache-2.0. Othe
 
 ---
 
-## 11. Visual direction
+## 11. Page not found (404)
+
+**Heading:** This page does not exist.
+
+**Line:** It may have moved. Go to the [Witan Protocol home page](/) or [read the draft spec](https://github.com/witanprotocol/witan/tree/main/spec).
+
+*Do not echo the product's denial language here ("nothing is shared", "not allowed"). A visitor from a broken link must not read it as an access denial.*
+
+---
+
+## 12. Visual direction
 
 **Tone.** Calm, plain and institutional, like a well-run public body, not a startup. The page should feel trustworthy before it feels clever. No brains, robots, glowing networks or neon gradients. The strongest image on the page is the empty panel in step 4: someone asking and getting nothing.
 
@@ -233,9 +267,8 @@ Witan Protocol is an open specification. Spec, schemas and code Apache-2.0. Othe
 
 ---
 
-## 12. Notes for the builder
+## 13. Notes for the builder
 
 - The page must render fully without JavaScript. No trackers or analytics until the user decides on them.
-- Every GitHub link resolves only once the repo is public. Check each one, or remove the element, before the page goes live.
-- The public launch waits for a trademark lawyer to clear the name. This page should not go live before that.
+- Click every link before each release. Remove any element whose target does not exist.
 - Any change to claims on this page is checked against the spec, with a security review for anything about access, identity, provenance or erasure.
