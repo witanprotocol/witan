@@ -40,8 +40,17 @@ async function requireActive(directory: Directory, handle: PersonHandle): Promis
 export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
   const { cfg, pool, clock, directory, tokens, store } = deps;
 
+  /** Checked before anything is consumed, so a missing org ID cannot burn a code or a refresh token. */
+  async function requireOrg(): Promise<string> {
+    try {
+      return await getOrgId(pool);
+    } catch {
+      throw new OAuthError("server_error", "The organisation is not initialised.", 500);
+    }
+  }
+
   async function respond(handle: PersonHandle, clientId: string, sid: string, refreshToken: string) {
-    const accessToken = await tokens.issueAccessToken({ handle, clientId, sid, orgId: await getOrgId(pool) });
+    const accessToken = await tokens.issueAccessToken({ handle, clientId, sid, orgId: await requireOrg() });
     return {
       access_token: accessToken,
       token_type: "Bearer",
@@ -53,6 +62,7 @@ export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
 
   async function codeGrant(form: Record<string, string>, presentedMethod: string) {
     const { code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier } = form;
+    await requireOrg();
     if (!code || !redirectUri || !clientId || !verifier) {
       throw new OAuthError("invalid_request", "code, redirect_uri, client_id and code_verifier are required.");
     }
@@ -118,6 +128,7 @@ export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
 
   async function refreshGrant(form: Record<string, string>, presentedMethod: string) {
     const { refresh_token: token, client_id: clientId } = form;
+    await requireOrg();
     if (!token || !clientId) throw new OAuthError("invalid_request", "refresh_token and client_id are required.");
     const r = await store.rotate(token, clientId, (h) => requireActive(directory, h), presentedMethod);
     return respond(r.handle, clientId, r.sid, r.refreshToken);

@@ -67,12 +67,12 @@ describe("token checks are identical on 2026-07-28 and the legacy protocol", () 
     });
   }
 
-  async function resign(real: string, over: { iss?: string; aud?: string }): Promise<string> {
+  async function resign(real: string, over: { iss?: string; aud?: string; org?: string }): Promise<string> {
     const claims = decodeJwt(real);
     const { kid } = decodeProtectedHeader(real);
     const { rows } = await db.pool.query<{ private_jwk: JWK }>("select private_jwk from oauth_signing_keys where kid = $1", [kid]);
     const key = await importJWK({ ...rows[0]?.private_jwk, alg: "ES256" }, "ES256");
-    return new SignJWT({ client_id: claims["client_id"], org: claims["org"], sid: claims["sid"], scope: claims["scope"] })
+    return new SignJWT({ client_id: claims["client_id"], org: over.org ?? claims["org"], sid: claims["sid"], scope: claims["scope"] })
       .setProtectedHeader({ alg: "ES256", kid: kid ?? "", typ: "at+jwt" })
       .setIssuer(over.iss ?? (claims.iss as string))
       .setAudience(over.aud ?? (claims.aud as string))
@@ -92,6 +92,7 @@ describe("token checks are identical on 2026-07-28 and the legacy protocol", () 
     { name: "no token", token: () => null },
     { name: "wrong issuer", token: (r) => resign(r, { iss: "https://other.example" }) },
     { name: "wrong audience", token: (r) => resign(r, { aud: "http://localhost:3000/other" }) },
+    { name: "org claim of a different organisation", token: (r) => resign(r, { org: "aaaaaaaaaaaaaaaaaaaaaaaaaa" }) },
     {
       name: "expired",
       token: (r) => r,

@@ -18,3 +18,14 @@ export async function getOrgId(db: Db): Promise<string> {
   if (!id) throw new Error("organisation not initialised: run first-run setup");
   return id;
 }
+
+/**
+ * Upgrade path: a database set up before the org table existed has users but no org row. Gives it one,
+ * made by the same generator as at setup. A database with no users is left alone (setup creates the row).
+ */
+export async function backfillOrgId(db: Db): Promise<void> {
+  await db.query(
+    "insert into org (singleton, org_id) select true, $1 where exists (select 1 from users) on conflict do nothing",
+    [newPersonHandle()],
+  );
+}

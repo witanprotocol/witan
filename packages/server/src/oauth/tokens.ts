@@ -6,6 +6,7 @@ import type { Pool } from "pg";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { PersonHandle } from "../directory/types.js";
+import { getOrgId } from "../directory/org.js";
 
 /** Milestone 1 serves one organisation. */
 export const OAUTH_SCOPE = "witan";
@@ -121,6 +122,8 @@ export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock
       }
       const sid = claims["sid"];
       if (claims["scope"] !== OAUTH_SCOPE || typeof sid !== "string" || !SID.test(sid)) throw new InvalidToken("invalid token");
+      // The token must name this deployment's organisation, not just carry a valid signature.
+      if (claims["org"] !== (await getOrgId(pool))) throw new InvalidToken("invalid token");
       // Sessions are brain-held state: revocation is checked on every request (REQ-SEC-013, 016).
       const { rows } = await pool.query<{
         id: string;
