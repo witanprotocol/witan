@@ -8,6 +8,7 @@ import { runMigrations } from "../db/migrate.js";
 import { hashPassword, newPersonHandle } from "../directory/builtin.js";
 import { ensureOrgId } from "../directory/org.js";
 import type { PersonHandle } from "../directory/types.js";
+import { registerClient } from "../oauth/clients.js";
 
 /** Minimum length when the password is the only factor, counted in Unicode code points (not UTF-16 units). */
 export const MIN_PASSWORD_LENGTH = 15;
@@ -48,6 +49,51 @@ export async function runSetup(pool: Pool, opts: { admin: string; password: stri
   }
 }
 
+/** What stock Claude Code sends: a loopback URL with a port it picks (or the one given to `--callback-port`) and the path /callback. */
+export const CLAUDE_CODE_REDIRECTS = ["http://localhost/callback", "http://127.0.0.1/callback"] as const;
+
+export interface ClientArgs {
+  clientId: string;
+  name: string;
+  redirectUris: string[];
+}
+
+/** Registration-time check: https, or http on a loopback host (a portless loopback entry is the base for any port, ruling #61). */
+function checkRedirect(uri: string): void {
+  let u: URL;
+  try {
+    u = new URL(uri);
+  } catch {
+    throw new SetupRefused(`redirect URI is not a URL: ${uri}`);
+  }
+  const loopback = u.protocol === "http:" && ["localhost", "127.0.0.1"].includes(u.hostname);
+  if (u.protocol !== "https:" && !loopback) throw new SetupRefused(`redirect URI must be https or http on a loopback host: ${uri}`);
+  if (u.username || u.password || u.hash || uri.includes("#")) throw new SetupRefused(`redirect URI must have no userinfo or fragment: ${uri}`);
+}
+
+/** Registers (or replaces) a public client that uses PKCE and no secret. For apps that cannot publish a client ID metadata document. */
+export async function runSetupClient(pool: Pool, c: ClientArgs): Promise<void> {
+  const clientId = c.clientId.trim();
+  if (clientId === "" || /\s/.test(clientId)) throw new SetupRefused("client ID is required and has no spaces");
+  if (clientId.startsWith("https://")) throw new SetupRefused("an https client ID is a client metadata document, not a registered client");
+  if (c.redirectUris.length === 0) throw new SetupRefused("at least one redirect URI is required");
+  c.redirectUris.forEach(checkRedirect);
+  await registerClient(pool, { clientId, name: c.name, redirectUris: c.redirectUris });
+}
+
+export function parseClientArgs(argv: string[]): ClientArgs {
+  const values = (flag: string): string[] =>
+    argv.flatMap((a, i) => (a === flag && argv[i + 1] !== undefined ? [argv[i + 1] as string] : []));
+  const clientId = values("--id")[0];
+  if (!clientId) throw new SetupRefused("usage: witan setup client --id <client_id> [--name <name>] [--redirect <uri>]...");
+  const redirects = values("--redirect");
+  return {
+    clientId,
+    name: values("--name")[0] ?? clientId,
+    redirectUris: redirects.length > 0 ? redirects : [...CLAUDE_CODE_REDIRECTS],
+  };
+}
+
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const c of process.stdin) chunks.push(c as Buffer);
@@ -55,6 +101,19 @@ async function readStdin(): Promise<string> {
 }
 
 async function main(): Promise<void> {
+  if (process.argv[2] === "client") {
+    const args = parseClientArgs(process.argv.slice(3));
+    const cfg = loadConfig(process.env);
+    await runMigrations(cfg);
+    const pool = createPool(cfg);
+    try {
+      await runSetupClient(pool, args);
+      console.log(`client "${args.clientId}" registered with ${args.redirectUris.join(", ")}`);
+    } finally {
+      await pool.end();
+    }
+    return;
+  }
   const i = process.argv.indexOf("--admin");
   const admin = i >= 0 ? process.argv[i + 1] : undefined;
   if (!admin) throw new SetupRefused("usage: witan setup --admin <username>  (password on stdin)");
