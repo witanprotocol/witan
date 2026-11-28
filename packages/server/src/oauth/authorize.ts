@@ -106,6 +106,8 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     const { client, redirectUri } = r.v;
     const csrf = issueCsrf(reply);
     const nonce = newSecret();
+    // Expired rows can never be redeemed (the redeeming update requires expires_at > now), so they are pruned as new ones arrive.
+    await pool.query("delete from oauth_consents where expires_at <= $1", [clock.now()]);
     await pool.query(
       "insert into oauth_consents (nonce_hash, page_session_id, request_hash, expires_at) values ($1, $2, $3, $4)",
       [hashSecret(nonce), session.id, requestHash(r.v), new Date(clock.now().getTime() + CONSENT_LIFETIME_MS)],

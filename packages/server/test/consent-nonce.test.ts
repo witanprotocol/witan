@@ -98,4 +98,18 @@ describe("item 13: consent is a single-use nonce bound to the page session and t
     expect(String(res.headers["location"])).toContain("error=access_denied");
     expect(await codesIssued()).toBe(0);
   });
+
+  it("expired consent rows are pruned, and an expired nonce is refused (fix round 2, item 12)", async () => {
+    const cookie = await signIn(env.app);
+    const stale = await openConsent(env.app, cookie, params());
+    const count = async () => (await db.pool.query("select count(*)::int as n from oauth_consents")).rows[0].n as number;
+    expect(await count()).toBe(1);
+    env.clock.setTo(new Date(Date.now() + 11 * 60_000));
+    const fresh = await openConsent(env.app, cookie, params());
+    expect(await count()).toBe(1);
+    const res = await decide(env.app, cookie, stale);
+    expect(refused(res.statusCode, res.headers["location"])).toBe(true);
+    expect(await codesIssued()).toBe(0);
+    expect(String((await decide(env.app, cookie, fresh)).headers["location"])).toContain("code=");
+  });
 });
