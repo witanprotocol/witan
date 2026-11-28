@@ -130,8 +130,13 @@ export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
     const { refresh_token: token, client_id: clientId } = form;
     await requireOrg();
     if (!token || !clientId) throw new OAuthError("invalid_request", "refresh_token and client_id are required.");
-    const r = await store.rotate(token, clientId, (h) => requireActive(directory, h), presentedMethod);
-    return respond(r.handle, clientId, r.sid, r.refreshToken);
+    return store.rotate(
+      token,
+      clientId,
+      (h) => requireActive(directory, h),
+      presentedMethod,
+      (r) => respond(r.handle, clientId, r.sid, r.refreshToken),
+    );
   }
 
   app.post("/token", async (req, reply) => {

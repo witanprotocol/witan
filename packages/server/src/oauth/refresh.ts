@@ -37,13 +37,15 @@ export interface OAuthStore {
   /**
    * Validates a refresh token and returns its family. Reuse of a rotated token revokes the family.
    * `checkFacts` runs before the token is consumed, so a directory outage leaves it usable.
+   * `prepare` builds the response (org lookup, signing) before the rotation commits: if it throws, the old token stays usable.
    */
-  rotate(
+  rotate<T>(
     token: string,
     clientId: string,
     checkFacts: (handle: PersonHandle) => Promise<void>,
     authMethod: string,
-  ): Promise<{ familyId: string; sid: string; handle: PersonHandle; refreshToken: string }>;
+    prepare: (issued: { handle: PersonHandle; sid: string; refreshToken: string }) => Promise<T>,
+  ): Promise<T>;
   /** Revokes the family a refresh token belongs to, if the client matches. */
   revokeByRefreshToken(token: string, clientId: string): Promise<void>;
 }
@@ -93,7 +95,7 @@ export function createOAuthStore(pool: Pool, clock: Clock): OAuthStore {
     },
     issueRefreshToken,
 
-    async rotate(token, clientId, checkFacts, authMethod) {
+    async rotate(token, clientId, checkFacts, authMethod, prepare) {
       const { rows } = await pool.query<{
         family_id: string;
         client_id: string;
@@ -134,7 +136,7 @@ export function createOAuthStore(pool: Pool, clock: Clock): OAuthStore {
       const sid = token.slice(0, token.indexOf("."));
       const client = await pool.connect();
       let failed = false;
-      let replacement: string | undefined;
+      let prepared: { value: Awaited<ReturnType<typeof prepare>> } | undefined;
       try {
         await client.query("begin");
         const used = await client.query(
@@ -144,11 +146,12 @@ export function createOAuthStore(pool: Pool, clock: Clock): OAuthStore {
           [hashSecret(token), clock.now()],
         );
         if (used.rowCount === 1) {
-          replacement = `${sid}.${newSecret()}`;
+          const replacement = `${sid}.${newSecret()}`;
           await client.query(
             "insert into oauth_refresh_tokens (token_hash, family_id, created_at) values ($1, $2, $3)",
             [hashSecret(replacement), r.family_id, clock.now()],
           );
+          prepared = { value: await prepare({ handle, sid, refreshToken: replacement }) };
         }
         await client.query("commit");
       } catch (e) {
@@ -159,12 +162,12 @@ export function createOAuthStore(pool: Pool, clock: Clock): OAuthStore {
         // A client that failed mid-transaction (possibly a stalled one) is destroyed, not reused.
         client.release(failed);
       }
-      if (replacement === undefined) {
+      if (prepared === undefined) {
         // Lost a race: the token was used (or the family revoked) meanwhile. The revocation is committed before we answer.
         await revokeFamily(r.family_id);
         throw invalid();
       }
-      return { familyId: r.family_id, sid, handle, refreshToken: replacement };
+      return prepared.value;
     },
 
     async revokeByRefreshToken(token, clientId) {

@@ -49,6 +49,19 @@ describe("refresh rotation is atomic (fix round 1, item 14)", () => {
     expect((await refresh(tok.refresh_token)).statusCode).toBe(200);
   });
 
+  it("a failure preparing the signed response leaves the old token usable (fix round 2, item 9)", async () => {
+    const real = env.tokens.issueAccessToken.bind(env.tokens);
+    env.tokens.issueAccessToken = () => Promise.reject(new Error("signing failed"));
+    const res = await refresh(tok.refresh_token);
+    expect(res.statusCode).toBeGreaterThanOrEqual(500);
+    env.tokens.issueAccessToken = real;
+    const { rows } = await db.pool.query<{ used_at: Date | null }>("select used_at from oauth_refresh_tokens");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.used_at).toBeNull();
+    const retry = await refresh(tok.refresh_token);
+    expect(retry.statusCode).toBe(200);
+  });
+
   it("two concurrent uses of one token: at most one wins, the family is revoked before the loser is answered", async () => {
     const results = await Promise.all([refresh(tok.refresh_token), refresh(tok.refresh_token)]);
     const codes = results.map((r) => r.statusCode);
