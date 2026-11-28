@@ -10,17 +10,26 @@ import { esc, page, sendHtml } from "./layout.js";
 export const CSRF_COOKIE = "__Host-witan_csrf";
 const COOKIE_OPTS = { httpOnly: true, secure: true, sameSite: "lax", path: "/" } as const;
 
-/** Only same-origin targets are followed; everything else goes to "/". */
+/** True when `p` is a path that a Location header cannot turn into another origin. */
+function isLocalPath(p: string, base: URL): boolean {
+  if (!p.startsWith("/") || p.startsWith("//") || p.includes("\\")) return false;
+  return new URL(p, base).origin === base.origin;
+}
+
+/** Only same-origin targets are followed; everything else goes to "/". The exact Location value is validated. */
 export function safeReturnTo(raw: unknown, base: URL): string {
   if (typeof raw !== "string" || raw === "" || [...raw].some((c) => c === "\\" || c.charCodeAt(0) < 32)) return "/";
-  if (raw.startsWith("/") && !raw.startsWith("//")) return raw;
-  try {
-    const u = new URL(raw);
-    if (u.origin === base.origin) return `${u.pathname}${u.search}`;
-  } catch {
-    /* not a URL */
+  let candidate = raw;
+  if (!raw.startsWith("/")) {
+    try {
+      const u = new URL(raw);
+      if (u.origin !== base.origin) return "/";
+      candidate = `${u.pathname}${u.search}`;
+    } catch {
+      return "/";
+    }
   }
-  return "/";
+  return isLocalPath(candidate, base) ? candidate : "/";
 }
 
 function sameToken(a: unknown, b: unknown): boolean {
