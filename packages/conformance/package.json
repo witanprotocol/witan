@@ -11,7 +11,7 @@
     "run:local": "vitest run --config vitest.run.config.ts"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
-    "vitest": "^3.0.0"
+    "@types/node": "26.6.11",
+    "vitest": "5.1.2"
   }
 }

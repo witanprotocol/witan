@@ -11,21 +11,21 @@
     "test": "vitest run --passWithNoTests"
   },
   "devDependencies": {
-    "@testcontainers/postgresql": "^12.2.2",
-    "@types/node": "^24.0.0",
-    "@types/pg": "^8.23.1",
-    "testcontainers": "^12.2.2",
-    "tsx": "^4.23.15",
-    "vitest": "^3.0.0"
+    "@testcontainers/postgresql": "12.2.2",
+    "@types/node": "26.6.11",
+    "@types/pg": "8.23.1",
+    "testcontainers": "12.2.2",
+    "tsx": "4.23.15",
+    "vitest": "5.1.2"
   },
   "dependencies": {
-    "@fastify/cookie": "^11.1.5",
-    "@fastify/formbody": "^9.0.2",
+    "@fastify/cookie": "11.1.5",
+    "@fastify/formbody": "9.0.2",
     "@modelcontextprotocol/server": "2.4.0",
-    "@node-rs/argon2": "^2.2.2",
-    "fastify": "^5.12.8",
-    "jose": "^6.2.18",
-    "node-pg-migrate": "^9.0.0",
-    "pg": "^8.23.1"
+    "@node-rs/argon2": "2.2.2",
+    "fastify": "5.12.8",
+    "jose": "6.2.18",
+    "node-pg-migrate": "9.0.0",
+    "pg": "8.23.1"
   }
 }

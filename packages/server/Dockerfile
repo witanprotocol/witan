@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The Witan Authors
 # Build from the repository root: docker build -f packages/server/Dockerfile .
-FROM node:26-slim AS build
+FROM node:26.13.1-slim AS build
 ARG WITAN_TEST_SEAM=0
 ENV WITAN_TEST_SEAM=${WITAN_TEST_SEAM}
 RUN npm install -g pnpm@11.21.0
@@ -18,7 +18,7 @@ RUN pnpm --filter server deploy --prod --legacy /deploy \
  && cp -r /deploy/node_modules /deploy/package.json /out/ \
  && cp -r packages/server/dist packages/server/migrations /out/
 
-FROM node:26-slim
+FROM node:26.13.1-slim
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build /out /app
