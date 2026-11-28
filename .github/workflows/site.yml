@@ -1,0 +1,45 @@
+name: site
+
+# Live deploy to Firebase Hosting on push to main, or by hand.
+#
+# Keyless: the GCP organisation blocks service-account keys, so this job
+# authenticates with Workload Identity Federation (OIDC). The Google side
+# trusts only this repository, the main branch and the `production`
+# environment, so no secret is stored in GitHub.
+#
+# No PR previews: Firebase runs hosting hooks from the PR's firebase.json,
+# so untrusted PR code must never get a deploy credential.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "firebase.json"
+      - ".firebaserc"
+      - ".github/workflows/site.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: site-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+        with:
+          workload_identity_provider: projects/376822129775/locations/global/workloadIdentityPools/github/providers/witan-site
+          service_account: site-deploy@witanprotocol.iam.gserviceaccount.com
+
+      - name: Deploy to Firebase Hosting
+        run: npx -y firebase-tools@15.37.0 deploy --only hosting --project witanprotocol --non-interactive

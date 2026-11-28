@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Witan Protocol · the governed company brain</title>
+<meta name="description" content="Witan is a draft open protocol, and a planned self-hosted server, for the knowledge your team teaches its AI tools. Your access rules decide who can find what.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="wrap">
+
+  <header class="top">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><circle class="seat" cx="20" cy="5" r="2.6"/><circle class="seat" cx="30.6" cy="9.4" r="2.6"/><circle class="seat" cx="35" cy="20" r="2.6"/><circle class="seat" cx="30.6" cy="30.6" r="2.6"/><circle class="seat" cx="20" cy="35" r="2.6"/><circle class="seat" cx="9.4" cy="30.6" r="2.6"/><circle class="seat" cx="5" cy="20" r="2.6"/><circle class="open seat-open" cx="9.4" cy="9.4" r="2.2"/></svg>
+      Witan
+    </div>
+    <nav class="top" aria-label="Sections"><a href="#how">How it works</a><a href="#promises">Rules</a><a href="#for">Who it is for</a><a href="#compare">Compare</a><a href="#status">Status</a></nav>
+  </header>
+
+  <main id="main">
+  <div class="hero">
+    <div class="eyebrow">Witan Protocol · the governed company brain</div>
+    <h1>One company brain your AI tools share. <em>Nobody sees what they are not allowed to see.</em></h1>
+    <p class="sub">Witan is an open protocol, with a self-hosted server in the works, for the knowledge your team teaches its AI tools. It is designed for AI tools that support MCP, such as Claude and ChatGPT, and for agents you build yourself. Your access rules decide who can find what.</p>
+    <div class="actions">
+      <a class="btn primary" href="https://github.com/witanprotocol/witan/tree/main/spec">Read the draft spec</a>
+      <a class="btn secondary" href="https://github.com/witanprotocol/witan/discussions">Ask us on GitHub Discussions</a>
+      <span class="status-chip"><i></i>Design phase. Spec draft v0.1. No server yet.</span>
+    </div>
+  </div>
+
+  <section id="problem"><div class="col">
+    <h2>Every AI tool remembers on its own. None of them knows your access rules.</h2>
+    <div class="prose">
+      <p>Your team uses more than one AI tool. Some use Claude, some use ChatGPT, some use an agent your company built. Each one keeps its own notes. So people explain the same things again and again, and what one tool learns, the others never see.</p>
+      <p>The obvious fix is to share those notes. But a shared memory that ignores who may see what is worse than none. The sales team should not find finance's supplier rates. A new starter should not stumble on salary notes because an agent saved them somewhere convenient.</p>
+      <p>What is missing is one place your AI tools can share, that follows your company's rules about who sees what.</p>
+    </div>
+  </div></section>
+
+  <section id="how">
+    <h2>Write, approve, find. And someone outside the team finds nothing.</h2>
+    <p class="lead">An example at Harbour Lane Studio, a made-up company.</p>
+    <ol class="story">
+      <li class="panel">
+        <div class="step">1 · Write</div>
+        <div class="who"><span class="name">Ben</span><span class="role">Sales</span></div>
+        <p>Asks his AI tool to remember that new wholesale clients get 30-day payment terms, for the Sales team.</p>
+        <div class="card"><span class="k">item</span>Wholesale clients: 30-day payment terms<span class="pill private">private to Ben</span></div>
+        <p class="role">He can use it straight away. Nobody else sees it yet.</p>
+      </li>
+      <li class="panel">
+        <div class="step">2 · Approve</div>
+        <div class="who"><span class="name">Ana</span><span class="role">Steward, Sales</span></div>
+        <p>Ana stewards the Sales team's knowledge: she looks after what the team shares. She opens a small approval page, signs in again, and sees the item with who wrote it, which AI tool wrote it and where it should go. She clicks Approve.</p>
+        <div class="card"><span class="k">approval page</span>Target: Sales<span class="pill ok">approved by Ana</span></div>
+        <p class="role">No AI tool can do this step. An agent asked to approve can only hand back a link.</p>
+      </li>
+      <li class="panel">
+        <div class="step">3 · Find</div>
+        <div class="who"><span class="name">Dev</span><span class="role">Sales</span></div>
+        <p>Asks a different AI tool about wholesale payment terms and gets the item, with its history.</p>
+        <div class="card"><span class="k">result</span>Wholesale clients: 30-day payment terms<span class="k">written by Ben through one tool · approved by Ana</span></div>
+      </li>
+      <li class="panel empty">
+        <div class="step">Outside the team</div>
+        <div class="who"><span class="name">Chloe</span><span class="role">Finance</span></div>
+        <p>Asks the same question.</p>
+        <div class="void">no results</div>
+        <p class="role">No "you are not allowed", no hidden count, no title. To her, the item does not exist.</p>
+      </li>
+    </ol>
+  </section>
+
+  <section id="promises">
+    <h2>Three rules, written into the protocol</h2>
+    <div class="rules">
+      <div class="rule"><h3>One brain for the AI tools you already use.</h3><p>Witan is an MCP server with a plain set of tools any MCP client can call, with sign-in over OAuth and no changes to the client. It is designed for Claude, ChatGPT and your own agents. Agents that know the protocol get richer history and metadata.</p></div>
+      <div class="rule"><h3>Nothing is shared without a human yes.</h3><p>What an agent writes is private to the person who asked for it. It becomes shared only when a steward of that team confirms it on a page outside any agent. Agents can propose. They can never approve. Corrections are new versions, so history is never rewritten.</p></div>
+      <div class="rule"><h3>When in doubt, the answer is no.</h3><p>Every request is checked twice: what the person may see, and what that AI tool has been allowed to read. If a check fails, errors or is uncertain, access is denied. Results are filtered before anything reaches the model. The spec defines leakage and poisoning test cases, and passing all of them is the release gate.</p></div>
+    </div>
+    <p class="limits"><a href="https://github.com/witanprotocol/witan/blob/main/spec/security/threat-model.md">Read the threat model</a> and its <a href="https://github.com/witanprotocol/witan/blob/main/spec/security/threat-model.md#7-residual-risk-v01">known limits</a></p>
+  </section>
+
+  <section id="for">
+    <h2>Who it is for</h2>
+    <p class="lead">What the first version is designed to do. None of it is built yet. See <a href="#status">where we are today</a>.</p>
+    <div class="aud">
+      <div>
+        <div class="tag">Small businesses</div>
+        <h3>Teach your AI once. Everyone's AI knows it. Private stays private.</h3>
+        <ul class="list">
+          <li>Keep the AI subscriptions you already pay for. No new chat app.</li>
+          <li>Built-in users and groups. You do not need an identity provider.</li>
+          <li>You host it yourself with one <code>docker compose up</code>, so your knowledge stays on your own machine or server.</li>
+          <li>Search runs on a local model by default. Item text goes to an AI provider only if you set one up.</li>
+          <li>You decide what becomes shared. Your AI tool suggests, a person approves.</li>
+          <li>Free and open source.</li>
+        </ul>
+        <p class="honest"><b>Today:</b> The first version needs someone comfortable running Docker. A hosted version may come later. It is not promised.</p>
+      </div>
+      <div>
+        <div class="tag">Enterprise IT and security</div>
+        <h3>Governed company knowledge across AI vendors, on your identity provider, failing closed.</h3>
+        <ul class="list">
+          <li>Sign-in with Entra ID through OIDC. You map the brain's scopes to the Entra groups you choose.</li>
+          <li>Group membership is checked live through Microsoft Graph as the brain's 15-minute tokens refresh. Remove someone from a group and their access ends within about 15 minutes. If Graph cannot be reached, access is denied.</li>
+          <li>Two principals on every request: the person and the AI tool. An AI tool never sees more than its person. A newly seen AI tool gets the user's private scope only, until an admin grants more.</li>
+          <li>Provenance on every item: who wrote it, through which agent, who approved it, when, and which sources it cites.</li>
+          <li>Approval needs a fresh sign-in with MFA or a passkey.</li>
+          <li>Erasure that follows the data. Deleting an item removes what was derived from it and its search entries. A personal-data erasure removes a person's private items and pseudonymises them in history.</li>
+          <li>Items are encrypted at rest with keys held outside the database. You can bring your own key or use one we provide.</li>
+          <li>Self-hosted, as containers, with no dependency on one cloud.</li>
+        </ul>
+        <p class="honest"><b>Today:</b> Okta is in the spec but not tested in the first version. SCIM provisioning, token exchange, Purview label mapping and retention policies come later. Sensitivity labels are metadata in the first version, not access rules. Witan has no certifications.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="compare">
+    <h2>Where Witan fits</h2>
+    <p class="lead">Memory products remember for an agent. Witan governs what a company's agents may know. Several of the tools below are further along than we are, and some work well next to Witan.</p>
+    <div class="tablewrap"><table>
+      <caption class="sr">How Witan compares with other kinds of tools</caption>
+      <thead><tr><th>You might compare it with</th><th>What it is</th><th>How Witan differs</th></tr></thead>
+      <tbody>
+        <tr><td>Memory built into one AI app (Claude, ChatGPT, Microsoft 365 Copilot)</td><td>Each vendor's own memory and company knowledge features</td><td>They work inside one vendor's tools and are already set up. Witan is one brain several vendors' tools can share, hosted by you.</td></tr>
+        <tr><td>Enterprise search (for example Glean)</td><td>Permission-aware search over your existing documents and apps</td><td>It indexes what you already have, with many connectors. Witan holds only knowledge people and agents write and approve. Use both.</td></tr>
+        <tr><td>Agent memory layers (for example Mem0, Zep)</td><td>Memory for AI apps and agents, open source or hosted</td><td>They are further along in adoption, SDKs and, for some, certifications. Witan is an open protocol anyone can implement, built around team scopes, human approval outside the agent and public leakage tests.</td></tr>
+        <tr><td>Authorisation engines (OpenFGA, Cedar, OPA)</td><td>Engines that decide permissions</td><td>Not competitors. Witan defines what company knowledge is and how agents may read and write it. An engine like these can sit behind it.</td></tr>
+      </tbody>
+    </table></div>
+    <p class="note">Witan does not connect to SharePoint, Google Drive or Notion, and never copies them. If you want your agents to reach those, use their own MCP servers next to Witan.</p>
+  </section>
+
+  <section id="open">
+    <h2>Open by design, and staying that way</h2>
+    <div class="prose">
+      <ul class="list">
+        <li>The spec, schemas, SDKs, reference server and conformance suite are Apache-2.0. Other documentation is CC-BY-4.0.</li>
+        <li>Contributions use a Developer Certificate of Origin sign-off. No contributor license agreement.</li>
+        <li>Built on existing standards: MCP and its OAuth-based authorization, OpenID AuthZEN, OpenID Connect, W3C PROV and JSON Schema.</li>
+        <li>We intend to move the spec to a neutral home once others adopt it.</li>
+        <li>We will never relicense the open-source parts.</li>
+      </ul>
+      <p><a class="solo" href="https://github.com/witanprotocol/witan/blob/main/CONTRIBUTING.md">Read how to contribute</a></p>
+    </div>
+  </section>
+
+  <section id="status">
+    <h2>Where we are today</h2>
+    <p class="lead">Witan is in the design phase. The spec is a v0.1 draft, open for review. There is no server to run yet.</p>
+    <div class="twocol">
+      <div><h3>What exists today</h3><ul class="list">
+        <li>The v0.1 draft spec: the item model, scopes, the write and approval flow, the MCP tools, retrieval rules, provenance and erasure.</li>
+        <li>The access model, the threat model with its known limits, and the encryption and key design.</li>
+        <li>JSON schemas for every tool, with examples checked against them.</li>
+        <li>Over a hundred leakage, poisoning and sign-in test cases, written out in the spec. They are not runnable yet.</li>
+      </ul></div>
+      <div><h3>What does not exist yet</h3><ul class="list">
+        <li>The reference server.</li>
+        <li>The five-minute quickstart and the demo.</li>
+        <li>The SDKs.</li>
+        <li>The runnable conformance suite.</li>
+        <li>Any hosted service.</li>
+      </ul></div>
+    </div>
+    <div class="prose">
+      <p>Next comes the reference server, built in TypeScript against the test cases, section by section. Nothing is called done until every leakage test passes. The first version is being proven with a design partner before release.</p>
+      <p><a class="solo" href="https://github.com/witanprotocol/witan">Follow the work on GitHub</a></p>
+      <p><b>Want to know when you can try it?</b> <a href="https://github.com/witanprotocol/witan">Watch the repository</a> on GitHub and choose Releases, or follow the <a href="https://github.com/witanprotocol/witan/discussions/categories/announcements">Announcements</a> category in GitHub Discussions. We post there when the server is ready to run. No form, no mailing list.</p>
+    </div>
+  </section>
+
+  <section id="name"><div class="name-story">
+    <svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><circle class="seat" cx="20" cy="5" r="2.6"/><circle class="seat" cx="30.6" cy="9.4" r="2.6"/><circle class="seat" cx="35" cy="20" r="2.6"/><circle class="seat" cx="30.6" cy="30.6" r="2.6"/><circle class="seat" cx="20" cy="35" r="2.6"/><circle class="seat" cx="9.4" cy="30.6" r="2.6"/><circle class="seat" cx="5" cy="20" r="2.6"/><circle class="open" cx="9.4" cy="9.4" r="2.2"/></svg>
+    <div>
+      <p>A witan was the council of wise people who advised Anglo-Saxon kings. Witan gives your AI tools counsel only from knowledge your company has approved.</p>
+      <p class="small">The word shares a root with the Dutch <i>weten</i> and German <i>wissen</i>: to know. Say it WIT-un.</p>
+    </div>
+  </div></section>
+
+  </main>
+
+  <footer id="contact">
+    <div class="closing">Your AI tools. One company brain. Your access rules.</div>
+    <div class="fcols">
+      <div><p class="fh">Protocol</p><ul><li><a href="https://github.com/witanprotocol/witan/tree/main/spec">Spec</a></li><li><a href="https://github.com/witanprotocol/witan/tree/main/schemas">Schemas</a></li><li><a href="https://github.com/witanprotocol/witan/blob/main/spec/security/threat-model.md">Threat model</a></li><li><a href="https://github.com/witanprotocol/witan/blob/main/spec/security/access-model.md#51-known-limits-v01">Known limits</a></li><li><a href="https://github.com/witanprotocol/witan/blob/main/spec/open-issues.md">Open issues</a></li></ul></div>
+      <div><p class="fh">Project</p><ul><li><a href="https://github.com/witanprotocol/witan">GitHub</a></li><li><a href="https://github.com/witanprotocol/witan/blob/main/CONTRIBUTING.md">Contributing</a></li><li><a href="https://github.com/witanprotocol/witan/blob/main/docs/licensing.md">Licensing</a></li></ul></div>
+      <div><p class="fh">Contact</p><ul><li><a href="https://github.com/witanprotocol/witan/discussions">GitHub Discussions</a></li><li><a href="https://github.com/witanprotocol/witan/discussions/categories/announcements">Announcements</a></li></ul></div>
+    </div>
+    <p class="fine">Witan Protocol is an open specification. Spec, schemas and code Apache-2.0. Other documentation CC-BY-4.0. Copyright 2026 The Witan Authors.</p>
+  </footer>
+</div>
+</body>
+</html>
