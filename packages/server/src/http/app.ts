@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import Fastify, { type FastifyInstance } from "fastify";
+import type { Pool } from "pg";
+import type { Config } from "../config.js";
+import { registerHealth } from "./health.js";
+
+export interface AppDeps {
+  cfg: Config;
+  pool: Pool;
+}
+
+/** Postgres connection-level failures: the request cannot be answered, so 503 and no body content. */
+export function isDbUnavailable(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const e = err as { code?: unknown; message?: unknown };
+  const code = typeof e.code === "string" ? e.code : "";
+  return (
+    code.startsWith("08") ||
+    code === "57P01" ||
+    code === "57P02" ||
+    code === "57P03" ||
+    ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EPIPE"].includes(code) ||
+    (typeof e.message === "string" &&
+      /Connection terminated|timeout exceeded when trying to connect|Client has encountered a connection error/.test(
+        e.message,
+      ))
+  );
+}
+
+export function buildApp(deps: AppDeps): FastifyInstance {
+  const app = Fastify({ logger: false, trustProxy: true });
+  // Fail closed: an unhandled error never leaks detail; a database outage is 503.
+  app.setErrorHandler((err, _req, reply) => {
+    if (isDbUnavailable(err)) return reply.code(503).send({ error: "unavailable" });
+    const status =
+      typeof (err as { statusCode?: unknown }).statusCode === "number"
+        ? (err as { statusCode: number }).statusCode
+        : 500;
+    return reply.code(status >= 400 && status < 500 ? status : 500).send({ error: status < 500 ? "bad_request" : "internal" });
+  });
+  registerHealth(app, deps.pool);
+  return app;
+}

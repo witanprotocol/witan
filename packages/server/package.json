@@ -5,12 +5,25 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests"
   },
   "devDependencies": {
+    "@testcontainers/postgresql": "^12.2.2",
     "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
+    "testcontainers": "^12.2.2",
+    "tsx": "^4.23.15",
     "vitest": "^3.0.0"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/formbody": "^9.0.2",
+    "@node-rs/argon2": "^2.2.2",
+    "fastify": "^5.12.8",
+    "node-pg-migrate": "^9.0.0",
+    "pg": "^8.23.1"
   }
 }

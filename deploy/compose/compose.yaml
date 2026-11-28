@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Witan Authors
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: witan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-witan-local-dev}
+      POSTGRES_DB: witan
+    volumes:
+      - witan-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U witan -d witan"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  witan:
+    build:
+      context: ../..
+      dockerfile: packages/server/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://witan:${POSTGRES_PASSWORD:-witan-local-dev}@db:5432/witan
+      WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-http://localhost:3000}
+    ports:
+      - "${WITAN_PORT:-3000}:3000"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - witan
+    environment:
+      WITAN_HOSTNAME: ${WITAN_HOSTNAME:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  # Optional "just try it" route: a public HTTPS name through Cloudflare Tunnel.
+  # The tunnel provider carries the traffic. Start with: docker compose --profile tunnel up
+  tunnel:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - witan
+
+volumes:
+  witan-db:
+  caddy-data:
+  caddy-config:

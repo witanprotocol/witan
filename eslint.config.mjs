@@ -8,4 +8,5 @@ export default tseslint.config(
   { languageOptions: { globals: { process: "readonly", console: "readonly" } } },
   js.configs.recommended,
   ...tseslint.configs.recommended,
+  { rules: { "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }] } },
 );

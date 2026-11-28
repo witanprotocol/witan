@@ -32,3 +32,18 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version-file: .nvmrc }
       - run: node scripts/check-spdx.mjs
+  compose-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose -f deploy/compose/compose.yaml up -d --build db witan
+      - name: healthz answers 200 within 60 s
+        run: |
+          for i in $(seq 1 30); do
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/healthz)" = "200" ]; then exit 0; fi
+            sleep 2
+          done
+          docker compose -f deploy/compose/compose.yaml logs witan
+          exit 1
+      - if: always()
+        run: docker compose -f deploy/compose/compose.yaml down -v
