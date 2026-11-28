@@ -79,6 +79,7 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
 
     async revokeSessionsFor(handle) {
       const db = await pool.connect();
+      let failed = false;
       try {
         await db.query("begin");
         await db.query(
@@ -89,10 +90,12 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
         for (const fn of revokers) await fn(handle, db);
         await db.query("commit");
       } catch (e) {
+        failed = true;
         await db.query("rollback").catch(() => undefined);
         throw e;
       } finally {
-        db.release();
+        // A client that failed mid-transaction (possibly a stalled one) is destroyed, not reused.
+        db.release(failed);
       }
     },
 
