@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import type { OffsetClock } from "../clock.js";
 import { hashPassword, newPersonHandle } from "../directory/builtin.js";
+import { ensureOrgId } from "../directory/org.js";
 import { registerClient } from "../oauth/clients.js";
 
 export class SeamRefused extends Error {}
@@ -75,6 +76,7 @@ export function registerTestSeam(
           await client.query("insert into group_members (group_id, person_id) values ($1, $2)", [gid, personId]);
         }
       }
+      await ensureOrgId(client);
       await client.query("commit");
     } catch (e) {
       await client.query("rollback").catch(() => undefined);

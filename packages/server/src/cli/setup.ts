@@ -6,6 +6,7 @@ import { loadConfig } from "../config.js";
 import { createPool } from "../db/pool.js";
 import { runMigrations } from "../db/migrate.js";
 import { hashPassword, newPersonHandle } from "../directory/builtin.js";
+import { ensureOrgId } from "../directory/org.js";
 import type { PersonHandle } from "../directory/types.js";
 
 /** Minimum length when the password is the only factor, counted in Unicode code points (not UTF-16 units). */
@@ -27,6 +28,7 @@ export async function runSetup(pool: Pool, opts: { admin: string; password: stri
     await client.query("select pg_advisory_xact_lock($1)", [SETUP_LOCK]);
     const existing = await client.query("select 1 from users limit 1");
     if (existing.rowCount !== 0) throw new SetupRefused("setup refused: a user already exists");
+    await ensureOrgId(client);
     const handle = newPersonHandle();
     const person = await client.query<{ id: string }>(
       "insert into persons (person_handle) values ($1) returning id",

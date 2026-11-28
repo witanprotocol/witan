@@ -8,7 +8,6 @@ import type { Config } from "../config.js";
 import type { PersonHandle } from "../directory/types.js";
 
 /** Milestone 1 serves one organisation. */
-export const ORG_ID = "org_default";
 export const OAUTH_SCOPE = "witan";
 
 export const issuerOf = (cfg: Config): string => cfg.publicBaseUrl.origin;

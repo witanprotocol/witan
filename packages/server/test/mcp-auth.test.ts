@@ -84,7 +84,7 @@ describe("MCP endpoint behind the token check", () => {
       handle: "ph_x" as never,
       clientId: "test-client",
       sid: "A".repeat(43),
-      orgId: "org_default",
+      orgId: "an-org-id",
     });
     const none = await post(INIT);
     const res = await post(INIT, other);
@@ -97,7 +97,7 @@ describe("MCP endpoint behind the token check", () => {
   it("TC-AUTH-003: a token for another audience or signed by another key gives 401 and an identical body", async () => {
     const { privateKey } = await generateKeyPair("ES256");
     const now = Math.floor(Date.now() / 1000);
-    const wrongAud = await new SignJWT({ client_id: "test-client", org: "org_default", sid: "x", scope: "witan" })
+    const wrongAud = await new SignJWT({ client_id: "test-client", org: "an-org-id", sid: "x", scope: "witan" })
       .setProtectedHeader({ alg: "ES256", kid: "k", typ: "at+jwt" })
       .setIssuer("http://localhost:3000")
       .setAudience("http://localhost:3000/other")

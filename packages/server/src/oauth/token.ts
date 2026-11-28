@@ -8,7 +8,8 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { hashSecret, OAuthError, type OAuthStore } from "./refresh.js";
-import { InvalidToken, OAUTH_SCOPE, ORG_ID, type TokenService } from "./tokens.js";
+import { getOrgId } from "../directory/org.js";
+import { InvalidToken, OAUTH_SCOPE, type TokenService } from "./tokens.js";
 
 export interface TokenDeps {
   cfg: Config;
@@ -40,7 +41,7 @@ export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
   const { cfg, pool, clock, directory, tokens, store } = deps;
 
   async function respond(handle: PersonHandle, clientId: string, sid: string, refreshToken: string) {
-    const accessToken = await tokens.issueAccessToken({ handle, clientId, sid, orgId: ORG_ID });
+    const accessToken = await tokens.issueAccessToken({ handle, clientId, sid, orgId: await getOrgId(pool) });
     return {
       access_token: accessToken,
       token_type: "Bearer",
