@@ -31,3 +31,19 @@ test("the Postgres image is pinned once, in compose.yaml, which Dependabot track
   }
   assert.match(compose, /^\s+image: pgvector\/pgvector:\d[^\s]*$/m);
 });
+
+test("the app service has a health check on /healthz, so `up --wait` means ready (fix round 3, item 6)", () => {
+  const witan = compose.split(/\n {2}witan:\n/)[1].split(/\n {2}\w+:\n/)[0];
+  assert.match(witan, /^\s+healthcheck:$/m);
+  assert.match(witan, /\/healthz/);
+  // The image has no curl or wget: the check runs node.
+  assert.match(witan, /test:\s*\["CMD", "node"/);
+  assert.match(witan, /start_period:/);
+});
+
+test("every `up` in the persistence script waits for healthy services before setup runs", () => {
+  const script = readFileSync(fileURLToPath(new URL("check-compose-persistence.sh", import.meta.url)), "utf8");
+  const ups = script.split("\n").filter((l) => /\$DC up\b/.test(l));
+  assert.equal(ups.length, 2, "expected the first start and the restart");
+  for (const l of ups) assert.match(l, /--wait\b/, `${l.trim()} must use --wait`);
+});

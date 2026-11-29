@@ -47,7 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: docker compose -f deploy/compose/compose.yaml up -d --build db witan
+      - run: docker compose -f deploy/compose/compose.yaml up -d --build --wait db witan
       - name: healthz answers 200 within 60 s
         run: |
           for i in $(seq 1 30); do
