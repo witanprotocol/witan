@@ -52,4 +52,4 @@ describe("adapter smoke (slice 1)", () => {
   });
 });
 
-authCases(get);
+authCases(get, getHarness);

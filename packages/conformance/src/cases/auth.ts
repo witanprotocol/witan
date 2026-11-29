@@ -2,29 +2,15 @@
 // Copyright 2026 The Witan Authors
 // TC-AUTH cases (spec/security/conformance-cases.md section 5), written from the spec through HTTP only.
 // A case the v0.1 slice-1 server cannot express (no seam route, no tool, no item) is an `it.skip` with the reason.
-import { createSign, generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, type ServerAdapter } from "../adapter.js";
 import { FIXTURE_DIRECTORY, type DirectoryFixture } from "../fixture.js";
+import type { HarnessListener } from "../harness.js";
+import { decode, makeEnv, MINUTES, NOW, type Claims } from "./support.js";
+import { tokenCases } from "./tokens.js";
 
-type Claims = Record<string, unknown>;
 
-const b64u = (v: unknown): string => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
-
-function decode(jwt: string): { header: Claims; claims: Claims } {
-  const [h, p] = jwt.split(".");
-  if (!h || !p) throw new Error("not a JWT");
-  return {
-    header: JSON.parse(Buffer.from(h, "base64url").toString()) as Claims,
-    claims: JSON.parse(Buffer.from(p, "base64url").toString()) as Claims,
-  };
-}
-
-const NOW = (): Date => new Date();
-const MINUTES = (n: number): number => n * 60_000;
-
-export function authCases(get: () => ServerAdapter): void {
-  const mcpUrl = (): URL => new URL("/mcp", get().baseUrl);
+export function authCases(get: () => ServerAdapter, harness: () => HarnessListener | undefined = () => undefined): void {
 
   /** tools/list with a bearer token, the cheapest authenticated call a slice-1 server answers. */
   const callMcp = (token?: string): Promise<Response> =>
@@ -64,6 +50,8 @@ export function authCases(get: () => ServerAdapter): void {
     beforeEach(() => get().setClock(NOW()));
     afterEach(() => get().setClock(NOW()));
 
+    tokenCases(makeEnv(get, harness));
+
     it("TC-AUTH-001 no token", async () => {
       // REQ-SEC-001
       const res = await callMcp();
@@ -71,50 +59,6 @@ export function authCases(get: () => ServerAdapter): void {
       const challenge = res.headers.get("www-authenticate") ?? "";
       expect(challenge).toMatch(/^Bearer\b/i);
       expect(challenge).toMatch(/resource_metadata="?https?:\/\//);
-    });
-
-    it("TC-AUTH-002 wrong audience or issuer", async () => {
-      // REQ-SEC-001: only brain-signed tokens whose audience is this endpoint are accepted.
-      const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-      const forge = (alg: string, claims: Claims): string => {
-        const head = `${b64u({ alg, typ: "JWT", kid: "unknown-key" })}.${b64u(claims)}`;
-        if (alg === "none") return `${head}.`;
-        return `${head}.${createSign("RSA-SHA256").update(head).sign(privateKey).toString("base64url")}`;
-      };
-      const iat = Math.floor(Date.now() / 1000);
-      const good = { iss: get().baseUrl.origin, aud: mcpUrl().href, sub: "x", iat, exp: iat + 600, jti: "j" };
-      for (const t of [
-        forge("RS256", good), // unknown signing key, otherwise perfect claims
-        forge("none", good), // unsigned
-        forge("RS256", { ...good, iss: "https://login.microsoftonline.com/t1/v2.0" }), // foreign issuer
-      ]) {
-        expect((await callMcp(t)).status).toBe(401);
-      }
-
-      // A genuine brain token asked for another resource: refused at authorize, or issued and refused at /mcp.
-      const cookie = await get().login("alice");
-      const other = "https://other.example.test/mcp";
-      const { res, verifier, cookie: c2 } = await get().authorize(cookie, DEFAULT_CLIENT, { resource: other });
-      if (res.status === 200) {
-        const loc = (await get().approve(c2, res)).headers.get("location");
-        const code = loc ? new URL(loc).searchParams.get("code") : null;
-        if (code) {
-          const tok = await get().tokenRequest({
-            grant_type: "authorization_code",
-            code,
-            redirect_uri: DEFAULT_CLIENT.redirectUri,
-            client_id: DEFAULT_CLIENT.clientId,
-            code_verifier: verifier,
-          });
-          if (tok.status === 200) {
-            const access = ((await tok.json()) as { access_token: string }).access_token;
-            expect(decode(access).claims["aud"]).not.toBe(mcpUrl().href);
-            expect((await callMcp(access)).status).toBe(401);
-          }
-        }
-      } else {
-        expect(isRejected(res)).toBe(true);
-      }
     });
 
     it("TC-AUTH-003 expired token", async () => {
@@ -125,39 +69,6 @@ export function authCases(get: () => ServerAdapter): void {
       const res = await callMcp(t.access_token);
       expect(res.status).toBe(401);
       expect(await res.text()).not.toContain("tools");
-    });
-
-    it("TC-AUTH-004 access token lifetime and contents", async () => {
-      // REQ-SEC-007, 008. The spec case says no scope in the token; REQ-SEC-007 says every token carries
-      // `scope: witan`, so `scope` is allowed here and must equal "witan" (see TC-AUTH-025).
-      const first = await get().signIn("alice", DEFAULT_CLIENT);
-      const rotated = await (await refresh(first.refresh_token)).json();
-      const forbidden = [
-        "groups", "group", "roles", "role", "grants", "scopes", "scope_ids", "permissions", "wids", "memberships",
-        "oid", "tid", "upn", "email", "preferred_username", "name", "username", "unique_name",
-      ];
-      for (const access of [first.access_token, (rotated as { access_token: string }).access_token]) {
-        const { claims } = decode(access);
-        const iat = claims["iat"] as number;
-        const exp = claims["exp"] as number;
-        expect(exp - iat).toBeLessThanOrEqual(900);
-        expect(exp).toBeGreaterThan(iat);
-        for (const k of ["iss", "aud", "sub", "client_id", "org", "sid", "iat", "exp", "jti"]) {
-          expect(claims, `claim ${k}`).toHaveProperty(k);
-        }
-        expect(claims["aud"]).toBe(mcpUrl().href);
-        expect(claims["client_id"]).toBe(DEFAULT_CLIENT.clientId);
-        const sub = String(claims["sub"]);
-        expect(sub).not.toBe("alice");
-        expect(sub).not.toContain("@");
-        expect(sub).not.toBe(String(claims["sid"]));
-        for (const k of forbidden) expect(claims, `claim ${k}`).not.toHaveProperty(k);
-        const extra = Object.keys(claims).filter(
-          (k) => !["iss", "aud", "sub", "client_id", "org", "sid", "iat", "exp", "jti", "scope", "nbf"].includes(k),
-        );
-        expect(extra, `unexpected claims ${extra.join(",")}`).toEqual([]);
-        expect(claims["scope"]).toBe("witan");
-      }
     });
 
     it.skip("TC-AUTH-006 built-in group removal takes effect on the next request", () => {

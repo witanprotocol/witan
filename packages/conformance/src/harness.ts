@@ -83,6 +83,11 @@ export class HarnessListener {
     return `https://localhost:${this.httpsPort}`;
   }
 
+  /** The URL of this listener as the server under test must name it (the exempted harness host name). */
+  serverUrl(path = "", scheme: "http" | "https" = "https"): string {
+    return `${scheme}://${this.host}:${scheme === "https" ? this.httpsPort : this.httpPort}${path}`;
+  }
+
   serve(path: string, r: Served): void {
     this.routes.set(path, r);
   }
