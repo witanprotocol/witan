@@ -73,3 +73,11 @@ export function makeEnv(get: () => ServerAdapter, harness: () => HarnessListener
     },
   };
 }
+
+/**
+ * A case for a requirement the server does not build yet. It FAILS with this reason (never skips), and the name
+ * sits in expected-failures.txt until the requirement is built, so the report shows what is outstanding.
+ */
+export function notBuilt(requirement: string): never {
+  throw new Error(`not built yet: ${requirement}`);
+}

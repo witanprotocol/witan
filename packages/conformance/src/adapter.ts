@@ -38,7 +38,7 @@ export interface ServerAdapter {
     client: TestClient,
     overrides?: Record<string, string | null>,
   ): Promise<{ res: Response; verifier: string; cookie: string }>;
-  approve(cookie: string, consent: Response): Promise<Response>;
+  approve(cookie: string, consent: Response, decision?: "approve" | "deny"): Promise<Response>;
   tokenRequest(params: Record<string, string>): Promise<Response>;
   request(path: string, init?: RequestInit): Promise<Response>;
   setClock(at: Date): Promise<void>;
@@ -245,11 +245,11 @@ export class HttpAdapter implements ServerAdapter {
   }
 
   /** Approves the consent page returned by `authorize` and returns the redirect it produced. */
-  async approve(cookie: string, consent: Response): Promise<Response> {
+  async approve(cookie: string, consent: Response, decision: "approve" | "deny" = "approve"): Promise<Response> {
     return this.send("/authorize", {
       method: "POST",
       headers: { ...FORM, cookie },
-      body: new URLSearchParams({ ...hidden(await consent.text()), decision: "approve" }),
+      body: new URLSearchParams({ ...hidden(await consent.text()), decision }),
     });
   }
 

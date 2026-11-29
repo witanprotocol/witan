@@ -8,6 +8,7 @@ import { FIXTURE_DIRECTORY, type DirectoryFixture } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
 import { decode, makeEnv, MINUTES, NOW, type Claims } from "./support.js";
 import { cimdCases } from "./cimd.js";
+import { oauthCases } from "./oauth.js";
 import { sessionCases } from "./session.js";
 import { tokenCases } from "./tokens.js";
 
@@ -36,15 +37,6 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       client_id: DEFAULT_CLIENT.clientId,
     });
 
-  /** A rejected authorization request: an HTTP error, or a redirect that carries `error` and never a code. */
-  const isRejected = (res: Response): boolean => {
-    if (res.status >= 400) return true;
-    const loc = res.headers.get("location");
-    if (!loc) return false;
-    const u = new URL(loc, "http://x");
-    return u.searchParams.has("error") && !u.searchParams.has("code");
-  };
-
   const reseed = (f: DirectoryFixture = FIXTURE_DIRECTORY): Promise<void> => get().seedDirectory(f);
 
   describe("TC-AUTH", () => {
@@ -56,6 +48,7 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
     tokenCases(env);
     cimdCases(env);
     sessionCases(env, () => reseed());
+    oauthCases(env, () => reseed());
 
     it("TC-AUTH-001 no token", async () => {
       // REQ-SEC-001
@@ -112,69 +105,6 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       });
       expect(res.status).toBeGreaterThanOrEqual(400);
       expect(res.status).not.toBe(201);
-    });
-
-    it("TC-AUTH-017 metadata and PKCE", async () => {
-      // REQ-SEC-003, 005
-      const meta = await asMetadata();
-      expect(meta["client_id_metadata_document_supported"]).toBe(true);
-      expect(meta["token_endpoint_auth_methods_supported"]).toEqual(expect.arrayContaining(["none"]));
-      expect(meta["code_challenge_methods_supported"]).toEqual(["S256"]);
-      expect(meta["authorization_response_iss_parameter_supported"]).toBe(true);
-
-      const cookie = await get().login("alice");
-      const noPkce = await get().authorize(cookie, DEFAULT_CLIENT, { code_challenge: null, code_challenge_method: null });
-      expect(isRejected(noPkce.res)).toBe(true);
-      const plain = await get().authorize(cookie, DEFAULT_CLIENT, { code_challenge_method: "plain" });
-      expect(isRejected(plain.res)).toBe(true);
-      const noMethod = await get().authorize(cookie, DEFAULT_CLIENT, { code_challenge_method: null });
-      expect(isRejected(noMethod.res)).toBe(true);
-
-      // A good request returns `iss` on the authorization response.
-      const { res, cookie: c2 } = await get().authorize(cookie, DEFAULT_CLIENT);
-      expect(res.status).toBe(200);
-      const decided = await get().approve(c2, res);
-      const loc = new URL(decided.headers.get("location") ?? "http://x");
-      expect(loc.searchParams.get("code")).toBeTruthy();
-      expect(loc.searchParams.get("iss")).toBe(meta["issuer"]);
-    });
-
-    it.skip("TC-AUTH-017 private_key_jwt is advertised", () => {
-      // REQ-SEC-003. Known skip: private_key_jwt not built yet, decision #62. The server no longer advertises it.
-    });
-
-    it("TC-AUTH-018 no tokens without a human", async () => {
-      // REQ-PRIN-014
-      const meta = await asMetadata();
-      expect(meta["grant_types_supported"]).not.toContain("client_credentials");
-      for (const extra of [
-        {} as Record<string, string>,
-        { client_secret: "conformance-secret" },
-        { scope: "witan" },
-      ]) {
-        const res = await get().tokenRequest({
-          grant_type: "client_credentials",
-          client_id: DEFAULT_CLIENT.clientId,
-          ...extra,
-        });
-        expect(res.status).toBeGreaterThanOrEqual(400);
-        expect(await res.text()).not.toContain("access_token");
-      }
-      const basic = await get().request("/token", {
-        method: "POST",
-        headers: {
-          "content-type": "application/x-www-form-urlencoded",
-          authorization: `Basic ${Buffer.from(`${DEFAULT_CLIENT.clientId}:conformance-secret`).toString("base64")}`,
-        },
-        body: new URLSearchParams({ grant_type: "client_credentials" }),
-      });
-      expect(basic.status).toBeGreaterThanOrEqual(400);
-      expect(await basic.text()).not.toContain("access_token");
-    });
-
-    it.skip("TC-AUTH-021 client self-description does not change the agent", () => {
-      // REQ-PRIN-010. Skipped: needs the agent registry fixture (newbie), items and brain_get, none of which a
-      // slice-1 server has; the test client is a single pre-registered client.
     });
 
     it("TC-AUTH-023 sign-out revokes at once", async () => {
