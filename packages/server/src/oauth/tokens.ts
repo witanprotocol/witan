@@ -27,6 +27,8 @@ export interface TokenContext {
 }
 
 export interface TokenService {
+  /** Loads the signing keys now, so a later `issueAccessToken` needs no database connection. */
+  warm(): Promise<void>;
   issueAccessToken(ctx: { handle: PersonHandle; clientId: string; sid: string; orgId: string }): Promise<string>;
   /** Throws InvalidToken on any failure; database errors propagate (the caller answers 503). */
   verifyAccessToken(token: string): Promise<TokenContext>;
@@ -82,6 +84,10 @@ export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock
   };
 
   return {
+    async warm() {
+      await getKeys();
+    },
+
     async issueAccessToken(ctx) {
       const k = await getKeys();
       const iat = Math.floor(clock.now().getTime() / 1000);

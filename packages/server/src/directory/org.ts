@@ -11,11 +11,18 @@ export async function ensureOrgId(db: Db): Promise<string> {
   return getOrgId(db);
 }
 
-/** The organisation identifier carried in the `org` token claim. Throws if first-run setup has not happened. */
+/** No org row: first-run setup has not happened. Distinct from a query failure, which propagates as itself. */
+export class OrgNotInitialised extends Error {
+  constructor() {
+    super("organisation not initialised: run first-run setup");
+  }
+}
+
+/** The organisation identifier carried in the `org` token claim. Throws OrgNotInitialised if setup has not happened. */
 export async function getOrgId(db: Db): Promise<string> {
   const { rows } = await db.query<{ org_id: string }>("select org_id from org");
   const id = rows[0]?.org_id;
-  if (!id) throw new Error("organisation not initialised: run first-run setup");
+  if (!id) throw new OrgNotInitialised();
   return id;
 }
 
