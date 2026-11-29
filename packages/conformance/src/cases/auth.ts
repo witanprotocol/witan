@@ -8,6 +8,7 @@ import { FIXTURE_DIRECTORY, type DirectoryFixture } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
 import { decode, makeEnv, MINUTES, NOW, type Claims } from "./support.js";
 import { cimdCases } from "./cimd.js";
+import { sessionCases } from "./session.js";
 import { tokenCases } from "./tokens.js";
 
 
@@ -54,6 +55,7 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
     const env = makeEnv(get, harness);
     tokenCases(env);
     cimdCases(env);
+    sessionCases(env, () => reseed());
 
     it("TC-AUTH-001 no token", async () => {
       // REQ-SEC-001
@@ -80,27 +82,6 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       // removal. Needs a seam route for membership changes and brain_get on F1.
     });
 
-    it("TC-AUTH-010 deleted users are cut off", async () => {
-      // REQ-SEC-009 (deleted variant). Deleting alice is a reseed without her.
-      const t = await get().signIn("alice", DEFAULT_CLIENT);
-      expect((await refresh(t.refresh_token).then((r) => r.status))).toBe(200);
-      const live = await get().signIn("alice", DEFAULT_CLIENT);
-      await reseed({ ...FIXTURE_DIRECTORY, users: FIXTURE_DIRECTORY.users.filter((u) => u.username !== "alice") });
-      try {
-        const res = await refresh(live.refresh_token);
-        expect(res.status).toBeGreaterThanOrEqual(400);
-        expect(await res.text()).not.toContain("access_token");
-        expect((await callMcp(live.access_token)).status).toBe(401);
-      } finally {
-        await reseed();
-      }
-    });
-
-    it.skip("TC-AUTH-010 disabled and revoked users are cut off", () => {
-      // REQ-SEC-009. Skipped: no seam route disables a user or revokes sessions (the Entra "revoke sign-in
-      // sessions" variant is out of scope for the built-in directory).
-    });
-
     it("TC-AUTH-012 refresh token rotation and reuse detection", async () => {
       // REQ-SEC-015
       const t = await get().signIn("alice", DEFAULT_CLIENT);
@@ -118,10 +99,6 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       const after = await refresh(t2.refresh_token);
       expect(after.status).toBeGreaterThanOrEqual(400);
       expect(await after.text()).not.toContain("access_token");
-    });
-
-    it.skip("TC-AUTH-012 refresh tokens, codes and session ids are stored only as hashes", () => {
-      // REQ-SEC-015. Skipped: needs the inspection hook or a store dump; the seam has neither.
     });
 
     it("TC-AUTH-015 dynamic registration is off by default", async () => {
@@ -195,30 +172,6 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       expect(await basic.text()).not.toContain("access_token");
     });
 
-    it("TC-AUTH-019 identity is not the account name", async () => {
-      // REQ-PRIN-003, 004. The built-in directory has no email field, so the case is run on the username:
-      // alice is deleted, a new user takes the same username, and must get a new person handle.
-      const before = decode((await get().signIn("alice", DEFAULT_CLIENT)).access_token).claims["sub"];
-      await reseed({ ...FIXTURE_DIRECTORY, users: FIXTURE_DIRECTORY.users.filter((u) => u.username !== "alice") });
-      try {
-        await reseed(FIXTURE_DIRECTORY);
-        const after = decode((await get().signIn("alice", DEFAULT_CLIENT)).access_token).claims["sub"];
-        expect(typeof after).toBe("string");
-        expect(after).not.toBe(before);
-        expect(after).not.toBe("alice");
-      } finally {
-        await reseed();
-      }
-      // Two users never share a handle.
-      const bob = decode((await get().signIn("bob", DEFAULT_CLIENT)).access_token).claims["sub"];
-      const alice = decode((await get().signIn("alice", DEFAULT_CLIENT)).access_token).claims["sub"];
-      expect(bob).not.toBe(alice);
-    });
-
-    it.skip("TC-AUTH-019 changing a directory email does not change access or handle", () => {
-      // REQ-PRIN-003, 004. Skipped: the built-in directory seed has no email or UPN, and no seam route edits a user.
-    });
-
     it.skip("TC-AUTH-021 client self-description does not change the agent", () => {
       // REQ-PRIN-010. Skipped: needs the agent registry fixture (newbie), items and brain_get, none of which a
       // slice-1 server has; the test client is a single pre-registered client.
@@ -233,26 +186,6 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       expect((await callMcp(tokens.access_token)).status).toBe(401);
       // The refresh token of that session is dead too.
       expect((await refresh(tokens.refresh_token)).status).toBeGreaterThanOrEqual(400);
-    });
-
-    it("TC-AUTH-024 absolute session lifetime", async () => {
-      // REQ-SEC-015: default 24 hours.
-      const t0 = Date.now();
-      const { tokens, cookie } = await get().signInKeepingSession("alice", DEFAULT_CLIENT);
-      await get().setClock(new Date(t0 + MINUTES(60)));
-      const r1 = await refresh(tokens.refresh_token);
-      expect(r1.status, "refresh inside the lifetime").toBe(200);
-      const next = ((await r1.json()) as { refresh_token: string }).refresh_token;
-
-      await get().setClock(new Date(t0 + MINUTES(24 * 60 + 1)));
-      const late = await refresh(next);
-      expect(late.status).toBeGreaterThanOrEqual(400);
-      expect(await late.text()).not.toContain("access_token");
-
-      // The human is sent to sign in again: the old page session no longer authorizes.
-      const { res } = await get().authorize(cookie, DEFAULT_CLIENT);
-      expect(res.status).not.toBe(200);
-      expect(res.headers.get("location") ?? "").toContain("/signin");
     });
 
     it("TC-AUTH-025 one fixed OAuth scope", async () => {
