@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Witan Authors
+# Builds the TEST image (WITAN_TEST_SEAM=1), starts it with Postgres, runs the conformance suite against it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+PG_IMAGE="$(sed -n 's/^ *image: \(pgvector\/pgvector:[^ ]*\)$/\1/p' deploy/compose/compose.yaml)" # the single pin Dependabot tracks
+
+IMG=witan-conformance
+NET=witan-conformance-net
+PG=witan-conformance-db
+APP=witan-conformance-app
+PORT="${CONFORMANCE_PORT:-3100}"
+
+cleanup() {
+  docker rm -f "$APP" "$PG" >/dev/null 2>&1 || true
+  docker network rm "$NET" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+cleanup
+
+docker build -q -f packages/server/Dockerfile --build-arg WITAN_TEST_SEAM=1 -t "$IMG" .
+docker network create "$NET" >/dev/null
+docker run -d --name "$PG" --network "$NET" -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
+  "$PG_IMAGE" >/dev/null
+for _ in $(seq 1 30); do
+  if docker exec "$PG" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+
+docker run -d --name "$APP" --network "$NET" -p "$PORT:3000" \
+  -e DATABASE_URL=postgres://witan:conf@"$PG":5432/witan \
+  -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" \
+  -e WITAN_ENV=test \
+  "$IMG" node dist/test-seam/main.js >/dev/null
+
+up=0
+for _ in $(seq 1 40); do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT/healthz")" = "200" ]; then up=1; break; fi
+  sleep 2
+done
+if [ "$up" != 1 ]; then
+  docker logs "$APP" >&2
+  echo "test image did not become healthy" >&2
+  exit 1
+fi
+
+WITAN_CONFORMANCE_URL="http://localhost:$PORT" pnpm --filter conformance run:local

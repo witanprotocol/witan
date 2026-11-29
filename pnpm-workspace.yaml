@@ -1,0 +1,10 @@
+packages:
+  - "packages/*"
+allowBuilds:
+  esbuild: true
+  cpu-features: false
+  protobufjs: false
+  ssh2: false
+overrides:
+  # GHSA-g3hv-75wg-m249 and the glob advisory: node-pg-migrate 9.0.0 pins glob ~13; remove once it moves to glob >= 14.0.2.
+  node-pg-migrate>glob: 14.0.6

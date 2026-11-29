@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Licence Apache-2.0; every source file starts with `// SPDX-License-Identifier: Apache-2.0` and `// Copyright 2026 The Witan Authors`.
-- Every commit is signed off (`git commit -s`) with the committer's own identity. Agents never sign off for the user.
+- Agents never sign off commits. The user squash-merges every PR with a Signed-off-by line (decision #56).
 - Access tokens live at most 15 minutes (REQ-SEC-008). The one OAuth scope value is `witan` (REQ-SEC-058, REQ-TOOL-010).
 - PKCE S256 required; redirect URIs matched exactly; dynamic client registration off by default (REQ-SEC-004, 005).
 - Passwords hashed with Argon2id (REQ-SEC-017).

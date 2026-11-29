@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import { randomBytes } from "node:crypto";
+import { Algorithm, hash, verify } from "@node-rs/argon2";
+import type { Pool } from "pg";
+import type { Directory, DirectoryFacts, PersonHandle } from "./types.js";
+
+const B32 = "abcdefghijklmnopqrstuvwxyz234567";
+
+/** RFC 4648 base32 (lowercase, no padding) of 128 random bits. */
+export function newPersonHandle(): PersonHandle {
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const b of randomBytes(16)) {
+    value = ((value << 8) | b) & 0xffff;
+    bits += 8;
+    while (bits >= 5) {
+      out += B32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += B32[(value << (5 - bits)) & 31];
+  return out as PersonHandle;
+}
+
+export const ARGON2_OPTIONS = { algorithm: Algorithm.Argon2id } as const;
+
+export function hashPassword(password: string): Promise<string> {
+  return hash(password, ARGON2_OPTIONS);
+}
+
+export interface BuiltinDirectoryOptions {
+  /** Injectable for tests; defaults to Argon2 verify. */
+  verify?: (hash: string, password: string) => Promise<boolean>;
+}
+
+export class BuiltinDirectory implements Directory {
+  private readonly verifyFn: (hash: string, password: string) => Promise<boolean>;
+  private dummyHash: Promise<string> | undefined;
+
+  constructor(
+    private readonly pool: Pool,
+    opts: BuiltinDirectoryOptions = {},
+  ) {
+    this.verifyFn = opts.verify ?? ((h, p) => verify(h, p));
+  }
+
+  private dummy(): Promise<string> {
+    this.dummyHash ??= hashPassword(randomBytes(16).toString("hex"));
+    return this.dummyHash;
+  }
+
+  async authenticate(username: string, password: string): Promise<PersonHandle | null> {
+    const { rows } = await this.pool.query<{ person_handle: string; password_hash: string; status: string }>(
+      `select p.person_handle, u.password_hash, u.status
+         from users u join persons p on p.id = u.person_id
+        where lower(u.username) = lower($1)`,
+      [username],
+    );
+    const row = rows[0];
+    // Same work for known and unknown users, so timing does not reveal which usernames exist.
+    const ok = await this.verifyFn(row?.password_hash ?? (await this.dummy()), password).catch(() => false);
+    if (!row || !ok || row.status !== "active") return null;
+    return row.person_handle as PersonHandle;
+  }
+
+  async facts(handle: PersonHandle): Promise<DirectoryFacts> {
+    const { rows } = await this.pool.query<{ status: string; group_ids: string[] | null }>(
+      `select u.status,
+              coalesce((select array_agg(gm.group_id::text order by gm.group_id)
+                          from group_members gm where gm.person_id = p.id), '{}') as group_ids
+         from persons p join users u on u.person_id = p.id
+        where p.person_handle = $1`,
+      [handle],
+    );
+    const row = rows[0];
+    if (!row) return { status: "disabled", groupIds: [] };
+    return { status: row.status === "active" ? "active" : "disabled", groupIds: row.group_ids ?? [] };
+  }
+}

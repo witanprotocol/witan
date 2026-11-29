@@ -1,0 +1,17 @@
+{
+  "name": "conformance",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "run:local": "vitest run --config vitest.run.config.ts"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "vitest": "5.1.2"
+  }
+}

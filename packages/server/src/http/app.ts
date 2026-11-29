@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import Fastify, { type FastifyInstance } from "fastify";
+import type { Pool } from "pg";
+import type { Config } from "../config.js";
+import cookie from "@fastify/cookie";
+import formbody from "@fastify/formbody";
+import type { Sessions } from "../auth/sessions.js";
+import type { Directory } from "../directory/types.js";
+import { systemClock, type Clock } from "../clock.js";
+import { mountMcp } from "../mcp/endpoint.js";
+import { registerAuthorize } from "../oauth/authorize.js";
+import type { CimdDeps } from "../oauth/cimd.js";
+import { registerMetadata } from "../oauth/metadata.js";
+import { createOAuthStore } from "../oauth/refresh.js";
+import { registerToken } from "../oauth/token.js";
+import { createTokenService, type TokenService } from "../oauth/tokens.js";
+import { registerSignin } from "../web/signin.js";
+import { registerHealth } from "./health.js";
+
+export interface AppDeps {
+  cfg: Config;
+  pool: Pool;
+  directory?: Directory;
+  sessions?: Sessions;
+  /** Source of "now" for expiry decisions; the test seam moves it. */
+  clock?: Clock;
+  tokens?: TokenService;
+  /** Overrides for the CIMD fetch (tests only). */
+  cimd?: CimdDeps;
+}
+
+/** Postgres connection-level failures: the request cannot be answered, so 503 and no body content. */
+export function isDbUnavailable(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const e = err as { code?: unknown; message?: unknown };
+  const code = typeof e.code === "string" ? e.code : "";
+  return (
+    code.startsWith("08") ||
+    code === "57P01" ||
+    code === "57P02" ||
+    code === "57P03" ||
+    code === "57014" || // statement_timeout: the server cancelled a stalled statement
+    ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EPIPE"].includes(code) ||
+    (typeof e.message === "string" &&
+      /Query read timeout|Connection terminated|timeout exceeded when trying to connect|Client has encountered a connection error/.test(
+        e.message,
+      ))
+  );
+}
+
+export function buildApp(deps: AppDeps): FastifyInstance {
+  const app = Fastify({ logger: false, trustProxy: true });
+  // Fail closed: an unhandled error never leaks detail; a database outage is 503.
+  app.setErrorHandler((err, _req, reply) => {
+    if (isDbUnavailable(err)) return reply.code(503).send({ error: "unavailable" });
+    const status =
+      typeof (err as { statusCode?: unknown }).statusCode === "number"
+        ? (err as { statusCode: number }).statusCode
+        : 500;
+    return reply.code(status >= 400 && status < 500 ? status : 500).send({ error: status < 500 ? "bad_request" : "internal" });
+  });
+  registerHealth(app, deps.pool);
+  if (deps.directory && deps.sessions) {
+    // Narrowed here so the closures below need no non-null assertions.
+    void app.register(cookie);
+    void app.register(formbody);
+    const { cfg, pool, directory, sessions } = deps;
+    const clock = deps.clock ?? systemClock;
+    const tokens = deps.tokens ?? createTokenService({ cfg, pool, clock });
+    const store = createOAuthStore(pool, clock);
+    // Sign-out and admin revocation end OAuth sessions too (REQ-SEC-016).
+    sessions.addRevoker((handle, db) => store.revokeFamiliesFor(handle, db));
+    sessions.addRevoker(async (handle, db) => {
+      // Outstanding authorization codes die with the sign-out (they are also bound to the page session).
+      await db.query(
+        `update oauth_codes set used_at = coalesce(used_at, $2)
+          where person_id = (select id from persons where person_handle = $1)`,
+        [handle, clock.now()],
+      );
+    });
+    void app.register(async (scope) => {
+      registerSignin(scope, { cfg, directory, sessions });
+      registerMetadata(scope, cfg);
+      registerAuthorize(scope, { cfg, pool, clock, sessions, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
+      registerToken(scope, { cfg, pool, clock, directory, tokens, store });
+      mountMcp(scope, { cfg, tokens, directory, store });
+    });
+  }
+  return app;
+}

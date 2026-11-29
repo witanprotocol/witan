@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Witan Authors
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: witan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-witan-local-dev}
+      POSTGRES_DB: witan
+    volumes:
+      - witan-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U witan -d witan"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  witan:
+    build:
+      context: ../..
+      dockerfile: packages/server/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://witan:${POSTGRES_PASSWORD:-witan-local-dev}@db:5432/witan
+      WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-http://localhost:3000}
+    ports:
+      - "127.0.0.1:${WITAN_PORT:-3000}:3000"
+    # The image has no curl or wget, so the check runs node. `up --wait` returns only when this passes (migrations done, listening).
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  caddy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    depends_on:
+      - witan
+    environment:
+      WITAN_HOSTNAME: ${WITAN_HOSTNAME:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  # Optional "just try it" route: a public HTTPS name through Cloudflare Tunnel.
+  # The tunnel provider carries the traffic. Start with: docker compose --profile tunnel up
+  tunnel:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:2026.11.2
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - witan
+
+volumes:
+  witan-db:
+  caddy-data:
+  caddy-config:
