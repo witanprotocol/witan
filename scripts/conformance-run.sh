@@ -12,12 +12,21 @@ PG=witan-conformance-db
 APP=witan-conformance-app
 PORT="${CONFORMANCE_PORT:-3100}"
 
+# The harness host: a name the server container resolves to this machine. The harness listener (started by the
+# run) is the one host the test build exempts from the SSRF guard; its CA is per run and trusted only for it.
+HARNESS_HOST="${WITAN_TEST_HARNESS_HOST:-host.docker.internal}"
+HARNESS_DIR=""
+HOOK_TOKEN="$(openssl rand -hex 24)"
+
 cleanup() {
   docker rm -f "$APP" "$PG" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
+  [ -z "$HARNESS_DIR" ] || rm -rf "$HARNESS_DIR"
 }
 trap cleanup EXIT
 cleanup
+HARNESS_DIR="$(mktemp -d)"
+bash scripts/harness-ca.sh "$HARNESS_HOST" "$HARNESS_DIR"
 
 docker build -q -f packages/server/Dockerfile --build-arg WITAN_TEST_SEAM=1 -t "$IMG" .
 docker network create "$NET" >/dev/null
@@ -32,6 +41,10 @@ docker run -d --name "$APP" --network "$NET" -p "$PORT:3000" \
   -e DATABASE_URL=postgres://witan:conf@"$PG":5432/witan \
   -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" \
   -e WITAN_ENV=test \
+  --add-host "host.docker.internal:host-gateway" \
+  -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" \
+  -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")" \
+  -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
   "$IMG" node dist/test-seam/main.js >/dev/null
 
 up=0
@@ -45,4 +58,9 @@ if [ "$up" != 1 ]; then
   exit 1
 fi
 
-WITAN_CONFORMANCE_URL="http://localhost:$PORT" pnpm --filter conformance run:local
+WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
+  WITAN_CONFORMANCE_DB_CONTAINER="$PG" \
+  WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" \
+  WITAN_CONFORMANCE_HARNESS_DIR="$HARNESS_DIR" \
+  WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
+  pnpm --filter conformance run:local

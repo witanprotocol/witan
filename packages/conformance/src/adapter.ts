@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import type { DirectoryFixture } from "./fixture.js";
+import { promisify } from "node:util";
+import type { DirectoryFixture, FixtureUser } from "./fixture.js";
+
+const run = promisify(execFile);
 
 export class NotYetImplemented extends Error {}
 
@@ -38,6 +42,19 @@ export interface ServerAdapter {
   tokenRequest(params: Record<string, string>): Promise<Response>;
   request(path: string, init?: RequestInit): Promise<Response>;
   setClock(at: Date): Promise<void>;
+  /** Single changes (the seam routes): each touches one thing and leaves the rest of the directory alone. */
+  addUser(u: FixtureUser): Promise<void>;
+  deleteUser(username: string): Promise<void>;
+  disableUser(username: string): Promise<void>;
+  revokeSessions(username: string): Promise<void>;
+  addMember(group: string, username: string): Promise<void>;
+  removeMember(group: string, username: string): Promise<void>;
+  /** Test build only (REQ-SEC-068): a JWT signed with the server's current key; header parameters pass through. */
+  signToken(header: Record<string, unknown>, claims: Record<string, unknown>): Promise<string>;
+  /** Test build only: every use of the signing hook, allowed or refused. */
+  keyLog(): Promise<unknown[]>;
+  /** A plain-SQL dump of the server's database, for storage checks (TC-AUTH-012). */
+  dbDump(): Promise<string>;
   inspect(itemId: string): Promise<InspectResult>;
 }
 
@@ -78,7 +95,64 @@ export class HttpAdapter implements ServerAdapter {
   constructor(
     readonly baseUrl: URL,
     private readonly passwords: Map<string, string> = new Map(),
+    private readonly opts: { hookToken?: string | undefined } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
   ) {}
+
+  private async seam(path: string, method: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
+    const res = await this.send(path, {
+      method,
+      headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return res;
+  }
+  private async seamOk(path: string, method: string, body?: unknown): Promise<void> {
+    const res = await this.seam(path, method, body);
+    if (res.status !== 204) throw new Error(`${method} ${path} failed: ${res.status}`);
+  }
+  private hookHeaders(): Record<string, string> {
+    return this.opts.hookToken ? { "x-witan-test-hook": this.opts.hookToken } : {};
+  }
+
+  async addUser(u: FixtureUser): Promise<void> {
+    await this.seamOk("/__test/users", "POST", u);
+    this.passwords.set(u.username, u.password);
+  }
+  deleteUser(username: string): Promise<void> {
+    return this.seamOk(`/__test/users/${encodeURIComponent(username)}`, "DELETE");
+  }
+  disableUser(username: string): Promise<void> {
+    return this.seamOk(`/__test/users/${encodeURIComponent(username)}/disable`, "POST");
+  }
+  revokeSessions(username: string): Promise<void> {
+    return this.seamOk(`/__test/users/${encodeURIComponent(username)}/revoke-sessions`, "POST");
+  }
+  addMember(group: string, username: string): Promise<void> {
+    return this.seamOk(`/__test/groups/${encodeURIComponent(group)}/members`, "POST", { username });
+  }
+  removeMember(group: string, username: string): Promise<void> {
+    return this.seamOk(`/__test/groups/${encodeURIComponent(group)}/members/${encodeURIComponent(username)}`, "DELETE");
+  }
+
+  async signToken(header: Record<string, unknown>, claims: Record<string, unknown>): Promise<string> {
+    const res = await this.seam("/__test/sign", "POST", { header, claims }, this.hookHeaders());
+    if (res.status !== 200) throw new Error(`sign hook failed: ${res.status}`);
+    return ((await res.json()) as { token: string }).token;
+  }
+  async keyLog(): Promise<unknown[]> {
+    const res = await this.seam("/__test/key-log", "GET", undefined, this.hookHeaders());
+    if (res.status !== 200) throw new Error(`key-log failed: ${res.status}`);
+    return (await res.json()) as unknown[];
+  }
+
+  async dbDump(): Promise<string> {
+    const c = process.env["WITAN_CONFORMANCE_DB_CONTAINER"];
+    if (!c) throw new Error("dbDump needs WITAN_CONFORMANCE_DB_CONTAINER (the conformance run script sets it)");
+    const { stdout } = await run("docker", ["exec", c, "pg_dump", "-U", "witan", "-d", "witan", "--inserts"], {
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    return stdout;
+  }
 
   private async send(path: string, init: RequestInit & { jar?: Jar } = {}): Promise<Response> {
     const { jar, headers, ...rest } = init;
