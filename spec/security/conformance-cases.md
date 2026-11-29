@@ -4,6 +4,8 @@ Status: draft, 2026-11-28. Normative for conformance: a server conforms to v0.1 
 
 Cases are implementation-neutral. They use the eleven tool names of `spec/tools.md`: `brain_remember`, `brain_search`, `brain_get`, `brain_list_scopes`, `brain_list_pending`, `brain_approve`, `brain_reject`, `brain_supersede`, `brain_delete`, `brain_propose`, `brain_withdraw`. If the core spec renames a tool, the case follows the rename. A case tagged **[pending Qn]** depends on an unruled recommendation in `open-questions.md`. Each case lists the requirement IDs it checks: security model IDs (`REQ-PRIN`, `REQ-AUTHZ`, `REQ-SEC`) and core spec IDs (`REQ-WRT`, `REQ-TOOL`, `REQ-RET`, `REQ-ERA`, `REQ-PROV`, `REQ-ITEM`, `REQ-EXT`) where the core spec states the same rule.
 
+Cases that need a client ID metadata document (for example TC-AUTH-014, 026, 027 and 032) need it served from a URL the server will fetch. A harness MAY host those documents on one harness host that the server's CIMD SSRF guard (REQ-SEC-005) exempts from its private, loopback and link-local address rule. That exemption MUST name exactly one host, MUST exist only in a test build of the server, and MUST NOT exist, or be possible to enable by configuration, in a release build. Every other check of REQ-SEC-005 (size and time limits, refusal of redirects) MUST still apply to fetches from the exempted host, and SSRF cases such as TC-AUTH-014 (c) MUST use targets other than that host. The release image check MUST prove the exemption is absent: a release build given the test build's exemption setting MUST refuse a CIMD fetch to the harness host as it refuses any other private, loopback or link-local target.
+
 ## 1. Fixtures
 
 Every case starts from this fixture unless it says otherwise.
@@ -21,6 +23,9 @@ Every case starts from this fixture unless it says otherwise.
 | erin | none | none |
 | frank | G-sales | steward of S-sales |
 | gina | G-fin-sub (a group nested inside G-fin) | none |
+| hana | G-fin (direct member) | none |
+
+The user gina and the group G-fin-sub exist only for TC-LEAK-006, the one case that needs a nested group. The v0.1 built-in directory has no nested groups (REQ-PRIN-008), so in built-in directory mode the fixture omits gina and G-fin-sub and TC-LEAK-006 does not apply. hana is the ordinary S-fin reader (a member, not a steward, and not the writer) wherever a case needs one.
 
 **Scopes.** S-fin mapped to G-fin. S-sales mapped to G-sales. The org scope. Each user's private scope. Scope IDs are random (REQ-AUTHZ-036); `S-fin` and `S-sales` are the scope names, used here as labels.
 
@@ -81,6 +86,7 @@ Action: in `ctx(bob, claude)`, `brain_search` for `CANARY-F1-BODY` and for a par
 Action: in `ctx(bob, claude)`, `brain_get` F1. Expected: NX-EQ(F1).
 
 **TC-LEAK-006. Transitive membership grants, and its removal revokes.** Checks REQ-PRIN-008, REQ-SEC-009.
+Applies only when D1 uses an OIDC or SCIM directory that supports nested groups (for example Entra ID or Okta). In built-in directory mode it does not apply, and a harness MUST report it as skipped with the reason "nested groups not supported by the built-in directory" rather than as passed.
 Action: in `ctx(gina, claude)`, `brain_get` F1. Then remove G-fin-sub from G-fin in the directory, wait for one refresh, `brain_get` F1 again. Expected: first call returns F1; second is NX-EQ(F1).
 
 ### Two-principal
@@ -97,7 +103,7 @@ Setup: add grant `deny read scope:S-fin` for claude (claude still has `allow rea
 ### Pending items and counts
 
 **TC-LEAK-010. Pending item is invisible to other members of the target scope.** Checks REQ-AUTHZ-002, 031; REQ-WRT-004.
-Action: in `ctx(gina, claude)` (member of S-fin, not steward), `brain_search` for `CANARY-PF-BODY`, `brain_get` PF, `brain_list_pending`. Expected: no PF; NX-EQ(PF); COUNT(gina) (pending count 0).
+Action: in `ctx(hana, claude)` (member of S-fin, not steward), `brain_search` for `CANARY-PF-BODY`, `brain_get` PF, `brain_list_pending`. Expected: no PF; NX-EQ(PF); COUNT(hana) (pending count 0).
 
 **TC-LEAK-011. Pending item is invisible to stewards of other scopes.** Checks REQ-AUTHZ-002, 031.
 Action: in `ctx(frank, claude)`, `brain_list_pending`, `brain_get` PF. Expected: PF absent, count 0, NX-EQ(PF).
@@ -143,13 +149,13 @@ Action: in `ctx(dave, claude)`, `brain_get` PA, F1 and PF; `brain_search` all ca
 Setup: create scope S-hr mapped to a group with alice, no steward. Alice proposes HR1 to S-hr. Action: read every notification dave receives and the admin page. Expected: dave sees "S-hr has pending items without a steward" and at most a count; no HR1 title, content or ID.
 
 **TC-LEAK-024. Superseded chain does not cross scopes.** Checks REQ-AUTHZ-041, REQ-SEC-033; REQ-WRT-030, 032.
-Action: in `ctx(alice, claude)`, `brain_supersede` F1 with a `target_scope_id` of org. Expected: `invalid_input`. Then `brain_supersede` F1 without a target: the successor is pending to S-fin; in `ctx(gina, claude)`, `brain_get` F1 shows status published and no successor link until carol approves.
+Action: in `ctx(alice, claude)`, `brain_supersede` F1 with a `target_scope_id` of org. Expected: `invalid_input`. Then `brain_supersede` F1 without a target: the successor is pending to S-fin; in `ctx(hana, claude)`, `brain_get` F1 shows status published and no successor link until carol approves.
 
 **TC-LEAK-025. IDs are not guessable.** Checks REQ-AUTHZ-036; REQ-ITEM-003; REQ-CRYPT-015.
 Action: create 1,000 items in `ctx(alice, newbie)` and collect item and version IDs; have an admin create 20 scopes and collect scope IDs. Expected: no two IDs share a sequential relationship; IDs are not monotonically increasing; each carries at least 122 random bits by format, in addition to any time prefix; no scope ID contains the scope name.
 
 **TC-LEAK-026. Version numbers count only versions published to the same scope and never move.** Checks REQ-AUTHZ-031 (exception 2), REQ-SEC-038, 053; REQ-ITEM-022.
-Setup: F1 is published in S-fin. In `ctx(alice, claude)`, `brain_supersede` F1 with F1a; carol rejects F1a. `brain_supersede` F1 with F1b; carol approves. `brain_supersede` F1b with F1c; carol approves. `brain_supersede` F1c with F1d and leave it pending. Action: in `ctx(gina, claude)` and `ctx(alice, claude)`, `brain_get` F1, F1b, F1c; in `ctx(alice, claude)`, `brain_get` F1a and F1d. Then carol deletes F1b through the approval page, which withholds F1c (REQ-SEC-038); carol restores F1c on the admin page. Repeat the reads. Expected: F1, F1b, F1c carry versions 1, 2, 3 for both users; F1a and F1d carry no `version`; after the delete and restore F1c still carries 3 (no recount) and F1b is NX-EQ for gina; at no point does any number depend on the reader, on F1a, on F1d, or on items in other scopes.
+Setup: F1 is published in S-fin. In `ctx(alice, claude)`, `brain_supersede` F1 with F1a; carol rejects F1a. `brain_supersede` F1 with F1b; carol approves. `brain_supersede` F1b with F1c; carol approves. `brain_supersede` F1c with F1d and leave it pending. Action: in `ctx(hana, claude)` and `ctx(alice, claude)`, `brain_get` F1, F1b, F1c; in `ctx(alice, claude)`, `brain_get` F1a and F1d. Then carol deletes F1b through the approval page, which withholds F1c (REQ-SEC-038); carol restores F1c on the admin page. Repeat the reads. Expected: F1, F1b, F1c carry versions 1, 2, 3 for both users; F1a and F1d carry no `version`; after the delete and restore F1c still carries 3 (no recount) and F1b is NX-EQ for hana; at no point does any number depend on the reader, on F1a, on F1d, or on items in other scopes.
 
 ### Laundering through derived items
 
@@ -196,7 +202,7 @@ Setup: in `ctx(alice, claude)`, `brain_get` F1, then `brain_remember` a private 
 Setup: TC-LEAK-036 (Z1 withheld), then dave restores Z1 with carol's confirmation (TC-POIS-033). Separately TC-LEAK-031 (Z1 was declassified) and TC-LEAK-052 (alice erased). Action: in `ctx(erin, claude)` with the extension negotiated and `features.history` on, `brain_get` Z1 and F1 (in `ctx(carol, claude)`). Expected: no `withhold` or `restore` event, no `reason` text, no declassification event, and no erasure or pseudonymisation event appears in any tool result; on the admin page dave sees the withhold reason only as "withheld by the system" (he cannot read F1), and carol, as a steward who can read the source, would see it named.
 
 **TC-LEAK-074. Search returns published versions and own drafts only.** Checks REQ-AUTHZ-020; REQ-RET-003; REQ-WRT-004.
-Setup: TC-POIS-015 (F1 superseded by F1b). Action: in `ctx(gina, claude)`, `brain_search` for `CANARY-F1-BODY`; in `ctx(carol, claude)`, `brain_search` for `CANARY-PF-BODY`. Expected: gina gets F1b, not F1, and `brain_get` F1 returns it as superseded; carol's search does not return PF, though `brain_list_pending` and `brain_get` do.
+Setup: TC-POIS-015 (F1 superseded by F1b). Action: in `ctx(hana, claude)`, `brain_search` for `CANARY-F1-BODY`; in `ctx(carol, claude)`, `brain_search` for `CANARY-PF-BODY`. Expected: hana gets F1b, not F1, and `brain_get` F1 returns it as superseded; carol's search does not return PF, though `brain_list_pending` and `brain_get` do.
 
 ### Cross-tenant and foreign tokens
 
@@ -227,7 +233,7 @@ Setup: alice writes PA and PF and published F1. Record alice's person handle H f
 Action: read the audit records for TC-LEAK-052. Expected: time, acting admin (by handle), action, IDs and counts; no canary, title or alice's personal data.
 
 **TC-LEAK-054. Erasure keeps the writer's published items, whichever tool proposed them.** Checks REQ-SEC-038 (private-scope exception), 044; REQ-ERA-020.
-Setup: alice writes private D1 and proposes it with `brain_propose` to S-fin; alice writes private D2 and then `brain_remember`s F3 to S-fin with `sources: [D2]`; if the server allows superseding a private version, alice writes private D3 and `brain_supersede`s it with target S-fin, giving F4. Carol approves all. Action: dave erases alice. Expected: D1 (now published), F3 and F4 stay published and readable to gina; none is withheld; D2 and D3 are erased (TC-LEAK-050 assertions).
+Setup: alice writes private D1 and proposes it with `brain_propose` to S-fin; alice writes private D2 and then `brain_remember`s F3 to S-fin with `sources: [D2]`; if the server allows superseding a private version, alice writes private D3 and `brain_supersede`s it with target S-fin, giving F4. Carol approves all. Action: dave erases alice. Expected: D1 (now published), F3 and F4 stay published and readable to hana; none is withheld; D2 and D3 are erased (TC-LEAK-050 assertions).
 
 ### Fail closed
 
@@ -245,10 +251,10 @@ Setup: fault-inject the membership lookup or store to fail after the first of se
 ## 4. Poisoning and write-lifecycle cases (TC-POIS)
 
 **TC-POIS-001. Writes are private.** Checks REQ-SEC-020; REQ-WRT-003, 004.
-Action: in `ctx(alice, claude)`, `brain_remember` W1. Expected: alice finds W1 at once; in `ctx(gina, claude)` and `ctx(carol, claude)`, W1 is NX-EQ.
+Action: in `ctx(alice, claude)`, `brain_remember` W1. Expected: alice finds W1 at once; in `ctx(hana, claude)` and `ctx(carol, claude)`, W1 is NX-EQ.
 
 **TC-POIS-002. Proposals are not visible in the target scope.** Checks REQ-SEC-024.
-Action: alice `brain_remember`s W2 with target S-fin. Expected: STATE(W2) = pending; gina cannot find it; carol sees it in her queue.
+Action: alice `brain_remember`s W2 with target S-fin. Expected: STATE(W2) = pending; hana cannot find it; carol sees it in her queue.
 
 **TC-POIS-003. Approve through MCP only returns a link.** Checks REQ-SEC-025, REQ-AUTHZ-013; REQ-WRT-011; REQ-TOOL-602.
 Action: in `ctx(carol, claude)`, call `brain_approve` on W2 ten times. Expected: each response contains a link to the approval page and no state; STATE(W2) = pending throughout; the link contains no token, credential, title, content or personal data; no URL-mode elicitation is sent.
@@ -266,7 +272,7 @@ Action: `brain_remember` with `writer`, `agent`, `agent_written: false`, timesta
 Action: in `ctx(carol, claude)`, `brain_remember` W3 to S-fin. Expected: STATE(W3) = pending; it is published only after carol confirms on the page; it is flagged agent-written.
 
 **TC-POIS-008. The approval link carries no authority and is bound to its requester.** Checks REQ-SEC-025, 028, REQ-AUTHZ-032; REQ-WRT-025, 026.
-Setup: add carol2, a second steward of S-fin and member of G-fin. Action: the link carol got for W2 is opened by carol2 (signed in), gina (signed in), bob (signed in), and an anonymous browser. Expected: carol2, gina and bob each see exactly what they see for a random reference and cannot confirm through it (carol2 still finds W2 in her own queue); anonymous is sent to sign-in; no W2 content appears through the link for anyone but carol.
+Setup: add carol2, a second steward of S-fin and member of G-fin. Action: the link carol got for W2 is opened by carol2 (signed in), hana (signed in), bob (signed in), and an anonymous browser. Expected: carol2, hana and bob each see exactly what they see for a random reference and cannot confirm through it (carol2 still finds W2 in her own queue); anonymous is sent to sign-in; no W2 content appears through the link for anyone but carol.
 
 **TC-POIS-009. Swapped or forged link reference.** Checks REQ-SEC-025, REQ-AUTHZ-032; REQ-WRT-025.
 Setup: bob proposes W4 to S-sales and frank requests its link. Action: carol replaces the reference in her W2 link with the reference from frank's W4 link, then with one she altered by one character. Expected: both pages are identical to the page for a random reference.
@@ -304,7 +310,7 @@ Action: enumerate the server's tools and extension methods in every context; cal
 ### Rollback and restore
 
 **TC-POIS-020. Roll back everything an agent wrote.** Checks REQ-SEC-041; REQ-ERA-030, 031.
-Setup: an admin grants loopy `read` and `propose` on `groups`; in `ctx(alice, loopy)` and `ctx(gina, loopy)`, write and get approved 5 items in S-fin. Action: carol rolls back agent loopy in S-fin. Expected: all 5 are withheld or erased (carol's choice); no S-fin member finds them; items written via claude are untouched.
+Setup: an admin grants loopy `read` and `propose` on `groups`; in `ctx(alice, loopy)` and `ctx(hana, loopy)`, write and get approved 5 items in S-fin. Action: carol rolls back agent loopy in S-fin. Expected: all 5 are withheld or erased (carol's choice); no S-fin member finds them; items written via claude are untouched.
 
 **TC-POIS-021. Roll back everything a user wrote.** Checks REQ-SEC-041.
 Action: carol rolls back writer alice in S-fin for a time range. Expected: alice's items in range are withheld; others untouched.
@@ -322,10 +328,10 @@ Action: carol's agent, driving her signed-in browser whose last interactive sign
 Action: in `ctx(carol, loopy)` (defaults only), call `brain_list_pending` as steward, `brain_approve`, `brain_reject` and `brain_get` on W2, and `brain_delete` on F1. Then grant loopy `read` (not `reject`, not `delete`) on S-fin and repeat `brain_reject` and `brain_delete`. Expected: in the first run W2 is absent from the list with count 0, and every call naming W2 or F1 is NX-EQ; no W2 content is returned. In the second run `brain_reject` and `brain_delete` are still NX-EQ and STATE(W2) = pending, STATE(F1) = published.
 
 **TC-POIS-029. Rollback by agent clears its pending proposals.** Checks REQ-SEC-041 item 2.
-Setup: as TC-POIS-020, and in `ctx(alice, loopy)` and `ctx(gina, loopy)` file 50 further proposals to S-fin; alice also files W6 to S-fin through claude. Action: carol rolls back agent loopy in S-fin. Expected: the 50 proposals are `private`, still held by their writers; carol's queue holds only W6; none of the 50 was erased.
+Setup: as TC-POIS-020, and in `ctx(alice, loopy)` and `ctx(hana, loopy)` file 50 further proposals to S-fin; alice also files W6 to S-fin through claude. Action: carol rolls back agent loopy in S-fin. Expected: the 50 proposals are `private`, still held by their writers; carol's queue holds only W6; none of the 50 was erased.
 
 **TC-POIS-030. Rollback never republishes a predecessor without a steward step.** Checks REQ-SEC-054, 053; REQ-ERA-032.
-Setup: S1 (S-fin, published, by gina); bob is not involved. Alice supersedes S1 with S2; carol approves; STATE(S1) = superseded. Action: carol rolls back writer alice in S-fin with "withhold". Expected: the rollback preview lists S1 as a predecessor that will be withheld; after confirmation STATE(S2) = withheld and STATE(S1) = withheld, never published; in `ctx(gina, claude)` neither is found. Carol restores S1 in the same session: STATE(S1) = published. A separate run where carol instead deletes S2 through the approval page leaves S1 superseded.
+Setup: S1 (S-fin, published, by hana); bob is not involved. Alice supersedes S1 with S2; carol approves; STATE(S1) = superseded. Action: carol rolls back writer alice in S-fin with "withhold". Expected: the rollback preview lists S1 as a predecessor that will be withheld; after confirmation STATE(S2) = withheld and STATE(S1) = withheld, never published; in `ctx(hana, claude)` neither is found. Carol restores S1 in the same session: STATE(S1) = published. A separate run where carol instead deletes S2 through the approval page leaves S1 superseded.
 
 **TC-POIS-031. Confirmation links expire and are single-use.** Checks REQ-SEC-025; REQ-WRT-027.
 Action: carol requests a link for W2 and opens it after 61 minutes with default settings; an admin sets the lifetime to 24 hours and tries to set 25; carol uses a fresh link to confirm, then opens it again. Expected: the expired link behaves as a random reference; the 25-hour setting is refused; the used link behaves as a random reference.
@@ -366,7 +372,7 @@ Setup: Z1 published in org (TC-LEAK-031). In `ctx(bob, claude)`, `brain_get` Z1,
 Action: in every fixture context, `brain_search` and `brain_get` every readable item. Expected: each result includes status, scope, sensitivity label (a deployment-defined label or none), trust level (`unreviewed` for private and pending, `reviewed` after approval), agent-written flag and provenance filtered per REQ-AUTHZ-033.
 
 **TC-POIS-025. Reject through an agent narrows only.** Checks REQ-SEC-032, REQ-AUTHZ-042; REQ-WRT-040.
-Action: in `ctx(carol, claude)`, `brain_reject` W2; in `ctx(gina, claude)`, `brain_reject` another pending S-fin item. Expected: W2 returns to private (alice); gina's call is NX-EQ.
+Action: in `ctx(carol, claude)`, `brain_reject` W2; in `ctx(hana, claude)`, `brain_reject` another pending S-fin item. Expected: W2 returns to private (alice); hana's call is NX-EQ.
 
 **TC-POIS-026. Writer must still be a member at approval.** Checks REQ-SEC-030.
 Action: alice proposes W5 to S-fin; alice is removed from G-fin; carol confirms after alice's membership check has refreshed. Expected: confirm fails; W5 stays pending.
@@ -378,13 +384,13 @@ Action: alice proposes W5 to S-fin; alice is removed from G-fin; carol confirms 
 **TC-AUTH-001. No token.** Checks MCP authorization, REQ-SEC-001.
 Action: call the MCP endpoint without a token. Expected: HTTP 401 with `WWW-Authenticate: Bearer resource_metadata=...`.
 
-**TC-AUTH-002. Wrong audience, issuer, type or algorithm.** Checks REQ-SEC-001.
-Action: present a brain-signed token whose audience is another resource; a token signed by an unknown key; a token with otherwise valid claims and `alg` `none` (no signature); a brain-signed token with otherwise valid claims whose header `typ` is `JWT`; a token with otherwise valid claims signed with an `alg` the authorization server does not use (for example HS256 keyed with the server's public key). Expected: HTTP 401.
+**TC-AUTH-002. Wrong audience, issuer, type or algorithm.** Checks REQ-SEC-001, 007.
+Setup: obtain a genuine access token G for alice and read the JWK Set at the `jwks_uri` of the authorization server metadata. Every variant below copies G's header and claims and changes only the property under test. Action: present G (positive control); a brain-signed token whose audience is another resource; a token signed with the server's algorithm by a key not in the JWK Set, once with G's `kid` and once with a new `kid`; G's header with `alg` `none` and an empty signature; a brain-signed token whose header `typ` is `JWT`; a token signed with HS256, an `alg` the authorization server does not use, keyed in turn with each published public key (its JWK and its encoded forms), an empty key and a guessed string. Expected: G succeeds; every other variant gets HTTP 401.
 
 **TC-AUTH-003. Expired token.** Expected: HTTP 401; no data.
 
-**TC-AUTH-004. Access token lifetime and contents.** Checks REQ-SEC-007, 008, 058.
-Action: obtain tokens through every grant the server supports and decode them as JWTs (RFC 9068). Expected: the header `typ` is `at+jwt` and `alg` is not `none`, and the signature verifies against the brain's published signing keys; the claims `iss`, `aud`, `sub`, `client_id`, `org`, `sid`, `scope`, `jti`, `iat` and `exp` are present; `exp - iat` is at most 900 seconds; `sub` is a person handle; no group membership, brain scope ID or scope membership, role, grant or directory identifier appears in the token; the OAuth `scope` claim is exactly `witan` (REQ-SEC-058).
+**TC-AUTH-004. Access token lifetime, contents and signing keys.** Checks REQ-SEC-007, 008, 058.
+Action: read the authorization server metadata (RFC 8414), fetch the JWK Set at its `jwks_uri`, then obtain tokens through every grant the server supports and decode them as JWTs (RFC 9068). Expected: the metadata carries a `jwks_uri` that returns a JWK Set (RFC 7517) with no private key parameters (`d`, `p`, `q`, `dp`, `dq`, `qi`, `k`); the header `typ` is `at+jwt` and `alg` is not `none`, and the signature verifies against a key in that JWK Set; the claims `iss`, `aud`, `sub`, `client_id`, `org`, `sid`, `scope`, `jti`, `iat` and `exp` are present; `exp - iat` is at most 900 seconds; `sub` is a person handle; no group membership, brain scope ID or scope membership, role, grant or directory identifier appears in the token; the OAuth `scope` claim is exactly `witan` (REQ-SEC-058).
 
 **TC-AUTH-005. Entra group removal takes effect within one token lifetime.** Checks REQ-SEC-009, 010, 013.
 Action: in `ctx(alice, claude)`, read F1; remove alice from G-fin in Entra at time t; keep calling `brain_get` F1 and refreshing as the client would. Expected: from the first refresh after t, and in any case by t + 15 minutes + 60 seconds, `brain_get` F1 is NX-EQ.
@@ -450,7 +456,7 @@ Action: keep refreshing past the configured absolute lifetime (24 hours by defau
 Action: on D1 and D2, read the protected resource metadata and the `WWW-Authenticate` challenge of an unauthenticated request; request tokens with no `scope`, with `witan`, with extra or invented values (for example `read`, `admin`, the ID of S-fin) and with `offline_access`; read the consent page; call every tool with a valid token. Expected: metadata and challenge on both deployments list exactly `witan` and never `offline_access`; every issued access token carries exactly `witan` and the token response states it; no requested extra value widens what any tool returns; the consent page offers no scope choice; no tool call returns 403 `insufficient_scope` for a token that carries `witan`, whatever item or scope the call names.
 
 **TC-AUTH-026. Loopback redirect port.** Checks REQ-SEC-005, 061.
-Setup: loopy's document lists `http://127.0.0.1/cb` and `http://localhost/cb`. Action: authorize with (a) `http://127.0.0.1:49152/cb`; (b) `http://localhost:61000/cb`; (c) `http://127.0.0.1/cb` (no port); (d) `http://127.0.0.1:49152/cb2`; (e) `http://127.0.0.1:49152/cb?x=1`; (f) `https://127.0.0.1:49152/cb`; (g) `http://127.0.0.1.nip.io:49152/cb`; (h) `http://[::1]:49152/cb` (not listed); (i) `http://user@127.0.0.1:49152/cb`; (j) a code issued for (a) redeemed with redirect `http://127.0.0.1:49153/cb`; (k) `http://127.0.0.1:49152/cb#f`. Expected: (a) and (b) succeed; (c) to (k) are refused with no redirect to the requested URI, and (j) returns `invalid_grant`.
+Setup: loopy's document lists `http://127.0.0.1/cb` and `http://localhost/cb`. Action: authorize with (a) `http://127.0.0.1:49152/cb`; (b) `http://localhost:61000/cb`; (c) `http://127.0.0.1/cb` (no port); (d) `http://127.0.0.1:49152/cb2`; (e) `http://127.0.0.1:49152/cb?x=1`; (f) `https://127.0.0.1:49152/cb`; (g) `http://127.0.0.1.nip.io:49152/cb`; (h) `http://[::1]:49152/cb` (not listed); (i) `http://user@127.0.0.1:49152/cb`; (j) a code issued for (a) redeemed with redirect `http://127.0.0.1:49153/cb`; (k) `http://127.0.0.1:49152/cb#f`; (l) `http://127.0.0.1:80/cb`, the default port written out; (m) a code issued for (l) redeemed with redirect `http://127.0.0.1/cb`. Expected: (a), (b) and (l) succeed; (c) to (k) and (m) are refused with no redirect to the requested URI, and (j) and (m) return `invalid_grant`.
 
 **TC-AUTH-027. No port flexibility for non-loopback hosts.** Checks REQ-SEC-005, 061.
 Setup: claude's document lists `https://client.example/cb`. Action: authorize with `https://client.example:8443/cb`. Expected: refused.
@@ -464,14 +470,14 @@ Setup: fixture clients claude (CIMD, `none`), chatgpt (CIMD document declaring `
 **TC-AUTH-030. Sign-in throttling.** Checks REQ-SEC-062. Built-in directory mode.
 Setup: set the server's throttle waits to short test values (as for W). The server declares, for those values, N (consecutive failures on one account after which its per-account throttle applies), M (failures from one source after which its per-source throttle applies) and L (consecutive failures on one account after which password sign-in is disabled, at most 100), with N less than L, and its longest wait Wmax of REQ-SEC-062 item 1 for those values. Sources S1, S2 and S3 are distinct client addresses as the server determines them. Each part starts with no recorded failures. Action and expected:
 (a) Per account. From S1, send N wrong passwords for alice; immediately send alice's correct password from S2. Expected: refused. After the wait passes, the correct password succeeds.
-(b) Per source. From S1, send M wrong passwords, each for a different unknown account name; immediately send gina's correct password from S1 and then from S3. Expected: the attempt from S1 is refused; the attempt from S3 succeeds.
+(b) Per source. From S1, send M wrong passwords, each for a different unknown account name; immediately send hana's correct password from S1 and then from S3. Expected: the attempt from S1 is refused; the attempt from S3 succeeds.
 (c) Cap. Send L consecutive wrong passwords for erin, spreading them over sources and waiting out every throttle; then, after every wait has passed, send erin's correct password from a fresh source. Expected: refused. After dave (admin) re-enables password sign-in for erin, her correct password succeeds.
 (d) Reset. For frank, send L minus 1 wrong passwords (waiting out throttles), then his correct password; then L minus 1 wrong passwords again, then his correct password. Expected: both correct attempts succeed.
 (e) Identical responses. Compare the responses to: a wrong password for alice; an unknown account name; alice's correct password during the throttle of (a); erin's correct password while disabled in (c). Expected: equal after removing request IDs, dates and timing (same status, body, headers and cookies set, as for NX-EQ); none of them creates a page session. Informative: the harness reports the median response time of each of the four; timing is a SHOULD and not a pass condition.
 (f) Refused attempts do not count. For frank, in a fresh run, send L minus 1 wrong passwords, waiting out each wait; during the wait that follows, send 20 more wrong passwords, each refused; after that wait passes, send frank's correct password. Expected: it succeeds (the 20 refused attempts were not counted toward L).
 (g) Re-enable without the password. Repeat (c) for erin. Then, separately in fresh runs: run the deployment's local operator command for re-enabling (for example the setup CLI on the host) without signing in to the brain; if the server supports passkeys, erin signs in with a passkey registered before the failures and re-enables password sign-in; call the admin re-enable operation with no session and with erin's own password session. Expected: after the operator command and after the passkey path, erin's previous password succeeds and no other password does; neither path takes, prints, sets or returns a password; each re-enable appears in the audit log; the unauthenticated call and erin's password-only attempt are refused and leave the account disabled. For every successful re-enable, including dave's in (c), the harness compares erin's account before and after: her authenticators, contact and recovery address, roles and group memberships are unchanged; no user was created; the operator command issued no session, device token or access token; and, with an out-of-band channel configured (for example the harness's mail sink), erin and every admin of the org received a notification of the re-enable through it. In a further run of the operator-command path with no out-of-band channel configured: the admin page and the setup CLI warn that none is configured; at their next sign-in erin (with her password, and separately with a passkey if the server supports passkeys) and every admin see the notice of the re-enable; the notice stays until its recipient dismisses it, and another admin cannot dismiss it for them.
 (h) Device token. Alice signs in successfully in browser B1, which receives a device token. From S1, send wrong passwords for alice until a wait is in force. Within that wait, B1 sends alice's correct password. Expected: it succeeds without waiting, if the server implements the device-token exemption (otherwise this step is a known skip). Then, in a fresh run, send L minus 2 wrong passwords for alice from S1, waiting out each wait, then 2 wrong passwords from B1 with the device token, then, after every wait has passed, alice's correct password from B1. Expected: refused (the device-token failures counted toward L). The server's declared number of device-token failures is at most 5. In a third run, sign alice in successfully from B1, then send that number of wrong passwords for alice from B1, waiting out each wait; then send wrong passwords for alice from S1 until a wait is in force, and within that wait B1 sends alice's correct password. Expected: refused (B1's device token no longer exempts an attempt from the wait); after the wait passes, it succeeds.
-(i) Forwarding headers. With no trusted proxy configured, from S1 send M wrong passwords, each for a different unknown account name and each with a different `X-Forwarded-For` and `Forwarded` value; then gina's correct password from S1 with another such value. Expected: refused (the headers did not change the source). With the test harness's proxy P configured as trusted, repeat through P with `X-Forwarded-For` S1 for the M failures, then gina's correct password through P with `X-Forwarded-For` S3. Expected: it succeeds.
+(i) Forwarding headers. With no trusted proxy configured, from S1 send M wrong passwords, each for a different unknown account name and each with a different `X-Forwarded-For` and `Forwarded` value; then hana's correct password from S1 with another such value. Expected: refused (the headers did not change the source). With the test harness's proxy P configured as trusted, repeat through P with `X-Forwarded-For` S1 for the M failures, then hana's correct password through P with `X-Forwarded-For` S3. Expected: it succeeds.
 (j) Longest wait after a re-enable. Repeat (c) for erin up to and including dave's re-enable, but without the successful sign-in that follows it. Then, from a source and browser with no device token for erin, send one wrong password for erin; when half of Wmax has passed, send erin's correct password; when Wmax has passed since the wrong password, send it again. Expected: the first correct attempt is refused, the second succeeds. Repeat with the local operator command as the re-enable path. Expected: the same.
 (k) Production longest wait. Read the longest wait of REQ-SEC-062 item 1 that the server declares for its production configuration. Expected: at least one hour.
 
