@@ -9,6 +9,7 @@ import { hashPassword, newPersonHandle } from "../directory/builtin.js";
 import { ensureOrgId } from "../directory/org.js";
 import type { PersonHandle } from "../directory/types.js";
 import { registerClient } from "../oauth/clients.js";
+import { registerSignHook } from "./sign-hook.js";
 
 export class SeamRefused extends Error {}
 
@@ -75,10 +76,11 @@ async function insertUser(db: Q, u: SeedUser, hash: string, groupIds: (name: str
 
 export function registerTestSeam(
   app: FastifyInstance,
-  deps: { pool: Pool; clock: OffsetClock; env: string | undefined; sessions: Sessions },
+  deps: { pool: Pool; clock: OffsetClock; env: string | undefined; sessions: Sessions; hookToken?: string },
 ): void {
   if (deps.env !== "test") throw new SeamRefused("the test seam starts only with WITAN_ENV=test");
   const { pool, clock, sessions } = deps;
+  registerSignHook(app, { pool, hookToken: deps.hookToken });
 
   // Replaces the whole directory (and everything that hangs off it). The built-in directory has flat
   // groups in slice 1, so a group with `parent` is refused until nested groups exist.

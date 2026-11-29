@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The Witan Authors
-# Builds the release image (no WITAN_TEST_SEAM) and proves the test seam is not in it:
-# no "__test" string in its JS, no dist/test-seam, and the /__test routes answer 404 at runtime
-# even when WITAN_ENV=test is set.
+# TC-AUTH-034 (REQ-SEC-068). Builds the release image (no WITAN_TEST_SEAM) and proves the test-only components
+# are not in it and cannot be switched on: no "__test" string in its JS, no dist/test-seam, none of the signing hook,
+# harness-host exemption or harness CA names, and at runtime, with WITAN_ENV=test and every harness setting present,
+# the /__test routes answer 404 and a client_id on the harness host is refused as an internal target without a
+# single request reaching it. Configuration sources the server has: environment variables only (no file, flag,
+# admin interface or CLI option exists yet); this script exercises that one source.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -12,11 +15,15 @@ IMG=witan-release-check
 NET=witan-release-check-net
 PG=witan-release-check-db
 APP=witan-release-check-app
+LST=witan-release-check-harness
+CERTS=""
+HOOK_TOKEN="release-check-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
 PORT="${CHECK_PORT:-3101}"
 
 cleanup() {
-  docker rm -f "$APP" "$PG" >/dev/null 2>&1 || true
+  docker rm -f "$APP" "$LST" "$PG" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
+  if [ -n "$CERTS" ]; then rm -rf "$CERTS"; fi
 }
 trap cleanup EXIT
 cleanup
@@ -27,6 +34,12 @@ docker build -q -f packages/server/Dockerfile -t "$IMG" .
 # Third-party packages under node_modules are not ours to police, so they are excluded.
 if docker run --rm --entrypoint sh "$IMG" -c 'grep -rIl "__test" /app --exclude-dir=node_modules | grep .'; then
   echo "FAIL: the string __test appears in the release image's own files" >&2
+  exit 1
+fi
+# The test-only components must not exist at all: not by file, not by name (REQ-SEC-068).
+if docker run --rm --entrypoint sh "$IMG" -c \
+  'grep -rIlE "WITAN_TEST_(HARNESS|HOOK)|test_key_log|x-witan-test-hook|harness-cimd|sign-hook" /app --exclude-dir=node_modules | grep .'; then
+  echo "FAIL: a test-only component name appears in the release image's own files (REQ-SEC-068)" >&2
   exit 1
 fi
 found="$(docker run --rm --user root --entrypoint sh "$IMG" -c \
@@ -51,10 +64,34 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
+CERTS="$(mktemp -d)"
+# A per-run CA and a server certificate for the harness listener, the harness host name, and the hook credential.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$CERTS/ca.key" -out "$CERTS/ca.pem" \
+  -subj "/CN=release-check-ca" -days 1 >/dev/null
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$CERTS/srv.key" -out "$CERTS/srv.csr" \
+  -subj "/CN=$LST" >/dev/null
+printf 'subjectAltName=DNS:%s\n' "$LST" >"$CERTS/ext.cnf"
+openssl x509 -req -in "$CERTS/srv.csr" -CA "$CERTS/ca.pem" -CAkey "$CERTS/ca.key" -CAcreateserial -out "$CERTS/srv.pem" \
+  -days 1 -extfile "$CERTS/ext.cnf" >/dev/null
+chmod a+r "$CERTS"/*.pem "$CERTS"/srv.key
+
+# The harness listener logs every request it receives and answers a valid client metadata document.
+docker run -d --name "$LST" --network "$NET" -v "$CERTS:/certs:ro" --entrypoint node "$IMG" -e '
+const fs = require("fs");
+require("https").createServer({ key: fs.readFileSync("/certs/srv.key"), cert: fs.readFileSync("/certs/srv.pem") }, (req, res) => {
+  console.log("HIT " + req.method + " " + req.url);
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify({ client_id: "https://" + req.headers.host + req.url, redirect_uris: ["http://127.0.0.1:9/cb"] }));
+}).listen(8443);' >/dev/null
+
+# Every harness setting, through the one configuration source the server has (environment).
 docker run -d --name "$APP" --network "$NET" -p "$PORT:3000" \
   -e DATABASE_URL=postgres://witan:check@"$PG":5432/witan \
   -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" \
   -e WITAN_ENV=test \
+  -e WITAN_TEST_HARNESS_HOST="$LST" \
+  -e WITAN_TEST_HARNESS_CA="$(cat "$CERTS/ca.pem")" \
+  -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
   "$IMG" >/dev/null
 
 up=0
@@ -75,4 +112,41 @@ for route in seed-directory clock; do
     exit 1
   fi
 done
+# TC-AUTH-034 runtime: the signing hook and its log do not exist, even for a caller holding the credential.
+for route in sign key-log; do
+  code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -H "x-witan-test-hook: $HOOK_TOKEN" \
+    -d '{"claims":{}}' "http://localhost:$PORT/__test/$route")"
+  if [ "$code" != "404" ]; then
+    echo "FAIL: POST /__test/$route answered $code, expected 404 (REQ-SEC-068)" >&2
+    exit 1
+  fi
+done
+
+# Control: the listener is reachable on the network, logs a request, and the CA the app was given does verify it.
+docker exec "$APP" node -e '
+require("https").get("https://" + process.env.WITAN_TEST_HARNESS_HOST + ":8443/control", { ca: process.env.WITAN_TEST_HARNESS_CA }, (r) => { r.resume(); r.on("end", () => process.exit(r.statusCode === 200 ? 0 : 1)); }).on("error", () => process.exit(1));'
+hits() { docker logs "$LST" 2>&1 | grep -c '^HIT ' || true; }
+before="$(hits)"
+if [ "$before" != "1" ]; then
+  echo "FAIL: control request was not logged by the harness listener (saw $before hits)" >&2
+  exit 1
+fi
+
+# A client_id on the harness host is an internal target in the release image: refused, and nothing is fetched.
+cid="https://$LST:8443/client.json"
+body="$(mktemp)"
+code="$(curl -s -o "$body" -w '%{http_code}' -G "http://localhost:$PORT/authorize" \
+  --data-urlencode "client_id=$cid" --data-urlencode 'redirect_uri=http://127.0.0.1:9/cb' --data-urlencode 'response_type=code' \
+  --data-urlencode 'code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' --data-urlencode 'code_challenge_method=S256' --data-urlencode 'state=x')"
+if [ "$code" != "400" ] || ! grep -q "not known to Witan" "$body"; then
+  echo "FAIL: /authorize for a client on the harness host answered $code, expected a refusal (REQ-SEC-068)" >&2
+  cat "$body" >&2
+  exit 1
+fi
+rm -f "$body"
+if [ "$(hits)" != "$before" ]; then
+  echo "FAIL: the release image sent a request to the harness host (REQ-SEC-068)" >&2
+  docker logs "$LST" >&2
+  exit 1
+fi
 echo "release image check: ok"
