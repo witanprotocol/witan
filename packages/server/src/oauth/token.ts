@@ -132,16 +132,19 @@ export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
 
   async function refreshGrant(form: Record<string, string>, presentedMethod: string) {
     const { refresh_token: token, client_id: clientId } = form;
-    const orgId = await requireOrg();
     if (!token || !clientId) throw new OAuthError("invalid_request", "refresh_token and client_id are required.");
-    // Everything the response needs from the database is read before the rotation transaction takes its connection.
-    await tokens.warm();
     return store.rotate(
       token,
       clientId,
       (h) => requireActive(directory, h),
       presentedMethod,
-      (r) => respond(r.handle, clientId, r.sid, r.refreshToken, orgId),
+      // After the replay check, before the rotation takes its connection: nothing here can stop a replay revoking its family.
+      async () => {
+        const orgId = await requireOrg();
+        await tokens.warm();
+        return orgId;
+      },
+      (r, orgId) => respond(r.handle, clientId, r.sid, r.refreshToken, orgId),
     );
   }
 

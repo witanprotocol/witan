@@ -112,6 +112,38 @@ describe("fix round 3, Group 1: /token", () => {
     }, 30_000);
   });
 
+  describe("round 4 item 1: replay revocation does not depend on signing keys", () => {
+    it("a replayed refresh token revokes the family even when key loading fails", async () => {
+      const tok = await fullFlow(env);
+      expect((await refresh(env.app, tok)).statusCode).toBe(200);
+      // Fresh app on a pool whose key table reads fail: warm() cannot load the signing keys.
+      const failing = new Proxy(db.pool, {
+        get(target, prop) {
+          if (prop === "query") {
+            return (...args: unknown[]) => {
+              const text = typeof args[0] === "string" ? args[0] : "";
+              if (/signing_keys?\b/.test(text)) {
+                return Promise.reject(Object.assign(new Error("Connection terminated"), { code: "ECONNRESET" }));
+              }
+              return (target.query as (...a: unknown[]) => unknown)(...args);
+            };
+          }
+          const v = Reflect.get(target, prop) as unknown;
+          return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+        },
+      }) as pg.Pool;
+      const app = appOn(failing);
+      const replay = await refresh(app, tok);
+      expect(replay.statusCode).toBe(400);
+      expect(replay.json<{ error: string }>().error).toBe("invalid_grant");
+      const { rows } = await db.pool.query<{ n: string }>(
+        "select count(*) n from oauth_sessions where revoked_at is null",
+      );
+      expect(Number(rows[0]?.n)).toBe(0);
+      await app.close();
+    });
+  });
+
   describe("item 2: org lookup errors", () => {
     it("a query error is a 503, not a 500 'not initialised'; nothing is consumed (code and refresh)", async () => {
       const tok = await fullFlow(env);

@@ -37,14 +37,17 @@ export interface OAuthStore {
   /**
    * Validates a refresh token and returns its family. Reuse of a rotated token revokes the family.
    * `checkFacts` runs before the token is consumed, so a directory outage leaves it usable.
-   * `prepare` builds the response (org lookup, signing) before the rotation commits: if it throws, the old token stays usable.
+   * `load` reads what the response needs from the database (org, signing keys). It runs after the reuse, revocation and
+   * lifetime checks, so a replay is revoked even when loading fails, and before the rotation takes its connection.
+   * `prepare` builds the response before the rotation commits: if it throws, the old token stays usable.
    */
-  rotate<T>(
+  rotate<T, L>(
     token: string,
     clientId: string,
     checkFacts: (handle: PersonHandle) => Promise<void>,
     authMethod: string,
-    prepare: (issued: { handle: PersonHandle; sid: string; refreshToken: string }) => Promise<T>,
+    load: () => Promise<L>,
+    prepare: (issued: { handle: PersonHandle; sid: string; refreshToken: string }, loaded: L) => Promise<T>,
   ): Promise<T>;
   /** Revokes the family a refresh token belongs to, if the client matches. */
   revokeByRefreshToken(token: string, clientId: string): Promise<void>;
@@ -95,7 +98,7 @@ export function createOAuthStore(pool: Pool, clock: Clock): OAuthStore {
     },
     issueRefreshToken,
 
-    async rotate(token, clientId, checkFacts, authMethod, prepare) {
+    async rotate(token, clientId, checkFacts, authMethod, load, prepare) {
       const { rows } = await pool.query<{
         family_id: string;
         client_id: string;
@@ -132,6 +135,7 @@ export function createOAuthStore(pool: Pool, clock: Clock): OAuthStore {
         if (e instanceof OAuthError && e.code === "invalid_grant") await revokeFamily(r.family_id);
         throw e;
       }
+      const loaded = await load();
       // Consume and replace in one transaction: a failure issuing the replacement leaves the old token unused.
       const sid = token.slice(0, token.indexOf("."));
       const client = await pool.connect();
@@ -151,7 +155,7 @@ export function createOAuthStore(pool: Pool, clock: Clock): OAuthStore {
             "insert into oauth_refresh_tokens (token_hash, family_id, created_at) values ($1, $2, $3)",
             [hashSecret(replacement), r.family_id, clock.now()],
           );
-          prepared = { value: await prepare({ handle, sid, refreshToken: replacement }) };
+          prepared = { value: await prepare({ handle, sid, refreshToken: replacement }, loaded) };
         }
         await client.query("commit");
       } catch (e) {
