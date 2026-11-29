@@ -7,6 +7,7 @@ import { DEFAULT_CLIENT, type ServerAdapter } from "../adapter.js";
 import { FIXTURE_DIRECTORY, type DirectoryFixture } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
 import { decode, makeEnv, MINUTES, NOW, type Claims } from "./support.js";
+import { cimdCases } from "./cimd.js";
 import { tokenCases } from "./tokens.js";
 
 
@@ -50,7 +51,9 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
     beforeEach(() => get().setClock(NOW()));
     afterEach(() => get().setClock(NOW()));
 
-    tokenCases(makeEnv(get, harness));
+    const env = makeEnv(get, harness);
+    tokenCases(env);
+    cimdCases(env);
 
     it("TC-AUTH-001 no token", async () => {
       // REQ-SEC-001
@@ -119,35 +122,6 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
 
     it.skip("TC-AUTH-012 refresh tokens, codes and session ids are stored only as hashes", () => {
       // REQ-SEC-015. Skipped: needs the inspection hook or a store dump; the seam has neither.
-    });
-
-    it("TC-AUTH-014 CIMD validation: client_id URLs that resolve to internal targets", async () => {
-      // REQ-SEC-005 (case variant c). Each request must be rejected quickly, without a consent page.
-      const cookie = await get().login("alice");
-      const targets = [
-        "https://127.0.0.1/client.json",
-        "https://localhost/client.json",
-        "https://10.0.0.1/client.json",
-        "https://192.168.1.1/client.json",
-        "https://172.16.0.1/client.json",
-        "https://169.254.169.254/latest/meta-data",
-        "https://[::1]/client.json",
-        "http://example.com/client.json", // CIMD client_id URLs are HTTPS only
-      ];
-      for (const clientId of targets) {
-        const started = Date.now();
-        const { res } = await get().authorize(cookie, { clientId, redirectUri: "https://127.0.0.1/cb" });
-        expect(res.status, clientId).not.toBe(200);
-        expect(isRejected(res), clientId).toBe(true);
-        expect(Date.now() - started, `${clientId} hung`).toBeLessThan(10_000);
-        // An unverifiable client must not get a redirect back to its own redirect URI.
-        expect(res.headers.get("location") ?? "", clientId).not.toContain("https://127.0.0.1/cb");
-      }
-    });
-
-    it.skip("TC-AUTH-014 CIMD validation: document mismatch, unlisted redirect, oversized or slow document", () => {
-      // REQ-SEC-005 (variants a, b, d). Skipped: needs a CIMD document the server under test can fetch, and the
-      // seam offers no hosted-document route. The built-in test client is pre-registered.
     });
 
     it("TC-AUTH-015 dynamic registration is off by default", async () => {

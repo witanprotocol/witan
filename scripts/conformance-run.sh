@@ -15,6 +15,9 @@ PORT="${CONFORMANCE_PORT:-3100}"
 # The harness host: a name the server container resolves to this machine. The harness listener (started by the
 # run) is the one host the test build exempts from the SSRF guard; its CA is per run and trusted only for it.
 HARNESS_HOST="${WITAN_TEST_HARNESS_HOST:-host.docker.internal}"
+# TC-AUTH-014: a second name for the harness host (c2) and a name that resolves to a private address (c).
+ALIAS_NAME="alias.conformance.test"
+PRIVATE_NAME="internal.conformance.test"
 HARNESS_DIR=""
 HOOK_TOKEN="$(openssl rand -hex 24)"
 
@@ -42,6 +45,8 @@ docker run -d --name "$APP" --network "$NET" -p "$PORT:3000" \
   -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" \
   -e WITAN_ENV=test \
   --add-host "host.docker.internal:host-gateway" \
+  --add-host "$ALIAS_NAME:host-gateway" \
+  --add-host "$PRIVATE_NAME:10.255.255.1" \
   -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" \
   -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")" \
   -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
@@ -62,5 +67,7 @@ WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_DB_CONTAINER="$PG" \
   WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" \
   WITAN_CONFORMANCE_HARNESS_DIR="$HARNESS_DIR" \
+  WITAN_CONFORMANCE_ALIAS_NAME="$ALIAS_NAME" \
+  WITAN_CONFORMANCE_PRIVATE_NAME="$PRIVATE_NAME" \
   WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
   pnpm --filter conformance run:local
