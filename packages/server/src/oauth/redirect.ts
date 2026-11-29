@@ -30,10 +30,19 @@ function splitRaw(uri: string): RawUri | null {
   };
 }
 
-/** An `http` URI whose host is 127.0.0.1, [::1] or localhost, whatever else is wrong with it. */
-function loopbackCandidate(raw: string): RawUri | null {
-  const u = splitRaw(raw);
-  return u && u.scheme.toLowerCase() === "http" && LOOPBACK_HOSTS.has(u.host.toLowerCase()) ? u : null;
+/** True when an `http` URI, parsed the way a client parses it, would connect to this machine: any spelling counts. */
+function destinationIsLoopback(uri: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(uri);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:") return false;
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (/^127\.\d+\.\d+\.\d+$/.test(host)) return true; // the parser has already turned decimal, hex and short forms into dotted decimal
+  return host === "[::1]" || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(host);
 }
 
 /** RFC 8252 section 7.3 shape of a loopback redirect as presented: an explicit port, no userinfo, no fragment. */
@@ -56,14 +65,18 @@ export interface RedirectMatch {
  * normalised, so `/cb` and `/./cb` are different URIs.
  */
 export function matchRedirectUri(registered: readonly string[], requested: string): RedirectMatch {
-  const req = loopbackCandidate(requested);
-  if (req) {
-    if (!loopbackShapeOk(req, true)) return { ok: false, loopback: true };
+  const req = splitRaw(requested);
+  const spelledLoopback = req !== null && req.scheme.toLowerCase() === "http" && LOOPBACK_HOSTS.has(req.host.toLowerCase());
+  // Loopback is decided by where the URI points. Only the three spellings localhost, 127.0.0.1 and [::1] are acceptable.
+  if (spelledLoopback || destinationIsLoopback(requested)) {
+    if (!req || !spelledLoopback || !loopbackShapeOk(req, true)) return { ok: false, loopback: true };
     if (registered.includes(requested)) return { ok: true, loopback: true };
     const ok = registered.some((r) => {
-      const reg = loopbackCandidate(r);
+      const reg = splitRaw(r);
       return (
         reg !== null &&
+        reg.scheme.toLowerCase() === "http" &&
+        LOOPBACK_HOSTS.has(reg.host.toLowerCase()) &&
         loopbackShapeOk(reg, false) &&
         reg.scheme === req.scheme &&
         reg.host === req.host &&

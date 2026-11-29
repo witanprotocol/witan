@@ -105,6 +105,43 @@ describe("fix round 2, item 6: loopback shape rules apply before the exact match
   });
 });
 
+describe("fix round 3, item 3: loopback is decided by destination, not by spelling", () => {
+  it.each([
+    "http://[0:0:0:0:0:0:0:1]:8080/cb",
+    "http://[0000:0000:0000:0000:0000:0000:0000:0001]:8080/cb",
+    "http://[::ffff:127.0.0.1]:8080/cb",
+    "http://2130706433:8080/cb",
+    "http://0x7f000001:8080/cb",
+    "http://0x7f.0.0.1:8080/cb",
+    "http://0177.0.0.1:8080/cb",
+    "http://127.1:8080/cb",
+    "http://127.0.0.2:8080/cb",
+    "http://127.255.255.254:8080/cb",
+    "http://foo.localhost:8080/cb",
+    "http://localhost.:8080/cb",
+    "http:127.0.0.1:8080/cb",
+    "http://127.0.0.1\\@evil.example:8080/cb",
+  ])("%s is refused, flagged loopback, listed or not, and gets no port exception", (u) => {
+    expect(matchRedirectUri([], u)).toEqual({ ok: false, loopback: true });
+    expect(matchRedirectUri([u], u)).toEqual({ ok: false, loopback: true });
+    expect(matchRedirectUri(["http://127.0.0.1/cb", "http://localhost/cb", "http://[::1]/cb"], u).ok).toBe(false);
+  });
+
+  it("the three accepted spellings still work, with the port exception", () => {
+    expect(matchRedirectUri(["http://127.0.0.1/cb"], "http://127.0.0.1:5000/cb")).toEqual({ ok: true, loopback: true });
+    expect(matchRedirectUri(["http://localhost/cb"], "http://localhost:5000/cb")).toEqual({ ok: true, loopback: true });
+    expect(matchRedirectUri(["http://[::1]/cb"], "http://[::1]:5000/cb")).toEqual({ ok: true, loopback: true });
+  });
+
+  it("a non-loopback host is not touched", () => {
+    expect(matchRedirectUri(["http://example.com:8080/cb"], "http://example.com:8080/cb")).toEqual({
+      ok: true,
+      loopback: false,
+    });
+    expect(matchRedirectUri([], "http://128.0.0.1:8080/cb")).toEqual({ ok: false, loopback: false });
+  });
+});
+
 describe("item 11: loopback clients through /authorize and /token", () => {
   let db: TestDb;
   let env: OAuthEnv;
