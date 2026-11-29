@@ -9,6 +9,7 @@ import { hashPassword, newPersonHandle } from "../directory/builtin.js";
 import { ensureOrgId } from "../directory/org.js";
 import type { PersonHandle } from "../directory/types.js";
 import { registerClient } from "../oauth/clients.js";
+import { isPlainLoopbackUri } from "../oauth/redirect.js";
 
 /** Minimum length when the password is the only factor, counted in Unicode code points (not UTF-16 units). */
 export const MIN_PASSWORD_LENGTH = 15;
@@ -66,8 +67,7 @@ function checkRedirect(uri: string): void {
   } catch {
     throw new SetupRefused(`redirect URI is not a URL: ${uri}`);
   }
-  const loopback = u.protocol === "http:" && ["localhost", "127.0.0.1"].includes(u.hostname);
-  if (u.protocol !== "https:" && !loopback) throw new SetupRefused(`redirect URI must be https or http on a loopback host: ${uri}`);
+  if (u.protocol !== "https:" && !isPlainLoopbackUri(uri)) throw new SetupRefused(`redirect URI must be https or http on a loopback host: ${uri}`);
   if (u.username || u.password || u.hash || uri.includes("#")) throw new SetupRefused(`redirect URI must have no userinfo or fragment: ${uri}`);
 }
 
@@ -81,15 +81,32 @@ export async function runSetupClient(pool: Pool, c: ClientArgs): Promise<void> {
   await registerClient(pool, { clientId, name: c.name, redirectUris: c.redirectUris });
 }
 
+const CLIENT_USAGE = "usage: witan setup client --id <client_id> [--name <name>] [--redirect <uri>]...";
+
+/** Strict: an unknown flag, a stray argument, a flag without a value or a repeated --id or --name is refused before anything is written. */
 export function parseClientArgs(argv: string[]): ClientArgs {
-  const values = (flag: string): string[] =>
-    argv.flatMap((a, i) => (a === flag && argv[i + 1] !== undefined ? [argv[i + 1] as string] : []));
-  const clientId = values("--id")[0];
-  if (!clientId) throw new SetupRefused("usage: witan setup client --id <client_id> [--name <name>] [--redirect <uri>]...");
-  const redirects = values("--redirect");
+  const bad = (why: string) => new SetupRefused(`${why}\n${CLIENT_USAGE}`);
+  let clientId: string | undefined;
+  let name: string | undefined;
+  const redirects: string[] = [];
+  for (let i = 0; i < argv.length; i += 2) {
+    const flag = argv[i] as string;
+    if (flag !== "--id" && flag !== "--name" && flag !== "--redirect") throw bad(`unknown argument: ${flag}`);
+    const value = argv[i + 1];
+    if (value === undefined || value === "" || value.startsWith("--")) throw bad(`${flag} needs a value`);
+    if (flag === "--redirect") redirects.push(value);
+    else if (flag === "--id") {
+      if (clientId !== undefined) throw bad("--id given twice");
+      clientId = value;
+    } else {
+      if (name !== undefined) throw bad("--name given twice");
+      name = value;
+    }
+  }
+  if (!clientId) throw bad("--id is required");
   return {
     clientId,
-    name: values("--name")[0] ?? clientId,
+    name: name ?? clientId,
     redirectUris: redirects.length > 0 ? redirects : [...CLAUDE_CODE_REDIRECTS],
   };
 }

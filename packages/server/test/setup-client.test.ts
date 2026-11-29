@@ -57,3 +57,57 @@ describe("witan setup client (fix round 2, item 14)", () => {
     expect(() => parseClientArgs([])).toThrow(SetupRefused);
   });
 });
+
+describe("witan setup client: strict arguments (fix round 3, item 4)", () => {
+  it.each([
+    ["an unknown flag", ["--id", "c", "--redirects", "https://a.test/cb"]],
+    ["a misspelt flag", ["--id", "c", "--nmae", "X"]],
+    ["a positional argument", ["--id", "c", "extra"]],
+    ["--id without a value", ["--id"]],
+    ["--id followed by another flag", ["--id", "--name", "X"]],
+    ["--name without a value", ["--id", "c", "--name"]],
+    ["--name with an empty value", ["--id", "c", "--name", ""]],
+    ["--redirect without a value (it must not fall back to the defaults)", ["--id", "c", "--redirect"]],
+    ["--redirect followed by another flag", ["--id", "c", "--redirect", "--name", "X"]],
+    ["--id given twice", ["--id", "a", "--id", "b"]],
+    ["--name given twice", ["--id", "c", "--name", "A", "--name", "B"]],
+  ])("refuses %s", (_n, argv) => {
+    expect(() => parseClientArgs(argv)).toThrow(SetupRefused);
+  });
+
+  it("defaults apply only when the flag is absent", () => {
+    expect(parseClientArgs(["--id", "c", "--name", "N"]).redirectUris).toEqual([...CLAUDE_CODE_REDIRECTS]);
+    expect(parseClientArgs(["--id", "c", "--redirect", "https://a.test/cb"]).redirectUris).toEqual(["https://a.test/cb"]);
+    expect(parseClientArgs(["--id", "c"]).name).toBe("c");
+  });
+});
+
+describe("witan setup client: loopback hosts as at authorization (fix round 3, items 3 and 5)", () => {
+  let db: TestDb;
+  beforeAll(async () => {
+    db = await startTestDb();
+    await db.pool.query("truncate oauth_clients cascade");
+  });
+  afterAll(async () => {
+    await db.stop();
+  });
+
+  it("accepts http://[::1]/cb, and a client using it gets the port exception", async () => {
+    await runSetupClient(db.pool, { clientId: "v6", name: "V6", redirectUris: ["http://[::1]/callback"] });
+    const c = await resolveClient(db.pool, "v6");
+    expect(matchRedirectUri(c.redirectUris, "http://[::1]:54321/callback").ok).toBe(true);
+  });
+
+  it.each([
+    "http://2130706433/cb",
+    "http://0x7f000001/cb",
+    "http://127.1/cb",
+    "http://127.0.0.2/cb",
+    "http://[0:0:0:0:0:0:0:1]/cb",
+    "http://[::ffff:127.0.0.1]/cb",
+    "http://foo.localhost/cb",
+    "http://evil.example\\@localhost/cb",
+  ])("refuses %s: only localhost, 127.0.0.1 and [::1] are loopback hosts", async (uri) => {
+    await expect(runSetupClient(db.pool, { clientId: "c", name: "C", redirectUris: [uri] })).rejects.toBeInstanceOf(SetupRefused);
+  });
+});

@@ -52,6 +52,21 @@ function loopbackShapeOk(u: RawUri, requirePort: boolean): boolean {
   return /^\d{1,5}$/.test(u.port) && Number(u.port) >= 1 && Number(u.port) <= 65535;
 }
 
+/**
+ * An `http` URI on one of the three accepted loopback spellings (localhost, 127.0.0.1, [::1]) with no userinfo, that a client
+ * would also parse as pointing at this machine. For registration: the same hosts that /authorize accepts.
+ */
+export function isPlainLoopbackUri(uri: string): boolean {
+  const u = splitRaw(uri);
+  return (
+    u !== null &&
+    u.scheme.toLowerCase() === "http" &&
+    LOOPBACK_HOSTS.has(u.host.toLowerCase()) &&
+    u.userinfo === null &&
+    destinationIsLoopback(uri)
+  );
+}
+
 export interface RedirectMatch {
   ok: boolean;
   /** True when the requested URI is an http loopback URI: such a client is A3 (REQ-PRIN-012, 013). */
