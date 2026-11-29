@@ -4,3 +4,4 @@
 node_modules/
 dist/
 .env
+conformance-results.json

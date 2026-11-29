@@ -8,6 +8,7 @@ import { FIXTURE_DIRECTORY, type DirectoryFixture } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
 import { decode, makeEnv, MINUTES, NOW, type Claims } from "./support.js";
 import { cimdCases } from "./cimd.js";
+import { notBuiltCases } from "./notbuilt.js";
 import { oauthCases } from "./oauth.js";
 import { sessionCases } from "./session.js";
 import { tokenCases } from "./tokens.js";
@@ -49,6 +50,7 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
     cimdCases(env);
     sessionCases(env, () => reseed());
     oauthCases(env, () => reseed());
+    notBuiltCases();
 
     it("TC-AUTH-001 no token", async () => {
       // REQ-SEC-001

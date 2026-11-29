@@ -1,0 +1,8 @@
+# Cases that fail because the server does not build the requirement yet.
+# <full test name><TAB><reason>. The conformance run fails on a failing case not listed here and on a listed case
+# that passes, is skipped or is missing. Remove a line when its requirement is built.
+TC-AUTH TC-AUTH-030 sign-in throttling TC-AUTH-030 repeated failures are throttled per person and per source	not built yet: sign-in throttling (REQ-SEC-062)
+TC-AUTH TC-AUTH-031 minimum password length and blocklist TC-AUTH-031 short and blocklisted passwords are refused on every path that sets one	not built yet: password blocklist (REQ-SEC-064)
+TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 the agent is reset to new when its registration changes	not built yet: agent reset on registration change (REQ-PRIN-022)
+TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 rotate, revoke a retired key, restart, revoke the current key, restore	not built yet: signing-key rotation and revocation actions (REQ-SEC-067)
+TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (a) an external OIDC identity provider on the harness host fails the TLS handshake	not built yet: external OIDC sign-in (REQ-SEC-068 item 3)

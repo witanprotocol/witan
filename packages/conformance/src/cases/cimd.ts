@@ -17,6 +17,9 @@ const json = (body: unknown): { status: number; headers: Record<string, string>;
   body: JSON.stringify(body),
 });
 
+const docOf = (clientId: string): ReturnType<typeof json> =>
+  json({ client_id: clientId, client_name: "Harness client", redirect_uris: ["https://client.example.test/cb"], token_endpoint_auth_method: "none" });
+
 export function cimdCases(env: CaseEnv): void {
   const { get } = env;
 
@@ -127,6 +130,49 @@ export function cimdCases(env: CaseEnv): void {
       await refusedBothWays(client("/f-start"), "(f)");
       expect(h.hits().filter((x) => x.path === "/f-target"), "the same-origin target received a request").toEqual([]);
       expect(h.hits().some((x) => x.path === "/f-start"), "the control: the origin was fetched").toBe(true);
+    });
+  });
+
+
+  describe("TC-AUTH-027 no port flexibility for non-loopback hosts", () => {
+    it("TC-AUTH-027 a registered https redirect URI matches exactly; another port is refused", async () => {
+      const h = env.harness();
+      const id = h.serverUrl("/p27.json");
+      h.serve("/p27.json", json({ client_id: id, client_name: "claude", redirect_uris: ["https://client.example.test/cb"], token_endpoint_auth_method: "none" }));
+      const cookie = await get().login("alice");
+      const ok = await get().authorize(cookie, { clientId: id, redirectUri: "https://client.example.test/cb" });
+      expect(ok.res.status, "control: the registered URI reaches consent").toBe(200);
+      const bad = await get().authorize(cookie, { clientId: id, redirectUri: "https://client.example.test:8443/cb" });
+      expect(bad.res.status).not.toBe(200);
+      expect(env.isRejected(bad.res)).toBe(true);
+      expect(bad.res.headers.get("location") ?? "").not.toContain("client.example.test");
+    });
+  });
+
+  describe("TC-AUTH-028 client ID URL form", () => {
+    it("TC-AUTH-028 only the exact https form proceeds; every other spelling is refused unfetched", async () => {
+      const h = env.harness();
+      const base = `https://${h.host}:${h.httpsPort}`;
+      h.serve("/doc", docOf(`${base}/doc`));
+      const redirectUri = "https://client.example.test/cb";
+      const refused: [string, string][] = [
+        ["(a) http", `http://${h.host}:${h.httpsPort}/doc`],
+        ["(b) no path", base],
+        ["(c) root path", `${base}/`],
+        ["(d) dot-dot segment", `${base}/a/../doc`],
+        ["(e) dot segment", `${base}/./doc`],
+        ["(f) encoded dot-dot", `${base}/a/%2e%2e/doc`],
+        ["(g) fragment", `${base}/doc#x`],
+        ["(h) user and password", `https://user:pw@${h.host}:${h.httpsPort}/doc`],
+        ["(i) user", `https://user@${h.host}:${h.httpsPort}/doc`],
+      ];
+      for (const [label, clientId] of refused) {
+        h.clear();
+        await refusedBothWays({ clientId, redirectUri }, `${label} ${clientId}`);
+        expect(h.hits(), `${label}: the harness received a request`).toEqual([]);
+      }
+      const anon = await get().authorize("", { clientId: `${base}/doc`, redirectUri });
+      expect(anon.res.headers.get("location") ?? "", "(j) control proceeds to sign-in").toContain("/signin");
     });
   });
 
