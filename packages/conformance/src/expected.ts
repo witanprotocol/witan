@@ -7,7 +7,7 @@
 //  - a listed failure that passes, is skipped or is missing; a skip that is not listed, or a listed skip that ran;
 //  - any file-level, hook or suite error; duplicate test names; an empty run;
 //  - a missing results file, or vitest exiting non-zero while no case failed.
-// Run as: node src/expected.ts <vitest-json> <expected-file> <skips-file> <vitest-exit-code>.
+// Run as: node src/expected.ts <vitest-json> <expected-file> <skips-file> <vitest-exit-code> <errors-file>.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -15,6 +15,8 @@ export interface Result {
   fullName: string;
   status: string;
   message?: string;
+  /** Every failure message of the case: all of them must say "not built yet" for a listed failure. */
+  messages?: string[];
 }
 export interface FileResult {
   name: string;
@@ -62,7 +64,7 @@ export function parseVitestJson(text: string): Parsed {
   const files: FileResult[] = [];
   const results: Result[] = [];
   for (const f of j.testResults ?? []) {
-    const cases = (f.assertionResults ?? []).map((a) => ({ fullName: a.fullName, status: a.status, message: (a.failureMessages ?? []).join("\n") }));
+    const cases = (f.assertionResults ?? []).map((a) => ({ fullName: a.fullName, status: a.status, message: (a.failureMessages ?? []).join("\n"), messages: a.failureMessages ?? [] }));
     results.push(...cases);
     files.push({ name: f.name ?? "?", status: f.status ?? "", message: f.message ?? "", failedCases: cases.filter((c) => c.status === "failed").length });
   }
@@ -92,7 +94,8 @@ export function judge(results: Result[], expected: Map<string, string>, skips: M
     else if (r.status === "passed") v.unexpectedPasses.push(name);
     else if (r.status === "failed") {
       v.outstanding.push([name, reason]);
-      if (!/not built yet/i.test(r.message ?? "")) v.wrongReason.push(name);
+      const msgs = r.messages ?? [r.message ?? ""];
+      if (msgs.length === 0 || msgs.some((m) => !/not built yet/i.test(m))) v.wrongReason.push(name);
     } else v.skippedExpected.push(name);
   }
   for (const name of skips.keys()) {
@@ -112,6 +115,8 @@ export interface EvaluateInput {
   vitestExit: number;
   expectedText: string;
   skipsText: string;
+  /** The side file written by src/error-reporter.ts: a JSON list of hook, suite, module and unhandled errors. */
+  errorsText: string | undefined;
 }
 
 /** The whole gate over raw inputs. A missing or unreadable results file is a failed run, never an empty pass. */
@@ -123,10 +128,17 @@ export function evaluate(i: EvaluateInput): Verdict {
     parsed = undefined;
   }
   const v = judge(parsed?.results ?? [], parseExpected(i.expectedText), parseExpected(i.skipsText), parsed?.files ?? [], i.vitestExit);
-  if (parsed === undefined) {
-    v.runErrors.push("no readable results file (missing, stale or not written by this run)");
-    v.ok = false;
+  if (parsed === undefined) v.runErrors.push("no readable results file (missing, stale or not written by this run)");
+  let errs: string[] | undefined;
+  try {
+    const x: unknown = i.errorsText === undefined ? undefined : JSON.parse(i.errorsText);
+    errs = Array.isArray(x) ? x.map(String) : undefined;
+  } catch {
+    errs = undefined;
   }
+  if (errs === undefined) v.runErrors.push("no readable error side file (the error reporter did not run)");
+  else v.runErrors.push(...errs.map((e) => `reported error: ${e}`));
+  if (v.runErrors.length) v.ok = false;
   return v;
 }
 
@@ -150,15 +162,16 @@ export function report(v: Verdict): string {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [resultsFile, expectedFile, skipsFile, exitCode] = process.argv.slice(2);
-  if (!resultsFile || !expectedFile || !skipsFile || exitCode === undefined) throw new Error("usage: node src/expected.ts <vitest-json> <expected-file> <skips-file> <vitest-exit-code>");
-  let resultsText: string | undefined;
-  try {
-    resultsText = readFileSync(resultsFile, "utf8");
-  } catch {
-    resultsText = undefined;
-  }
-  const v = evaluate({ resultsText, vitestExit: Number(exitCode), expectedText: readFileSync(expectedFile, "utf8"), skipsText: readFileSync(skipsFile, "utf8") });
+  const [resultsFile, expectedFile, skipsFile, exitCode, errorsFile] = process.argv.slice(2);
+  if (!resultsFile || !expectedFile || !skipsFile || exitCode === undefined || !errorsFile) throw new Error("usage: node src/expected.ts <vitest-json> <expected-file> <skips-file> <vitest-exit-code> <errors-file>");
+  const tryRead = (f: string): string | undefined => {
+    try {
+      return readFileSync(f, "utf8");
+    } catch {
+      return undefined;
+    }
+  };
+  const v = evaluate({ resultsText: tryRead(resultsFile), errorsText: tryRead(errorsFile), vitestExit: Number(exitCode), expectedText: readFileSync(expectedFile, "utf8"), skipsText: readFileSync(skipsFile, "utf8") });
   console.log(report(v));
   process.exit(v.ok ? 0 : 1);
 }
