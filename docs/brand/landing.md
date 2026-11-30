@@ -257,13 +257,30 @@ Witan Protocol is an open specification. Spec, schemas and code Apache-2.0. Othe
 
 **Tone.** Calm, plain and institutional, like a well-run public body, not a startup. The page should feel trustworthy before it feels clever. No brains, robots, glowing networks or neon gradients. The strongest image on the page is the empty panel in step 4: someone asking and getting nothing.
 
-**Colour mood.** A deep ink blue or slate as the base, a warm off-white like paper as the background, and one muted accent used sparingly, for example a quiet green for "approved". Avoid red for "denied": denial is the system working, not an error. Both a light and a dark theme should keep the same calm contrast.
+**The mark: the council.** A W drawn as three figures standing shoulder to shoulder, arms linked. The two outer heads are round: people. The middle head is a four-pointed star: an AI agent, seated in the council under the same rules as the people beside it. It is Witan's story in one shape: people and agents share one company brain, and the people stay in charge. The master file is `site/favicon.svg` (the mark on a bench-green tile); the inline version in `site/index.html` follows the theme.
 
-**Type feel.** A sturdy humanist serif for headlines, to carry the "council" idea and set Witan apart from the usual AI sans. A clean, open sans for body text. A monospace for commands and tool names. Generous line height, short line lengths, few weights.
+- One colour is allowed (ink, or white on bench green); the star may then take the same colour.
+- In colour, the people are ink (or white on green) and the star is gold.
+- Do not put the mark in a circle (it reads as WordPress) or inside nested arches. No crown or other royal imagery: the story is counsel, not kings.
 
-**One idea for a simple mark.** A ring of small, evenly spaced dots, like seats around a council table, with one seat left open. It reads as a group that decides together, and the open seat hints at "not everyone is in the room". It works in one colour and at favicon size. Do not add a crown or other royal imagery: the story is counsel, not kings.
+**Motion.** Only the star moves: a short twinkle (grow, quarter turn, settle) that means "the agent is working". Use it on page load (three times, then still), on hover over the brand, and as a loading or thinking indicator in product UI. The people never move. Respect reduced-motion settings: no animation at all.
 
-*No logo files yet. A designer should test the mark against existing marks with similar names before it is used.*
+**Colour: bench green.** The witan is often called the forerunner of parliament, and the House of Commons sits on green benches. Witan's colour is the bench the council sits on.
+
+| Role | Light | Dark | Use |
+|---|---|---|---|
+| Bench green (field) | `#1f4d3a` | `#1f4d3a` | Header band, social cards, README banner, favicon tile |
+| On green | `#f1f3ef` | `#f1f3ef` | Text and mark on the field |
+| Star gold | `#b7790a` on paper, `#f2b23a` on green | `#f2b23a` | The agent's star, the hero's emphasis line |
+| Paper | `#f6f7f4` | `#0f1a15` | Reading background (cool, never cream) |
+| Ink | `#16231d` | `#e4ebe6` | Reading text |
+| Approved | `#1f6a4c` | `#8fd1ad` | Links and "approved" states |
+
+The brand colour is used as a big field, not as a small accent: that is what keeps Witan from looking like a generic AI site. Avoid red for "denied": denial is the system working, not an error. Status chips always carry text (and an icon where there is room), never colour alone.
+
+**Type feel.** A sturdy humanist serif for headlines, to carry the "council" idea and set Witan apart from the usual AI sans. A clean, open sans for body text. A monospace for commands and tool names. Generous line height, short line lengths, few weights. The faces are Newsreader (headlines and wordmark), Public Sans (body) and IBM Plex Mono (code), all under the SIL Open Font License and self-hosted in `site/fonts/`.
+
+*Before public launch, search trademark registers and app stores for marks similar to the council W.*
 
 ---
 
