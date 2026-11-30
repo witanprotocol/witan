@@ -2,21 +2,32 @@
 @font-face{font-family:"Newsreader";font-style:italic;font-weight:400 600;font-display:swap;src:url(fonts/newsreader-latin-wght-italic.48bc8861.woff2) format("woff2")}
 @font-face{font-family:"Public Sans";font-style:normal;font-weight:400 600;font-display:swap;src:url(fonts/public-sans-latin-wght-normal.5ed4d31c.woff2) format("woff2")}
 @font-face{font-family:"IBM Plex Mono";font-style:normal;font-weight:400;font-display:swap;src:url(fonts/ibm-plex-mono-latin-400-normal.08949f72.woff2) format("woff2")}
-/* Layout: a calm civic document. One narrow reading column, the four-step story as the one wide moment, ink on paper. */
+/* Layout: a calm civic document under a bench-green band. One narrow reading column, the four-step story as the one wide moment.
+   Brand: bench green (the council's bench) is the ground of the header band; the agent's star is gold; green text and chips mean "approved". */
 :root{
-  --paper:#f5f4ef;--paper-2:#ebe9e1;--ink:#1c2a3f;--ink-soft:#4a5668;--rule:#cfd2d4;
-  --seat:#2f4a6e;--approve:#3f6f56;--approve-bg:#e3ece5;--note-bg:#e9ecf1;
+  --paper:#f6f7f4;--paper-2:#ebefec;--ink:#16231d;--ink-soft:#4a5650;--rule:#d3d9d5;
+  --seat:#1f6a4c;--approve:#1f6a4c;--approve-bg:#dfece4;--note-bg:#e8eeea;
+  --field:#1f4d3a;--field-ink:#f1f3ef;--field-soft:#c9d6ce;--field-rule:#3d6a56;--field-star:#f2b23a;--star:#b7790a;
   --display:"Newsreader","Iowan Old Style","Georgia",serif;
   --body:"Public Sans","Segoe UI","Helvetica Neue",Arial,sans-serif;
   --mono:"IBM Plex Mono","SFMono-Regular",Menlo,Consolas,monospace;
 }
 @media (prefers-color-scheme: dark){:root{
-  --paper:#131a24;--paper-2:#1a2331;--ink:#e6e8ea;--ink-soft:#a9b2bf;--rule:#2d3a4c;
-  --seat:#9db6d8;--approve:#8fc3a4;--approve-bg:#1e3229;--note-bg:#1c2635;color-scheme:dark}}
+  --paper:#0f1a15;--paper-2:#16241d;--ink:#e4ebe6;--ink-soft:#a3b2a9;--rule:#26372e;
+  --seat:#8fd1ad;--approve:#8fd1ad;--approve-bg:#1b3328;--note-bg:#18271f;--star:#f2b23a;color-scheme:dark}}
 *{box-sizing:border-box}
-body{background:var(--paper);color:var(--ink);font-family:var(--body);font-size:17px;line-height:1.6;
-  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
-.wrap{max-width:1040px;margin:0 auto}
+body{background:var(--paper);color:var(--ink);font-family:var(--body);font-size:17px;line-height:1.6}
+.wrap{max-width:1072px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.band{background:var(--field);--paper:var(--field);--ink:var(--field-ink);--ink-soft:var(--field-soft);--rule:var(--field-rule);--seat:var(--field-star);--star:var(--field-star);color:var(--ink)}
+.band + .wrap section:first-child{border-top:0}
+.mark .w{fill:none;stroke:currentColor;stroke-width:4.4;stroke-linejoin:round;stroke-linecap:round}
+.mark .head{fill:currentColor}
+.mark .star{fill:var(--star);transform-box:fill-box;transform-origin:center}
+@media (prefers-reduced-motion:no-preference){
+  .brand .mark .star{animation:twinkle 3.2s ease-in-out .6s 3}
+  .brand:hover .mark .star{animation-iteration-count:infinite}
+}
+@keyframes twinkle{0%,72%,100%{transform:scale(1) rotate(0)}82%{transform:scale(1.3) rotate(45deg)}90%{transform:scale(.95) rotate(90deg)}}
 .col{max-width:680px}
 a{color:var(--seat);text-underline-offset:3px}
 a:focus-visible{outline:2px solid var(--seat);outline-offset:3px;border-radius:2px}
@@ -93,8 +104,6 @@ footer .closing{font-family:var(--display);font-size:1.6rem}
 .fine{font-size:.82rem;color:var(--ink-soft)}
 @media (max-width:860px){.story{grid-template-columns:repeat(2,minmax(0,1fr))}.rules,.aud,.twocol{grid-template-columns:1fr}}
 @media (max-width:480px){.story,.fcols,.name-story{grid-template-columns:1fr}nav.top{display:none}}
-@media (prefers-reduced-motion:no-preference){.seat-open{animation:breathe 4s ease-in-out 3}@keyframes breathe{0%,100%{opacity:.35}50%{opacity:.9}}}
-.mark .seat{fill:var(--seat)}.mark .open{opacity:.9;fill:none;stroke:var(--seat);stroke-width:1.2}
 .skip{position:absolute;left:-999px}.skip:focus{left:16px;top:8px;background:var(--paper);padding:6px 10px;z-index:1}
 body{margin:0}
 .btn:focus-visible{outline:2px solid var(--seat);outline-offset:3px}
