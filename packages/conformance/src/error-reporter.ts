@@ -12,6 +12,8 @@ interface Errorish {
 interface Testish {
   fullName?: string;
   result(): { state?: string; errors?: readonly Errorish[] };
+  options?: { fails?: boolean };
+  attempts?(): readonly { errors?: readonly Errorish[]; retryIndex?: number; repeatIndex?: number }[];
   diagnostic(): { retryCount?: number; repeatCount?: number; flaky?: boolean } | undefined;
 }
 interface Suiteish {
@@ -29,7 +31,12 @@ export default class ErrorReporter {
     for (const m of modules) {
       // every test's own error list (a failing afterEach or a soft assertion can sit on a test that reads passed) and any retry
       for (const t of m.children?.allTests() ?? []) {
-        for (const e of t.result().errors ?? []) out.push(`test ${t.fullName ?? "?"} (${t.result().state ?? "?"}): ${text(e)}`);
+        const name = t.fullName ?? "?";
+        for (const e of t.result().errors ?? []) out.push(`test ${name} (${t.result().state ?? "?"}): ${text(e)}`);
+        // every attempt, whatever the final state: a hook error on a skipped or passed test lives only here
+        for (const a of t.attempts?.() ?? []) for (const e of a.errors ?? []) out.push(`test ${name} attempt ${a.retryIndex ?? 0}/${a.repeatIndex ?? 0}: ${text(e)}`);
+        // a modifier that inverts or waives a result
+        if (t.options?.fails === true) out.push(`test ${name} uses fails: a failing case would read as passed`);
         const d = t.diagnostic();
         if (d !== undefined && ((d.retryCount ?? 0) > 0 || (d.repeatCount ?? 0) > 0 || d.flaky === true)) out.push(`test ${t.fullName ?? "?"} was retried or repeated (retry ${d.retryCount ?? 0}, repeat ${d.repeatCount ?? 0}): a case must pass on its first run`);
       }

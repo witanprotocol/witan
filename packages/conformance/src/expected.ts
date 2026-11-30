@@ -261,7 +261,7 @@ export async function runGate(o: RunGateOptions): Promise<{ verdict: Verdict; ex
   const recordFile = join(runDir, "not-built.txt");
   writeFileSync(recordFile, "");
   const reporter = fileURLToPath(new URL("./error-reporter.ts", import.meta.url));
-  const args = [...o.vitestArgs, "--reporter=json", `--reporter=${reporter}`, `--outputFile.json=${resultsFile}`];
+  const args = [...o.vitestArgs, "--reporter=json", `--reporter=${reporter}`, `--outputFile.json=${resultsFile}`, "--allowOnly=false"]; // .only would run one case and skip the rest: vitest then fails the file
   let stderr = "";
   let timedOut = false;
   try {

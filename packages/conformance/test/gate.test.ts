@@ -258,6 +258,24 @@ describe("no test body can hide behind a not-built name", () => {
   }, T);
 });
 
+describe("modifiers that invert or waive a result fail the gate (Rex, Sol)", () => {
+  it("it.fails on a body that throws: reads passed, the reporter fails the run", async () => {
+    const { v } = await gateRun({ suite: `describe("S", () => { it.fails("inv", () => { throw new Error("real failure"); }); });` });
+    expect(v.ok).toBe(false);
+    expect(v.runErrors.join("\n")).toMatch(/fails/);
+  }, T);
+  it("it.only: the other cases would be silently skipped, the run refuses it", async () => {
+    const { v } = await gateRun({ suite: `describe("S", () => { it.only("a", () => {}); it("b", () => {}); });`, cases: "S a\nS b" });
+    expect(v.ok).toBe(false);
+    expect(v.fileErrors.length + v.runErrors.length).toBeGreaterThan(0);
+  }, T);
+  it("a known skip with a failing afterEach: the hook error sits in the attempts, the gate fails", async () => {
+    const { v } = await gateRun({ suite: `describe("S", () => { afterEach(() => { throw new Error("hook bug"); }); it("sk", (ctx) => { ctx.skip(); }); });`, skips: "S sk\twhy\n" });
+    expect(v.ok).toBe(false);
+    expect(v.runErrors.join("\n")).toMatch(/hook bug/);
+  }, T);
+});
+
 describe("evaluate: exit code and inputs", () => {
   const results = JSON.stringify({ testResults: [{ name: "f", status: "passed", assertionResults: [{ fullName: "S ok", status: "passed" }] }] });
   const base = { resultsText: results, vitestExit: 0, expectedText: "", skipsText: "", errorsText: "[]", stderrText: "", recordedText: "", casesText: "S ok\n" };

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // TC-AUTH cases (spec/security/conformance-cases.md section 5), written from the spec through HTTP only.
-// A case the v0.1 slice-1 server cannot express (no seam route, no tool, no item) is an `it.skip` with the reason.
+// A case the v0.1 slice-1 server cannot express is declared with `notBuilt(id, reason)` (an `it.todo`, listed in expected-failures.txt);
+// a case that must skip by the spec is an `it.skip` listed in known-skips.txt.
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, type ServerAdapter } from "../adapter.js";
 import { FIXTURE_DIRECTORY, type DirectoryFixture } from "../fixture.js";
