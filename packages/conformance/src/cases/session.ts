@@ -52,25 +52,38 @@ export function sessionCases(env: CaseEnv, reseed: () => Promise<void>): void {
       const cookie = await get().login("alice");
       const { res, verifier, cookie: c2 } = await get().authorize(cookie, DEFAULT_CLIENT);
       const code = new URL((await get().approve(c2, res)).headers.get("location") ?? "http://x").searchParams.get("code") as string;
+      const sessionIds = c2.split("; ").map((p) => p.slice(p.indexOf("=") + 1)).filter((v) => v.length >= 16);
+      const noneIn = (dump: string, when: string, secrets: [string, string][]): void => {
+        for (const [label, value] of secrets) {
+          expect(value.length, `${label} length`).toBeGreaterThanOrEqual(16);
+          expect(dump.includes(value), `${label} appears in the database in the clear ${when}`).toBe(false);
+        }
+      };
+      // Before redemption: the code exists and the page session exists, so a store that keeps either raw and deletes
+      // it on use is caught here and not only after.
+      const early = await get().dbDump();
+      expect(sessionIds.length, "control: the page session cookie carries an identifier").toBeGreaterThan(0);
+      noneIn(early, "before the code is redeemed", [["authorization code", code], ...sessionIds.map((v, i): [string, string] => [`session identifier ${i}`, v])]);
+
       const first = (await (await get().tokenRequest({
         grant_type: "authorization_code", code, redirect_uri: DEFAULT_CLIENT.redirectUri, client_id: DEFAULT_CLIENT.clientId, code_verifier: verifier,
       })).json()) as Tokens;
       const rotated = (await (await env.refresh(first.refresh_token)).json()) as Tokens;
-      const sessionIds = c2.split("; ").map((p) => p.slice(p.indexOf("=") + 1)).filter((v) => v.length >= 16);
-      const secrets: [string, string][] = [
-        ["authorization code", code],
-        ["first refresh token", first.refresh_token],
-        ["rotated refresh token", rotated.refresh_token],
-        ...sessionIds.map((v, i): [string, string] => [`session identifier ${i}`, v]),
-      ];
+      // The refresh token is "<session id>.<secret>" and the access token carries the session id as `sid`: search the
+      // whole token, each part, and the `sid` claim.
+      const sid = decode(first.access_token).claims["sid"];
+      expect(typeof sid, "control: the access token carries a sid").toBe("string");
+      const parts = (label: string, t: string): [string, string][] => [[label, t], ...t.split(".").map((p, i): [string, string] => [`${label} part ${i}`, p])];
       const dump = await get().dbDump();
-      // Controls: the dump holds real data (alice's person handle), and every secret is long enough to be a real hit.
+      // Controls: the dump holds real data (alice's person handle).
       expect(dump, "control: the dump covers the person row").toContain(String(sub(first)));
-      expect(sessionIds.length, "control: the page session cookie carries an identifier").toBeGreaterThan(0);
-      for (const [label, value] of secrets) {
-        expect(value.length, `${label} length`).toBeGreaterThanOrEqual(16);
-        expect(dump.includes(value), `${label} appears in the database in the clear`).toBe(false);
-      }
+      noneIn(dump, "after redemption", [
+        ["authorization code", code],
+        ["access token sid", sid as string],
+        ...parts("first refresh token", first.refresh_token),
+        ...parts("rotated refresh token", rotated.refresh_token),
+        ...sessionIds.map((v, i): [string, string] => [`session identifier ${i}`, v]),
+      ]);
     });
   });
 

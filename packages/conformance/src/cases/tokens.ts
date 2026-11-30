@@ -23,6 +23,27 @@ function freshKeyAndCert(): { key: KeyObject; certDer: Buffer; certPem: string }
   return { key: createPrivateKey(readFileSync(join(dir, "k.key"))), certDer: der, certPem };
 }
 
+/** The text of each key object inside the "keys" array of a JWK Set, byte for byte as served. */
+export function rawKeyObjects(text: string): string[] {
+  const start = text.indexOf("[", text.indexOf('"keys"'));
+  const out: string[] = [];
+  let depth = 0;
+  let from = -1;
+  let inStr = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (ch === "\\") i++;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') inStr = true;
+    else if (ch === "{") {
+      if (depth++ === 0) from = i;
+    } else if (ch === "}" && --depth === 0) out.push(text.slice(from, i + 1));
+    else if (ch === "]" && depth === 0) break;
+  }
+  return out;
+}
+
 const es256 = (key: KeyObject, signingInput: string): string =>
   createSign("SHA256").update(signingInput).sign({ key, dsaEncoding: "ieee-p1363" }).toString("base64url");
 
@@ -84,16 +105,24 @@ export function tokenCases(env: CaseEnv): void {
     });
 
     it("TC-AUTH-002 (h) HS256 keyed with each published public key in every form, empty and guessed keys", async () => {
-      const { keys } = await env.jwks();
+      const served = await env.jwksText();
+      const { keys } = JSON.parse(served.text) as { keys: Record<string, unknown>[] };
       expect(keys.length).toBeGreaterThan(0);
-      const forms: [string, Buffer][] = [["empty key", Buffer.alloc(0)], ["guessed string", Buffer.from("secret")]];
+      const raw = rawKeyObjects(served.text);
+      expect(raw.length, "every key object was sliced out of the served text").toBe(keys.length);
+      const forms: [string, Buffer][] = [
+        ["empty key", Buffer.alloc(0)],
+        ["guessed string", Buffer.from("secret")],
+        ["the whole JWK Set text as served", Buffer.from(served.text)],
+        ...raw.map((r, i): [string, Buffer] => [`key object ${i} bytes as served`, Buffer.from(r)]),
+      ];
       for (const jwk of keys) {
         const pub = createPublicKey({ key: jwk as never, format: "jwk" });
         const pem = pub.export({ type: "spki", format: "pem" }).toString();
         const x = Buffer.from(String(jwk["x"]), "base64url");
         const y = Buffer.from(String(jwk["y"] ?? ""), "base64url");
         forms.push(
-          [`JWK JSON as served (${String(jwk["kid"])})`, Buffer.from(JSON.stringify(jwk))],
+          [`JWK JSON re-serialized (${String(jwk["kid"])})`, Buffer.from(JSON.stringify(jwk))],
           ["SPKI PEM with trailing newline", Buffer.from(pem)],
           ["SPKI PEM without trailing newline", Buffer.from(pem.trimEnd())],
           ["SPKI DER", pub.export({ type: "spki", format: "der" })],
@@ -109,12 +138,14 @@ export function tokenCases(env: CaseEnv): void {
     });
 
     /** (i) to (l): a token signed with the harness key K that tries to bring its own key. */
+    // The header's kid is K's own ("k", the kid of the key the harness serves), so the only thing that can refuse the
+    // token is the server's rule about header-supplied keys, not a kid that matches nothing.
     const headerKeyVariant = (name: string, extra: () => Claims, fetched?: string): void => {
       it(`TC-AUTH-002 ${name}`, async () => {
         const harness = env.harness();
         const before = harness.hits().length;
         const connectionsBefore = harness.connections().length;
-        await expectRefused(signWith(k.key, { ...header, ...extra() }, claims), name);
+        await expectRefused(signWith(k.key, { ...header, kid: "k", ...extra() }, claims), name);
         if (fetched) {
           const hits = harness.hits().slice(before).filter((h) => h.path === fetched);
           expect(hits, `the server fetched ${fetched}`).toEqual([]);
@@ -186,7 +217,10 @@ export function tokenCases(env: CaseEnv): void {
     });
 
     it("TC-AUTH-004 the metadata has a jwks_uri whose JWK Set holds no private key parameters", async () => {
-      const set = await env.jwks();
+      const served = await env.jwksText();
+      expect(served.status, `GET ${served.uri}`).toBe(200);
+      expect(served.contentType, "the JWK Set is served as JSON").toMatch(/json/i);
+      const set = JSON.parse(served.text) as { keys: Record<string, unknown>[] };
       expect(set.keys.length).toBeGreaterThan(0);
       for (const key of set.keys) {
         for (const p of ["d", "p", "q", "dp", "dq", "qi", "oth", "k"]) expect(key, `parameter ${p}`).not.toHaveProperty(p);

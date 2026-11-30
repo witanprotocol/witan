@@ -9,7 +9,6 @@ TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity pro
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 revoked sign-in sessions in the identity provider (Entra)	not built yet: Entra ID mode (decision #105)
 TC-AUTH TC-AUTH-019 identity is not the account name TC-AUTH-019 changing bob's directory email does not change his access or handle	not built yet: email attribute and seam route (decision #104; spec question for Ada)
 TC-AUTH TC-AUTH-018 no tokens without a human TC-AUTH-018 client_credentials with app's own credentials is refused	not built yet: pre-registered confidential client app (TC-AUTH-018 is unconditional)
-TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 two fresh deployments D3 and D4 differ; the value survives a restart	not built yet: harness second deployment and restart hook (decision #104)
 TC-AUTH REQ-SEC-068 test-only components REQ-SEC-068 the key lifecycle log records each use of the signing hook	not built yet: key lifecycle log REQ-CRYPT-072 (decision #106)
 TC-AUTH TC-AUTH-006 built-in group removal takes effect on the next request	not built yet: items and brain_get (REQ-SEC-014)
 TC-AUTH TC-AUTH-025 every tool call with a valid token never returns insufficient_scope	not built yet: tools (REQ-TOOL-010)

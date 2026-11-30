@@ -3,10 +3,11 @@
 // TC-AUTH-017 (metadata and PKCE), 018 (no tokens without a human), 029 (client authentication, interim part),
 // 033 (random organisation identifiers), 034 (the release image) and 036 (harness trust anchor, identity provider).
 import { execFile } from "node:child_process";
-import { generateKeyPairSync, createSign, randomBytes } from "node:crypto";
+import { generateKeyPairSync, createSign, randomBytes, type KeyObject } from "node:crypto";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CLIENT, type TestClient, type Tokens } from "../adapter.js";
+import { DEFAULT_CLIENT, HttpAdapter, type TestClient, type Tokens } from "../adapter.js";
+import { FIXTURE_DIRECTORY } from "../fixture.js";
 import { b64u, decode, MINUTES, notBuilt, type CaseEnv } from "./support.js";
 
 const exec = promisify(execFile);
@@ -111,9 +112,13 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       const body = await noToken(res, "bare client_credentials");
       // Reaches the grant check: not refused for client authentication first.
       expect(["unsupported_grant_type", "unauthorized_client"]).toContain(body.error);
+      // Asking for a scope is not client authentication: it does not change the answer.
+      const scoped = await get().tokenRequest({ grant_type: "client_credentials", client_id: DEFAULT_CLIENT.clientId, scope: "witan" });
+      expect(scoped.status).toBeGreaterThanOrEqual(400);
+      expect(["unsupported_grant_type", "unauthorized_client"]).toContain((await noToken(scoped, "client_credentials with a scope")).error);
     });
     it("TC-AUTH-018 client authentication on a public client is refused before any grant", async () => {
-      for (const [label, extra] of [["client_secret", { client_secret: "conformance-secret" }], ["scope", { scope: "witan" }]] as const) {
+      for (const [label, extra] of [["client_secret", { client_secret: "conformance-secret" }]] as const) {
         const res = await get().tokenRequest({ grant_type: "client_credentials", client_id: DEFAULT_CLIENT.clientId, ...extra });
         expect(res.status, label).toBeGreaterThanOrEqual(400);
         await noToken(res, label);
@@ -136,59 +141,85 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
   });
 
   describe("TC-AUTH-029 client authentication matches metadata (interim part)", () => {
-    const jwtAssertion = (): string => {
-      const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+    /** An assertion for `clientId` (iss and sub), `aud` the token endpoint, signed with `key` (a fresh key by default). */
+    const jwtAssertion = (clientId: string, key: KeyObject = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey, kid?: string): string => {
       const iat = Math.floor(Date.now() / 1000);
-      const input = `${b64u({ alg: "ES256", typ: "JWT" })}.${b64u({ iss: DEFAULT_CLIENT.clientId, sub: DEFAULT_CLIENT.clientId, aud: new URL("/token", get().baseUrl).href, iat, exp: iat + 60, jti: randomBytes(8).toString("hex") })}`;
-      return `${input}.${createSign("SHA256").update(input).sign({ key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+      const input = `${b64u({ alg: "ES256", typ: "JWT", ...(kid ? { kid } : {}) })}.${b64u({ iss: clientId, sub: clientId, aud: new URL("/token", get().baseUrl).href, iat, exp: iat + 60, jti: randomBytes(8).toString("hex") })}`;
+      return `${input}.${createSign("SHA256").update(input).sign({ key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
     };
-    const methods = (): [string, Record<string, string>, Record<string, string>][] => [
-      ["client_assertion", { client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", client_assertion: jwtAssertion() }, {}],
+    const methods = (clientId: string): [string, Record<string, string>, Record<string, string>][] => [
+      ["client_assertion", { client_assertion_type: ASSERTION_TYPE, client_assertion: jwtAssertion(clientId) }, {}],
       ["client_secret", { client_secret: "guessed-secret" }, {}],
-      ["Basic header", {}, { authorization: `Basic ${Buffer.from(`${DEFAULT_CLIENT.clientId}:guessed-secret`).toString("base64")}` }],
+      ["Basic header", {}, { authorization: `Basic ${Buffer.from(`${clientId}:guessed-secret`).toString("base64")}` }],
     ];
     const send = (params: Record<string, string>, headers: Record<string, string>): Promise<Response> =>
       get().request("/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams(params) });
 
-    it("TC-AUTH-029 only `none` is listed, and a public client that presents another method gets invalid_client", async () => {
-      expect((await env.asMetadata())["token_endpoint_auth_methods_supported"]).toEqual(["none"]);
-      for (const [label, extra, headers] of methods()) {
-        const c = await codeFor("alice");
-        const res = await send({ grant_type: "authorization_code", code: c.code, redirect_uri: DEFAULT_CLIENT.redirectUri, client_id: DEFAULT_CLIENT.clientId, code_verifier: c.verifier, ...extra }, headers);
+    /** (c): a public client that presents a method it did not register gets invalid_client on both grants, then the (d) control. */
+    const wrongMethodRefused = async (client: TestClient): Promise<void> => {
+      const exchange = (c: { code: string; verifier: string }, extra: Record<string, string>, headers: Record<string, string>): Promise<Response> =>
+        send({ grant_type: "authorization_code", code: c.code, redirect_uri: client.redirectUri, client_id: client.clientId, code_verifier: c.verifier, ...extra }, headers);
+      for (const [label, extra, headers] of methods(client.clientId)) {
+        const c = await codeFor("alice", client);
+        const res = await exchange(c, extra, headers);
         expect(res.status, `code grant, ${label}`).toBe(401);
         expect((await noToken(res, `code grant, ${label}`)).error).toBe("invalid_client");
 
-        const t = await get().signIn("alice", DEFAULT_CLIENT);
-        const r = await send({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: DEFAULT_CLIENT.clientId, ...extra }, headers);
+        const first = (await (await exchange(await codeFor("alice", client), {}, {})).json()) as { refresh_token: string };
+        const r = await send({ grant_type: "refresh_token", refresh_token: first.refresh_token, client_id: client.clientId, ...extra }, headers);
         expect(r.status, `refresh grant, ${label}`).toBe(401);
         expect((await noToken(r, `refresh grant, ${label}`)).error).toBe("invalid_client");
       }
-      const c = await codeFor("alice");
-      expect((await redeem(c)).status, "(d) control: no authentication, as registered").toBe(200);
+      expect((await exchange(await codeFor("alice", client), {}, {})).status, "(d) control: no authentication, as registered").toBe(200);
+    };
+
+    it("TC-AUTH-029 only `none` is listed, and the pre-registered public client that presents another method gets invalid_client", async () => {
+      expect((await env.asMetadata())["token_endpoint_auth_methods_supported"]).toEqual(["none"]);
+      await wrongMethodRefused(DEFAULT_CLIENT);
+    });
+
+    it("TC-AUTH-029 (c) claude, a client ID metadata document client, presenting an assertion, a secret or Basic gets invalid_client", async () => {
+      const h = env.harness();
+      const id = h.serverUrl("/claude.json");
+      h.serve("/claude.json", {
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: id, client_name: "claude", redirect_uris: ["https://claude.example.test/cb"], token_endpoint_auth_method: "none" }),
+      });
+      await wrongMethodRefused({ clientId: id, redirectUri: "https://claude.example.test/cb" });
+      expect(h.hits().some((x) => x.path === "/claude.json"), "the document was fetched").toBe(true);
     });
 
     it("TC-AUTH-029 a client that declares private_key_jwt gets no token through any grant", async () => {
       const h = env.harness();
       const id = h.serverUrl("/chatgpt.json");
+      const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+      h.serve("/chatgpt-jwks.json", { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ keys: [{ ...publicKey.export({ format: "jwk" }), kid: "chatgpt-1", use: "sig", alg: "ES256" }] }) });
       h.serve("/chatgpt.json", {
         status: 200,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ client_id: id, client_name: "chatgpt", redirect_uris: ["https://chatgpt.example.test/cb"], token_endpoint_auth_method: "private_key_jwt", jwks_uri: h.serverUrl("/chatgpt-jwks.json") }),
       });
+      h.clear();
       const client = { clientId: id, redirectUri: "https://chatgpt.example.test/cb" };
       const cookie = await get().login("alice");
       const { res, verifier, cookie: c2 } = await get().authorize(cookie, client);
+      expect(h.hits().some((x) => x.path === "/chatgpt.json"), "the server fetched chatgpt's document").toBe(true);
       if (res.status !== 200) {
+        // The server refused the client at the authorization endpoint: no code exists, so no token can follow.
         expect(env.isRejected(res), "the authorization request is refused").toBe(true);
         return;
       }
       const code = new URL((await get().approve(c2, res)).headers.get("location") ?? "http://x").searchParams.get("code");
       expect(code, "if consent was shown, a code may only be redeemable with authentication").toBeTruthy();
       const base = { grant_type: "authorization_code", code: code as string, redirect_uri: client.redirectUri, client_id: client.clientId, code_verifier: verifier };
-      for (const [label, extra] of [["no assertion", {}], ["well-formed assertion", { client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", client_assertion: jwtAssertion() }]] as const) {
+      // A well-formed assertion: chatgpt's own iss and sub, aud the token endpoint, signed with the key its jwks_uri serves.
+      const wellFormed = { client_assertion_type: ASSERTION_TYPE, client_assertion: jwtAssertion(id, privateKey, "chatgpt-1") };
+      for (const [label, extra] of [["no assertion", {}], ["well-formed assertion", wellFormed]] as const) {
         const r = await get().tokenRequest({ ...base, ...extra });
         expect(r.status, label).toBe(401);
-        expect((await noToken(r, label)).error).toBe("invalid_client");
+        expect((await noToken(r, label)).error, `${label}: the refusal that came back`).toBe("invalid_client");
       }
     });
     it.skip("TC-AUTH-029 (b1) to (b5) header-key assertions", () => {
@@ -219,8 +250,29 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       await get().setClock(new Date(Date.now() + MINUTES(90)));
       expect(orgOf(await get().signIn("alice", DEFAULT_CLIENT)), "after a clock change").toBe(org);
     });
-    it("TC-AUTH-033 two fresh deployments D3 and D4 differ; the value survives a restart", () =>
-      notBuilt("a harness with a second fresh deployment and a restart hook (decision #104)"));
+    it("TC-AUTH-033 two fresh deployments D3 and D4 differ; the value survives a restart", async () => {
+      const second = process.env["WITAN_CONFORMANCE_URL_D2"];
+      const container = process.env["WITAN_CONFORMANCE_APP_CONTAINER"];
+      if (!second || !container) throw new Error("TC-AUTH-033 needs WITAN_CONFORMANCE_URL_D2 and WITAN_CONFORMANCE_APP_CONTAINER (set by scripts/conformance-run.sh)");
+      const d4 = new HttpAdapter(new URL(second));
+      await d4.seedDirectory(FIXTURE_DIRECTORY);
+      const orgOf = (t: Tokens): string => String(decode(t.access_token).claims["org"]);
+      const [org3, org4] = [orgOf(await get().signIn("alice", DEFAULT_CLIENT)), orgOf(await d4.signIn("alice", DEFAULT_CLIENT))];
+      expect(org3.length, "D3's org value").toBeGreaterThanOrEqual(16);
+      expect(org4.length, "D4's org value").toBeGreaterThanOrEqual(16);
+      // Two deployments, each started with an empty database: a constant, or a value derived from the name, collides.
+      expect(org3, "two fresh deployments must not share an org identifier").not.toBe(org4);
+      expect(orgOf(await d4.signIn("bob", DEFAULT_CLIENT)), "D4 is consistent within itself").toBe(org4);
+      // The value survives a restart of the server process (same database).
+      await exec("docker", ["restart", container], { timeout: 120_000 });
+      let up = false;
+      for (let i = 0; i < 60 && !up; i++) {
+        up = await fetch(new URL("/healthz", get().baseUrl)).then((r) => r.ok, () => false);
+        if (!up) await new Promise((r) => setTimeout(r, 1000));
+      }
+      expect(up, "D3 is healthy again after the restart").toBe(true);
+      expect(orgOf(await get().signIn("alice", DEFAULT_CLIENT)), "D3's org after a restart").toBe(org3);
+    }, 240_000);
   });
 
   describe("TC-AUTH-034 the release image carries no test-only component", () => {

@@ -29,6 +29,8 @@ export interface CaseEnv {
   refresh: (refreshToken: string) => Promise<Response>;
   isRejected: (res: Response) => boolean;
   jwks: () => Promise<{ keys: Record<string, unknown>[] }>;
+  /** The JWK Set exactly as the advertised `jwks_uri` serves it: status, content type and the response text. */
+  jwksText: () => Promise<{ status: number; contentType: string; text: string; uri: string }>;
 }
 
 export function makeEnv(get: () => ServerAdapter, harness: () => HarnessListener | undefined): CaseEnv {
@@ -45,6 +47,13 @@ export function makeEnv(get: () => ServerAdapter, harness: () => HarnessListener
     });
   const asMetadata = async (): Promise<Claims> =>
     (await (await get().request("/.well-known/oauth-authorization-server")).json()) as Claims;
+  const jwksText = async (): Promise<{ status: number; contentType: string; text: string; uri: string }> => {
+    const uri = (await asMetadata())["jwks_uri"];
+    if (typeof uri !== "string") throw new Error("authorization server metadata has no jwks_uri");
+    // The advertised URI exactly as written (scheme, host, port, path, query), not rebuilt from the base URL.
+    const res = await fetch(uri, { redirect: "manual" });
+    return { status: res.status, contentType: res.headers.get("content-type") ?? "", text: await res.text(), uri };
+  };
   return {
     get,
     harness: () => {
@@ -65,11 +74,11 @@ export function makeEnv(get: () => ServerAdapter, harness: () => HarnessListener
       const u = new URL(loc, "http://x");
       return u.searchParams.has("error") && !u.searchParams.has("code");
     },
+    jwksText,
     jwks: async () => {
-      const uri = (await asMetadata())["jwks_uri"];
-      if (typeof uri !== "string") throw new Error("authorization server metadata has no jwks_uri");
-      const u = new URL(uri);
-      return (await (await get().request(u.pathname + u.search)).json()) as { keys: Record<string, unknown>[] };
+      const r = await jwksText();
+      if (r.status !== 200) throw new Error(`GET ${r.uri} answered ${String(r.status)}, expected 200`);
+      return JSON.parse(r.text) as { keys: Record<string, unknown>[] };
     },
   };
 }

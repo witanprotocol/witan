@@ -56,13 +56,15 @@ export function registerSignHook(app: FastifyInstance, deps: { pool: Pool; hookT
       await record("sign", req, "no_key");
       return reply.code(409).send({ error: "no_signing_key" });
     }
-    await record("sign", req, "signed", current.kid);
-    const key = await importJWK({ ...current.private_jwk, alg: "ES256" }, "ES256");
-    const header = { alg: "ES256", kid: current.kid, typ: "at+jwt", ...(b.header as Record<string, unknown> | undefined) };
     try {
+      const key = await importJWK({ ...current.private_jwk, alg: "ES256" }, "ES256");
+      const header = { alg: "ES256", kid: current.kid, typ: "at+jwt", ...(b.header as Record<string, unknown> | undefined) };
       const token = await new CompactSign(new TextEncoder().encode(JSON.stringify(b.claims))).setProtectedHeader(header as { alg: string }).sign(key);
+      // Logged after the signature exists: a use that produced nothing is never recorded as a use of the key.
+      await record("sign", req, "signed", current.kid);
       return reply.send({ token });
     } catch {
+      await record("sign", req, "sign_failed", current.kid);
       return reply.code(400).send({ error: "bad_request" });
     }
   });

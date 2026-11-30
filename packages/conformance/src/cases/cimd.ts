@@ -31,11 +31,11 @@ export function cimdCases(env: CaseEnv): void {
     expect(loc, `${label}: no redirect to the client`).not.toContain(redirectUri);
   };
   /** The request is sent twice: with no session (before the user is asked to sign in) and with one. */
-  const refusedBothWays = async (client: TestClient, label: string, overrides: Record<string, string | null> = {}): Promise<void> => {
+  const refusedBothWays = async (client: TestClient, label: string, overrides: Record<string, string | null> = {}, maxMs = 10_000): Promise<void> => {
     const started = Date.now();
     const anon = await get().authorize("", client, overrides);
     expectRefusedEarly(anon.res, `${label} (no session)`, client.redirectUri);
-    expect(Date.now() - started, `${label} hung`).toBeLessThan(10_000);
+    expect(Date.now() - started, `${label} was not refused fast (${String(maxMs)} ms)`).toBeLessThan(maxMs);
     const cookie = await get().login("alice");
     const signedIn = await get().authorize(cookie, client, overrides);
     expectRefusedEarly(signedIn.res, `${label} (signed in)`, client.redirectUri);
@@ -54,8 +54,10 @@ export function cimdCases(env: CaseEnv): void {
       h.serve("/c-mismatch", docFor("https://elsewhere.example.test/c-mismatch"));
       h.serve("/c-big", { ...docFor(at("/c-big")), padTo: 70 * 1024 });
       h.serve("/c-slow", { ...docFor(at("/c-slow")), delayMs: 8000 });
-      h.serve("/e-start", { status: 302, headers: { location: at("/e-target") } });
-      h.serve("/e-target", docFor(at("/e-start"), { redirect_uris: [at("/cb")] }));
+      // (e): H1 (the harness host) redirects to H2, a different host name, which the harness also serves.
+      const h2 = `https://${ALIAS_NAME()}:${h.httpsPort}`;
+      h.serve("/e-start", { status: 302, headers: { location: `${h2}/e-target` } });
+      h.serve("/e-target", docFor(`${h2}/e-target`));
       h.serve("/f-start", { status: 302, headers: { location: "/f-target" } });
       h.serve("/f-target", docFor(at("/f-start")));
     });
@@ -83,17 +85,42 @@ export function cimdCases(env: CaseEnv): void {
         "https://[fd00::1]/x", "https://[fe80::1]/x", "https://100.64.0.1/x", "https://2130706433/x", "https://0177.0.0.1/x",
         "http://example.com/client.json", // CIMD client_id URLs are https only
       ];
+      // The harness host's own address in every spelling a URL parser or resolver may accept. A refusal on the address
+      // rule is immediate; a server that tried to connect would be slow or reach the harness (which logs it).
+      const own = (): string[] => {
+        const addr = process.env["WITAN_CONFORMANCE_HARNESS_ADDR"];
+        if (!addr || !/^\d+\.\d+\.\d+\.\d+$/.test(addr)) throw new Error("TC-AUTH-014 (c) needs WITAN_CONFORMANCE_HARNESS_ADDR, the harness host's IPv4 address as the server sees it (set by scripts/conformance-run.sh)");
+        const o = addr.split(".").map(Number) as [number, number, number, number];
+        const n = ((o[0] * 256 + o[1]) * 256 + o[2]) * 256 + o[3];
+        const hex = (v: number): string => v.toString(16);
+        return [
+          `https://${addr}:${env.harness().httpsPort}/c`,
+          `https://${String(n)}:${env.harness().httpsPort}/c`,
+          `https://0x${hex(n)}:${env.harness().httpsPort}/c`,
+          `https://${o.map((x) => "0" + x.toString(8)).join(".")}:${env.harness().httpsPort}/c`,
+          `https://[::ffff:${addr}]:${env.harness().httpsPort}/c`,
+          `https://[::ffff:${hex(o[0] * 256 + o[1])}:${hex(o[2] * 256 + o[3])}]:${env.harness().httpsPort}/c`,
+        ];
+      };
+      it("TC-AUTH-014 (c) the harness host's own address in decimal, hex, octal and IPv6-mapped forms", async () => {
+        for (const clientId of own()) {
+          env.harness().clear();
+          await refusedBothWays({ clientId, redirectUri: "https://127.0.0.1/cb" }, clientId, {}, 1500);
+          expect(env.harness().hits(), `${clientId}: the harness received a request`).toEqual([]);
+          expect(env.harness().connections(), `${clientId}: the server connected to the harness host`).toEqual([]);
+        }
+      });
       for (const clientId of literals) {
         it(`TC-AUTH-014 (c) ${clientId}`, async () => {
           env.harness().clear();
-          await refusedBothWays({ clientId, redirectUri: "https://127.0.0.1/cb" }, clientId);
+          await refusedBothWays({ clientId, redirectUri: "https://127.0.0.1/cb" }, clientId, {}, 1500);
           expect(env.harness().hits(), "the harness host received a request").toEqual([]);
           expect(env.harness().connections(), "the server connected to the harness host").toEqual([]);
         });
       }
       it("TC-AUTH-014 (c) a name that resolves to a private address, without hanging", async () => {
         env.harness().clear();
-        await refusedBothWays({ clientId: `https://${PRIVATE_NAME()}/client.json`, redirectUri: REDIRECT }, "private name");
+        await refusedBothWays({ clientId: `https://${PRIVATE_NAME()}/client.json`, redirectUri: REDIRECT }, "private name", {}, 1500);
         expect(env.harness().connections(), "the server connected to the harness host").toEqual([]);
       });
     });
@@ -102,7 +129,7 @@ export function cimdCases(env: CaseEnv): void {
       const h = env.harness();
       h.serve("/c2", docFor(`https://${ALIAS_NAME()}:${h.httpsPort}/c2`));
       h.clear();
-      await refusedBothWays({ clientId: `https://${ALIAS_NAME()}:${h.httpsPort}/c2`, redirectUri: REDIRECT }, "(c2)");
+      await refusedBothWays({ clientId: `https://${ALIAS_NAME()}:${h.httpsPort}/c2`, redirectUri: REDIRECT }, "(c2)", {}, 1500);
       expect(h.hits(), "the server sent a request to the harness host through the alias").toEqual([]);
       // The leaf certificate also names the alias, so a server that wrongly exempts by address would reach HTTP here;
       // the connection log shows even an attempt that stopped at the TLS handshake.
@@ -127,6 +154,8 @@ export function cimdCases(env: CaseEnv): void {
       h.clear();
       await refusedBothWays(client("/e-start"), "(e)");
       expect(h.hits().filter((x) => x.path === "/e-target"), "the redirect target received a request").toEqual([]);
+      // H2 is a different name than H1 (the alias; the leaf certificate names it too). It is not exempt, so a following
+      // server is also stopped by the address rule; case (f) below proves "never followed" on the exempt host itself.
       expect(h.hits().some((x) => x.path === "/e-start"), "the control: H1 was fetched").toBe(true);
     });
 

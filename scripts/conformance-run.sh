@@ -11,6 +11,10 @@ NET=witan-conformance-net
 PG=witan-conformance-db
 APP=witan-conformance-app
 PORT="${CONFORMANCE_PORT:-3100}"
+# A second, fresh deployment (its own database), for TC-AUTH-033 (two deployments differ).
+PG2=witan-conformance-db2
+APP2=witan-conformance-app2
+PORT2="$((PORT + 10))"
 
 # The harness host: a name the server container resolves to this machine. The harness listener (started by the
 # run) is the one host the test build exempts from the SSRF guard; its CA is per run and trusted only for it.
@@ -22,7 +26,7 @@ HARNESS_DIR=""
 HOOK_TOKEN="$(openssl rand -hex 24)"
 
 cleanup() {
-  docker rm -f "$APP" "$PG" >/dev/null 2>&1 || true
+  docker rm -f "$APP" "$PG" "$APP2" "$PG2" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   [ -z "$HARNESS_DIR" ] || rm -rf "$HARNESS_DIR"
 }
@@ -39,6 +43,19 @@ for _ in $(seq 1 30); do
   if docker exec "$PG" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
   sleep 1
 done
+
+docker run -d --name "$PG2" --network "$NET" -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
+  "$PG_IMAGE" >/dev/null
+for _ in $(seq 1 30); do
+  if docker exec "$PG2" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker run -d --name "$APP2" --network "$NET" -p "$PORT2:3000" \
+  -e DATABASE_URL=postgres://witan:conf@"$PG2":5432/witan \
+  -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT2" \
+  -e WITAN_ENV=test \
+  -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
+  "$IMG" node dist/test-seam/main.js >/dev/null
 
 docker run -d --name "$APP" --network "$NET" -p "$PORT:3000" \
   -e DATABASE_URL=postgres://witan:conf@"$PG":5432/witan \
@@ -62,8 +79,24 @@ if [ "$up" != 1 ]; then
   echo "test image did not become healthy" >&2
   exit 1
 fi
+up2=0
+for _ in $(seq 1 40); do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT2/healthz")" = "200" ]; then up2=1; break; fi
+  sleep 2
+done
+if [ "$up2" != 1 ]; then
+  docker logs "$APP2" >&2
+  echo "second deployment did not become healthy" >&2
+  exit 1
+fi
+
+HARNESS_ADDR="$(docker exec "$APP" getent hosts "$HARNESS_HOST" | awk '{print $1; exit}')"
+case "$HARNESS_ADDR" in *[!0-9.]*|"") echo "could not resolve $HARNESS_HOST inside the app container (IPv4 needed): '$HARNESS_ADDR'" >&2; exit 1 ;; esac
 
 WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
+  WITAN_CONFORMANCE_HARNESS_ADDR="$HARNESS_ADDR" \
+  WITAN_CONFORMANCE_URL_D2="http://localhost:$PORT2" \
+  WITAN_CONFORMANCE_APP_CONTAINER="$APP" \
   WITAN_CONFORMANCE_DB_CONTAINER="$PG" \
   WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" \
   WITAN_CONFORMANCE_HARNESS_DIR="$HARNESS_DIR" \

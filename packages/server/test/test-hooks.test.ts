@@ -78,6 +78,16 @@ describe("signing hook", () => {
     expect((await app.inject({ method: "GET", url: "/__test/key-log", remoteAddress: "10.1.2.3" })).statusCode).toBe(403);
   });
 
+  it("logs a use only after the signature was produced: a failed signing is not logged as signed", async () => {
+    const app = await build();
+    // An HMAC algorithm cannot sign with the brain's EC key, so signing throws.
+    const res = await sign(app, "127.0.0.1", {}, { claims: { sub: "x" }, header: { alg: "HS256" } });
+    expect(res.statusCode).toBe(400);
+    const rows = (await app.inject({ method: "GET", url: "/__test/key-log", remoteAddress: "127.0.0.1" })).json<{ outcome: string }[]>();
+    expect(rows.map((r) => r.outcome)).not.toContain("signed");
+    expect(rows.map((r) => r.outcome)).toEqual(["sign_failed"]);
+  });
+
   it("rejects a malformed body", async () => {
     const app = await build();
     expect((await sign(app, "127.0.0.1", {}, { header: {} })).statusCode).toBe(400);
@@ -107,6 +117,10 @@ describe("harness CIMD host", () => {
     hits = [];
     server = httpsServer({ key: pem("good.key"), cert: pem("good.pem") }, (req, res) => {
       hits.push(req.url ?? "");
+      if (req.url === "/redirect") {
+        res.writeHead(302, { location: `https://localhost:${port}/c` }).end();
+        return;
+      }
       const id = `https://localhost:${port}${req.url}`;
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ client_id: id, redirect_uris: ["http://127.0.0.1:9/cb"] }));
@@ -118,8 +132,8 @@ describe("harness CIMD host", () => {
     server.close();
   });
 
-  const fetchAs = (host: string, ca: string, base?: (h: string) => Promise<string[]>) =>
-    fetchClientMetadata(new URL(`https://${host}:${port}/c`), harnessCimdDeps({ host: "localhost", ca, ...(base ? { lookup: base } : {}) }));
+  const fetchAs = (host: string, ca: string, base?: (h: string) => Promise<string[]>, path = "/c") =>
+    fetchClientMetadata(new URL(`https://${host}:${port}${path}`), harnessCimdDeps({ host: "localhost", ca, ...(base ? { lookup: base } : {}) }));
 
   it("fetches the document from the exempt host, trusting only the per-run CA", async () => {
     const meta = await fetchAs("localhost", pem("good-ca.pem"));
@@ -138,6 +152,12 @@ describe("harness CIMD host", () => {
     await expect(fetchAs("localhost.", pem("good-ca.pem"), loop)).rejects.toThrow(/not public/);
     await expect(fetchAs("127.0.0.1", pem("good-ca.pem"))).rejects.toThrow(/not public/);
     await expect(fetchAs("[::1]", pem("good-ca.pem"))).rejects.toThrow(/not public/);
+  });
+
+  it("refuses a redirect from the exempt host and never requests its target", async () => {
+    hits.length = 0;
+    await expect(fetchAs("localhost", pem("good-ca.pem"), undefined, "/redirect")).rejects.toThrow();
+    expect(hits, "the 302 was requested, its target was not").toEqual(["/redirect"]);
   });
 
   it("still enforces https, the size cap and the redirect refusal for the exempt host", async () => {
