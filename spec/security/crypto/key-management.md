@@ -2,7 +2,7 @@
 
 # Witan Protocol v0.1: encryption at rest, key management and crypto-shredding
 
-Status: draft 4, 2026-11-30. Normative unless marked informative. Draft 3 applied the erasure bound ruling (`open-questions.md` C10). Draft 4 adds the built-in account record and outbound notices (REQ-CRYPT-111, 112) and the signing key provider operations, revocation record and restore rule (REQ-CRYPT-113 to 115).
+Status: draft 4, 2026-11-30. Normative unless marked informative. Draft 3 applied the erasure bound ruling (`open-questions.md` C10). Draft 4 adds the built-in account record and outbound notices (REQ-CRYPT-111, 112), email confirmation and email change records (REQ-CRYPT-117) and the signing key provider operations, revocation record and restore rule (REQ-CRYPT-113 to 115).
 Owner: crypto-architect. Companion files: `operator-access.md`, `conformance-cases.md`, `open-questions.md` in this folder. Builds on `spec/security/access-model.md` and `spec/security/threat-model.md` (authz-architect), and on `spec/provenance.md` and `spec/erasure.md` (spec author).
 
 ## 0. Conventions
@@ -81,7 +81,7 @@ Informative (Postgres, the reference storage): the three stores can be two or th
 - **Class S (sealed):** encrypted with an item data key, a person subkey or a read audit period key (section 4). Item title, content, every version, chunk text, sealed embedding vectors, declared outside-document citations (URLs and titles), sensitivity label free text if any, scope display names and descriptions, person record (directory subject identifiers, display name, email, UPN, and in built-in directory mode the account record of REQ-CRYPT-111), read audit records, notification payloads queued for delivery.
 - **Class M (metadata, plaintext in the item store):** needed for access decisions, filtering and joins: random item, version, scope and person-handle IDs, status, scope ID, writer handle (`provenance.writer`), agent ID, timestamps, trust level, agent-written flag, brain-item source IDs (declared and observed), `supersedes`, `pseudonymised` flag, key IDs and format versions.
 - **Class P (projection plaintext):** keyword index terms and vectors, and read log entries, in the search projection only.
-- **Class X (never persisted):** access and refresh token values, authorization codes and session identifiers (only their SHA-256 hashes are stored), search query text, request bodies, decrypted keys outside the keyring's wrapped form.
+- **Class X (never persisted):** access and refresh token values, authorization codes, session identifiers and email confirmation secrets (only their SHA-256 hashes are stored, REQ-CRYPT-117), search query text, request bodies, decrypted keys outside the keyring's wrapped form.
 
 **REQ-CRYPT-014.** Embeddings MUST be treated as content (class S in the item store, class P in the projection). Published research shows text can be largely reconstructed from its embedding (Morris et al., "Text Embeddings Reveal (Almost) As Much As Text", EMNLP 2023).
 
@@ -134,6 +134,7 @@ Informative: AES-GCM is not key-committing. Partitioning-oracle attacks need the
 | Read log (REQ-CRYPT-016) | Search projection | Volume only; entries expire at the 8-hour observation window | n/a |
 | Keyword index, vector index | Search projection | Volume only | n/a |
 | Sessions, refresh token hashes, authorization codes | Item store | SHA-256 hashes of token values; session metadata class M | n/a |
+| Email confirmation records (REQ-CRYPT-117) | Item store | SHA-256 hash of the secret; person handle, address version and expiry class M; no address | n/a |
 | Pagination tokens (REQ-AUTHZ-038) | Not stored | AEAD-sealed, AAD binds request context and query hash | Pagination key (derived, rotated daily) |
 | Backups | Backup media | Whole-set AEAD in addition to field encryption (section 7) | Backup recipient key |
 
@@ -280,6 +281,15 @@ Informative, TypeScript/Node examples (the reference server's language): `node:c
 3. Failure counters (REQ-SEC-062) are class M keyed by person handle; counters for unknown account names MUST be keyed by the HMAC of item 2, never by the name, and MUST expire with the counting window.
 4. Org key rotation (REQ-CRYPT-042) recomputes the built-in lookup entries from the account records, and person key replacement (REQ-CRYPT-045) re-seals the account record with the rest of the person record.
 
+**REQ-CRYPT-117.** Email confirmation and email change records (REQ-PRIN-024). In built-in directory mode:
+1. An unconfirmed address, its confirmation state and an address version counter are part of the built-in account record (REQ-CRYPT-111 item 1), sealed under the person record subkey. A previous address the server still needs for the change notice of REQ-PRIN-024 item 2 MAY be kept in the record or in a sealed notification payload (REQ-CRYPT-112) until that notice is sent, and MUST then be deleted.
+2. The confirmation secret is class X (REQ-CRYPT-013). The server MUST store only its SHA-256 hash, in a confirmation record that holds the hash, the person handle, the address version it was issued for and the expiry, and MUST NOT store the address in it. The record MUST be deleted when the link is used, when it expires, and when the address version changes; the link confirms the address only if the record's address version equals the version in the account record. A link MUST carry only the secret (REQ-CRYPT-025), never the address or the person handle, and the secret MUST NOT be logged (REQ-CRYPT-070).
+3. An audit record of a set, change, removal or confirmation (REQ-PRIN-024 item 2) MUST NOT carry the old or the new address, or any hash of either, in its class M fields or in its sealed detail field: the audit key does not follow the person key, so an address there would survive erasure. The record identifies the account by person handle.
+4. The confirmation message is an outbound notice under REQ-CRYPT-112.
+5. Erasure (REQ-CRYPT-053) deletes the person's confirmation records in step 2.
+
+Informative: the hash needs no salt or slow function, because a 128-bit random secret cannot be guessed from its hash. Item 3 means an admin investigating a redirect (AB46) sees in the audit log who changed which account and when, not which address was set; the holder and the previous address learn of it through the notices.
+
 Informative: a database reader (CA3) or a holder of item-store backups (CA2) therefore cannot list accounts, collect email addresses or take password hashes for offline guessing without also holding the keyring and the KEK. A party with both still can, until the erasure bound for an erased person, as for every other part of the person record.
 
 ### 6.2 What an erasure does
@@ -291,7 +301,7 @@ Informative: a database reader (CA3) or a holder of item-store backups (CA2) the
 4. Delete their index entries and read log entries from the search projection.
 5. Report completion, stating the date by which backups no longer hold the person key (REQ-CRYPT-061).
 
-In built-in directory mode, step 2 also deletes every built-in lookup entry of the account (REQ-CRYPT-111 item 2), and step 3 also deletes their person record, which includes the built-in account record and every credential in it (REQ-CRYPT-111 item 1). After step 2 the account can no longer sign in, and in pre-erasure backups the account record is unreadable once the person key has left every keyring backup (REQ-CRYPT-061).
+In built-in directory mode, step 2 also deletes every built-in lookup entry and email confirmation record of the account (REQ-CRYPT-111 item 2, REQ-CRYPT-117 item 2), and step 3 also deletes their person record, which includes the built-in account record and every credential in it (REQ-CRYPT-111 item 1). After step 2 the account can no longer sign in, and in pre-erasure backups the account record is unreadable once the person key has left every keyring backup (REQ-CRYPT-061).
 
 Step 2 comes before step 3 so that a failure part-way leaves the person's data unreadable rather than readable.
 
