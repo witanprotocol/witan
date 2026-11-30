@@ -104,7 +104,7 @@ for _ in $(seq 1 40); do
   sleep 2
 done
 if [ "$up" != 1 ]; then
-  docker logs "$APP" >&2; docker inspect -f "{{json .NetworkSettings.Networks}}" "$APP" "$PG" "$APP2" "$PG2" >&2
+  docker logs "$APP" >&2
   echo "test image did not become healthy" >&2
   exit 1
 fi
