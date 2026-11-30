@@ -142,7 +142,7 @@ done
 docker exec "$APP" node -e '
 require("https").get("https://" + process.env.WITAN_TEST_HARNESS_HOST + ":8443/control", { ca: process.env.WITAN_TEST_HARNESS_CA }, (r) => { r.resume(); r.on("end", () => process.exit(r.statusCode === 200 ? 0 : 1)); }).on("error", () => process.exit(1));'
 hits() { docker logs "$LST" 2>&1 | grep -c '^HIT ' || true; }
-contacts() { docker logs "$LST" 2>&1 | grep -cE '^(HIT|CONN|TLSERR) ' || true; }
+contacts() { docker logs "$LST" 2>&1 | grep -cE '^(HIT |TLSERR |CONN$)' || true; }
 tlserrs() { docker logs "$LST" 2>&1 | grep -c '^TLSERR ' || true; }
 before="$(hits)"
 if [ "$before" != "1" ]; then
