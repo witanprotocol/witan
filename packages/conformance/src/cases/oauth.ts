@@ -285,7 +285,9 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       await healthy(new URL(second), "D4");
       expect(await orgs(), "both orgs after a restart").toEqual([org3, org4]);
       // A configuration change (one environment value) recreates D4 on the same database: the org must not move.
-      await exec("bash", ["scripts/conformance-deployment.sh", "-e", "WITAN_ACCESS_TOKEN_TTL_SECONDS=600"], { cwd: root, timeout: 180_000 });
+      // The database URL changes too (a query parameter: the same database), so an identifier derived from the
+      // configuration, the URL included, would move.
+      await exec("bash", ["scripts/conformance-deployment.sh", "-e", "WITAN_ACCESS_TOKEN_TTL_SECONDS=600", "-e", "DATABASE_URL=postgres://witan:conf@db:5432/witan?application_name=conformance-changed"], { cwd: root, timeout: 180_000 });
       await healthy(new URL(second), "D4 after the configuration change");
       expect(orgOf(await d4.signIn("alice", DEFAULT_CLIENT)), "D4's org after one environment value changed").toBe(org4);
     }, 400_000);

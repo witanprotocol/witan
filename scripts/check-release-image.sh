@@ -11,6 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # One run per host: the container, network and port names below are fixed.
 source scripts/lib-lock.sh
+source scripts/lib-listener-log.sh
 acquire_lock release-check
 
 PG_IMAGE="$(sed -n 's/^ *image: \(pgvector\/pgvector:[^ ]*\)$/\1/p' deploy/compose/compose.yaml)" # the single pin Dependabot tracks
@@ -148,9 +149,10 @@ done
 # Control: the listener is reachable on the network, logs a request, and the CA the app was given does verify it.
 docker exec "$APP" node -e '
 require("https").get("https://" + process.env.WITAN_TEST_HARNESS_HOST + ":8443/control", { ca: process.env.WITAN_TEST_HARNESS_CA }, (r) => { r.resume(); r.on("end", () => process.exit(r.statusCode === 200 ? 0 : 1)); }).on("error", () => process.exit(1));'
-hits() { docker logs "$LST" 2>&1 | grep -c '^HIT ' || true; }
-contacts() { docker logs "$LST" 2>&1 | grep -cE '^(HIT |TLSERR |CONN$)' || true; }
-tlserrs() { docker logs "$LST" 2>&1 | grep -c '^TLSERR ' || true; }
+# A failed log read aborts the script (set -e), because the counters are only ever used in assignments.
+hits() { listener_count '^HIT '; }
+contacts() { listener_count '^(HIT |TLSERR |CONN$)'; }
+tlserrs() { listener_count '^TLSERR '; }
 before="$(hits)"
 if [ "$before" != "1" ]; then
   echo "FAIL: control request was not logged by the harness listener (saw $before hits)" >&2
@@ -174,7 +176,8 @@ if [ "$code" != "400" ] || ! grep -q "not known to Witan" "$body"; then
   cat "$body" >&2
   exit 1
 fi
-if [ "$(contacts)" != "$contacts_before" ]; then
+contacts_after="$(contacts)"
+if [ "$contacts_after" != "$contacts_before" ]; then
   echo "FAIL: the release image connected to the harness host (REQ-SEC-068)" >&2
   docker logs "$LST" >&2
   exit 1
@@ -190,12 +193,14 @@ if [ "$code" != "400" ]; then
   echo "FAIL: /authorize for a client certified by the harness CA answered $code, expected a refusal (REQ-SEC-068 item 3)" >&2
   exit 1
 fi
-if [ "$(hits)" != "$hits_control" ]; then
+hits_after="$(hits)"
+if [ "$hits_after" != "$hits_control" ]; then
   echo "FAIL: the release image trusted the harness CA: an HTTP request reached the listener (REQ-SEC-068 item 3)" >&2
   docker logs "$LST" >&2
   exit 1
 fi
-if [ "$(tlserrs)" = "$tls_before" ]; then
+tls_after="$(tlserrs)"
+if [ "$tls_after" = "$tls_before" ]; then
   echo "FAIL: the probe never reached the listener's TLS handshake, so the trust anchor was not tested" >&2
   docker logs "$LST" >&2
   exit 1

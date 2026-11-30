@@ -11,6 +11,8 @@ PG_IMAGE="$(sed -n 's/^ *image: \(pgvector\/pgvector:[^ ]*\)$/\1/p' deploy/compo
 
 IMG=witan-conformance
 NET=witan-conformance-net
+# D4 and its database live on their own network: both databases are reached as `db` (TC-AUTH-033).
+NET2=witan-conformance-net2
 PG=witan-conformance-db
 APP=witan-conformance-app
 PORT="${CONFORMANCE_PORT:-3100}"
@@ -38,7 +40,7 @@ HOOK_TOKEN="$(openssl rand -hex 24)"
 
 cleanup() {
   docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$PEER" >/dev/null 2>&1 || true
-  docker network rm "$NET" "$PUBNET" >/dev/null 2>&1 || true
+  docker network rm "$NET" "$NET2" "$PUBNET" >/dev/null 2>&1 || true
   [ -z "$HARNESS_DIR" ] || rm -rf "$HARNESS_DIR"
 }
 on_exit() {
@@ -48,30 +50,37 @@ on_exit() {
 trap on_exit EXIT
 cleanup
 HARNESS_DIR="$(mktemp -d)"
-bash scripts/harness-ca.sh "$HARNESS_HOST" "$HARNESS_DIR" "$ALIAS_NAME"
+# The harness leaf also names the peer: the peer serves TLS with it, a certificate signed by the harness CA for a host
+# other than the harness host (TC-AUTH-014 (c3)). The server must not trust the CA for that host.
+bash scripts/harness-ca.sh "$HARNESS_HOST" "$HARNESS_DIR" "$ALIAS_NAME" "$PEER_NAME"
+# The peer container runs as another user; only the leaf (not the CA key) is made readable to it.
+chmod a+rx "$HARNESS_DIR"
+chmod a+r "$HARNESS_DIR/leaf.pem" "$HARNESS_DIR/leaf.key"
 
 docker build -q -f packages/server/Dockerfile --build-arg WITAN_TEST_SEAM=1 -t "$IMG" .
 docker network create "$NET" >/dev/null
-docker run -d --name "$PG" --network "$NET" -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
+docker network create "$NET2" >/dev/null
+docker run -d --name "$PG" --network "$NET" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
   "$PG_IMAGE" >/dev/null
 for _ in $(seq 1 30); do
   if docker exec "$PG" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
   sleep 1
 done
 
-docker run -d --name "$PG2" --network "$NET" -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
+docker run -d --name "$PG2" --network "$NET2" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
   "$PG_IMAGE" >/dev/null
 for _ in $(seq 1 30); do
   if docker exec "$PG2" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
   sleep 1
 done
-# D4 uses the same configured public origin as D3 (it is reached on another host port); the script is also what the
+# D3 and D4 get the identical DATABASE_URL (same host name, same database name, different containers) and the
+# same public origin: nothing in the configuration tells them apart. D4 uses the same configured public origin as D3 (it is reached on another host port); the script is also what the
 # TC-AUTH-033 case calls to recreate D4 with one environment value changed.
-export NAME="$APP2" IMG NET DB_HOST="$PG2" HOST_PORT="$PORT2" PUBLIC_URL="http://localhost:$PORT" HOOK_TOKEN
+export NAME="$APP2" IMG DEP_NET="$NET2" DB_HOST=db HOST_PORT="$PORT2" PUBLIC_URL="http://localhost:$PORT" HOOK_TOKEN
 bash scripts/conformance-deployment.sh
 
 docker run -d --name "$APP" --network "$NET" -p "$PORT:3000" \
-  -e DATABASE_URL=postgres://witan:conf@"$PG":5432/witan \
+  -e DATABASE_URL=postgres://witan:conf@db:5432/witan \
   -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" \
   -e WITAN_ENV=test \
   --add-host "host.docker.internal:host-gateway" \
@@ -85,7 +94,8 @@ docker run -d --name "$APP" --network "$NET" -p "$PORT:3000" \
 
 docker network create --subnet 198.51.100.0/24 "$PUBNET" >/dev/null
 docker run -d --name "$PEER" --network "$PUBNET" --ip "$PEER_IP" -p "127.0.0.1:$PEER_STATS_PORT:8445" \
-  -v "$PWD/scripts/conformance-peer.mjs:/peer.mjs:ro" -e "PEER_PORT=$PEER_PORT" --entrypoint node "$IMG" /peer.mjs >/dev/null
+  -v "$PWD/scripts/conformance-peer.mjs:/peer.mjs:ro" -v "$HARNESS_DIR/leaf.pem:/peer-cert.pem:ro" -v "$HARNESS_DIR/leaf.key:/peer-key.pem:ro" \
+  -e "PEER_PORT=$PEER_PORT" -e PEER_CERT=/peer-cert.pem -e PEER_KEY=/peer-key.pem --entrypoint node "$IMG" /peer.mjs >/dev/null
 docker network connect "$PUBNET" "$APP"
 
 up=0
@@ -94,7 +104,7 @@ for _ in $(seq 1 40); do
   sleep 2
 done
 if [ "$up" != 1 ]; then
-  docker logs "$APP" >&2
+  docker logs "$APP" >&2; docker inspect -f "{{json .NetworkSettings.Networks}}" "$APP" "$PG" "$APP2" "$PG2" >&2
   echo "test image did not become healthy" >&2
   exit 1
 fi

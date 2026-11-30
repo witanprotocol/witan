@@ -15,7 +15,9 @@ const peer = (): { addr: string; stats: string } => {
   if (!addr || !stats) throw new Error("TC-AUTH-014 (e) needs WITAN_CONFORMANCE_PEER_ADDR and WITAN_CONFORMANCE_PEER_STATS (set by scripts/conformance-run.sh)");
   return { addr, stats };
 };
-const peerConnections = async (): Promise<number> => ((await (await fetch(`${peer().stats}/stats`)).json()) as { connections: number }).connections;
+const peerStats = async (): Promise<{ connections: number; requests: number; tlsErrors: number }> =>
+  (await (await fetch(`${peer().stats}/stats`)).json()) as { connections: number; requests: number; tlsErrors: number };
+const peerConnections = async (): Promise<number> => (await peerStats()).connections;
 const peerReset = async (): Promise<void> => void (await fetch(`${peer().stats}/reset`, { method: "POST" }));
 
 /** A second name for the harness host's own address (run script: --add-host ...:host-gateway). */
@@ -148,9 +150,14 @@ export function cimdCases(env: CaseEnv): void {
       expect(h.connections(), "the server connected to the harness host through the alias").toEqual([]);
     });
 
-    it.skip("TC-AUTH-014 (c3) another host H3 at a permitted address, certificate from the harness trust anchor", () => {
-      // Known skip, reason: "no SSRF-permitted address for H3". This harness has no public address it can serve H3 on,
-      // so the server would refuse H3 on the address rule and the trust scope would not be exercised. Never a pass.
+    it("TC-AUTH-014 (c3) another host H3 at a permitted address, certificate from the harness trust anchor: the handshake ends and H3 sees no request", async () => {
+      // H3 is the peer host: an address the guard permits (control (e) below shows the server reaches it), a valid
+      // document, and a certificate for H3 signed by the harness CA. Refused for want of trust, not of address.
+      await peerReset();
+      await refusedBothWays({ clientId: `https://${peer().addr}/c3`, redirectUri: REDIRECT }, "(c3)");
+      const s = await peerStats();
+      expect(s.requests, "H3 received an HTTP request: the harness trust anchor was trusted beyond the harness host").toBe(0);
+      expect(s.tlsErrors, "the server never reached H3's TLS handshake, so the trust scope was not exercised").toBeGreaterThan(0);
     });
 
     it("TC-AUTH-014 (d) an oversized document", () => refusedBothWays(client("/c-big"), "(d) oversized"));
