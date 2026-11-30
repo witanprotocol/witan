@@ -284,12 +284,16 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       await healthy(get().baseUrl, "D3");
       await healthy(new URL(second), "D4");
       expect(await orgs(), "both orgs after a restart").toEqual([org3, org4]);
-      // A configuration change (one environment value) recreates D4 on the same database: the org must not move.
-      // The database URL changes too (a query parameter: the same database), so an identifier derived from the
-      // configuration, the URL included, would move.
-      await exec("bash", ["scripts/conformance-deployment.sh", "-e", "WITAN_ACCESS_TOKEN_TTL_SECONDS=600", "-e", "DATABASE_URL=postgres://witan:conf@db:5432/witan?application_name=conformance-changed"], { cwd: root, timeout: 180_000 });
+      // A configuration change (one environment value) recreates each deployment on its own database: the org must not
+      // move. The database URL changes too (a query parameter: the same database), so an identifier derived from the
+      // configuration, the URL included, would move. D3 is recreated as well as D4, so neither can hide the defect.
+      const changed = ["-e", "WITAN_ACCESS_TOKEN_TTL_SECONDS=600", "-e", "DATABASE_URL=postgres://witan:conf@db:5432/witan?application_name=conformance-changed"];
+      await exec("bash", ["scripts/conformance-deployment.sh", ...changed], { cwd: root, timeout: 180_000 });
       await healthy(new URL(second), "D4 after the configuration change");
       expect(orgOf(await d4.signIn("alice", DEFAULT_CLIENT)), "D4's org after one environment value changed").toBe(org4);
+      await exec("bash", ["scripts/conformance-app.sh", ...changed], { cwd: root, timeout: 180_000 });
+      await healthy(get().baseUrl, "D3 after the configuration change");
+      expect(orgOf(await get().signIn("alice", DEFAULT_CLIENT)), "D3's org after one environment value changed").toBe(org3);
     }, 400_000);
     it("TC-AUTH-033 the org claim equals the org_id of every item", notBuilt("TC-AUTH-033 org claim", () =>
       notYet("items and org_id (decision #104): a slice-1 server has no item whose org_id the claim could be compared with")));

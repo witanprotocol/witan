@@ -60,6 +60,7 @@ chmod a+r "$HARNESS_DIR/leaf.pem" "$HARNESS_DIR/leaf.key"
 docker build -q -f packages/server/Dockerfile --build-arg WITAN_TEST_SEAM=1 -t "$IMG" .
 docker network create "$NET" >/dev/null
 docker network create "$NET2" >/dev/null
+docker network create --subnet 198.51.100.0/24 "$PUBNET" >/dev/null
 docker run -d --name "$PG" --network "$NET" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
   "$PG_IMAGE" >/dev/null
 for _ in $(seq 1 30); do
@@ -79,24 +80,13 @@ done
 export NAME="$APP2" IMG DEP_NET="$NET2" DB_HOST=db HOST_PORT="$PORT2" PUBLIC_URL="http://localhost:$PORT" HOOK_TOKEN
 bash scripts/conformance-deployment.sh
 
-docker run -d --name "$APP" --network "$NET" -p "$PORT:3000" \
-  -e DATABASE_URL=postgres://witan:conf@db:5432/witan \
-  -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" \
-  -e WITAN_ENV=test \
-  --add-host "host.docker.internal:host-gateway" \
-  --add-host "$ALIAS_NAME:host-gateway" \
-  --add-host "$PRIVATE_NAME:10.255.255.1" \
-  --add-host "$PEER_NAME:$PEER_IP" \
-  -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" \
-  -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")" \
-  -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
-  "$IMG" node dist/test-seam/main.js >/dev/null
-
-docker network create --subnet 198.51.100.0/24 "$PUBNET" >/dev/null
 docker run -d --name "$PEER" --network "$PUBNET" --ip "$PEER_IP" -p "127.0.0.1:$PEER_STATS_PORT:8445" \
   -v "$PWD/scripts/conformance-peer.mjs:/peer.mjs:ro" -v "$HARNESS_DIR/leaf.pem:/peer-cert.pem:ro" -v "$HARNESS_DIR/leaf.key:/peer-key.pem:ro" \
   -e "PEER_PORT=$PEER_PORT" -e PEER_CERT=/peer-cert.pem -e PEER_KEY=/peer-key.pem --entrypoint node "$IMG" /peer.mjs >/dev/null
-docker network connect "$PUBNET" "$APP"
+
+# D3 is created by a script so the TC-AUTH-033 case can recreate it with one changed value.
+export D3_NAME="$APP" D3_NET="$NET" PORT ALIAS_NAME PRIVATE_NAME PEER_NAME PEER_IP HARNESS_HOST HARNESS_DIR PUBNET
+bash scripts/conformance-app.sh
 
 up=0
 for _ in $(seq 1 40); do

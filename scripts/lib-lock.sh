@@ -2,36 +2,30 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The Witan Authors
 # An exclusive, non-blocking host lock for the scripts that own fixed docker names and ports (two runs on one host
-# would tear down each other's network and read each other's logs). `mkdir` is atomic; the owner's pid is kept inside
-# so a lock left by a dead process is taken over. A second run fails at once with a message; it never waits.
+# would tear down each other's network and read each other's logs). The lock is a Docker network named
+# witan-<name>-lock: `docker network create` is atomic per daemon, so the lock lives where the containers live, with
+# no file path and no pid. A second run fails at once; it never waits. A lock left by a run that died is reported with
+# the command that removes it and is never taken over automatically: only a person can tell it is stale.
 #   source scripts/lib-lock.sh; acquire_lock <name>; ...; release_lock   (call release_lock from the EXIT trap)
 WITAN_HELD_LOCKS="${WITAN_HELD_LOCKS:-}"
 
 acquire_lock() {
-  local dir="${WITAN_LOCK_DIR:-${TMPDIR:-/tmp}}/witan-$1.lock" pid
-  if mkdir "$dir" 2>/dev/null; then
-    echo "$$" >"$dir/pid"
-    WITAN_HELD_LOCKS="$WITAN_HELD_LOCKS $dir"
+  local net="witan-$1-lock" err
+  if err="$(docker network create "$net" 2>&1 >/dev/null)"; then
+    WITAN_HELD_LOCKS="$WITAN_HELD_LOCKS $net"
     return 0
   fi
-  pid="$(cat "$dir/pid" 2>/dev/null || true)"
-  if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then # the owner is gone: take the lock over
-    rm -rf "$dir"
-    if mkdir "$dir" 2>/dev/null; then
-      echo "$$" >"$dir/pid"
-      WITAN_HELD_LOCKS="$WITAN_HELD_LOCKS $dir"
-      return 0
-    fi
-    pid="another process that took it first"
+  if docker network inspect "$net" >/dev/null 2>&1; then
+    echo "another $1 run is in progress on this host, or an earlier one died without releasing the lock (docker network $net)." >&2
+    echo "If no run is in progress, remove the lock yourself: docker network rm $net" >&2
+  else
+    echo "could not take the $1 lock (docker network create $net failed): $err" >&2
   fi
-  echo "another $1 run is in progress on this host (owner: ${pid:-unknown}, lock $dir); wait for it to finish" >&2
   return 1
 }
 
 release_lock() {
-  local dir
-  for dir in $WITAN_HELD_LOCKS; do
-    if [ "$(cat "$dir/pid" 2>/dev/null || true)" = "$$" ]; then rm -rf "$dir"; fi
-  done
+  local net
+  for net in $WITAN_HELD_LOCKS; do docker network rm "$net" >/dev/null 2>&1 || true; done
   WITAN_HELD_LOCKS=""
 }
