@@ -2,7 +2,7 @@
 
 # Witan Protocol v0.1: operator access and key ownership
 
-Status: draft 3, 2026-11-28. Draft 3 applies the break-glass and key service rulings (`open-questions.md` C8 and C9). Sections 1 to 3 informative; sections 4 and 5 normative for deployments we operate. Requirement IDs `REQ-CRYPT-nnn` continue `key-management.md`.
+Status: draft 4, 2026-11-30. Draft 3 applied the break-glass and key service rulings (`open-questions.md` C8 and C9). Draft 4 adds the disable of a revoked provider-held signing key (REQ-CRYPT-116) and the residual risk when no customer contact answers a key-compromise report. Sections 1 to 3 informative; sections 4 and 5 normative for deployments we operate. Requirement IDs `REQ-CRYPT-nnn` continue `key-management.md`.
 
 ## 1. The question
 
@@ -36,7 +36,7 @@ Things a customer should know about O2 with Azure Key Vault:
 
 **REQ-CRYPT-090.** A deployment we operate MUST use an external key provider (not `local`), in provider-managed mode (section 5.1) or bring-your-own-key mode (section 5.2).
 
-**REQ-CRYPT-091.** The brain's identity at the key provider MUST be limited to key metadata read, wrap and unwrap of its own deployment's KEK. It MUST NOT be able to export, back up, delete, purge, change the configuration or policy of, or create keys. In Azure Key Vault this is the built-in role "Key Vault Crypto Service Encryption User" assigned on the key or the vault.
+**REQ-CRYPT-091.** The brain's identity at the key provider MUST be limited to key metadata read, wrap and unwrap of its own deployment's KEK, and, where the brain token signing key is held in the provider, to the signing key operations of `key-management.md` REQ-CRYPT-113 item 1 on its own signing key. It MUST NOT be able to export, back up, delete, purge, change the configuration or policy of, or create keys. In Azure Key Vault this is the built-in role "Key Vault Crypto Service Encryption User" assigned on the key or the vault.
 
 **REQ-CRYPT-092.** No engineer MAY have standing interactive access to the production item store, keyring, projection, application containers or their volumes, or administrative access to the KEK. Access MUST be through the break-glass procedure of REQ-CRYPT-097.
 
@@ -63,6 +63,13 @@ Informative: under approval per event, a customer who cannot be reached delays e
 
 Informative: clearing the disable touches no item, key, keyring or KEK, so the tool of REQ-CRYPT-110 is not break-glass and needs no entry under REQ-CRYPT-103. It runs on an authenticated operator channel (for example a signed CI job or an internal endpoint on a management network), never on the brain's public listener. Hosted onboarding should steer each org towards a second admin and a passkey on every admin, so that this tool is rarely needed.
 
+**REQ-CRYPT-116.** Disabling a revoked signing key in provider-managed mode. Where the brain token signing key is held in our key service, we are the key holder of `key-management.md` REQ-CRYPT-113 item 3. Under REQ-SEC-067 item 1, we MUST NOT revoke, rotate or disable a signing key or version on our own initiative. We MUST disable a version only when:
+1. the customer's admin has revoked it on the admin page; the revocation record (REQ-CRYPT-114) in the org's audit log is then the customer's request for this one version; or
+2. a customer contact named in the written disclosure of REQ-CRYPT-095 has approved it in writing for this event, before the disable starts.
+We MUST complete the disable within 4 hours of the revocation or approval. It MUST be done with a tool that can do nothing but disable the named version of that deployment's signing key, never through a shell or exec session on our key service or the brain's hosts (such a session is break-glass, REQ-CRYPT-097). The tool MUST record each use, with the engineer's identity and the revocation or approval reference, in our operations log and in the org's audit log; that record is the match REQ-CRYPT-103 requires. A disable touches no item, KEK, org key or keyring entry, so it is not a break-glass session.
+
+Informative, residual risk when no customer contact answers. Suppose we find evidence on our side that a signing key of a provider-managed deployment is compromised (for example a leaked brain provider credential, or our own monitoring of the key service log). REQ-SEC-067 item 1 leaves the revocation to the customer: their admin revokes, or a named contact approves our revocation per event. If none of them can be reached, tokens forged with the compromised key keep verifying at the MCP endpoint until a contact answers or an admin acts, for as long as that takes. The 15-minute token lifetime (REQ-SEC-008) does not bound this, because the attacker can mint new tokens. Incident actions that touch no data, key or container (for example stopping the brain or cutting its network access, REQ-CRYPT-097 informative) stay available without approval and stop the forged tokens being used, at the cost of a full outage for the customer. Two ways to narrow this window within the ruling, for the user to weigh later, not requirements of this draft: the written disclosure of REQ-CRYPT-095 names at least two contacts and an urgent approval channel; and hosted onboarding prompts each org's admin to revoke at once when we report a suspected compromise.
+
 ## 5. Key ownership modes
 
 ### 5.1 Provider-managed key
@@ -83,7 +90,7 @@ Informative, what auto-unseal changes. Restarts are unattended, so a key service
 
 **REQ-CRYPT-102.** No export. The KEK MUST be created non-exportable (for Vault or OpenBao transit: `exportable` and `allow_plaintext_backup` false; for an HSM: non-extractable). Because transit allows both flags to be switched on later through the key's `config` path and never switched off again, no identity (the brain, CI, or any engineer) MAY hold standing permission on the KEK's `config`, `export`, `backup`, `delete` or policy paths. The initial root token MUST be revoked after setup; any such operation MUST need a new root token generated with the quorum of REQ-CRYPT-101 item 3, which is itself a break-glass event (REQ-CRYPT-097).
 
-**REQ-CRYPT-103.** Logged use. The key service MUST log every operation on the customer's KEK (time, operation, KEK version, calling identity, request ID, success or failure) through an audit device, MUST fail closed if no audit device can write, and MUST ship the log to append-only storage that no single engineer can rewrite, retained at least 12 months. The customer MUST be able to read the log for their KEK, through continuous delivery to their own log workspace or an export at least monthly. Every operation by the brain's identity MUST match an entry in the brain's key lifecycle log (REQ-CRYPT-072), and every operation by any other identity MUST match a break-glass record (REQ-CRYPT-097); an unmatched entry is a security incident and MUST be reported to the customer.
+**REQ-CRYPT-103.** Logged use. The key service MUST log every operation on the customer's KEK (time, operation, KEK version, calling identity, request ID, success or failure) through an audit device, MUST fail closed if no audit device can write, and MUST ship the log to append-only storage that no single engineer can rewrite, retained at least 12 months. The customer MUST be able to read the log for their KEK, through continuous delivery to their own log workspace or an export at least monthly. Every operation by the brain's identity MUST match an entry in the brain's key lifecycle log (REQ-CRYPT-072), or for a `sign` call, a token issuance audit record (REQ-CRYPT-035). Every operation by any other identity MUST match a break-glass record (REQ-CRYPT-097) or a disable record of REQ-CRYPT-116; an unmatched entry is a security incident and MUST be reported to the customer.
 
 **REQ-CRYPT-104.** Escrow. In provider-managed mode the recovery escrow private key (REQ-CRYPT-038) MUST be held offline by us under two-person control (for example split into shares with a threshold of 2 held by different named custodians), never on networked infrastructure, and MUST NOT be held by a single person who also holds a recovery share of REQ-CRYPT-101 item 3, or who can use the unseal key of REQ-CRYPT-101 item 4.
 
@@ -111,7 +118,7 @@ The reverse switch, from bring your own key to provider-managed, follows the sam
 
 ### 5.5 What is verified where
 
-Conformance cases TC-CRYPT-018 to 021 test what a running system shows (non-exportable keys, per-deployment isolation, mode switch without migration, matching key-use logs). The two-person rule, notification, disclosure and end-of-contract destruction are operating procedures; they are verified by an operations review against REQ-CRYPT-092, 095, 097, 101 items 3 to 6, 104, 109 and 110, not by the conformance suite. The 30-day cap on the erasure bound in deployments we operate (REQ-CRYPT-061 item 2) is tested by TC-CRYPT-025.
+Conformance cases TC-CRYPT-018 to 021 test what a running system shows (non-exportable keys, per-deployment isolation, mode switch without migration, matching key-use logs). The two-person rule, notification, disclosure and end-of-contract destruction are operating procedures; they are verified by an operations review against REQ-CRYPT-092, 095, 097, 101 items 3 to 6, 104, 109, 110 and 116, not by the conformance suite. The 30-day cap on the erasure bound in deployments we operate (REQ-CRYPT-061 item 2) is tested by TC-CRYPT-025.
 
 ## Sources
 

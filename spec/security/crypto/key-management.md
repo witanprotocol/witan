@@ -2,7 +2,7 @@
 
 # Witan Protocol v0.1: encryption at rest, key management and crypto-shredding
 
-Status: draft 3, 2026-11-28. Normative unless marked informative. Draft 3 applies the erasure bound ruling (`open-questions.md` C10).
+Status: draft 4, 2026-11-30. Normative unless marked informative. Draft 3 applied the erasure bound ruling (`open-questions.md` C10). Draft 4 adds the built-in account record and outbound notices (REQ-CRYPT-111, 112) and the signing key provider operations, revocation record and restore rule (REQ-CRYPT-113 to 115).
 Owner: crypto-architect. Companion files: `operator-access.md`, `conformance-cases.md`, `open-questions.md` in this folder. Builds on `spec/security/access-model.md` and `spec/security/threat-model.md` (authz-architect), and on `spec/provenance.md` and `spec/erasure.md` (spec author).
 
 ## 0. Conventions
@@ -50,7 +50,7 @@ Most requirements here bind the **reference server and any server that claims th
 
 1. **A running, compromised server or a malicious operator with live access.** The application process holds the org key in memory while it serves requests. Anyone who can run code in it, attach a debugger, read its memory or ship a modified image can read everything the server can. Either key ownership mode makes this auditable; only bring your own key makes it revocable by the customer. Neither makes it impossible. Only confidential computing with attested key release narrows it (`operator-access.md` option O4), and even that depends on who controls the image.
 2. **The search projection while the system runs.** Server-side keyword and vector search need plaintext terms and plaintext vectors inside the database engine. They are protected by volume encryption, database access control and the access model, not by application-level encryption (section 3.2).
-3. **Copies outside the server.** Content returned to an AI client or a custom app lives in its conversation history, logs and any model provider cache. An embedding provider the admin configured has seen the text. Erasure cannot reach any of these.
+3. **Copies outside the server.** Content returned to an AI client or a custom app lives in its conversation history, logs and any model provider cache. An embedding provider the admin configured has seen the text. A notice sent by email leaves the recipient's address and the kind and time of the event with the mail relay or provider and in the mailbox (REQ-CRYPT-112). Erasure cannot reach any of these.
 4. **Physical remnants on live storage.** Deleted database rows and freed blocks can remain on the live disk (dead tuples, unvacuumed pages, SSD remapping) until overwritten. Volume encryption covers them; crypto-shredding covers them only where the data was encrypted under a key that is then destroyed.
 5. **Personal data about a person inside shared content** (REQ-SEC-045). Crypto-shredding removes what was encrypted under the person's key; it does not find their name in an org item.
 6. **Timing, size and access-pattern side channels.** Ciphertext length reveals approximate content length; the item store reveals item counts, scope IDs, item-to-item source links and timestamps to CA3.
@@ -78,7 +78,7 @@ Informative (Postgres, the reference storage): the three stores can be two or th
 
 **REQ-CRYPT-013.** Every persisted field MUST be assigned one of these classes, and the server's schema documentation MUST list the class of each field:
 
-- **Class S (sealed):** encrypted with an item data key, a person subkey or a read audit period key (section 4). Item title, content, every version, chunk text, sealed embedding vectors, declared outside-document citations (URLs and titles), sensitivity label free text if any, scope display names and descriptions, person record (directory subject identifiers, display name, email, UPN), read audit records, notification payloads queued for delivery.
+- **Class S (sealed):** encrypted with an item data key, a person subkey or a read audit period key (section 4). Item title, content, every version, chunk text, sealed embedding vectors, declared outside-document citations (URLs and titles), sensitivity label free text if any, scope display names and descriptions, person record (directory subject identifiers, display name, email, UPN, and in built-in directory mode the account record of REQ-CRYPT-111), read audit records, notification payloads queued for delivery.
 - **Class M (metadata, plaintext in the item store):** needed for access decisions, filtering and joins: random item, version, scope and person-handle IDs, status, scope ID, writer handle (`provenance.writer`), agent ID, timestamps, trust level, agent-written flag, brain-item source IDs (declared and observed), `supersedes`, `pseudonymised` flag, key IDs and format versions.
 - **Class P (projection plaintext):** keyword index terms and vectors, and read log entries, in the search projection only.
 - **Class X (never persisted):** access and refresh token values, authorization codes and session identifiers (only their SHA-256 hashes are stored), search query text, request bodies, decrypted keys outside the keyring's wrapped form.
@@ -193,8 +193,19 @@ Every key has one purpose (NIST SP 800-57 Part 1 Rev. 5, section 5.2): the org k
 | `unwrap` | KEK reference, KEK version, wrapped blob, context | plaintext key, or a failure |
 | `describe` | KEK reference | provider type, key ownership mode (REQ-CRYPT-039), KEK versions available, whether the provider binds context, whether keys are non-exportable |
 | `health` | | reachable or not |
+| `sign` | signing key reference, key version, signing input of a brain token (JWS signing input, or its SHA-256 digest where the provider signs digests) | signature, key version used, or a failure |
+| `public-key` | signing key reference | public key of each version as a JWK, with its key ID and whether the provider reports the version enabled or disabled |
+| `rotate-signing-key` | signing key reference | new key version and its public key |
 
-The interface wraps keys only; it never sees item data. Providers SHOULD bind the context as AAD or encryption context where they support it. Every `wrap` and `unwrap` MUST be logged by the brain (key lifecycle log, REQ-CRYPT-072) with time, KEK reference and version, purpose and the triggering event (startup, periodic refresh, rotation, mode switch), and SHOULD be logged by the provider itself.
+The interface wraps keys and, where the brain token signing key is held in the provider, signs brain tokens; it never sees item data. `sign`, `public-key` and `rotate-signing-key` are REQUIRED only of a provider that holds the signing key (REQ-CRYPT-113); with the `local` provider the signing key is held in the keyring, wrapped like any other key. Providers SHOULD bind the context as AAD or encryption context where they support it. Every `wrap` and `unwrap` MUST be logged by the brain (key lifecycle log, REQ-CRYPT-072) with time, KEK reference and version, purpose and the triggering event (startup, periodic refresh, rotation, mode switch), and SHOULD be logged by the provider itself. Every `rotate-signing-key` MUST be logged in the key lifecycle log in the same way. Every `sign` MUST be attributable to the token issuance it served: the audit record of that issuance MUST carry the signing key ID and the token's `jti`, and that record is the brain's log entry for the call (REQ-CRYPT-103).
+
+**REQ-CRYPT-113.** Provider-held signing key. When the brain token signing key is held in a key provider:
+1. The brain's identity at the provider MUST hold only `sign`, `public-key` and `rotate-signing-key` on its own signing key, in addition to REQ-CRYPT-091 where that applies. It MUST NOT be able to export, back up, delete, purge, import, enable or disable a signing key or version, or change its configuration or policy. In Azure Key Vault this is a custom role with only the data actions `Microsoft.KeyVault/vaults/keys/read`, `Microsoft.KeyVault/vaults/keys/sign/action` and `Microsoft.KeyVault/vaults/keys/rotate/action`, assigned on the signing key alone. The signing key MUST be a different key from the KEK.
+2. When a version is revoked on suspicion of compromise (REQ-SEC-065 item 3, REQ-SEC-067 item 3), the server MUST stop calling `sign` with that version at once and MUST remove it from the JWK Set at once. The revocation takes effect through these two steps; it MUST NOT wait for the disable step of item 3.
+3. The **key holder** MUST then disable the revoked version in the provider, or delete the signing key where the provider can only disable whole keys and every other version is also revoked or retired. The key holder is the party that administers the provider: the organisation in self-managed mode, the customer in bring-your-own-key mode, and us in provider-managed mode, under `operator-access.md` REQ-CRYPT-116.
+4. Until `public-key` reports the revoked version disabled or absent, the admin page MUST show the disable as outstanding, naming the key ID and the key holder, and the server MUST check `public-key` at least every 15 minutes. The server MUST record the confirmed disable in the key lifecycle log.
+
+Informative: the disable step is defence in depth. Once the version is out of the JWK Set, the MCP endpoint rejects every token it signs, so a party that still holds the brain's provider credential gains nothing at this brain by signing with it. The disable matters against any other relying party that cached the set, and against a later restore that would otherwise find the version usable (REQ-CRYPT-115).
 
 **REQ-CRYPT-036.** A conforming server MUST ship a **local provider** that needs no external service, and SHOULD ship at least one external provider. The reference server targets:
 
@@ -247,6 +258,8 @@ Informative, TypeScript/Node examples (the reference server's language): `node:c
 
 **REQ-CRYPT-045.** The server MUST replace each person key at least every 2 years: generate a new person key, rewrap the person's private and pending item data keys under its wrapping subkey, re-encrypt the person record, and delete the old person key in one keyring transaction.
 
+**REQ-CRYPT-114.** Revocation record. Each revocation of a brain token signing key MUST be recorded in the key lifecycle log (REQ-CRYPT-072) and the audit log (REQ-SEC-067 item 1) with: the revoked key ID, whether it was the current signing key, the key ID of the key that replaced it where the action rotated, the time, the actor (admin handle, or "local operator" with the OS user), the reason, and how the private part was dealt with (destroyed in the keyring, or provider-held with the disable outstanding or confirmed, REQ-CRYPT-113). The server MUST NOT rely on this record surviving a restore: a restore can roll it back with the keyring and the item store, and REQ-CRYPT-115 is what keeps a revoked key out after a restore. The server SHOULD include the revoked key ID in the admin notice of REQ-SEC-067 item 1, so that a copy exists outside the deployment.
+
 **REQ-CRYPT-046.** The server SHOULD re-encrypt, in the background, every item version whose data key is older than 5 years (Table 1 row 6: up to 2 years of encryption use plus 3 years of decryption use) under a new data key, keeping the wrapping context unchanged. Versions are immutable, so the plaintext does not change.
 
 ## 6. Crypto-shredding and erasure
@@ -261,6 +274,14 @@ Informative, TypeScript/Node examples (the reference server's language): `node:c
 
 **REQ-CRYPT-052.** On sign-in, the server MUST find the person handle through the lookup index (HMAC-SHA-256 under the lookup key over a length-prefixed encoding of the directory issuer and immutable subject, per REQ-PRIN-003). If no entry exists, a new handle and person key are created. A person who signs in again after erasure therefore gets a new handle and nothing of their former private scope.
 
+**REQ-CRYPT-111.** Built-in account record. In built-in directory mode:
+1. The **built-in account record** (the account name, the email address if the account has one (REQ-PRIN-023), the password hash with its parameters and salt, and every authenticator: TOTP secrets, WebAuthn credential IDs and public keys, and the hashes of any recovery codes) is part of the person record. It MUST be sealed under the person record subkey (REQ-CRYPT-013, class S) and MUST NOT exist in the item store, the keyring or the search projection in any other form. A plaintext table of account names, email addresses or password hashes does not satisfy this requirement.
+2. The server finds an account at sign-in through **built-in lookup entries** in the keyring's lookup index: HMAC-SHA-256 under the lookup key over a length-prefixed encoding of a purpose label (`"witan/v1/builtin-name"` with the account name after the same normalisation the server applies at sign-in, or `"witan/v1/builtin-cred"` with a WebAuthn credential ID), mapping to the person handle only. The server then unwraps the person key, opens the record and checks the password or authenticator. An email address MUST NOT have a lookup entry (REQ-PRIN-023: it never identifies an account). A change of account name or authenticator MUST replace the matching entry in the same keyring transaction that re-seals the record.
+3. Failure counters (REQ-SEC-062) are class M keyed by person handle; counters for unknown account names MUST be keyed by the HMAC of item 2, never by the name, and MUST expire with the counting window.
+4. Org key rotation (REQ-CRYPT-042) recomputes the built-in lookup entries from the account records, and person key replacement (REQ-CRYPT-045) re-seals the account record with the rest of the person record.
+
+Informative: a database reader (CA3) or a holder of item-store backups (CA2) therefore cannot list accounts, collect email addresses or take password hashes for offline guessing without also holding the keyring and the KEK. A party with both still can, until the erasure bound for an erased person, as for every other part of the person record.
+
 ### 6.2 What an erasure does
 
 **REQ-CRYPT-053.** A personal-data erasure of a user MUST, in this order:
@@ -269,6 +290,8 @@ Informative, TypeScript/Node examples (the reference server's language): `node:c
 3. Delete their private and pending items, every version, chunk and sealed embedding, from the item store (REQ-SEC-042), and their read audit records.
 4. Delete their index entries and read log entries from the search projection.
 5. Report completion, stating the date by which backups no longer hold the person key (REQ-CRYPT-061).
+
+In built-in directory mode, step 2 also deletes every built-in lookup entry of the account (REQ-CRYPT-111 item 2), and step 3 also deletes their person record, which includes the built-in account record and every credential in it (REQ-CRYPT-111 item 1). After step 2 the account can no longer sign in, and in pre-erasure backups the account record is unreadable once the person key has left every keyring backup (REQ-CRYPT-061).
 
 Step 2 comes before step 3 so that a failure part-way leaves the person's data unreadable rather than readable.
 
@@ -285,6 +308,7 @@ Step 2 comes before step 3 so that a failure part-way leaves the person's data u
 **REQ-CRYPT-057.** The erasure confirmation shown to the admin, and the server's documentation, MUST state at least:
 - shared items the person wrote stay, and personal data inside their content is not removed (REQ-SEC-045);
 - copies held by AI clients and model providers (conversation history, client logs, provider caches, an admin-configured embedding provider) are outside the server's reach;
+- notices already sent by email (REQ-SEC-062 item 4, REQ-PRIN-023) are outside the server's reach: the mail relay or mail provider and its logs, any sent-mail copy, and the delivered messages in the recipient's mailbox keep the email address, the time and the kind of event; under REQ-CRYPT-112 they carry no item content;
 - the erasure bound in force (in days) and the resulting calendar date: backups hold the person's key until that date, after which the person's private data in every backup is unreadable;
 - before that date, a party holding both a keyring backup from before the erasure and the KEK (or the escrow key) could read it; in provider-managed mode that party includes us.
 
@@ -300,7 +324,14 @@ Step 2 comes before step 3 so that a failure part-way leaves the person's data u
 5. A decrease applies at once to every retained keyring backup. An increase applies only to keyring backups taken after the change, so no backup is kept past the date already given in an earlier erasure confirmation (REQ-CRYPT-057).
 6. When a deployment changes to a mode with a lower cap (for example a self-managed deployment that we start to operate), every keyring backup older than the new bound MUST be destroyed before the change takes effect.
 
-**REQ-CRYPT-062.** A restore MUST restore the keyring from a backup no older than the item-store backup, MUST replay the erasure log (REQ-SEC-042), and MUST rebuild the search projection only from items whose data key is present. Rows whose data key is absent MUST be treated as erased and purged.
+**REQ-CRYPT-062.** A restore MUST restore the keyring from a backup no older than the item-store backup, MUST replay the erasure log (REQ-SEC-042), and MUST rebuild the search projection only from items whose data key is present, and MUST apply REQ-CRYPT-115 to the brain token signing keys. Rows whose data key is absent MUST be treated as erased and purged.
+
+**REQ-CRYPT-115.** Signing keys after a restore (REQ-SEC-065 item 4). As part of every restore of the deployment from a backup, before the authorization server signs any access token, the server MUST:
+1. destroy every brain token signing private key held in the restored keyring, and stop using every provider-held signing key version that was in use before the restore or is named in the restored keyring;
+2. generate one new signing key (with a provider-held key, through `rotate-signing-key`), publish it as the only key in the JWK Set (REQ-SEC-065 item 1) and sign every new access token with it;
+3. record in the key lifecycle log the restore, the new key ID and every pre-restore key ID it destroyed or stopped using;
+4. for provider-held versions, show the pre-restore versions on the admin page as to be disabled by the key holder (REQ-CRYPT-113 item 3). The key holder SHOULD disable them, and MUST disable any of them that was revoked before the restore.
+The server MUST NOT read a revocation record (REQ-CRYPT-114) to decide which restored signing key may stay: after a restore, none stays.
 
 **REQ-CRYPT-063.** The KEK (or its provider reference), the backup private key and the recovery escrow private key MUST be kept apart from the backups they unlock. For the `local` provider, the KEK file MUST be backed up separately from the data, and the install SHOULD print a one-time recovery kit at first run.
 
@@ -309,6 +340,8 @@ Informative: the erasure bound is a data-loss trade-off. If every keyring backup
 ## 8. Logs, telemetry and the audit log
 
 **REQ-CRYPT-070.** Application logs, database server logs, traces, metrics and error reports MUST NOT contain item content, titles, sealed field plaintext, search query text, embedding vectors, token values, keys, or directory identifiers, emails or names. They MAY contain random IDs and person handles. For Postgres this means at least: `log_statement = none`, no `log_min_duration_statement` with parameters, `log_parameter_max_length = 0`, `log_parameter_max_length_on_error = 0`, and parameterised queries only, because a logged failing statement with inline literals would carry content. OpenTelemetry spans MUST NOT record request or response bodies or query text as attributes.
+
+**REQ-CRYPT-112.** Outbound notices. A notice the server sends outside the brain (for example a sign-in or re-enable notice by email, REQ-SEC-062 item 4) MUST NOT carry item content, item titles, scope names, search terms or the names of other people. It MAY carry the kind of event, its time, the account name of the recipient, the acting party's role (for example "an admin" or "the local operator") and a link to the brain that carries no item ID or scope (REQ-CRYPT-025). The server MUST decrypt the recipient's email address from the person record only to send the notice, MUST NOT store it outside the person record or a notification payload sealed under class S (REQ-CRYPT-013), and MUST NOT log it (REQ-CRYPT-070); configuration of the mail client library that logs recipients or message bodies MUST be off. The context words of REQ-SEC-064 (account name, local part of the email address) MUST be derived in memory from the person record when a password is set, and MUST NOT be stored or logged.
 
 **REQ-CRYPT-071.** The audit log MUST be append-only and tamper-evident: each record carries an HMAC-SHA-256 under the audit key over the record and the previous record's MAC. The server MUST verify the chain on demand from the admin page and SHOULD export chain heads periodically to a store the operator cannot rewrite (for example the customer's log workspace). Audit records carry no content (REQ-SEC-047); any free-text detail is sealed.
 
@@ -345,10 +378,10 @@ Informative: the erasure bound is a data-loss trade-off. If every keyring backup
 
 | Area | Requirements | Cases |
 |---|---|---|
-| What is encrypted, transit | REQ-CRYPT-010 to 027, 070 to 082 | TC-CRYPT-001 to 003, 011, 014, 015, 017, 023 |
-| Key hierarchy, rotation, provider interface | REQ-CRYPT-030 to 046 | TC-CRYPT-008 to 010, 016, 024 |
-| Crypto-shredding | REQ-CRYPT-050 to 063 | TC-CRYPT-004, 005, 012, 022, 025 |
-| Operator access and key ownership modes | `operator-access.md` REQ-CRYPT-090 to 097, 100 to 110 | TC-CRYPT-009, 018 to 021 |
+| What is encrypted, transit | REQ-CRYPT-010 to 027, 070 to 082, 112 | TC-CRYPT-001 to 003, 011, 014, 015, 017, 023 |
+| Key hierarchy, rotation, provider interface | REQ-CRYPT-030 to 046, 113, 114 | TC-CRYPT-008 to 010, 016, 024 |
+| Crypto-shredding | REQ-CRYPT-050 to 063, 111, 115 | TC-CRYPT-004, 005, 012, 022, 025 |
+| Operator access and key ownership modes | `operator-access.md` REQ-CRYPT-090 to 097, 100 to 110, 116 | TC-CRYPT-009, 018 to 021 |
 | Integrity | REQ-CRYPT-002, 022, 071 | TC-CRYPT-006, 007, 013 |
 
 v0.1 release gate: TC-CRYPT-004, 005, 006, 011 and 012 (`open-questions.md` C7).
@@ -364,5 +397,6 @@ v0.1 release gate: TC-CRYPT-004, 005, 006, 011 and 012 (`open-questions.md` C7).
 - Percona pg_tde (TDE as an extension, not in core). https://www.percona.com/blog/the-pg_tde-extension-is-now-ready-for-production/
 - HashiCorp Vault transit secrets engine API: `associated_data`, `rewrap`, `deletion_allowed`, and `exportable` / `allow_plaintext_backup` ("Once set, this cannot be disabled"), settable through `POST /transit/keys/:name/config`. https://developer.hashicorp.com/vault/api-docs/secret/transit
 - Microsoft Learn, "Grant permission to applications to access an Azure key vault using Azure RBAC", built-in role table: Key Vault Crypto Service Encryption User, ID e147488a-f6f5-4113-8e2d-b22465e65bf6 (page dated 2026-06-16). https://learn.microsoft.com/en-us/azure/key-vault/general/rbac-guide
+- Microsoft Learn, "Azure permissions for Security", Microsoft.KeyVault data actions `vaults/keys/read` ("read properties and public material of a key"), `vaults/keys/sign/action`, `vaults/keys/rotate/action` ("Creates a new version of an existing key") and `vaults/keys/update/action` (page dated 2026-07-01). https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/security
 - Azure Key Vault soft-delete and purge protection (7 to 90 day retention). https://learn.microsoft.com/en-us/azure/key-vault/general/soft-delete-overview
 - Morris et al., Text Embeddings Reveal (Almost) As Much As Text, EMNLP 2023. https://arxiv.org/abs/2310.06816
