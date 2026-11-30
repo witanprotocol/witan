@@ -10,7 +10,7 @@ Status: draft 3, 2026-11-28. These cases apply to servers that claim the storage
 
 - **Storage access.** The runner may read, in test mode, raw exports of each store: a logical dump and a physical copy of the item store, the keyring and the search projection, and every backup set the server produced. The server documents how to produce them.
 - **Grep(target, strings).** Search a byte stream for each string in UTF-8, UTF-16, and base64 and hex of its UTF-8 bytes, also inside compressed members the runner can decompress. Pass means no match.
-- **Identity strings.** For alice: display name, email, UPN, directory subject (`oid` or `sub`), and her built-in username if any.
+- **Identity strings.** For alice: display name, email address (in built-in directory mode, the address the fixture gives her account, REQ-PRIN-023), UPN where the directory mode stores one, directory subject (`oid` or `sub`), and, in built-in directory mode, her account name.
 - **Clock control.** The runner can advance the server clock (test mode) to cross retention and cache bounds.
 - **Provider control.** The runner can make the key provider unreachable, disable a KEK version, and rotate the KEK.
 - **Provider log.** For external providers, the runner can read the provider's own audit log for the deployment's KEK.
