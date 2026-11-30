@@ -12,3 +12,4 @@ TC-AUTH TC-AUTH-018 no tokens without a human TC-AUTH-018 client_credentials wit
 TC-AUTH REQ-SEC-068 test-only components REQ-SEC-068 the key lifecycle log records each use of the signing hook	not built yet: key lifecycle log REQ-CRYPT-072 (decision #106)
 TC-AUTH TC-AUTH-006 built-in group removal takes effect on the next request	not built yet: items and brain_get (REQ-SEC-014)
 TC-AUTH TC-AUTH-025 every tool call with a valid token never returns insufficient_scope	not built yet: tools (REQ-TOOL-010)
+TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 the org claim equals the org_id of every item	not built yet: items and org_id (decision #104)

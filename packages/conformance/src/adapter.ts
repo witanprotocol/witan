@@ -95,7 +95,7 @@ export class HttpAdapter implements ServerAdapter {
   constructor(
     readonly baseUrl: URL,
     private readonly passwords: Map<string, string> = new Map(),
-    private readonly opts: { hookToken?: string | undefined } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
+    private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
   ) {}
 
   private async seam(path: string, method: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
@@ -233,7 +233,7 @@ export class HttpAdapter implements ServerAdapter {
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
       code_challenge_method: "S256",
       state: "st",
-      resource: new URL("/mcp", this.baseUrl).href,
+      resource: new URL("/mcp", this.opts.publicOrigin ?? this.baseUrl).href,
     };
     for (const [k, v] of Object.entries(overrides)) {
       if (v === null) delete q[k];

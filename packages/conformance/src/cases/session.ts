@@ -68,16 +68,26 @@ export function sessionCases(env: CaseEnv, reseed: () => Promise<void>): void {
       const first = (await (await get().tokenRequest({
         grant_type: "authorization_code", code, redirect_uri: DEFAULT_CLIENT.redirectUri, client_id: DEFAULT_CLIENT.clientId, code_verifier: verifier,
       })).json()) as Tokens;
-      const rotated = (await (await env.refresh(first.refresh_token)).json()) as Tokens;
       // The refresh token is "<session id>.<secret>" and the access token carries the session id as `sid`: search the
       // whole token, each part, and the `sid` claim.
       const sid = decode(first.access_token).claims["sid"];
       expect(typeof sid, "control: the access token carries a sid").toBe("string");
       const parts = (label: string, t: string): [string, string][] => [[label, t], ...t.split(".").map((p, i): [string, string] => [`${label} part ${i}`, p])];
+      // Between redemption and the first rotation: a store that writes the first refresh token raw and replaces it on
+      // rotation is caught here and not only after.
+      const mid = await get().dbDump();
+      expect(mid, "control: the mid dump covers the person row").toContain(String(sub(first)));
+      noneIn(mid, "after redemption, before the first rotation", [
+        ["authorization code", code],
+        ["access token sid", sid as string],
+        ...parts("first refresh token", first.refresh_token),
+        ...sessionIds.map((v, i): [string, string] => [`session identifier ${i}`, v]),
+      ]);
+      const rotated = (await (await env.refresh(first.refresh_token)).json()) as Tokens;
       const dump = await get().dbDump();
       // Controls: the dump holds real data (alice's person handle).
       expect(dump, "control: the dump covers the person row").toContain(String(sub(first)));
-      noneIn(dump, "after redemption", [
+      noneIn(dump, "after the rotation", [
         ["authorization code", code],
         ["access token sid", sid as string],
         ...parts("first refresh token", first.refresh_token),

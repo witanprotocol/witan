@@ -169,6 +169,24 @@ export function tokenCases(env: CaseEnv): void {
       await brainSigned("jwk header", { ...header, jwk: keys[0] }, claims);
     });
 
+    /** (m2) to (m5): the brain's own valid signature and kid, plus a header that brings a key. Only the header rule can refuse these. */
+    const brainHeaderVariant = (name: string, extra: () => Claims, fetched?: string): void => {
+      it(`TC-AUTH-002 ${name}`, async () => {
+        const harness = env.harness();
+        const before = harness.hits().length;
+        const connectionsBefore = harness.connections().length;
+        await brainSigned(name, { ...header, ...extra() }, claims);
+        if (fetched) {
+          expect(harness.hits().slice(before).filter((h) => h.path === fetched), `the server fetched ${fetched}`).toEqual([]);
+          expect(harness.connections().slice(connectionsBefore), "the server connected to the harness host").toEqual([]);
+        }
+      });
+    };
+    brainHeaderVariant("(m2) brain-signed, with a jku naming the harness JWK Set", () => ({ jku: env.harness().serverUrl("/k-jwks.json") }), "/k-jwks.json");
+    brainHeaderVariant("(m3) brain-signed, with an x5u naming the harness certificate", () => ({ x5u: env.harness().serverUrl("/k-cert.pem") }), "/k-cert.pem");
+    brainHeaderVariant("(m4) brain-signed, with an x5c carrying a certificate", () => ({ x5c: [k.certDer.toString("base64")] }));
+    brainHeaderVariant("(m5) brain-signed, with another key in the jwk header", () => ({ jwk: { ...createPublicKey(k.key).export({ format: "jwk" }), kid: "k" } }));
+
     it("TC-AUTH-002 (n) a token for another resource is refused at authorize or token, or at /mcp", async () => {
       const cookie = await get().login("alice");
       const { res, verifier, cookie: c2 } = await get().authorize(cookie, DEFAULT_CLIENT, { resource: other });

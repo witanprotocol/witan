@@ -209,6 +209,8 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       if (res.status !== 200) {
         // The server refused the client at the authorization endpoint: no code exists, so no token can follow.
         expect(env.isRejected(res), "the authorization request is refused").toBe(true);
+        // The reason is the method, not some other failure of the fetched document.
+        expect(await res.text(), "the refusal names the unsupported private_key_jwt method").toMatch(/authenticate with private_key_jwt/);
         return;
       }
       const code = new URL((await get().approve(c2, res)).headers.get("location") ?? "http://x").searchParams.get("code");
@@ -250,29 +252,45 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       await get().setClock(new Date(Date.now() + MINUTES(90)));
       expect(orgOf(await get().signIn("alice", DEFAULT_CLIENT)), "after a clock change").toBe(org);
     });
-    it("TC-AUTH-033 two fresh deployments D3 and D4 differ; the value survives a restart", async () => {
+    it("TC-AUTH-033 two fresh deployments D3 and D4 with the same public origin differ; the value survives a restart and a configuration change", async () => {
       const second = process.env["WITAN_CONFORMANCE_URL_D2"];
       const container = process.env["WITAN_CONFORMANCE_APP_CONTAINER"];
-      if (!second || !container) throw new Error("TC-AUTH-033 needs WITAN_CONFORMANCE_URL_D2 and WITAN_CONFORMANCE_APP_CONTAINER (set by scripts/conformance-run.sh)");
-      const d4 = new HttpAdapter(new URL(second));
+      const d4Container = process.env["WITAN_CONFORMANCE_D4_CONTAINER"];
+      if (!second || !container || !d4Container) throw new Error("TC-AUTH-033 needs WITAN_CONFORMANCE_URL_D2, _APP_CONTAINER and _D4_CONTAINER (set by scripts/conformance-run.sh)");
+      const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
+      if (!root) throw new Error("TC-AUTH-033 needs WITAN_CONFORMANCE_REPO_ROOT (set by scripts/conformance-run.sh)");
+      // D4 is reached on another port but configured with D3's public origin: nothing in the configuration tells them apart.
+      const d4 = new HttpAdapter(new URL(second), new Map(), { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"], publicOrigin: get().baseUrl });
       await d4.seedDirectory(FIXTURE_DIRECTORY);
       const orgOf = (t: Tokens): string => String(decode(t.access_token).claims["org"]);
-      const [org3, org4] = [orgOf(await get().signIn("alice", DEFAULT_CLIENT)), orgOf(await d4.signIn("alice", DEFAULT_CLIENT))];
+      const orgs = async (): Promise<[string, string]> => [orgOf(await get().signIn("alice", DEFAULT_CLIENT)), orgOf(await d4.signIn("alice", DEFAULT_CLIENT))];
+      const healthy = async (base: URL, what: string): Promise<void> => {
+        let up = false;
+        for (let i = 0; i < 60 && !up; i++) {
+          up = await fetch(new URL("/healthz", base)).then((r) => r.ok, () => false);
+          if (!up) await new Promise((r) => setTimeout(r, 1000));
+        }
+        expect(up, `${what} is healthy again`).toBe(true);
+      };
+      const [org3, org4] = await orgs();
       expect(org3.length, "D3's org value").toBeGreaterThanOrEqual(16);
       expect(org4.length, "D4's org value").toBeGreaterThanOrEqual(16);
-      // Two deployments, each started with an empty database: a constant, or a value derived from the name, collides.
-      expect(org3, "two fresh deployments must not share an org identifier").not.toBe(org4);
+      // Two deployments, each started with an empty database and the same configuration: a constant, a value derived
+      // from the name, or one derived from the configuration collides.
+      expect(org3, "two fresh deployments with the same configuration must not share an org identifier").not.toBe(org4);
       expect(orgOf(await d4.signIn("bob", DEFAULT_CLIENT)), "D4 is consistent within itself").toBe(org4);
-      // The value survives a restart of the server process (same database).
-      await exec("docker", ["restart", container], { timeout: 120_000 });
-      let up = false;
-      for (let i = 0; i < 60 && !up; i++) {
-        up = await fetch(new URL("/healthz", get().baseUrl)).then((r) => r.ok, () => false);
-        if (!up) await new Promise((r) => setTimeout(r, 1000));
-      }
-      expect(up, "D3 is healthy again after the restart").toBe(true);
-      expect(orgOf(await get().signIn("alice", DEFAULT_CLIENT)), "D3's org after a restart").toBe(org3);
-    }, 240_000);
+      // The value survives a restart of each server process (same database).
+      await exec("docker", ["restart", container, d4Container], { timeout: 180_000 });
+      await healthy(get().baseUrl, "D3");
+      await healthy(new URL(second), "D4");
+      expect(await orgs(), "both orgs after a restart").toEqual([org3, org4]);
+      // A configuration change (one environment value) recreates D4 on the same database: the org must not move.
+      await exec("bash", ["scripts/conformance-deployment.sh", "-e", "WITAN_ACCESS_TOKEN_TTL_SECONDS=600"], { cwd: root, timeout: 180_000 });
+      await healthy(new URL(second), "D4 after the configuration change");
+      expect(orgOf(await d4.signIn("alice", DEFAULT_CLIENT)), "D4's org after one environment value changed").toBe(org4);
+    }, 400_000);
+    it("TC-AUTH-033 the org claim equals the org_id of every item", () =>
+      notBuilt("items and org_id (decision #104): a slice-1 server has no item whose org_id the claim could be compared with"));
   });
 
   describe("TC-AUTH-034 the release image carries no test-only component", () => {

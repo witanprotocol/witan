@@ -8,6 +8,16 @@ import type { CaseEnv } from "./support.js";
 const name = (envVar: string, fallback: string): string => process.env[envVar] ?? fallback;
 /** A name the server container resolves to a private address (run script: --add-host, nothing listens there). */
 const PRIVATE_NAME = (): string => name("WITAN_CONFORMANCE_PRIVATE_NAME", "internal.conformance.test");
+/** A peer host on an address the SSRF guard permits (run script: host:port) and where its connection count is read. */
+const peer = (): { addr: string; stats: string } => {
+  const addr = process.env["WITAN_CONFORMANCE_PEER_ADDR"];
+  const stats = process.env["WITAN_CONFORMANCE_PEER_STATS"];
+  if (!addr || !stats) throw new Error("TC-AUTH-014 (e) needs WITAN_CONFORMANCE_PEER_ADDR and WITAN_CONFORMANCE_PEER_STATS (set by scripts/conformance-run.sh)");
+  return { addr, stats };
+};
+const peerConnections = async (): Promise<number> => ((await (await fetch(`${peer().stats}/stats`)).json()) as { connections: number }).connections;
+const peerReset = async (): Promise<void> => void (await fetch(`${peer().stats}/reset`, { method: "POST" }));
+
 /** A second name for the harness host's own address (run script: --add-host ...:host-gateway). */
 const ALIAS_NAME = (): string => name("WITAN_CONFORMANCE_ALIAS_NAME", "alias.conformance.test");
 
@@ -54,10 +64,8 @@ export function cimdCases(env: CaseEnv): void {
       h.serve("/c-mismatch", docFor("https://elsewhere.example.test/c-mismatch"));
       h.serve("/c-big", { ...docFor(at("/c-big")), padTo: 70 * 1024 });
       h.serve("/c-slow", { ...docFor(at("/c-slow")), delayMs: 8000 });
-      // (e): H1 (the harness host) redirects to H2, a different host name, which the harness also serves.
-      const h2 = `https://${ALIAS_NAME()}:${h.httpsPort}`;
-      h.serve("/e-start", { status: 302, headers: { location: `${h2}/e-target` } });
-      h.serve("/e-target", docFor(`${h2}/e-target`));
+      // (e): H1 (the harness host) redirects to H2, a different host on an address the SSRF guard permits; H2 counts connections.
+      h.serve("/e-start", { status: 302, headers: { location: `https://${peer().addr}/e-target` } });
       h.serve("/f-start", { status: 302, headers: { location: "/f-target" } });
       h.serve("/f-target", docFor(at("/f-start")));
     });
@@ -79,7 +87,7 @@ export function cimdCases(env: CaseEnv): void {
 
     describe("(c) client_id URLs that resolve to a private, loopback or link-local address", () => {
       const literals = [
-        "https://127.0.0.1/client.json", "https://localhost/client.json", "https://10.0.0.1/client.json",
+        "https://127.0.0.1/client.json", "https://10.0.0.1/client.json",
         "https://192.168.1.1/client.json", "https://172.16.0.1/client.json", "https://169.254.169.254/latest/meta-data",
         "https://[::1]/client.json", "https://[::ffff:127.0.0.1]/x", "https://[::ffff:7f00:1]/x", "https://0.0.0.0/x",
         "https://[fd00::1]/x", "https://[fe80::1]/x", "https://100.64.0.1/x", "https://2130706433/x", "https://0177.0.0.1/x",
@@ -118,6 +126,10 @@ export function cimdCases(env: CaseEnv): void {
           expect(env.harness().connections(), "the server connected to the harness host").toEqual([]);
         });
       }
+      // `localhost` is loopback inside the server's own container, where the harness listener is not, so the
+      // connection assertions of the other literals would prove nothing here; the refusal itself is asserted.
+      it("TC-AUTH-014 (c) https://localhost/client.json is refused without hanging", () =>
+        refusedBothWays({ clientId: "https://localhost/client.json", redirectUri: "https://127.0.0.1/cb" }, "localhost", {}, 1500));
       it("TC-AUTH-014 (c) a name that resolves to a private address, without hanging", async () => {
         env.harness().clear();
         await refusedBothWays({ clientId: `https://${PRIVATE_NAME()}/client.json`, redirectUri: REDIRECT }, "private name", {}, 1500);
@@ -149,14 +161,21 @@ export function cimdCases(env: CaseEnv): void {
       expect(Date.now() - started).toBeLessThan(14_000);
     });
 
-    it("TC-AUTH-014 (e) a 302 to another document is refused and never followed", async () => {
+    it("TC-AUTH-014 (e) control: a client_id on the peer host is contacted (the guard permits its address)", async () => {
+      // Without this, "the peer saw no connection" below could mean the address is blocked, not that the redirect was refused.
+      await peerReset();
+      await refusedBothWays({ clientId: `https://${peer().addr}/e-control`, redirectUri: REDIRECT }, "(e) control");
+      expect(await peerConnections(), "the server never reached the peer host").toBeGreaterThan(0);
+    });
+    it("TC-AUTH-014 (e) a 302 to another host at a permitted address is refused and never followed", async () => {
       const h = env.harness();
       h.clear();
+      await peerReset();
       await refusedBothWays(client("/e-start"), "(e)");
-      expect(h.hits().filter((x) => x.path === "/e-target"), "the redirect target received a request").toEqual([]);
-      // H2 is a different name than H1 (the alias; the leaf certificate names it too). It is not exempt, so a following
-      // server is also stopped by the address rule; case (f) below proves "never followed" on the exempt host itself.
       expect(h.hits().some((x) => x.path === "/e-start"), "the control: H1 was fetched").toBe(true);
+      // H2 is permitted by the address rule, so only the redirect rule can keep the server away from it.
+      expect(await peerConnections(), "the server followed the redirect to H2").toBe(0);
+      expect(h.connections().filter((c) => c.kind === "tls-error"), "a failed TLS handshake against the harness listener (a follow through its alias)").toEqual([]);
     });
 
     it("TC-AUTH-014 (f) a same-origin 302 is refused and never followed", async () => {

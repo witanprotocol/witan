@@ -22,12 +22,20 @@ HARNESS_HOST="${WITAN_TEST_HARNESS_HOST:-host.docker.internal}"
 # TC-AUTH-014: a second name for the harness host (c2) and a name that resolves to a private address (c).
 ALIAS_NAME="alias.conformance.test"
 PRIVATE_NAME="internal.conformance.test"
+# TC-AUTH-014 (e): a peer host on an address the SSRF guard permits (TEST-NET-2), counting connections made to it.
+# (The release image check uses TEST-NET-3, so the two never share a subnet.)
+PEER=witan-conformance-peer
+PUBNET=witan-conformance-pub
+PEER_IP=198.51.100.10
+PEER_NAME="peer.conformance.test"
+PEER_PORT=8444
+PEER_STATS_PORT="$((PORT + 20))"
 HARNESS_DIR=""
 HOOK_TOKEN="$(openssl rand -hex 24)"
 
 cleanup() {
-  docker rm -f "$APP" "$PG" "$APP2" "$PG2" >/dev/null 2>&1 || true
-  docker network rm "$NET" >/dev/null 2>&1 || true
+  docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$PEER" >/dev/null 2>&1 || true
+  docker network rm "$NET" "$PUBNET" >/dev/null 2>&1 || true
   [ -z "$HARNESS_DIR" ] || rm -rf "$HARNESS_DIR"
 }
 trap cleanup EXIT
@@ -50,12 +58,10 @@ for _ in $(seq 1 30); do
   if docker exec "$PG2" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
   sleep 1
 done
-docker run -d --name "$APP2" --network "$NET" -p "$PORT2:3000" \
-  -e DATABASE_URL=postgres://witan:conf@"$PG2":5432/witan \
-  -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT2" \
-  -e WITAN_ENV=test \
-  -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
-  "$IMG" node dist/test-seam/main.js >/dev/null
+# D4 uses the same configured public origin as D3 (it is reached on another host port); the script is also what the
+# TC-AUTH-033 case calls to recreate D4 with one environment value changed.
+export NAME="$APP2" IMG NET DB_HOST="$PG2" HOST_PORT="$PORT2" PUBLIC_URL="http://localhost:$PORT" HOOK_TOKEN
+bash scripts/conformance-deployment.sh
 
 docker run -d --name "$APP" --network "$NET" -p "$PORT:3000" \
   -e DATABASE_URL=postgres://witan:conf@"$PG":5432/witan \
@@ -64,10 +70,16 @@ docker run -d --name "$APP" --network "$NET" -p "$PORT:3000" \
   --add-host "host.docker.internal:host-gateway" \
   --add-host "$ALIAS_NAME:host-gateway" \
   --add-host "$PRIVATE_NAME:10.255.255.1" \
+  --add-host "$PEER_NAME:$PEER_IP" \
   -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" \
   -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")" \
   -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
   "$IMG" node dist/test-seam/main.js >/dev/null
+
+docker network create --subnet 198.51.100.0/24 "$PUBNET" >/dev/null
+docker run -d --name "$PEER" --network "$PUBNET" --ip "$PEER_IP" -p "127.0.0.1:$PEER_STATS_PORT:8445" \
+  -v "$PWD/scripts/conformance-peer.mjs:/peer.mjs:ro" -e "PEER_PORT=$PEER_PORT" --entrypoint node "$IMG" /peer.mjs >/dev/null
+docker network connect "$PUBNET" "$APP"
 
 up=0
 for _ in $(seq 1 40); do
@@ -97,11 +109,14 @@ WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_HARNESS_ADDR="$HARNESS_ADDR" \
   WITAN_CONFORMANCE_URL_D2="http://localhost:$PORT2" \
   WITAN_CONFORMANCE_APP_CONTAINER="$APP" \
+  WITAN_CONFORMANCE_D4_CONTAINER="$APP2" \
   WITAN_CONFORMANCE_DB_CONTAINER="$PG" \
   WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" \
   WITAN_CONFORMANCE_HARNESS_DIR="$HARNESS_DIR" \
   WITAN_CONFORMANCE_REPO_ROOT="$PWD" \
   WITAN_CONFORMANCE_ALIAS_NAME="$ALIAS_NAME" \
   WITAN_CONFORMANCE_PRIVATE_NAME="$PRIVATE_NAME" \
+  WITAN_CONFORMANCE_PEER_ADDR="$PEER_NAME:$PEER_PORT" \
+  WITAN_CONFORMANCE_PEER_STATS="http://127.0.0.1:$PEER_STATS_PORT" \
   WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
   pnpm --filter conformance run:local
