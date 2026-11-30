@@ -3,7 +3,7 @@
 // Synthetic suites run through a real vitest and the real gate (`runGate`): each way a run can hide a problem must
 // fail it, and a correct run must pass. No test here depends on the text of a failure message.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { evaluate, runGate, ALLOWED_STDERR, type Verdict } from "../src/expected.js";
@@ -95,7 +95,7 @@ describe("not-built cases", () => {
     expect(v.ok).toBe(false);
   }, T);
   it("rejects a forged record: bad id, newline in the id, unknown fields, record naming no case", () => {
-    const results = JSON.stringify({ testResults: [{ name: "f", status: "passed", assertionResults: [{ fullName: "S ok", status: "passed" }] }] });
+    const results = JSON.stringify({ testResults: [{ name: "f", status: "passed", assertionResults: [{ fullName: "S ok", status: "skipped" }] }] });
     const base = { resultsText: results, vitestExit: 0, expectedText: "TC-T-001\tS ok\tx\n", skipsText: "", errorsText: "[]", stderrText: "", casesText: "S ok\n" };
     expect(evaluate({ ...base, recordedText: rec({ id: "TC-T-001", name: "S ok" }) }).ok).toBe(true);
     for (const bad of [rec({ id: "ID-1", name: "S ok" }), rec({ id: "TC-T-001\nTC-T-002", name: "S ok" }), rec({ id: "TC-T-001", name: "S gone" }), "not json\n", rec({ id: 1, name: "S ok" })]) {
@@ -103,6 +103,38 @@ describe("not-built cases", () => {
       expect(v.ok, bad).toBe(false);
     }
     expect(evaluate({ ...base, expectedText: "ID-1\tS ok\tx\n", recordedText: "" }).badRecords).toHaveLength(1);
+  });
+});
+
+describe("a not-built case reads as not built, never as passed", () => {
+  it("ends skipped with the note in the raw vitest output, and the gate counts it", async () => {
+    const dir = mkdtempSync(join(pkg, ".synthetic-"));
+    try {
+      writeFileSync(join(dir, "synth.test.ts"), `${head}describe("S", () => { it("nb", notBuilt("TC-T-001", "sign-in throttling")); });`);
+      const rf = join(dir, "rec.txt");
+      writeFileSync(rf, "");
+      execFileSync(join(pkg, "node_modules/.bin/vitest"), ["run", "--root", dir, "--reporter=json", `--outputFile.json=${join(dir, "out.json")}`], { cwd: pkg, encoding: "utf8", env: { ...process.env, WITAN_NOTBUILT_FILE: rf }, stdio: ["ignore", "ignore", "ignore"] });
+      const text = readFileSync(join(dir, "out.json"), "utf8");
+      const j = JSON.parse(text) as { numPassedTests: number; numPendingTests: number; testResults: { assertionResults: { status: string; meta: { notBuilt?: string } }[] }[] };
+      expect(j.numPassedTests).toBe(0);
+      expect(j.numPendingTests).toBe(1);
+      expect(j.testResults[0]?.assertionResults[0]?.status).toBe("skipped");
+      expect(j.testResults[0]?.assertionResults[0]?.meta.notBuilt).toBe("not built yet: sign-in throttling");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, T);
+  it("fails a recorded pair whose case ended passed (a recorder that did not skip)", () => {
+    const results = JSON.stringify({ testResults: [{ name: "f", status: "passed", assertionResults: [{ fullName: "S ok", status: "passed" }] }] });
+    const v = evaluate({ resultsText: results, vitestExit: 0, expectedText: "TC-T-001\tS ok\tx\n", skipsText: "", errorsText: "[]", stderrText: "", casesText: "S ok\n", recordedText: `${JSON.stringify({ id: "TC-T-001", name: "S ok" })}\n` });
+    expect(v.ok).toBe(false);
+    expect(v.badRecords).toHaveLength(1);
+  });
+  it("fails a skip that no notBuilt recorded and no list allows", () => {
+    const results = JSON.stringify({ testResults: [{ name: "f", status: "passed", assertionResults: [{ fullName: "S ok", status: "skipped" }] }] });
+    const v = evaluate({ resultsText: results, vitestExit: 0, expectedText: "", skipsText: "", errorsText: "[]", stderrText: "", casesText: "S ok\n", recordedText: "" });
+    expect(v.unlistedSkips).toEqual(["S ok"]);
+    expect(v.ok).toBe(false);
   });
 });
 

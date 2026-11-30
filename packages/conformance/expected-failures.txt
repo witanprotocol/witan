@@ -1,6 +1,6 @@
 # Cases for requirements the server does not build yet, declared with notBuilt (src/not-built.ts), which takes an id
-# and a reason and has no body. <id><TAB><full test name><TAB><reason>. The case passes and records the pair (full
-# test name, id); the conformance run fails when a listed pair is not recorded, when a recorded pair is not listed,
+# and a reason and has no body. <id><TAB><full test name><TAB><reason>. The case records the pair (full
+# test name, id) and is skipped with the note "not built yet"; the conformance run fails when a listed pair is not recorded, when a recorded pair is not listed,
 # and when an id does not match the id pattern. When the requirement is built, replace the notBuilt call with a real
 # case and remove its line here.
 TC-AUTH-030	TC-AUTH TC-AUTH-030 sign-in throttling TC-AUTH-030 repeated failures are throttled per person and per source	not built yet: sign-in throttling (REQ-SEC-062)

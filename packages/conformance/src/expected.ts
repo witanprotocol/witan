@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// The conformance gate. A correct run exits 0: a case for a requirement the server does not build yet PASSES inside
-// vitest (see src/not-built.ts) and records its id in a per-run file. `expected-failures.txt` lists, as
+// The conformance gate. A correct run exits 0: a case for a requirement the server does not build yet is SKIPPED inside
+// vitest with the note "not built yet: <reason>" (see src/not-built.ts) and records its pair in a per-run file. `expected-failures.txt` lists, as
 // `<id><TAB><full test name><TAB><reason>`, those cases; `known-skips.txt` lists, as `<full test name><TAB><reason>`, every case a spec
 // sentence or a ruling allows to skip. The run fails on:
 //  - any vitest exit code but 0, whatever the report says (a crash, a teardown or pool error, a signal, a timeout);
@@ -136,13 +136,15 @@ export function evaluate(i: EvaluateInput): Verdict {
   v.total = results.length;
   const skips = parseExpected(i.skipsText);
   const seen = new Set<string>();
+  const skippedNames: string[] = [];
   for (const r of results) {
     if (seen.has(r.fullName) && !v.duplicates.includes(r.fullName)) v.duplicates.push(r.fullName);
     seen.add(r.fullName);
     if (r.status === "failed") v.unexpectedFailures.push(r.fullName);
-    if ((r.status === "skipped" || r.status === "pending" || r.status === "todo" || r.status === "disabled") && !skips.has(r.fullName)) v.unlistedSkips.push(r.fullName);
+    if ((r.status === "skipped" || r.status === "pending" || r.status === "todo" || r.status === "disabled") && !skips.has(r.fullName)) skippedNames.push(r.fullName);
   }
   const by = new Map(results.map((r) => [r.fullName, r]));
+  const recordedNames = new Set<string>();
   for (const name of skips.keys()) {
     const r = by.get(name);
     if (r === undefined || r.status === "passed" || r.status === "failed") v.staleSkips.push(name);
@@ -173,8 +175,10 @@ export function evaluate(i: EvaluateInput): Verdict {
       }
       if (once.has(key) && !v.duplicateIds.includes(key)) v.duplicateIds.push(key);
       once.add(key);
-      // a pair is recorded by the test it belongs to: the recorded name must be a case that ran
-      if (!seen.has(key.split("\t")[1] ?? "")) v.badRecords.push(`record names no case that ran: ${key.replace("\t", " | ")}`);
+      // a pair is recorded by the test it belongs to: the recorded name must be a case that ended skipped as not built
+      const name = key.split("\t")[1] ?? "";
+      if (by.get(name)?.status !== "skipped") v.badRecords.push(`record names no case that ended skipped as not built: ${key.replace("\t", " | ")}`);
+      recordedNames.add(name);
     }
     for (const key of once) if (!expected.pairs.has(key)) v.notListed.push(key.replace("\t", " | "));
     for (const [key, reason] of expected.pairs) {
@@ -183,6 +187,8 @@ export function evaluate(i: EvaluateInput): Verdict {
       else v.notRecorded.push(label);
     }
   }
+
+  for (const n of skippedNames) if (!recordedNames.has(n)) v.unlistedSkips.push(n);
 
   if (i.vitestExit !== 0) v.runErrors.push(`vitest exited ${i.vitestExit}; a correct run exits 0`);
   let errs: string[] | undefined;
@@ -314,7 +320,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const cwd = fileURLToPath(new URL("..", import.meta.url));
   const { verdict, names } = await runGate({
     cwd,
-    vitestArgs: ["run", "--config", "vitest.run.config.ts", "--reporter=default"],
+    vitestArgs: ["run", "--config", "vitest.run.config.ts", "--reporter=verbose"],
     expectedFile: join(cwd, "expected-failures.txt"),
     skipsFile: join(cwd, "known-skips.txt"),
     casesFile: join(cwd, "cases.txt"),

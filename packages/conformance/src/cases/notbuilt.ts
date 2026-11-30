@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // Cases for requirements the server does not build yet (next ticket). Each is declared with notBuilt and two string literals, an id and a reason:
-// it passes, records (full test name, id) and has no body; its pair is listed in expected-failures.txt. When the
+// it records (full test name, id), is skipped as "not built yet" and has no body; its pair is listed in expected-failures.txt. When the
 // requirement is built the call is replaced by a real case and the line is removed from the list (the gate fails
 // a listed pair that no longer records).
 import { describe, it } from "vitest";
