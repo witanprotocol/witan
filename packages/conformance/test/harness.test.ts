@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
+import { connect } from "node:net";
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,5 +75,37 @@ describe("HarnessListener", () => {
     const t = Date.now();
     expect((await get(`${l.httpsUrl}/slow`, l.tls.caPem)).body).toBe("late");
     expect(Date.now() - t).toBeGreaterThanOrEqual(250);
+  });
+
+  it("logs a bare TCP connection that sends no request, on both listeners", async () => {
+    const l = await start();
+    for (const port of [l.httpPort, l.httpsPort]) {
+      await new Promise<void>((resolve) => {
+        const c = connect(port, "127.0.0.1", () => c.end());
+        c.on("close", () => resolve());
+      });
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    expect(l.hits()).toEqual([]);
+    const seen = l.connections().map((c) => `${c.scheme} ${c.kind}`);
+    expect(seen).toContain("http connection");
+    expect(seen).toContain("https connection");
+  });
+
+  it("logs a failed TLS handshake (a client that does not trust the harness CA)", async () => {
+    const l = await start();
+    await expect(get(`${l.httpsUrl}/x`, makeHarnessCa("localhost").caPem)).rejects.toThrow();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(l.hits()).toEqual([]);
+    const kinds = l.connections().map((c) => c.kind);
+    expect(kinds).toContain("connection");
+    expect(kinds).toContain("tls-error");
+    l.clear();
+    expect(l.connections()).toEqual([]);
+  });
+
+  it("puts every extra name in the leaf certificate", async () => {
+    const tls = makeHarnessCa("localhost", undefined, ["alias.example.test"]);
+    expect(execFileSync("openssl", ["x509", "-noout", "-ext", "subjectAltName"], { input: tls.certPem, encoding: "utf8" })).toContain("DNS:alias.example.test");
   });
 });

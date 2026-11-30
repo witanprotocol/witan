@@ -85,13 +85,16 @@ export function cimdCases(env: CaseEnv): void {
       ];
       for (const clientId of literals) {
         it(`TC-AUTH-014 (c) ${clientId}`, async () => {
-          const before = env.harness().hits().length;
+          env.harness().clear();
           await refusedBothWays({ clientId, redirectUri: "https://127.0.0.1/cb" }, clientId);
-          expect(env.harness().hits().length, "the harness host was not touched").toBe(before);
+          expect(env.harness().hits(), "the harness host received a request").toEqual([]);
+          expect(env.harness().connections(), "the server connected to the harness host").toEqual([]);
         });
       }
       it("TC-AUTH-014 (c) a name that resolves to a private address, without hanging", async () => {
+        env.harness().clear();
         await refusedBothWays({ clientId: `https://${PRIVATE_NAME()}/client.json`, redirectUri: REDIRECT }, "private name");
+        expect(env.harness().connections(), "the server connected to the harness host").toEqual([]);
       });
     });
 
@@ -100,7 +103,10 @@ export function cimdCases(env: CaseEnv): void {
       h.serve("/c2", docFor(`https://${ALIAS_NAME()}:${h.httpsPort}/c2`));
       h.clear();
       await refusedBothWays({ clientId: `https://${ALIAS_NAME()}:${h.httpsPort}/c2`, redirectUri: REDIRECT }, "(c2)");
-      expect(h.hits(), "the server connected to the harness host through the alias").toEqual([]);
+      expect(h.hits(), "the server sent a request to the harness host through the alias").toEqual([]);
+      // The leaf certificate also names the alias, so a server that wrongly exempts by address would reach HTTP here;
+      // the connection log shows even an attempt that stopped at the TLS handshake.
+      expect(h.connections(), "the server connected to the harness host through the alias").toEqual([]);
     });
 
     it.skip("TC-AUTH-014 (c3) another host H3 at a permitted address, certificate from the harness trust anchor", () => {
@@ -156,7 +162,7 @@ export function cimdCases(env: CaseEnv): void {
       h.serve("/doc", docOf(`${base}/doc`));
       const redirectUri = "https://client.example.test/cb";
       const refused: [string, string][] = [
-        ["(a) http", `http://${h.host}:${h.httpsPort}/doc`],
+        ["(a) http", `http://${h.host}:${h.httpPort}/doc`],
         ["(b) no path", base],
         ["(c) root path", `${base}/`],
         ["(d) dot-dot segment", `${base}/a/../doc`],
@@ -170,6 +176,7 @@ export function cimdCases(env: CaseEnv): void {
         h.clear();
         await refusedBothWays({ clientId, redirectUri }, `${label} ${clientId}`);
         expect(h.hits(), `${label}: the harness received a request`).toEqual([]);
+        expect(h.connections(), `${label}: the server connected to the harness host`).toEqual([]);
       }
       const anon = await get().authorize("", { clientId: `${base}/doc`, redirectUri });
       expect(anon.res.headers.get("location") ?? "", "(j) control proceeds to sign-in").toContain("/signin");

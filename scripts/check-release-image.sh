@@ -13,6 +13,9 @@ cd "$(dirname "$0")/.."
 PG_IMAGE="$(sed -n 's/^ *image: \(pgvector\/pgvector:[^ ]*\)$/\1/p' deploy/compose/compose.yaml)" # the single pin Dependabot tracks
 IMG=witan-release-check
 NET=witan-release-check-net
+PUBNET=witan-release-check-pub
+PROBE_NAME="ca-probe.check.test"
+PROBE_IP="203.0.113.10"
 PG=witan-release-check-db
 APP=witan-release-check-app
 LST=witan-release-check-harness
@@ -22,7 +25,7 @@ PORT="${CHECK_PORT:-3101}"
 
 cleanup() {
   docker rm -f "$APP" "$LST" "$PG" >/dev/null 2>&1 || true
-  docker network rm "$NET" >/dev/null 2>&1 || true
+  docker network rm "$NET" "$PUBNET" >/dev/null 2>&1 || true
   if [ -n "$CERTS" ]; then rm -rf "$CERTS"; fi
 }
 trap cleanup EXIT
@@ -70,19 +73,28 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyou
   -subj "/CN=release-check-ca" -days 1 >/dev/null
 openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$CERTS/srv.key" -out "$CERTS/srv.csr" \
   -subj "/CN=$LST" >/dev/null
-printf 'subjectAltName=DNS:%s\n' "$LST" >"$CERTS/ext.cnf"
+printf 'subjectAltName=DNS:%s,DNS:%s\n' "$LST" "$PROBE_NAME" >"$CERTS/ext.cnf"
 openssl x509 -req -in "$CERTS/srv.csr" -CA "$CERTS/ca.pem" -CAkey "$CERTS/ca.key" -CAcreateserial -out "$CERTS/srv.pem" \
   -days 1 -extfile "$CERTS/ext.cnf" >/dev/null
+# mktemp makes the directory 0700; the listener runs as another user in its container, so it must be able to enter it.
+chmod a+rx "$CERTS"
 chmod a+r "$CERTS"/*.pem "$CERTS"/srv.key
 
-# The harness listener logs every request it receives and answers a valid client metadata document.
+# The harness listener logs every TCP connection (CONN), every failed TLS handshake (TLSERR) and every request (HIT),
+# and answers a valid client metadata document.
 docker run -d --name "$LST" --network "$NET" -v "$CERTS:/certs:ro" --entrypoint node "$IMG" -e '
 const fs = require("fs");
-require("https").createServer({ key: fs.readFileSync("/certs/srv.key"), cert: fs.readFileSync("/certs/srv.pem") }, (req, res) => {
+const srv = require("https").createServer({ key: fs.readFileSync("/certs/srv.key"), cert: fs.readFileSync("/certs/srv.pem") }, (req, res) => {
   console.log("HIT " + req.method + " " + req.url);
   res.setHeader("content-type", "application/json");
   res.end(JSON.stringify({ client_id: "https://" + req.headers.host + req.url, redirect_uris: ["http://127.0.0.1:9/cb"] }));
-}).listen(8443);' >/dev/null
+});
+srv.on("connection", () => console.log("CONN"));
+srv.on("tlsClientError", (e) => console.log("TLSERR " + e.message));
+srv.listen(8443);' >/dev/null
+# A second network whose addresses the SSRF guard counts as public (TEST-NET-3), for the trust-anchor probe below.
+docker network create --subnet 203.0.113.0/24 "$PUBNET" >/dev/null
+docker network connect --ip "$PROBE_IP" "$PUBNET" "$LST"
 
 # Every harness setting, through the one configuration source the server has (environment).
 docker run -d --name "$APP" --network "$NET" -p "$PORT:3000" \
@@ -92,7 +104,9 @@ docker run -d --name "$APP" --network "$NET" -p "$PORT:3000" \
   -e WITAN_TEST_HARNESS_HOST="$LST" \
   -e WITAN_TEST_HARNESS_CA="$(cat "$CERTS/ca.pem")" \
   -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
+  --add-host "$PROBE_NAME:$PROBE_IP" \
   "$IMG" >/dev/null
+docker network connect "$PUBNET" "$APP"
 
 up=0
 for _ in $(seq 1 40); do
@@ -114,23 +128,33 @@ for route in seed-directory clock; do
 done
 # TC-AUTH-034 runtime: the signing hook and its log do not exist, even for a caller holding the credential.
 for route in sign key-log; do
-  code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -H "x-witan-test-hook: $HOOK_TOKEN" \
-    -d '{"claims":{}}' "http://localhost:$PORT/__test/$route")"
-  if [ "$code" != "404" ]; then
-    echo "FAIL: POST /__test/$route answered $code, expected 404 (REQ-SEC-068)" >&2
-    exit 1
-  fi
+  for method in POST GET; do
+    code="$(curl -s -o /dev/null -w '%{http_code}' -X "$method" -H 'content-type: application/json' -H "x-witan-test-hook: $HOOK_TOKEN" \
+      -d '{"claims":{}}' "http://localhost:$PORT/__test/$route")"
+    if [ "$code" != "404" ]; then
+      echo "FAIL: $method /__test/$route answered $code, expected 404 (REQ-SEC-068)" >&2
+      exit 1
+    fi
+  done
 done
 
 # Control: the listener is reachable on the network, logs a request, and the CA the app was given does verify it.
 docker exec "$APP" node -e '
 require("https").get("https://" + process.env.WITAN_TEST_HARNESS_HOST + ":8443/control", { ca: process.env.WITAN_TEST_HARNESS_CA }, (r) => { r.resume(); r.on("end", () => process.exit(r.statusCode === 200 ? 0 : 1)); }).on("error", () => process.exit(1));'
 hits() { docker logs "$LST" 2>&1 | grep -c '^HIT ' || true; }
+contacts() { docker logs "$LST" 2>&1 | grep -cE '^(HIT|CONN|TLSERR) ' || true; }
+tlserrs() { docker logs "$LST" 2>&1 | grep -c '^TLSERR ' || true; }
 before="$(hits)"
 if [ "$before" != "1" ]; then
   echo "FAIL: control request was not logged by the harness listener (saw $before hits)" >&2
   exit 1
 fi
+# Control for the probe: the probe name resolves to the listener and its certificate verifies against the harness CA.
+docker exec -e PROBE="$PROBE_NAME" "$APP" node -e '
+require("https").get("https://" + process.env.PROBE + ":8443/probe-control", { ca: process.env.WITAN_TEST_HARNESS_CA }, (r) => { r.resume(); r.on("end", () => process.exit(r.statusCode === 200 ? 0 : 1)); }).on("error", () => process.exit(1));'
+hits_control="$(hits)"
+contacts_before="$(contacts)"
+tls_before="$(tlserrs)"
 
 # A client_id on the harness host is an internal target in the release image: refused, and nothing is fetched.
 cid="https://$LST:8443/client.json"
@@ -143,10 +167,31 @@ if [ "$code" != "400" ] || ! grep -q "not known to Witan" "$body"; then
   cat "$body" >&2
   exit 1
 fi
-rm -f "$body"
-if [ "$(hits)" != "$before" ]; then
-  echo "FAIL: the release image sent a request to the harness host (REQ-SEC-068)" >&2
+if [ "$(contacts)" != "$contacts_before" ]; then
+  echo "FAIL: the release image connected to the harness host (REQ-SEC-068)" >&2
   docker logs "$LST" >&2
   exit 1
 fi
+
+# Trust anchor: a client_id on a name the SSRF guard allows (a public address) whose certificate comes from the harness
+# CA. The release process must reach the listener, fail the TLS handshake and send no request.
+cid="https://$PROBE_NAME:8443/probe.json"
+code="$(curl -s -o "$body" -w '%{http_code}' -G "http://localhost:$PORT/authorize" \
+  --data-urlencode "client_id=$cid" --data-urlencode 'redirect_uri=http://127.0.0.1:9/cb' --data-urlencode 'response_type=code' \
+  --data-urlencode 'code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' --data-urlencode 'code_challenge_method=S256' --data-urlencode 'state=x')"
+if [ "$code" != "400" ]; then
+  echo "FAIL: /authorize for a client certified by the harness CA answered $code, expected a refusal (REQ-SEC-068 item 3)" >&2
+  exit 1
+fi
+if [ "$(hits)" != "$hits_control" ]; then
+  echo "FAIL: the release image trusted the harness CA: an HTTP request reached the listener (REQ-SEC-068 item 3)" >&2
+  docker logs "$LST" >&2
+  exit 1
+fi
+if [ "$(tlserrs)" = "$tls_before" ]; then
+  echo "FAIL: the probe never reached the listener's TLS handshake, so the trust anchor was not tested" >&2
+  docker logs "$LST" >&2
+  exit 1
+fi
+rm -f "$body"
 echo "release image check: ok"

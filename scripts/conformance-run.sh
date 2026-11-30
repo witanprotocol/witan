@@ -29,7 +29,7 @@ cleanup() {
 trap cleanup EXIT
 cleanup
 HARNESS_DIR="$(mktemp -d)"
-bash scripts/harness-ca.sh "$HARNESS_HOST" "$HARNESS_DIR"
+bash scripts/harness-ca.sh "$HARNESS_HOST" "$HARNESS_DIR" "$ALIAS_NAME"
 
 docker build -q -f packages/server/Dockerfile --build-arg WITAN_TEST_SEAM=1 -t "$IMG" .
 docker network create "$NET" >/dev/null

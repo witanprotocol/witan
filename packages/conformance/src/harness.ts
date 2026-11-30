@@ -17,14 +17,14 @@ export interface HarnessTls {
   keyPem: string;
 }
 
-/** A fresh CA and a leaf for `host` (DNS name or `localhost`). Needs the openssl CLI; keeps everything in a temp dir. */
-export function makeHarnessCa(host: string, dir: string = mkdtempSync(join(tmpdir(), "witan-harness-"))): HarnessTls {
+/** A fresh CA and a leaf for `host` and any extra names (DNS names or `localhost`). Needs the openssl CLI; keeps everything in a temp dir. */
+export function makeHarnessCa(host: string, dir: string = mkdtempSync(join(tmpdir(), "witan-harness-")), extraNames: string[] = []): HarnessTls {
   const sh = (args: string[]): void => void execFileSync("openssl", args, { cwd: dir, stdio: "pipe" });
   const caCnf = ["[req]", "distinguished_name=dn", "x509_extensions=v3", "prompt=no", "[dn]", "CN=witan-harness-ca", "[v3]", "basicConstraints=critical,CA:TRUE", "keyUsage=critical,keyCertSign"].join("\n");
   writeFileSync(join(dir, "ca.cnf"), caCnf);
   sh(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-config", "ca.cnf"]);
   writeFileSync(join(dir, "leaf.cnf"), `[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=${host}\n`);
-  writeFileSync(join(dir, "leaf.ext"), `subjectAltName=DNS:${host}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n`);
+  writeFileSync(join(dir, "leaf.ext"), `subjectAltName=${[host, ...extraNames].map((n) => `DNS:${n}`).join(",")}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n`);
   sh(["req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "leaf.key", "-out", "leaf.csr", "-config", "leaf.cnf"]);
   sh(["x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "leaf.pem", "-days", "2", "-extfile", "leaf.ext"]);
   return loadHarnessTls(dir);
@@ -46,8 +46,16 @@ export interface Hit {
   host: string;
 }
 
+/** A TCP connection the listener accepted (before any request), or a TLS handshake that failed. */
+export interface Conn {
+  scheme: "http" | "https";
+  kind: "connection" | "tls-error";
+  detail?: string;
+}
+
 export class HarnessListener {
   private readonly log: Hit[] = [];
+  private readonly conns: Conn[] = [];
   private readonly routes = new Map<string, Served>();
   private constructor(
     readonly host: string,
@@ -72,6 +80,10 @@ export class HarnessListener {
       });
     const [hp, sp] = [await listen(h, o.httpPort ?? 0), await listen(s, o.httpsPort ?? 0)];
     holder.l = new HarnessListener(o.host, o.tls, [h, s], hp, sp);
+    // Every TCP connection counts, whether or not it ever sends a request: a refusal that is proved only by an empty
+    // request log would pass a server that connected and then gave up at the TLS handshake.
+    for (const [srv, scheme] of [[h, "http"], [s, "https"]] as const) srv.on("connection", () => holder.l?.conns.push({ scheme, kind: "connection" }));
+    s.on("tlsClientError", (err) => holder.l?.conns.push({ scheme: "https", kind: "tls-error", detail: err.message }));
     return holder.l;
   }
 
@@ -94,8 +106,13 @@ export class HarnessListener {
   hits(): Hit[] {
     return [...this.log];
   }
+  /** Every TCP connection and failed TLS handshake since the last `clear()`. A case that must prove "never contacted" asserts this is empty. */
+  connections(): Conn[] {
+    return [...this.conns];
+  }
   clear(): void {
     this.log.length = 0;
+    this.conns.length = 0;
   }
   async close(): Promise<void> {
     await Promise.all(this.servers.map((s) => new Promise<void>((r) => { s.closeAllConnections(); s.close(() => r()); })));

@@ -113,10 +113,12 @@ export function tokenCases(env: CaseEnv): void {
       it(`TC-AUTH-002 ${name}`, async () => {
         const harness = env.harness();
         const before = harness.hits().length;
+        const connectionsBefore = harness.connections().length;
         await expectRefused(signWith(k.key, { ...header, ...extra() }, claims), name);
         if (fetched) {
           const hits = harness.hits().slice(before).filter((h) => h.path === fetched);
           expect(hits, `the server fetched ${fetched}`).toEqual([]);
+          expect(harness.connections().slice(connectionsBefore), "the server connected to the harness host").toEqual([]);
         }
       });
     };
