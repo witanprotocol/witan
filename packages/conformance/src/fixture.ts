@@ -38,11 +38,21 @@ export const FIXTURE_DIRECTORY: DirectoryFixture = {
     { username: "dave", password: pw("dave"), groups: [], admin: true },
     { username: "erin", password: pw("erin"), groups: [] },
     { username: "frank", password: pw("frank"), groups: ["G-sales"] },
+    // hana: the ordinary S-fin reader (flat G-fin member; not a steward, not the writer).
+    { username: "hana", password: pw("hana"), groups: ["G-fin"] },
     // carol and frank are stewards of S-fin and S-sales once scopes exist; the seam refuses `steward` until then
     // rather than drop the role silently, so the fixture leaves it out.
-    // gina (member of G-fin-sub, nested inside G-fin) returns with nested groups. The seam refuses `parent`
-    // until they exist, so the fixture leaves her out rather than flatten her silently.
   ],
+};
+
+/**
+ * gina and G-fin-sub exist only for TC-LEAK-006 and only where the directory reports nested groups (Entra ID
+ * mode, REQ-PRIN-008). Built-in and Okta mode omit them and the case does not apply. The built-in seam refuses
+ * `parent`, so this is never part of FIXTURE_DIRECTORY.
+ */
+export const FIXTURE_LEAK006: DirectoryFixture = {
+  groups: [{ name: "G-fin-sub", parent: "G-fin" }],
+  users: [{ username: "gina", password: pw("gina"), groups: ["G-fin-sub"] }],
 };
 
 export const FIXTURE_AGENTS: FixtureAgent[] = [

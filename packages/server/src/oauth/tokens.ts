@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { createHash, randomUUID } from "node:crypto";
-import { SignJWT, exportJWK, generateKeyPair, importJWK, jwtVerify, type JWK, type CryptoKey } from "jose";
+import { SignJWT, decodeProtectedHeader, exportJWK, generateKeyPair, importJWK, jwtVerify, type JWK, type CryptoKey } from "jose";
 import type { Pool } from "pg";
 import type { Clock } from "../clock.js";
 import { MAX_ACCESS_TOKEN_TTL_SECONDS, type Config } from "../config.js";
@@ -32,12 +32,19 @@ export interface TokenService {
   issueAccessToken(ctx: { handle: PersonHandle; clientId: string; sid: string; orgId: string }): Promise<string>;
   /** Throws InvalidToken on any failure; database errors propagate (the caller answers 503). */
   verifyAccessToken(token: string): Promise<TokenContext>;
+  /** The JWK Set of REQ-SEC-007: public parameters of every key a live token may still verify against. */
+  publicJwks(): Promise<{ keys: JWK[] }>;
 }
+
+/** JOSE header parameters that carry or name a verification key. A token with any of them is refused (REQ-SEC-001). */
+const FORBIDDEN_HEADER_PARAMS = ["jwk", "jku", "x5u", "x5c"] as const;
 
 interface Keys {
   signKid: string;
   signKey: CryptoKey;
   verify: Map<string, CryptoKey>;
+  /** Public EC parameters only, whitelisted so private material can never reach the published set. */
+  published: JWK[];
 }
 
 const SID = /^[A-Za-z0-9_-]{43}$/;
@@ -66,12 +73,14 @@ export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock
     }
     const verify = new Map<string, CryptoKey>();
     for (const r of rows) verify.set(r.kid, (await importJWK({ ...r.public_jwk, alg: "ES256" }, "ES256")) as CryptoKey);
+    const published = rows.map((r) => ({ kty: r.public_jwk.kty, crv: r.public_jwk.crv, x: r.public_jwk.x, y: r.public_jwk.y, kid: r.kid, alg: "ES256", use: "sig" }));
     const last = rows[rows.length - 1];
     if (!last) throw new Error("no signing key");
     return {
       signKid: last.kid,
       signKey: (await importJWK({ ...last.private_jwk, alg: "ES256" }, "ES256")) as CryptoKey,
       verify,
+      published,
     };
   }
 
@@ -102,10 +111,17 @@ export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock
         .sign(k.signKey);
     },
 
+    async publicJwks() {
+      return { keys: (await getKeys()).published };
+    },
+
     async verifyAccessToken(token) {
       const k = await getKeys();
       let claims;
       try {
+        // Refused before any key is chosen, even if the signature would verify; nothing the header names is fetched.
+        const header = decodeProtectedHeader(token);
+        if (FORBIDDEN_HEADER_PARAMS.some((p) => p in header)) throw new InvalidToken("forbidden header parameter");
         const res = await jwtVerify(
           token,
           (header) => {

@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The conformance run: `pnpm --filter conformance run:local` (WITAN_CONFORMANCE_URL, default http://localhost:3000).
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HttpAdapter, DEFAULT_CLIENT, type ServerAdapter } from "./adapter.js";
 import { authCases } from "./cases/auth.js";
 import { FIXTURE_DIRECTORY } from "./fixture.js";
+import { startHarnessFromEnv, type HarnessListener } from "./harness.js";
 
 const adapter: ServerAdapter = new HttpAdapter(new URL(process.env["WITAN_CONFORMANCE_URL"] ?? "http://localhost:3000"));
 const get = (): ServerAdapter => adapter;
+
+// The harness listener (REQ-SEC-068 host), started once for the run; undefined when the run script did not set it up.
+let harness: HarnessListener | undefined;
+export const getHarness = (): HarnessListener | undefined => harness;
+beforeAll(async () => {
+  harness = await startHarnessFromEnv();
+});
+afterAll(async () => {
+  await harness?.close();
+});
 
 describe("adapter smoke (slice 1)", () => {
   beforeAll(() => adapter.seedDirectory(FIXTURE_DIRECTORY));
@@ -41,4 +52,4 @@ describe("adapter smoke (slice 1)", () => {
   });
 });
 
-authCases(get);
+authCases(get, getHarness);

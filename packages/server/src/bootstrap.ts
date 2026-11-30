@@ -9,6 +9,7 @@ import { runMigrations } from "./db/migrate.js";
 import { createPool } from "./db/pool.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
 import { buildApp } from "./http/app.js";
+import type { CimdDeps } from "./oauth/cimd.js";
 
 export interface Server {
   cfg: Config;
@@ -18,7 +19,7 @@ export interface Server {
 }
 
 /** Migrates, then builds the app with the built-in directory. The one wiring used by every entry point. */
-export async function createServer(env: NodeJS.ProcessEnv, clock: Clock): Promise<Server> {
+export async function createServer(env: NodeJS.ProcessEnv, clock: Clock, extra: { cimd?: CimdDeps } = {}): Promise<Server> {
   const cfg = loadConfig(env);
   await runMigrations(cfg);
   const pool = createPool(cfg);
@@ -29,6 +30,7 @@ export async function createServer(env: NodeJS.ProcessEnv, clock: Clock): Promis
     clock,
     directory: new BuiltinDirectory(pool),
     sessions,
+    ...(extra.cimd ? { cimd: extra.cimd } : {}),
   });
   return { cfg, pool, app, sessions };
 }

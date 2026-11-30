@@ -1,0 +1,114 @@
+# Every conformance case, by full test name (the names the vitest JSON report prints). The gate fails when a listed
+# case was not collected or a collected case is not listed, so a case cannot disappear or appear unreviewed.
+# Regenerate after adding or removing a case, from a full run: node src/expected.ts --write-cases (then review the diff).
+TC-AUTH REQ-SEC-068 test-only components REQ-SEC-068 key lifecycle log [not built yet: the key lifecycle log (REQ-CRYPT-072); the hook writes to the test-only table test_key_log (decision #106)]
+TC-AUTH TC-AUTH-001 no token
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (a) the genuine token is accepted (positive control)
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (a2) the hook's own token with G's header and claims is accepted (hook control)
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (b) brain-signed, another audience
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (c) brain-signed, another issuer
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (d) brain-signed, typ JWT
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (e) a key not in the JWK Set, under G's kid
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (f) a key not in the JWK Set, under a new kid
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (g) alg none with an empty signature
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (h) HS256 keyed with each published public key in every form, empty and guessed keys
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (i) K's public key in the jwk header
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (j) jku naming the harness JWK Set
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (k) x5u naming the harness certificate
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (l) x5c carrying the self-signed certificate
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (m) brain-signed, with the brain's own public key in the jwk header
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (m2) brain-signed, with a jku naming the harness JWK Set
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (m3) brain-signed, with an x5u naming the harness certificate
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (m4) brain-signed, with an x5c carrying a certificate
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (m5) brain-signed, with another key in the jwk header
+TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (n) a token for another resource is refused at authorize or token, or at /mcp
+TC-AUTH TC-AUTH-003 expired token
+TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 claims: present, closed set, lifetime, scope witan, no directory identifiers
+TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 header and signature: typ at+jwt, alg not none, verifies against the published key
+TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 sub is a person handle: stable across grants, not a name, not bob's
+TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 the metadata has a jwks_uri whose JWK Set holds no private key parameters
+TC-AUTH TC-AUTH-006 [not built yet: items and brain_get (REQ-SEC-014): a slice-1 server has no item or tool whose result could show the removal]
+TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 deleted
+TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 disabled
+TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 entra [not built yet: Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in]
+TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 sessions revoked
+TC-AUTH TC-AUTH-012 refresh token rotation and reuse detection
+TC-AUTH TC-AUTH-012 storage TC-AUTH-012 refresh tokens, codes and session ids appear in the store only as hashes
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) a name that resolves to a private address, without hanging
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) http://example.com/client.json
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://0.0.0.0/x
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://0177.0.0.1/x
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://10.0.0.1/client.json
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://100.64.0.1/x
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://127.0.0.1/client.json
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://169.254.169.254/latest/meta-data
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://172.16.0.1/client.json
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://192.168.1.1/client.json
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://2130706433/x
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://[::1]/client.json
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://[::ffff:127.0.0.1]/x
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://[::ffff:7f00:1]/x
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://[fd00::1]/x
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://[fe80::1]/x
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) https://localhost/client.json is refused without hanging
+TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) the harness host's own address in decimal, hex, octal and IPv6-mapped forms
+TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (a) a document whose client_id differs from its URL
+TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (b) a redirect URI that is not in the document
+TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (c2) a second name that resolves to the harness host's address is refused, and the host sees no request
+TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (c3) another host H3 at a permitted address, certificate from the harness trust anchor: the handshake ends and H3 sees no request
+TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (d) a slow document is cut off
+TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (d) an oversized document
+TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (e) a 302 to another host at a permitted address is refused and never followed
+TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (e) control: a client_id on the peer host is contacted (the guard permits its address)
+TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (f) a same-origin 302 is refused and never followed
+TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 control: a valid document on the harness host proceeds to sign-in, then to consent
+TC-AUTH TC-AUTH-015 dynamic registration is off by default
+TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 /authorize refuses a request with no PKCE, plain, or no method
+TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 /token refuses a wrong, mis-sized or missing code_verifier
+TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 every authorization response carries iss, including an error response
+TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 metadata advertises exactly what is implemented
+TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 private_key_jwt is advertised
+TC-AUTH TC-AUTH-018 no tokens without a human TC-AUTH-018 [not built yet: the pre-registered confidential client app (no confidential clients exist, decision #62)]
+TC-AUTH TC-AUTH-018 no tokens without a human TC-AUTH-018 client authentication on a public client is refused before any grant
+TC-AUTH TC-AUTH-018 no tokens without a human TC-AUTH-018 client_credentials is not a supported grant
+TC-AUTH TC-AUTH-019 identity is not the account name TC-AUTH-019 [not built yet: an email address in the built-in directory (REQ-PRIN-023) and a seam route that changes it (decision #104)]
+TC-AUTH TC-AUTH-019 identity is not the account name TC-AUTH-019 a new user with a deleted user's name gets a new handle; others keep theirs
+TC-AUTH TC-AUTH-019 identity is not the account name TC-AUTH-019 the UPN clause (attribute not stored by this directory mode)
+TC-AUTH TC-AUTH-023 sign-out revokes at once
+TC-AUTH TC-AUTH-024 absolute session lifetime TC-AUTH-024 refreshing every 4 hours works until 23h59m, then fails after 24h
+TC-AUTH TC-AUTH-025 [not built yet: tools (REQ-TOOL-010): a slice-1 server lists zero tools, so there is no tool to call]
+TC-AUTH TC-AUTH-025 one fixed OAuth scope
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (a) 127.0.0.1 with another port is accepted
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (b) localhost with another port is accepted
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (c) no port is refused
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (d) another path is refused
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (e) another query is refused
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (f) another scheme is refused
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (g) a name that merely starts with 127.0.0.1 is refused
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (h) the unlisted IPv6 loopback is refused
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (i) userinfo is refused
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (j) a code is not redeemable with another port
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (k) a fragment is refused
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (l) the default port written out is accepted
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (m) a code issued for the explicit :80 is not redeemable with no port
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (n) a colon with no digits is refused
+TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 control: the code of (a) is redeemable with its own redirect URI
+TC-AUTH TC-AUTH-027 no port flexibility for non-loopback hosts TC-AUTH-027 a registered https redirect URI matches exactly; another port is refused
+TC-AUTH TC-AUTH-028 client ID URL form TC-AUTH-028 only the exact https form proceeds; every other spelling is refused unfetched
+TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 (b1) to (b5) header-key assertions
+TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 (c) claude, a client ID metadata document client, presenting an assertion, a secret or Basic gets invalid_client
+TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 a client that declares private_key_jwt gets no token through any grant
+TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 app (pre-registered confidential) wrong secret, wrong method, correct authentication
+TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 only `none` is listed, and the pre-registered public client that presents another method gets invalid_client
+TC-AUTH TC-AUTH-030 sign-in throttling TC-AUTH-030 [not built yet: sign-in throttling (REQ-SEC-062, 069), the email address safeguards (g1 to g4, l; REQ-PRIN-024, 025, REQ-SEC-048)]
+TC-AUTH TC-AUTH-031 minimum password length (the first-admin setup path) TC-AUTH-031 (a) 14 ASCII characters and (b) 14 code points (15 UTF-16 units) are refused; (c) 15 ASCII characters is accepted
+TC-AUTH TC-AUTH-031 minimum password length and blocklist TC-AUTH-031 [not built yet: every path other than the setup CLI that sets a password (admin create, self change, reset), the blocklist (REQ-SEC-064), the second-factor requirement and the email local part (REQ-PRIN-023); TC-AUTH-031 (a) to (c) on the setup path run in oauth.ts]
+TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 [not built yet: agent reset on registration change (REQ-PRIN-022)]
+TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 org claim [not built yet: items and org_id (decision #104): a slice-1 server has no item whose org_id the claim could be compared with]
+TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 the org claim is a stable random value, not a name or a constant
+TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 two fresh deployments D3 and D4 with the same public origin differ; the value survives a restart and a configuration change
+TC-AUTH TC-AUTH-034 the release image carries no test-only component TC-AUTH-034 scripts/check-release-image.sh passes on the release image
+TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 [not built yet: signing-key rotation and revocation actions (REQ-SEC-067)]
+TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (a) [not built yet: external OIDC sign-in (REQ-SEC-068 item 3, TC-AUTH-036 a)]
+TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (b) a remote key provider on the harness host
+adapter smoke (slice 1) signs alice in and lists zero tools

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import { request } from "node:https";
+import { request, type RequestOptions } from "node:https";
 import { defaultLookup, resolvePublicAddress, UnsafeTarget, type Lookup } from "./ssrf-guard.js";
 
 export const CIMD_MAX_BYTES = 64 * 1024;
@@ -35,10 +35,14 @@ export interface CimdDeps {
   maxBytes?: number;
 }
 
-export const httpsTransport: Transport = (url, address, opts) =>
+/** The HTTPS transport; `extra` carries Node request options (a caller-built variant, for example with its own trust roots). */
+export const createHttpsTransport =
+  (extra: RequestOptions = {}): Transport =>
+  (url, address, opts) =>
   new Promise((resolve, reject) => {
     const req = request(
       {
+        ...extra,
         host: address,
         port: url.port || 443,
         path: `${url.pathname}${url.search}`,
@@ -72,6 +76,8 @@ export const httpsTransport: Transport = (url, address, opts) =>
     req.on("error", reject);
     req.end();
   });
+
+export const httpsTransport: Transport = createHttpsTransport();
 
 function parseDocument(url: URL, body: Buffer): ClientMetadata {
   let doc: unknown;
