@@ -1,33 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Cases for requirements the server does not build yet. `notBuilt(id, fn)` makes the test PASS when `fn` throws the
-// dedicated `NotBuiltYet` error (an instance check, never message text) and records `id` in this run's file
-// (WITAN_NOTBUILT_FILE, made by the gate). Any other throw fails the test; so does `fn` succeeding ("now built").
-// The gate compares the recorded ids with expected-failures.txt, so nothing here depends on parsing a failure.
+// Cases for requirements the server does not build yet. `notBuilt(id, reason)` DECLARES the case: it takes no
+// callback, so no case code can run inside it and nothing can mask a real assertion. The returned test function only
+// records the pair (full test name, id) in this run's file (WITAN_NOTBUILT_FILE, made by the gate) and passes.
+// The gate compares the recorded pairs with expected-failures.txt. When the requirement is built, replace the
+// `notBuilt` call with a real test body and remove the line from the list (the gate fails on a listed case that did
+// not record).
 import { appendFileSync } from "node:fs";
+import type { TestContext } from "vitest";
 
-export class NotBuiltYet extends Error {
-  override name = "NotBuiltYet";
+/** An id: a test or requirement id and optionally a short lowercase qualifier. No newline can match. */
+export const NOT_BUILT_ID = /^(TC|REQ)-[A-Z]+-[0-9]{3}[a-z0-9 ()-]*$/;
+
+/** The vitest full name of a test (suite titles and test title joined by a space), as the JSON reporter prints it. */
+export function fullNameOf(ctx: TestContext): string {
+  const names: string[] = [ctx.task.name];
+  for (let s = ctx.task.suite; s !== undefined; s = s.suite) if (s.name !== "") names.unshift(s.name);
+  return names.join(" ");
 }
 
-/** Throws `NotBuiltYet`: the body of a case whose requirement does not exist yet. */
-export function notYet(reason: string): never {
-  throw new NotBuiltYet(reason);
-}
-
-export function notBuilt(id: string, fn: () => unknown): () => Promise<void> {
-  return async () => {
+export function notBuilt(id: string, reason: string): (ctx: TestContext) => Promise<void> {
+  if (!NOT_BUILT_ID.test(id)) throw new Error(`notBuilt: bad id ${JSON.stringify(id)} (must match ${String(NOT_BUILT_ID)})`);
+  return async (ctx) => {
     const file = process.env["WITAN_NOTBUILT_FILE"];
     if (file === undefined || file === "") throw new Error(`${id}: WITAN_NOTBUILT_FILE is not set; run the conformance suite through the gate (node src/expected.ts)`);
-    try {
-      await fn();
-    } catch (e) {
-      if (e instanceof NotBuiltYet) {
-        appendFileSync(file, `${id}\n`);
-        return;
-      }
-      throw e;
-    }
-    throw new Error(`now built: remove ${id} from expected-failures.txt`);
+    appendFileSync(file, `${JSON.stringify({ id, name: fullNameOf(ctx), reason })}\n`);
   };
 }

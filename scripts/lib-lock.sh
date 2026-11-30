@@ -6,11 +6,21 @@
 # witan-<name>-lock: `docker network create` is atomic per daemon, so the lock lives where the containers live, with
 # no file path and no pid. A second run fails at once; it never waits. A lock left by a run that died is reported with
 # the command that removes it and is never taken over automatically: only a person can tell it is stale.
-#   source scripts/lib-lock.sh; acquire_lock <name>; ...; release_lock   (call release_lock from the EXIT trap)
+# The lock relies on network names being unique, which Docker Engine enforces from 25.0.3 (older engines allow
+# several networks with one name), so older engines are refused.
+#   source scripts/lib-lock.sh; acquire_lock <name>; trap release_lock EXIT; ...
+# Set the trap on the line right after acquire_lock, so no failure between the two can leave the lock behind.
+WITAN_MIN_DOCKER="25.0.3"
 WITAN_HELD_LOCKS="${WITAN_HELD_LOCKS:-}"
 
 acquire_lock() {
-  local net="witan-$1-lock" err
+  local net="witan-$1-lock" err ver
+  if ver="$(docker version --format '{{.Server.Version}}' 2>/dev/null)" && [ -n "$ver" ]; then
+    if [ "$(printf '%s\n%s\n' "$WITAN_MIN_DOCKER" "${ver%%-*}" | sort -V | head -n1)" != "$WITAN_MIN_DOCKER" ]; then
+      echo "Docker Engine $ver is older than $WITAN_MIN_DOCKER: the host lock relies on unique network names, which older engines do not enforce. Upgrade Docker." >&2
+      return 1
+    fi
+  fi
   if err="$(docker network create "$net" 2>&1 >/dev/null)"; then
     WITAN_HELD_LOCKS="$WITAN_HELD_LOCKS $net"
     return 0

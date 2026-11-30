@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 # One run per host: the container, network and port names below are fixed.
 source scripts/lib-lock.sh
 acquire_lock conformance
+trap release_lock EXIT
 PG_IMAGE="$(sed -n 's/^ *image: \(pgvector\/pgvector:[^ ]*\)$/\1/p' deploy/compose/compose.yaml)" # the single pin Dependabot tracks
 
 IMG=witan-conformance
@@ -126,4 +127,4 @@ WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_PEER_ADDR="$PEER_NAME:$PEER_PORT" \
   WITAN_CONFORMANCE_PEER_STATS="http://127.0.0.1:$PEER_STATS_PORT" \
   WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
-  pnpm --filter conformance run:local
+  pnpm --filter conformance run:local ${CONFORMANCE_GATE_ARGS:-}

@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, type Tokens } from "../adapter.js";
 import { FIXTURE_DIRECTORY, type FixtureUser } from "../fixture.js";
-import { decode, MINUTES, notBuilt, notYet, type CaseEnv } from "./support.js";
+import { decode, MINUTES, notBuilt, type CaseEnv } from "./support.js";
 
 const HOUR = MINUTES(60);
 const aliceUser = (): FixtureUser => {
@@ -43,8 +43,7 @@ export function sessionCases(env: CaseEnv, reseed: () => Promise<void>): void {
     it("TC-AUTH-010 deleted", () => cutOff(() => get().deleteUser("alice")));
     it("TC-AUTH-010 disabled", () => cutOff(() => get().disableUser("alice")));
     it("TC-AUTH-010 sessions revoked", () => cutOff(() => get().revokeSessions("alice")));
-    it("TC-AUTH-010 revoked sign-in sessions in the identity provider (Entra)", notBuilt("TC-AUTH-010 Entra", () =>
-      notYet("Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in")));
+    it("TC-AUTH-010 revoked sign-in sessions in the identity provider (Entra)", notBuilt("TC-AUTH-010 entra", "Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in"));
   });
 
   describe("TC-AUTH-012 storage", () => {
@@ -116,8 +115,7 @@ export function sessionCases(env: CaseEnv, reseed: () => Promise<void>): void {
         await reseed();
       }
     });
-    it("TC-AUTH-019 changing bob's directory email does not change his access or handle", notBuilt("TC-AUTH-019", () =>
-      notYet("an email attribute in the built-in directory and a seam route that edits it (decision #104; spec question for Ada open)")));
+    it("TC-AUTH-019 changing bob's directory email does not change his access or handle", notBuilt("TC-AUTH-019", "an email attribute in the built-in directory and a seam route that edits it (decision #104; spec question for Ada open)"));
   });
 
   describe("TC-AUTH-024 absolute session lifetime", () => {

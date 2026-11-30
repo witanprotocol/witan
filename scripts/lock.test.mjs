@@ -20,6 +20,7 @@ function sandbox() {
   const fake = `#!/usr/bin/env bash
 set -u
 [ "\${FAKE_DOCKER_DOWN:-}" = 1 ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+if [ "$1" = version ]; then echo "\${FAKE_DOCKER_VERSION:-27.3.1}"; exit 0; fi
 [ "$1" = network ] || exit 2
 cmd="$2"; shift 2
 case "$cmd" in
@@ -103,5 +104,25 @@ test("both docker scripts take their lock before touching docker and release it 
     assert.match(text, new RegExp(`acquire_lock ${name}\\b`), file);
     assert.match(text, /release_lock/, file);
     assert.ok(text.indexOf(`acquire_lock ${name}`) < text.indexOf("docker "), `${file} locks before it touches docker`);
+  }
+});
+
+test("an engine older than 25.0.3 is refused and no network is created; 25.0.3 and newer are accepted", () => {
+  for (const [ver, ok] of [["24.0.7", false], ["25.0.2", false], ["25.0.3", true], ["25.0.10", true], ["27.3.1", true], ["28.0.0-rc.1", true]]) {
+    const sb = sandbox();
+    const r = bash(sb, "acquire_lock demo; echo got", { FAKE_DOCKER_VERSION: ver });
+    assert.equal(r.status, ok ? 0 : 1, ver);
+    assert.equal(existsSync(join(sb.nets, "witan-demo-lock")), ok, ver);
+    if (!ok) assert.match(r.stderr, /older than 25\.0\.3/);
+    rmSync(sb.root, { recursive: true, force: true });
+  }
+});
+
+test("both docker scripts set the release trap on the line right after acquiring the lock", () => {
+  for (const [file, name] of [["conformance-run.sh", "conformance"], ["check-release-image.sh", "release-check"]]) {
+    const lines = readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), "utf8").split("\n");
+    const i = lines.indexOf(`acquire_lock ${name}`);
+    assert.ok(i >= 0, file);
+    assert.equal(lines[i + 1], "trap release_lock EXIT", `${file}: the trap follows acquire_lock at once`);
   }
 });

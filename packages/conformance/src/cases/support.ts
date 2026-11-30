@@ -83,4 +83,4 @@ export function makeEnv(get: () => ServerAdapter, harness: () => HarnessListener
   };
 }
 
-export { notBuilt, notYet, NotBuiltYet } from "../not-built.js";
+export { notBuilt } from "../not-built.js";

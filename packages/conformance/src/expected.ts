@@ -2,11 +2,13 @@
 // Copyright 2026 The Witan Authors
 // The conformance gate. A correct run exits 0: a case for a requirement the server does not build yet PASSES inside
 // vitest (see src/not-built.ts) and records its id in a per-run file. `expected-failures.txt` lists, as
-// `<id><TAB><reason>`, those ids; `known-skips.txt` lists, as `<full test name><TAB><reason>`, every case a spec
+// `<id><TAB><full test name><TAB><reason>`, those cases; `known-skips.txt` lists, as `<full test name><TAB><reason>`, every case a spec
 // sentence or a ruling allows to skip. The run fails on:
 //  - any vitest exit code but 0, whatever the report says (a crash, a teardown or pool error, a signal, a timeout);
 //  - any failing case (a real failure, a not-built case that is now built, or one that threw anything else);
-//  - a recorded id that is not listed, a listed id that was not recorded, an id recorded twice;
+//  - a recorded (id, full test name) pair that is not listed, a listed pair that was not recorded, a pair recorded
+//    twice, a malformed id or record (the pair must be recorded by the test that bears that full name);
+//  - a case missing from `cases.txt` (every case's full name) or not listed in it, so a case cannot vanish silently;
 //  - a skip that is not listed, or a listed skip that ran or is missing;
 //  - any file-level, hook or suite error; duplicate test names; an empty run; a missing results, error or record file;
 //  - any line on stderr outside the short allowlist below.
@@ -17,6 +19,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+/** Same pattern as NOT_BUILT_ID in src/not-built.ts (a test pins them equal); node runs this file directly, without a .js to .ts mapping. */
+export const ID_PATTERN = /^(TC|REQ)-[A-Z]+-[0-9]{3}[a-z0-9 ()-]*$/;
+
+const CASES_HEADER = `# Every conformance case, by full test name (the names the vitest JSON report prints). The gate fails when a listed
+# case was not collected or a collected case is not listed, so a case cannot disappear or appear unreviewed.
+# Regenerate after adding or removing a case, from a full run: node src/expected.ts --write-cases (then review the diff).
+`;
 
 /** The only stderr lines a correct run may print (matched per line). Anything else fails the gate. */
 export const ALLOWED_STDERR: RegExp[] = [/^\s*$/];
@@ -35,6 +45,9 @@ export interface Verdict {
   unexpectedFailures: string[];
   notRecorded: string[];
   notListed: string[];
+  badRecords: string[];
+  missingCases: string[];
+  unlistedCases: string[];
   duplicateIds: string[];
   unlistedSkips: string[];
   staleSkips: string[];
@@ -56,6 +69,20 @@ export function parseExpected(text: string): Map<string, string> {
     m.set(name, rest.join("\t").trim());
   }
   return m;
+}
+
+/** expected-failures.txt: `<id><TAB><full test name><TAB><reason>`; the key of a pair is `id<TAB>full name`. */
+export function parseNotBuilt(text: string): { pairs: Map<string, string>; bad: string[] } {
+  const pairs = new Map<string, string>();
+  const bad: string[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trimEnd();
+    if (line === "" || line.startsWith("#")) continue;
+    const [id = "", name = "", ...rest] = line.split("\t");
+    if (!ID_PATTERN.test(id) || name === "") bad.push(`expected-failures.txt: ${JSON.stringify(line)}`);
+    else pairs.set(`${id}\t${name}`, rest.join("\t").trim());
+  }
+  return { pairs, bad };
 }
 
 export interface Parsed {
@@ -86,14 +113,16 @@ export interface EvaluateInput {
   errorsText: string | undefined;
   /** What vitest wrote to stderr during the whole process lifetime, shutdown included. */
   stderrText: string | undefined;
-  /** The ids that `notBuilt` recorded during this run, one per line (empty when none). */
+  /** What `notBuilt` recorded during this run: one JSON object {id, name, reason} per line (empty when none). */
   recordedText: string | undefined;
+  /** cases.txt: the full name of every case, one per line. */
+  casesText: string;
 }
 
 /** The whole gate over raw inputs. A missing or unreadable input is a failed run, never an empty pass. */
 export function evaluate(i: EvaluateInput): Verdict {
   const v: Verdict = {
-    unexpectedFailures: [], notRecorded: [], notListed: [], duplicateIds: [], unlistedSkips: [], staleSkips: [], duplicates: [],
+    unexpectedFailures: [], notRecorded: [], notListed: [], badRecords: [], missingCases: [], unlistedCases: [], duplicateIds: [], unlistedSkips: [], staleSkips: [], duplicates: [],
     fileErrors: [], runErrors: [], outstanding: [], total: 0, ok: false,
   };
   let parsed: Parsed | undefined;
@@ -120,19 +149,38 @@ export function evaluate(i: EvaluateInput): Verdict {
   }
   for (const f of parsed?.files ?? []) if (f.status === "failed" && (f.failedCases === 0 || f.message.trim() !== "")) v.fileErrors.push(`${f.name}: ${f.message.trim().split("\n")[0] ?? "failed with no failing case"}`);
 
-  const expected = parseExpected(i.expectedText);
+  const manifest = new Set(i.casesText.split("\n").map((l) => l.trimEnd()).filter((l) => l !== "" && !l.startsWith("#")));
+  for (const n of manifest) if (!seen.has(n)) v.missingCases.push(n);
+  for (const n of seen) if (!manifest.has(n)) v.unlistedCases.push(n);
+
+  const expected = parseNotBuilt(i.expectedText);
+  v.badRecords.push(...expected.bad);
   if (i.recordedText === undefined) v.runErrors.push("no record file for not-built cases (the run was not made through runGate)");
   else {
-    const recorded = i.recordedText.split("\n").filter((l) => l !== "");
     const once = new Set<string>();
-    for (const id of recorded) {
-      if (once.has(id) && !v.duplicateIds.includes(id)) v.duplicateIds.push(id);
-      once.add(id);
+    for (const line of i.recordedText.split("\n")) {
+      if (line === "") continue;
+      let key: string | undefined;
+      try {
+        const r = JSON.parse(line) as { id?: unknown; name?: unknown };
+        if (typeof r.id === "string" && ID_PATTERN.test(r.id) && typeof r.name === "string" && r.name !== "" && !/[\t\n]/.test(r.name)) key = `${r.id}\t${r.name}`;
+      } catch {
+        key = undefined;
+      }
+      if (key === undefined) {
+        v.badRecords.push(`record: ${line.slice(0, 200)}`);
+        continue;
+      }
+      if (once.has(key) && !v.duplicateIds.includes(key)) v.duplicateIds.push(key);
+      once.add(key);
+      // a pair is recorded by the test it belongs to: the recorded name must be a case that ran
+      if (!seen.has(key.split("\t")[1] ?? "")) v.badRecords.push(`record names no case that ran: ${key.replace("\t", " | ")}`);
     }
-    for (const id of once) if (!expected.has(id)) v.notListed.push(id);
-    for (const [id, reason] of expected) {
-      if (once.has(id)) v.outstanding.push([id, reason]);
-      else v.notRecorded.push(id);
+    for (const key of once) if (!expected.pairs.has(key)) v.notListed.push(key.replace("\t", " | "));
+    for (const [key, reason] of expected.pairs) {
+      const label = key.replace("\t", " | ");
+      if (once.has(key)) v.outstanding.push([label, reason]);
+      else v.notRecorded.push(label);
     }
   }
 
@@ -151,7 +199,7 @@ export function evaluate(i: EvaluateInput): Verdict {
     const hit = i.stderrText.split("\n").find((l) => !ALLOWED_STDERR.some((a) => a.test(l)));
     if (hit !== undefined) v.runErrors.push(`vitest wrote to stderr: ${hit.trim()}`);
   }
-  v.ok = v.total > 0 && ![v.unexpectedFailures, v.notRecorded, v.notListed, v.duplicateIds, v.unlistedSkips, v.staleSkips, v.duplicates, v.fileErrors, v.runErrors].some((x) => x.length);
+  v.ok = v.total > 0 && ![v.unexpectedFailures, v.notRecorded, v.notListed, v.badRecords, v.missingCases, v.unlistedCases, v.duplicateIds, v.unlistedSkips, v.staleSkips, v.duplicates, v.fileErrors, v.runErrors].some((x) => x.length);
   return v;
 }
 
@@ -161,6 +209,9 @@ export function report(v: Verdict): string {
   list("FAILED (a real failure, or a not-built case that is now built: remove its line from expected-failures.txt)", v.unexpectedFailures);
   list("listed in expected-failures.txt but not recorded as not built (missing, skipped or built)", v.notRecorded);
   list("recorded as not built but not in expected-failures.txt", v.notListed);
+  list("malformed or misplaced not-built record (bad id, or recorded by a test other than the listed one)", v.badRecords);
+  list("listed in cases.txt but not collected (a case disappeared)", v.missingCases);
+  list("collected but not listed in cases.txt (add it, or it is a new case nobody reviewed)", v.unlistedCases);
   list("recorded by more than one case", v.duplicateIds);
   list("SKIPPED and not in known-skips.txt (a skip needs a spec sentence or ruling)", v.unlistedSkips);
   list("listed in known-skips.txt but did not skip or was not run", v.staleSkips);
@@ -180,6 +231,7 @@ export interface RunGateOptions {
   vitestArgs: string[];
   expectedFile: string;
   skipsFile: string;
+  casesFile: string;
   quiet?: boolean;
   timeoutMs?: number;
 }
@@ -189,7 +241,7 @@ export interface RunGateOptions {
  * host cannot read each other's), captures its exit code and stderr until the process has exited, then judges.
  * A signal, a timeout or a spawn failure is a failed run whatever the report says.
  */
-export async function runGate(o: RunGateOptions): Promise<{ verdict: Verdict; exit: number; runDir: string }> {
+export async function runGate(o: RunGateOptions): Promise<{ verdict: Verdict; exit: number; runDir: string; names: string[] }> {
   const runDir = mkdtempSync(join(tmpdir(), "witan-conformance-run-"));
   const resultsFile = join(runDir, "results.json");
   const errorsFile = join(runDir, "errors.json");
@@ -244,8 +296,15 @@ export async function runGate(o: RunGateOptions): Promise<{ verdict: Verdict; ex
       vitestExit: exit,
       expectedText: readFileSync(o.expectedFile, "utf8"),
       skipsText: readFileSync(o.skipsFile, "utf8"),
+      casesText: readFileSync(o.casesFile, "utf8"),
     });
-    return { verdict, exit, runDir };
+    let names: string[] = [];
+    try {
+      names = parseVitestJson(tryRead(resultsFile) ?? "").results.map((r) => r.fullName);
+    } catch {
+      names = [];
+    }
+    return { verdict, exit, runDir, names };
   } finally {
     rmSync(runDir, { recursive: true, force: true });
   }
@@ -253,12 +312,18 @@ export async function runGate(o: RunGateOptions): Promise<{ verdict: Verdict; ex
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const cwd = fileURLToPath(new URL("..", import.meta.url));
-  const { verdict } = await runGate({
+  const { verdict, names } = await runGate({
     cwd,
     vitestArgs: ["run", "--config", "vitest.run.config.ts", "--reporter=default"],
     expectedFile: join(cwd, "expected-failures.txt"),
     skipsFile: join(cwd, "known-skips.txt"),
+    casesFile: join(cwd, "cases.txt"),
   });
+  // `node src/expected.ts --write-cases` rewrites cases.txt from this run (review the diff: it is the list of cases).
+  if (process.argv.includes("--write-cases")) {
+    writeFileSync(join(cwd, "cases.txt"), `${CASES_HEADER}${[...names].sort().join("\n")}\n`);
+    console.log(`cases.txt written: ${names.length} cases`);
+  }
   console.log(report(verdict));
   process.exit(verdict.ok ? 0 : 1);
 }

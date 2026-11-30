@@ -13,6 +13,7 @@ cd "$(dirname "$0")/.."
 source scripts/lib-lock.sh
 source scripts/lib-listener-log.sh
 acquire_lock release-check
+trap release_lock EXIT
 
 PG_IMAGE="$(sed -n 's/^ *image: \(pgvector\/pgvector:[^ ]*\)$/\1/p' deploy/compose/compose.yaml)" # the single pin Dependabot tracks
 IMG=witan-release-check
