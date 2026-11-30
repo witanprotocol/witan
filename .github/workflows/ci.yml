@@ -25,7 +25,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version-file: .nvmrc, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: node --test scripts/check-spdx.test.mjs scripts/check-compose.test.mjs scripts/check-release-image.test.mjs scripts/conformance-peer.test.mjs
+      - run: node --test scripts/check-spdx.test.mjs scripts/check-compose.test.mjs scripts/check-release-image.test.mjs scripts/conformance-peer.test.mjs scripts/lock.test.mjs
       - run: pnpm test
   audit:
     runs-on: ubuntu-latest

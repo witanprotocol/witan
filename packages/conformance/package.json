@@ -8,7 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests",
-    "run:local": "E=$(mktemp); rm -f conformance-results.json \"$E\"; WITAN_ERRORS_FILE=\"$E\" vitest run --config vitest.run.config.ts --reporter=default --reporter=json --reporter=./src/error-reporter.ts --outputFile.json=conformance-results.json; X=$?; node src/expected.ts conformance-results.json expected-failures.txt known-skips.txt $X \"$E\"; G=$?; rm -f \"$E\"; exit $G"
+    "run:local": "node src/expected.ts"
   },
   "devDependencies": {
     "@types/node": "26.6.11",

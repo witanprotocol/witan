@@ -5,14 +5,16 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { evaluate, report } from "../src/expected.js";
+import { evaluate, report, runGate } from "../src/expected.js";
+import ErrorReporter from "../src/error-reporter.js";
 
 const pkg = resolve(import.meta.dirname, "..");
 
-function runSynthetic(source: string): { json: string | undefined; exit: number; errors: string | undefined } {
+function runSynthetic(source: string, extra: Record<string, string> = {}): { json: string | undefined; exit: number; errors: string | undefined; stderr: string } {
   const dir = mkdtempSync(join(pkg, ".synthetic-"));
   try {
     writeFileSync(join(dir, "synth.test.ts"), source);
+    for (const [f, t] of Object.entries(extra)) writeFileSync(join(dir, f), t);
     const out = join(dir, "results.json");
     const errs = join(dir, "errors.json");
     const r = spawnSync(join(pkg, "node_modules/.bin/vitest"), ["run", "--root", dir, "--reporter=json", `--reporter=${join(pkg, "src/error-reporter.ts")}`, `--outputFile.json=${out}`], {
@@ -20,15 +22,15 @@ function runSynthetic(source: string): { json: string | undefined; exit: number;
       encoding: "utf8",
       env: { ...process.env, WITAN_ERRORS_FILE: errs },
     });
-    return { json: existsSync(out) ? readFileSync(out, "utf8") : undefined, exit: r.status ?? -1, errors: existsSync(errs) ? readFileSync(errs, "utf8") : undefined };
+    return { json: existsSync(out) ? readFileSync(out, "utf8") : undefined, exit: r.status ?? -1, errors: existsSync(errs) ? readFileSync(errs, "utf8") : undefined, stderr: r.stderr };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 const head = `import { afterAll, afterEach, beforeAll, describe, it } from "vitest";\n`;
-const gate = (s: { json: string | undefined; exit: number; errors?: string | undefined }, expected = "", skips = "") =>
-  evaluate({ resultsText: s.json, vitestExit: s.exit, expectedText: expected, skipsText: skips, errorsText: s.errors });
+const gate = (s: { json: string | undefined; exit: number; errors?: string | undefined; stderr?: string }, expected = "", skips = "") =>
+  evaluate({ resultsText: s.json, vitestExit: s.exit, expectedText: expected, skipsText: skips, errorsText: s.errors, stderrText: s.stderr ?? "" });
 const NB = "not built yet: a thing";
 
 describe("gate over synthetic runs", () => {
@@ -101,5 +103,96 @@ describe("gate over synthetic runs", () => {
   it("fails when vitest exits non-zero without any failing case", () => {
     const s = runSynthetic(`${head}describe("S", () => { it("ok", () => {}); });`);
     expect(gate({ json: s.json, exit: 1 }).ok).toBe(false);
+  }, 60_000);
+  it("fails when vitest exits 0 although a case failed", () => {
+    const s = runSynthetic(`${head}describe("S", () => { it("nb", () => { throw new Error("${NB}"); }); });`);
+    expect(gate({ ...s, exit: 0 }, "S nb\tnot built\n").ok).toBe(false);
+  }, 60_000);
+});
+
+describe("gate: exit code, shutdown, markers, concurrency", () => {
+  const listed = `${head}describe("S", () => { it("nb", () => { throw new Error("${NB}"); }); });`;
+  it("accepts exit 1 when the only failures are the listed ones", () => {
+    const s = runSynthetic(listed);
+    expect(s.exit).toBe(1);
+    expect(gate(s, "S nb\tnot built\n").ok).toBe(true);
+  }, 60_000);
+  it.each([2, 130, 137, 124, -1])("fails exit code %i even with a listed failure and a clean report", (code) => {
+    const s = runSynthetic(listed);
+    expect(gate({ ...s, exit: code }, "S nb\tnot built\n").ok).toBe(false);
+  }, 60_000);
+  it("fails a global teardown error that only reaches stderr (the reporter has already written)", () => {
+    const s = runSynthetic(listed, {
+      "gs.ts": `export default function setup() { return () => { throw new Error("teardown boom"); }; }`,
+      "vitest.config.ts": `import { defineConfig } from "vitest/config"; export default defineConfig({ test: { globalSetup: ["./gs.ts"] } });`,
+    });
+    expect(s.errors).toBe("[]");
+    expect(s.exit).toBe(1);
+    expect(s.stderr).toContain("teardown boom");
+    expect(gate(s, "S nb\tnot built\n").ok).toBe(false);
+  }, 60_000);
+  it("fails when the stderr capture is missing", () => {
+    const s = runSynthetic(listed);
+    expect(evaluate({ resultsText: s.json, vitestExit: s.exit, expectedText: "S nb\tnot built\n", skipsText: "", errorsText: s.errors, stderrText: undefined }).ok).toBe(false);
+  }, 60_000);
+  it("fails an interrupted run", () => {
+    const f = join(mkdtempSync(join(pkg, ".synthetic-")), "e.json");
+    process.env.WITAN_ERRORS_FILE = f;
+    try {
+      new ErrorReporter().onTestRunEnd([], [], "interrupted");
+      expect(JSON.parse(readFileSync(f, "utf8")).join(" ")).toMatch(/interrupted/);
+    } finally {
+      delete process.env.WITAN_ERRORS_FILE;
+      rmSync(join(f, ".."), { recursive: true, force: true });
+    }
+    const s = runSynthetic(listed);
+    expect(gate({ ...s, errors: JSON.stringify(["run interrupted"]) }, "S nb\tnot built\n").ok).toBe(false);
+  }, 60_000);
+  it("does not count an unrelated error that merely contains the marker", () => {
+    for (const msg of ["connection refused while not built yet", "AssertionError: expected not built yet to be true", "x\nnot built yet: second line"]) {
+      const s = runSynthetic(`${head}describe("S", () => { it("nb", () => { throw new Error(${JSON.stringify(msg)}); }); });`);
+      const v = gate(s, "S nb\tnot built\n");
+      expect(v.ok, msg).toBe(false);
+      expect(v.wrongReason, msg).toEqual(["S nb"]);
+    }
+  }, 60_000);
+  it("counts only a message that starts with the marker (after the error class)", () => {
+    const s = runSynthetic(`${head}describe("S", () => { it("nb", () => { throw new Error("not built yet: x\\nmore detail"); }); });`);
+    expect(gate(s, "S nb\tnot built\n").ok).toBe(true);
+  }, 60_000);
+  it("two concurrent runs each use their own files and neither sees the other", async () => {
+    const mk = (body: string): string => {
+      const d = mkdtempSync(join(pkg, ".synthetic-"));
+      writeFileSync(join(d, "synth.test.ts"), `${head}describe("S", () => { ${body} });`);
+      return d;
+    };
+    const a = mk(`it("nb", () => { throw new Error("${NB}"); });`); // listed failure: ok
+    const b = mk(`it("nb", () => { throw new Error("${NB}"); }); it("bad", () => { throw new Error("real bug"); });`); // unlisted failure: not ok
+    try {
+      const exp = join(a, "exp.txt");
+      writeFileSync(exp, "S nb\tnot built\n");
+      writeFileSync(join(a, "skips.txt"), "");
+      const args = (root: string) => ({ cwd: pkg, vitestArgs: ["run", "--root", root], expectedFile: exp, skipsFile: join(a, "skips.txt"), quiet: true });
+      const [ra, rb] = await Promise.all([runGate(args(a)), runGate(args(b))]);
+      expect(ra.runDir).not.toBe(rb.runDir);
+      expect(ra.verdict.ok).toBe(true);
+      expect(rb.verdict.ok).toBe(false);
+      expect(rb.verdict.unexpectedFailures).toEqual(["S bad"]);
+    } finally {
+      rmSync(a, { recursive: true, force: true });
+      rmSync(b, { recursive: true, force: true });
+    }
+  }, 120_000);
+  it("a signal-killed or timed-out vitest is a failed run", async () => {
+    const d = mkdtempSync(join(pkg, ".synthetic-"));
+    try {
+      writeFileSync(join(d, "synth.test.ts"), `${head}describe("S", () => { it("slow", async () => { await new Promise((r) => setTimeout(r, 60000)); }); });`);
+      writeFileSync(join(d, "e.txt"), "");
+      const r = await runGate({ cwd: pkg, vitestArgs: ["run", "--root", d], expectedFile: join(d, "e.txt"), skipsFile: join(d, "e.txt"), quiet: true, timeoutMs: 4000 });
+      expect(r.verdict.ok).toBe(false);
+      expect(r.exit).not.toBe(0);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
   }, 60_000);
 });

@@ -4,6 +4,9 @@
 # Builds the TEST image (WITAN_TEST_SEAM=1), starts it with Postgres, runs the conformance suite against it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# One run per host: the container, network and port names below are fixed.
+source scripts/lib-lock.sh
+acquire_lock conformance
 PG_IMAGE="$(sed -n 's/^ *image: \(pgvector\/pgvector:[^ ]*\)$/\1/p' deploy/compose/compose.yaml)" # the single pin Dependabot tracks
 
 IMG=witan-conformance
@@ -38,7 +41,11 @@ cleanup() {
   docker network rm "$NET" "$PUBNET" >/dev/null 2>&1 || true
   [ -z "$HARNESS_DIR" ] || rm -rf "$HARNESS_DIR"
 }
-trap cleanup EXIT
+on_exit() {
+  cleanup
+  release_lock
+}
+trap on_exit EXIT
 cleanup
 HARNESS_DIR="$(mktemp -d)"
 bash scripts/harness-ca.sh "$HARNESS_HOST" "$HARNESS_DIR" "$ALIAS_NAME"

@@ -18,8 +18,9 @@ interface Suiteish {
 const text = (e: Errorish): string => (e.message ?? e.stack ?? String(e)).split("\n")[0] ?? "error";
 
 export default class ErrorReporter {
-  onTestRunEnd(modules: readonly Suiteish[], unhandled: readonly Errorish[]): void {
+  onTestRunEnd(modules: readonly Suiteish[], unhandled: readonly Errorish[], reason?: string): void {
     const out: string[] = [];
+    if (reason === "interrupted") out.push("run interrupted");
     for (const m of modules) {
       for (const e of m.errors()) out.push(`module ${m.moduleId ?? "?"}: ${text(e)}`);
       for (const s of m.children?.allSuites() ?? []) for (const e of s.errors()) out.push(`suite ${s.name ?? "?"}: ${text(e)}`);

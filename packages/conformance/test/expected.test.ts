@@ -7,7 +7,7 @@ const exp = parseExpected("# comment\n\nTC-A one\tnot built yet\nTC-B two\tnot b
 
 describe("expected-failures gate", () => {
   it("passes when the only failures are the listed ones", () => {
-    const v = judge([{ fullName: "TC-A one", status: "failed", message: "not built yet" }, { fullName: "TC-B two", status: "failed", message: "not built yet" }, { fullName: "TC-C", status: "passed" }], exp);
+    const v = judge([{ fullName: "TC-A one", status: "failed", message: "not built yet" }, { fullName: "TC-B two", status: "failed", message: "not built yet" }, { fullName: "TC-C", status: "passed" }], exp, new Map(), [], 1);
     expect(v.ok).toBe(true);
     expect(v.outstanding.map(([n]) => n)).toEqual(["TC-A one", "TC-B two"]);
   });

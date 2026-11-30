@@ -9,6 +9,9 @@
 # admin interface or CLI option exists yet); this script exercises that one source.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# One run per host: the container, network and port names below are fixed.
+source scripts/lib-lock.sh
+acquire_lock release-check
 
 PG_IMAGE="$(sed -n 's/^ *image: \(pgvector\/pgvector:[^ ]*\)$/\1/p' deploy/compose/compose.yaml)" # the single pin Dependabot tracks
 IMG=witan-release-check
@@ -28,7 +31,11 @@ cleanup() {
   docker network rm "$NET" "$PUBNET" >/dev/null 2>&1 || true
   if [ -n "$CERTS" ]; then rm -rf "$CERTS"; fi
 }
-trap cleanup EXIT
+on_exit() {
+  cleanup
+  release_lock
+}
+trap on_exit EXIT
 cleanup
 
 docker build -q -f packages/server/Dockerfile -t "$IMG" .
