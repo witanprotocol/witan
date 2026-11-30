@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, HttpAdapter, type TestClient, type Tokens } from "../adapter.js";
 import { FIXTURE_DIRECTORY } from "../fixture.js";
-import { b64u, decode, MINUTES, notBuilt, type CaseEnv } from "./support.js";
+import { b64u, decode, MINUTES, notBuilt, notYet, type CaseEnv } from "./support.js";
 
 const exec = promisify(execFile);
 
@@ -136,8 +136,8 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
     });
     // TC-AUTH-018 states the app fixture client unconditionally, so this part is not a skip: it fails until the
     // pre-registered confidential client exists.
-    it("TC-AUTH-018 client_credentials with app's own credentials is refused", () =>
-      notBuilt("the pre-registered confidential client app (no confidential clients exist, decision #62)"));
+    it("TC-AUTH-018 client_credentials with app's own credentials is refused", notBuilt("TC-AUTH-018", () =>
+      notYet("the pre-registered confidential client app (no confidential clients exist, decision #62)")));
   });
 
   describe("TC-AUTH-029 client authentication matches metadata (interim part)", () => {
@@ -291,8 +291,8 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       await healthy(new URL(second), "D4 after the configuration change");
       expect(orgOf(await d4.signIn("alice", DEFAULT_CLIENT)), "D4's org after one environment value changed").toBe(org4);
     }, 400_000);
-    it("TC-AUTH-033 the org claim equals the org_id of every item", () =>
-      notBuilt("items and org_id (decision #104): a slice-1 server has no item whose org_id the claim could be compared with"));
+    it("TC-AUTH-033 the org claim equals the org_id of every item", notBuilt("TC-AUTH-033 org claim", () =>
+      notYet("items and org_id (decision #104): a slice-1 server has no item whose org_id the claim could be compared with")));
   });
 
   describe("TC-AUTH-034 the release image carries no test-only component", () => {
@@ -305,10 +305,10 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
   });
 
   describe("TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider", () => {
-    it("TC-AUTH-036 (a) an external OIDC identity provider on the harness host fails the TLS handshake", () => {
+    it("TC-AUTH-036 (a) an external OIDC identity provider on the harness host fails the TLS handshake", notBuilt("TC-AUTH-036 (a)", () => {
       // The server has no external OIDC sign-in yet, so there is no issuer to point at the harness host.
-      notBuilt("external OIDC sign-in (REQ-SEC-068 item 3, TC-AUTH-036 a)");
-    });
+      notYet("external OIDC sign-in (REQ-SEC-068 item 3, TC-AUTH-036 a)");
+    }));
     it.skip("TC-AUTH-036 (b) a remote key provider on the harness host", () => {
       // Known skip, reason (spec): the server ships no remote key provider.
     });

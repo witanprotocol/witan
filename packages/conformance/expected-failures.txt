@@ -1,15 +1,16 @@
-# Cases that fail because the server does not build the requirement yet.
-# <full test name><TAB><reason>. The conformance run fails on a failing case not listed here and on a listed case
-# that passes, is skipped or is missing. Remove a line when its requirement is built.
-TC-AUTH TC-AUTH-030 sign-in throttling TC-AUTH-030 repeated failures are throttled per person and per source	not built yet: sign-in throttling (REQ-SEC-062)
-TC-AUTH TC-AUTH-031 minimum password length and blocklist TC-AUTH-031 short and blocklisted passwords are refused on every path that sets one	not built yet: password blocklist (REQ-SEC-064)
-TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 the agent is reset to new when its registration changes	not built yet: agent reset on registration change (REQ-PRIN-022)
-TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 rotate, revoke a retired key, restart, revoke the current key, restore	not built yet: signing-key rotation and revocation actions (REQ-SEC-067)
-TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (a) an external OIDC identity provider on the harness host fails the TLS handshake	not built yet: external OIDC sign-in (REQ-SEC-068 item 3)
-TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 revoked sign-in sessions in the identity provider (Entra)	not built yet: Entra ID mode (decision #105)
-TC-AUTH TC-AUTH-019 identity is not the account name TC-AUTH-019 changing bob's directory email does not change his access or handle	not built yet: email attribute and seam route (decision #104; spec question for Ada)
-TC-AUTH TC-AUTH-018 no tokens without a human TC-AUTH-018 client_credentials with app's own credentials is refused	not built yet: pre-registered confidential client app (TC-AUTH-018 is unconditional)
-TC-AUTH REQ-SEC-068 test-only components REQ-SEC-068 the key lifecycle log records each use of the signing hook	not built yet: key lifecycle log REQ-CRYPT-072 (decision #106)
-TC-AUTH TC-AUTH-006 built-in group removal takes effect on the next request	not built yet: items and brain_get (REQ-SEC-014)
-TC-AUTH TC-AUTH-025 every tool call with a valid token never returns insufficient_scope	not built yet: tools (REQ-TOOL-010)
-TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 the org claim equals the org_id of every item	not built yet: items and org_id (decision #104)
+# Cases for requirements the server does not build yet, wrapped in notBuilt(id, fn) (src/not-built.ts).
+# <id><TAB><reason>. Such a case PASSES while its body throws NotBuiltYet and records its id; the conformance run
+# fails when a listed id is not recorded and when a recorded id is not listed. When the requirement is built the
+# case fails with "now built": replace the body with the real case and remove its line here.
+TC-AUTH-030	not built yet: sign-in throttling (REQ-SEC-062)
+TC-AUTH-031	not built yet: password blocklist (REQ-SEC-064)
+TC-AUTH-032	not built yet: agent reset on registration change (REQ-PRIN-022)
+TC-AUTH-035	not built yet: signing-key rotation and revocation actions (REQ-SEC-067)
+TC-AUTH-036 (a)	not built yet: external OIDC sign-in (REQ-SEC-068 item 3)
+TC-AUTH-010 Entra	not built yet: Entra ID mode (decision #105)
+TC-AUTH-019	not built yet: email attribute and seam route (decision #104; spec question for Ada)
+TC-AUTH-018	not built yet: pre-registered confidential client app (TC-AUTH-018 is unconditional)
+REQ-SEC-068 key lifecycle log	not built yet: key lifecycle log REQ-CRYPT-072 (decision #106)
+TC-AUTH-006	not built yet: items and brain_get (REQ-SEC-014)
+TC-AUTH-025	not built yet: tools (REQ-TOOL-010)
+TC-AUTH-033 org claim	not built yet: items and org_id (decision #104)

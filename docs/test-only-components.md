@@ -30,4 +30,4 @@ REQ-SEC-068 names three test-only components. They exist so the conformance suit
 
 ## What is not yet met
 
-REQ-SEC-068 item 4 requires the signing hook's uses to appear in the key lifecycle log (REQ-CRYPT-072). That log is not built, so the hook writes to the test-only table `test_key_log`. The conformance case `REQ-SEC-068 the key lifecycle log records each use of the signing hook` fails as "not built yet" and is on the expected-failures list until REQ-CRYPT-072 exists (decision #106).
+REQ-SEC-068 item 4 requires the signing hook's uses to appear in the key lifecycle log (REQ-CRYPT-072). That log is not built, so the hook writes to the test-only table `test_key_log`. The conformance case `REQ-SEC-068 the key lifecycle log records each use of the signing hook` is wrapped in `notBuilt`: it passes while its body throws `NotBuiltYet`, and its id is on the expected-failures list until REQ-CRYPT-072 exists (decision #106). When the log is built the case fails with "now built" until the real case replaces the body and the line is removed.
