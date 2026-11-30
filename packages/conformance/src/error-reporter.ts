@@ -12,7 +12,7 @@ interface Errorish {
 interface Testish {
   fullName?: string;
   result(): { state?: string; errors?: readonly Errorish[] };
-  options?: { fails?: boolean };
+  options?: { fails?: unknown; mode?: string };
   attempts?(): readonly { errors?: readonly Errorish[]; retryIndex?: number; repeatIndex?: number }[];
   diagnostic(): { retryCount?: number; repeatCount?: number; flaky?: boolean } | undefined;
 }
@@ -36,7 +36,12 @@ export default class ErrorReporter {
         // every attempt, whatever the final state: a hook error on a skipped or passed test lives only here
         for (const a of t.attempts?.() ?? []) for (const e of a.errors ?? []) out.push(`test ${name} attempt ${a.retryIndex ?? 0}/${a.repeatIndex ?? 0}: ${text(e)}`);
         // a modifier that inverts or waives a result
-        if (t.options?.fails === true) out.push(`test ${name} uses fails: a failing case would read as passed`);
+        // vitest itself reads `!!options.fails`, so any truthy value (1, "false", {}) inverts the result
+        if (t.options?.fails) out.push(`test ${name} uses fails: a failing case would read as passed`);
+        // a test that ended skipped without being declared skip or todo skipped itself at run time (ctx.skip(), even in a finally
+        // that hid a failed assertion); only a static it.skip never runs
+        const mode = t.options?.mode;
+        if (t.result().state === "skipped" && mode !== "skip" && mode !== "todo") out.push(`test ${name} ended skipped but was not declared skip or todo (mode ${mode ?? "?"}): a dynamic skip can hide a failure`);
         const d = t.diagnostic();
         if (d !== undefined && ((d.retryCount ?? 0) > 0 || (d.repeatCount ?? 0) > 0 || d.flaky === true)) out.push(`test ${t.fullName ?? "?"} was retried or repeated (retry ${d.retryCount ?? 0}, repeat ${d.repeatCount ?? 0}): a case must pass on its first run`);
       }

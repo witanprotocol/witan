@@ -276,6 +276,28 @@ describe("modifiers that invert or waive a result fail the gate (Rex, Sol)", () 
   }, T);
 });
 
+describe("a skip that no declaration made fails the gate (Rex)", () => {
+  it("ctx.skip() in a finally erases a failed assertion: the reporter fails the run", async () => {
+    const { v } = await gateRun({ suite: `import { expect } from "vitest"; describe("S", () => { it("sk", (ctx) => { try { expect(1).toBe(2); } finally { ctx.skip(); } }); });`, skips: "S sk\twhy\n" });
+    expect(v.ok).toBe(false);
+    expect(v.runErrors.join("\n")).toMatch(/skipped/);
+  }, T);
+  it("a declared it.skip is still clean", async () => {
+    const { v } = await gateRun({ suite: `describe("S", () => { it.skip("sk", () => {}); });`, skips: "S sk\twhy\n" });
+    expect(v.runErrors).toEqual([]);
+    expect(v.ok).toBe(true);
+  }, T);
+});
+
+describe("fails is read like vitest does: any truthy value (Rex, Sol)", () => {
+  it.each([["1", "1"], ['"false"', '"false"'], ["an object", "{}"], ["a computed key", "true"]])("it with fails: %s fails the run", async (n, val) => {
+    const opt = n === "a computed key" ? `{ ["fa" + "ils"]: true }` : `{ fails: ${val} }`;
+    const { v } = await gateRun({ suite: `describe("S", () => { it("inv", ${opt}, () => { throw new Error("real failure"); }); });` });
+    expect(v.ok).toBe(false);
+    expect(v.runErrors.join("\n")).toMatch(/fails/);
+  }, T);
+});
+
 describe("evaluate: exit code and inputs", () => {
   const results = JSON.stringify({ testResults: [{ name: "f", status: "passed", assertionResults: [{ fullName: "S ok", status: "passed" }] }] });
   const base = { resultsText: results, vitestExit: 0, expectedText: "", skipsText: "", errorsText: "[]", stderrText: "", recordedText: "", casesText: "S ok\n" };

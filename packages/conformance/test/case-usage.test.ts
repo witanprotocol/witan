@@ -44,10 +44,28 @@ describe("notBuilt cannot hide code", () => {
     ["describe.skipIf", wrap(`describe.skipIf(true)("a", () => {});`)],
     ["it.only", wrap(`it.only("a", () => {});`)],
     ["describe.only", wrap(`describe.only("a", () => {});`)],
+    ["ctx.skip() (Rex)", wrap(`it("a", (ctx) => { ctx.skip(); });`)],
+    ["context.skip() in a finally", wrap(`it("a", (context) => { try { run(); } finally { context.skip("x"); } });`)],
+    ["ctx['skip']()", wrap(`it("a", (ctx) => { ctx["skip"](); });`)],
+    ["a destructured skip", wrap(`it("a", ({ skip }) => { skip(); });`)],
+    ["it.skip inside a test", wrap(`it("a", () => { it.skip("b", () => {}); });`)],
+    ["it.skip with a computed title", wrap(`it.skip(name, () => {});`)],
+    ["it.skip not a describe-level statement", wrap(`const x = it.skip("a", () => {});`)],
+    ["describe.skip", wrap(`describe.skip("a", () => {});`)],
+    ["skip: true option", wrap(`it("a", { skip: true }, () => {});`)],
+    ["a computed option key", wrap(`it("a", { ["fa" + "ils"]: true }, () => {});`)],
+    ["a computed literal option key", wrap(`it("a", { ["fails"]: true }, () => {});`)],
+    ["an option spread", wrap(`it("a", { ...opts }, () => {});`)],
+    ["options held in a variable", wrap(`it("a", opts, () => {});`)],
+    ["an unknown option key", wrap(`it("a", { retry: 2 }, () => {});`)],
+    ["the retry option", wrap(`it("a", { repeats: 2 }, () => {});`)],
     ["notYet called in a case file", `import { notYet } from "./support.js"; notYet("x");`],
     ["the error class used directly", `throw new NotBuiltYet("x");`],
     ["an import from not-built.js", `import { notBuilt } from "../not-built.js";`],
   ])("rejects %s", (_n, src) => expect(checkCaseSource("x.ts", src)).not.toEqual([]));
+  it("accepts a declared it.skip with a literal title, and a literal timeout option or number", () => {
+    expect(checkCaseSource("x.ts", wrap(`it.skip("a", () => {}); it("b", { timeout: 5000 }, async () => {}); it("c", async () => {}, 660_000);`))).toEqual([]);
+  });
   it("the case files pass the check (support.ts only re-exports notBuilt)", () => {
     for (const f of readdirSync(casesDir).filter((n) => n.endsWith(".ts") && n !== "support.ts")) expect(checkCaseSource(f, readFileSync(join(casesDir, f), "utf8")), f).toEqual([]);
   });
