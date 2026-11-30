@@ -20,7 +20,7 @@ function sandbox() {
   const fake = `#!/usr/bin/env bash
 set -u
 [ "\${FAKE_DOCKER_DOWN:-}" = 1 ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
-if [ "$1" = version ]; then echo "\${FAKE_DOCKER_VERSION:-27.3.1}"; exit 0; fi
+if [ "$1" = version ]; then [ "\${FAKE_DOCKER_VERSION_FAIL:-}" = 1 ] && exit 1; echo "\${FAKE_DOCKER_VERSION-27.3.1}"; exit 0; fi
 [ "$1" = network ] || exit 2
 cmd="$2"; shift 2
 case "$cmd" in
@@ -114,6 +114,17 @@ test("an engine older than 25.0.3 is refused and no network is created; 25.0.3 a
     assert.equal(r.status, ok ? 0 : 1, ver);
     assert.equal(existsSync(join(sb.nets, "witan-demo-lock")), ok, ver);
     if (!ok) assert.match(r.stderr, /older than 25\.0\.3/);
+    rmSync(sb.root, { recursive: true, force: true });
+  }
+});
+
+test("fails closed: a version that cannot be read or parsed refuses the lock and creates no network", () => {
+  for (const extra of [{ FAKE_DOCKER_VERSION_FAIL: "1" }, { FAKE_DOCKER_VERSION: "" }, { FAKE_DOCKER_VERSION: "garbage" }, { FAKE_DOCKER_VERSION: "v" }, { FAKE_DOCKER_VERSION: "25.x" }]) {
+    const sb = sandbox();
+    const r = bash(sb, "acquire_lock demo; echo got", extra);
+    assert.equal(r.status, 1, JSON.stringify(extra));
+    assert.equal(existsSync(join(sb.nets, "witan-demo-lock")), false, JSON.stringify(extra));
+    assert.match(r.stderr, /Docker Engine version/, JSON.stringify(extra));
     rmSync(sb.root, { recursive: true, force: true });
   }
 });

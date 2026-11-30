@@ -1,7 +1,7 @@
 # Every conformance case, by full test name (the names the vitest JSON report prints). The gate fails when a listed
 # case was not collected or a collected case is not listed, so a case cannot disappear or appear unreviewed.
 # Regenerate after adding or removing a case, from a full run: node src/expected.ts --write-cases (then review the diff).
-TC-AUTH REQ-SEC-068 test-only components REQ-SEC-068 the key lifecycle log records each use of the signing hook
+TC-AUTH REQ-SEC-068 test-only components REQ-SEC-068 key lifecycle log [not built yet: the key lifecycle log (REQ-CRYPT-072); the hook writes to the test-only table test_key_log (decision #106)]
 TC-AUTH TC-AUTH-001 no token
 TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (a) the genuine token is accepted (positive control)
 TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (a2) the hook's own token with G's header and claims is accepted (hook control)
@@ -27,10 +27,10 @@ TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004
 TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 header and signature: typ at+jwt, alg not none, verifies against the published key
 TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 sub is a person handle: stable across grants, not a name, not bob's
 TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 the metadata has a jwks_uri whose JWK Set holds no private key parameters
-TC-AUTH TC-AUTH-006 built-in group removal takes effect on the next request
+TC-AUTH TC-AUTH-006 [not built yet: items and brain_get (REQ-SEC-014): a slice-1 server has no item or tool whose result could show the removal]
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 deleted
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 disabled
-TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 revoked sign-in sessions in the identity provider (Entra)
+TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 entra [not built yet: Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in]
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 sessions revoked
 TC-AUTH TC-AUTH-012 refresh token rotation and reuse detection
 TC-AUTH TC-AUTH-012 storage TC-AUTH-012 refresh tokens, codes and session ids appear in the store only as hashes
@@ -68,14 +68,15 @@ TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 /token refuses a wrong, mis-si
 TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 every authorization response carries iss, including an error response
 TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 metadata advertises exactly what is implemented
 TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 private_key_jwt is advertised
+TC-AUTH TC-AUTH-018 no tokens without a human TC-AUTH-018 [not built yet: the pre-registered confidential client app (no confidential clients exist, decision #62)]
 TC-AUTH TC-AUTH-018 no tokens without a human TC-AUTH-018 client authentication on a public client is refused before any grant
 TC-AUTH TC-AUTH-018 no tokens without a human TC-AUTH-018 client_credentials is not a supported grant
-TC-AUTH TC-AUTH-018 no tokens without a human TC-AUTH-018 client_credentials with app's own credentials is refused
+TC-AUTH TC-AUTH-019 identity is not the account name TC-AUTH-019 [not built yet: an email address in the built-in directory (REQ-PRIN-023) and a seam route that changes it (decision #104)]
 TC-AUTH TC-AUTH-019 identity is not the account name TC-AUTH-019 a new user with a deleted user's name gets a new handle; others keep theirs
-TC-AUTH TC-AUTH-019 identity is not the account name TC-AUTH-019 changing bob's directory email does not change his access or handle
+TC-AUTH TC-AUTH-019 identity is not the account name TC-AUTH-019 the UPN clause (attribute not stored by this directory mode)
 TC-AUTH TC-AUTH-023 sign-out revokes at once
 TC-AUTH TC-AUTH-024 absolute session lifetime TC-AUTH-024 refreshing every 4 hours works until 23h59m, then fails after 24h
-TC-AUTH TC-AUTH-025 every tool call with a valid token never returns insufficient_scope
+TC-AUTH TC-AUTH-025 [not built yet: tools (REQ-TOOL-010): a slice-1 server lists zero tools, so there is no tool to call]
 TC-AUTH TC-AUTH-025 one fixed OAuth scope
 TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (a) 127.0.0.1 with another port is accepted
 TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (b) localhost with another port is accepted
@@ -99,14 +100,15 @@ TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUT
 TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 a client that declares private_key_jwt gets no token through any grant
 TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 app (pre-registered confidential) wrong secret, wrong method, correct authentication
 TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 only `none` is listed, and the pre-registered public client that presents another method gets invalid_client
-TC-AUTH TC-AUTH-030 sign-in throttling TC-AUTH-030 repeated failures are throttled per person and per source
-TC-AUTH TC-AUTH-031 minimum password length and blocklist TC-AUTH-031 short and blocklisted passwords are refused on every path that sets one
-TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 the agent is reset to new when its registration changes
-TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 the org claim equals the org_id of every item
+TC-AUTH TC-AUTH-030 sign-in throttling TC-AUTH-030 [not built yet: sign-in throttling (REQ-SEC-062, 069), the email address safeguards (g1 to g4, l; REQ-PRIN-024, 025, REQ-SEC-048)]
+TC-AUTH TC-AUTH-031 minimum password length (the first-admin setup path) TC-AUTH-031 (a) 14 ASCII characters and (b) 14 code points (15 UTF-16 units) are refused; (c) 15 ASCII characters is accepted
+TC-AUTH TC-AUTH-031 minimum password length and blocklist TC-AUTH-031 [not built yet: every path other than the setup CLI that sets a password (admin create, self change, reset), the blocklist (REQ-SEC-064), the second-factor requirement and the email local part (REQ-PRIN-023); TC-AUTH-031 (a) to (c) on the setup path run in oauth.ts]
+TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 [not built yet: agent reset on registration change (REQ-PRIN-022)]
+TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 org claim [not built yet: items and org_id (decision #104): a slice-1 server has no item whose org_id the claim could be compared with]
 TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 the org claim is a stable random value, not a name or a constant
 TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 two fresh deployments D3 and D4 with the same public origin differ; the value survives a restart and a configuration change
 TC-AUTH TC-AUTH-034 the release image carries no test-only component TC-AUTH-034 scripts/check-release-image.sh passes on the release image
-TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 rotate, revoke a retired key, restart, revoke the current key, restore
-TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (a) an external OIDC identity provider on the harness host fails the TLS handshake
+TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 [not built yet: signing-key rotation and revocation actions (REQ-SEC-067)]
+TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (a) [not built yet: external OIDC sign-in (REQ-SEC-068 item 3, TC-AUTH-036 a)]
 TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (b) a remote key provider on the harness host
 adapter smoke (slice 1) signs alice in and lists zero tools

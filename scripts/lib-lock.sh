@@ -15,11 +15,17 @@ WITAN_HELD_LOCKS="${WITAN_HELD_LOCKS:-}"
 
 acquire_lock() {
   local net="witan-$1-lock" err ver
-  if ver="$(docker version --format '{{.Server.Version}}' 2>/dev/null)" && [ -n "$ver" ]; then
-    if [ "$(printf '%s\n%s\n' "$WITAN_MIN_DOCKER" "${ver%%-*}" | sort -V | head -n1)" != "$WITAN_MIN_DOCKER" ]; then
-      echo "Docker Engine $ver is older than $WITAN_MIN_DOCKER: the host lock relies on unique network names, which older engines do not enforce. Upgrade Docker." >&2
-      return 1
-    fi
+  # Fail closed: the lock is only safe on an engine known to enforce unique network names, so a version that cannot be
+  # read or parsed refuses the lock too.
+  ver="$(docker version --format '{{.Server.Version}}' 2>&1)" || { echo "could not read the Docker Engine version (docker version failed): $ver" >&2; return 1; }
+  ver="${ver%%-*}"
+  if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "could not read or parse the Docker Engine version (got '${ver}'): refusing the host lock, which needs Docker Engine $WITAN_MIN_DOCKER or newer." >&2
+    return 1
+  fi
+  if [ "$(printf '%s\n%s\n' "$WITAN_MIN_DOCKER" "$ver" | sort -V | head -n1)" != "$WITAN_MIN_DOCKER" ]; then
+    echo "Docker Engine $ver is older than $WITAN_MIN_DOCKER: the host lock relies on unique network names, which older engines do not enforce. Upgrade Docker." >&2
+    return 1
   fi
   if err="$(docker network create "$net" 2>&1 >/dev/null)"; then
     WITAN_HELD_LOCKS="$WITAN_HELD_LOCKS $net"

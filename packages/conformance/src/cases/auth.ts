@@ -71,7 +71,7 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       expect(await res.text()).not.toContain("tools");
     });
 
-    it("TC-AUTH-006 built-in group removal takes effect on the next request", notBuilt("TC-AUTH-006", "items and brain_get (REQ-SEC-014): a slice-1 server has no item or tool whose result could show the removal"));
+    notBuilt("TC-AUTH-006", "items and brain_get (REQ-SEC-014): a slice-1 server has no item or tool whose result could show the removal");
 
     it("TC-AUTH-012 refresh token rotation and reuse detection", async () => {
       // REQ-SEC-015
@@ -146,6 +146,6 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       expect(html).not.toMatch(/<input(?![^>]*type="hidden")[^>]*name="scope"/i);
     });
 
-    it("TC-AUTH-025 every tool call with a valid token never returns insufficient_scope", notBuilt("TC-AUTH-025", "tools (REQ-TOOL-010): a slice-1 server lists zero tools, so there is no tool to call"));
+    notBuilt("TC-AUTH-025", "tools (REQ-TOOL-010): a slice-1 server lists zero tools, so there is no tool to call");
   });
 }

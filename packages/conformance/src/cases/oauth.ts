@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // TC-AUTH-017 (metadata and PKCE), 018 (no tokens without a human), 029 (client authentication, interim part),
-// 033 (random organisation identifiers), 034 (the release image) and 036 (harness trust anchor, identity provider).
-import { execFile } from "node:child_process";
+// 031 (password length, setup path), 033 (random organisation identifiers), 034 (the release image) and 036 (harness trust anchor, identity provider).
+import { execFile, spawn } from "node:child_process";
 import { generateKeyPairSync, createSign, randomBytes, type KeyObject } from "node:crypto";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
@@ -136,7 +136,7 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
     });
     // TC-AUTH-018 states the app fixture client unconditionally, so this part is not a skip: it fails until the
     // pre-registered confidential client exists.
-    it("TC-AUTH-018 client_credentials with app's own credentials is refused", notBuilt("TC-AUTH-018", "the pre-registered confidential client app (no confidential clients exist, decision #62)"));
+    notBuilt("TC-AUTH-018", "the pre-registered confidential client app (no confidential clients exist, decision #62)");
   });
 
   describe("TC-AUTH-029 client authentication matches metadata (interim part)", () => {
@@ -294,7 +294,42 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       await healthy(get().baseUrl, "D3 after the configuration change");
       expect(orgOf(await get().signIn("alice", DEFAULT_CLIENT)), "D3's org after one environment value changed").toBe(org3);
     }, 400_000);
-    it("TC-AUTH-033 the org claim equals the org_id of every item", notBuilt("TC-AUTH-033 org claim", "items and org_id (decision #104): a slice-1 server has no item whose org_id the claim could be compared with"));
+    notBuilt("TC-AUTH-033 org claim", "items and org_id (decision #104): a slice-1 server has no item whose org_id the claim could be compared with");
+  });
+
+  describe("TC-AUTH-031 minimum password length (the first-admin setup path)", () => {
+    // TC-AUTH-031 (a), (b), (c) on the one path that sets a password and is built: the setup CLI. The other paths and
+    // (d) to (f) are not built (see notbuilt.ts). The CLI runs inside the app container against a fresh empty database
+    // on the deployment's Postgres, because it refuses once any user exists; the outcome is read from the exit code and
+    // from the users table, never from a message.
+    it("TC-AUTH-031 (a) 14 ASCII characters and (b) 14 code points (15 UTF-16 units) are refused; (c) 15 ASCII characters is accepted", async () => {
+      const app = process.env["WITAN_CONFORMANCE_APP_CONTAINER"];
+      const db = process.env["WITAN_CONFORMANCE_DB_CONTAINER"];
+      if (!app || !db) throw new Error("TC-AUTH-031 needs WITAN_CONFORMANCE_APP_CONTAINER and _DB_CONTAINER (set by scripts/conformance-run.sh)");
+      const name = `setup_${randomBytes(6).toString("hex")}`;
+      const psql = async (database: string, sql: string): Promise<string> => (await exec("docker", ["exec", db, "psql", "-U", "witan", "-d", database, "-tAc", sql], { timeout: 60_000 })).stdout.trim();
+      const setup = (password: string): Promise<number> =>
+        new Promise((resolve, reject) => {
+          const child = spawn("docker", ["exec", "-i", "-e", `DATABASE_URL=postgres://witan:conf@db:5432/${name}`, app, "node", "dist/cli/setup.js", "--admin", "ana"], { stdio: ["pipe", "ignore", "ignore"] });
+          child.on("error", reject);
+          child.on("close", (code) => resolve(code ?? -1));
+          child.stdin.end(password);
+        });
+      await psql("witan", `create database ${name}`);
+      try {
+        const a = "a".repeat(14);
+        const b = `${"a".repeat(12)}\u00e9\u{1F600}`;
+        expect([...b].length, "control: (b) is 14 code points").toBe(14);
+        expect(b.length, "control: (b) is 15 UTF-16 code units").toBe(15);
+        expect(await setup(a), "(a) 14 ASCII characters").not.toBe(0);
+        expect(await setup(b), "(b) 14 code points").not.toBe(0);
+        expect(await psql(name, "select count(*) from users"), "no account was created by a refused password").toBe("0");
+        expect(await setup("a".repeat(15)), "(c) 15 ASCII characters").toBe(0);
+        expect(await psql(name, "select count(*) from users"), "the accepted password created the first admin").toBe("1");
+      } finally {
+        await psql("witan", `drop database if exists ${name} with (force)`);
+      }
+    }, 240_000);
   });
 
   describe("TC-AUTH-034 the release image carries no test-only component", () => {
@@ -307,7 +342,7 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
   });
 
   describe("TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider", () => {
-    it("TC-AUTH-036 (a) an external OIDC identity provider on the harness host fails the TLS handshake", notBuilt("TC-AUTH-036 (a)", "external OIDC sign-in (REQ-SEC-068 item 3, TC-AUTH-036 a)"));
+    notBuilt("TC-AUTH-036 (a)", "external OIDC sign-in (REQ-SEC-068 item 3, TC-AUTH-036 a)");
     it.skip("TC-AUTH-036 (b) a remote key provider on the harness host", () => {
       // Known skip, reason (spec): the server ships no remote key provider.
     });

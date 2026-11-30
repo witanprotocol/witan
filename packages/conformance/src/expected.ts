@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// The conformance gate. A correct run exits 0: a case for a requirement the server does not build yet is SKIPPED inside
-// vitest with the note "not built yet: <reason>" (see src/not-built.ts) and records its pair in a per-run file. `expected-failures.txt` lists, as
+// The conformance gate. A correct run exits 0: a case for a requirement the server does not build yet is declared with
+// `notBuilt` (src/not-built.ts), an `it.todo` named "<id> [not built yet: <reason>]" with no body and no hooks, and records
+// its id and title in a per-run file when collected; it must end as todo, never passed, failed or skipped. `expected-failures.txt` lists, as
 // `<id><TAB><full test name><TAB><reason>`, those cases; `known-skips.txt` lists, as `<full test name><TAB><reason>`, every case a spec
 // sentence or a ruling allows to skip. The run fails on:
 //  - any vitest exit code but 0, whatever the report says (a crash, a teardown or pool error, a signal, a timeout);
@@ -9,7 +10,7 @@
 //  - a recorded (id, full test name) pair that is not listed, a listed pair that was not recorded, a pair recorded
 //    twice, a malformed id or record (the pair must be recorded by the test that bears that full name);
 //  - a case missing from `cases.txt` (every case's full name) or not listed in it, so a case cannot vanish silently;
-//  - a skip that is not listed, or a listed skip that ran or is missing;
+//  - a skip or todo that is neither recorded by notBuilt nor listed in known-skips.txt, or a listed skip that ran, is a todo or is missing;
 //  - any file-level, hook or suite error; duplicate test names; an empty run; a missing results, error or record file;
 //  - any line on stderr outside the short allowlist below.
 // Nothing parses a failure message. The decision is made after vitest has exited, from files unique to this run.
@@ -113,7 +114,7 @@ export interface EvaluateInput {
   errorsText: string | undefined;
   /** What vitest wrote to stderr during the whole process lifetime, shutdown included. */
   stderrText: string | undefined;
-  /** What `notBuilt` recorded during this run: one JSON object {id, name, reason} per line (empty when none). */
+  /** What `notBuilt` recorded during this run: one JSON object {id, title, reason} per line (empty when none). */
   recordedText: string | undefined;
   /** cases.txt: the full name of every case, one per line. */
   casesText: string;
@@ -147,7 +148,7 @@ export function evaluate(i: EvaluateInput): Verdict {
   const recordedNames = new Set<string>();
   for (const name of skips.keys()) {
     const r = by.get(name);
-    if (r === undefined || r.status === "passed" || r.status === "failed") v.staleSkips.push(name);
+    if (r === undefined || r.status === "passed" || r.status === "failed" || r.status === "todo") v.staleSkips.push(name);
   }
   for (const f of parsed?.files ?? []) if (f.status === "failed" && (f.failedCases === 0 || f.message.trim() !== "")) v.fileErrors.push(`${f.name}: ${f.message.trim().split("\n")[0] ?? "failed with no failing case"}`);
 
@@ -162,23 +163,29 @@ export function evaluate(i: EvaluateInput): Verdict {
     const once = new Set<string>();
     for (const line of i.recordedText.split("\n")) {
       if (line === "") continue;
-      let key: string | undefined;
+      let rec: { id: string; title: string } | undefined;
       try {
-        const r = JSON.parse(line) as { id?: unknown; name?: unknown };
-        if (typeof r.id === "string" && ID_PATTERN.test(r.id) && typeof r.name === "string" && r.name !== "" && !/[\t\n]/.test(r.name)) key = `${r.id}\t${r.name}`;
+        const r = JSON.parse(line) as { id?: unknown; title?: unknown };
+        if (typeof r.id === "string" && ID_PATTERN.test(r.id) && typeof r.title === "string" && r.title !== "" && !/[\t\r\n]/.test(r.title)) rec = { id: r.id, title: r.title };
       } catch {
-        key = undefined;
+        rec = undefined;
       }
-      if (key === undefined) {
+      if (rec === undefined) {
         v.badRecords.push(`record: ${line.slice(0, 200)}`);
         continue;
       }
+      // the record names the todo case it declared; the case itself must be in the results, exactly once, and end as todo
+      const { id, title } = rec;
+      const hits = results.filter((r) => r.fullName === title || r.fullName.endsWith(` ${title}`));
+      const hit = hits[0];
+      if (hits.length !== 1 || hit === undefined || hit.status !== "todo") {
+        v.badRecords.push(`record names no single case that ended todo (not built yet): ${id} | ${title}`);
+        continue;
+      }
+      const key = `${id}\t${hit.fullName}`;
       if (once.has(key) && !v.duplicateIds.includes(key)) v.duplicateIds.push(key);
       once.add(key);
-      // a pair is recorded by the test it belongs to: the recorded name must be a case that ended skipped as not built
-      const name = key.split("\t")[1] ?? "";
-      if (by.get(name)?.status !== "skipped") v.badRecords.push(`record names no case that ended skipped as not built: ${key.replace("\t", " | ")}`);
-      recordedNames.add(name);
+      recordedNames.add(hit.fullName);
     }
     for (const key of once) if (!expected.pairs.has(key)) v.notListed.push(key.replace("\t", " | "));
     for (const [key, reason] of expected.pairs) {

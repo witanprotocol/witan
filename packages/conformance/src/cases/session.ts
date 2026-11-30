@@ -43,7 +43,7 @@ export function sessionCases(env: CaseEnv, reseed: () => Promise<void>): void {
     it("TC-AUTH-010 deleted", () => cutOff(() => get().deleteUser("alice")));
     it("TC-AUTH-010 disabled", () => cutOff(() => get().disableUser("alice")));
     it("TC-AUTH-010 sessions revoked", () => cutOff(() => get().revokeSessions("alice")));
-    it("TC-AUTH-010 revoked sign-in sessions in the identity provider (Entra)", notBuilt("TC-AUTH-010 entra", "Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in"));
+    notBuilt("TC-AUTH-010 entra", "Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in");
   });
 
   describe("TC-AUTH-012 storage", () => {
@@ -115,7 +115,11 @@ export function sessionCases(env: CaseEnv, reseed: () => Promise<void>): void {
         await reseed();
       }
     });
-    it("TC-AUTH-019 changing bob's directory email does not change his access or handle", notBuilt("TC-AUTH-019", "an email attribute in the built-in directory and a seam route that edits it (decision #104; spec question for Ada open)"));
+    it.skip("TC-AUTH-019 the UPN clause (attribute not stored by this directory mode)", () => {
+      // Known skip, reason (spec, TC-AUTH-019): the built-in directory stores no UPN in v0.1, so the harness reports that clause
+      // as skipped with the reason "attribute not stored by this directory mode", never as passed, and runs the rest of the case.
+    });
+    notBuilt("TC-AUTH-019", "an email address in the built-in directory (REQ-PRIN-023) and a seam route that changes it (decision #104)");
   });
 
   describe("TC-AUTH-024 absolute session lifetime", () => {
