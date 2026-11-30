@@ -8,7 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests",
-    "run:local": "vitest run --config vitest.run.config.ts --reporter=default --reporter=json --outputFile.json=conformance-results.json || true; node src/expected.ts conformance-results.json expected-failures.txt"
+    "run:local": "rm -f conformance-results.json; vitest run --config vitest.run.config.ts --reporter=default --reporter=json --outputFile.json=conformance-results.json; node src/expected.ts conformance-results.json expected-failures.txt known-skips.txt $?"
   },
   "devDependencies": {
     "@types/node": "26.6.11",

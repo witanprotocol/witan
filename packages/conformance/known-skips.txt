@@ -1,0 +1,8 @@
+# Cases a spec sentence or a ruling allows to skip. <full test name><TAB><the sentence or ruling that allows it>.
+# Anything else that cannot run is a failure and goes in expected-failures.txt (decision #104). The conformance run
+# fails on a skip not listed here and on a listed skip that did not skip.
+TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (c3) another host H3 at a permitted address, certificate from the harness trust anchor	TC-AUTH-014 (c3) is "a known skip with the reason 'no SSRF-permitted address for H3'" when the harness has none
+TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 private_key_jwt is advertised	TC-AUTH-017: until private_key_jwt is implemented REQ-SEC-060 forbids advertising it, so the assertion is a known skip (decision #62)
+TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 (b1) to (b5) header-key assertions	TC-AUTH-029 runs (b) for clients whose method is listed in token_endpoint_auth_methods_supported; private_key_jwt is not listed (REQ-SEC-060, decision #62)
+TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 app (pre-registered confidential) wrong secret, wrong method, correct authentication	TC-AUTH-029 runs its parts for clients whose method is listed; no confidential method is listed (REQ-SEC-060, decision #62)
+TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (b) a remote key provider on the harness host	TC-AUTH-036 (b): the server ships no remote key provider (REQ-SEC-068, spec)

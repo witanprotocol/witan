@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, type ServerAdapter } from "../adapter.js";
 import { FIXTURE_DIRECTORY, type DirectoryFixture } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
-import { decode, makeEnv, MINUTES, NOW, type Claims } from "./support.js";
+import { decode, makeEnv, MINUTES, NOW, notBuilt, type Claims } from "./support.js";
 import { cimdCases } from "./cimd.js";
 import { notBuiltCases } from "./notbuilt.js";
 import { oauthCases } from "./oauth.js";
@@ -71,11 +71,8 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       expect(await res.text()).not.toContain("tools");
     });
 
-    it.skip("TC-AUTH-006 built-in group removal takes effect on the next request", () => {
-      // REQ-SEC-014. Skipped: the seam has no route that changes one membership (seed-directory replaces every
-      // person, so the principal changes), and a slice-1 server has no item or tool whose result could show the
-      // removal. Needs a seam route for membership changes and brain_get on F1.
-    });
+    it("TC-AUTH-006 built-in group removal takes effect on the next request", () =>
+      notBuilt("items and brain_get (REQ-SEC-014): a slice-1 server has no item or tool whose result could show the removal"));
 
     it("TC-AUTH-012 refresh token rotation and reuse detection", async () => {
       // REQ-SEC-015
@@ -150,8 +147,7 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       expect(html).not.toMatch(/<input(?![^>]*type="hidden")[^>]*name="scope"/i);
     });
 
-    it.skip("TC-AUTH-025 every tool call with a valid token never returns insufficient_scope", () => {
-      // REQ-TOOL-010. Skipped: a slice-1 server lists zero tools, so there is no tool to call.
-    });
+    it("TC-AUTH-025 every tool call with a valid token never returns insufficient_scope", () =>
+      notBuilt("tools (REQ-TOOL-010): a slice-1 server lists zero tools, so there is no tool to call"));
   });
 }

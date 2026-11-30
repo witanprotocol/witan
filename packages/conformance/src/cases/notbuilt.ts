@@ -21,4 +21,8 @@ export function notBuiltCases(): void {
     it("TC-AUTH-035 rotate, revoke a retired key, restart, revoke the current key, restore", () =>
       notBuilt("signing-key rotation and revocation actions (REQ-SEC-067)"));
   });
+  describe("REQ-SEC-068 test-only components", () => {
+    it("REQ-SEC-068 the key lifecycle log records each use of the signing hook", () =>
+      notBuilt("the key lifecycle log (REQ-CRYPT-072); the hook writes to the test-only table test_key_log (decision #106)"));
+  });
 }

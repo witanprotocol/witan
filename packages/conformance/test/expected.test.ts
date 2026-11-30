@@ -7,17 +7,17 @@ const exp = parseExpected("# comment\n\nTC-A one\tnot built yet\nTC-B two\tnot b
 
 describe("expected-failures gate", () => {
   it("passes when the only failures are the listed ones", () => {
-    const v = judge([{ fullName: "TC-A one", status: "failed" }, { fullName: "TC-B two", status: "failed" }, { fullName: "TC-C", status: "passed" }], exp);
+    const v = judge([{ fullName: "TC-A one", status: "failed", message: "not built yet" }, { fullName: "TC-B two", status: "failed", message: "not built yet" }, { fullName: "TC-C", status: "passed" }], exp);
     expect(v.ok).toBe(true);
     expect(v.outstanding.map(([n]) => n)).toEqual(["TC-A one", "TC-B two"]);
   });
   it("fails on a regression: a failing case that is not listed", () => {
-    const v = judge([{ fullName: "TC-A one", status: "failed" }, { fullName: "TC-B two", status: "failed" }, { fullName: "TC-C", status: "failed" }], exp);
+    const v = judge([{ fullName: "TC-A one", status: "failed", message: "not built yet" }, { fullName: "TC-B two", status: "failed", message: "not built yet" }, { fullName: "TC-C", status: "failed" }], exp);
     expect(v.ok).toBe(false);
     expect(v.unexpectedFailures).toEqual(["TC-C"]);
   });
   it("fails when a listed case starts passing", () => {
-    const v = judge([{ fullName: "TC-A one", status: "passed" }, { fullName: "TC-B two", status: "failed" }], exp);
+    const v = judge([{ fullName: "TC-A one", status: "passed" }, { fullName: "TC-B two", status: "failed", message: "not built yet" }], exp);
     expect(v.ok).toBe(false);
     expect(v.unexpectedPasses).toEqual(["TC-A one"]);
   });

@@ -129,9 +129,10 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       expect(basic.status).toBeGreaterThanOrEqual(400);
       await noToken(basic, "basic");
     });
-    it.skip("TC-AUTH-018 client_credentials with app's own credentials is refused", () => {
-      // Known skip, reason: no confidential clients exist yet (decision #62), so there are no app credentials to present.
-    });
+    // TC-AUTH-018 states the app fixture client unconditionally, so this part is not a skip: it fails until the
+    // pre-registered confidential client exists.
+    it("TC-AUTH-018 client_credentials with app's own credentials is refused", () =>
+      notBuilt("the pre-registered confidential client app (no confidential clients exist, decision #62)"));
   });
 
   describe("TC-AUTH-029 client authentication matches metadata (interim part)", () => {
@@ -191,10 +192,12 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       }
     });
     it.skip("TC-AUTH-029 (b1) to (b5) header-key assertions", () => {
-      // Known skip, reason: private_key_jwt is not implemented (decision #62); never a pass.
+      // Known skip: TC-AUTH-029 runs (b) only "for every client whose method is listed" and private_key_jwt is not
+      // listed (REQ-SEC-060, decision #62). Never a pass; see known-skips.txt.
     });
     it.skip("TC-AUTH-029 app (pre-registered confidential) wrong secret, wrong method, correct authentication", () => {
-      // Known skip, reason: no confidential clients exist yet (decision #62).
+      // Known skip: TC-AUTH-029 runs its parts "for every client whose method is listed in
+      // token_endpoint_auth_methods_supported"; no confidential method is listed while none is built (REQ-SEC-060).
     });
   });
 
@@ -216,10 +219,8 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       await get().setClock(new Date(Date.now() + MINUTES(90)));
       expect(orgOf(await get().signIn("alice", DEFAULT_CLIENT)), "after a clock change").toBe(org);
     });
-    it.skip("TC-AUTH-033 two fresh deployments D3 and D4 differ; the value survives a restart", () => {
-      // Known skip, reason: the run script starts one deployment. Needs a second fresh app and database pair and a
-      // restart hook. Listed as a missing harness piece in the BP-13c report.
-    });
+    it("TC-AUTH-033 two fresh deployments D3 and D4 differ; the value survives a restart", () =>
+      notBuilt("a harness with a second fresh deployment and a restart hook (decision #104)"));
   });
 
   describe("TC-AUTH-034 the release image carries no test-only component", () => {
