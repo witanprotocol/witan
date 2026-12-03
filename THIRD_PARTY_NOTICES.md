@@ -4,8 +4,6 @@
 
 The Witan reference server container image includes the components below in addition to the dependencies listed in `pnpm-lock.yaml`. Their licence texts are kept in `deploy/third-party/` in this repository and are copied unchanged into the image at `/opt/witan/licenses/`.
 
-Status: this file covers the local embedder (ruling #152) and is pending the open source compliance review. The release image check lists the embedder as pending until that review clears it.
-
 ## Embedding model: all-MiniLM-L6-v2
 
 - Used by the local embedder (`WITAN_EMBEDDER=local`, the default) to turn text into vectors for search.
@@ -13,12 +11,13 @@ Status: this file covers the local embedder (ruling #152) and is pending the ope
 - Files used: `onnx/model.onnx` (SHA-256 `6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452`) and `tokenizer.json` (SHA-256 `be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037`). They are fetched at image build, checked against these digests, and never changed by Witan.
 - Licence: Apache License, Version 2.0. The full text is in `deploy/third-party/tokenizers/LICENSE` (the same standard text, unchanged). The model repository at that revision has no separate LICENSE or NOTICE file.
 
-## ONNX Runtime (onnxruntime-node 1.31.1)
+## ONNX Runtime (onnxruntime-node 1.31.1, onnxruntime-common 1.31.1)
 
-- Runs the embedding model on the CPU. Its Linux build contains a telemetry client that Witan switches off and checks every release for; see `docs/embedding.md`.
+- Runs the embedding model on the CPU. The image holds the `onnxruntime-node` package and its dependency `onnxruntime-common`, both at 1.31.1. The Linux build contains a telemetry client that Witan switches off and checks every release for; see `docs/embedding.md`.
 - Copyright (c) Microsoft Corporation. Source: <https://github.com/microsoft/onnxruntime>, tag `v1.31.1`.
-- Licence: MIT. Microsoft's notices for the material it includes from third parties are in `deploy/third-party/onnxruntime/ThirdPartyNotices.txt` (unchanged, copied from the tag; it contains a character the Witan writing rules would not use, kept as published).
-- The image installs `onnxruntime-node` with `--onnxruntime-node-install=skip` and carries only the CPU binary. It carries no CUDA, TensorRT or DirectML provider files.
+- Licence: MIT. Microsoft's notices for the material it includes from third parties are in `deploy/third-party/onnxruntime/ThirdPartyNotices.txt` (unchanged, identical to the copy inside the official onnxruntime 1.31.1 release; it contains a character the Witan writing rules would not use, kept as published).
+- The binary includes the Eigen library, which is licensed under the Mozilla Public License 2.0 (MPL-2.0). The MPL-2.0 binds only Eigen's own files, which Witan has not changed. The source of Eigen is at <https://gitlab.com/libeigen/eigen>, and the source of the ONNX Runtime build that includes it is at <https://github.com/microsoft/onnxruntime/tree/v1.31.1>.
+- The image installs `onnxruntime-node` with its install script switched off (`ONNXRUNTIME_NODE_INSTALL=skip`) and carries only the CPU binary of its own architecture. It carries no CUDA, TensorRT or DirectML provider files.
 
 ```text
 MIT License

@@ -67,10 +67,7 @@ if docker run --rm --entrypoint sh "$IMG" -c 'test -e /app/src || test -e /app/t
   exit 1
 fi
 
-# The local embedder (ruling #152). PENDING: the open source compliance review (Otto) has not cleared the model and runtime licences, so a release
-# is not cut from this image yet; the checks below are the static ones that already hold. The full widening belongs to the slice 2a test seam task.
-echo "PENDING: the embedder (all-MiniLM-L6-v2, onnxruntime-node, @huggingface/tokenizers) awaits the open source compliance review" >&2
-# No GPU provider files and no image libraries (CUDA, TensorRT, DirectML, libvips) anywhere in the image.
+# The local embedder (ruling #152), cleared by the open source compliance review. No GPU provider files and no image libraries (CUDA, TensorRT, DirectML, libvips) anywhere in the image.
 gpu="$(docker run --rm --user root --entrypoint sh "$IMG" -c \
   'find / -xdev \( -path /proc -o -path /sys \) -prune -o \( -iname "*cuda*" -o -iname "*tensorrt*" -o -iname "*directml*" -o -iname "*libvips*" -o -iname "*providers_shared*" \) -print')"
 if [ -n "$gpu" ]; then
