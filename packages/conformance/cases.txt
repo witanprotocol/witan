@@ -129,10 +129,24 @@ TC-CRYPT TC-CRYPT-003 [not built yet: backups, restore and erasure are not built
 TC-CRYPT TC-CRYPT-004 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-005 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-006 admin alert [not built yet: the integrity alert on the admin page is not built (slice 3)]
+TC-CRYPT TC-CRYPT-006 rewrap run [not built yet: brain_propose, brain_withdraw, brain_supersede and brain_reject are not built (slice 2b); 2a versions are born with their target and need no rewrap]
 TC-CRYPT TC-CRYPT-006 scope and writer column tampering fails closed TC-CRYPT-006 scope and status
 TC-CRYPT TC-CRYPT-006 scope and writer column tampering fails closed TC-CRYPT-006 scope and status, keyring changed to match
 TC-CRYPT TC-CRYPT-006 scope and writer column tampering fails closed TC-CRYPT-006 writer
 TC-CRYPT TC-CRYPT-006 scope and writer column tampering fails closed TC-CRYPT-006 writer, keyring changed to match
+TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (a) PF private with no target
+TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (a) PF private with no target, keyring changed to match
+TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (b) PF target changed to the org scope
+TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (b) PF target changed to the org scope, keyring changed to match
+TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (c) PA pending with target S-fin
+TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (c) PA pending with target S-fin, keyring changed to match
+TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (d) PA scope column is bob's private scope
+TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (d) PA scope column is bob's private scope, keyring changed to match
+TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (e1) PA wrap layout number 1
+TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (e2) PA wrap layout number no layout uses
+TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (f) PA published in alice's private scope
+TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (g) PF scope S-fin and status pending
+TC-CRYPT TC-CRYPT-006 steward parts [not built yet: the parts of (b) to (d) and (g) that read as carol or dave need stewards to read pending versions (REQ-AUTHZ-022, slice 2b)]
 TC-CRYPT TC-CRYPT-007 ciphertext swap fails closed
 TC-CRYPT TC-CRYPT-008 admin page [not built yet: the provider status on the admin page is not built (slice 3)]
 TC-CRYPT TC-CRYPT-008 key provider outage denies after the bound (with NX-EQ)
@@ -170,6 +184,8 @@ TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (e) co
 TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (f) the keyring and key file of a second deployment
 TC-CRYPT TC-CRYPT-027 no signing private key in plaintext at rest
 TC-CRYPT TC-CRYPT-027 rotation [not built yet: signing-key rotation (REQ-SEC-067) is not built; the case runs after one rotation when it is]
+TC-CRYPT TC-CRYPT-028 [not built yet: person records with display names are not built (REQ-PROV-009, the sealed directory, slice 2c)]
+TC-CRYPT TC-CRYPT-029 [not built yet: backups and the documented restore are not built (slice 4)]
 TC-LEAK S-nn extension (D5) TC-LEAK-012 counts and totals exclude hidden items
 TC-LEAK S-nn extension (D5) TC-LEAK-013 pagination tokens are sealed and bound to the context
 TC-LEAK S-nn extension (D5) TC-LEAK-077 every page re-evaluates access
@@ -241,7 +257,10 @@ TC-LEAK TC-LEAK-074 search returns published versions and own drafts only (stewa
 TC-LEAK TC-LEAK-074 superseded [not built yet: brain_supersede and the steward's read of a pending version are not built (slice 2b)]
 TC-LEAK TC-LEAK-075 the built-in directory refuses a group as a member of a group
 TC-LEAK TC-LEAK-078 a read that cannot be recorded returns nothing
-TC-LEAK TC-LEAK-079 [not built yet: rate limiting is not built (REQ-TOOL-014); the throttling ticket in BP-16 follow-ups builds it]
+TC-LEAK TC-LEAK-079 [not built yet: rate limiting is not built (REQ-TOOL-014, all five runs including the refused-calls-do-not-count run); the throttling ticket in BP-16 follow-ups builds it]
+TC-LEAK TC-LEAK-080 [not built yet: the restore procedure, brain_supersede, brain_propose, brain_withdraw and the admin page are not built (slices 2b, 3 and 5); the automatic pause trigger is covered by server tests in 2a]
+TC-LEAK TC-LEAK-081 [not built yet: the admin page change path for the observation window is not built (slice 3); 2a reads W from the database, set at setup]
+TC-LEAK TC-LEAK-082 [not built yet: the approval page and the admin page are not built (slices 2b and 3)]
 TC-POIS TC-POIS-001 writes are private
 TC-POIS TC-POIS-002 proposals are not visible in the target scope (state, search)
 TC-POIS TC-POIS-002 queue [not built yet: brain_list_pending and the steward's queue are not built (slice 2b)]

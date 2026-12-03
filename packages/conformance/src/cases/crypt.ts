@@ -120,6 +120,63 @@ export function cryptCases(w: World): void {
         });
       }
     });
+    describe("TC-CRYPT-006 status, target and layout variants", () => {
+      // REQ-CRYPT-022, 032, 127. Original rows: PA private in alice's private scope; PF pending in alice's private scope with target S-fin.
+      interface Run {
+        name: string;
+        item: "PA" | "PF";
+        itemSet: Record<string, unknown>;
+        keyringSet?: Record<string, unknown>;
+        readers: string[];
+        search?: string;
+      }
+      const restore = {
+        PA: { scopeId: "private:alice", status: "private", targetScopeId: null as string | null },
+        PF: { scopeId: "private:alice", status: "pending", targetScopeId: "S-fin" },
+      };
+      const resolve = (set: Record<string, unknown>): Record<string, unknown> => {
+        const out: Record<string, unknown> = { ...set };
+        for (const k of ["scopeId", "targetScopeId"]) if (typeof out[k] === "string") out[k] = w.scope(out[k] as string);
+        return out;
+      };
+      const runs: Run[] = [
+        { name: "(a) PF private with no target", item: "PF", itemSet: { status: "private", targetScopeId: null }, keyringSet: { wrapKind: "person", status: "private", targetScopeId: null }, readers: ["alice"] },
+        { name: "(b) PF target changed to the org scope", item: "PF", itemSet: { targetScopeId: "org" }, keyringSet: { targetScopeId: "org" }, readers: ["alice"] },
+        { name: "(c) PA pending with target S-fin", item: "PA", itemSet: { status: "pending", targetScopeId: "S-fin" }, keyringSet: { status: "pending", targetScopeId: "S-fin" }, readers: ["alice"] },
+        { name: "(d) PA scope column is bob's private scope", item: "PA", itemSet: { scopeId: "private:bob" }, keyringSet: { scopeId: "private:bob" }, readers: ["alice", "bob"], search: "bob" },
+        { name: "(e1) PA wrap layout number 1", item: "PA", itemSet: {}, keyringSet: { layout: 1 }, readers: ["alice"] },
+        { name: "(e2) PA wrap layout number no layout uses", item: "PA", itemSet: {}, keyringSet: { layout: 99 }, readers: ["alice"] },
+        { name: "(f) PA published in alice's private scope", item: "PA", itemSet: { status: "published" }, readers: ["alice"] },
+        { name: "(g) PF scope S-fin and status pending", item: "PF", itemSet: { scopeId: "S-fin" }, readers: ["alice"] },
+      ];
+      for (const run of runs) {
+        for (const matching of run.keyringSet && !run.name.startsWith("(e") ? [false, true] : [false]) {
+          it(`TC-CRYPT-006 ${run.name}${matching ? ", keyring changed to match" : ""}`, async () => {
+            const id = w.items[run.item]!.versionId;
+            const orig = restore[run.item];
+            const origKeyring = { wrapKind: "person" as const, scopeId: w.scope(orig.scopeId), status: orig.status, targetScopeId: orig.targetScopeId === null ? null : w.scope(orig.targetScopeId) };
+            const changedKeyring = run.name.startsWith("(e");
+            try {
+              if (Object.keys(run.itemSet).length > 0) await w.adapter.tamper({ store: "item", versionId: id, set: resolve(run.itemSet) });
+              if (run.keyringSet && (matching || changedKeyring)) await w.adapter.tamper({ store: "keyring", versionId: id, set: resolve(run.keyringSet) });
+              for (const who of run.readers) {
+                expectNxEq(await getItem(w, who, "claude", w.id(run.item)), await getItem(w, who, "claude", randomId()), `NX-EQ(${run.item}) for ${who}`);
+              }
+              const bodies: string[] = [];
+              for (const who of run.readers) bodies.push((await getItem(w, who, "claude", w.id(run.item))).text, (await search(w, who, "claude", canaryBody(run.item))).text);
+              expectNoCanary(bodies, [run.item], [w.id(run.item)]);
+              if (run.search) expect(resultIds(await search(w, run.search, "claude", canaryBody(run.item))), `${run.search}'s search`).not.toContain(w.id(run.item));
+            } finally {
+              if (run.keyringSet) await w.adapter.tamper({ store: "keyring", versionId: id, set: { ...origKeyring, layout: 2 } });
+              await w.adapter.tamper({ store: "item", versionId: id, set: { scopeId: origKeyring.scopeId, status: orig.status, targetScopeId: origKeyring.targetScopeId } });
+            }
+            expect((await getItem(w, "alice", "claude", w.id(run.item))).isError, `control: restored, alice reads ${run.item}`).toBe(false);
+          });
+        }
+      }
+    });
+    notBuilt("TC-CRYPT-006 steward parts", "the parts of (b) to (d) and (g) that read as carol or dave need stewards to read pending versions (REQ-AUTHZ-022, slice 2b)");
+    notBuilt("TC-CRYPT-006 rewrap run", "brain_propose, brain_withdraw, brain_supersede and brain_reject are not built (slice 2b); 2a versions are born with their target and need no rewrap");
     notBuilt("TC-CRYPT-006 admin alert", "the integrity alert on the admin page is not built (slice 3)");
 
     it("TC-CRYPT-007 ciphertext swap fails closed", async () => {
@@ -391,6 +448,8 @@ export function cryptCases(w: World): void {
       const meta = (await (await w.adapter.request("/.well-known/oauth-authorization-server")).json()) as { jwks_uri: string };
       expect((await fetch(meta.jwks_uri)).status).toBe(200);
     });
+    notBuilt("TC-CRYPT-028", "person records with display names are not built (REQ-PROV-009, the sealed directory, slice 2c)");
+    notBuilt("TC-CRYPT-029", "backups and the documented restore are not built (slice 4)");
     notBuilt("TC-CRYPT-027 rotation", "signing-key rotation (REQ-SEC-067) is not built; the case runs after one rotation when it is");
   });
 }

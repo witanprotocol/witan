@@ -106,9 +106,9 @@ export interface StoreDumps {
 
 export type Tamper =
   /** Item store: set columns of one version row, bypassing the server (TC-CRYPT-006). */
-  | { store: "item"; versionId: string; set: Partial<{ scopeId: string; status: string; writerHandle: string }> }
+  | { store: "item"; versionId: string; set: Partial<{ scopeId: string; status: string; writerHandle: string; targetScopeId: string | null }> }
   /** Keyring: set the AAD-relevant fields of the version's data key record to match a tampered row (the matching-keyring variant). */
-  | { store: "keyring"; versionId: string; set: Partial<{ wrapKind: "person" | "shared"; scopeId: string; writerHandle: string }> }
+  | { store: "keyring"; versionId: string; set: Partial<{ wrapKind: "person" | "shared"; scopeId: string; writerHandle: string; status: string; targetScopeId: string | null; layout: number }> }
   /** Item store: swap the sealed bodies, or the data key ids, of two versions (TC-CRYPT-007). */
   | { store: "item"; swap: "body" | "dek"; versionId: string; withVersionId: string };
 
