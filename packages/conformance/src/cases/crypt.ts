@@ -97,6 +97,7 @@ export function cryptCases(w: World): void {
           // Restore only what this run changed, each store on its own: the seam answers 400 to a tamper that changes nothing.
           let itemChanged = false;
           let keyringChanged = false;
+          const failed: unknown[] = [];
           try {
             await w.adapter.tamper({ store: "item", versionId: pa, set: bad });
             itemChanged = true;
@@ -120,11 +121,10 @@ export function cryptCases(w: World): void {
               expectNoCanary([own.text], ["PA"]);
             }
           } finally {
-            const failed: unknown[] = [];
             if (keyringChanged) await w.adapter.tamper({ store: "keyring", versionId: pa, set: keyGood }).catch((e: unknown) => failed.push(e));
             if (itemChanged) await w.adapter.tamper({ store: "item", versionId: pa, set: good }).catch((e: unknown) => failed.push(e));
-            if (failed.length > 0) throw failed[0];
           }
+          if (failed.length > 0) throw failed[0];
           expect((await getItem(w, "alice", "claude", w.id("PA"))).isError, "control: restored, alice reads PA again").toBe(false);
         });
       }
@@ -167,6 +167,7 @@ export function cryptCases(w: World): void {
             const changedKeyring = run.name.startsWith("(e");
             let itemChanged = false;
             let keyringChanged = false;
+            const failed: unknown[] = [];
             try {
               if (Object.keys(run.itemSet).length > 0) {
                 await w.adapter.tamper({ store: "item", versionId: id, set: resolve(run.itemSet) });
@@ -186,11 +187,10 @@ export function cryptCases(w: World): void {
             } finally {
               // Restore only what this run changed, each store on its own: the seam answers 400 to a tamper that changes nothing, and a
               // failed keyring restore must not skip the item restore.
-              const failed: unknown[] = [];
               if (keyringChanged) await w.adapter.tamper({ store: "keyring", versionId: id, set: { ...origKeyring, layout: 2 } }).catch((e: unknown) => failed.push(e));
               if (itemChanged) await w.adapter.tamper({ store: "item", versionId: id, set: { scopeId: origKeyring.scopeId, status: orig.status, targetScopeId: origKeyring.targetScopeId } }).catch((e: unknown) => failed.push(e));
-              if (failed.length > 0) throw failed[0];
             }
+            if (failed.length > 0) throw failed[0];
             expect((await getItem(w, "alice", "claude", w.id(run.item))).isError, `control: restored, alice reads ${run.item}`).toBe(false);
           });
         }
