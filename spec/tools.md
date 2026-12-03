@@ -65,13 +65,22 @@ The server MUST NOT return `invalid_state`, or any other error or message that d
 
 **REQ-TOOL-008.** (REQ-AUTHZ-032.) For an item or scope id that does not exist, has been erased, is not visible to the caller, or that the caller may not act on, the server MUST return the same result: the `not_found` code with the same `message`. Two such results MUST be identical except for the JSON-RPC `id`.
 
-**REQ-TOOL-009.** When the server cannot complete an access decision the call needs (`REQ-CORE-007`), it MUST fail closed, and whether it returns `unavailable` MUST depend only on the request context, never on the item or scope ids the call names (REQ-AUTHZ-043). The server MUST establish that context (the token, the session, the human's group memberships, and the reachability of the decision point, the directory and, for `brain_search`, the search index, REQ-CRYPT-012) before it looks up any named item or scope, and MUST return `unavailable` with no item data if that fails. A decision about a named item or scope that fails after that point MUST be treated as a deny and yield `not_found` (`REQ-RET-004`).
+**REQ-TOOL-009.** When the server cannot complete an access decision the call needs (`REQ-CORE-007`), it MUST fail closed, and whether it returns `unavailable` MUST depend only on the request context, never on the item or scope ids the call names (REQ-AUTHZ-043). The server MUST establish that context (the token, the session, the human's group memberships, and the reachability of the decision point, the directory, the key provider (REQ-CRYPT-034) and, for `brain_search`, the search index, REQ-CRYPT-012) before it looks up any named item or scope, and MUST return `unavailable` with no item data if that fails. A decision about a named item or scope that fails after that point MUST be treated as a deny and yield `not_found` (`REQ-RET-004`).
 
 **REQ-TOOL-010.** Failures at the OAuth layer follow MCP 2026-07-28 authorization: HTTP 401 for a missing, invalid or expired token, HTTP 403 with `insufficient_scope` for a token lacking the OAuth scope that REQ-SEC-007 requires. That scope value is the fixed string `witan`, the same in every deployment (REQ-SEC-058); protected resource metadata lists it as `"scopes_supported": ["witan"]`, and a challenge carries `scope="witan"`. What a caller may do with a tool is decided server-side (`REQ-TOOL-012`), not by OAuth scopes. A 403 MUST depend only on the token, never on which item or scope the call names.
 
 **REQ-TOOL-011.** Paginated tools (`brain_search`, `brain_list_scopes`, `brain_list_pending`) return at most `limit` entries (default 10, maximum 50) and a `next_cursor` when more are available. Cursor rules are in `REQ-RET-008`.
 
 **REQ-TOOL-012.** For every tool call, the server MUST check that the human may perform the user action, and the agent holds the grant, that `spec/security/access-model.md` assigns to that tool (REQ-AUTHZ-015; tool-to-action table REQ-AUTHZ-042), on the scope of each item or scope the call names. The role conditions stated for each tool below apply in addition to that check, never instead of it. For a named item or scope a failed check is `not_found` (step 2 of `REQ-TOOL-007`); for searches and lists it limits what is returned.
+
+**REQ-TOOL-013.** Once the access token of a `tools/call` request has been verified (REQ-SEC-001), a failure to establish the rest of the request context of `REQ-TOOL-009` (the session store, the directory, the agent registry, the decision point, the key provider and, for `brain_search`, the search index) MUST be returned as the `unavailable` tool execution error (`REQ-TOOL-005`), not as an HTTP error status. The server MAY answer with an HTTP 5xx status only when it cannot verify the token or parse the request at all, and that answer MUST NOT depend on the body of the request. A context that is established but no longer valid (a revoked session, a disabled user, a blocked agent) is answered with HTTP 401 (`REQ-TOOL-010`).
+
+**REQ-TOOL-014.** Rate limiting. MCP 2026-07-28 requires servers to rate limit tool invocations (tools, security considerations). The server MUST limit the rate of `tools/call` requests, under these rules:
+
+1. Whether a call is limited MUST depend only on the request context (the human, the agent, the session and the org), the tool name, the time and the number of earlier calls in that context. It MUST NOT depend on the item or scope ids a call names, on its other arguments, or on the result of any call: every call counts the same, whatever its result. The request context used for the limit MUST be the one established from a verified access token (REQ-SEC-001, `REQ-TOOL-013`); claims read from a token that has not been verified MUST NOT select or consume any context's limit. A request whose token is missing or does not verify MUST NOT count against any request context; the server SHOULD limit such requests separately, by network source. The server SHOULD key its limits on the human and the agent together. A limit shared by the whole org lets one user observe when others are busy; a server that has one MUST say so in the documentation of item 4.
+2. **Provisional (OI-19).** The server MUST answer a limited call with HTTP status 429 (RFC 6585 section 4) and a `Retry-After` header (RFC 9110 section 10.2.3), after the access token is verified and before step 1 of `REQ-TOOL-007` and before it looks up any named item or scope.
+3. The answer to a limited call MUST carry no item data and MUST be the same whatever the call names, apart from timing values such as `Retry-After`.
+4. The server MUST document its limits. An admin MAY change them.
 
 ### Error codes
 
@@ -97,6 +106,8 @@ Input: `title`, `content` (required); `target_scope_id`, `label`, `sources` (opt
 **REQ-TOOL-102.** `target_scope_id` MUST name a group or org scope the human is a member of and may propose to (REQ-AUTHZ-003, REQ-SEC-024), with the agent grant `REQ-TOOL-012` requires. Otherwise the server MUST return `not_found`, whether or not the scope exists.
 
 **REQ-TOOL-103.** Every item citation in `sources` MUST name a version that is visible to the caller at the time of the write and is not a `pending` version written by someone else (a steward may read another writer's proposal for review, but cannot cite it before it is published). Otherwise the server MUST reject the whole write with `not_found` (REQ-AUTHZ-034). External citations follow `REQ-PROV-006`.
+
+**REQ-TOOL-104.** If the agent does not hold `write_private` on `private` (REQ-AUTHZ-042), the server MUST return `not_found`, the same result as `REQ-TOOL-008` gives, and MUST store nothing. The call names no item, so the result depends only on the request context. A successful call returns the new version even when the agent does not hold `read` on `private`, because the result holds only what the caller sent and what the server set; citations in it are filtered as for any read (`REQ-RET-007`).
 
 Request:
 
@@ -144,7 +155,7 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item\":{\"id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}]}}}"
+        "text": "{\"item\":{\"id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private\"},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}]}}}"
       }
     ],
     "structuredContent": {
@@ -155,7 +166,7 @@ Response:
         "scope": {
           "id": "scp_atk243d0wchc1k1g4czxz2yetq",
           "type": "private",
-          "name": "Private (Dana Lee)"
+          "name": "Private"
         },
         "target_scope": {
           "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
@@ -202,7 +213,7 @@ Response:
 }
 ```
 
-Errors: `invalid_input` (schema, sizes, unknown label), `not_found` (target scope or cited item not available), `unavailable`.
+Errors: `invalid_input` (schema, sizes, unknown label), `not_found` (target scope or cited item not available, or the agent lacks `write_private`), `unavailable`.
 
 ### brain_propose
 
@@ -252,7 +263,7 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item\":{\"id\":\"itm_jv9q3bf699g44q0yr06rg8ys11\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"title\":\"Renewal quotes reuse last year's discount\",\"content\":\"For EMEA renewals, start the quote from last year's agreed discount and adjust from there.\",\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-27T16:05:00Z\",\"sources\":[]},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"}}}"
+        "text": "{\"item\":{\"id\":\"itm_jv9q3bf699g44q0yr06rg8ys11\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private\"},\"title\":\"Renewal quotes reuse last year's discount\",\"content\":\"For EMEA renewals, start the quote from last year's agreed discount and adjust from there.\",\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-27T16:05:00Z\",\"sources\":[]},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"}}}"
       }
     ],
     "structuredContent": {
@@ -263,7 +274,7 @@ Response:
         "scope": {
           "id": "scp_atk243d0wchc1k1g4czxz2yetq",
           "type": "private",
-          "name": "Private (Dana Lee)"
+          "name": "Private"
         },
         "title": "Renewal quotes reuse last year's discount",
         "content": "For EMEA renewals, start the quote from last year's agreed discount and adjust from there.",
@@ -348,7 +359,7 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item\":{\"id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"private\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}]}}}"
+        "text": "{\"item\":{\"id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"private\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}]}}}"
       }
     ],
     "structuredContent": {
@@ -359,7 +370,7 @@ Response:
         "scope": {
           "id": "scp_atk243d0wchc1k1g4czxz2yetq",
           "type": "private",
-          "name": "Private (Dana Lee)"
+          "name": "Private"
         },
         "title": "Trade fair leads go to the events queue",
         "content": "Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.",
@@ -409,7 +420,7 @@ Searches the knowledge the caller may see. Retrieval rules are in `spec/retrieva
 
 Input: `query` (required); `scope_ids`, `limit`, `cursor` (optional). Output: `{ "results": [WireItem], "next_cursor"?: string }`, ordered by relevance.
 
-**REQ-TOOL-201.** Results MUST follow `REQ-RET-001` to `REQ-RET-010`.
+**REQ-TOOL-201.** Results MUST follow `REQ-RET-001` to `REQ-RET-013`.
 
 **REQ-TOOL-202.** Ids in `scope_ids` that do not exist or that name a scope the caller cannot see MUST be ignored, and the result MUST be the same as if they had not been given. `brain_search` never returns `not_found` for a scope id.
 
@@ -724,7 +735,7 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"scopes\":[{\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"relations\":[\"member\"],\"can_propose\":false},{\"scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"relations\":[\"member\"],\"can_propose\":true},{\"scope\":{\"id\":\"scp_wf9yv177gt29k3wp9h0ndgthmq\",\"type\":\"org\",\"name\":\"Whole company\"},\"relations\":[\"member\"],\"can_propose\":true}]}"
+        "text": "{\"scopes\":[{\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private\"},\"relations\":[\"member\"],\"can_propose\":false},{\"scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"relations\":[\"member\"],\"can_propose\":true},{\"scope\":{\"id\":\"scp_wf9yv177gt29k3wp9h0ndgthmq\",\"type\":\"org\",\"name\":\"Whole company\"},\"relations\":[\"member\"],\"can_propose\":true}]}"
       }
     ],
     "structuredContent": {
@@ -733,7 +744,7 @@ Response:
           "scope": {
             "id": "scp_atk243d0wchc1k1g4czxz2yetq",
             "type": "private",
-            "name": "Private (Dana Lee)"
+            "name": "Private"
           },
           "relations": [
             "member"
@@ -824,7 +835,7 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"items\":[{\"item\":{\"id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}]}},\"relation\":\"steward\"}]}"
+        "text": "{\"items\":[{\"item\":{\"id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private\"},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}]}},\"relation\":\"steward\"}]}"
       }
     ],
     "structuredContent": {
@@ -837,7 +848,7 @@ Response:
             "scope": {
               "id": "scp_atk243d0wchc1k1g4czxz2yetq",
               "type": "private",
-              "name": "Private (Dana Lee)"
+              "name": "Private"
             },
             "target_scope": {
               "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
@@ -1009,7 +1020,7 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item\":{\"id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"private\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}]}}}"
+        "text": "{\"item\":{\"id\":\"itm_bk94q3t07fg3msygcmzkfg1vh3\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"status\":\"private\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private\"},\"title\":\"Trade fair leads go to the events queue\",\"content\":\"Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:15:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}]}}}"
       }
     ],
     "structuredContent": {
@@ -1020,7 +1031,7 @@ Response:
         "scope": {
           "id": "scp_atk243d0wchc1k1g4czxz2yetq",
           "type": "private",
-          "name": "Private (Dana Lee)"
+          "name": "Private"
         },
         "title": "Trade fair leads go to the events queue",
         "content": "Leads captured at trade fairs are entered in the events queue within two working days, not assigned to account owners directly.",
@@ -1126,7 +1137,7 @@ Response:
     "content": [
       {
         "type": "text",
-        "text": "{\"item\":{\"id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"supersedes\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"EMEA discount approval threshold\",\"content\":\"Discounts above 12% on EMEA deals need sign-off from the regional sales lead before the quote is sent.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:30:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"},{\"type\":\"external\",\"uri\":\"https://docs.example.com/policies/emea-pricing\",\"title\":\"EMEA pricing policy\",\"accessed_at\":\"2026-11-28T10:28:00Z\"}]}},\"predecessor_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}"
+        "text": "{\"item\":{\"id\":\"itm_g9nwp9d0p2ff2qx5msq20w8mas\",\"org_id\":\"org_fsyfvym4aeexzp3yjhbd658vnf\",\"supersedes\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\",\"status\":\"pending\",\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private\"},\"target_scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"title\":\"EMEA discount approval threshold\",\"content\":\"Discounts above 12% on EMEA deals need sign-off from the regional sales lead before the quote is sent.\",\"label\":{\"name\":\"internal\",\"rank\":1},\"agent_written\":true,\"trust_level\":\"unreviewed\",\"provenance\":{\"writer\":{\"id\":\"usr_77myd823y1fgdh651n6391xnzs\",\"type\":\"user\",\"display_name\":\"Dana Lee\"},\"agent\":{\"client_id\":\"https://chat.example.com/oauth/client-metadata.json\",\"name\":\"Example Chat\",\"assurance\":\"A2\"},\"created_at\":\"2026-11-28T10:30:00Z\",\"sources\":[{\"type\":\"item\",\"item_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"},{\"type\":\"external\",\"uri\":\"https://docs.example.com/policies/emea-pricing\",\"title\":\"EMEA pricing policy\",\"accessed_at\":\"2026-11-28T10:28:00Z\"}]}},\"predecessor_id\":\"itm_7t0tk3v9kf56wmq5q5d7d1d4rb\"}"
       }
     ],
     "structuredContent": {
@@ -1138,7 +1149,7 @@ Response:
         "scope": {
           "id": "scp_atk243d0wchc1k1g4czxz2yetq",
           "type": "private",
-          "name": "Private (Dana Lee)"
+          "name": "Private"
         },
         "target_scope": {
           "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
@@ -1329,5 +1340,6 @@ Errors: `invalid_input`, `not_found`, `unavailable`.
 - **Tool annotations are hints.** MCP 2026-07-28 says clients must treat them as untrusted. Nothing in this protocol depends on a client honouring `destructiveHint`; the confirmation step for approval and shared deletion is enforced by the server.
 - **The agent grant counts for every tool.** A steward signed in through a newly seen agent with a private-only grant cannot list, approve or reject the scope's pending items through it (`REQ-TOOL-012`). Checking only the human's role would let that agent read every pending item in the queue.
 - **`unavailable` is not an oracle.** It depends only on the request context (`REQ-TOOL-009`), so a fault in the decision point does not tell existing ids from random ones.
+- **Rate limits are not an oracle.** A limit that counted calls naming hidden items differently from others, or that tripped on `not_found` results, would let a caller probe ids by watching when the limit applies. `REQ-TOOL-014` keys the limit to the request context only (TC-LEAK-079).
 - **Model-facing text.** Item content in results is written by other people and their agents. Clients should present it to the model as quoted data.
-- For review by the security model owner: `REQ-TOOL-006` to `REQ-TOOL-012`, `REQ-TOOL-102`, `REQ-TOOL-103`, `REQ-TOOL-111`, `REQ-TOOL-121`, `REQ-TOOL-401`, `REQ-TOOL-501`, `REQ-TOOL-601`, `REQ-TOOL-701`, `REQ-TOOL-801`, `REQ-TOOL-901`, `REQ-TOOL-902`.
+- For review by the security model owner: `REQ-TOOL-006` to `REQ-TOOL-014`, `REQ-TOOL-102` to `REQ-TOOL-104`, `REQ-TOOL-111`, `REQ-TOOL-121`, `REQ-TOOL-401`, `REQ-TOOL-501`, `REQ-TOOL-601`, `REQ-TOOL-701`, `REQ-TOOL-801`, `REQ-TOOL-901`, `REQ-TOOL-902`.

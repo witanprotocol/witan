@@ -19,7 +19,7 @@ This section stays at the level settled in the scope document. How the visible s
 
 **REQ-RET-001.** Every result that contains item data MUST contain only versions that are visible to the caller at the time of the request, and MUST otherwise be identical to the result the server would give if the hidden versions had never existed (REQ-AUTHZ-030).
 
-**REQ-RET-002.** The server MUST restrict the candidate set to visible versions before any ranking, scoring, re-ranking, deduplication, truncation to `limit`, snippet extraction, counting, pagination or model call (REQ-AUTHZ-021). In particular, when at least `limit` visible versions match a query, `brain_search` MUST return `limit` results, however many hidden versions also match.
+**REQ-RET-002.** The server MUST restrict the candidate set to visible versions before any ranking, scoring, re-ranking, deduplication, truncation to `limit`, snippet extraction, counting, pagination or model call (REQ-AUTHZ-021). In particular, when at least `limit` visible versions match a query, `brain_search` MUST return `limit` results, however many hidden versions also match. A visible version that the server leaves out because it fails to decrypt (REQ-CRYPT-002, REQ-AUTHZ-043) MAY leave the result short by that version; this happens only after tampering or key loss and reveals nothing about hidden versions.
 
 **REQ-RET-003.** `brain_search` MUST consider only `published` versions in scopes the caller may read, plus the caller's own `private` and `pending` versions. It MUST NOT return `superseded`, `withheld` or `erased` versions, or `pending` versions written by anyone else.
 
@@ -38,6 +38,15 @@ This section stays at the level settled in the scope document. How the visible s
 **REQ-RET-010.** Search index entries, embeddings, caches and any other data derived from a version are subject to the same visibility as the version. A cache or index hit MUST NOT bypass the visibility check. Any MCP result that carries caching hints and item data MUST use `cacheScope: "private"`, and HTTP responses carrying item data MUST carry `Cache-Control: private, no-store` (REQ-AUTHZ-039).
 
 **REQ-RET-011.** Item content and search queries MUST be sent only to embedding, ranking or other model services that the admin has configured. The default configuration of a server MUST NOT send them outside the deployment.
+
+**REQ-RET-012.** Whether a version matches a query MUST depend only on the query, that version and the server's configuration, never on any other version, hidden or visible. A server that ranks by vector similarity alone MAY treat every candidate as a match. The order of matching versions MAY depend on corpus statistics only as `spec/security/access-model.md` section 5.1 allows.
+
+**REQ-RET-013.** Cursor binding and lifetime (REQ-RET-008, REQ-AUTHZ-038):
+
+1. A cursor MUST be bound to the person handle and the agent of the request context, to the query text, and to the set of `scope_ids` given (in any order). `limit` MAY differ from page to page.
+2. A cursor MUST stop working at most 15 minutes after it was issued.
+3. A cursor that is expired, altered, malformed, presented by another caller, or presented with another query or another set of `scope_ids` MUST yield `invalid_input` with one and the same message for all of these cases.
+4. A cursor carries no permission. The server MUST evaluate access afresh for every page (`REQ-CORE-008`), so a change of membership, grants or item state between pages takes effect on the next page.
 
 ## Data shapes
 
@@ -153,13 +162,14 @@ The result item's `provenance.sources` lists only sources Dana can see. Had the 
 |---|---|
 | Decision point, directory or group check unavailable | `unavailable`, no items (`REQ-RET-004`) |
 | One item's decision is uncertain | That item is hidden; the rest of the result is returned (`REQ-RET-004`) |
-| Cursor from another caller or query | `invalid_input` (`REQ-RET-008`) |
+| Cursor from another caller, query or set of `scope_ids`, expired or altered | `invalid_input`, one message for all (`REQ-RET-008`, `REQ-RET-013`) |
 | `scope_ids` names a hidden or nonexistent scope | Ignored, same result as without it (`REQ-TOOL-202`) |
 
 ## Security considerations
 
 - **Post-filtering leaks.** Retrieving the top k and then dropping hidden items yields fewer than `limit` results when hidden items rank high, which reveals that they exist. `REQ-RET-002` makes that a conformance failure with a simple test: plant many highly relevant hidden items and count the results.
 - **Ranking statistics.** Keyword statistics (such as inverse document frequency) or a shared vector index may still be computed over a corpus that includes hidden items, so the order of visible results can shift slightly. This is a known limit of version 0.1 (`spec/security/access-model.md`, section 5.1). Not returning scores (`REQ-RET-009`) keeps it small.
+- **Approximate nearest-neighbour indexes.** An approximate vector index (for example HNSW or IVFFlat) that returns a fixed number of neighbours and applies the visibility filter afterwards returns fewer than `limit` visible versions when hidden versions crowd the neighbourhood, which is the post-filtering leak `REQ-RET-002` forbids. A server that uses one must make sure the filter applies before the result is cut (for example one index per scope, or an exact scan whenever the index returns too few), and TC-LEAK-076 tests it.
 - **Timing** differences are a known limit of version 0.1.
 - **Fail closed over availability.** A brain whose Graph or directory check is down returns `unavailable` rather than anything that might be stale (the no-leakage rule; `REQ-RET-004`).
 - **Results are untrusted data.** `trust_level` and provenance let the reading agent and the human treat `unreviewed` content (the caller's own private and pending items) differently from reviewed knowledge.

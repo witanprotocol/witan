@@ -6,7 +6,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"scopes\":[{\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private (Dana Lee)\"},\"relations\":[\"member\"],\"can_propose\":false},{\"scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"relations\":[\"member\"],\"can_propose\":true},{\"scope\":{\"id\":\"scp_wf9yv177gt29k3wp9h0ndgthmq\",\"type\":\"org\",\"name\":\"Whole company\"},\"relations\":[\"member\"],\"can_propose\":true}]}"
+        "text": "{\"scopes\":[{\"scope\":{\"id\":\"scp_atk243d0wchc1k1g4czxz2yetq\",\"type\":\"private\",\"name\":\"Private\"},\"relations\":[\"member\"],\"can_propose\":false},{\"scope\":{\"id\":\"scp_2d89jyapp79btcgaw8h2v5twdy\",\"type\":\"group\",\"name\":\"Sales EMEA\"},\"relations\":[\"member\"],\"can_propose\":true},{\"scope\":{\"id\":\"scp_wf9yv177gt29k3wp9h0ndgthmq\",\"type\":\"org\",\"name\":\"Whole company\"},\"relations\":[\"member\"],\"can_propose\":true}]}"
       }
     ],
     "structuredContent": {
@@ -15,7 +15,7 @@
           "scope": {
             "id": "scp_atk243d0wchc1k1g4czxz2yetq",
             "type": "private",
-            "name": "Private (Dana Lee)"
+            "name": "Private"
           },
           "relations": [
             "member"
