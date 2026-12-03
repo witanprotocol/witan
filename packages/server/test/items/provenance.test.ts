@@ -84,7 +84,7 @@ describe("write-time provenance", () => {
   it("leaves out reads older than the observation window, and uses the database clock for it", async () => {
     const old = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
     const fresh = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
-    await db.pool.query("update readlog.settings set window_seconds = 60");
+    await db.pool.query("update read_log_state set window_seconds = 60");
     try {
       await db.pool.query(
         `do $$ declare slot timestamptz := to_timestamp(floor(extract(epoch from now()) / 1800) * 1800);
@@ -99,7 +99,7 @@ describe("write-time provenance", () => {
       const rows = await asRequest("bob", true, (c) => snap(c, "bob"));
       expect(rows.map((r) => r.versionId)).toEqual([fresh]);
     } finally {
-      await db.pool.query("update readlog.settings set window_seconds = 28800");
+      await db.pool.query("update read_log_state set window_seconds = 28800");
       await db.pool.query("drop table readlog.entries_ptest");
     }
   });

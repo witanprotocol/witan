@@ -53,6 +53,8 @@ export async function seedVersion(k: { keys: KeyService; ring: KeyringStore; poo
     versionId: id,
     orgId: o.orgId,
     scopeId: o.scopeId,
+    scopeKind: o.scopeKind,
+    targetScopeId: o.targetScopeId ?? null,
     writerHandle: o.writer,
     status: o.status,
     body,

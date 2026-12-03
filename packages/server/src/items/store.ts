@@ -45,20 +45,27 @@ export interface SealedRow {
   id: string;
   orgId: string;
   scopeId: string;
+  /** The type of the scope (the row's own foreign key to the scope records): with the status it decides the wrapping kind (REQ-CRYPT-122). */
+  scopeKind: string;
   status: string;
   writerHandle: string;
+  /** Only a `pending` version has one; the wrap of a pending version binds it (REQ-CRYPT-127). */
+  targetScopeId: string | null;
   dekId: string;
   body: Buffer;
 }
 
+type SealedDbRow = { id: string; org_id: string; scope_id: string; scope_kind: string; status: string; writer_handle: string; target_scope_id: string | null; dek_id: string; body: Buffer };
+const SEALED_COLUMNS = "id, org_id, scope_id, scope_kind, status, writer_handle, target_scope_id, dek_id, body";
+const toSealed = (r: SealedDbRow): SealedRow => ({
+  id: r.id, orgId: r.org_id, scopeId: r.scope_id, scopeKind: r.scope_kind, status: r.status, writerHandle: r.writer_handle, targetScopeId: r.target_scope_id, dekId: r.dek_id, body: r.body,
+});
+
 /** The sealed rows of these versions as `db` may see them: on a request's client, row-level security hides what the request may not read. */
 export async function loadSealedRows(db: Db, ids: readonly string[]): Promise<SealedRow[]> {
   if (ids.length === 0) return [];
-  const { rows } = await db.query<{ id: string; org_id: string; scope_id: string; status: string; writer_handle: string; dek_id: string; body: Buffer }>(
-    "select id, org_id, scope_id, status, writer_handle, dek_id, body from item_versions where id = any($1::text[])",
-    [[...ids]],
-  );
-  return rows.map((r) => ({ id: r.id, orgId: r.org_id, scopeId: r.scope_id, status: r.status, writerHandle: r.writer_handle, dekId: r.dek_id, body: r.body }));
+  const { rows } = await db.query<SealedDbRow>(`select ${SEALED_COLUMNS} from item_versions where id = any($1::text[])`, [[...ids]]);
+  return rows.map(toSealed);
 }
 
 /** The plaintext class M columns of a version that a result is built from (never the sealed body). */
@@ -168,12 +175,11 @@ export async function loadVersionLinks(db: Db, ids: readonly string[]): Promise<
  * Same eligibility as `search.indexable_count()`; there is no request here, so no access decision.
  */
 export async function scanSealedRows(db: Db, afterId: string, limit: number): Promise<SealedRow[]> {
-  const { rows } = await db.query<{ id: string; org_id: string; scope_id: string; status: string; writer_handle: string; dek_id: string; body: Buffer }>(
-    `select id, org_id, scope_id, status, writer_handle, dek_id, body from item_versions
-      where status in ('private', 'pending', 'published') and id > $1 order by id limit $2`,
+  const { rows } = await db.query<SealedDbRow>(
+    `select ${SEALED_COLUMNS} from item_versions where status in ('private', 'pending', 'published') and id > $1 order by id limit $2`,
     [afterId, limit],
   );
-  return rows.map((r) => ({ id: r.id, orgId: r.org_id, scopeId: r.scope_id, status: r.status, writerHandle: r.writer_handle, dekId: r.dek_id, body: r.body }));
+  return rows.map(toSealed);
 }
 
 /**

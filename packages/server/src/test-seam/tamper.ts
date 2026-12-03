@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// Test-only: POST /__test/tamper changes stored rows the way a database writer (CA4) could, bypassing the server (TC-CRYPT-006, 007). Compiled only with
+// the test seam. It answers 204 only when exactly one row changed and every field it was given maps to a stored column; anything else is a 400 that names
+// the field, so a typo in a test never passes as a tamper that did nothing.
+import type { FastifyInstance, FastifyReply } from "fastify";
+import type { Pool } from "pg";
+
+type Value = string | number | null;
+
+/** The keyring side of the seam: the owner connection's `tamperWrap` (declared here so this module does not import the keyring store). */
+export interface WrapTamperer {
+  tamperWrap(dekId: string, cols: Record<string, Value>): Promise<number>;
+}
+
+/** Item-store fields and the column each one sets. `scopeId` and `targetScopeId` also set the kind column next to them, which the foreign key needs. */
+const ITEM_FIELDS = { scopeId: "scope_id", status: "status", writerHandle: "writer_handle", targetScopeId: "target_scope_id" } as const;
+/** Keyring fields and their columns. `status` is the status class the wrap binds. */
+const KEYRING_FIELDS = { wrapKind: "wrap_kind", scopeId: "scope_id", writerHandle: "writer_handle", status: "status_class", targetScopeId: "target_scope_id", layout: "aad_layout" } as const;
+
+class Bad extends Error {
+  constructor(readonly field: string, readonly why = "bad_request") {
+    super(field);
+  }
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The fields of `set`, each mapped to its column, or a `Bad` naming the first one that is unknown or has the wrong type. */
+function mapFields<T extends Record<string, string>>(set: unknown, fields: T): Array<[keyof T & string, Value]> {
+  if (!isRecord(set) || Object.keys(set).length === 0) throw new Bad("set");
+  return Object.entries(set).map(([k, v]) => {
+    if (!Object.prototype.hasOwnProperty.call(fields, k)) throw new Bad(k);
+    if (k === "wrapKind" && v !== "person" && v !== "shared") throw new Bad(k);
+    const nullable = k === "targetScopeId" || k === "writerHandle";
+    const ok = k === "layout" ? typeof v === "number" && Number.isInteger(v) : typeof v === "string" || (nullable && v === null);
+    if (!ok) throw new Bad(k);
+    return [k as keyof T & string, v as Value];
+  });
+}
+
+const reject = (reply: FastifyReply, field: string, why = "bad_request") => reply.code(400).send({ error: why, field });
+
+/** The database refused the change (a constraint of the table): reported as the constraint it broke. */
+function refused(e: unknown): Bad | null {
+  const err = e as { code?: string; constraint?: string };
+  return typeof err.code === "string" && /^23/.test(err.code) ? new Bad(err.constraint ?? "constraint", "refused_by_database") : null;
+}
+
+async function tamperItem(pool: Pool, versionId: string, set: unknown): Promise<void> {
+  const fields = mapFields(set, ITEM_FIELDS);
+  const cols: string[] = [];
+  const vals: Value[] = [];
+  const add = (col: string, v: Value) => {
+    vals.push(v);
+    cols.push(`${col} = $${vals.length + 1}`);
+  };
+  for (const [k, v] of fields) {
+    add(ITEM_FIELDS[k], v);
+    if (k === "scopeId" || k === "targetScopeId") {
+      // The kind column follows the scope it names (the pair is a foreign key); a scope that does not exist is the field's fault.
+      let kind: Value = null;
+      if (v !== null) {
+        kind = (await pool.query<{ kind: string }>("select kind from scopes where id = $1", [v])).rows[0]?.kind ?? null;
+        if (kind === null) throw new Bad(k);
+      }
+      add(k === "scopeId" ? "scope_kind" : "target_scope_kind", kind);
+    }
+  }
+  const c = await pool.connect();
+  try {
+    await c.query("begin");
+    const r = await c.query(`update item_versions set ${cols.join(", ")} where id = $1`, [versionId, ...vals]);
+    if (r.rowCount !== 1) throw new Bad("versionId");
+    await c.query("commit");
+  } catch (e) {
+    await c.query("rollback").catch(() => undefined);
+    throw refused(e) ?? e;
+  } finally {
+    c.release();
+  }
+}
+
+async function tamperKeyring(pool: Pool, ring: WrapTamperer, versionId: string, set: unknown): Promise<void> {
+  const fields = mapFields(set, KEYRING_FIELDS);
+  const dek = (await pool.query<{ dek_id: string }>("select dek_id from item_versions where id = $1", [versionId])).rows[0]?.dek_id;
+  if (dek === undefined) throw new Bad("versionId");
+  let n: number;
+  try {
+    n = await ring.tamperWrap(dek, Object.fromEntries(fields.map(([k, v]) => [KEYRING_FIELDS[k], v])));
+  } catch (e) {
+    throw refused(e) ?? e;
+  }
+  if (n !== 1) throw new Bad("versionId", n === 0 ? "no_wrap" : "more_than_one_wrap");
+}
+
+/** Swaps the sealed bodies, or the data key IDs, of two versions: two rows change or nothing does. */
+async function swap(pool: Pool, part: "body" | "dek", a: string, b: string): Promise<void> {
+  if (a === b) throw new Bad("withVersionId");
+  const col = part === "body" ? "body" : "dek_id";
+  const c = await pool.connect();
+  try {
+    await c.query("begin");
+    const rows = (await c.query<{ id: string; v: unknown }>(`select id, ${col} as v from item_versions where id = any ($1::text[]) for update`, [[a, b]])).rows;
+    const [ra, rb] = [rows.find((r) => r.id === a), rows.find((r) => r.id === b)];
+    if (!ra) throw new Bad("versionId");
+    if (!rb) throw new Bad("withVersionId");
+    // The data key ID is unique, so one row takes a placeholder while the other moves.
+    if (part === "dek") await c.query("update item_versions set dek_id = $2 where id = $1", [a, `swap_${a}_${b}`]);
+    await c.query(`update item_versions set ${col} = $2 where id = $1`, [b, ra.v]);
+    await c.query(`update item_versions set ${col} = $2 where id = $1`, [a, rb.v]);
+    await c.query("commit");
+  } catch (e) {
+    await c.query("rollback").catch(() => undefined);
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+export function registerTamper(app: FastifyInstance, deps: { pool: Pool; ring: WrapTamperer }): void {
+  app.post("/__test/tamper", async (req, reply) => {
+    const b = req.body;
+    if (!isRecord(b)) return reject(reply, "body");
+    const { store, versionId } = b;
+    if (typeof versionId !== "string" || versionId === "") return reject(reply, "versionId");
+    try {
+      if (store === "item" && b["swap"] !== undefined) {
+        if (b["swap"] !== "body" && b["swap"] !== "dek") return reject(reply, "swap");
+        if (typeof b["withVersionId"] !== "string") return reject(reply, "withVersionId");
+        await swap(deps.pool, b["swap"], versionId, b["withVersionId"]);
+      } else if (store === "item") {
+        await tamperItem(deps.pool, versionId, b["set"]);
+      } else if (store === "keyring") {
+        await tamperKeyring(deps.pool, deps.ring, versionId, b["set"]);
+      } else {
+        return reject(reply, "store");
+      }
+    } catch (e) {
+      if (e instanceof Bad) return reject(reply, e.field, e.why);
+      throw e;
+    }
+    return reply.code(204).send();
+  });
+}

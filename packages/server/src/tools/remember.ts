@@ -24,7 +24,7 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
   // A label the deployment has not configured is a rule that depends only on the arguments and the configuration (REQ-ITEM-031).
   if (a.label !== undefined && !d.labels.some((l) => l.name === a.label)) return INVALID_INPUT;
 
-  const ctx = await establish(d, token, { embedder: true });
+  const ctx = await establish(d, token, { embedder: true, creates: true });
   if (ctx === "unavailable") return UNAVAILABLE;
 
   const sources: WriteSource[] = (a.sources ?? []).map((s) =>

@@ -52,7 +52,7 @@ describe("test seam clock jump and the read log", () => {
       ring,
       keys: { tick } as unknown as KeyService,
     });
-    await q("update readlog.settings set window_seconds = $1", [W]);
+    await q("update read_log_state set window_seconds = $1", [W]);
   });
   afterAll(async () => {
     await ring.close();

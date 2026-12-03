@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Permit } from "../../src/authz/permit.js";
 import { KeyServiceUnavailable } from "../../src/crypto/key-service.js";
@@ -16,13 +17,17 @@ describe("sealing item versions", () => {
   let k: Keyed;
   let w: World;
   let appRing: KeyringStore;
+  /** A superuser connection to the keyring database: the database writer (CA4) of the tamper tests. */
+  let kr: pg.Pool;
 
   beforeAll(async () => {
     k = await startKeyed();
     w = await makeWorld(k.db.pool);
     appRing = createKeyringStore(runtimeConfig(k.db.cfg));
+    kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
   });
   afterAll(async () => {
+    await kr.end().catch(() => undefined);
     await appRing.close();
     await k.stop();
   });
@@ -44,7 +49,7 @@ describe("sealing item versions", () => {
     expect(r.failed).toEqual([]);
     const row = (await k.db.pool.query<{ body: Buffer }>("select body from item_versions where id = $1", [v.id])).rows[0];
     for (const s of ["T-secret", "C-secret", "finance", "example.com"]) expect(row?.body.toString("latin1")).not.toContain(s);
-    expect(await appRing.getDataKey(v.dekId, "person")).toMatchObject({ wrapKind: "person", keyRef: 1, aadLayout: 1 });
+    expect(await appRing.getDataKey(v.dekId, "person")).toMatchObject({ wrapKind: "person", keyRef: 1, aadLayout: 2 });
     expect(await appRing.getDataKey(v.dekId, "shared")).toBeNull();
   });
 
@@ -71,7 +76,7 @@ describe("sealing item versions", () => {
   });
 
   it("discarding the key of a version that was never stored removes its data key", async () => {
-    const sealed = await sealVersion(k.keys, appRing, { versionId: "iv_never", orgId: w.orgId, scopeId: w.scopes.priv.alice, writerHandle: w.alice, status: "private", body: bodyOf() });
+    const sealed = await sealVersion(k.keys, appRing, { versionId: "iv_never", orgId: w.orgId, scopeId: w.scopes.priv.alice, scopeKind: "private", writerHandle: w.alice, status: "private", body: bodyOf() });
     expect(await appRing.getDataKey(sealed.dekId, "person")).not.toBeNull();
     await sealed.discardKey();
     expect(await appRing.getDataKey(sealed.dekId, "person")).toBeNull();
@@ -114,6 +119,14 @@ describe("sealing item versions", () => {
     it("a changed scope, with the permit taken from the changed row (AAD comes from the row, REQ-CRYPT-122)", async () => {
       const v = await seedPublished();
       await k.db.pool.query("update item_versions set scope_id = $2, scope_kind = 'org' where id = $1", [v.id, w.scopes.org]);
+      // The wrap is selected by the values of the row, and none matches: the data key is missing (REQ-CRYPT-032 item 3).
+      await failsClosed(v.id, permitFor({ ...v.ref, scopeId: w.scopes.org }, w.alice), "missing_data_key");
+    });
+
+    it("a changed scope, with the keyring record changed to match: the AEAD fails (TC-CRYPT-006, REQ-CRYPT-122)", async () => {
+      const v = await seedPublished();
+      await k.db.pool.query("update item_versions set scope_id = $2, scope_kind = 'org' where id = $1", [v.id, w.scopes.org]);
+      await kr.query("update item_data_keys set scope_id = $2 where dek_id = $1", [v.dekId, w.scopes.org]);
       await failsClosed(v.id, permitFor({ ...v.ref, scopeId: w.scopes.org }, w.alice), "auth_failed");
     });
 
@@ -121,17 +134,23 @@ describe("sealing item versions", () => {
       const v = await seedPrivate(w.alice, w.scopes.priv.alice);
       await seedPrivate(w.bob, w.scopes.priv.bob);
       await k.db.pool.query("update item_versions set writer_handle = $2 where id = $1", [v.id, w.bob]);
+      await failsClosed(v.id, permitFor({ ...v.ref, writerHandle: w.bob }, w.bob), "missing_data_key");
+    });
+
+    it("a changed writer, with the keyring record changed to match: the AEAD fails", async () => {
+      const v = await seedPrivate(w.alice, w.scopes.priv.alice);
+      await k.db.pool.query("update item_versions set writer_handle = $2 where id = $1", [v.id, w.bob]);
+      await kr.query("update item_data_keys set writer_handle = $2 where dek_id = $1", [v.dekId, w.bob]);
       await failsClosed(v.id, permitFor({ ...v.ref, writerHandle: w.bob }, w.bob), "auth_failed");
     });
 
-    it("a status changed across the two wrapping kinds: no shared wrap, and a copy of the person wrap added as a shared one", async () => {
+    it("a status changed across the two wrapping kinds: no scope type fits it, so it is an integrity failure whatever the keyring holds", async () => {
       const a = await seedPrivate();
       await k.db.pool.query("update item_versions set status = 'withheld' where id = $1", [a.id]);
-      await failsClosed(a.id, permitFor({ ...a.ref, status: "withheld" }, w.alice), "missing_data_key");
+      await failsClosed(a.id, permitFor({ ...a.ref, status: "withheld" }, w.alice), "bad_state");
       const copy = await appRing.getDataKey(a.dekId, "person");
-      await appRing.insertDataKey({ ...(copy as NonNullable<typeof copy>), wrapKind: "shared" }, { epoch: 1 });
-      // The copy still carries the person wrap's key ID in its header, so the key ID check fails before the AEAD does; either way it fails closed.
-      await failsClosed(a.id, permitFor({ ...a.ref, status: "withheld" }, w.alice), "key_id_mismatch");
+      await appRing.insertDataKey({ ...(copy as NonNullable<typeof copy>), wrapKind: "shared", values: { writerHandle: null, scopeId: w.scopes.priv.alice, statusClass: null, targetScopeId: null } }, { epoch: 1 });
+      expect((await open([permitFor({ ...a.ref, status: "withheld" }, w.alice)])).failed).toEqual([a.id]);
     });
 
     it("bodies swapped between two versions", async () => {
@@ -218,7 +237,7 @@ describe("sealing item versions", () => {
     const before = (await alerts()).length;
     k.clock.advanceMinutes(20); // more than 15 minutes since the last good unwrap
     await expect(open([permitFor(v.ref, w.alice)])).rejects.toBeInstanceOf(KeyServiceUnavailable);
-    const input = { versionId: "iv_x", orgId: w.orgId, scopeId: w.scopes.priv.alice, writerHandle: w.alice, status: "private" as const, body: bodyOf() };
+    const input = { versionId: "iv_x", orgId: w.orgId, scopeId: w.scopes.priv.alice, scopeKind: "private" as const, writerHandle: w.alice, status: "private" as const, body: bodyOf() };
     await expect(sealVersion(k.keys, appRing, input)).rejects.toBeInstanceOf(KeyServiceUnavailable);
     await k.keys.tick();
     expect((await alerts()).length).toBe(before);

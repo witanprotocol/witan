@@ -101,7 +101,7 @@ describe("projection rebuild", () => {
       expect(await alertCount("missing_data_key")).toBe(3);
       expect(await keyLog("unwrap_failed")).toHaveLength(3);
     } finally {
-      await e.kr.query("insert into item_data_keys select * from dk_backup");
+      await e.kr.query("insert into item_data_keys overriding system value select * from dk_backup");
       await e.kr.query("drop table dk_backup");
     }
     expect((await e.projection.rebuild()).ready).toBe(true);

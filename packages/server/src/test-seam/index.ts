@@ -15,6 +15,7 @@ import type { KeyringStore } from "../keyring/store.js";
 import { retimeReadLog } from "./clock-jump.js";
 import type { Signer } from "../oauth/signer.js";
 import { registerSignHook } from "./sign-hook.js";
+import { registerTamper } from "./tamper.js";
 
 export class SeamRefused extends Error {}
 
@@ -86,6 +87,7 @@ export function registerTestSeam(
   if (deps.env !== "test") throw new SeamRefused("the test seam starts only with WITAN_ENV=test");
   const { pool, clock, sessions } = deps;
   registerSignHook(app, { signer: deps.signer, ring: deps.ring, clock, hookToken: deps.hookToken });
+  registerTamper(app, { pool, ring: deps.ring });
 
   // Replaces the whole directory (and everything that hangs off it). The built-in directory has flat
   // groups in slice 1, so a group with `parent` is refused until nested groups exist.

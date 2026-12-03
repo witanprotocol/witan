@@ -12,6 +12,7 @@ import { ensurePrivateScope } from "../items/store.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { createPdp, type Pdp } from "./pdp.js";
 import { readableScopes, type PepContext, type ReadableScopes, type ScopeInfo } from "./pep.js";
+import { writesPausedUntil } from "../items/read-log.js";
 import type { VersionRef } from "./permit.js";
 
 /** The token is fine but this person or agent may not call at all: the user is disabled, the agent is blocked or unknown (HTTP 401, REQ-TOOL-013). */
@@ -36,6 +37,8 @@ export interface Needs {
   embedder?: boolean;
   /** `brain_search` only. */
   projection?: boolean;
+  /** A call that creates a version: refused while writes are paused after a restore (REQ-SEC-071), decided here, before any named ID is looked up. */
+  creates?: boolean;
 }
 
 export interface RequestCtx extends PepContext {
@@ -91,6 +94,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     if (!keys.serving()) throw new ContextUnavailable();
     if (needs.embedder && deps.health?.embedder && !(await deps.health.embedder())) throw new ContextUnavailable();
     if (needs.projection && deps.health?.projection && !(await deps.health.projection())) throw new ContextUnavailable();
+    if (needs.creates && (await writesPausedUntil(pool, clock)) !== null) throw new ContextUnavailable();
     privateScopeId = await privateScopeOf(pool, orgId, token.handle);
   } catch (e) {
     if (e instanceof ContextRejected) throw e;

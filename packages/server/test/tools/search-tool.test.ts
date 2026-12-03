@@ -83,6 +83,15 @@ describe("brain_search (REQ-TOOL-201, 202, 007, 009; REQ-RET-001 to 013)", () =>
       expect(onlyHidden.structured).toEqual({ results: [] });
       expect(JSON.stringify(onlyHidden.structured)).toBe(JSON.stringify(onlyRandom.structured));
     });
+
+    it("an empty scope_ids, and one whose IDs are all unknown, give an empty result and never the unrestricted one (REQ-TOOL-202)", async () => {
+      await org("Org plan", "plan");
+      expect(page(await search({ query: "plan" }, e.w.bob)).results).toHaveLength(1);
+      const empty = await search({ query: "plan", scope_ids: [] }, e.w.bob);
+      expect(empty.structured).toEqual({ results: [] });
+      const unknown = await search({ query: "plan", scope_ids: ["sc_00000000000000000000000000", "sc_00000000000000000000000001"] }, e.w.bob);
+      expect(JSON.stringify(unknown.structured)).toBe(JSON.stringify(empty.structured));
+    });
   });
 
   describe("REQ-TOOL-201: limit and cursor", () => {

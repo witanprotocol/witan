@@ -10,8 +10,11 @@ export interface Config {
   /** Where the local key file is read from (REQ-CRYPT-119 item 3). The key itself has no environment-variable form. */
   kekFile: string;
   keyProvider: "local";
-  /** The observation window W of REQ-SEC-035 in seconds, default 8 hours. Set on the owner connection at startup (OI-23: bounds are open). */
-  readLogWindowSeconds: number;
+  /**
+   * The observation window W of REQ-SEC-035 in seconds, only when WITAN_READ_LOG_WINDOW_SECONDS is set: 1 to 24 hours (REQ-SEC-072 item 1). Setup
+   * stores it before the item store holds any version; the running server reads only its stored setting and logs a configured value that differs (item 2).
+   */
+  readLogWindowSeconds: number | undefined;
   /**
    * The password the server gives the `witan_app` role at startup and then connects with (WITAN_APP_DB_PASSWORD). The running server uses
    * that role, never the owner role in DATABASE_URL, which only migrates and runs the startup key-state checks. Unset: `createServer` refuses.
@@ -79,8 +82,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const kekFile = env["WITAN_KEK_FILE"] || "/run/secrets/witan_kek";
   const keyProvider = env["WITAN_KEY_PROVIDER"] || "local";
   if (keyProvider !== "local") throw new Error("WITAN_KEY_PROVIDER must be local: no other key provider is built yet");
-  const readLogWindowSeconds = integer(env, "WITAN_READ_LOG_WINDOW_SECONDS", 28_800);
-  if (readLogWindowSeconds < 60) throw new Error("WITAN_READ_LOG_WINDOW_SECONDS must be at least 60");
+  const rawWindow = env["WITAN_READ_LOG_WINDOW_SECONDS"];
+  const readLogWindowSeconds = rawWindow === undefined || rawWindow === "" ? undefined : integer(env, "WITAN_READ_LOG_WINDOW_SECONDS", 28_800);
+  if (readLogWindowSeconds !== undefined && (readLogWindowSeconds < 3600 || readLogWindowSeconds > 86_400)) {
+    throw new Error("WITAN_READ_LOG_WINDOW_SECONDS must be between 3600 (1 hour) and 86400 (24 hours)");
+  }
   const appDbPassword = env["WITAN_APP_DB_PASSWORD"] || undefined;
   if (appDbPassword !== undefined && appDbPassword.length < 8) throw new Error("WITAN_APP_DB_PASSWORD must be at least 8 characters");
   const indexerDbPassword = env["WITAN_INDEXER_DB_PASSWORD"] || undefined;

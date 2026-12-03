@@ -45,20 +45,21 @@ describe("lp, info and aad (REQ-CRYPT-121)", () => {
         org_key: { layouts: [1], fields: ["org_id", "kek_id", "kek_version", "org_key_version"] },
         person_key: { layouts: [1], fields: ["org_id", "person_handle", "person_key_version", "org_key_version"] },
         item_dek_wrap_person: {
-          layouts: [1],
-          fields: ["org_id", "version_id", "scope_id", "writer_handle", "dek_id", "person_key_version"],
+          layouts: [2],
+          fields: ["org_id", "version_id", "dek_id", "person_key_version", "writer_handle", "scope_id", "status_class", "target_scope_id"],
         },
-        item_dek_wrap_shared: { layouts: [1], fields: ["org_id", "version_id", "scope_id", "dek_id", "epoch"] },
+        item_dek_wrap_shared: { layouts: [2], fields: ["org_id", "version_id", "dek_id", "epoch", "scope_id"] },
         item_body: { layouts: [1], fields: ["org_id", "version_id", "field", "dek_id"] },
         scope: { layouts: [1], fields: ["org_id", "scope_id", "field", "org_key_version"] },
         signing_key: { layouts: [1], fields: ["org_id", "kid", "alg", "org_key_version"] },
         cursor: { layouts: [1], fields: ["org_id", "person_handle", "agent_id", "query_hash", "day"] },
       }),
     );
-    // Every wrapped item data key binds its scope, whichever way it is wrapped (OI-21: every option does).
-    expect(RECORD_TYPES.item_dek_wrap_person.fields).toContain("scope_id");
-    expect(RECORD_TYPES.item_dek_wrap_shared.fields).toContain("scope_id");
-    expect(RECORD_TYPES.item_dek_wrap_person.fields).toContain("writer_handle");
+    // REQ-CRYPT-127 layout 2: a person wrap binds the writer, scope, status class and target scope; a shared wrap binds the scope. Layout 1 is gone.
+    expect(RECORD_TYPES.item_dek_wrap_person.fields.slice(-4)).toEqual(["writer_handle", "scope_id", "status_class", "target_scope_id"]);
+    expect(RECORD_TYPES.item_dek_wrap_shared.fields.at(-1)).toBe("scope_id");
+    expect(RECORD_TYPES.item_dek_wrap_person.layouts).toEqual([2]);
+    expect(RECORD_TYPES.item_dek_wrap_shared.layouts).toEqual([2]);
   });
 
   it("gives distinct bytes for every pair of distinct inputs (property test, including boundary shifts)", () => {
@@ -136,10 +137,12 @@ describe("AES-256-GCM seal and open", () => {
   });
 
   it("a data key wrap whose stored layout is unknown, or not in the code-fixed set, fails closed", () => {
-    const fields = { org_id: "o", version_id: "v", scope_id: "s", writer_handle: "w", dek_id: "d", person_key_version: 1 };
+    const fields = { org_id: "o", version_id: "v", dek_id: "d", person_key_version: 1, writer_handle: "w", scope_id: "s", status_class: "private", target_scope_id: "" };
     const wrapped = seal(key, "pk", randomBytes(32), aad("item_dek_wrap_person", fields));
     expect(open(key, wrapped, aad("item_dek_wrap_person", fields), "pk")).toHaveLength(32);
-    for (const stored of [0, 2, 3, 99]) {
+    expect(open(key, wrapped, aad("item_dek_wrap_person", fields, 2), "pk")).toHaveLength(32);
+    // Layout 1 of an earlier draft is never accepted (REQ-CRYPT-127).
+    for (const stored of [0, 1, 3, 99]) {
       expect(() => open(key, wrapped, aad("item_dek_wrap_person", fields, stored), "pk")).toThrow(UnknownLayout);
     }
   });

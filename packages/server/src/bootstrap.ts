@@ -11,7 +11,8 @@ import { runItemMigrations, runKeyringMigrations } from "./db/migrate.js";
 import { createPool } from "./db/pool.js";
 import { indexerConfig, provisionAppRole, provisionIndexerRoles, runtimeConfig } from "./db/roles.js";
 import { createKeyringStore } from "./keyring/store.js";
-import { readLogStartup, startReadLogMaintenance } from "./items/read-log.js";
+import { resolveStatesFrom, sweepStaleWraps, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
+import { readLogStartup, startReadLogMaintenance, type PauseHooks } from "./items/read-log.js";
 import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
 import { buildApp } from "./http/app.js";
@@ -60,14 +61,14 @@ async function refuseOrdinaryOwner(urls: string[]): Promise<void> {
 export async function createServer(
   env: NodeJS.ProcessEnv,
   clock: Clock,
-  extra: { cimd?: CimdDeps; log?: (m: string) => void; embedder?: Embedder; wrapPdp?: ToolDeps["context"]["wrapPdp"] } = {},
+  extra: { cimd?: CimdDeps; log?: (m: string) => void; pauseHooks?: PauseHooks; embedder?: Embedder; wrapPdp?: ToolDeps["context"]["wrapPdp"] } = {},
 ): Promise<Server> {
   const cfg = loadConfig(env);
   refuseDebugOptions(env, process.execArgv);
   await refuseOrdinaryOwner([cfg.databaseUrl, cfg.keyringDatabaseUrl.replace(/\/[^/?]*(\?|$)/, "/postgres$1")]);
   await runItemMigrations(cfg);
   // Before any key check: a server that then refuses to start has still removed the read log partitions that expired (REQ-CRYPT-118 item 3).
-  await readLogStartup(cfg);
+  await readLogStartup(cfg, clock, extra.log ?? (() => undefined), extra.pauseHooks ?? {});
   await runKeyringMigrations(cfg);
   if (cfg.appDbPassword === undefined) {
     throw new StartupRefusal(
@@ -143,11 +144,24 @@ export async function createServer(
   // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.
   const timer = setInterval(() => void keys.tick().catch(() => undefined), 30_000);
   timer.unref();
+  // REQ-CRYPT-032 item 4: wraps that match no committed state are resolved at startup and then every hour. A failure is logged without detail and retried.
+  const sweep = async (): Promise<void> => {
+    try {
+      const n = await sweepStaleWraps(ring, resolveStatesFrom({ query: (sql, params) => pool.query(sql, params) }));
+      if (n > 0) log(`keyring: removed ${n} stale data key wrap${n === 1 ? "" : "s"}`);
+    } catch {
+      log("keyring: the stale wrap sweep failed; will retry");
+    }
+  };
+  await sweep();
+  const sweepTimer = setInterval(() => void sweep(), SWEEP_INTERVAL_MS);
+  sweepTimer.unref();
   const maintenance = startReadLogMaintenance(pool, extra.log ?? (() => undefined));
   // First rebuild in the background as soon as the server is up; `healthy()` starts another whenever a search finds the index not ready.
   projection?.ensure();
   app.addHook("onClose", async () => {
     clearInterval(timer);
+    clearInterval(sweepTimer);
     maintenance.stop();
     await projection?.idle();
     await keys.close();

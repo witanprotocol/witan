@@ -135,6 +135,12 @@ export async function runSetup(
     if (existing.rowCount !== 0) throw new SetupRefused("setup refused: a user already exists");
     const org = await ensureOrgId(client, orgId);
     await ensureOrgScope(client, org);
+    // The observation window is set at setup, before the item store holds any version, and after that only from the stored setting (REQ-SEC-072
+    // item 2). Setup has already checked the configured value against 1 to 24 hours. Unset: the stored default of 8 hours stays.
+    const window = keys?.cfg.readLogWindowSeconds;
+    if (window !== undefined && (await client.query("select 1 from item_versions limit 1")).rowCount === 0) {
+      await client.query("update read_log_state set window_seconds = $1", [window]);
+    }
     const handle = newPersonHandle();
     const person = await client.query<{ id: string }>(
       "insert into persons (person_handle) values ($1) returning id",

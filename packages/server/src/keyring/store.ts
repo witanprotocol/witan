@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import pg from "pg";
 import type { Config } from "../config.js";
+import type { WrapValues } from "../items/wrap-spec.js";
 import { writeKeyLog, type KeyLogEntry, type KeyLogRow } from "./key-log.js";
 
 /** The only module that holds a keyring connection. */
@@ -65,14 +66,52 @@ export interface PersonKeyRecord {
   wrapCount: number;
 }
 
-/** One item data key wrap. `keyRef` is the person key version or the shared epoch; it is itself bound in the AAD (REQ-CRYPT-122). */
+/**
+ * One item data key wrap. `keyRef` is the person key version or the shared epoch; it is itself bound in the AAD (REQ-CRYPT-122). `values` are the
+ * values the AAD binds, stored next to the bytes: used only to select among coexisting wraps and by the sweep, never to build an AAD.
+ */
 export interface DataKeyRecord {
   dekId: string;
   wrapKind: "person" | "shared";
   wrapped: Buffer;
   keyRef: number;
   aadLayout: number;
+  values: WrapValues;
 }
+
+/** A stored wrap as the sweep sees it. */
+export interface StoredWrap extends DataKeyRecord {
+  wrapId: number;
+  /** Seconds since the wrap was stored, on the database clock. */
+  ageSeconds: number;
+}
+
+interface WrapDbRow {
+  wrap_id: string;
+  dek_id: string;
+  wrap_kind: DataKeyRecord["wrapKind"];
+  wrapped: Buffer;
+  key_ref: number;
+  aad_layout: number;
+  writer_handle: string | null;
+  scope_id: string | null;
+  status_class: WrapValues["statusClass"];
+  target_scope_id: string | null;
+  age: string;
+}
+
+const WRAP_COLUMNS = "wrap_id, dek_id, wrap_kind, wrapped, key_ref, aad_layout, writer_handle, scope_id, status_class, target_scope_id, extract(epoch from now() - created_at) as age";
+
+const toWrap = (r: WrapDbRow): StoredWrap => ({
+  wrapId: Number(r.wrap_id),
+  dekId: r.dek_id,
+  wrapKind: r.wrap_kind,
+  wrapped: r.wrapped,
+  keyRef: r.key_ref,
+  aadLayout: r.aad_layout,
+  values: { writerHandle: r.writer_handle, scopeId: r.scope_id ?? "", statusClass: r.status_class, targetScopeId: r.target_scope_id },
+  ageSeconds: Number(r.age),
+});
 
 /** Which wrapping key a new data key wrap is counted against (REQ-CRYPT-023). */
 export type WrapCounter = { person: { handle: string; version: number } } | { epoch: number };
@@ -207,27 +246,32 @@ export class KeyringStore {
     return rows[0]?.epoch ?? null;
   }
 
-  async getDataKey(dekId: string, wrapKind: DataKeyRecord["wrapKind"]): Promise<DataKeyRecord | null> {
-    const { rows } = await this.pool.query<{ dek_id: string; wrap_kind: DataKeyRecord["wrapKind"]; wrapped: Buffer; key_ref: number; aad_layout: number }>(
-      "select dek_id, wrap_kind, wrapped, key_ref, aad_layout from item_data_keys where dek_id = $1 and wrap_kind = $2",
-      [dekId, wrapKind],
-    );
-    const r = rows[0];
-    return r ? { dekId: r.dek_id, wrapKind: r.wrap_kind, wrapped: r.wrapped, keyRef: r.key_ref, aadLayout: r.aad_layout } : null;
+  /**
+   * The wrap of this kind whose stored values equal `values` (REQ-CRYPT-122: the values come from the item row, and a value changed in the keyring
+   * selects no wrap, or a wrap that then fails to open). Without `values`: any wrap of that kind, newest first (tests and tools, never an open).
+   */
+  async getDataKey(dekId: string, wrapKind: DataKeyRecord["wrapKind"], values?: WrapValues): Promise<StoredWrap | null> {
+    const { rows } =
+      values === undefined
+        ? await this.pool.query<WrapDbRow>(`select ${WRAP_COLUMNS} from item_data_keys where dek_id = $1 and wrap_kind = $2 order by wrap_id desc limit 1`, [dekId, wrapKind])
+        : await this.pool.query<WrapDbRow>(
+            `select ${WRAP_COLUMNS} from item_data_keys where dek_id = $1 and wrap_kind = $2 and scope_id is not distinct from $3 and writer_handle is not distinct from $4
+               and status_class is not distinct from $5 and target_scope_id is not distinct from $6 order by wrap_id desc limit 1`,
+            [dekId, wrapKind, values.scopeId, values.writerHandle, values.statusClass, values.targetScopeId],
+          );
+    return rows[0] ? toWrap(rows[0]) : null;
   }
 
-  /** Stores a data key wrap and counts it on its wrapping key in one transaction. */
+  /** Stores a data key wrap and counts it on its wrapping key in one transaction. The same wrap twice is a unique violation. */
   async insertDataKey(rec: DataKeyRecord, counter: WrapCounter): Promise<void> {
     const c = await this.pool.connect();
     try {
       await c.query("begin");
-      await c.query("insert into item_data_keys (dek_id, wrap_kind, wrapped, key_ref, aad_layout) values ($1, $2, $3, $4, $5)", [
-        rec.dekId,
-        rec.wrapKind,
-        rec.wrapped,
-        rec.keyRef,
-        rec.aadLayout,
-      ]);
+      await c.query(
+        `insert into item_data_keys (dek_id, wrap_kind, wrapped, key_ref, aad_layout, writer_handle, scope_id, status_class, target_scope_id)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [rec.dekId, rec.wrapKind, rec.wrapped, rec.keyRef, rec.aadLayout, rec.values.writerHandle, rec.values.scopeId, rec.values.statusClass, rec.values.targetScopeId],
+      );
       if ("person" in counter) {
         await c.query("update person_keys set wrap_count = wrap_count + 1 where person_handle = $1 and version = $2", [counter.person.handle, counter.person.version]);
       } else {
@@ -240,6 +284,26 @@ export class KeyringStore {
     } finally {
       c.release();
     }
+  }
+
+  /** The next batch of wraps older than `minAgeSeconds` (database clock), after `afterWrapId`, for the stale-wrap sweep. */
+  async wrapsOlderThan(minAgeSeconds: number, afterWrapId: number, limit: number): Promise<StoredWrap[]> {
+    const { rows } = await this.pool.query<WrapDbRow>(
+      `select ${WRAP_COLUMNS} from item_data_keys where wrap_id > $1 and created_at < now() - make_interval(secs => $2) order by wrap_id limit $3`,
+      [afterWrapId, minAgeSeconds, limit],
+    );
+    return rows.map(toWrap);
+  }
+
+  /** Every wrap, of any age, of these data keys. */
+  async wrapsOf(dekIds: readonly string[]): Promise<StoredWrap[]> {
+    if (dekIds.length === 0) return [];
+    const { rows } = await this.pool.query<WrapDbRow>(`select ${WRAP_COLUMNS} from item_data_keys where dek_id = any($1::text[]) order by wrap_id`, [[...dekIds]]);
+    return rows.map(toWrap);
+  }
+
+  async deleteWraps(wrapIds: readonly number[]): Promise<void> {
+    if (wrapIds.length > 0) await this.pool.query("delete from item_data_keys where wrap_id = any($1::bigint[])", [[...wrapIds]]);
   }
 
   /** Removes every wrap of a data key (a version that was never stored, or an erasure). */
@@ -261,6 +325,33 @@ export class KeyringStore {
       id: Number(r.id), at: r.at, event: r.event, keyId: r.key_id ?? undefined, kekId: r.kek_id ?? undefined, orgId: r.org_id ?? undefined,
       trigger: r.trigger ?? undefined, reason: r.reason ?? undefined, count: r.count ?? undefined, detail: r.detail ?? undefined,
     }));
+  }
+
+  /**
+   * For the test seam only (the owner connection): sets stored columns of the wrap of one data key, as a database writer (CA4) would. Changes the row
+   * only when exactly one wrap matches, and returns how many did. The column names are checked against a fixed list here, never taken from the caller.
+   */
+  async tamperWrap(dekId: string, cols: Partial<Record<"wrap_kind" | "scope_id" | "writer_handle" | "status_class" | "target_scope_id" | "aad_layout", string | number | null>>): Promise<number> {
+    const allowed = ["wrap_kind", "scope_id", "writer_handle", "status_class", "target_scope_id", "aad_layout"];
+    const names = Object.keys(cols);
+    if (names.length === 0 || names.some((n) => !allowed.includes(n))) throw new Error("tamperWrap: unknown column");
+    const c = await this.pool.connect();
+    try {
+      await c.query("begin");
+      const set = names.map((n, i) => `${n} = $${i + 2}`).join(", ");
+      const r = await c.query(`update item_data_keys set ${set} where dek_id = $1`, [dekId, ...names.map((n) => (cols as Record<string, unknown>)[n])]);
+      if (r.rowCount !== 1) {
+        await c.query("rollback");
+        return r.rowCount ?? 0;
+      }
+      await c.query("commit");
+      return 1;
+    } catch (e) {
+      await c.query("rollback").catch(() => undefined);
+      throw e;
+    } finally {
+      c.release();
+    }
   }
 
   async ownerRoleBypassesRls(): Promise<boolean> {

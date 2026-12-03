@@ -125,7 +125,7 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     const itemId = mintId(ID_PREFIXES.item);
     const status = input.targetScopeId === undefined ? "private" : "pending";
     const createdAt = deps.clock.now();
-    sealed = await sealVersion(deps.keys, deps.ring, { versionId, orgId: ctx.org, scopeId: ctx.privateScopeId, writerHandle: ctx.person, status, body });
+    sealed = await sealVersion(deps.keys, deps.ring, { versionId, orgId: ctx.org, scopeId: ctx.privateScopeId, scopeKind: "private", targetScopeId: input.targetScopeId ?? null, writerHandle: ctx.person, status, body });
 
     await insertVersion(ctx.client, {
       id: versionId,

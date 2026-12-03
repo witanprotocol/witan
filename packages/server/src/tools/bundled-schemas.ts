@@ -123,7 +123,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased."
+         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -634,7 +634,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased."
+         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -1326,7 +1326,7 @@ export const BUNDLED_SCHEMAS = {
      "items": {
       "$ref": "#/$defs/common.schema.json/$defs/Id"
      },
-     "description": "Restrict results to these scopes. Scopes the caller cannot see contribute nothing."
+     "description": "Restrict results to these scopes. Scopes the caller cannot see or read contribute nothing; if none of the given scopes is readable, the result is empty (REQ-TOOL-202)."
     },
     "limit": {
      "$ref": "#/$defs/common.schema.json/$defs/Limit"
@@ -1424,7 +1424,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased."
+         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -1689,7 +1689,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased."
+         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -2462,7 +2462,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased."
+         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -2720,7 +2720,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased."
+         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",

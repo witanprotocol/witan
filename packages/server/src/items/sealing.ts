@@ -11,6 +11,7 @@ import { deriveKey } from "../crypto/kdf.js";
 import { ID_PREFIXES, mintId } from "../ids.js";
 import type { KeyringStore, PersonKeyRecord } from "../keyring/store.js";
 import type { SealedRow } from "./store.js";
+import { wrapSpecOf, type WrapValues } from "./wrap-spec.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
 
@@ -74,8 +75,11 @@ export interface SealInput {
   orgId: string;
   scopeId: string;
   writerHandle: string;
-  /** `private` and `pending` wrap the data key under the writer's person key; every other status under the shared epoch (REQ-CRYPT-122). */
+  /** The wrapping kind follows the status and the scope type together (REQ-CRYPT-122): a combination `wrapSpecOf` refuses cannot be sealed. */
   status: "private" | "pending" | "published" | "superseded" | "withheld";
+  scopeKind: "private" | "group" | "org";
+  /** The target scope of a `pending` version: it is born with it and the wrap binds it (REQ-CRYPT-032 item 2, 127). */
+  targetScopeId?: string | null;
   body: ItemBody;
 }
 
@@ -90,8 +94,6 @@ const personWrapLabel = "witan/v1/person-wrap";
 const personKeyId = (orgKeyVersion: number): string => `person-kw_${orgKeyVersion}`;
 const personKeyAad = (orgId: string, handle: string, version: number, orgKeyVersion: number): Buffer =>
   aad("person_key", { org_id: orgId, person_handle: handle, person_key_version: version, org_key_version: orgKeyVersion });
-
-const wrapKindOf = (status: SealInput["status"]): "person" | "shared" => (status === "private" || status === "pending" ? "person" : "shared");
 
 function unwrapPersonKey(keys: KeyService, rec: PersonKeyRecord): KeyObject {
   const raw = open(keys.personKeyWrappingKey(rec.orgKeyVersion), rec.wrapped, personKeyAad(keys.currentOrgId, rec.handle, rec.version, rec.orgKeyVersion), personKeyId(rec.orgKeyVersion));
@@ -111,6 +113,21 @@ async function personKeyFor(keys: KeyService, ring: KeyringStore, handle: string
   return { key: unwrapPersonKey(keys, rec), version: rec.version };
 }
 
+/** Layout 2 (REQ-CRYPT-127): the only layout a server writes or accepts. Every value comes from the item row, never from the keyring record. */
+const PERSON_LAYOUT = 2;
+const SHARED_LAYOUT = 2;
+const personWrapAad = (orgId: string, versionId: string, dekId: string, personKeyVersion: number, v: WrapValues, layout = PERSON_LAYOUT): Buffer =>
+  aad(
+    "item_dek_wrap_person",
+    {
+      org_id: orgId, version_id: versionId, dek_id: dekId, person_key_version: personKeyVersion, writer_handle: v.writerHandle ?? "", scope_id: v.scopeId,
+      status_class: v.statusClass ?? "", target_scope_id: v.targetScopeId ?? "",
+    },
+    layout,
+  );
+const sharedWrapAad = (orgId: string, versionId: string, dekId: string, epoch: number, scopeId: string, layout = SHARED_LAYOUT): Buffer =>
+  aad("item_dek_wrap_shared", { org_id: orgId, version_id: versionId, dek_id: dekId, epoch, scope_id: scopeId }, layout);
+
 const bodyAad = (orgId: string, versionId: string, dekId: string): Buffer => aad("item_body", { org_id: orgId, version_id: versionId, field: "body", dek_id: dekId });
 
 /**
@@ -122,26 +139,23 @@ export async function sealVersion(keys: KeyService, ring: KeyringStore, a: SealI
   const dek = randomBytes(32);
   const dekId = mintId(ID_PREFIXES.dataKey);
   const sealedBody = seal(createSecretKey(dek), dekId, Buffer.from(JSON.stringify(a.body), "utf8"), bodyAad(a.orgId, a.versionId, dekId));
-  if (wrapKindOf(a.status) === "person") {
+  const spec = wrapSpecOf({ status: a.status, scopeKind: a.scopeKind, scopeId: a.scopeId, writerHandle: a.writerHandle, targetScopeId: a.targetScopeId ?? null });
+  if (!spec) throw new Error("no wrapping for this status and scope type");
+  if (spec.kind === "person") {
     const pk = await personKeyFor(keys, ring, a.writerHandle);
-    const wrapped = seal(
-      deriveKey(pk.key, info(personWrapLabel)),
-      `person-wrap_${pk.version}`,
-      dek,
-      aad("item_dek_wrap_person", { org_id: a.orgId, version_id: a.versionId, scope_id: a.scopeId, writer_handle: a.writerHandle, dek_id: dekId, person_key_version: pk.version }),
-    );
-    await ring.insertDataKey({ dekId, wrapKind: "person", wrapped, keyRef: pk.version, aadLayout: 1 }, { person: { handle: a.writerHandle, version: pk.version } });
+    const wrapped = seal(deriveKey(pk.key, info(personWrapLabel)), `person-wrap_${pk.version}`, dek, personWrapAad(a.orgId, a.versionId, dekId, pk.version, spec.values));
+    await ring.insertDataKey({ dekId, wrapKind: "person", wrapped, keyRef: pk.version, aadLayout: PERSON_LAYOUT, values: spec.values }, { person: { handle: a.writerHandle, version: pk.version } });
   } else {
     const epoch = await ring.currentSharedEpoch();
     if (epoch === null) throw new Error("no shared key epoch");
-    const wrapped = seal(keys.sharedKey(epoch), `shared_${epoch}`, dek, aad("item_dek_wrap_shared", { org_id: a.orgId, version_id: a.versionId, scope_id: a.scopeId, dek_id: dekId, epoch }));
-    await ring.insertDataKey({ dekId, wrapKind: "shared", wrapped, keyRef: epoch, aadLayout: 1 }, { epoch });
+    const wrapped = seal(keys.sharedKey(epoch), `shared_${epoch}`, dek, sharedWrapAad(a.orgId, a.versionId, dekId, epoch, a.scopeId));
+    await ring.insertDataKey({ dekId, wrapKind: "shared", wrapped, keyRef: epoch, aadLayout: SHARED_LAYOUT, values: spec.values }, { epoch });
   }
   return { dekId, sealedBody, discardKey: () => ring.deleteDataKey(dekId) };
 }
 
 /** Why a permitted version could not be opened. Content-free by construction: a code and nothing else. */
-export type IntegrityReason = CryptoFailure | "missing_data_key" | "missing_person_key" | "unknown_layout" | "row_mismatch" | "bad_body";
+export type IntegrityReason = CryptoFailure | "missing_data_key" | "missing_person_key" | "unknown_layout" | "row_mismatch" | "bad_body" | "bad_state";
 
 class IntegrityFailure extends Error {
   constructor(readonly reason: IntegrityReason) {
@@ -194,22 +208,20 @@ function parseBody(plain: Buffer): ItemBody {
 
 /** Unwraps the data key and opens the body of one sealed row. Every AAD value comes from the row, never from the keyring record (REQ-CRYPT-122). */
 async function openRow(row: SealedRow, keys: KeyService, ring: Pick<KeyringStore, "getDataKey" | "getPersonKey">): Promise<ItemBody> {
-  const kind = wrapKindOf(row.status as SealInput["status"]);
-  const dk = await ring.getDataKey(row.dekId, kind);
+  // The wrapping kind and every bound value come from this row (REQ-CRYPT-122). A status and scope type that no wrap fits is an integrity failure.
+  const spec = wrapSpecOf(row);
+  if (!spec) throw new IntegrityFailure("bad_state");
+  const dk = await ring.getDataKey(row.dekId, spec.kind, spec.values);
   if (!dk) throw new IntegrityFailure("missing_data_key");
   let dek: Buffer;
   try {
-    if (kind === "person") {
+    if (spec.kind === "person") {
       const pkRec = await ring.getPersonKey(row.writerHandle, dk.keyRef);
       if (!pkRec) throw new IntegrityFailure("missing_person_key");
-      const wrapAad = aad(
-        "item_dek_wrap_person",
-        { org_id: row.orgId, version_id: row.id, scope_id: row.scopeId, writer_handle: row.writerHandle, dek_id: row.dekId, person_key_version: dk.keyRef },
-        dk.aadLayout,
-      );
+      const wrapAad = personWrapAad(row.orgId, row.id, row.dekId, dk.keyRef, spec.values, dk.aadLayout);
       dek = open(deriveKey(unwrapPersonKey(keys, pkRec), info(personWrapLabel)), dk.wrapped, wrapAad, `person-wrap_${dk.keyRef}`);
     } else {
-      const wrapAad = aad("item_dek_wrap_shared", { org_id: row.orgId, version_id: row.id, scope_id: row.scopeId, dek_id: row.dekId, epoch: dk.keyRef }, dk.aadLayout);
+      const wrapAad = sharedWrapAad(row.orgId, row.id, row.dekId, dk.keyRef, row.scopeId, dk.aadLayout);
       dek = open(keys.sharedKey(dk.keyRef), dk.wrapped, wrapAad, `shared_${dk.keyRef}`);
     }
     return parseBody(open(createSecretKey(dek), row.body, bodyAad(row.orgId, row.id, row.dekId), row.dekId));

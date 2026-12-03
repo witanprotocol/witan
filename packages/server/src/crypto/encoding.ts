@@ -34,22 +34,25 @@ export const ALG_AES256GCM = 1;
 
 /**
  * The record types an AEAD operation can bind, each with the values it binds in a fixed order (REQ-CRYPT-121 item 3, REQ-CRYPT-022).
- * The type name carries the layout number (`item_dek_wrap_person/1`), so the layout is itself bound in the AAD. A reader accepts only
- * the layouts in `layouts`; the release that applies a later OI-21 ruling removes layout 1 from the wrap types once its rewrap is done.
- * This table is the one place the lists live, and `encoding.test.ts` pins it.
+ * The type name carries the layout number (`item_dek_wrap_person/2`), so the layout is itself bound in the AAD. A reader accepts only
+ * the layouts in `layouts`, and a writer uses the last one. Wrapped item data keys are on layout 2 only (REQ-CRYPT-127): layout 1 of an
+ * earlier draft is never accepted. This table is the one place the lists live, and `encoding.test.ts` pins it.
  */
 export const RECORD_TYPES = {
   /** The org key wrapped by the KEK (REQ-CRYPT-035, 033). */
   org_key: { layouts: [1], fields: ["org_id", "kek_id", "kek_version", "org_key_version"] },
   /** A person key wrapped by the person key-wrapping key. */
   person_key: { layouts: [1], fields: ["org_id", "person_handle", "person_key_version", "org_key_version"] },
-  /** An item data key wrapped under the writer's person wrapping subkey: binds the writer (REQ-CRYPT-022, 122) and, always, the scope (OI-21). */
+  /**
+   * An item data key wrapped under the writer's person wrapping subkey (REQ-CRYPT-022, 127, layout 2): the values every AEAD operation binds
+   * (org, version, key ID, and the person key version), then the writer, the scope, the status class and the target scope (empty for class `private`).
+   */
   item_dek_wrap_person: {
-    layouts: [1],
-    fields: ["org_id", "version_id", "scope_id", "writer_handle", "dek_id", "person_key_version"],
+    layouts: [2],
+    fields: ["org_id", "version_id", "dek_id", "person_key_version", "writer_handle", "scope_id", "status_class", "target_scope_id"],
   },
-  /** An item data key wrapped under a shared key epoch: binds the scope. */
-  item_dek_wrap_shared: { layouts: [1], fields: ["org_id", "version_id", "scope_id", "dek_id", "epoch"] },
+  /** An item data key wrapped under a shared key epoch (layout 2): the common values and the epoch, then the scope. */
+  item_dek_wrap_shared: { layouts: [2], fields: ["org_id", "version_id", "dek_id", "epoch", "scope_id"] },
   /** The one sealed record per version, named `body` (REQ-CRYPT-125). */
   item_body: { layouts: [1], fields: ["org_id", "version_id", "field", "dek_id"] },
   /** A scope or group name sealed under the scope metadata key (REQ-CRYPT-124). */
@@ -72,8 +75,9 @@ export class UnknownLayout extends Error {
  * `lp("witan/v1/aad") || lp(format) || lp(alg) || lp(record_type/layout) || lp(field1) || ...`. Every value of the record type must be
  * given, and no other; a layout outside the code-fixed set throws, whatever a stored row says.
  */
-export function aad(type: RecordTypeName, values: Readonly<Record<string, Part>>, layout = 1): Buffer {
+export function aad(type: RecordTypeName, values: Readonly<Record<string, Part>>, layout?: number): Buffer {
   const def = RECORD_TYPES[type];
+  layout ??= def.layouts[def.layouts.length - 1] as number;
   if (!(def.layouts as readonly number[]).includes(layout)) throw new UnknownLayout();
   const given = Object.keys(values);
   if (given.length !== def.fields.length || !def.fields.every((f) => Object.hasOwn(values, f))) {

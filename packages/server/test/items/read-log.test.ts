@@ -49,7 +49,7 @@ describe("read log partitions and expiry (REQ-CRYPT-118, REQ-SEC-070)", () => {
   });
 
   it("purge() drops a partition once its upper bound is older than W, and leaves the one that is not", async () => {
-    await q("update readlog.settings set window_seconds = $1", [W]);
+    await q("update read_log_state set window_seconds = $1", [W]);
     const now = Date.now();
     const keep = slotStart(new Date(now - W * 1000)); // upper bound is after now - W: kept
     const gone = new Date(keep.getTime() - SLOT_MS); // upper bound is the start of `keep`, at or before now - W: dropped
@@ -95,11 +95,11 @@ describe("read log partitions and expiry (REQ-CRYPT-118, REQ-SEC-070)", () => {
     await expect(app.query("update readlog.entries set person_handle = 'x'")).rejects.toThrow(/permission denied/);
     await expect(app.query("delete from readlog.entries")).rejects.toThrow(/permission denied/);
     await expect(app.query("truncate readlog.entries")).rejects.toThrow(/permission denied/);
-    await expect(app.query("update readlog.settings set window_seconds = 60")).rejects.toThrow(/permission denied/);
-    await expect(app.query("insert into readlog.settings (singleton, window_seconds) values (false, 60)")).rejects.toThrow(/permission denied/);
+    await expect(app.query("update read_log_state set window_seconds = 60")).rejects.toThrow(/permission denied/);
+    await expect(app.query("insert into read_log_state (singleton, window_seconds) values (false, 60)")).rejects.toThrow(/permission denied/);
     expect((await app.query("select readlog.ensure_partitions()")).rowCount).toBe(1);
     await expect(app.query("select readlog.purge()")).resolves.toBeDefined();
-    expect((await app.query("select window_seconds from readlog.settings")).rows[0].window_seconds).toBe(W);
+    expect((await app.query("select window_seconds from read_log_state")).rows[0].window_seconds).toBe(W);
   });
 
   it("nothing lowers synchronous_commit: it is on for the app role, with no role or database override", async () => {
@@ -130,7 +130,7 @@ describe("a server that refuses to start still removes expired read log partitio
   it("runs readlog.purge() before the key checks", async () => {
     const k = await startKeyed();
     try {
-      await k.db.pool.query("update readlog.settings set window_seconds = $1", [W]);
+      await k.db.pool.query("update read_log_state set window_seconds = $1", [W]);
       const old = new Date(Date.now() - (W + 3 * 3600) * 1000);
       await createPartition(k.db.pool, old);
       await k.db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, read_at) values ('ph_old', 'iv_x', 'sc_x', $1)", [old.toISOString()]);
@@ -141,7 +141,6 @@ describe("a server that refuses to start still removes expired read log partitio
         WITAN_KEYRING_DATABASE_URL: k.db.cfg.keyringDatabaseUrl,
         WITAN_KEK_FILE: k.kf.path,
         WITAN_APP_DB_PASSWORD: APP_TEST_PASSWORD,
-        WITAN_READ_LOG_WINDOW_SECONDS: String(W),
         PORT: "0",
       };
       await expect(createServer(env, new OffsetClock(), { log: () => undefined })).rejects.toBeInstanceOf(StartupRefusal);
