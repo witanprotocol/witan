@@ -58,6 +58,33 @@ describe("write-time provenance", () => {
   /** The direct row of each version (rows are sorted with the direct one first); a version's chain edges are checked by filtering `rows`. */
   const byId = (rows: SnapshotRow[]) => Object.fromEntries([...rows].reverse().map((r) => [r.versionId, r]));
 
+  it("a writer who writes many versions in a row costs rows in proportion to the chain, not to every copy of it (BP-20 run4 item 7)", async () => {
+    // Each new version observes every earlier one, as when an agent keeps calling brain_remember (each answer is a read). The chain of version k then
+    // holds one edge per (ancestor, via) pair, about k^2 / 2 rows, and every earlier version holds its own copy of most of them. The snapshot must not
+    // pull all those copies to the server: the rows it reads stay within a small factor of the rows it returns.
+    const k = 24;
+    let last: SnapshotRow[] = [];
+    let fetched = 0;
+    for (let i = 0; i < k; i++) {
+      const v = await raw({ scope: w.scopes.priv.alice, kind: "private", writer: w.alice });
+      fetched = 0;
+      last = await asRequest("alice", true, (c) => {
+        const counting = {
+          query: async (...a: unknown[]) => {
+            const r = await (c.query as unknown as (...x: unknown[]) => Promise<{ rows: unknown[] }>)(...a);
+            fetched += r.rows.length;
+            return r;
+          },
+        } as unknown as Pick<PoolClient, "query">;
+        return snapshotForWrite(counting, { person: w.alice, privateScopeId: w.scopes.priv.alice, declared: [] });
+      });
+      for (const r of last) await source(v, r.versionId, r.recordedScopeId, r.kind, r.viaVersionId);
+      await read(w.alice, v, w.scopes.priv.alice);
+    }
+    expect(last.length, "the chain of the last version is not truncated").toBeGreaterThanOrEqual((k * (k - 1)) / 2);
+    expect(fetched, `rows read from the store (${fetched}) for a snapshot of ${last.length} rows`).toBeLessThan(last.length * 4);
+  });
+
   it("records what the person read, through any agent, and nothing another person read", async () => {
     const a = await raw({ scope: w.scopes.fin, kind: "group", writer: w.carol });
     const b = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });

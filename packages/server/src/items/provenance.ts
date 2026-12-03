@@ -34,15 +34,46 @@ interface SourceRow {
  * The recorded sources of these versions: the rows this request may see, and the rows `witan_source_rows` hands out for the person's own private
  * versions and versions they have read (invisible to this request when its agent has fewer grants than the one that read them).
  */
-async function sourceRows(db: Db, ids: readonly string[]): Promise<SourceRow[]> {
+async function directRows(db: Db, ids: readonly string[]): Promise<SourceRow[]> {
   if (ids.length === 0) return [];
   const list = [...ids];
-  // One after the other: both run on the request's one client, which runs one query at a time.
-  const seen = await db.query<SourceRow>("select version_id, source_version_id, recorded_scope_id, via_version_id, kind from version_sources where version_id = any($1::text[])", [list]);
-  const more = await db.query<SourceRow>("select version_id, source_version_id, recorded_scope_id, via_version_id, kind from witan_source_rows($1::text[])", [list]);
+  // One after the other: both run on the request's one client, which runs one query at a time. Chain rows are not read here: they are the bulk of the table.
+  const seen = await db.query<SourceRow>(
+    "select version_id, source_version_id, recorded_scope_id, via_version_id, kind from version_sources where version_id = any($1::text[]) and kind <> 'chain'",
+    [list],
+  );
+  const more = await db.query<SourceRow>(
+    "select version_id, source_version_id, recorded_scope_id, via_version_id, kind from witan_source_rows($1::text[]) where kind <> 'chain'",
+    [list],
+  );
   const byKey = new Map<string, SourceRow>();
   for (const r of [...seen.rows, ...more.rows]) byKey.set(`${r.version_id}\u0000${r.source_version_id}\u0000${r.via_version_id ?? ""}`, r);
   return [...byKey.values()];
+}
+
+interface Edge {
+  source_version_id: string;
+  via: string;
+  recorded_scope_id: string;
+}
+
+/**
+ * The distinct (source, via) edges recorded by these versions, direct rows and chain rows alike, each direct row reached through its own version. The
+ * database removes the duplicates: a writer that wrote many versions in a row has the same ancestors in every one of their chains, and shipping every
+ * copy to the server is cubic in the number of versions (BP-20 run4 item 7).
+ */
+async function edgesOf(db: Db, ids: readonly string[]): Promise<Edge[]> {
+  if (ids.length === 0) return [];
+  const list = [...ids];
+  const seen = await db.query<Edge>(
+    "select distinct source_version_id, coalesce(via_version_id, version_id) as via, recorded_scope_id from version_sources where version_id = any($1::text[])",
+    [list],
+  );
+  const more = await db.query<Edge>(
+    "select distinct source_version_id, coalesce(via_version_id, version_id) as via, recorded_scope_id from witan_source_rows($1::text[])",
+    [list],
+  );
+  return [...seen.rows, ...more.rows];
 }
 
 /**
@@ -68,8 +99,7 @@ export async function snapshotForWrite(db: Db, a: { person: string; privateScope
     const batch = frontier.filter((id) => !expanded.has(id));
     for (const id of batch) expanded.add(id);
     frontier = [];
-    for (const r of await sourceRows(db, batch)) {
-      if (r.kind === "chain") continue;
+    for (const r of await directRows(db, batch)) {
       if (!direct.has(r.source_version_id)) {
         direct.set(r.source_version_id, { versionId: r.source_version_id, recordedScopeId: r.recorded_scope_id, viaVersionId: null, kind: "observed" });
         if (r.recorded_scope_id === a.privateScopeId) frontier.push(r.source_version_id);
@@ -81,10 +111,9 @@ export async function snapshotForWrite(db: Db, a: { person: string; privateScope
   // edge (version, via), not per ancestor: a direct member that is also reached through another member keeps both rows, and an ancestor reached
   // through two members keeps both edges (REQ-SEC-059). Only an edge already present is skipped, so the chain is bounded by the ancestor graph's edges.
   const chain = new Map<string, SnapshotRow>();
-  for (const r of await sourceRows(db, [...direct.keys()])) {
-    const via = r.via_version_id ?? r.version_id;
-    const key = `${r.source_version_id}\u0000${via}`;
-    if (!chain.has(key)) chain.set(key, { versionId: r.source_version_id, recordedScopeId: r.recorded_scope_id, viaVersionId: via, kind: "chain" });
+  for (const r of await edgesOf(db, [...direct.keys()])) {
+    const key = `${r.source_version_id}\u0000${r.via}`;
+    if (!chain.has(key)) chain.set(key, { versionId: r.source_version_id, recordedScopeId: r.recorded_scope_id, viaVersionId: r.via, kind: "chain" });
   }
   const order = (x: SnapshotRow, y: SnapshotRow) => (x.versionId !== y.versionId ? (x.versionId < y.versionId ? -1 : 1) : (x.viaVersionId ?? "") < (y.viaVersionId ?? "") ? -1 : 1);
   return [...direct.values(), ...chain.values()].sort(order);
