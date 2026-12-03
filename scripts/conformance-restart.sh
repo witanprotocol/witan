@@ -14,6 +14,18 @@ cd "$(dirname "$0")/.."
 : "${D3_NAME:?}" "${WITAN_CONFORMANCE_KEY_DIR:?}" "${WITAN_CONFORMANCE_DB_CONTAINER:?}" "${PORT:?}"
 APP="$D3_NAME"
 PG="$WITAN_CONFORMANCE_DB_CONTAINER"
+# WITAN_RESTART_TARGET=d7: act on D7 (TC-LEAK-080 b). Only `start correct correct` is supported there.
+if [ "${WITAN_RESTART_TARGET:-}" = d7 ]; then
+  : "${D7_NAME:?}" "${D7_NET:?}" "${D7_PORT:?}" "${D7_KEY_FILE:?}" "${WITAN_CONFORMANCE_D7_DB_CONTAINER:?}"
+  APP="$D7_NAME"
+  PG="$WITAN_CONFORMANCE_D7_DB_CONTAINER"
+  PORT="$D7_PORT"
+  if [ "${1:-}" != start ] || [ "${2:-correct}" != correct ] || [ "${3:-correct}" != correct ]; then
+    emit() { python3 -c 'import json,sys; print(json.dumps({"listening":False,"exitCode":2,"output":sys.argv[1]}))' "$1"; }
+    emit "D7 supports only: start correct correct"
+    exit 0
+  fi
+fi
 LIVE="$WITAN_CONFORMANCE_KEY_DIR/live"
 KEYS="$WITAN_CONFORMANCE_KEY_DIR"
 
@@ -74,7 +86,11 @@ start)
   other-deployment) db=witan_keyring_other ;; # loaded beforehand by `prepare-other`
   *) emit false 2 "unknown keyring state $keyring"; exit 0 ;;
   esac
-  D3_KEYRING_URL="postgres://witan:conf@db:5432/$db" bash scripts/conformance-app.sh >/dev/null 2>&1
+  if [ "${WITAN_RESTART_TARGET:-}" = d7 ]; then
+    NAME="$D7_NAME" DEP_NET="$D7_NET" HOST_PORT="$D7_PORT" PUBLIC_URL="http://localhost:$D7_PORT" KEY_FILE_HOST="$D7_KEY_FILE" bash scripts/conformance-deployment.sh >/dev/null 2>&1
+  else
+    D3_KEYRING_URL="postgres://witan:conf@db:5432/$db" bash scripts/conformance-app.sh >/dev/null 2>&1
+  fi
   report
   ;;
 *)

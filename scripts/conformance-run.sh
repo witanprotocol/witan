@@ -147,7 +147,7 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 docker exec "$PG7" createdb -U witan witan_keyring
-# D7 fetches client documents from its own harness listener (src/run-d7.ts), so it trusts the harness CA for that one host like D3.
+# D7 runs without a harness listener (src/run-d7.ts signs in with the pre-registered client); the harness arguments below are harmless.
 NAME="$APP7" DEP_NET="$NET7" HOST_PORT="$PORT7" PUBLIC_URL="http://localhost:$PORT7" KEY_FILE_HOST="$KEY_DIR/d7.key" bash scripts/conformance-deployment.sh \
   --add-host "$HARNESS_HOST:host-gateway" -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")"
 
@@ -222,6 +222,9 @@ WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_URL_D5="http://localhost:$PORT5" \
   WITAN_CONFORMANCE_URL_D6="http://localhost:$PORT6" \
   WITAN_CONFORMANCE_URL_D7="http://localhost:$PORT7" \
+  WITAN_CONFORMANCE_D7_DB_CONTAINER="$PG7" \
+  WITAN_CONFORMANCE_D7_APP_CONTAINER="$APP7" \
+  D7_NAME="$APP7" D7_NET="$NET7" D7_PORT="$PORT7" D7_KEY_FILE="$KEY_DIR/d7.key" \
   WITAN_CONFORMANCE_KEK_FILE="$KEY_DIR/own.key" \
   WITAN_CONFORMANCE_KEK_FILE_FOREIGN="$KEY_DIR/d2.key" \
   WITAN_CONFORMANCE_KEY_DIR="$KEY_DIR" \

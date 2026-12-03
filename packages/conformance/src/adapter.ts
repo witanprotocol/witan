@@ -145,6 +145,8 @@ export interface RestartResult {
  *     or answers every route with an error and no item data, against either, and writes no org key into the empty one.
  *  5. Key file: `/run/secrets/witan_kek` (mode 0444 in the run), `WITAN_KEYRING_DATABASE_URL`; D5 and D6 are started from the same image with their own databases.
  *  6. `inspect` returns `fields.org_id`, `stores.read_log_entries` (0 after expiry), `sources.observed` and `sources.declared` with `versionId`.
+ *  8. The pause resume time of REQ-SEC-071 is measured on the clock `setClock` moves, and that clock resets to real time when the server restarts
+ *     (a case that jumps the clock and restarts must jump it again).
  *  7. A refused start prints the check that failed and the key file path, never a byte of the file (REQ-CRYPT-119 item 6).
  */
 export interface ServerAdapter {
@@ -281,7 +283,7 @@ export class HttpAdapter implements ServerAdapter {
   constructor(
     readonly baseUrl: URL,
     private readonly passwords: Map<string, string> = new Map(),
-    private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
+    private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined; /** Act on deployment D7's containers (dropReadLogStore, restart, logs, dumps) instead of the main deployment's. */ deployment?: "d7" } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
   ) {}
 
   private async seam(path: string, method: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
@@ -559,8 +561,9 @@ export class HttpAdapter implements ServerAdapter {
 
   /** The database container of the run, and the server container. Set by scripts/conformance-run.sh. */
   private container(name: "WITAN_CONFORMANCE_DB_CONTAINER" | "WITAN_CONFORMANCE_APP_CONTAINER"): string {
-    const c = process.env[name];
-    if (!c) throw new Error(`${name} is not set (the conformance run script sets it)`);
+    const key = this.opts.deployment === "d7" ? name.replace("WITAN_CONFORMANCE_", "WITAN_CONFORMANCE_D7_") : name;
+    const c = process.env[key];
+    if (!c) throw new Error(`${key} is not set (the conformance run script sets it)`);
     return c;
   }
   async dumps(opts: { physical?: boolean; extraKeyrings?: boolean } = {}): Promise<StoreDumps> {
@@ -617,7 +620,7 @@ export class HttpAdapter implements ServerAdapter {
     if (!root) throw new Error("restart needs WITAN_CONFORMANCE_REPO_ROOT (the conformance run script sets it)");
     const args = "kill" in o ? ["kill"] : ["start", o.keyFile ?? "correct", o.keyring ?? "correct"];
     try {
-      const { stdout } = await run("bash", [`${root}/scripts/conformance-restart.sh`, ...args], { maxBuffer: 64 * 1024 * 1024 });
+      const { stdout } = await run("bash", [`${root}/scripts/conformance-restart.sh`, ...args], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...(this.opts.deployment ? { WITAN_RESTART_TARGET: this.opts.deployment } : {}) } });
       return JSON.parse(stdout) as RestartResult;
     } catch (e) {
       const err = e as { stdout?: string };

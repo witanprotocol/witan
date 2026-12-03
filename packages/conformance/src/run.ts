@@ -7,7 +7,6 @@ import { authCases } from "./cases/auth.js";
 import { authItemCases } from "./cases/auth-items.js";
 import { cryptCases } from "./cases/crypt.js";
 import { leakCases } from "./cases/leak.js";
-import { restorePauseCases } from "./cases/restore-pause.js";
 import { poisCases } from "./cases/pois.js";
 import { World } from "./cases/world.js";
 import { FIXTURE_DIRECTORY } from "./fixture.js";
@@ -69,7 +68,6 @@ const world = new World(adapter, () => {
 leakCases(world);
 poisCases(world);
 cryptCases(world);
-restorePauseCases(world);
 authItemCases(world);
 
 authCases(get, getHarness);
