@@ -5,7 +5,9 @@ import type { Pool } from "pg";
 import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
 import { KeyFileError, LocalKeyProvider } from "../crypto/local-provider.js";
-import { createOrgKey, sealedRowsExist } from "../crypto/key-service.js";
+import { createOrgKey, sealedRowsExist, unlockKeys } from "../crypto/key-service.js";
+import { assertScopeNameAllowed, ReservedScopeName } from "../items/scope-names.js";
+import { ensureOrgScope, ensurePrivateScope, setOrgScopeName } from "../items/store.js";
 import { createKeyringOwner } from "../keyring/store.js";
 import { createPool } from "../db/pool.js";
 import { runMigrations } from "../db/migrate.js";
@@ -92,9 +94,34 @@ async function setupKeyringHalf(pool: Pool, keys: SetupKeys): Promise<string> {
   }
 }
 
+/** The name is sealed under the scope metadata key, so this opens the keys the way the server does at startup. A failure leaves the default name. */
+async function sealOrgName(pool: Pool, keys: SetupKeys, orgId: string, name: string): Promise<void> {
+  const service = await unlockKeys(keys.cfg, keys.clock, { log: keys.log });
+  try {
+    await setOrgScopeName(pool, service, orgId, name);
+  } finally {
+    await service.close();
+  }
+}
+
 /** Creates the first admin. Refuses if any user exists. */
-export async function runSetup(pool: Pool, opts: { admin: string; password: string }, keys?: SetupKeys): Promise<PersonHandle> {
+export async function runSetup(
+  pool: Pool,
+  opts: { admin: string; password: string; orgName?: string },
+  keys?: SetupKeys,
+): Promise<PersonHandle> {
   if (opts.admin.trim() === "") throw new SetupRefused("admin username is required");
+  if (opts.orgName !== undefined) {
+    // Checked on the plaintext before anything is written; a refused name leaves no org, no scope and no key behind (REQ-ITEM-014).
+    if (!keys) throw new SetupRefused("an organisation name needs the key settings: it is stored sealed");
+    try {
+      assertScopeNameAllowed(opts.orgName);
+    } catch (e) {
+      if (e instanceof ReservedScopeName) throw new SetupRefused('the organisation name "Private" is reserved for private scopes: choose another');
+      if (e instanceof RangeError) throw new SetupRefused(e.message);
+      throw e;
+    }
+  }
   if ([...opts.password].length < MIN_PASSWORD_LENGTH) {
     throw new SetupRefused(`password must be at least ${MIN_PASSWORD_LENGTH} characters`);
   }
@@ -106,7 +133,8 @@ export async function runSetup(pool: Pool, opts: { admin: string; password: stri
     await client.query("select pg_advisory_xact_lock($1)", [SETUP_LOCK]);
     const existing = await client.query("select 1 from users limit 1");
     if (existing.rowCount !== 0) throw new SetupRefused("setup refused: a user already exists");
-    await ensureOrgId(client, orgId);
+    const org = await ensureOrgId(client, orgId);
+    await ensureOrgScope(client, org);
     const handle = newPersonHandle();
     const person = await client.query<{ id: string }>(
       "insert into persons (person_handle) values ($1) returning id",
@@ -116,7 +144,9 @@ export async function runSetup(pool: Pool, opts: { admin: string; password: stri
       "insert into users (person_id, username, password_hash, is_admin) values ($1, $2, $3, true)",
       [person.rows[0]?.id, opts.admin, passwordHash],
     );
+    await ensurePrivateScope(client, org, handle);
     await client.query("commit");
+    if (opts.orgName !== undefined && keys) await sealOrgName(pool, keys, org, opts.orgName);
     return handle;
   } catch (err) {
     await client.query("rollback").catch(() => undefined);
@@ -209,12 +239,15 @@ async function main(): Promise<void> {
   }
   const i = process.argv.indexOf("--admin");
   const admin = i >= 0 ? process.argv[i + 1] : undefined;
-  if (!admin) throw new SetupRefused("usage: witan setup --admin <username>  (password on stdin)");
+  if (!admin) throw new SetupRefused("usage: witan setup --admin <username> [--org-name <name>]  (password on stdin)");
+  const n = process.argv.indexOf("--org-name");
+  const orgName = n >= 0 ? process.argv[n + 1] : undefined;
+  if (n >= 0 && !orgName) throw new SetupRefused("--org-name needs a value");
   const cfg = loadConfig(process.env);
   await runMigrations(cfg);
   const pool = createPool(cfg);
   try {
-    await runSetup(pool, { admin, password: await readStdin() }, { cfg, clock: systemClock, log: (m) => console.log(m) });
+    await runSetup(pool, { admin, password: await readStdin(), ...(orgName ? { orgName } : {}) }, { cfg, clock: systemClock, log: (m) => console.log(m) });
     console.log(`admin "${admin}" created`);
   } finally {
     await pool.end();

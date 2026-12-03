@@ -58,6 +58,8 @@ describe("test seam", () => {
     expect(facts.groupIds).toHaveLength(1);
     const { rows } = await db.pool.query("select count(*)::int as n from users");
     expect(rows[0].n).toBe(2);
+    // The seeded org has exactly one org scope, however often it is seeded.
+    expect((await db.pool.query("select count(*)::int as n from scopes where kind = 'org'")).rows[0].n).toBe(1);
     const c = await db.pool.query("select redirect_uris from oauth_clients where client_id = 'conformance-client'");
     expect(c.rows[0].redirect_uris).toEqual(["http://localhost:8080/cb"]);
   });

@@ -72,11 +72,11 @@ export interface Keyed {
 }
 
 /** A migrated database with setup done and the keys unlocked: the starting point for every test that needs the real key hierarchy. */
-export async function startKeyed(extraEnv: Record<string, string> = {}): Promise<Keyed> {
+export async function startKeyed(extraEnv: Record<string, string> = {}, setup: { orgName?: string } = {}): Promise<Keyed> {
   const kf = makeKeyFile();
   const db = await startTestDb({ WITAN_KEK_FILE: kf.path, ...extraEnv });
   const clock = new ManualClock();
-  await runSetup(db.pool, { admin: "admin", password: "correct horse battery" }, { cfg: db.cfg, clock, log: () => undefined });
+  await runSetup(db.pool, { admin: "admin", password: "correct horse battery", ...setup }, { cfg: db.cfg, clock, log: () => undefined });
   const keys = await unlockKeys(db.cfg, clock, { log: () => undefined });
   const ring = createKeyringStore(db.cfg);
   return {

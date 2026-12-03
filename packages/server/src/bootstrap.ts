@@ -10,6 +10,7 @@ import { StartupRefusal, refuseDebugOptions, unlockKeys, type KeyService } from 
 import { runItemMigrations, runKeyringMigrations } from "./db/migrate.js";
 import { createPool } from "./db/pool.js";
 import { createKeyringStore } from "./keyring/store.js";
+import { readLogStartup, startReadLogMaintenance } from "./items/read-log.js";
 import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
 import { buildApp } from "./http/app.js";
@@ -56,8 +57,10 @@ export async function createServer(env: NodeJS.ProcessEnv, clock: Clock, extra: 
   refuseDebugOptions(env, process.execArgv);
   await refuseOrdinaryOwner([cfg.databaseUrl, cfg.keyringDatabaseUrl.replace(/\/[^/?]*(\?|$)/, "/postgres$1")]);
   await runItemMigrations(cfg);
+  // Before any key check: a server that then refuses to start has still removed the read log partitions that expired (REQ-CRYPT-118 item 3).
+  await readLogStartup(cfg);
   await runKeyringMigrations(cfg);
-  const keys = await unlockKeys(cfg, clock, extra.log ? { log: extra.log } : {});
+  const keys =await unlockKeys(cfg, clock, extra.log ? { log: extra.log } : {});
   const pool = createPool(cfg);
   const sessions = createSessions(pool, clock);
   // The signing key is created or loaded as soon as the keys are unlocked: now, or at pickup once setup has run (Task 1 pickup).
@@ -92,8 +95,10 @@ export async function createServer(env: NodeJS.ProcessEnv, clock: Clock, extra: 
   // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.
   const timer = setInterval(() => void keys.tick().catch(() => undefined), 30_000);
   timer.unref();
+  const maintenance = startReadLogMaintenance(pool, extra.log ?? (() => undefined));
   app.addHook("onClose", async () => {
     clearInterval(timer);
+    maintenance.stop();
     await keys.close();
     await ring.close();
   });

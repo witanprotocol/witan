@@ -11,6 +11,17 @@ export const PGVECTOR_IMAGE = (() => {
   return image;
 })();
 
+/** The same logging and archiving settings as deploy/compose/compose.yaml (REQ-CRYPT-070): no statement text, no parameters, no row values. */
+export const POSTGRES_SAFE_FLAGS = [
+  "log_statement=none",
+  "log_parameter_max_length=0",
+  "log_parameter_max_length_on_error=0",
+  "log_min_duration_statement=-1",
+  "log_min_error_statement=panic",
+  "log_error_verbosity=terse",
+  "archive_mode=off",
+];
+
 export async function startPostgres(): Promise<StartedPostgreSqlContainer> {
-  return new PostgreSqlContainer(PGVECTOR_IMAGE).start();
+  return new PostgreSqlContainer(PGVECTOR_IMAGE).withCommand(["postgres", ...POSTGRES_SAFE_FLAGS.flatMap((f) => ["-c", f])]).start();
 }

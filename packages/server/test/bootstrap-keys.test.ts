@@ -37,7 +37,8 @@ describe("startup key state", () => {
     kf.restore();
     // A clean slate in both databases for every case.
     await db.pool.query("truncate org, users, persons cascade");
-    await db.pool.query("drop table if exists item_versions");
+    await db.pool.query("delete from item_versions");
+    await db.pool.query("delete from scopes");
     const ring = new pg.Client({ connectionString: db.cfg.keyringDatabaseUrl });
     await ring.connect();
     await ring.query("truncate org_keys, shared_epochs, person_keys, item_data_keys, signing_keys, key_log cascade");
@@ -139,8 +140,12 @@ describe("startup key state", () => {
 
   it("(e) an empty keyring while sealed rows exist refuses and never creates an org key", async () => {
     await ensureOrgId(db.pool);
-    await db.pool.query("create table item_versions (version_id text)");
-    await db.pool.query("insert into item_versions values ('v1')");
+    // One sealed row in the real item table (a private scope for a person, and a version in it).
+    await db.pool.query("insert into scopes (id, org_id, kind, owner_handle) values ('sc_lost', 'org_lost', 'private', 'ph_lost')");
+    await db.pool.query(
+      `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, writer_handle, agent_written, trust_level, dek_id, body)
+       values ('iv_lost', 'it_lost', 'org_lost', 'sc_lost', 'private', 'private', 'ph_lost', false, 'unreviewed', 'dk_lost', '\\x00')`,
+    );
     await refuses(/no org key/);
     expect(await orgKeyCount()).toBe(0);
     // A setup re-run against the lost keyring refuses the same way and creates nothing.

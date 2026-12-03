@@ -7,9 +7,12 @@ import type { Sessions } from "../auth/sessions.js";
 import type { OffsetClock } from "../clock.js";
 import { hashPassword, newPersonHandle } from "../directory/builtin.js";
 import { ensureOrgId } from "../directory/org.js";
+import { ensureOrgScope } from "../items/store.js";
 import type { PersonHandle } from "../directory/types.js";
 import { registerClient } from "../oauth/clients.js";
+import type { KeyService } from "../crypto/key-service.js";
 import type { KeyringStore } from "../keyring/store.js";
+import { retimeReadLog } from "./clock-jump.js";
 import type { Signer } from "../oauth/signer.js";
 import { registerSignHook } from "./sign-hook.js";
 
@@ -78,7 +81,7 @@ async function insertUser(db: Q, u: SeedUser, hash: string, groupIds: (name: str
 
 export function registerTestSeam(
   app: FastifyInstance,
-  deps: { pool: Pool; clock: OffsetClock; env: string | undefined; sessions: Sessions; signer: Signer; ring: KeyringStore; hookToken?: string },
+  deps: { pool: Pool; clock: OffsetClock; env: string | undefined; sessions: Sessions; signer: Signer; ring: KeyringStore; keys?: KeyService; hookToken?: string },
 ): void {
   if (deps.env !== "test") throw new SeamRefused("the test seam starts only with WITAN_ENV=test");
   const { pool, clock, sessions } = deps;
@@ -110,7 +113,7 @@ export function registerTestSeam(
       for (const [i, u] of seed.users.entries()) {
         await insertUser(client, u, hashes[i] ?? "", async (g) => groupIds.get(g));
       }
-      await ensureOrgId(client);
+      await ensureOrgScope(client, await ensureOrgId(client));
       await client.query("commit");
     } catch (e) {
       await client.query("rollback").catch(() => undefined);
@@ -187,7 +190,11 @@ export function registerTestSeam(
     const at = (req.body as { at?: unknown } | null)?.at;
     const d = typeof at === "string" && /^\d{4}-\d\d-\d\dT/.test(at) ? new Date(at) : null;
     if (!d || Number.isNaN(d.getTime())) return reply.code(400).send({ error: "bad_request" });
+    const jumpMs = d.getTime() - clock.now().getTime();
     clock.setTo(d);
+    // A forward jump makes read log entries look older (whole partitions move, never rows) and runs whatever key refresh falls due.
+    await retimeReadLog(pool, jumpMs);
+    await deps.keys?.tick();
     return reply.code(204).send();
   });
 }

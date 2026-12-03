@@ -10,6 +10,8 @@ export interface Config {
   /** Where the local key file is read from (REQ-CRYPT-119 item 3). The key itself has no environment-variable form. */
   kekFile: string;
   keyProvider: "local";
+  /** The observation window W of REQ-SEC-035 in seconds, default 8 hours. Set on the owner connection at startup (OI-23: bounds are open). */
+  readLogWindowSeconds: number;
   port: number;
   accessTokenTtlSeconds: number;
   /** Browser origins other than the server's own that may call /mcp (WITAN_ALLOWED_ORIGINS, comma separated). */
@@ -38,6 +40,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const kekFile = env["WITAN_KEK_FILE"] || "/run/secrets/witan_kek";
   const keyProvider = env["WITAN_KEY_PROVIDER"] || "local";
   if (keyProvider !== "local") throw new Error("WITAN_KEY_PROVIDER must be local: no other key provider is built yet");
+  const readLogWindowSeconds = integer(env, "WITAN_READ_LOG_WINDOW_SECONDS", 28_800);
+  if (readLogWindowSeconds < 60) throw new Error("WITAN_READ_LOG_WINDOW_SECONDS must be at least 60");
   const port = integer(env, "PORT", 3000);
   const accessTokenTtlSeconds = integer(
     env,
@@ -58,5 +62,5 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       if (u.origin === "null" || u.origin !== o.replace(/\/$/, "")) throw new Error(`WITAN_ALLOWED_ORIGINS entry "${o}" must be a bare origin`);
       return u.origin;
     });
-  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, port, accessTokenTtlSeconds, allowedOrigins };
+  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, port, accessTokenTtlSeconds, allowedOrigins };
 }

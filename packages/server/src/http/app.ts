@@ -89,7 +89,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       registerSignin(scope, { cfg, directory, sessions });
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
-      registerToken(scope, { cfg, pool, clock, directory, tokens, store });
+      registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       mountMcp(scope, { cfg, tokens, directory, store });
     });
   }

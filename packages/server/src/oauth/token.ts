@@ -8,6 +8,9 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { hashSecret, OAuthError, type OAuthStore } from "./refresh.js";
+import { recordRedemption } from "../agents/registry.js";
+import type { CimdDeps } from "./cimd.js";
+import { resolveClient, UnknownClient } from "./clients.js";
 import { getOrgId, OrgNotInitialised } from "../directory/org.js";
 import { InvalidToken, OAUTH_SCOPE, type TokenService } from "./tokens.js";
 
@@ -18,6 +21,8 @@ export interface TokenDeps {
   directory: Directory;
   tokens: TokenService;
   store: OAuthStore;
+  /** Overrides for the client metadata fetch (tests only), the same as at /authorize. */
+  cimd?: CimdDeps;
 }
 
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
@@ -39,6 +44,7 @@ async function requireActive(directory: Directory, handle: PersonHandle): Promis
 
 export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
   const { cfg, pool, clock, directory, tokens, store } = deps;
+  const cimd = deps.cimd ?? {};
 
   /** Checked before anything is consumed, so a missing org ID cannot burn a code or a refresh token. */
   async function requireOrg(): Promise<string> {
@@ -116,7 +122,17 @@ export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
     if (form["resource"] && form["resource"] !== row.resource) throw new OAuthError("invalid_target", "Unknown resource.");
     const handle = row.person_handle as PersonHandle;
     await requireActive(directory, handle);
-    const consumed = await pool.query("update oauth_codes set used_at = $2 where code_hash = $1 and used_at is null", [
+    // REQ-PRIN-011, 022: every redemption records the client in the agent registry (new entry, or a changed method or host set resets it).
+    // Before the code is consumed, so a failure here cannot burn it.
+    let client;
+    try {
+      client = await resolveClient(pool, clientId, cimd);
+    } catch (e) {
+      if (e instanceof UnknownClient) throw new OAuthError("invalid_client", "The client is not known.", 401);
+      throw e;
+    }
+    await recordRedemption(pool, orgId, client);
+    const consumed =await pool.query("update oauth_codes set used_at = $2 where code_hash = $1 and used_at is null", [
       hashSecret(code),
       clock.now(),
     ]);
