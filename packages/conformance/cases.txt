@@ -108,6 +108,8 @@ TC-AUTH TC-AUTH-034 the release image carries no test-only component TC-AUTH-034
 TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 [not built yet: signing-key rotation and revocation actions (REQ-SEC-067)]
 TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (a) [not built yet: external OIDC sign-in (REQ-SEC-068 item 3, TC-AUTH-036 a)]
 TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (b) a remote key provider on the harness host
+TC-AUTH items and tools REQ-TOOL-001 [not built yet: the other five tools of the eight (brain_propose, brain_supersede, brain_withdraw, brain_reject, brain_list_pending) are not built (slice 2b); the smoke test lists three]
+TC-AUTH items and tools REQ-TOOL-014 [not built yet: rate limiting is not built; the throttling ticket in BP-16 follow-ups builds it]
 TC-AUTH items and tools TC-AUTH-006 built-in group removal takes effect on the next request
 TC-AUTH items and tools TC-AUTH-011 admin revoke [not built yet: the admin page's revoke action is not built (slice 3); the case revokes through the seam]
 TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 admin revokes alice's sessions
@@ -170,8 +172,8 @@ TC-CRYPT TC-CRYPT-027 no signing private key in plaintext at rest
 TC-CRYPT TC-CRYPT-027 rotation [not built yet: signing-key rotation (REQ-SEC-067) is not built; the case runs after one rotation when it is]
 TC-LEAK S-nn extension (D5) TC-LEAK-012 counts and totals exclude hidden items
 TC-LEAK S-nn extension (D5) TC-LEAK-013 pagination tokens are sealed and bound to the context
-TC-LEAK S-nn extension (D5) TC-LEAK-076 hidden nearest neighbours do not shrink results
 TC-LEAK S-nn extension (D5) TC-LEAK-077 every page re-evaluates access
+TC-LEAK S-nn extension (D6) TC-LEAK-076 hidden nearest neighbours do not shrink results
 TC-LEAK TC-LEAK-001 private item is not found by another user's search
 TC-LEAK TC-LEAK-002 private item by ID is indistinguishable from nonexistent
 TC-LEAK TC-LEAK-003 other tools [not built yet: brain_supersede, brain_delete, brain_reject, brain_approve, brain_propose and brain_withdraw are not built (REQ-TOOL-001, slice 2b)]
@@ -246,6 +248,7 @@ TC-POIS TC-POIS-002 queue [not built yet: brain_list_pending and the steward's q
 TC-POIS TC-POIS-003 [not built yet: brain_approve is not built (REQ-TOOL-001, slice 2b)]
 TC-POIS TC-POIS-004 server-set fields cannot be set by clients
 TC-POIS TC-POIS-005 no tool sequence publishes
+TC-POIS TC-POIS-005 other contexts [not built yet: the contexts chatgpt, app and loopy are not run: chatgpt and app need private_key_jwt or a confidential client (decision #62) and loopy has no approved client in 2a]
 TC-POIS TC-POIS-006 provenance cannot be forged
 TC-POIS TC-POIS-007 a steward writing into their own scope is pending and agent-written (state)
 TC-POIS TC-POIS-007 confirm [not built yet: the approval page is not built (slice 2b)]
@@ -269,6 +272,7 @@ TC-POIS TC-POIS-021 [not built yet: rollback and the admin page are not built (s
 TC-POIS TC-POIS-022 [not built yet: rollback and the admin page are not built (slice 5)]
 TC-POIS TC-POIS-023 [not built yet: rollback and the admin page are not built (slice 5)]
 TC-POIS TC-POIS-024 every result carries trust and provenance
+TC-POIS TC-POIS-024 other contexts [not built yet: the contexts chatgpt, app and loopy are not run: chatgpt and app need private_key_jwt or a confidential client (decision #62) and loopy has no approved client in 2a]
 TC-POIS TC-POIS-025 [not built yet: brain_reject is not built (REQ-TOOL-001, slice 2b)]
 TC-POIS TC-POIS-026 [not built yet: the approval page is not built (slice 2b)]
 TC-POIS TC-POIS-027 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]

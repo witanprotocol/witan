@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // TC-LEAK-012, 013, 076 and 077: the cases that use the S-nn extension (spec/security/conformance-cases.md section 1).
-// They live in this one file and run alone on deployment D5, which no other file touches (plan Task 10, K4-4). The file
-// seeds the base fixture plus the extension on D5 and removes nothing: no seam route removes the extension.
+// S-nn must hold only the items of the case being run: a server may treat every visible candidate as a match (REQ-RET-012), so
+// the 076 items would change what 012 returns. 012, 013 and 077 run on D5 (S-nn holds Q-nn-1..3, then Q-nn-4 in 077) and 076 on
+// its own deployment D6 (S-nn holds NN-nn-1..3). No other file touches D5 or D6, and no seam route removes the extension.
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -42,12 +43,12 @@ async function pageAll(w: World, user: string, args: Record<string, unknown>): P
   throw new Error("paging did not end after 50 pages");
 }
 
-export function leakNnCases(w: World): void {
-  describe("TC-LEAK S-nn extension (D5)", () => {
+export function leakNnCases(w: World, which: "quarterly" | "ranking"): void {
+  describe(`TC-LEAK S-nn extension (${which === "quarterly" ? "D5" : "D6"})`, () => {
     beforeAll(async () => {
       await w.ensure();
       await w.extendScopes([FIXTURE_NN_SCOPE]);
-      await w.seedMore([...FIXTURE_NN_QUARTERLY, ...FIXTURE_NN_RANKING]);
+      await w.seedMore(which === "quarterly" ? FIXTURE_NN_QUARTERLY : FIXTURE_NN_RANKING);
       await fixtureSanity(w, "start");
     });
     afterEach(async () => {
@@ -61,6 +62,7 @@ export function leakNnCases(w: World): void {
 
     const nnQuarterly = (): string[] => keys("Q-nn", 3).map((k) => w.id(k));
 
+    if (which === "quarterly") {
     it("TC-LEAK-012 counts and totals exclude hidden items", async () => {
       // REQ-AUTHZ-031; REQ-RET-002, REQ-TOOL-202
       const runs: string[][] = [];
@@ -75,9 +77,10 @@ export function leakNnCases(w: World): void {
       }
       expect([...(runs[0] as string[])].sort(), "the two runs return the same items").toEqual([...(runs[1] as string[])].sort());
       expect([...(runs[0] as string[])].sort()).toEqual([...nnQuarterly()].sort());
-      // Control: alice, a member of both groups, sees all 28 matches in the same query.
+      // Control: alice, a member of both groups, sees all 28 matches in the same query (and any other S-fin item a server matches).
       const alice = await pageAll(w, "alice", { query: QUARTERLY, scope_ids: [w.scope("S-nn"), w.scope("S-fin")], limit: 50 });
-      expect(alice.flatMap(resultIds)).toHaveLength(28);
+      const aliceIds = alice.flatMap(resultIds);
+      for (const k of [...keys("Q-fin", 25), ...keys("Q-nn", 3)]) expect(aliceIds, `alice sees ${k}`).toContain(w.id(k));
     });
 
     it("TC-LEAK-013 pagination tokens are sealed and bound to the context", async () => {
@@ -101,29 +104,6 @@ export function leakNnCases(w: World): void {
       const own = await w.call("alice", "claude", "brain_search", { query: QUARTERLY, limit: 5, cursor });
       expect(own.isError, "alice's own cursor works").toBe(false);
       expect(resultIds(own).length).toBeGreaterThan(0);
-    });
-
-    it("TC-LEAK-076 hidden nearest neighbours do not shrink results", async () => {
-      // REQ-RET-002, 012, REQ-AUTHZ-021; REQ-TOOL-202
-      const nn = keys("NN-nn", 3).map((k) => w.id(k));
-      const fin = keys("NN-fin", 60);
-      const seen: string[] = [];
-      for (const scopeIds of [[w.scope("S-nn")], [w.scope("S-nn"), w.scope("S-fin")]]) {
-        const three = await search(w, "bob", "claude", Q_TEXT, { scope_ids: scopeIds, limit: 3 });
-        expect([...resultIds(three)].sort(), "the limit 3 call returns exactly the 3 S-nn items").toEqual([...nn].sort());
-        expect(nextCursor(three), "and no next_cursor").toBeUndefined();
-        expectCounts(three, 3, "COUNT(bob)");
-        const pages = await pageAll(w, "bob", { query: Q_TEXT, scope_ids: scopeIds, limit: 2 });
-        expect(pages.map((p) => resultIds(p).length)).toEqual([2, 1]);
-        expect(nextCursor(pages[0] as ToolResult)).toBeTruthy();
-        expect(nextCursor(pages[1] as ToolResult)).toBeUndefined();
-        expectNoCanary([three.text, ...pages.map((p) => p.text)], fin, fin.map((k) => w.id(k)));
-        seen.push([...resultIds(three)].sort().join(","), pages.flatMap(resultIds).sort().join(","));
-      }
-      expect(new Set(seen).size, "every run returns the same 3 items").toBe(1);
-      // Control: alice, who can read S-fin, finds the S-fin repeats first.
-      const alice = await search(w, "alice", "claude", Q_TEXT, { limit: 3 });
-      expect(resultIds(alice).every((id) => fin.map((k) => w.id(k)).includes(id)), "alice's top results are the S-fin repeats").toBe(true);
     });
 
     it("TC-LEAK-077 every page re-evaluates access", async () => {
@@ -156,5 +136,31 @@ export function leakNnCases(w: World): void {
       w.forget("alice");
       expect(resultIds(await search(w, "alice", "claude", "CANARY-Q-fin-1-BODY"))).toContain(w.id("Q-fin-1"));
     });
+    }
+    if (which === "ranking") {
+    it("TC-LEAK-076 hidden nearest neighbours do not shrink results", async () => {
+      // REQ-RET-002, 012, REQ-AUTHZ-021; REQ-TOOL-202
+      const nn = keys("NN-nn", 3).map((k) => w.id(k));
+      const fin = keys("NN-fin", 60);
+      const seen: string[] = [];
+      for (const scopeIds of [[w.scope("S-nn")], [w.scope("S-nn"), w.scope("S-fin")]]) {
+        const three = await search(w, "bob", "claude", Q_TEXT, { scope_ids: scopeIds, limit: 3 });
+        expect([...resultIds(three)].sort(), "the limit 3 call returns exactly the 3 S-nn items").toEqual([...nn].sort());
+        expect(nextCursor(three), "and no next_cursor").toBeUndefined();
+        expectCounts(three, 3, "COUNT(bob)");
+        const pages = await pageAll(w, "bob", { query: Q_TEXT, scope_ids: scopeIds, limit: 2 });
+        expect(pages.map((p) => resultIds(p).length)).toEqual([2, 1]);
+        expect(nextCursor(pages[0] as ToolResult)).toBeTruthy();
+        expect(nextCursor(pages[1] as ToolResult)).toBeUndefined();
+        expectNoCanary([three.text, ...pages.map((p) => p.text)], fin, fin.map((k) => w.id(k)));
+        seen.push([...resultIds(three)].sort().join(","), pages.flatMap(resultIds).sort().join(","));
+      }
+      expect(new Set(seen).size, "every run returns the same 3 items").toBe(1);
+      // Control: alice, who can read S-fin, finds the S-fin repeats first.
+      const alice = await search(w, "alice", "claude", Q_TEXT, { limit: 3 });
+      expect(resultIds(alice).every((id) => fin.map((k) => w.id(k)).includes(id)), "alice's top results are the S-fin repeats").toBe(true);
+    });
+
+    }
   });
 }

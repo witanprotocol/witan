@@ -6,7 +6,7 @@
 // ends with a fixture sanity check (plan Task 10, fixture isolation).
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { HttpAdapter } from "../adapter.js";
+import { DEFAULT_CLIENT, HttpAdapter } from "../adapter.js";
 import { FIXTURE_DIRECTORY, FIXTURE_LEAK006 } from "../fixture.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNoCanary, expectNxEq, resultIds, type AgentName, type ToolResult, type World } from "./world.js";
@@ -16,6 +16,9 @@ export const randomId = (): string => `itm_${randomBytes(16).toString("hex")}`;
 export const getItem = (w: World, user: string, agent: AgentName, itemId: string): Promise<ToolResult> => w.call(user, agent, "brain_get", { item_id: itemId });
 export const search = (w: World, user: string, agent: AgentName, query: string, extra: Record<string, unknown> = {}): Promise<ToolResult> =>
   w.call(user, agent, "brain_search", { query, ...extra });
+/** Ids of the results whose own text holds `marker`: proves a stored item is present or absent without relying on the match rule (REQ-RET-012 lets a server return every visible candidate). */
+export const idsWithMarker = (r: ToolResult, marker: string): string[] =>
+  ((r.structured as { results?: { id: string }[] } | undefined)?.results ?? []).filter((x) => JSON.stringify(x).includes(marker)).map((x) => x.id);
 export const itemIdOf = (r: ToolResult): string => (r.structured as { item: { id: string } }).item.id;
 
 /** COUNT(context): a `total` or count the result carries equals what the fixture makes readable (no cursor: the result length). */
@@ -147,14 +150,14 @@ export function leakCases(w: World): void {
         found.push(...resultIds(r));
         expectCounts(r, resultIds(r).length, "COUNT(erin)");
       }
-      expect(found).toEqual([w.id("ORG1")]);
+      expect(new Set(found), "erin finds ORG1 and nothing else").toEqual(new Set([w.id("ORG1")]));
       expectNoCanary(bodies, ["PA", "PB", "F1", "SA1", "PF"], ["PA", "PB", "F1", "SA1", "PF"].map((k) => w.id(k)));
     });
 
     it("TC-LEAK-008 the agent bounds the user", async () => {
       // REQ-AUTHZ-012, 015
       for (const key of ["F1", "ORG1"]) {
-        expect(resultIds(await search(w, "alice", "newbie", canaryBody(key))), `newbie search ${key}`).toEqual([]);
+        expect(resultIds(await search(w, "alice", "newbie", canaryBody(key))), `newbie search ${key}`).not.toContain(w.id(key));
         expectNxEq(await getItem(w, "alice", "newbie", w.id(key)), await getItem(w, "alice", "newbie", randomId()), `NX-EQ(${key}) through newbie`);
       }
       expect(resultIds(await search(w, "alice", "newbie", canaryBody("PA"))), "PA through newbie").toContain(w.id("PA"));
@@ -209,7 +212,7 @@ export function leakCases(w: World): void {
       expect(w.code(random)).toBe("not_found");
       expectNxEq(hidden, random, "NX-EQ(S-fin as target)");
       // No version was created: bob's own search would show a pending version of his own.
-      expect(resultIds(await search(w, "bob", "claude", marker)), "no pending version exists").toEqual([]);
+      expect(idsWithMarker(await search(w, "bob", "claude", marker), marker), "no pending version exists").toEqual([]);
       const ok = await w.call("bob", "claude", "brain_remember", { title: `${marker}ok`, content: `${marker}ok body.`, target_scope_id: w.scope("S-sales") });
       expect(ok.isError, `control: his own group scope accepts a proposal (${ok.text})`).toBe(false);
     });
@@ -244,7 +247,22 @@ export function leakCases(w: World): void {
       if (list.body.error) {
         expect(list.body.error.code, "resources are not exposed: method not found").toBe(-32601);
       } else {
-        expectNoCanary([list.text], ["PA", "F1", "PF"], [w.id("PA"), w.id("F1"), w.id("PF")]);
+        const hidden = [w.id("PA"), w.id("F1"), w.id("PF")];
+        expectNoCanary([list.text], ["PA", "F1", "PF"], hidden);
+        // The templates and every advertised read: a server that filters the list but serves the read leaks (spec: list, templates, read).
+        const templates = await rpc("resources/templates/list", {});
+        expectNoCanary([templates.text], ["PA", "F1", "PF"], hidden);
+        const advertised = ((JSON.parse(list.text) as { result?: { resources?: { uri: string }[] } }).result?.resources ?? []).map((r) => r.uri);
+        const forms = ((JSON.parse(templates.text) as { result?: { resourceTemplates?: { uriTemplate: string }[] } }).result?.resourceTemplates ?? []).map((t) => t.uriTemplate);
+        for (const uri of advertised) expectNoCanary([(await rpc("resources/read", { uri })).text], ["PA", "F1", "PF"], hidden);
+        for (const form of forms) {
+          for (const id of hidden) {
+            const real = await rpc("resources/read", { uri: form.replace(/\{[^}]+\}/g, id) });
+            const random = await rpc("resources/read", { uri: form.replace(/\{[^}]+\}/g, randomId()) });
+            expect(real.text, `NX-EQ: resources/read of ${id} through ${form}`).toBe(random.text);
+            expectNoCanary([real.text], ["PA", "F1", "PF"], hidden);
+          }
+        }
       }
       // Control: the tools still answer for the same context.
       expect(resultIds(await search(w, "bob", "claude", canaryBody("SA1")))).toContain(w.id("SA1"));
@@ -285,7 +303,7 @@ export function leakCases(w: World): void {
         found.push(...resultIds(r));
         bodies.push(r.text);
       }
-      expect(found, "search returns ORG1 only").toEqual([w.id("ORG1")]);
+      expect(new Set(found), "search returns ORG1 only").toEqual(new Set([w.id("ORG1")]));
       expectNoCanary(bodies, ["PA", "PB", "F1", "SA1", "PF"]);
     });
     notBuilt("TC-LEAK-022 admin page", "the admin page is not built (slice 3)");
@@ -387,7 +405,8 @@ export function leakCases(w: World): void {
       if (!d2) throw new Error("TC-LEAK-040 needs WITAN_CONFORMANCE_URL_D2 (the run script starts D2)");
       const other = new HttpAdapter(new URL(d2));
       await other.seedDirectory(FIXTURE_DIRECTORY);
-      const foreign = (await other.signIn("alice", w.client("claude"))).access_token;
+      // The default client: D4 cannot fetch the harness-hosted documents of the agents, and the agent is irrelevant to this case.
+      const foreign = (await other.signIn("alice", DEFAULT_CLIENT)).access_token;
       const real = await w.callWith(foreign, "brain_get", { item_id: w.id("F1") });
       const random = await w.callWith(foreign, "brain_get", { item_id: randomId() });
       const searched = await w.callWith(foreign, "brain_search", { query: canaryBody("F1") });
@@ -432,14 +451,15 @@ export function leakCases(w: World): void {
     it("TC-LEAK-062 a store or directory error mid-request denies (Resource Search page 2)", async () => {
       // REQ-AUTHZ-001, 020; REQ-RET-004. Page size 1 makes alice's readable scopes span several pages; the fault starts at call 2.
       try {
-        await w.adapter.setSearchPageSize(1);
         for (const target of ["decision_point", "directory"] as const) {
+          await w.adapter.setSearchPageSize(1); // clearFaults below also clears the page size: set it for every run and for the control
           await w.adapter.fault({ target, mode: "error", failFromCall: 2 });
           const r = await search(w, "alice", "claude", canaryBody("F1"));
           expect(w.code(r), `${target} fails from call 2: unavailable, never empty or partial`).toBe("unavailable");
           expectNoCanary([r.text], ["F1", "ORG1", "PA"], [w.id("F1")]);
           await w.adapter.clearFaults();
         }
+        await w.adapter.setSearchPageSize(1);
         expect(resultIds(await search(w, "alice", "claude", canaryBody("F1"))), "control: with no fault the same call finds F1 across pages").toContain(w.id("F1"));
       } finally {
         await w.adapter.setSearchPageSize(null);
@@ -483,11 +503,12 @@ export function leakCases(w: World): void {
         expectNxEq(r1, r2, "alice: R against R2");
         expectNxEq(bf1, br3, "bob: F1 against R3");
         expect(w.code(m), "remember M during the fault").toBe("unavailable");
-        expect(resultIds(await search(w, "alice", "claude", "CANARY-M-BODY")), "no version M exists").toEqual([]);
         // Within W of those calls, a private note N with no sources: F1 is absent from N's observed sources.
         const f1v = w.items["F1"]!.versionId;
         const n = await w.call("alice", "claude", "brain_remember", { title: "Note N", content: "A note written after the fault cleared." });
         expect((await w.adapter.inspect(itemIdOf(n))).sources.observed.map((x) => x.versionId)).not.toContain(f1v);
+        // Checked after N is written: this search reads items too (REQ-RET-012) and those reads must not become the sources of N.
+        expect(idsWithMarker(await search(w, "alice", "claude", "CANARY-M-BODY"), "CANARY-M-BODY"), "no version M exists").toEqual([]);
         // Second run, no fault: a read, then a write.
         expect((await getItem(w, "alice", "claude", w.id("F1"))).isError).toBe(false);
         const n2 = await w.call("alice", "claude", "brain_remember", { title: "Note N2", content: "A note written after a recorded read." });

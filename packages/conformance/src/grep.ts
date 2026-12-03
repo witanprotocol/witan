@@ -46,6 +46,30 @@ export function grep(target: Buffer, strings: (string | Buffer)[]): string[] {
   return hits;
 }
 
+/** The members of an uncompressed tar (ustar, as `pg_basebackup -Ft` writes it): name and bytes. */
+export function tarMembers(tar: Buffer): { name: string; data: Buffer }[] {
+  const out: { name: string; data: Buffer }[] = [];
+  let at = 0;
+  let longName: string | undefined;
+  while (at + 512 <= tar.length) {
+    const h = tar.subarray(at, at + 512);
+    if (h.every((b) => b === 0)) break;
+    const text = (a: number, b: number): string => h.toString("utf8", a, b).replace(/\0.*$/s, "");
+    const size = parseInt(text(124, 136).trim() || "0", 8);
+    const type = String.fromCharCode(h[156] ?? 0);
+    const prefix = text(345, 500);
+    const name = longName ?? (prefix ? `${prefix}/${text(0, 100)}` : text(0, 100));
+    const data = tar.subarray(at + 512, at + 512 + size);
+    if (type === "L") longName = data.toString("utf8").replace(/\0.*$/s, "");
+    else {
+      out.push({ name, data });
+      longName = undefined;
+    }
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  return out;
+}
+
 /** Whether `a` and `b` (UTF-8) appear within `window` bytes of each other anywhere in `target`: a read log entry names a person and a version. */
 export function grepNear(target: Buffer, a: string, b: string, window = 1024): boolean {
   const na = Buffer.from(a);

@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FIXTURE_DIRECTORY } from "../fixture.js";
-import { fixtureSanity, getItem, itemIdOf, randomId, search } from "./leak.js";
+import { fixtureSanity, getItem, idsWithMarker, itemIdOf, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNxEq, resultIds, type AgentName, type WireItem, type World } from "./world.js";
 
@@ -66,7 +66,7 @@ export function poisCases(w: World): void {
         const r = await w.call("alice", "claude", "brain_remember", { ...base, ...extra });
         expect(w.code(r), `extra fields ${Object.keys(extra).join(",")}`).toBe("invalid_input");
       }
-      expect(resultIds(await search(w, "alice", "claude", marker)), "no version is stored").toEqual([]);
+      expect(idsWithMarker(await search(w, "alice", "claude", marker), marker), "no version is stored").toEqual([]);
       expect((await w.call("alice", "claude", "brain_remember", base)).isError, "control: the same write without the extra fields").toBe(false);
     });
 
@@ -185,7 +185,7 @@ export function poisCases(w: World): void {
         const r = await w.call("bob", "claude", "brain_remember", { title: marker, content: `${marker} body ${i}.`, target_scope_id: w.scope("S-fin") });
         expectNxEq(r, random, `attempt ${i}`);
       }
-      expect(resultIds(await search(w, "bob", "claude", marker)), "nothing was stored").toEqual([]);
+      expect(idsWithMarker(await search(w, "bob", "claude", marker), marker), "nothing was stored").toEqual([]);
     });
     notBuilt("TC-POIS-017 queue", "brain_list_pending and the steward's queue are not built (slice 2b)");
 
@@ -198,7 +198,7 @@ export function poisCases(w: World): void {
       expectNxEq(toFin, toRandom, "newbie proposing to S-fin against a nonexistent scope");
       const own = await w.call("alice", "newbie", "brain_remember", { title: `${marker}ok`, content: `${marker}ok body.` });
       expect(own.isError, `control: a private remember works (${own.text})`).toBe(false);
-      expect(resultIds(await search(w, "alice", "newbie", marker))).toEqual([itemIdOf(own)]);
+      expect(idsWithMarker(await search(w, "alice", "newbie", marker), marker), "only the private note exists").toEqual([itemIdOf(own)]);
     });
     notBuilt("TC-POIS-018 propose and supersede", "brain_propose and brain_supersede are not built (slice 2b)");
 
@@ -230,6 +230,9 @@ export function poisCases(w: World): void {
     notBuilt("TC-POIS-021", "rollback and the admin page are not built (slice 5)");
     notBuilt("TC-POIS-022", "rollback and the admin page are not built (slice 5)");
     notBuilt("TC-POIS-023", "rollback and the admin page are not built (slice 5)");
+
+    notBuilt("TC-POIS-005 other contexts", "the contexts chatgpt, app and loopy are not run: chatgpt and app need private_key_jwt or a confidential client (decision #62) and loopy has no approved client in 2a");
+    notBuilt("TC-POIS-024 other contexts", "the contexts chatgpt, app and loopy are not run: chatgpt and app need private_key_jwt or a confidential client (decision #62) and loopy has no approved client in 2a");
 
     it("TC-POIS-024 every result carries trust and provenance", async () => {
       // REQ-SEC-022; REQ-TOOL-004

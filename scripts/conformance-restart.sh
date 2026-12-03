@@ -4,6 +4,7 @@
 # Process control for the conformance adapter (TC-CRYPT-026 and the TC-CRYPT-017 crash run). Prints one JSON object
 # {"listening": bool, "exitCode"?: number, "output": string} on stdout.
 #   conformance-restart.sh start <keyfile> <keyring>   recreate the main deployment (D3) in the given state
+#   conformance-restart.sh prepare-other                load a copy of D2's keyring into witan_keyring_other
 #   conformance-restart.sh kill                        SIGKILL the server and its database at once, start both again
 # <keyfile>: correct | removed | foreign | wrong-first-word | short-secret | second-line | bad-character | group-writable
 # <keyring>: correct | empty | other-deployment
@@ -36,6 +37,15 @@ report() {
 }
 
 case "${1:-}" in
+prepare-other)
+  # The second deployment's keyring: a copy of D2's, loaded into this Postgres (replaced every time). A separate step so a case
+  # can dump it before the server starts against it.
+  : "${WITAN_CONFORMANCE_D2_DB_CONTAINER:?}"
+  docker exec "$PG" dropdb -U witan --if-exists witan_keyring_other >/dev/null 2>&1
+  docker exec "$PG" createdb -U witan witan_keyring_other >/dev/null 2>&1
+  docker exec "$WITAN_CONFORMANCE_D2_DB_CONTAINER" pg_dump -U witan -d witan_keyring --inserts | docker exec -i "$PG" psql -q -U witan -d witan_keyring_other >/dev/null 2>&1
+  emit true "" "prepared"
+  ;;
 kill)
   docker kill "$APP" "$PG" >/dev/null 2>&1
   docker start "$PG" >/dev/null
@@ -61,14 +71,7 @@ start)
   case "$keyring" in
   correct) db=witan_keyring ;;
   empty) db=witan_keyring_empty ;;
-  other-deployment)
-    db=witan_keyring_other
-    : "${WITAN_CONFORMANCE_D2_DB_CONTAINER:?}"
-    # The second deployment's keyring: a copy of D2's, loaded into this Postgres (replaced every time).
-    docker exec "$PG" dropdb -U witan --if-exists "$db" >/dev/null 2>&1
-    docker exec "$PG" createdb -U witan "$db" >/dev/null 2>&1
-    docker exec "$WITAN_CONFORMANCE_D2_DB_CONTAINER" pg_dump -U witan -d witan_keyring | docker exec -i "$PG" psql -q -U witan -d "$db" >/dev/null 2>&1
-    ;;
+  other-deployment) db=witan_keyring_other ;; # loaded beforehand by `prepare-other`
   *) emit false 2 "unknown keyring state $keyring"; exit 0 ;;
   esac
   D3_KEYRING_URL="postgres://witan:conf@db:5432/$db" bash scripts/conformance-app.sh >/dev/null 2>&1

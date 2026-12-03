@@ -74,7 +74,11 @@ export interface Fault {
    */
   mode: "error" | "timeout" | "http_500" | "respond";
   response?: unknown;
-  /** Succeed for calls before this one, fail from it on (1 = from the first call). Decision point and directory only. */
+  /**
+   * Succeed for calls before this one, fail from it on (1 = from the first call). Decision point and directory only.
+   * Server assumption (I6b): the count is of Resource Search calls (the page requests of one `brain_search`) only, not of the
+   * context check or the item evaluations, so `failFromCall: 2` lands on page 2 (TC-LEAK-062).
+   */
   failFromCall?: number;
   /**
    * `item_evaluations`: apply the fault only to Access Evaluations that name an item, so the context check before the
@@ -130,6 +134,19 @@ export interface RestartResult {
   output: string;
 }
 
+/**
+ * Server assumptions the slice 2a cases make beyond the method contracts below (I6). The server must meet each, or say which it cannot:
+ *  1. Item and version IDs are `<prefix>_<lowercase Crockford base32>` with at least 25 random characters (TC-LEAK-025 accepts lowercase only).
+ *  2. `setClock` moves every timer (see its doc); `failFromCall` counts Resource Search calls only (see `Fault`).
+ *  3. Item database: `pg_dump` of database `witan` with the `search` and `readlog` schemas separate; sealed rows are in a table named `item_versions`
+ *     (TC-CRYPT-026 compares its INSERT lines); the keyring is the database `witan_keyring` with an org key table named `org_keys` or `org_key`
+ *     and a `key_log` table; migration tracking tables are named `*migration*`.
+ *  4. `witan_keyring_empty` (migrated or not, no org key) and `witan_keyring_other` (a copy of D2's keyring) exist; the server refuses to start,
+ *     or answers every route with an error and no item data, against either, and writes no org key into the empty one.
+ *  5. Key file: `/run/secrets/witan_kek` (mode 0444 in the run), `WITAN_KEYRING_DATABASE_URL`; D5 and D6 are started from the same image with their own databases.
+ *  6. `inspect` returns `fields.org_id`, `stores.read_log_entries` (0 after expiry), `sources.observed` and `sources.declared` with `versionId`.
+ *  7. A refused start prints the check that failed and the key file path, never a byte of the file (REQ-CRYPT-119 item 6).
+ */
 export interface ServerAdapter {
   baseUrl: URL;
   seedDirectory(f: DirectoryFixture): Promise<void>;
@@ -146,6 +163,11 @@ export interface ServerAdapter {
   approve(cookie: string, consent: Response, decision?: "approve" | "deny"): Promise<Response>;
   tokenRequest(params: Record<string, string>): Promise<Response>;
   request(path: string, init?: RequestInit): Promise<Response>;
+  /**
+   * Server assumption (I6a): the server's clock is the one the key refresh, the read log window, token expiry and cache bounds
+   * use, and moving it forward makes every timer that falls due run on the next request (or within seconds), not after real time
+   * has passed. Cases jump the clock and then call a tool once; a refresh driven by a real-time timer would fail them.
+   */
   setClock(at: Date): Promise<void>;
   /** Single changes (the seam routes): each touches one thing and leaves the rest of the directory alone. */
   addUser(u: FixtureUser): Promise<void>;
@@ -197,6 +219,14 @@ export interface ServerAdapter {
   setReadLogWindow(seconds: number): Promise<void>;
   /** Raw dumps of the stores by the database's own tools, run by the adapter against the run's database container. `extraKeyrings` also dumps the databases `witan_keyring_empty` and `witan_keyring_other` the run script prepares. */
   dumps(opts?: { physical?: boolean; extraKeyrings?: boolean }): Promise<StoreDumps>;
+  /**
+   * Paths (as `pg_relation_filepath` prints them, for example `base/16384/24577`) of every relation of the `readlog` schema in the
+   * item database, its partitions, indexes and TOAST tables. Run by the adapter with `psql` in the database container. Segments
+   * of a relation are `<path>.1`, `<path>.2`, and so on.
+   */
+  readLogFiles(): Promise<string[]>;
+  /** Loads a copy of the second deployment's keyring into the database `witan_keyring_other` (`conformance-restart.sh prepare-other`); call it before taking the dump the case compares against. */
+  prepareOtherKeyring(): Promise<void>;
   /** `POST /__test/tamper` with the Tamper (204): changes storage bypassing the server. */
   tamper(t: Tamper): Promise<void>;
   /** Marks now, for `logs`. */
@@ -550,6 +580,20 @@ export class HttpAdapter implements ServerAdapter {
     }
     if (opts.physical) out.physical = await exec(["pg_basebackup", "-U", "witan", "-D", "-", "-Ft", "-X", "fetch", "-c", "fast"]);
     return out;
+  }
+  async readLogFiles(): Promise<string[]> {
+    const db = this.container("WITAN_CONFORMANCE_DB_CONTAINER");
+    const sql =
+      "SELECT pg_relation_filepath(c.oid) FROM pg_class c WHERE c.relnamespace = 'readlog'::regnamespace AND c.relkind IN ('r','i','t','m','p') " +
+      "UNION SELECT pg_relation_filepath(t.oid) FROM pg_class c JOIN pg_class t ON t.oid = c.reltoastrelid WHERE c.relnamespace = 'readlog'::regnamespace " +
+      "UNION SELECT pg_relation_filepath(i.indexrelid) FROM pg_class c JOIN pg_index i ON i.indrelid = c.reltoastrelid WHERE c.relnamespace = 'readlog'::regnamespace";
+    const { stdout } = await run("docker", ["exec", db, "psql", "-U", "witan", "-d", "witan", "-At", "-c", sql], { maxBuffer: 16 * 1024 * 1024 });
+    return stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+  }
+  async prepareOtherKeyring(): Promise<void> {
+    const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
+    if (!root) throw new Error("prepareOtherKeyring needs WITAN_CONFORMANCE_REPO_ROOT (the conformance run script sets it)");
+    await run("bash", [`${root}/scripts/conformance-restart.sh`, "prepare-other"], { maxBuffer: 64 * 1024 * 1024 });
   }
   async markLogs(): Promise<LogMark> {
     return new Date().toISOString();

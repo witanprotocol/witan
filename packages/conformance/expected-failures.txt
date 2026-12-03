@@ -3,6 +3,8 @@
 # <id><TAB><full test name><TAB><reason>. The conformance run fails when a listed case was not recorded, ended anything
 # but todo, or is not listed here, and when an id does not match the id pattern. When the requirement is built, replace
 # the notBuilt call with a real case and remove its line here.
+REQ-TOOL-001	TC-AUTH items and tools REQ-TOOL-001 [not built yet: the other five tools of the eight (brain_propose, brain_supersede, brain_withdraw, brain_reject, brain_list_pending) are not built (slice 2b); the smoke test lists three]	the other five tools of the eight (brain_propose, brain_supersede, brain_withdraw, brain_reject, brain_list_pending) are not built (slice 2b); the smoke test lists three
+REQ-TOOL-014	TC-AUTH items and tools REQ-TOOL-014 [not built yet: rate limiting is not built; the throttling ticket in BP-16 follow-ups builds it]	rate limiting is not built; the throttling ticket in BP-16 follow-ups builds it
 TC-AUTH-010 entra	TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 entra [not built yet: Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in]	Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in
 TC-AUTH-011 admin revoke	TC-AUTH items and tools TC-AUTH-011 admin revoke [not built yet: the admin page's revoke action is not built (slice 3); the case revokes through the seam]	the admin page's revoke action is not built (slice 3); the case revokes through the seam
 TC-AUTH-013 admin page	TC-AUTH items and tools TC-AUTH-013 admin page [not built yet: dave seeing the new agent on the admin page is not built (slice 3)]	dave seeing the new agent on the admin page is not built (slice 3)
@@ -74,6 +76,7 @@ TC-LEAK-074 superseded	TC-LEAK TC-LEAK-074 superseded [not built yet: brain_supe
 TC-LEAK-079	TC-LEAK TC-LEAK-079 [not built yet: rate limiting is not built (REQ-TOOL-014); the throttling ticket in BP-16 follow-ups builds it]	rate limiting is not built (REQ-TOOL-014); the throttling ticket in BP-16 follow-ups builds it
 TC-POIS-002 queue	TC-POIS TC-POIS-002 queue [not built yet: brain_list_pending and the steward's queue are not built (slice 2b)]	brain_list_pending and the steward's queue are not built (slice 2b)
 TC-POIS-003	TC-POIS TC-POIS-003 [not built yet: brain_approve is not built (REQ-TOOL-001, slice 2b)]	brain_approve is not built (REQ-TOOL-001, slice 2b)
+TC-POIS-005 other contexts	TC-POIS TC-POIS-005 other contexts [not built yet: the contexts chatgpt, app and loopy are not run: chatgpt and app need private_key_jwt or a confidential client (decision #62) and loopy has no approved client in 2a]	the contexts chatgpt, app and loopy are not run: chatgpt and app need private_key_jwt or a confidential client (decision #62) and loopy has no approved client in 2a
 TC-POIS-007 confirm	TC-POIS TC-POIS-007 confirm [not built yet: the approval page is not built (slice 2b)]	the approval page is not built (slice 2b)
 TC-POIS-008	TC-POIS TC-POIS-008 [not built yet: the approval page and confirmation links are not built (slice 2b)]	the approval page and confirmation links are not built (slice 2b)
 TC-POIS-009	TC-POIS TC-POIS-009 [not built yet: the approval page and confirmation links are not built (slice 2b)]	the approval page and confirmation links are not built (slice 2b)
@@ -90,6 +93,7 @@ TC-POIS-020	TC-POIS TC-POIS-020 [not built yet: rollback and the admin page are 
 TC-POIS-021	TC-POIS TC-POIS-021 [not built yet: rollback and the admin page are not built (slice 5)]	rollback and the admin page are not built (slice 5)
 TC-POIS-022	TC-POIS TC-POIS-022 [not built yet: rollback and the admin page are not built (slice 5)]	rollback and the admin page are not built (slice 5)
 TC-POIS-023	TC-POIS TC-POIS-023 [not built yet: rollback and the admin page are not built (slice 5)]	rollback and the admin page are not built (slice 5)
+TC-POIS-024 other contexts	TC-POIS TC-POIS-024 other contexts [not built yet: the contexts chatgpt, app and loopy are not run: chatgpt and app need private_key_jwt or a confidential client (decision #62) and loopy has no approved client in 2a]	the contexts chatgpt, app and loopy are not run: chatgpt and app need private_key_jwt or a confidential client (decision #62) and loopy has no approved client in 2a
 TC-POIS-025	TC-POIS TC-POIS-025 [not built yet: brain_reject is not built (REQ-TOOL-001, slice 2b)]	brain_reject is not built (REQ-TOOL-001, slice 2b)
 TC-POIS-026	TC-POIS TC-POIS-026 [not built yet: the approval page is not built (slice 2b)]	the approval page is not built (slice 2b)
 TC-POIS-027	TC-POIS TC-POIS-027 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]	the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)

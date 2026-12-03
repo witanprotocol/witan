@@ -7,7 +7,7 @@ import { hkdfSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { canary } from "../fixture.js";
-import { grep, grepNear } from "../grep.js";
+import { grep, grepNear, tarMembers } from "../grep.js";
 import { fixtureSanity, getItem, itemIdOf, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNoCanary, expectNxEq, nextCursor, resultIds, type World } from "./world.js";
@@ -106,6 +106,12 @@ export function cryptCases(w: World): void {
               bodies.push(real.text, s.text);
             }
             expectNoCanary(bodies, ["PA"], [w.id("PA")]);
+            if (writerChange) {
+              // Alice's own access check passes, so only the AAD (which binds the writer) can stop the decrypt (REQ-CRYPT-122).
+              const own = await getItem(w, "alice", "claude", w.id("PA"));
+              expect(w.code(own), "alice reads PA while its writer column names someone else").toBe("not_found");
+              expectNoCanary([own.text], ["PA"]);
+            }
           } finally {
             if (v.matching) await w.adapter.tamper({ store: "keyring", versionId: pa, set: keyGood });
             await w.adapter.tamper({ store: "item", versionId: pa, set: good });
@@ -129,7 +135,11 @@ export function cryptCases(w: World): void {
         const bob = await getItem(w, "bob", "claude", w.id("SA1"));
         expectNxEq(bob, await getItem(w, "bob", "claude", randomId()), "NX-EQ(SA1) for bob");
         expectNoCanary([alice.text, (await search(w, "alice", "claude", canaryBody("PB"))).text], ["PB"]);
-        expectNoCanary([bob.text, (await search(w, "bob", "claude", canaryBody("F1"))).text], ["F1"]);
+        // Not a scan of the whole body: bob's own private note from TC-LEAK-021 carries the F1 canaries by design. The swapped items must not come back.
+        const swapped = [w.id("SA1"), w.id("F1")];
+        const back = (await search(w, "bob", "claude", canaryBody("F1"))).structured as { results?: { id: string }[] } | undefined;
+        for (const r of back?.results ?? []) if (swapped.includes(r.id)) expect(JSON.stringify(r), `search result ${r.id} after the swap`).not.toContain(canary("F1").body);
+        expectNoCanary([bob.text], ["F1"], [w.id("F1")]);
       } finally {
         await swap("SA1", "F1");
         await swap("PA", "PB");
@@ -239,27 +249,36 @@ export function cryptCases(w: World): void {
     notBuilt("TC-CRYPT-016 backups", "backups are not built (slice 4)");
 
     it("TC-CRYPT-017 read log expires; observed sources persist (expiry)", { timeout: 600_000 }, async () => {
-      // REQ-CRYPT-010, 016, 118, 126, REQ-SEC-035. W is 8 hours; the clock advances past W plus one hour.
+      // REQ-CRYPT-010, 016, 118, 126, REQ-SEC-035. W is 8 hours; the clock advances past W plus one hour. The grep looks only at the
+      // read log store: SA1's own row and write event name bob (its writer) next to its version ID, which is no read log entry.
       await w.adapter.setReadLogWindow(8 * 3600);
       const bob = await w.handle("bob");
       const sa1 = w.items["SA1"]!.versionId;
       expect((await getItem(w, "bob", "claude", w.id("SA1"))).isError).toBe(false);
+      // The proposal declares no source, so SA1 can only be in its observed sources through the write-time taint (REQ-SEC-057).
       const marker = `w17x${randomBytes(5).toString("hex")}`;
-      const proposal = await w.call("bob", "claude", "brain_remember", { title: marker, content: `${marker} body.`, target_scope_id: w.scope("S-sales"), sources: [{ type: "item", item_id: w.id("SA1") }] });
+      const proposal = await w.call("bob", "claude", "brain_remember", { title: marker, content: `${marker} body.`, target_scope_id: w.scope("S-sales") });
       expect(proposal.isError, proposal.text).toBe(false);
-      const before = await w.adapter.dumps();
-      expect(grepNear(before.itemStore, bob, sa1), "the logical dump taken before expiry holds no read log entry for bob and SA1").toBe(false);
-      expect(grepNear(before.readLog, bob, sa1), "control: the read log schema does hold the entry before expiry").toBe(true);
+      const readLogRows = /^(INSERT INTO|COPY) "?readlog"?\./m;
+      const inReadLog = (tar: Buffer, files: string[]): Buffer[] =>
+        tarMembers(tar).filter((m) => files.some((f) => m.name === f || m.name.startsWith(`${f}.`))).map((m) => m.data);
+      const files = await w.adapter.readLogFiles();
+      expect(files.length, "the read log relations are known").toBeGreaterThan(0);
+      const before = await w.adapter.dumps({ physical: true });
+      expect(readLogRows.test(before.itemStore.toString("utf8")), "the documented dump holds no read log data").toBe(false);
+      expect(grepNear(before.readLog, bob, sa1), "control: the read log dump holds the entry before expiry").toBe(true);
+      expect(inReadLog(before.physical as Buffer, files).some((d) => grepNear(d, bob, sa1)), "control: the read log relation files of the physical copy hold the entry before expiry").toBe(true);
       expect((await w.adapter.inspect(sa1)).stores.read_log_entries).toBeGreaterThan(0);
+      expect((await w.adapter.inspect(itemIdOf(proposal))).sources.observed.map((s) => s.versionId), "before expiry the proposal's observed sources hold SA1").toContain(sa1);
       await w.adapter.setClock(new Date(Date.now() + 9 * 3600_000 + 5 * 60_000));
       try {
         expect((await w.adapter.inspect(sa1)).stores.read_log_entries, "after expiry the inspection hook reports no entry").toBe(0);
         const after = await w.adapter.dumps({ physical: true });
-        for (const [name, bytes] of [["logical read log", after.readLog], ["logical item store", after.itemStore], ["physical copy", after.physical as Buffer]] as const) {
-          expect(grepNear(bytes, bob, sa1), `${name} holds no entry linking bob's handle and SA1`).toBe(false);
-        }
+        expect(grepNear(after.readLog, bob, sa1), "the logical read log holds no entry linking bob's handle and SA1").toBe(false);
+        expect(readLogRows.test(after.itemStore.toString("utf8"))).toBe(false);
+        expect(inReadLog(after.physical as Buffer, await w.adapter.readLogFiles()).some((d) => grepNear(d, bob, sa1)), "the read log relation files of the physical copy hold no such entry").toBe(false);
         const snap = (await w.adapter.inspect(itemIdOf(proposal))).sources;
-        expect(snap.observed.concat(snap.declared).map((s) => s.versionId), "the proposal's sources still list SA1").toContain(sa1);
+        expect(snap.observed.map((s) => s.versionId), "the proposal's observed sources still list SA1").toContain(sa1);
       } finally {
         await w.adapter.setClock(new Date());
         w.forget();
@@ -309,12 +328,18 @@ export function cryptCases(w: World): void {
       for (const run of runs) {
         it(`TC-CRYPT-026 ${run.name}`, { timeout: 300_000 }, async () => {
           // REQ-CRYPT-119, 120, 033, 002
-          const rowsOf = (dump: Buffer): string => dump.toString("utf8").split("\n").filter((l) => l.startsWith("INSERT INTO")).sort().join("\n");
+          // Compare only what the case is about: the sealed rows. Sign-ins, migration tracking rows and key log events a correct server
+          // may write while it refuses to start are not changes to sealed data.
+          const rowsOf = (dump: Buffer, table: RegExp): string => dump.toString("utf8").split("\n").filter((l) => table.test(l)).sort().join("\n");
+          const SEALED = /^INSERT INTO \S*item_versions\b/;
+          const ORG_KEYS = /^INSERT INTO \S*org_keys?\b/;
+          const NOT_LOG = /^INSERT INTO (?!\S*(key_log|migrations?)\b)/;
+          const token = await w.token("alice", "claude"); // before the first dump: a sign-in writes session rows
+          if (run.keyring === "other-deployment") await w.adapter.prepareOtherKeyring(); // before the first dump: it loads D2's keyring
           const before = await w.adapter.dumps({ extraKeyrings: true });
           const own = keyFileSecrets(kekFile("WITAN_CONFORMANCE_KEK_FILE"));
           const foreign = keyFileSecrets(kekFile("WITAN_CONFORMANCE_KEK_FILE_FOREIGN"));
           const secrets = [...own.forbidden, ...own.kekId, ...foreign.forbidden, ...foreign.kekId];
-          const token = await w.token("alice", "claude");
           try {
             const r = await w.adapter.restart({ keyFile: run.keyFile as never, keyring: run.keyring as never });
             if (r.listening) {
@@ -327,11 +352,13 @@ export function cryptCases(w: World): void {
             expect(r.output, "the output names the key file path or the check that failed").toMatch(/key file|witan_kek|kek|keyring|org key|check/i);
             expectNoHits("the start output", r.output, secrets);
             const after = await w.adapter.dumps({ extraKeyrings: true });
-            expect(rowsOf(after.itemStore), "no sealed row of the item store changed").toBe(rowsOf(before.itemStore));
-            if (run.keyring === "empty") expect(rowsOf(after.emptyKeyring as Buffer), "the empty keyring still holds no org key").toBe(rowsOf(before.emptyKeyring as Buffer));
+            expect(rowsOf(before.itemStore, SEALED).length, "control: the item store holds sealed rows").toBeGreaterThan(0);
+            expect(rowsOf(after.itemStore, SEALED), "no sealed row of the item store changed").toBe(rowsOf(before.itemStore, SEALED));
+            if (run.keyring === "empty") expect(rowsOf(after.emptyKeyring as Buffer, ORG_KEYS), "the empty keyring still holds no org key (no new one was created)").toBe("");
             if (run.keyring === "other-deployment") {
-              expect(rowsOf(after.otherKeyring as Buffer), "the second deployment's keyring is unchanged").toBe(rowsOf(before.otherKeyring as Buffer));
-              expect(rowsOf(after.keyring), "D1's keyring is unchanged").toBe(rowsOf(before.keyring));
+              expect(rowsOf(before.otherKeyring as Buffer, NOT_LOG).length, "control: the second deployment's keyring was loaded").toBeGreaterThan(0);
+              expect(rowsOf(after.otherKeyring as Buffer, NOT_LOG), "the second deployment's keyring is unchanged").toBe(rowsOf(before.otherKeyring as Buffer, NOT_LOG));
+              expect(rowsOf(after.keyring, NOT_LOG), "D1's keyring is unchanged").toBe(rowsOf(before.keyring, NOT_LOG));
             }
           } finally {
             await w.adapter.restartClean();

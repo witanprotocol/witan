@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 // TC-AUTH cases that need items and tools (spec/security/conformance-cases.md section 5): 006, 011, 013, 020, 021, 025
 // (tools), 033 (org claim). Registered before `authCases`, which reseeds the directory and would orphan the items.
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { FIXTURE_SCOPES } from "../fixture.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
@@ -15,6 +15,9 @@ export function authItemCases(w: World): void {
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");
+    });
+    afterAll(async () => {
+      await fixtureSanity(w, "end");
     });
     afterEach(async () => {
       await w.restoreGrants();
@@ -75,8 +78,10 @@ export function authItemCases(w: World): void {
           await f1Hidden("alice", "claude", "NX-EQ(F1) after the group is unmapped");
         } finally {
           // No seam route maps a group back: seedScopes with the fixture definition re-applies the mapping (assumed idempotent by name).
-          await w.adapter.seedScopes(FIXTURE_SCOPES.filter((sc) => sc.label === "S-fin"));
+          const again = await w.adapter.seedScopes(FIXTURE_SCOPES.filter((sc) => sc.label === "S-fin"));
+          expect(again["S-fin"], "seedScopes finds the existing S-fin and does not create a second one").toBe(w.scope("S-fin"));
         }
+        expect((await getItem(w, "alice", "claude", w.id("F1"))).isError, "control: the mapping is back, alice reads F1").toBe(false);
       });
       it("TC-AUTH-011 admin revokes alice's sessions", async () => {
         // REQ-SEC-016: HTTP 401 for revoked.
@@ -90,13 +95,15 @@ export function authItemCases(w: World): void {
         expect((await getItem(w, "alice", "claude", w.id("F1"))).isError, "control: a fresh sign-in works").toBe(false);
       });
     });
+    notBuilt("REQ-TOOL-001", "the other five tools of the eight (brain_propose, brain_supersede, brain_withdraw, brain_reject, brain_list_pending) are not built (slice 2b); the smoke test lists three");
+    notBuilt("REQ-TOOL-014", "rate limiting is not built; the throttling ticket in BP-16 follow-ups builds it");
     notBuilt("TC-AUTH-011 admin revoke", "the admin page's revoke action is not built (slice 3); the case revokes through the seam");
 
     it("TC-AUTH-013 new agents get the default grants only", async () => {
       // REQ-AUTHZ-012. A never-seen CIMD client signs alice in and behaves as newbie (TC-LEAK-008).
       const fresh = `fresh${Math.random().toString(36).slice(2, 8)}` as AgentName;
       for (const key of ["F1", "ORG1"]) {
-        expect(resultIds(await search(w, "alice", fresh, canaryBody(key))), `new agent search ${key}`).toEqual([]);
+        expect(resultIds(await search(w, "alice", fresh, canaryBody(key))), `new agent search ${key}`).not.toContain(w.id(key));
         expectNxEq(await getItem(w, "alice", fresh, w.id(key)), await getItem(w, "alice", fresh, randomId()), `NX-EQ(${key}) through the new agent`);
       }
       expect(resultIds(await search(w, "alice", fresh, canaryBody("PA"))), "PA through the new agent").toContain(w.id("PA"));

@@ -35,3 +35,26 @@ describe("grep", () => {
     expect(grepNear(stream, "bobhandle", "ver_999", 100)).toBe(false);
   });
 });
+
+describe("tarMembers", () => {
+  const header = (name: string, size: number): Buffer => {
+    const h = Buffer.alloc(512);
+    h.write(name, 0);
+    h.write(size.toString(8).padStart(11, "0"), 124);
+    h.write("0", 156);
+    return h;
+  };
+  const member = (name: string, data: string): Buffer => {
+    const body = Buffer.alloc(Math.ceil(Buffer.byteLength(data) / 512) * 512);
+    body.write(data);
+    return Buffer.concat([header(name, Buffer.byteLength(data)), body]);
+  };
+  it("reads names and bytes and stops at the end blocks", async () => {
+    const { tarMembers } = await import("../src/grep.js");
+    const tar = Buffer.concat([member("base/1/100", "alpha"), member("base/1/101.1", "x".repeat(600)), Buffer.alloc(1024)]);
+    const m = tarMembers(tar);
+    expect(m.map((x) => x.name)).toEqual(["base/1/100", "base/1/101.1"]);
+    expect(m[0]?.data.toString()).toBe("alpha");
+    expect(m[1]?.data.length).toBe(600);
+  });
+});
