@@ -28,6 +28,7 @@ async function main(): Promise<void> {
     wrapEmbedder: wrapEmbedder(faults),
     wrapProvider: wrapProvider(faults),
     wrapHealth: wrapHealth(faults),
+    notice: "Test build: this server has test-only routes and is not for production use.",
   });
   const hookToken = env["WITAN_TEST_HOOK_TOKEN"];
   // The seam's own connections, as the owner role (the test build only): the item store, to seed and inspect, and the keyring, whose `key_log` the

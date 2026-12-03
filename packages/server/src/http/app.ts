@@ -37,6 +37,8 @@ export interface AppDeps {
   cimd?: CimdDeps;
   /** The three tools. Without it /mcp serves an empty tool list (the slice 1 tests of the OAuth layer). */
   tools?: ToolDeps;
+  /** A line the sign-in page shows above the form (the test build says there that it is a test build). */
+  notice?: string;
 }
 
 /** Postgres connection-level failures: the request cannot be answered, so 503 and no body content. */
@@ -89,7 +91,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       );
     });
     void app.register(async (scope) => {
-      registerSignin(scope, { cfg, directory, sessions });
+      registerSignin(scope, { cfg, directory, sessions, ...(deps.notice ? { notice: deps.notice } : {}) });
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });

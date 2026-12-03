@@ -77,6 +77,8 @@ export async function createServer(
     wrapEmbedder?: (e: Embedder) => Embedder;
     wrapProvider?: (p: KeyProvider) => KeyProvider;
     wrapHealth?: <H extends { projection?: () => boolean | Promise<boolean> }>(h: H) => H;
+    /** The sign-in page's line saying this is a test build. */
+    notice?: string;
   } = {},
 ): Promise<Server> {
   const cfg = loadConfig(env);
@@ -163,6 +165,7 @@ export async function createServer(
     sessions,
     tools,
     ...(extra.cimd ? { cimd: extra.cimd } : {}),
+    ...(extra.notice ? { notice: extra.notice } : {}),
   });
   // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.
   const timer = setInterval(() => void keys.tick().catch(() => undefined), 30_000);

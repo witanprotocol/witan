@@ -22,6 +22,7 @@ label { display: block; margin-top: 1rem; }
 input[type=text], input[type=password] { width: 100%; box-sizing: border-box; padding: .6rem; font: inherit; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
 button { margin-top: 1.25rem; padding: .6rem 1.2rem; font: inherit; border: 0; border-radius: 6px; background: var(--accent); color: var(--bg); cursor: pointer; }
 .error { color: var(--err); }
+.notice { padding: .5rem .75rem; border: 1px solid var(--err); border-radius: 6px; }
 .muted { color: var(--muted); }
 </style>
 </head>

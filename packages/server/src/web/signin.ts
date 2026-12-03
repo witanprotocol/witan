@@ -42,9 +42,9 @@ export function csrfOk(req: FastifyRequest): boolean {
   return sameToken(req.cookies[CSRF_COOKIE], body["csrf"]);
 }
 
-function form(csrf: string, returnTo: string, error?: string): string {
+function form(csrf: string, returnTo: string, error?: string, notice?: string): string {
   return `<h1>Sign in to Witan</h1>
-${error ? `<p class="error" role="alert">${esc(error)}</p>` : ""}
+${notice ? `<p class="notice" role="note">${esc(notice)}</p>\n` : ""}${error ? `<p class="error" role="alert">${esc(error)}</p>` : ""}
 <form method="post" action="/signin" autocomplete="on">
 <input type="hidden" name="csrf" value="${esc(csrf)}">
 <input type="hidden" name="return_to" value="${esc(returnTo)}">
@@ -64,15 +64,17 @@ export interface SigninDeps {
   cfg: Config;
   directory: Directory;
   sessions: Sessions;
+  /** A line shown above the form. Only the test build sets it, to say that it is a test build. */
+  notice?: string;
 }
 
 export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
-  const { cfg, directory, sessions } = deps;
+  const { cfg, directory, sessions, notice } = deps;
 
   app.get("/signin", async (req, reply) => {
     const q = req.query as Record<string, unknown>;
     const returnTo = safeReturnTo(q["return_to"], cfg.publicBaseUrl);
-    return sendHtml(reply, 200, page("Sign in", form(issueCsrf(reply), returnTo)));
+    return sendHtml(reply, 200, page("Sign in", form(issueCsrf(reply), returnTo, undefined, notice)));
   });
 
   app.post("/signin", async (req, reply) => {
@@ -83,7 +85,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const password = typeof body["password"] === "string" ? body["password"] : "";
     const handle = username && password ? await directory.authenticate(username, password) : null;
     if (!handle) {
-      return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.")));
+      return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.", notice)));
     }
     const session = await sessions.createPageSession(handle, {});
     reply.clearCookie(CSRF_COOKIE, { path: "/", secure: true });
