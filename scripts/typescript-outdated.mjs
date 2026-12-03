@@ -25,6 +25,21 @@ export function findBehind(entries, latestOf) {
   return behind;
 }
 
+/** The TS 6 compiler that really runs is the wrapper's floating "@typescript/old": typescript@^6, fixed only by the lockfile. */
+export function lockedOldVersion(lockText) {
+  const m = /'@typescript\/old': typescript@(\d+\.\d+\.\d+)/.exec(lockText);
+  if (!m) throw new Error("no resolved @typescript/old in pnpm-lock.yaml");
+  return m[1];
+}
+
+/** versionsJson is the output of `npm view "typescript@^6" version --json`: a string, or an array in ascending order. */
+export function findOldBehind(lockText, versionsJson) {
+  const parsed = JSON.parse(versionsJson);
+  const latest = [parsed].flat().at(-1);
+  const pinned = lockedOldVersion(lockText);
+  return latest === pinned ? [] : [{ entry: "TS 6 compiler (lockfile)", package: "typescript@^6", pinned, latest }];
+}
+
 export function renderBody(behind) {
   const rows = behind.map((b) => `| \`${b.entry}\` | \`${b.package}\` | ${b.pinned} | ${b.latest} |`);
   return [
@@ -53,6 +68,10 @@ const npmLatest = (pkg) => execFileSync("npm", ["view", pkg, "version"], { encod
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = fileURLToPath(new URL("..", import.meta.url));
-  const behind = findBehind(readEntries(root), npmLatest);
+  const sixes = execFileSync("npm", ["view", "typescript@^6", "version", "--json"], { encoding: "utf8" });
+  const behind = [
+    ...findBehind(readEntries(root), npmLatest),
+    ...findOldBehind(readFileSync(`${root}/pnpm-lock.yaml`, "utf8"), sixes),
+  ];
   console.log(JSON.stringify({ behind, body: renderBody(behind) }));
 }

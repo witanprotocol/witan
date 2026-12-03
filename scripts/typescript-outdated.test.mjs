@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { URL } from "node:url";
-import { findBehind, parsePin, readEntries, renderBody } from "./typescript-outdated.mjs";
+import { findBehind, findOldBehind, lockedOldVersion, parsePin, readEntries, renderBody } from "./typescript-outdated.mjs";
 
 const latest = (pkg) => ({ "@typescript/typescript6": "6.0.2", typescript: "7.0.2" })[pkg];
 
@@ -40,4 +40,24 @@ test("the repository's own manifests parse", () => {
   const entries = readEntries(new URL("..", import.meta.url).pathname);
   assert.equal(entries.length, 3);
   findBehind(entries, () => "0.0.0");
+});
+
+const lock = "  '@typescript/typescript6@6.0.2':\n    dependencies:\n      '@typescript/old': typescript@6.0.3\n";
+
+test("the resolved TS 6 compiler is compared with the highest 6.x", () => {
+  assert.equal(lockedOldVersion(lock), "6.0.3");
+  assert.deepEqual(findOldBehind(lock, '["6.0.2","6.0.3"]'), []);
+  assert.deepEqual(findOldBehind(lock, '"6.0.3"'), []);
+  const behind = findOldBehind(lock, '["6.0.3","6.0.4"]');
+  assert.deepEqual(behind.map((b) => [b.pinned, b.latest]), [["6.0.3", "6.0.4"]]);
+});
+
+test("a lockfile without the resolved compiler is an error, not a pass", () => {
+  assert.throws(() => findOldBehind("lockfileVersion: 9\n", '["6.0.3"]'), /no resolved @typescript\/old/);
+});
+
+test("the repository's own lockfile resolves a TS 6 compiler", async () => {
+  const { readFileSync } = await import("node:fs");
+  const text = readFileSync(new URL("../pnpm-lock.yaml", import.meta.url), "utf8");
+  assert.match(lockedOldVersion(text), /^6\.\d+\.\d+$/);
 });
