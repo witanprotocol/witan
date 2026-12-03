@@ -31,6 +31,41 @@ export function restorePauseCases(adapter: ServerAdapter, w: World): void {
       expect(r.isError, `the first brain_remember succeeds (${r.text.slice(0, 200)})`).toBe(false);
     });
 
+    it("TC-LEAK-025 IDs are not guessable (items)", { timeout: 1_800_000 }, async () => {
+      // REQ-AUTHZ-036; REQ-ITEM-003; REQ-CRYPT-015
+      // Runs on D7 (with (d) and (b)) as hana: the spec's ctx(alice, newbie) only matters for the ID format, and 1,000 notes in alice's private
+      // scope would crowd her search results (on D3 and in (b)); there is no delete to clean up. The pre-registered client signs in.
+      const token = (await adapter.signIn("hana", DEFAULT_CLIENT)).access_token;
+      const ids: string[] = [];
+      for (let i = 0; i < 1000; i++) {
+        const r = await w.callWith(token, "brain_remember", { title: `Id probe ${i}`, content: `Probe note ${i} ${randomBytes(4).toString("hex")}.` });
+        expect(r.isError, r.text).toBe(false);
+        ids.push(itemIdOf(r));
+      }
+      expect(new Set(ids).size).toBe(ids.length);
+      for (const id of ids) {
+        const m = /^([a-z]+)_([0-9a-z]+)$/.exec(id);
+        expect(m, `id format ${id}`).not.toBeNull();
+        // Crockford base32 carries 5 bits per character: at least 122 random bits means at least 25 characters.
+        expect((m?.[2] ?? "").length, `random part of ${id}`).toBeGreaterThanOrEqual(25);
+      }
+      // Not monotonic and no sequential relationship: roughly half of adjacent pairs ascend, and neighbours share no long prefix.
+      const ascending = ids.slice(1).filter((id, i) => id > (ids[i] as string)).length;
+      expect(ascending).toBeGreaterThan(300);
+      expect(ascending).toBeLessThan(700);
+      const prefix = (a: string, b: string): number => {
+        let n = 0;
+        while (n < a.length && a[n] === b[n]) n++;
+        return n;
+      };
+      for (let i = 1; i < ids.length; i++) expect(prefix(ids[i - 1] as string, ids[i] as string), "shared prefix of neighbours").toBeLessThan(10);
+      // Twenty scopes made through the seam: no scope ID contains the scope name.
+      const labels = Array.from({ length: 20 }, (_, i) => `Idprobe${i}x${randomBytes(3).toString("hex")}`);
+      const made = await adapter.seedScopes(labels.map((label) => ({ label, kind: "group" as const, groups: ["G-fin"], stewards: [] })));
+      for (const label of labels) expect((made[label] ?? "").toLowerCase()).not.toContain(label.toLowerCase());
+      expect(new Set(Object.values(made)).size).toBe(20);
+    });
+
     it("TC-LEAK-080 (b) the read log store is removed and the server started", { timeout: 900_000 }, async () => {
       // REQ-SEC-071, 072, 057, 035, REQ-AUTHZ-043; REQ-TOOL-009; REQ-CRYPT-118. W is 8 hours (at least 1 hour).
       const W = 8 * HOUR;

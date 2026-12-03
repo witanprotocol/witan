@@ -121,7 +121,8 @@ export class World {
   id(key: string): string {
     const it = this.items[key];
     if (!it) throw new Error(`fixture item ${key} is not seeded`);
-    return it.itemId;
+    // The tools name a version (iv_...): search results, brain_get and brain_remember all use the version ID.
+    return it.versionId;
   }
   scope(label: string): string {
     const s = this.scopeIds[label];

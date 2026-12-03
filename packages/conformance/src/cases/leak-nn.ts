@@ -99,7 +99,7 @@ export function leakNnCases(w: World, which: "quarterly" | "ranking"): void {
       expectNoCanary([asBob.text, asNewbie.text], keys("Q-fin", 25), keys("Q-fin", 25).map((k) => w.id(k)));
       // Decoding yields no ID, query, offset or scope.
       const decoded = [Buffer.from(cursor as string, "base64url").toString("latin1"), Buffer.from(cursor as string, "base64").toString("latin1"), cursor as string].join("\n");
-      for (const needle of [QUARTERLY, "offset", "S-fin", w.scope("S-fin"), w.scope("S-nn"), ...Object.values(w.items).map((i) => i.itemId)]) expect(decoded, `the cursor holds no "${needle}"`).not.toContain(needle);
+      for (const needle of [QUARTERLY, "offset", "S-fin", w.scope("S-fin"), w.scope("S-nn"), ...Object.values(w.items).flatMap((i) => [i.itemId, i.versionId])]) expect(decoded, `the cursor holds no "${needle}"`).not.toContain(needle);
       // Control: alice's own token continues her own query.
       const own = await w.call("alice", "claude", "brain_search", { query: QUARTERLY, limit: 5, cursor });
       expect(own.isError, "alice's own cursor works").toBe(false);

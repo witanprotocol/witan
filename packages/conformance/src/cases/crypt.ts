@@ -292,7 +292,7 @@ export function cryptCases(w: World): void {
       for (const { user, query, cursor } of cursors) {
         const decoded: Buffer[] = [Buffer.from(cursor), Buffer.from(cursor, "base64"), Buffer.from(cursor, "base64url"), Buffer.from(cursor, "hex"), ...cursor.split(".").map((p) => Buffer.from(p, "base64url"))];
         for (const d of decoded) {
-          expectNoHits(`decoded cursor of ${user}`, d, [...allCanaries(), ...Object.values(w.items).map((i) => i.itemId), ...Object.values(w.scopeIds), ...handles, query]);
+          expectNoHits(`decoded cursor of ${user}`, d, [...allCanaries(), ...Object.values(w.items).flatMap((i) => [i.itemId, i.versionId]), ...Object.values(w.scopeIds), ...handles, query]);
         }
         // A cursor with any single byte changed behaves as an invalid token (the same as an unknown one).
         const bytes = Buffer.from(cursor, "base64url");

@@ -221,7 +221,6 @@ TC-LEAK TC-LEAK-022 admin is not a superuser (tools)
 TC-LEAK TC-LEAK-022 admin page [not built yet: the admin page is not built (slice 3)]
 TC-LEAK TC-LEAK-023 [not built yet: no-steward notifications and the admin page are not built (REQ-AUTHZ-040, slice 3)]
 TC-LEAK TC-LEAK-024 [not built yet: brain_supersede is not built (REQ-TOOL-001, slice 2b)]
-TC-LEAK TC-LEAK-025 IDs are not guessable (items)
 TC-LEAK TC-LEAK-025 admin page [not built yet: scope creation on the admin page is not built (slice 3); the case creates the scopes through the seam]
 TC-LEAK TC-LEAK-026 [not built yet: version numbers over supersede, approve and delete are not built (slice 2b)]
 TC-LEAK TC-LEAK-030 [not built yet: declassification, list pending and the approval page are not built (slice 2b)]
@@ -263,6 +262,7 @@ TC-LEAK TC-LEAK-078 a read that cannot be recorded returns nothing
 TC-LEAK TC-LEAK-079 [not built yet: rate limiting is not built (REQ-TOOL-014, all five runs including the refused-calls-do-not-count run); the throttling ticket in BP-16 follow-ups builds it]
 TC-LEAK TC-LEAK-081 [not built yet: the admin page change path for the observation window is not built (slice 3); 2a reads W from the database, set at setup]
 TC-LEAK TC-LEAK-082 [not built yet: the approval page and the admin page are not built (slices 2b and 3)]
+TC-LEAK-080 write pause (D7) TC-LEAK-025 IDs are not guessable (items)
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (a) [not built yet: the documented restore procedure is not built (slice 5)]
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (b) supersede [not built yet: brain_supersede is not built (REQ-TOOL-001, slice 2b); (b) runs the other version-creating calls]
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (b) the read log store is removed and the server started

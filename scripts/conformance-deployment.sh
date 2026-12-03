@@ -14,6 +14,7 @@ docker run -d --name "$NAME" --network "$DEP_NET" -p "$HOST_PORT:3000" \
   -e WITAN_PUBLIC_BASE_URL="$PUBLIC_URL" \
   -e WITAN_ENV=test \
   -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" \
+  -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
   -v "$KEY_FILE_HOST:/run/secrets/witan_kek:ro" \
   -e WITAN_KEYRING_DATABASE_URL="$KEYRING_URL" \
   -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \

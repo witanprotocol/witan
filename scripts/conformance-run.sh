@@ -59,6 +59,16 @@ HOOK_TOKEN="$(openssl rand -hex 24)"
 # `live/` is the directory the main deployment (D3) mounts at /run/secrets; scripts/conformance-restart.sh swaps its content.
 mkkey() { printf 'witan-local-kek-v1 %s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$1"; chmod 0444 "$1"; }
 
+# The server waits in "setup pending" (and answers 503) until the setup CLI has made the org key. Each deployment gets its setup run
+# once, before its server starts, against its own keyring database and key file. The admin it creates is not a fixture person.
+setup_deployment() { # $1 network, $2 key file on the host, $3 public base URL
+  printf 'conformance-setup-password' | docker run --rm -i --network "$1" --user node \
+    -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring \
+    -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" \
+    -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" -e WITAN_PUBLIC_BASE_URL="$3" -e WITAN_ENV=test \
+    -v "$2:/run/secrets/witan_kek:ro" "$IMG" node dist/cli/setup.js --admin conformance-setup-admin >/dev/null
+}
+
 cleanup() {
   docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$PEER" >/dev/null 2>&1 || true
   docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$NET7" "$PUBNET" >/dev/null 2>&1 || true
@@ -110,6 +120,7 @@ done
 export NAME="$APP2" IMG DEP_NET="$NET2" DB_HOST=db HOST_PORT="$PORT2" PUBLIC_URL="http://localhost:$PORT" HOOK_TOKEN
 export KEY_FILE_HOST="$KEY_DIR/d2.key" KEYRING_URL="postgres://witan:conf@db:5432/witan_keyring"
 docker exec "$PG2" createdb -U witan witan_keyring
+setup_deployment "$NET2" "$KEY_DIR/d2.key" "http://localhost:$PORT"
 bash scripts/conformance-deployment.sh
 
 # D5: its own network, database, port and key file; only src/run-d5.ts touches it.
@@ -121,6 +132,7 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 docker exec "$PG5" createdb -U witan witan_keyring
+setup_deployment "$NET5" "$KEY_DIR/d5.key" "http://localhost:$PORT5"
 # D5 fetches client documents from its own harness listener (src/run-d5.ts), so it trusts the harness CA for that one host like D3.
 NAME="$APP5" DEP_NET="$NET5" HOST_PORT="$PORT5" PUBLIC_URL="http://localhost:$PORT5" KEY_FILE_HOST="$KEY_DIR/d5.key" bash scripts/conformance-deployment.sh \
   --add-host "$HARNESS_HOST:host-gateway" -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")"
@@ -134,6 +146,7 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 docker exec "$PG6" createdb -U witan witan_keyring
+setup_deployment "$NET6" "$KEY_DIR/d6.key" "http://localhost:$PORT6"
 # D6 fetches client documents from its own harness listener (src/run-d6.ts), so it trusts the harness CA for that one host like D3.
 NAME="$APP6" DEP_NET="$NET6" HOST_PORT="$PORT6" PUBLIC_URL="http://localhost:$PORT6" KEY_FILE_HOST="$KEY_DIR/d6.key" bash scripts/conformance-deployment.sh \
   --add-host "$HARNESS_HOST:host-gateway" -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")"
@@ -147,6 +160,7 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 docker exec "$PG7" createdb -U witan witan_keyring
+setup_deployment "$NET7" "$KEY_DIR/d7.key" "http://localhost:$PORT7"
 # D7 runs without a harness listener (src/run-d7.ts signs in with the pre-registered client); the harness arguments below are harmless.
 NAME="$APP7" DEP_NET="$NET7" HOST_PORT="$PORT7" PUBLIC_URL="http://localhost:$PORT7" KEY_FILE_HOST="$KEY_DIR/d7.key" bash scripts/conformance-deployment.sh \
   --add-host "$HARNESS_HOST:host-gateway" -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")"
@@ -160,6 +174,7 @@ export D3_NAME="$APP" D3_NET="$NET" PORT ALIAS_NAME PRIVATE_NAME PEER_NAME PEER_
 # D3 mounts the live key directory and reads its keyring from `witan_keyring` (scripts/conformance-restart.sh swaps both).
 export D3_KEY_DIR="$KEY_DIR/live" D3_KEYRING_URL="postgres://witan:conf@db:5432/witan_keyring"
 for db in witan_keyring witan_keyring_empty witan_keyring_other; do docker exec "$PG" createdb -U witan "$db"; done
+setup_deployment "$NET" "$KEY_DIR/own.key" "http://localhost:$PORT"
 bash scripts/conformance-app.sh
 
 up=0

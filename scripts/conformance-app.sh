@@ -13,6 +13,7 @@ docker run -d --name "$D3_NAME" --network "$D3_NET" -p "$PORT:3000" \
   -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" \
   -e WITAN_ENV=test \
   -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" \
+  -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
   -v "$D3_KEY_DIR:/run/secrets:ro" \
   -e WITAN_KEYRING_DATABASE_URL="$D3_KEYRING_URL" \
   --add-host "host.docker.internal:host-gateway" \
