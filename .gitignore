@@ -6,3 +6,4 @@ dist/
 .env
 conformance-results.json
 packages/conformance/.synthetic-*
+deploy/compose/secrets/

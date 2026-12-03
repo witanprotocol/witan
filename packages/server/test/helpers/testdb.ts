@@ -17,9 +17,13 @@ export interface TestDb {
 /** A migrated Postgres for one test file. */
 export async function startTestDb(extraEnv: Record<string, string> = {}): Promise<TestDb> {
   const container = await startPostgres();
+  // The keyring is its own database in the same container; the migration runner creates it.
+  const keyring = new URL(container.getConnectionUri());
+  keyring.pathname = "/witan_keyring";
   const cfg = loadConfig({
     WITAN_PUBLIC_BASE_URL: "http://localhost:3000",
     DATABASE_URL: container.getConnectionUri(),
+    WITAN_KEYRING_DATABASE_URL: keyring.toString(),
     ...extraEnv,
   });
   await runMigrations(cfg);

@@ -5,6 +5,11 @@ export interface Config {
   /** The issuer and the base of the MCP canonical URI. */
   publicBaseUrl: URL;
   databaseUrl: string;
+  /** The keyring database, a separate database so it can be backed up and deleted on its own (REQ-CRYPT-011). */
+  keyringDatabaseUrl: string;
+  /** Where the local key file is read from (REQ-CRYPT-119 item 3). The key itself has no environment-variable form. */
+  kekFile: string;
+  keyProvider: "local";
   port: number;
   accessTokenTtlSeconds: number;
   /** Browser origins other than the server's own that may call /mcp (WITAN_ALLOWED_ORIGINS, comma separated). */
@@ -29,6 +34,10 @@ function integer(env: NodeJS.ProcessEnv, name: string, fallback: number): number
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const publicBaseUrl = new URL(required(env, "WITAN_PUBLIC_BASE_URL"));
   const databaseUrl = required(env, "DATABASE_URL");
+  const keyringDatabaseUrl = required(env, "WITAN_KEYRING_DATABASE_URL");
+  const kekFile = env["WITAN_KEK_FILE"] || "/run/secrets/witan_kek";
+  const keyProvider = env["WITAN_KEY_PROVIDER"] || "local";
+  if (keyProvider !== "local") throw new Error("WITAN_KEY_PROVIDER must be local: no other key provider is built yet");
   const port = integer(env, "PORT", 3000);
   const accessTokenTtlSeconds = integer(
     env,
@@ -49,5 +58,5 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       if (u.origin === "null" || u.origin !== o.replace(/\/$/, "")) throw new Error(`WITAN_ALLOWED_ORIGINS entry "${o}" must be a bare origin`);
       return u.origin;
     });
-  return { publicBaseUrl, databaseUrl, port, accessTokenTtlSeconds, allowedOrigins };
+  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, port, accessTokenTtlSeconds, allowedOrigins };
 }

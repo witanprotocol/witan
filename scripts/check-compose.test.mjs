@@ -47,3 +47,58 @@ test("every `up` in the persistence script waits for healthy services before set
   assert.equal(ups.length, 2, "expected the first start and the restart");
   for (const l of ups) assert.match(l, /--wait\b/, `${l.trim()} must use --wait`);
 });
+
+const service = (name) => compose.split(new RegExp(`\\n {2}${name}:\\n`))[1].split(/\n {2}[\w-]+:\n/)[0];
+
+test("kek-init is a one-shot with the narrowest rights that can create the file (ruling #133)", () => {
+  const init = service("kek-init");
+  assert.match(init, /^\s+restart: "no"$/m);
+  assert.match(init, /^\s+user: "0:0"$/m);
+  assert.match(init, /^\s+read_only: true$/m);
+  assert.match(init, /^\s+cap_drop: \[ALL\]$/m);
+  assert.match(init, /^\s+cap_add: \[CHOWN, DAC_OVERRIDE\]$/m);
+  assert.match(init, /no-new-privileges:true/);
+  assert.match(init, /WITAN_KEK_OWNER_UID: \$\{WITAN_UID:-1000\}/);
+  assert.match(init, /dist\/cli\/kek-init\.js/);
+});
+
+test("the app service waits for kek-init to complete, mounts the key folder read-only and has no core dumps or extra swap", () => {
+  const witan = service("witan");
+  assert.match(witan, /kek-init:\n\s+condition: service_completed_successfully/);
+  assert.match(witan, /\$\{WITAN_SECRETS_DIR:-\.\/secrets\}:\/run\/secrets:ro/);
+  assert.doesNotMatch(witan, /^\s+secrets:$/m, "the key is a read-only folder mount, not a compose secret: Compose creates containers before kek-init runs");
+  assert.match(witan, /WITAN_KEK_FILE: \/run\/secrets\/witan-kek/);
+  assert.match(witan, /WITAN_KEYRING_DATABASE_URL:/);
+  assert.match(witan, /ulimits:\n\s+core: 0/);
+  const mem = /mem_limit: (\S+)/.exec(witan)?.[1];
+  assert.ok(mem, "mem_limit is set");
+  assert.equal(/memswap_limit: (\S+)/.exec(witan)?.[1], mem, "memswap_limit equals mem_limit");
+});
+
+test("the database logs no statement text or row values and archives no write-ahead log", () => {
+  const db = service("db");
+  for (const flag of [
+    "log_statement=none",
+    "log_parameter_max_length=0",
+    "log_parameter_max_length_on_error=0",
+    "log_min_duration_statement=-1",
+    "log_min_error_statement=panic",
+    "log_error_verbosity=terse",
+    "archive_mode=off",
+  ]) {
+    assert.match(db, new RegExp(`^\\s+- ${flag}$`, "m"), `${flag} is set`);
+  }
+  assert.match(db, /ulimits:\n\s+core: 0/);
+  const mem = /mem_limit: (\S+)/.exec(db)?.[1];
+  assert.equal(/memswap_limit: (\S+)/.exec(db)?.[1], mem);
+});
+
+test("the secrets folder is git-ignored, and the smoke scripts use their own folder and wait for health", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  assert.match(readFileSync(`${root}.gitignore`, "utf8"), /^deploy\/compose\/secrets\/$/m);
+  for (const f of ["check-compose-persistence.sh", "check-compose-keys.sh"]) {
+    const script = readFileSync(`${root}scripts/${f}`, "utf8");
+    assert.match(script, /WITAN_SECRETS_DIR="\$\(mktemp -d\)"/, `${f} uses its own secrets folder`);
+    for (const l of script.split("\n").filter((x) => /\$DC up\b/.test(x))) assert.match(l, /--wait\b/, `${l.trim()} must use --wait`);
+  }
+});

@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Witan Authors
+# The key file and the compose safety settings (ruling #133, REQ-CRYPT-119 item 5, REQ-CRYPT-118 item 2):
+#  - a clean `up` creates the key file once, as a regular file, and a second `up` reuses it;
+#  - deleting the file after setup makes `kek-init` refuse instead of creating a new one;
+#  - `kek-init` with the database unreachable stops with an error and creates nothing;
+#  - a slice 1 volume (no witan_keyring database yet) upgrades and starts;
+#  - Postgres logs no statement text and archives no write-ahead log.
+# Uses its own project name, port and secrets folder, so it never touches a developer's real stack or key file.
+set -euo pipefail
+cd "$(dirname "$0")/../deploy/compose"
+
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-witan-keys-check}"
+export WITAN_PORT="${CHECK_PORT:-3103}"
+export WITAN_PUBLIC_BASE_URL="http://localhost:${WITAN_PORT}"
+WITAN_SECRETS_DIR="$(mktemp -d)"
+export WITAN_SECRETS_DIR
+KEY="$WITAN_SECRETS_DIR/witan-kek"
+DC="docker compose"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+# Removes the key file through the container's own view of the folder. On macOS file sharing a host-side removal can leave a stale
+# directory entry that `lstat` still answers inside the container, which would make this script test the cache and not kek-init.
+remove_key() { $DC run --rm --no-deps --entrypoint sh kek-init -c 'rm -f /secrets/witan-kek' >/dev/null 2>&1; }
+cleanup() { $DC down -v >/dev/null 2>&1 || true; rm -rf "$WITAN_SECRETS_DIR"; }
+trap cleanup EXIT
+$DC down -v >/dev/null 2>&1 || true
+
+# 1. A clean checkout: the first `up` creates the key file; it is a regular file, not a directory.
+$DC up -d --build --wait db witan
+[ -f "$KEY" ] || fail "the key path is not a regular file"
+[ ! -d "$KEY" ] || fail "the key path is a directory"
+inode_before=$(ls -i "$KEY" | awk '{print $1}')
+cp -p "$KEY" "$WITAN_SECRETS_DIR/backup"
+
+# 2. Setup, then a second `up` reuses the file.
+printf 'correct horse battery staple' | $DC exec -T witan node dist/cli/setup.js --admin keys-admin >/dev/null
+$DC down
+$DC up -d --wait db witan
+[ "$(ls -i "$KEY" | awk '{print $1}')" = "$inode_before" ] || fail "the second up replaced the key file"
+cmp -s "$KEY" "$WITAN_SECRETS_DIR/backup" || fail "the key file changed between starts"
+
+# 3. The Postgres settings: no statement text in the log, no write-ahead log archive.
+[ "$($DC exec -T db psql -U witan -d witan -tA -c 'show archive_mode')" = "off" ] || fail "archive_mode is not off"
+[ "$($DC exec -T db psql -U witan -d witan -tA -c 'show log_statement')" = "none" ] || fail "log_statement is not none"
+[ "$($DC exec -T db psql -U witan -d witan -tA -c 'show log_error_verbosity')" = "terse" ] || fail "log_error_verbosity is not terse"
+
+# 4. Deleting the file after setup: kek-init refuses and creates nothing.
+$DC down
+remove_key
+$DC up -d --wait db
+if out=$($DC run --rm --no-deps kek-init 2>&1); then fail "kek-init created a key for a brain that already has one"; fi
+echo "$out" | grep -q "this brain already has a key" || fail "kek-init did not say to restore the key file"
+[ ! -e "$KEY" ] || fail "kek-init created a file although the keyring holds an org key"
+cp -p "$WITAN_SECRETS_DIR/backup" "$KEY"
+
+# 5. The database unreachable: kek-init stops with an error and creates nothing.
+remove_key
+if out=$($DC run --rm --no-deps -e WITAN_KEYRING_DATABASE_URL=postgres://witan:x@db:1/witan_keyring kek-init 2>&1); then fail "kek-init created a key with the database unreachable"; fi
+echo "$out" | grep -q "created nothing" || fail "kek-init did not say it created nothing"
+[ ! -e "$KEY" ] || fail "kek-init created a file with the database unreachable"
+cp -p "$WITAN_SECRETS_DIR/backup" "$KEY"
+
+# 6. A slice 1 volume: item store migrated and an org row, but no witan_keyring database and no key file.
+$DC down -v
+remove_key
+$DC up -d --wait db
+$DC run --rm --no-deps --entrypoint node \
+  -e DATABASE_URL="postgres://witan:${POSTGRES_PASSWORD:-witan-local-dev}@db:5432/witan" \
+  -e WITAN_KEYRING_DATABASE_URL="postgres://witan:${POSTGRES_PASSWORD:-witan-local-dev}@db:5432/witan_keyring" \
+  -e WITAN_PUBLIC_BASE_URL="$WITAN_PUBLIC_BASE_URL" kek-init \
+  --input-type=module -e "import { runItemMigrations } from './dist/db/migrate.js'; import { loadConfig } from './dist/config.js'; await runItemMigrations(loadConfig(process.env));"
+$DC exec -T db psql -U witan -d witan -c "insert into org (singleton, org_id) values (true, 'org_upgrade')" >/dev/null
+$DC up -d --wait witan
+[ "$($DC exec -T db psql -U witan -d witan_keyring -tA -c 'select count(*) from org_keys')" = "1" ] || fail "the upgraded install has no org key"
+[ "$($DC exec -T db psql -U witan -d witan_keyring -tA -c "select count(*) from key_log where event = 'created'")" = "1" ] || fail "the creation is not in the key log"
+[ -f "$KEY" ] || fail "no key file after the upgrade"
+
+echo "compose key check: ok"

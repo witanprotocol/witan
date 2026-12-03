@@ -6,6 +6,7 @@ import type { Config } from "../config.js";
 import cookie from "@fastify/cookie";
 import formbody from "@fastify/formbody";
 import type { Sessions } from "../auth/sessions.js";
+import type { KeyService } from "../crypto/key-service.js";
 import type { Directory } from "../directory/types.js";
 import { systemClock, type Clock } from "../clock.js";
 import { mountMcp } from "../mcp/endpoint.js";
@@ -21,6 +22,8 @@ import { registerHealth } from "./health.js";
 export interface AppDeps {
   cfg: Config;
   pool: Pool;
+  /** Absent in tests of slice 1 routes that need no keys. */
+  keys?: KeyService;
   directory?: Directory;
   sessions?: Sessions;
   /** Source of "now" for expiry decisions; the test seam moves it. */
@@ -60,7 +63,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         : 500;
     return reply.code(status >= 400 && status < 500 ? status : 500).send({ error: status < 500 ? "bad_request" : "internal" });
   });
-  registerHealth(app, deps.pool);
+  registerHealth(app, deps.pool, deps.keys);
   if (deps.directory && deps.sessions) {
     // Narrowed here so the closures below need no non-null assertions.
     void app.register(cookie);

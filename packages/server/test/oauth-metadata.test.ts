@@ -9,7 +9,7 @@ import { BuiltinDirectory } from "../src/directory/builtin.js";
 import { buildApp } from "../src/http/app.js";
 
 // Metadata is static: the pool is created lazily and never queried, so no database is needed.
-const cfg = loadConfig({ WITAN_PUBLIC_BASE_URL: "https://brain.example.com", DATABASE_URL: "postgres://x:x@127.0.0.1:1/x" });
+const cfg = loadConfig({ WITAN_PUBLIC_BASE_URL: "https://brain.example.com", DATABASE_URL: "postgres://x:x@127.0.0.1:1/x", WITAN_KEYRING_DATABASE_URL: "postgres://x:x@127.0.0.1:1/k" });
 const pool = createPool(cfg);
 const app = buildApp({ cfg, pool, directory: new BuiltinDirectory(pool), sessions: createSessions(pool, new OffsetClock()) });
 

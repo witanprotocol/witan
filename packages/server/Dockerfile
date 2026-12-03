@@ -12,11 +12,11 @@ COPY packages/conformance/package.json packages/conformance/
 RUN pnpm install --frozen-lockfile --filter server...
 COPY packages/server packages/server
 RUN pnpm --filter server build
-# Release contents: package metadata, production node_modules, dist and migrations. No src, no test, no tsconfig.
+# Release contents: package metadata, production node_modules, dist and both migration folders. No src, no test, no tsconfig.
 RUN pnpm --filter server deploy --prod --legacy /deploy \
  && mkdir /out \
  && cp -r /deploy/node_modules /deploy/package.json /out/ \
- && cp -r packages/server/dist packages/server/migrations /out/
+ && cp -r packages/server/dist packages/server/migrations packages/server/migrations-keyring /out/
 
 FROM node:26.13.1-slim
 ENV NODE_ENV=production

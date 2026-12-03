@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+
+/**
+ * Encodings of REQ-CRYPT-121. `lp(x)` is the byte length of x as 4 bytes big-endian, then x. Text is UTF-8, integers are
+ * unsigned decimal ASCII without leading zeros. An HKDF `info` and an AAD are concatenations of `lp` of their parts, so two
+ * different sets of parts never give the same bytes.
+ */
+export type Part = string | number | Uint8Array;
+
+export function lp(x: Part): Buffer {
+  let body: Buffer;
+  if (typeof x === "number") {
+    if (!Number.isSafeInteger(x) || x < 0) throw new RangeError("lp: integers are unsigned and safe");
+    body = Buffer.from(String(x), "ascii");
+  } else if (typeof x === "string") {
+    body = Buffer.from(x, "utf8");
+  } else {
+    body = Buffer.from(x);
+  }
+  const head = Buffer.alloc(4);
+  head.writeUInt32BE(body.length, 0);
+  return Buffer.concat([head, body]);
+}
+
+/** The HKDF `info`: label first, then the parts, each length-prefixed (REQ-CRYPT-121 item 1). */
+export function info(label: string, ...parts: Part[]): Buffer {
+  return Buffer.concat([lp(label), ...parts.map(lp)]);
+}
+
+export const AAD_LABEL = "witan/v1/aad";
+export const FORMAT_V1 = 1;
+export const ALG_AES256GCM = 1;
+
+/**
+ * The record types an AEAD operation can bind, each with the values it binds in a fixed order (REQ-CRYPT-121 item 3, REQ-CRYPT-022).
+ * The type name carries the layout number (`item_dek_wrap_person/1`), so the layout is itself bound in the AAD. A reader accepts only
+ * the layouts in `layouts`; the release that applies a later OI-21 ruling removes layout 1 from the wrap types once its rewrap is done.
+ * This table is the one place the lists live, and `encoding.test.ts` pins it.
+ */
+export const RECORD_TYPES = {
+  /** The org key wrapped by the KEK (REQ-CRYPT-035, 033). */
+  org_key: { layouts: [1], fields: ["org_id", "kek_id", "kek_version", "org_key_version"] },
+  /** A person key wrapped by the person key-wrapping key. */
+  person_key: { layouts: [1], fields: ["org_id", "person_handle", "person_key_version", "org_key_version"] },
+  /** An item data key wrapped under the writer's person wrapping subkey: binds the writer (REQ-CRYPT-022, 122) and, always, the scope (OI-21). */
+  item_dek_wrap_person: {
+    layouts: [1],
+    fields: ["org_id", "version_id", "scope_id", "writer_handle", "dek_id", "person_key_version"],
+  },
+  /** An item data key wrapped under a shared key epoch: binds the scope. */
+  item_dek_wrap_shared: { layouts: [1], fields: ["org_id", "version_id", "scope_id", "dek_id", "epoch"] },
+  /** The one sealed record per version, named `body` (REQ-CRYPT-125). */
+  item_body: { layouts: [1], fields: ["org_id", "version_id", "field", "dek_id"] },
+  /** A scope or group name sealed under the scope metadata key (REQ-CRYPT-124). */
+  scope: { layouts: [1], fields: ["org_id", "scope_id", "field", "org_key_version"] },
+  /** The brain token signing private key sealed under the signing-key wrapping key (REQ-CRYPT-123). */
+  signing_key: { layouts: [1], fields: ["org_id", "kid", "alg", "org_key_version"] },
+  /** A pagination cursor (REQ-AUTHZ-038). */
+  cursor: { layouts: [1], fields: ["org_id", "person_handle", "agent_id", "query_hash", "day"] },
+} as const satisfies Record<string, { layouts: readonly number[]; fields: readonly string[] }>;
+
+export type RecordTypeName = keyof typeof RECORD_TYPES;
+
+export class UnknownLayout extends Error {
+  constructor() {
+    super("unknown record layout");
+  }
+}
+
+/**
+ * `lp("witan/v1/aad") || lp(format) || lp(alg) || lp(record_type/layout) || lp(field1) || ...`. Every value of the record type must be
+ * given, and no other; a layout outside the code-fixed set throws, whatever a stored row says.
+ */
+export function aad(type: RecordTypeName, values: Readonly<Record<string, Part>>, layout = 1): Buffer {
+  const def = RECORD_TYPES[type];
+  if (!(def.layouts as readonly number[]).includes(layout)) throw new UnknownLayout();
+  const given = Object.keys(values);
+  if (given.length !== def.fields.length || !def.fields.every((f) => Object.hasOwn(values, f))) {
+    throw new TypeError(`aad: ${type} binds exactly ${def.fields.join(", ")}`);
+  }
+  return Buffer.concat([
+    lp(AAD_LABEL),
+    lp(FORMAT_V1),
+    lp(ALG_AES256GCM),
+    lp(`${type}/${layout}`),
+    ...def.fields.map((f) => lp(values[f] as Part)),
+  ]);
+}
