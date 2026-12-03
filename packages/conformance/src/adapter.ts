@@ -225,6 +225,8 @@ export interface ServerAdapter {
    * of a relation are `<path>.1`, `<path>.2`, and so on.
    */
   readLogFiles(): Promise<string[]>;
+  /** Storage access (TC-LEAK-080 b): drops the read log store, the `readlog` schema of the item database, with `psql` in the database container. The server is left running; the case restarts it. */
+  dropReadLogStore(): Promise<void>;
   /** Loads a copy of the second deployment's keyring into the database `witan_keyring_other` (`conformance-restart.sh prepare-other`); call it before taking the dump the case compares against. */
   prepareOtherKeyring(): Promise<void>;
   /** `POST /__test/tamper` with the Tamper (204): changes storage bypassing the server. */
@@ -589,6 +591,10 @@ export class HttpAdapter implements ServerAdapter {
       "UNION SELECT pg_relation_filepath(i.indexrelid) FROM pg_class c JOIN pg_index i ON i.indrelid = c.reltoastrelid WHERE c.relnamespace = 'readlog'::regnamespace";
     const { stdout } = await run("docker", ["exec", db, "psql", "-U", "witan", "-d", "witan", "-At", "-c", sql], { maxBuffer: 16 * 1024 * 1024 });
     return stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+  }
+  async dropReadLogStore(): Promise<void> {
+    const db = this.container("WITAN_CONFORMANCE_DB_CONTAINER");
+    await run("docker", ["exec", db, "psql", "-U", "witan", "-d", "witan", "-c", "DROP SCHEMA IF EXISTS readlog CASCADE"], { maxBuffer: 16 * 1024 * 1024 });
   }
   async prepareOtherKeyring(): Promise<void> {
     const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];

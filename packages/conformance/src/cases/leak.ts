@@ -481,7 +481,6 @@ export function leakCases(w: World): void {
     notBuilt("TC-LEAK-074 superseded", "brain_supersede and the steward's read of a pending version are not built (slice 2b)");
 
     notBuilt("TC-LEAK-079", "rate limiting is not built (REQ-TOOL-014, all five runs including the refused-calls-do-not-count run); the throttling ticket in BP-16 follow-ups builds it");
-    notBuilt("TC-LEAK-080", "the restore procedure, brain_supersede, brain_propose, brain_withdraw and the admin page are not built (slices 2b, 3 and 5); the automatic pause trigger is covered by server tests in 2a");
     notBuilt("TC-LEAK-081", "the admin page change path for the observation window is not built (slice 3); 2a reads W from the database, set at setup");
     notBuilt("TC-LEAK-082", "the approval page and the admin page are not built (slices 2b and 3)");
 

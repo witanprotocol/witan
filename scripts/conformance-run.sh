@@ -33,6 +33,11 @@ PG6="$P-db6"
 APP6="$P-app6"
 NET6="$P-net6"
 PORT6="$((PORT + 40))"
+# D7: a deployment with no versions, for TC-LEAK-080 (d). Nothing but src/run-d7.ts touches it.
+PG7="$P-db7"
+APP7="$P-app7"
+NET7="$P-net7"
+PORT7="$((PORT + 50))"
 
 # The harness host: a name the server container resolves to this machine. The harness listener (started by the
 # run) is the one host the test build exempts from the SSRF guard; its CA is per run and trusted only for it.
@@ -55,8 +60,8 @@ HOOK_TOKEN="$(openssl rand -hex 24)"
 mkkey() { printf 'witan-local-kek-v1 %s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$1"; chmod 0444 "$1"; }
 
 cleanup() {
-  docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$PEER" >/dev/null 2>&1 || true
-  docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$PUBNET" >/dev/null 2>&1 || true
+  docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$PEER" >/dev/null 2>&1 || true
+  docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$NET7" "$PUBNET" >/dev/null 2>&1 || true
   [ -z "$HARNESS_DIR" ] || rm -rf "$HARNESS_DIR"
 }
 on_exit() {
@@ -72,6 +77,7 @@ mkkey "$KEY_DIR/own.key"
 mkkey "$KEY_DIR/d2.key"
 mkkey "$KEY_DIR/d5.key"
 mkkey "$KEY_DIR/d6.key"
+mkkey "$KEY_DIR/d7.key"
 cp "$KEY_DIR/own.key" "$KEY_DIR/live/witan_kek"
 chmod a+rx "$KEY_DIR" "$KEY_DIR/live"
 # The harness leaf also names the peer: the peer serves TLS with it, a certificate signed by the harness CA for a host
@@ -132,6 +138,19 @@ docker exec "$PG6" createdb -U witan witan_keyring
 NAME="$APP6" DEP_NET="$NET6" HOST_PORT="$PORT6" PUBLIC_URL="http://localhost:$PORT6" KEY_FILE_HOST="$KEY_DIR/d6.key" bash scripts/conformance-deployment.sh \
   --add-host "$HARNESS_HOST:host-gateway" -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")"
 
+# D7: its own network, database, port and key file; only src/run-d7.ts touches it.
+docker network create "$NET7" >/dev/null
+docker run -d --name "$PG7" --network "$NET7" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
+  "$PG_IMAGE" >/dev/null
+for _ in $(seq 1 30); do
+  if docker exec "$PG7" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$PG7" createdb -U witan witan_keyring
+# D7 fetches client documents from its own harness listener (src/run-d7.ts), so it trusts the harness CA for that one host like D3.
+NAME="$APP7" DEP_NET="$NET7" HOST_PORT="$PORT7" PUBLIC_URL="http://localhost:$PORT7" KEY_FILE_HOST="$KEY_DIR/d7.key" bash scripts/conformance-deployment.sh \
+  --add-host "$HARNESS_HOST:host-gateway" -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")"
+
 docker run -d --name "$PEER" --network "$PUBNET" --ip "$PEER_IP" -p "127.0.0.1:$PEER_STATS_PORT:8445" \
   -v "$PWD/scripts/conformance-peer.mjs:/peer.mjs:ro" -v "$HARNESS_DIR/leaf.pem:/peer-cert.pem:ro" -v "$HARNESS_DIR/leaf.key:/peer-key.pem:ro" \
   -e "PEER_PORT=$PEER_PORT" -e PEER_CERT=/peer-cert.pem -e PEER_KEY=/peer-key.pem --entrypoint node "$IMG" /peer.mjs >/dev/null
@@ -173,6 +192,16 @@ if [ "$up6" != 1 ]; then
   echo "the D6 deployment did not become healthy" >&2
   exit 1
 fi
+up7=0
+for _ in $(seq 1 40); do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT7/healthz")" = "200" ]; then up7=1; break; fi
+  sleep 2
+done
+if [ "$up7" != 1 ]; then
+  docker logs "$APP7" >&2
+  echo "the D7 deployment did not become healthy" >&2
+  exit 1
+fi
 up5=0
 for _ in $(seq 1 40); do
   if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT5/healthz")" = "200" ]; then up5=1; break; fi
@@ -192,6 +221,7 @@ WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_URL_D2="http://localhost:$PORT2" \
   WITAN_CONFORMANCE_URL_D5="http://localhost:$PORT5" \
   WITAN_CONFORMANCE_URL_D6="http://localhost:$PORT6" \
+  WITAN_CONFORMANCE_URL_D7="http://localhost:$PORT7" \
   WITAN_CONFORMANCE_KEK_FILE="$KEY_DIR/own.key" \
   WITAN_CONFORMANCE_KEK_FILE_FOREIGN="$KEY_DIR/d2.key" \
   WITAN_CONFORMANCE_KEY_DIR="$KEY_DIR" \
