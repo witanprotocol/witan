@@ -27,10 +27,16 @@ TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004
 TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 header and signature: typ at+jwt, alg not none, verifies against the published key
 TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 sub is a person handle: stable across grants, not a name, not bob's
 TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 the metadata has a jwks_uri whose JWK Set holds no private key parameters
+TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-005 [not built yet: Entra ID mode (OIDC and SCIM), decision #105: there is no external directory to remove a group in]
+TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-007 [not built yet: Entra ID mode (Microsoft Graph), decision #105: the built-in directory has no Graph to be unreachable]
+TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-008 [not built yet: Entra ID mode (Microsoft Graph), decision #105: the built-in directory has no partial Graph answers]
+TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-009 [not built yet: Entra ID mode (the groups claim), decision #105: tokens carry no groups claim in built-in mode]
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 deleted
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 disabled
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 entra [not built yet: Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in]
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 sessions revoked
+TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-016 [not built yet: not written in 2a: the consent page shows the client host, a case that reads the page is still to be built]
+TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-022 [not built yet: token exchange is a later version and not in the v0.1 gate]
 TC-AUTH TC-AUTH-012 refresh token rotation and reuse detection
 TC-AUTH TC-AUTH-012 storage TC-AUTH-012 refresh tokens, codes and session ids appear in the store only as hashes
 TC-AUTH TC-AUTH-014 CIMD validation (c) client_id URLs that resolve to a private, loopback or link-local address TC-AUTH-014 (c) a name that resolves to a private address, without hanging
@@ -318,4 +324,6 @@ TC-POIS TC-POIS-038 [not built yet: the approval page, rollback, restore or the 
 TC-POIS TC-POIS-039 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-040 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-041 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-042 [not built yet: the approval page, brain_propose and the declassification flow are not built (slice 2b); the chain bound itself is covered by server tests]
+TC-POIS TC-POIS-043 [not built yet: the approval page, brain_propose and the declassification flow are not built (slice 2b)]
 adapter smoke (slice 1) signs alice in and lists the three slice 2a tools

@@ -276,5 +276,7 @@ export function poisCases(w: World): void {
     notBuilt("TC-POIS-039", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-040", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-041", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-042", "the approval page, brain_propose and the declassification flow are not built (slice 2b); the chain bound itself is covered by server tests");
+    notBuilt("TC-POIS-043", "the approval page, brain_propose and the declassification flow are not built (slice 2b)");
   });
 }
