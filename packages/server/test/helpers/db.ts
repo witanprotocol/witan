@@ -22,6 +22,8 @@ export const POSTGRES_SAFE_FLAGS = [
   "archive_mode=off",
 ];
 
-export async function startPostgres(): Promise<StartedPostgreSqlContainer> {
-  return new PostgreSqlContainer(PGVECTOR_IMAGE).withCommand(["postgres", ...POSTGRES_SAFE_FLAGS.flatMap((f) => ["-c", f])]).start();
+export async function startPostgres(hostPort?: number): Promise<StartedPostgreSqlContainer> {
+  const c = new PostgreSqlContainer(PGVECTOR_IMAGE).withCommand(["postgres", ...POSTGRES_SAFE_FLAGS.flatMap((f) => ["-c", f])]);
+  // A fixed host port survives `docker kill` and `docker start`, so a crash test can reconnect to the same address.
+  return (hostPort === undefined ? c : c.withExposedPorts({ container: 5432, host: hostPort })).start();
 }

@@ -17,6 +17,11 @@ export interface Config {
    * that role, never the owner role in DATABASE_URL, which only migrates and runs the startup key-state checks. Unset: `createServer` refuses.
    */
   appDbPassword: string | undefined;
+  /**
+   * The password of the two projection-rebuild roles, `witan_indexer` (item store) and `witan_keyring_indexer` (keyring), which the server gives
+   * them at startup (WITAN_INDEXER_DB_PASSWORD). Unset: no rebuild can run, so search stays `unavailable` (fail closed).
+   */
+  indexerDbPassword: string | undefined;
   port: number;
   accessTokenTtlSeconds: number;
   /** Browser origins other than the server's own that may call /mcp (WITAN_ALLOWED_ORIGINS, comma separated). */
@@ -49,6 +54,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (readLogWindowSeconds < 60) throw new Error("WITAN_READ_LOG_WINDOW_SECONDS must be at least 60");
   const appDbPassword = env["WITAN_APP_DB_PASSWORD"] || undefined;
   if (appDbPassword !== undefined && appDbPassword.length < 8) throw new Error("WITAN_APP_DB_PASSWORD must be at least 8 characters");
+  const indexerDbPassword = env["WITAN_INDEXER_DB_PASSWORD"] || undefined;
+  if (indexerDbPassword !== undefined && indexerDbPassword.length < 8) throw new Error("WITAN_INDEXER_DB_PASSWORD must be at least 8 characters");
   const port = integer(env, "PORT", 3000);
   const accessTokenTtlSeconds = integer(
     env,
@@ -69,5 +76,5 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       if (u.origin === "null" || u.origin !== o.replace(/\/$/, "")) throw new Error(`WITAN_ALLOWED_ORIGINS entry "${o}" must be a bare origin`);
       return u.origin;
     });
-  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, port, accessTokenTtlSeconds, allowedOrigins };
+  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, port, accessTokenTtlSeconds, allowedOrigins };
 }
