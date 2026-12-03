@@ -449,6 +449,9 @@ export function cryptCases(w: World): void {
       expect((await fetch(meta.jwks_uri)).status).toBe(200);
     });
     notBuilt("TC-CRYPT-028", "person records with display names are not built (REQ-PROV-009, the sealed directory, slice 2c)");
+    notBuilt("TC-CRYPT-030 (a)", "the harness cannot point the server at a new empty item store while keeping this deployment's keyring and key file (restart supports key file and keyring states only); the sweep itself is covered by server tests");
+    notBuilt("TC-CRYPT-030 (b)", "needs a seam or storage route that deletes and restores item rows (with a copy) and the server's documented per-pass bound N; not built in 2a");
+    notBuilt("TC-CRYPT-030 (c)", "needs a seam or storage route that deletes one item row and puts it back, and a way to run one sweep pass on the moved clock; not built in 2a");
     notBuilt("TC-CRYPT-029", "backups and the documented restore are not built (slice 4)");
     notBuilt("TC-CRYPT-027 rotation", "signing-key rotation (REQ-SEC-067) is not built; the case runs after one rotation when it is");
   });
