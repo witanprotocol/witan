@@ -294,7 +294,6 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       await healthy(get().baseUrl, "D3 after the configuration change");
       expect(orgOf(await get().signIn("alice", DEFAULT_CLIENT)), "D3's org after one environment value changed").toBe(org3);
     }, 400_000);
-    notBuilt("TC-AUTH-033 org claim", "items and org_id (decision #104): a slice-1 server has no item whose org_id the claim could be compared with");
   });
 
   describe("TC-AUTH-031 minimum password length (the first-admin setup path)", () => {

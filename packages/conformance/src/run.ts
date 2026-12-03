@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HttpAdapter, DEFAULT_CLIENT, type ServerAdapter } from "./adapter.js";
 import { authCases } from "./cases/auth.js";
+import { authItemCases } from "./cases/auth-items.js";
 import { cryptCases } from "./cases/crypt.js";
 import { leakCases } from "./cases/leak.js";
 import { poisCases } from "./cases/pois.js";
@@ -27,7 +28,7 @@ afterAll(async () => {
 describe("adapter smoke (slice 1)", () => {
   beforeAll(() => adapter.seedDirectory(FIXTURE_DIRECTORY));
 
-  it("signs alice in and lists zero tools", async () => {
+  it("signs alice in and lists the three slice 2a tools", async () => {
     const t = await adapter.signIn("alice", DEFAULT_CLIENT);
     const res = await fetch(new URL("/mcp", adapter.baseUrl), {
       method: "POST",
@@ -52,7 +53,8 @@ describe("adapter smoke (slice 1)", () => {
       }),
     });
     expect(res.status).toBe(200);
-    expect(((await res.json()) as { result: { tools: unknown[] } }).result.tools).toEqual([]);
+    const tools = ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools;
+    expect(tools.map((t) => t.name).sort()).toEqual(["brain_get", "brain_remember", "brain_search"]);
   });
 });
 
@@ -66,5 +68,6 @@ const world = new World(adapter, () => {
 leakCases(world);
 poisCases(world);
 cryptCases(world);
+authItemCases(world);
 
 authCases(get, getHarness);

@@ -71,7 +71,10 @@ export function cryptCases(w: World): void {
       expect(d.itemStore.includes(Buffer.from(w.scope("S-fin")))).toBe(true);
     });
     notBuilt("TC-CRYPT-001 identity strings", "alice's identity strings in the dumps need the sealed built-in directory (#131, slice 2c)");
-    for (const id of ["002", "003", "004", "005"]) notBuilt(`TC-CRYPT-${id}`, "backups, restore and erasure are not built (slices 4 and 5)");
+    notBuilt("TC-CRYPT-002", "backups, restore and erasure are not built (slices 4 and 5)");
+    notBuilt("TC-CRYPT-003", "backups, restore and erasure are not built (slices 4 and 5)");
+    notBuilt("TC-CRYPT-004", "backups, restore and erasure are not built (slices 4 and 5)");
+    notBuilt("TC-CRYPT-005", "backups, restore and erasure are not built (slices 4 and 5)");
 
     describe("TC-CRYPT-006 scope and writer column tampering fails closed", () => {
       const variants = [
@@ -156,7 +159,8 @@ export function cryptCases(w: World): void {
       expect(back.isError, `after the provider returns and the next refresh, get F1 succeeds (${back.text})`).toBe(false);
     });
     notBuilt("TC-CRYPT-008 admin page", "the provider status on the admin page is not built (slice 3)");
-    for (const id of ["009", "010"]) notBuilt(`TC-CRYPT-${id}`, "KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)");
+    notBuilt("TC-CRYPT-009", "KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)");
+    notBuilt("TC-CRYPT-010", "KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)");
 
     it("TC-CRYPT-011 content-free logs (remember, get, search)", { timeout: 300_000 }, async () => {
       // REQ-CRYPT-070, 071. A scripted session of the three tools, including failing calls; then the logs.
@@ -184,7 +188,8 @@ export function cryptCases(w: World): void {
       expect(logs.server.length + logs.database.length, "control: the run produced log lines").toBeGreaterThan(0);
     });
     notBuilt("TC-CRYPT-011 other tools", "the other tools and the approval page are not built (slice 2b)");
-    for (const id of ["012", "013"]) notBuilt(`TC-CRYPT-${id}`, "erasure, backups and the audit chain are not built (slices 4 and 5)");
+    notBuilt("TC-CRYPT-012", "erasure, backups and the audit chain are not built (slices 4 and 5)");
+    notBuilt("TC-CRYPT-013", "erasure, backups and the audit chain are not built (slices 4 and 5)");
 
     it("TC-CRYPT-014 opaque values are sealed (cursors)", async () => {
       // REQ-CRYPT-025. Cursors the fixture session produces: decode as base64, base64url, JWT and hex.
@@ -284,7 +289,10 @@ export function cryptCases(w: World): void {
     it.skip("TC-CRYPT-019 provider-managed KEK is per deployment and not exportable", () => undefined);
     it.skip("TC-CRYPT-020 switch to bring your own key without data migration", () => undefined);
     it.skip("TC-CRYPT-021 every key use is logged on both sides", () => undefined);
-    for (const id of ["022", "023", "024", "025"]) notBuilt(`TC-CRYPT-${id}`, "erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)");
+    notBuilt("TC-CRYPT-022", "erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)");
+    notBuilt("TC-CRYPT-023", "erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)");
+    notBuilt("TC-CRYPT-024", "erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)");
+    notBuilt("TC-CRYPT-025", "erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)");
 
     describe("TC-CRYPT-026 wrong or missing key file fails closed", () => {
       const runs: { name: string; keyFile: string; keyring: string }[] = [

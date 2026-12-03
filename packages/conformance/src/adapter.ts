@@ -80,7 +80,7 @@ export interface Fault {
    * `item_evaluations`: apply the fault only to Access Evaluations that name an item, so the context check before the
    * lookup still succeeds (TC-LEAK-039 run 2). Omitted: every call to the target.
    */
-  only?: "item_evaluations";
+  appliesTo?: "item_evaluations";
 }
 
 /** The raw exports of the stores, for grep checks (crypto cases section 1, Storage access). All are bytes. */

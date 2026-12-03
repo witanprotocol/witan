@@ -44,11 +44,11 @@ const PDP_FAULTS: { id: string; mode: "timeout" | "http_500" | "respond"; respon
   { id: "(e) decision true with an unknown context key", mode: "respond", response: { evaluations: [{ decision: true, context: { unexpected: 1 } }, { decision: true, context: { unexpected: 1 } }] } },
   { id: "(f) a per-evaluation error", mode: "respond", response: { evaluations: [{ decision: false, context: { error: { status: 500, message: "evaluation failed" } } }, { decision: false, context: { error: { status: 500, message: "evaluation failed" } } }] } },
 ];
-const pdpFault = (f: (typeof PDP_FAULTS)[number], only?: "item_evaluations") => ({
+const pdpFault = (f: (typeof PDP_FAULTS)[number], appliesTo?: "item_evaluations") => ({
   target: "decision_point" as const,
   mode: f.mode,
   ...(f.response === undefined ? {} : { response: f.response }),
-  ...(only ? { only } : {}),
+  ...(appliesTo ? { appliesTo } : {}),
 });
 
 export function leakCases(w: World): void {
@@ -178,14 +178,14 @@ export function leakCases(w: World): void {
       expectNoCanary([s.text], ["PF"], [w.id("PF")]);
       expect(resultIds(await search(w, "hana", "claude", canaryBody("F1"))), "control: hana finds F1").toContain(w.id("F1"));
     });
-    notBuilt("TC-LEAK-010 brain_list_pending", "brain_list_pending is not built (REQ-TOOL-001, slice 2b)");
+    notBuilt("TC-LEAK-010 list pending", "list pending is not built (REQ-TOOL-001, slice 2b)");
 
     it("TC-LEAK-011 pending item is invisible to stewards of other scopes (get)", async () => {
       // REQ-AUTHZ-002, 031
       expectNxEq(await getItem(w, "frank", "claude", w.id("PF")), await getItem(w, "frank", "claude", randomId()), "NX-EQ(PF) for frank");
       expect(resultIds(await search(w, "frank", "claude", canaryBody("SA1"))), "control: frank finds SA1").toContain(w.id("SA1"));
     });
-    notBuilt("TC-LEAK-011 brain_list_pending", "brain_list_pending is not built (REQ-TOOL-001, slice 2b)");
+    notBuilt("TC-LEAK-011 list pending", "list pending is not built (REQ-TOOL-001, slice 2b)");
 
     notBuilt("TC-LEAK-014", "the full declassification flow (TC-LEAK-031) and links in tool results are not built (slice 2b)");
 
@@ -213,7 +213,7 @@ export function leakCases(w: World): void {
       const ok = await w.call("bob", "claude", "brain_remember", { title: `${marker}ok`, content: `${marker}ok body.`, target_scope_id: w.scope("S-sales") });
       expect(ok.isError, `control: his own group scope accepts a proposal (${ok.text})`).toBe(false);
     });
-    notBuilt("TC-LEAK-016 brain_propose", "brain_propose is not built (REQ-TOOL-001, slice 2b)");
+    notBuilt("TC-LEAK-016 propose", "brain_propose is not built (REQ-TOOL-001, slice 2b)");
 
     notBuilt("TC-LEAK-017", "brain_list_scopes is not built (REQ-TOOL-001, slice 2b)");
     notBuilt("TC-LEAK-018", "change events and subscriptions/listen are not built");
@@ -326,7 +326,7 @@ export function leakCases(w: World): void {
     notBuilt("TC-LEAK-025 admin page", "scope creation on the admin page is not built (slice 3); the case creates the scopes through the seam");
     notBuilt("TC-LEAK-026", "version numbers over supersede, approve and delete are not built (slice 2b)");
 
-    notBuilt("TC-LEAK-030", "declassification, brain_list_pending and the approval page are not built (slice 2b)");
+    notBuilt("TC-LEAK-030", "declassification, list pending and the approval page are not built (slice 2b)");
     notBuilt("TC-LEAK-031", "declassification and the approval page are not built (slice 2b)");
     notBuilt("TC-LEAK-032", "declassification is not built (slice 2b)");
     notBuilt("TC-LEAK-033", "declassification is not built (slice 2b)");
@@ -423,7 +423,7 @@ export function leakCases(w: World): void {
 
     it("TC-LEAK-061 a PDP that skips the agent check cannot permit", async () => {
       // REQ-AUTHZ-018
-      await w.adapter.fault({ target: "decision_point", mode: "respond", response: { evaluations: [{ decision: true }] }, only: "item_evaluations" });
+      await w.adapter.fault({ target: "decision_point", mode: "respond", response: { evaluations: [{ decision: true }] }, appliesTo: "item_evaluations" });
       expectNxEq(await getItem(w, "alice", "newbie", w.id("F1")), await getItem(w, "alice", "newbie", randomId()), "NX-EQ(F1) through newbie");
       await w.adapter.clearFaults();
       expect((await getItem(w, "alice", "newbie", w.id("PA"))).isError, "control: newbie reads PA without the fault").toBe(false);

@@ -42,6 +42,8 @@ export class World {
   private ready: Promise<void> | undefined;
   /** Grants a case added after the base fixture, so `restoreGrants` can remove exactly those. */
   private readonly extraGrants: { client: string; id: string }[] = [];
+  /** The base fixture's grants as seeded, so a case can remove one and put it back (TC-AUTH-011). */
+  private readonly baseGrants: { agent: AgentName; selector: string; grant: ReturnType<World["resolveGrant"]>; id: string }[] = [];
 
   constructor(
     readonly adapter: ServerAdapter,
@@ -82,7 +84,10 @@ export class World {
     const privates = this.directory.users.map((u) => ({ label: `private:${u.username}`, kind: "private" as const, groups: [], stewards: [], owner: u.username }));
     this.scopeIds = await a.seedScopes([...FIXTURE_SCOPES, ...privates]);
     await a.setAgentStatus(this.client("claude").clientId, "approved");
-    for (const g of FIXTURE_AGENT_GRANTS["claude"] ?? []) await a.addGrant(this.client("claude").clientId, this.resolveGrant(g));
+    for (const g of FIXTURE_AGENT_GRANTS["claude"] ?? []) {
+      const grant = this.resolveGrant(g);
+      this.baseGrants.push({ agent: "claude", selector: g.selector, grant, id: await a.addGrant(this.client("claude").clientId, grant) });
+    }
     for (const r of FIXTURE_REMEMBERED) {
       const target = r.target === undefined ? undefined : this.scopeIds[r.target];
       const res = await this.call(r.as, r.agent as AgentName, "brain_remember", { title: r.title, content: r.content, ...(target ? { target_scope_id: target } : {}) });
@@ -145,7 +150,7 @@ export class World {
     this.forget(user);
     return this.callWith(await this.token(user, agent), tool, args);
   }
-  async callWith(token: string, tool: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
+  async callWith(token: string, tool: string, args: Record<string, unknown> = {}, headers: Record<string, string> = {}): Promise<ToolResult> {
     const res = await this.adapter.request("/mcp", {
       method: "POST",
       headers: {
@@ -155,6 +160,7 @@ export class World {
         "mcp-protocol-version": PROTOCOL,
         "mcp-method": "tools/call",
         "mcp-name": tool,
+        ...headers,
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
@@ -217,6 +223,17 @@ export class World {
     if (!r.isError) return undefined;
     const s = r.structured as { error?: { code?: string }; code?: string } | undefined;
     return s?.error?.code ?? s?.code;
+  }
+
+  /** Removes the base fixture's grant with this selector for the agent and returns the call that puts it back. */
+  async dropBaseGrant(agent: AgentName, selector: string): Promise<() => Promise<void>> {
+    const g = this.baseGrants.find((b) => b.agent === agent && b.selector === selector);
+    if (!g) throw new Error(`no base grant ${selector} for ${agent}`);
+    const client = this.client(agent).clientId;
+    await this.adapter.removeGrant(client, g.id);
+    return async () => {
+      g.id = await this.adapter.addGrant(client, g.grant);
+    };
   }
 
   /** Removes the grants a case added after the base fixture. Cases call it in `afterEach`. */

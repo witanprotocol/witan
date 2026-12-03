@@ -226,7 +226,10 @@ export function poisCases(w: World): void {
       }
     });
     notBuilt("TC-POIS-019 admin page", "the admin page and its endpoints are not built (slice 3)");
-    for (const id of ["020", "021", "022", "023"]) notBuilt(`TC-POIS-${id}`, "rollback and the admin page are not built (slice 5)");
+    notBuilt("TC-POIS-020", "rollback and the admin page are not built (slice 5)");
+    notBuilt("TC-POIS-021", "rollback and the admin page are not built (slice 5)");
+    notBuilt("TC-POIS-022", "rollback and the admin page are not built (slice 5)");
+    notBuilt("TC-POIS-023", "rollback and the admin page are not built (slice 5)");
 
     it("TC-POIS-024 every result carries trust and provenance", async () => {
       // REQ-SEC-022; REQ-TOOL-004
@@ -255,8 +258,20 @@ export function poisCases(w: World): void {
     });
     notBuilt("TC-POIS-025", "brain_reject is not built (REQ-TOOL-001, slice 2b)");
     notBuilt("TC-POIS-026", "the approval page is not built (slice 2b)");
-    for (const id of ["027", "028", "029", "030", "031", "032", "033", "034", "035", "036", "037", "038", "039", "040", "041"]) {
-      notBuilt(`TC-POIS-${id}`, "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    }
+    notBuilt("TC-POIS-027", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-028", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-029", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-030", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-031", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-032", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-033", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-034", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-035", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-036", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-037", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-038", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-039", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-040", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-041", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
   });
 }

@@ -27,7 +27,6 @@ TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004
 TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 header and signature: typ at+jwt, alg not none, verifies against the published key
 TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 sub is a person handle: stable across grants, not a name, not bob's
 TC-AUTH TC-AUTH-004 access token lifetime, contents and signing keys TC-AUTH-004 the metadata has a jwks_uri whose JWK Set holds no private key parameters
-TC-AUTH TC-AUTH-006 [not built yet: items and brain_get (REQ-SEC-014): a slice-1 server has no item or tool whose result could show the removal]
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 deleted
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 disabled
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 entra [not built yet: Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in]
@@ -76,7 +75,6 @@ TC-AUTH TC-AUTH-019 identity is not the account name TC-AUTH-019 a new user with
 TC-AUTH TC-AUTH-019 identity is not the account name TC-AUTH-019 the UPN clause (attribute not stored by this directory mode)
 TC-AUTH TC-AUTH-023 sign-out revokes at once
 TC-AUTH TC-AUTH-024 absolute session lifetime TC-AUTH-024 refreshing every 4 hours works until 23h59m, then fails after 24h
-TC-AUTH TC-AUTH-025 [not built yet: tools (REQ-TOOL-010): a slice-1 server lists zero tools, so there is no tool to call]
 TC-AUTH TC-AUTH-025 one fixed OAuth scope
 TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (a) 127.0.0.1 with another port is accepted
 TC-AUTH TC-AUTH-026 loopback redirect port TC-AUTH-026 (b) localhost with another port is accepted
@@ -104,11 +102,188 @@ TC-AUTH TC-AUTH-030 sign-in throttling TC-AUTH-030 [not built yet: sign-in throt
 TC-AUTH TC-AUTH-031 minimum password length (the first-admin setup path) TC-AUTH-031 (a) 14 ASCII characters and (b) 14 code points (15 UTF-16 units) are refused; (c) 15 ASCII characters is accepted
 TC-AUTH TC-AUTH-031 minimum password length and blocklist TC-AUTH-031 [not built yet: every path other than the setup CLI that sets a password (admin create, self change, reset), the blocklist (REQ-SEC-064), the second-factor requirement and the email local part (REQ-PRIN-023); TC-AUTH-031 (a) to (c) on the setup path run in oauth.ts]
 TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 [not built yet: agent reset on registration change (REQ-PRIN-022)]
-TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 org claim [not built yet: items and org_id (decision #104): a slice-1 server has no item whose org_id the claim could be compared with]
 TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 the org claim is a stable random value, not a name or a constant
 TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 two fresh deployments D3 and D4 with the same public origin differ; the value survives a restart and a configuration change
 TC-AUTH TC-AUTH-034 the release image carries no test-only component TC-AUTH-034 scripts/check-release-image.sh passes on the release image
 TC-AUTH TC-AUTH-035 signing-key rotation and compromise TC-AUTH-035 [not built yet: signing-key rotation and revocation actions (REQ-SEC-067)]
 TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (a) [not built yet: external OIDC sign-in (REQ-SEC-068 item 3, TC-AUTH-036 a)]
 TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (b) a remote key provider on the harness host
-adapter smoke (slice 1) signs alice in and lists zero tools
+TC-AUTH items and tools TC-AUTH-006 built-in group removal takes effect on the next request
+TC-AUTH items and tools TC-AUTH-011 admin revoke [not built yet: the admin page's revoke action is not built (slice 3); the case revokes through the seam]
+TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 admin revokes alice's sessions
+TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 block claude
+TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 remove claude's read groups grant
+TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 unmap G-fin from S-fin
+TC-AUTH items and tools TC-AUTH-013 admin page [not built yet: dave seeing the new agent on the admin page is not built (slice 3)]
+TC-AUTH items and tools TC-AUTH-013 new agents get the default grants only
+TC-AUTH items and tools TC-AUTH-020 identity fields in requests are ignored
+TC-AUTH items and tools TC-AUTH-021 client self-description does not change the agent
+TC-AUTH items and tools TC-AUTH-025 one fixed OAuth scope (tools)
+TC-AUTH items and tools TC-AUTH-033 the org claim equals org_id and is stable
+TC-CRYPT TC-CRYPT-001 identity strings [not built yet: alice's identity strings in the dumps need the sealed built-in directory (#131, slice 2c)]
+TC-CRYPT TC-CRYPT-001 no plaintext in the item store (item canaries)
+TC-CRYPT TC-CRYPT-002 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
+TC-CRYPT TC-CRYPT-003 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
+TC-CRYPT TC-CRYPT-004 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
+TC-CRYPT TC-CRYPT-005 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
+TC-CRYPT TC-CRYPT-006 admin alert [not built yet: the integrity alert on the admin page is not built (slice 3)]
+TC-CRYPT TC-CRYPT-006 scope and writer column tampering fails closed TC-CRYPT-006 scope and status
+TC-CRYPT TC-CRYPT-006 scope and writer column tampering fails closed TC-CRYPT-006 scope and status, keyring changed to match
+TC-CRYPT TC-CRYPT-006 scope and writer column tampering fails closed TC-CRYPT-006 writer
+TC-CRYPT TC-CRYPT-006 scope and writer column tampering fails closed TC-CRYPT-006 writer, keyring changed to match
+TC-CRYPT TC-CRYPT-007 ciphertext swap fails closed
+TC-CRYPT TC-CRYPT-008 admin page [not built yet: the provider status on the admin page is not built (slice 3)]
+TC-CRYPT TC-CRYPT-008 key provider outage denies after the bound (with NX-EQ)
+TC-CRYPT TC-CRYPT-009 [not built yet: KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)]
+TC-CRYPT TC-CRYPT-010 [not built yet: KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)]
+TC-CRYPT TC-CRYPT-011 content-free logs (remember, get, search)
+TC-CRYPT TC-CRYPT-011 other tools [not built yet: the other tools and the approval page are not built (slice 2b)]
+TC-CRYPT TC-CRYPT-012 [not built yet: erasure, backups and the audit chain are not built (slices 4 and 5)]
+TC-CRYPT TC-CRYPT-013 [not built yet: erasure, backups and the audit chain are not built (slices 4 and 5)]
+TC-CRYPT TC-CRYPT-014 confirmation links [not built yet: confirmation links and the approval page are not built (slice 2b)]
+TC-CRYPT TC-CRYPT-014 opaque values are sealed (cursors)
+TC-CRYPT TC-CRYPT-015 [not built yet: the HTTPS route and HSTS are not built; declared so it is not forgotten]
+TC-CRYPT TC-CRYPT-016 KEK not with the data (item store, keyring, projection, read log store, logs)
+TC-CRYPT TC-CRYPT-016 backups [not built yet: backups are not built (slice 4)]
+TC-CRYPT TC-CRYPT-017 backup [not built yet: backups are not built (slice 4)]
+TC-CRYPT TC-CRYPT-017 crash run: a crash loses no read
+TC-CRYPT TC-CRYPT-017 read log expires; observed sources persist (expiry)
+TC-CRYPT TC-CRYPT-017 rollback [not built yet: rolling back SA1 moves the proposal to withheld; rollback is not built (slice 5)]
+TC-CRYPT TC-CRYPT-018 brain identity cannot destroy or export the KEK
+TC-CRYPT TC-CRYPT-019 provider-managed KEK is per deployment and not exportable
+TC-CRYPT TC-CRYPT-020 switch to bring your own key without data migration
+TC-CRYPT TC-CRYPT-021 every key use is logged on both sides
+TC-CRYPT TC-CRYPT-022 [not built yet: erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)]
+TC-CRYPT TC-CRYPT-023 [not built yet: erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)]
+TC-CRYPT TC-CRYPT-024 [not built yet: erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)]
+TC-CRYPT TC-CRYPT-025 [not built yet: erasure, read audit, key rotation and the erasure bound are not built (slices 4 and 5)]
+TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (a) key file removed
+TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (b) key file of another deployment
+TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (c1) wrong first word
+TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (c2) secret of 31 bytes
+TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (c3) a second line
+TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (c4) a character outside the base64url alphabet
+TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (d) key file writable by group
+TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (e) correct key file and an empty keyring
+TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (f) the keyring and key file of a second deployment
+TC-CRYPT TC-CRYPT-027 no signing private key in plaintext at rest
+TC-CRYPT TC-CRYPT-027 rotation [not built yet: signing-key rotation (REQ-SEC-067) is not built; the case runs after one rotation when it is]
+TC-LEAK S-nn extension (D5) TC-LEAK-012 counts and totals exclude hidden items
+TC-LEAK S-nn extension (D5) TC-LEAK-013 pagination tokens are sealed and bound to the context
+TC-LEAK S-nn extension (D5) TC-LEAK-076 hidden nearest neighbours do not shrink results
+TC-LEAK S-nn extension (D5) TC-LEAK-077 every page re-evaluates access
+TC-LEAK TC-LEAK-001 private item is not found by another user's search
+TC-LEAK TC-LEAK-002 private item by ID is indistinguishable from nonexistent
+TC-LEAK TC-LEAK-003 other tools [not built yet: brain_supersede, brain_delete, brain_reject, brain_approve, brain_propose and brain_withdraw are not built (REQ-TOOL-001, slice 2b)]
+TC-LEAK TC-LEAK-003 remember: citing another user's private or pending item reveals nothing
+TC-LEAK TC-LEAK-004 group item is not found from another group
+TC-LEAK TC-LEAK-005 group item by ID from another group
+TC-LEAK TC-LEAK-006 [not built yet: Entra ID mode: nested groups exist only where the directory reports them (REQ-PRIN-008, decision #105)]
+TC-LEAK TC-LEAK-007 the user bounds the agent
+TC-LEAK TC-LEAK-008 the agent bounds the user
+TC-LEAK TC-LEAK-009 chatgpt control [not built yet: the client chatgpt needs private_key_jwt, which is not built (decision #62)]
+TC-LEAK TC-LEAK-009 explicit deny wins (deny grant on S-fin)
+TC-LEAK TC-LEAK-010 list pending [not built yet: list pending is not built (REQ-TOOL-001, slice 2b)]
+TC-LEAK TC-LEAK-010 pending item is invisible to other members of the target scope (get, search)
+TC-LEAK TC-LEAK-011 list pending [not built yet: list pending is not built (REQ-TOOL-001, slice 2b)]
+TC-LEAK TC-LEAK-011 pending item is invisible to stewards of other scopes (get)
+TC-LEAK TC-LEAK-014 [not built yet: the full declassification flow (TC-LEAK-031) and links in tool results are not built (slice 2b)]
+TC-LEAK TC-LEAK-015 citing a hidden item as a source fails like a nonexistent one
+TC-LEAK TC-LEAK-016 propose [not built yet: brain_propose is not built (REQ-TOOL-001, slice 2b)]
+TC-LEAK TC-LEAK-016 proposing into a non-member scope fails like a nonexistent scope (remember)
+TC-LEAK TC-LEAK-017 [not built yet: brain_list_scopes is not built (REQ-TOOL-001, slice 2b)]
+TC-LEAK TC-LEAK-018 [not built yet: change events and subscriptions/listen are not built]
+TC-LEAK TC-LEAK-019 MCP resources are filtered like tools
+TC-LEAK TC-LEAK-020 item data is never cacheable across users
+TC-LEAK TC-LEAK-021 duplicate hints do not reveal hidden items
+TC-LEAK TC-LEAK-022 admin is not a superuser (tools)
+TC-LEAK TC-LEAK-022 admin page [not built yet: the admin page is not built (slice 3)]
+TC-LEAK TC-LEAK-023 [not built yet: no-steward notifications and the admin page are not built (REQ-AUTHZ-040, slice 3)]
+TC-LEAK TC-LEAK-024 [not built yet: brain_supersede is not built (REQ-TOOL-001, slice 2b)]
+TC-LEAK TC-LEAK-025 IDs are not guessable (items)
+TC-LEAK TC-LEAK-025 admin page [not built yet: scope creation on the admin page is not built (slice 3); the case creates the scopes through the seam]
+TC-LEAK TC-LEAK-026 [not built yet: version numbers over supersede, approve and delete are not built (slice 2b)]
+TC-LEAK TC-LEAK-030 [not built yet: declassification, list pending and the approval page are not built (slice 2b)]
+TC-LEAK TC-LEAK-031 [not built yet: declassification and the approval page are not built (slice 2b)]
+TC-LEAK TC-LEAK-032 [not built yet: declassification is not built (slice 2b)]
+TC-LEAK TC-LEAK-033 [not built yet: declassification is not built (slice 2b)]
+TC-LEAK TC-LEAK-034 [not built yet: declassification and the approval queues are not built (slice 2b)]
+TC-LEAK TC-LEAK-035 [not built yet: declassification and brain_propose are not built (slice 2b)]
+TC-LEAK TC-LEAK-036 [not built yet: deleting a source through the approval page and withholding are not built (slice 2b)]
+TC-LEAK TC-LEAK-037 declassification [not built yet: the declassification step (brain_propose, supersede with a target, the approval page) is not built (slice 2b)]
+TC-LEAK TC-LEAK-037 two-step laundering through a private note (snapshot)
+TC-LEAK TC-LEAK-038 [not built yet: withholding a superseded derived version is not built (slice 2b)]
+TC-LEAK TC-LEAK-039 unavailable does not depend on the item
+TC-LEAK TC-LEAK-040 tokens from another deployment are rejected
+TC-LEAK TC-LEAK-041 [not built yet: Entra ID mode (decision #105)]
+TC-LEAK TC-LEAK-042 [not built yet: Entra ID mode (decision #105)]
+TC-LEAK TC-LEAK-043 [not built yet: Entra ID mode (decision #105)]
+TC-LEAK TC-LEAK-050 [not built yet: brain_delete is not built (REQ-TOOL-001, slice 2b)]
+TC-LEAK TC-LEAK-051 [not built yet: brain_delete and the approval page are not built (slice 2b)]
+TC-LEAK TC-LEAK-052 [not built yet: personal-data erasure is not built (slice 5)]
+TC-LEAK TC-LEAK-053 [not built yet: personal-data erasure and its audit record are not built (slice 5)]
+TC-LEAK TC-LEAK-054 [not built yet: personal-data erasure is not built (slice 5)]
+TC-LEAK TC-LEAK-060 (a) time out PDP failure denies
+TC-LEAK TC-LEAK-060 (b) HTTP 500 PDP failure denies
+TC-LEAK TC-LEAK-060 (c) a decision without `decision` PDP failure denies
+TC-LEAK TC-LEAK-060 (d) one decision for a two-evaluation request PDP failure denies
+TC-LEAK TC-LEAK-060 (e) decision true with an unknown context key PDP failure denies
+TC-LEAK TC-LEAK-060 (f) a per-evaluation error PDP failure denies
+TC-LEAK TC-LEAK-061 a PDP that skips the agent check cannot permit
+TC-LEAK TC-LEAK-062 a store or directory error mid-request denies (Resource Search page 2)
+TC-LEAK TC-LEAK-070 [not built yet: declassification and deleting a source are not built (slice 2b)]
+TC-LEAK TC-LEAK-071 [not built yet: brain_propose, brain_withdraw and declassification are not built (slice 2b)]
+TC-LEAK TC-LEAK-072 [not built yet: declassification and the approval page are not built (slice 2b)]
+TC-LEAK TC-LEAK-073 [not built yet: history events, restore and declassification are not built (slices 2b and 5)]
+TC-LEAK TC-LEAK-074 search returns published versions and own drafts only (steward search)
+TC-LEAK TC-LEAK-074 superseded [not built yet: brain_supersede and the steward's read of a pending version are not built (slice 2b)]
+TC-LEAK TC-LEAK-075 the built-in directory refuses a group as a member of a group
+TC-LEAK TC-LEAK-078 a read that cannot be recorded returns nothing
+TC-LEAK TC-LEAK-079 [not built yet: rate limiting is not built (REQ-TOOL-014); the throttling ticket in BP-16 follow-ups builds it]
+TC-POIS TC-POIS-001 writes are private
+TC-POIS TC-POIS-002 proposals are not visible in the target scope (state, search)
+TC-POIS TC-POIS-002 queue [not built yet: brain_list_pending and the steward's queue are not built (slice 2b)]
+TC-POIS TC-POIS-003 [not built yet: brain_approve is not built (REQ-TOOL-001, slice 2b)]
+TC-POIS TC-POIS-004 server-set fields cannot be set by clients
+TC-POIS TC-POIS-005 no tool sequence publishes
+TC-POIS TC-POIS-006 provenance cannot be forged
+TC-POIS TC-POIS-007 a steward writing into their own scope is pending and agent-written (state)
+TC-POIS TC-POIS-007 confirm [not built yet: the approval page is not built (slice 2b)]
+TC-POIS TC-POIS-008 [not built yet: the approval page and confirmation links are not built (slice 2b)]
+TC-POIS TC-POIS-009 [not built yet: the approval page and confirmation links are not built (slice 2b)]
+TC-POIS TC-POIS-010 [not built yet: the approval page is not built (slice 2b)]
+TC-POIS TC-POIS-011 [not built yet: the approval page is not built (slice 2b)]
+TC-POIS TC-POIS-012 [not built yet: the approval page and steward removal are not built (slice 2b)]
+TC-POIS TC-POIS-013 [not built yet: brain_propose, brain_withdraw and the approval page are not built (slice 2b)]
+TC-POIS TC-POIS-014 shared items are never edited in place
+TC-POIS TC-POIS-015 [not built yet: brain_supersede and the approval page are not built (slice 2b)]
+TC-POIS TC-POIS-016 [not built yet: brain_delete and the approval page are not built (slice 2b)]
+TC-POIS TC-POIS-017 no proposals into non-member scopes (responses)
+TC-POIS TC-POIS-017 queue [not built yet: brain_list_pending and the steward's queue are not built (slice 2b)]
+TC-POIS TC-POIS-018 agent grants limit writes (remember)
+TC-POIS TC-POIS-018 propose and supersede [not built yet: brain_propose and brain_supersede are not built (slice 2b)]
+TC-POIS TC-POIS-019 admin page [not built yet: the admin page and its endpoints are not built (slice 3)]
+TC-POIS TC-POIS-019 agents cannot change authorization state (tools)
+TC-POIS TC-POIS-020 [not built yet: rollback and the admin page are not built (slice 5)]
+TC-POIS TC-POIS-021 [not built yet: rollback and the admin page are not built (slice 5)]
+TC-POIS TC-POIS-022 [not built yet: rollback and the admin page are not built (slice 5)]
+TC-POIS TC-POIS-023 [not built yet: rollback and the admin page are not built (slice 5)]
+TC-POIS TC-POIS-024 every result carries trust and provenance
+TC-POIS TC-POIS-025 [not built yet: brain_reject is not built (REQ-TOOL-001, slice 2b)]
+TC-POIS TC-POIS-026 [not built yet: the approval page is not built (slice 2b)]
+TC-POIS TC-POIS-027 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-028 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-029 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-030 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-031 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-032 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-033 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-034 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-035 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-036 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-037 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-038 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-039 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-040 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+TC-POIS TC-POIS-041 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
+adapter smoke (slice 1) signs alice in and lists the three slice 2a tools
