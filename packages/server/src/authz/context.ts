@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The request context (REQ-AUTHZ-043, REQ-TOOL-009, 013). Built once per MCP request after the token verified and before any argument is resolved:
+// who is calling (token `sub` and `client_id`, never `clientInfo`), whether this server can decide for them right now, and the readable scope set
+// (user AND agent). It then holds one REPEATABLE READ transaction that the tool's own queries run in, with the row-level security settings applied.
+import type { Pool, PoolClient } from "pg";
+import type { Clock } from "../clock.js";
+import type { KeyService } from "../crypto/key-service.js";
+import { getOrgId } from "../directory/org.js";
+import type { Directory } from "../directory/types.js";
+import { ensurePrivateScope } from "../items/store.js";
+import type { TokenContext } from "../oauth/tokens.js";
+import { createPdp, type Pdp } from "./pdp.js";
+import { readableScopes, type PepContext, type ReadableScopes, type ScopeInfo } from "./pep.js";
+import type { VersionRef } from "./permit.js";
+
+/** The token is fine but this person or agent may not call at all: the user is disabled, the agent is blocked or unknown (HTTP 401, REQ-TOOL-013). */
+export class ContextRejected extends Error {}
+/** The server cannot decide for anyone right now: the tool answers `unavailable` and returns no item data (REQ-AUTHZ-043). */
+export class ContextUnavailable extends Error {}
+
+export interface ContextDeps {
+  /** The request pool: the app role, under forced row-level security. */
+  pool: Pool;
+  directory: Directory;
+  keys: Pick<KeyService, "serving">;
+  clock: Clock;
+  /** Server-wide health that only some calls need (Tasks 6 and 8 wire them in). Unset means healthy. */
+  health?: { embedder?: () => boolean | Promise<boolean>; projection?: () => boolean | Promise<boolean> };
+  /** The test build's seam wraps the decision point to inject faults (Task 9). Never set in a release build. */
+  wrapPdp?: (pdp: Pdp) => Pdp;
+}
+
+export interface Needs {
+  /** `brain_remember` and `brain_search`. */
+  embedder?: boolean;
+  /** `brain_search` only. */
+  projection?: boolean;
+}
+
+export interface RequestCtx extends PepContext {
+  /** The request's transaction. The tool's own queries, including its read log and write inserts, run on it. */
+  client: PoolClient;
+  readable: ReadableScopes;
+  /** Commits the request's transaction (the read log entry is in it, so this happens before the result is sent) and releases the connection. */
+  commit(): Promise<void>;
+  /** Rolls back and releases. Safe to call after `commit`. */
+  abort(): Promise<void>;
+}
+
+/** The row-level security settings of this request, in the current transaction only (REQ-AUTHZ-021). */
+export async function applyRlsSettings(
+  client: Pick<PoolClient, "query">,
+  s: { person: string; ownScope: string; readScopes: string[]; privateReadable: boolean },
+): Promise<void> {
+  await client.query(
+    `select set_config('witan.person', $1, true), set_config('witan.own_scope', $2, true),
+            set_config('witan.read_scopes', $3, true), set_config('witan.private_scope', $4, true)`,
+    [s.person, s.ownScope, s.readScopes.join(","), s.privateReadable ? s.ownScope : ""],
+  );
+}
+
+async function privateScopeOf(pool: Pool, orgId: string, handle: string): Promise<string> {
+  const found = await pool.query<{ id: string }>("select id from scopes where owner_handle = $1", [handle]);
+  if (found.rows[0]) return found.rows[0].id;
+  const c = await pool.connect();
+  try {
+    await c.query("begin");
+    await c.query("select set_config('witan.person', $1, true)", [handle]);
+    const id = await ensurePrivateScope(c, orgId, handle);
+    await c.query("commit");
+    return id;
+  } catch (e) {
+    await c.query("rollback").catch(() => undefined);
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+export async function establishContext(deps: ContextDeps, token: TokenContext, needs: Needs = {}): Promise<RequestCtx> {
+  const { pool, directory, keys, clock } = deps;
+  let orgId: string;
+  let privateScopeId: string;
+  try {
+    orgId = await getOrgId(pool);
+    if (token.orgId !== orgId) throw new ContextRejected();
+    if ((await directory.facts(token.handle)).status !== "active") throw new ContextRejected();
+    const agent = await pool.query<{ status: string }>("select status from agents where client_id = $1 and org_id = $2", [token.clientId, orgId]);
+    if (agent.rows[0] === undefined || agent.rows[0].status === "blocked") throw new ContextRejected();
+    if (!keys.serving()) throw new ContextUnavailable();
+    if (needs.embedder && deps.health?.embedder && !(await deps.health.embedder())) throw new ContextUnavailable();
+    if (needs.projection && deps.health?.projection && !(await deps.health.projection())) throw new ContextUnavailable();
+    privateScopeId = await privateScopeOf(pool, orgId, token.handle);
+  } catch (e) {
+    if (e instanceof ContextRejected) throw e;
+    throw new ContextUnavailable();
+  }
+
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch {
+    throw new ContextUnavailable();
+  }
+  let open = true;
+  const finish = async (sql: "commit" | "rollback"): Promise<void> => {
+    if (!open) return;
+    open = false;
+    try {
+      await client.query(sql);
+    } finally {
+      client.release();
+    }
+  };
+  try {
+    await client.query("begin isolation level repeatable read");
+    const basePdp = createPdp({ db: client, directory, orgId });
+    const pdp = deps.wrapPdp ? deps.wrapPdp(basePdp) : basePdp;
+    if (!(await pdp.health())) throw new ContextUnavailable();
+    const ctx: PepContext = {
+      pdp,
+      org: orgId,
+      person: token.handle,
+      agent: token.clientId,
+      session: token.sessionId,
+      privateScopeId,
+      snapshotAt: clock.now(),
+      async scopeInfo(ids) {
+        const out = new Map<string, ScopeInfo>();
+        if (ids.length === 0) return out;
+        const { rows } = await client.query<{ id: string; org_id: string; kind: ScopeInfo["kind"] }>("select id, org_id, kind from scopes where id = any ($1::text[])", [ids]);
+        for (const r of rows) out.set(r.id, { orgId: r.org_id, kind: r.kind });
+        return out;
+      },
+      async versionRefs(ids) {
+        if (ids.length === 0) return [];
+        const { rows } = await client.query<{ id: string; scope_id: string; status: string; writer_handle: string; target_scope_id: string | null }>(
+          "select id, scope_id, status, writer_handle, target_scope_id from item_versions where id = any ($1::text[])",
+          [ids],
+        );
+        return rows.map((r): VersionRef => ({ id: r.id, scopeId: r.scope_id, status: r.status, writerHandle: r.writer_handle, targetScopeId: r.target_scope_id }));
+      },
+    };
+    const readable = await readableScopes(ctx);
+    await applyRlsSettings(client, { person: token.handle, ownScope: privateScopeId, readScopes: readable.scopeIds, privateReadable: readable.privateReadable });
+    return { ...ctx, client, readable, commit: () => finish("commit"), abort: () => finish("rollback") };
+  } catch (e) {
+    await finish("rollback").catch(() => undefined);
+    throw e instanceof ContextRejected ? e : new ContextUnavailable();
+  }
+}

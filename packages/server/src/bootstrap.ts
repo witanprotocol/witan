@@ -9,6 +9,7 @@ import { loadConfig, type Config } from "./config.js";
 import { StartupRefusal, refuseDebugOptions, unlockKeys, type KeyService } from "./crypto/key-service.js";
 import { runItemMigrations, runKeyringMigrations } from "./db/migrate.js";
 import { createPool } from "./db/pool.js";
+import { provisionAppRole, runtimeConfig } from "./db/roles.js";
 import { createKeyringStore } from "./keyring/store.js";
 import { readLogStartup, startReadLogMaintenance } from "./items/read-log.js";
 import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
@@ -60,11 +61,21 @@ export async function createServer(env: NodeJS.ProcessEnv, clock: Clock, extra: 
   // Before any key check: a server that then refuses to start has still removed the read log partitions that expired (REQ-CRYPT-118 item 3).
   await readLogStartup(cfg);
   await runKeyringMigrations(cfg);
-  const keys =await unlockKeys(cfg, clock, extra.log ? { log: extra.log } : {});
-  const pool = createPool(cfg);
+  if (cfg.appDbPassword === undefined) {
+    throw new StartupRefusal(
+      "app_role",
+      "witan: cannot start. WITAN_APP_DB_PASSWORD is not set.\nThe server runs as the witan_app database role, under row-level security, and never as the owner role in DATABASE_URL. Set a password of at least 8 characters.",
+    );
+  }
+  await provisionAppRole(cfg);
+  // Everything from here on runs as the app role: the key service's and the signing key's keyring connections, and the request pool. The owner
+  // connections of the startup checks are closed inside unlockKeys before it returns.
+  const runtime = runtimeConfig(cfg);
+  const keys = await unlockKeys(cfg, clock, extra.log ? { log: extra.log } : {});
+  const pool = createPool(runtime);
   const sessions = createSessions(pool, clock);
   // The signing key is created or loaded as soon as the keys are unlocked: now, or at pickup once setup has run (Task 1 pickup).
-  const ring = createKeyringStore(cfg);
+  const ring = createKeyringStore(runtime);
   const lazy = lazySigner();
   const startSigner = async (): Promise<void> => {
     lazy.set(

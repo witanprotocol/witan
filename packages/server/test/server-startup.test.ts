@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer } from "../src/bootstrap.js";
 import { OffsetClock } from "../src/clock.js";
 import { runSetup } from "../src/cli/setup.js";
+import { createPool } from "../src/db/pool.js";
 import { KeyServiceUnavailable, StartupRefusal } from "../src/crypto/key-service.js";
 import { makeKeyFile, type TempKeyFile } from "./helpers/keys.js";
 import { startPostgres } from "./helpers/db.js";
@@ -17,7 +18,14 @@ describe("createServer startup", () => {
   const env = (url: string): NodeJS.ProcessEnv => {
     const keyring = new URL(url);
     keyring.pathname = "/witan_keyring";
-    return { WITAN_PUBLIC_BASE_URL: "http://localhost:3000", DATABASE_URL: url, WITAN_KEYRING_DATABASE_URL: keyring.toString(), WITAN_KEK_FILE: kf.path, PORT: "0" };
+    return {
+      WITAN_PUBLIC_BASE_URL: "http://localhost:3000",
+      DATABASE_URL: url,
+      WITAN_KEYRING_DATABASE_URL: keyring.toString(),
+      WITAN_KEK_FILE: kf.path,
+      WITAN_APP_DB_PASSWORD: "app-role-test-pw",
+      PORT: "0",
+    };
   };
 
   beforeAll(async () => {
@@ -36,6 +44,38 @@ describe("createServer startup", () => {
     expect(res.statusCode).toBe(200);
     await srv.app.close();
     await srv.pool.end();
+  });
+
+  it("refuses to start without an app role password: the server never runs as the owner role", async () => {
+    const { WITAN_APP_DB_PASSWORD: _unset, ...noPassword } = env(container.getConnectionUri());
+    const err = await createServer(noPassword, new OffsetClock(), { log: () => undefined }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(StartupRefusal);
+    expect((err as Error).message).toMatch(/WITAN_APP_DB_PASSWORD/);
+  });
+
+  it("holds no owner connection once it is running (the release build; the test seam opens its own)", async () => {
+    const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: () => undefined });
+    // Exercise the pool, the key service and the signer once so every connection the server will use is open.
+    await srv.pool.query("select 1");
+    await srv.keys.tick();
+    const admin = new pg.Client({ connectionString: container.getConnectionUri(), application_name: "test-admin" });
+    await admin.connect();
+    try {
+      const { rows } = await admin.query<{ usename: string; n: number }>(
+        `select usename, count(*)::int as n from pg_stat_activity
+          where datname in ('witan_keyring', $1) and application_name <> 'test-admin' and pid <> pg_backend_pid() group by usename`,
+        [new URL(container.getConnectionUri()).pathname.slice(1)],
+      );
+      expect(rows.map((r) => r.usename).filter((u) => u !== "witan_app")).toEqual([]);
+      expect(rows.some((r) => r.usename === "witan_app")).toBe(true);
+    } finally {
+      await admin.end();
+      await srv.app.close();
+      await srv.pool.end();
+    }
   });
 
   it("refuses to start when the migration role is ordinary: forced RLS would hide rows from the startup key-state checks", async () => {
@@ -65,7 +105,10 @@ describe("createServer startup", () => {
     expect(srv.keys.setupPending()).toBe(true);
     expect(() => srv.signer.currentKid()).toThrow(KeyServiceUnavailable);
     expect((await srv.app.inject({ method: "GET", url: "/.well-known/jwks.json" })).statusCode).toBe(503);
-    await runSetup(srv.pool, { admin: "ana", password: "a long enough passphrase" }, { cfg: srv.cfg, clock, log: () => undefined });
+    // Setup is the owner's job (the CLI), not the running server's.
+    const owner = createPool(srv.cfg);
+    await runSetup(owner, { admin: "ana", password: "a long enough passphrase" }, { cfg: srv.cfg, clock, log: () => undefined });
+    await owner.end();
     await srv.keys.tick();
     expect(srv.keys.setupPending()).toBe(false);
     const jws = await srv.signer.sign({}, { sub: "x" });

@@ -8,7 +8,7 @@ import { StartupRefusal } from "../../src/crypto/key-service.js";
 import { startReadLogMaintenance } from "../../src/items/read-log.js";
 import { createPartition, partitionName, slotStart, SLOT_MS } from "../../src/test-seam/clock-jump.js";
 import { startKeyed } from "../helpers/keys.js";
-import { startTestDb, type TestDb } from "../helpers/testdb.js";
+import { APP_TEST_PASSWORD, startTestDb, type TestDb } from "../helpers/testdb.js";
 
 const W = 3600; // seconds, set below; the production default is 8 hours
 
@@ -26,11 +26,10 @@ describe("read log partitions and expiry (REQ-CRYPT-118, REQ-SEC-070)", () => {
   const count = async (): Promise<number> => Number((await q("select count(*)::int as n from readlog.entries")).rows[0].n);
 
   beforeAll(async () => {
-    db = await startTestDb();
-    await q("alter role witan_app login password 'app-pw'");
+    db = await startTestDb(); // provisions the witan_app login
     const u = new URL(db.container.getConnectionUri());
     u.username = "witan_app";
-    u.password = "app-pw";
+    u.password = APP_TEST_PASSWORD;
     app = new pg.Client({ connectionString: u.toString() });
     await app.connect();
   });
@@ -87,8 +86,12 @@ describe("read log partitions and expiry (REQ-CRYPT-118, REQ-SEC-070)", () => {
   });
 
   it("the app role can insert, select and call the two functions, and nothing else on the read log", async () => {
+    // Row-level security (Task 4): the person is set for the transaction, as the enforcement point does for every request.
+    await app.query("begin");
+    await app.query("select set_config('witan.person', 'ph_app', true)");
     await app.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ('ph_app', 'iv_x', 'sc_x')");
     expect((await app.query("select 1 from readlog.entries where person_handle = 'ph_app'")).rowCount).toBe(1);
+    await app.query("commit");
     await expect(app.query("update readlog.entries set person_handle = 'x'")).rejects.toThrow(/permission denied/);
     await expect(app.query("delete from readlog.entries")).rejects.toThrow(/permission denied/);
     await expect(app.query("truncate readlog.entries")).rejects.toThrow(/permission denied/);
@@ -137,6 +140,7 @@ describe("a server that refuses to start still removes expired read log partitio
         DATABASE_URL: k.db.cfg.databaseUrl,
         WITAN_KEYRING_DATABASE_URL: k.db.cfg.keyringDatabaseUrl,
         WITAN_KEK_FILE: k.kf.path,
+        WITAN_APP_DB_PASSWORD: APP_TEST_PASSWORD,
         WITAN_READ_LOG_WINDOW_SECONDS: String(W),
         PORT: "0",
       };

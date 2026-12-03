@@ -4,6 +4,7 @@ import { createHmac, createSecretKey, randomBytes, timingSafeEqual, type KeyObje
 import pg from "pg";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
+import { runtimeConfig } from "../db/roles.js";
 import { createKeyringOwner, createKeyringStore, type KeyringStore, type OrgKeyRecord } from "../keyring/store.js";
 import { CryptoError } from "./aead.js";
 import { info, lp } from "./encoding.js";
@@ -364,7 +365,7 @@ export async function unlockKeys(cfg: Config, clock: Clock, opts: UnlockOptions 
     let created = false;
     if (record === null) {
       if ((await sealedRowsExist(item)) || (await ownerRing.otherKeysExist())) throw keyringLostRefusal();
-      if (orgId === null) return makeService(cfg, clock, provider, log, { kind: "pending" }, null);
+      if (orgId === null) return makeService(runtimeConfig(cfg), clock, provider, log, { kind: "pending" }, null);
       // Slice 1 install being upgraded: org row, no sealed rows, no org key. Needs the key file; the server never makes one.
       try {
         provider.currentKekId();
@@ -377,7 +378,7 @@ export async function unlockKeys(cfg: Config, clock: Clock, opts: UnlockOptions 
     }
     const ev = await checkRecord({ ...common, trigger: "startup" }, record, orgId);
     if (created) log(SETUP_REMINDER_LOG.replace("%PATH%", cfg.kekFile));
-    return makeService(cfg, clock, provider, log, ev, orgId);
+    return makeService(runtimeConfig(cfg), clock, provider, log, ev, orgId);
   } finally {
     await item.end().catch(() => undefined);
     await ownerRing.close();

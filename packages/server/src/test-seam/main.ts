@@ -3,6 +3,7 @@
 // Entry point of the test image only: node dist/test-seam/main.js
 import { createServer } from "../bootstrap.js";
 import { OffsetClock } from "../clock.js";
+import { createPool } from "../db/pool.js";
 import { createKeyringOwner } from "../keyring/store.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
 import { registerTestSeam } from "./index.js";
@@ -14,11 +15,16 @@ async function main(): Promise<void> {
   const host = env["WITAN_TEST_HARNESS_HOST"];
   const ca = env["WITAN_TEST_HARNESS_CA"];
   const cimd = host && ca ? harnessCimdDeps({ host, ca }) : undefined;
-  const { cfg, app, pool, sessions, signer, keys } = await createServer(env, clock, cimd ? { cimd } : {});
+  const { cfg, app, sessions, signer, keys } = await createServer(env, clock, cimd ? { cimd } : {});
   const hookToken = env["WITAN_TEST_HOOK_TOKEN"];
-  // The seam's own keyring connection (the owner pool): it writes and reads `key_log`, which the app role cannot select from.
+  // The seam's own connections, as the owner role (the test build only): the item store, to seed and inspect, and the keyring, whose `key_log` the
+  // app role cannot select from. In the release build no owner connection exists after startup.
+  const pool = createPool(cfg);
   const ring = await createKeyringOwner(cfg);
-  app.addHook("onClose", async () => ring.close());
+  app.addHook("onClose", async () => {
+    await ring.close();
+    await pool.end().catch(() => undefined);
+  });
   registerTestSeam(app, { pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, ...(hookToken ? { hookToken } : {}) });
   await app.listen({ port: cfg.port, host: "0.0.0.0" });
 }

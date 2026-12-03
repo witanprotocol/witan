@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { describe, expect, it } from "vitest";
+
+// Import scans (Task 4, Step 3; review focus 2 and 14): the structure that keeps "no decrypt before a permit" true is checked on the source, so a later
+// change that imports a primitive from the wrong place fails here and not in review.
+const SRC = new URL("../../src", import.meta.url).pathname;
+
+function sourceFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sourceFiles(join(dir, e.name)) : e.name.endsWith(".ts") ? [join(dir, e.name)] : []));
+}
+const FILES = sourceFiles(SRC).map((f) => ({ path: relative(SRC, f), text: readFileSync(f, "utf8") }));
+
+interface Import {
+  names: string[];
+  from: string;
+}
+
+/** Static `import`/`export ... from` lists, plus any dynamic `import("...")` (reported with the name `*`, which no allowlist grants). */
+function importsOf(text: string): Import[] {
+  const out: Import[] = [];
+  for (const m of text.matchAll(/(?:import|export)\s+(?:type\s+)?(?:\*\s+as\s+\w+|\{([^}]*)\}|\w+)\s+from\s+"([^"]+)"/g)) {
+    const names = (m[1] ?? "*")
+      .split(",")
+      .map((s) => s.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0] ?? "")
+      .filter((s) => s !== "");
+    out.push({ names: m[1] === undefined ? ["*"] : names, from: m[2] ?? "" });
+  }
+  for (const m of text.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) out.push({ names: ["*"], from: m[1] ?? "" });
+  for (const m of text.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)) out.push({ names: ["*"], from: m[1] ?? "" });
+  return out;
+}
+
+/** Files that import `name` (or everything) from a module whose path ends with `target` (for example `crypto/aead.js`). */
+function importersOf(target: string, name: string): string[] {
+  const hits: string[] = [];
+  for (const f of FILES) {
+    for (const i of importsOf(f.text)) {
+      const resolved = i.from.startsWith(".") ? join(f.path, "..", i.from) : i.from;
+      if (resolved === target && (i.names.includes(name) || i.names.includes("*"))) hits.push(f.path);
+    }
+  }
+  return [...new Set(hits)].sort();
+}
+
+describe("decrypt and permit structure", () => {
+  it("the scan itself sees the source tree and understands import forms", () => {
+    expect(FILES.length).toBeGreaterThan(30);
+    expect(importersOf("crypto/aead.js", "open").length).toBeGreaterThan(0);
+    const probe = importsOf('import { a as b, type C } from "./x.js";\nexport { d } from "../y.js";\nconst z = await import("./z.js");');
+    expect(probe).toEqual([
+      { names: ["a", "C"], from: "./x.js" },
+      { names: ["d"], from: "../y.js" },
+      { names: ["*"], from: "./z.js" },
+    ]);
+  });
+
+  it("only the sealing module, the key provider and the signer import the AEAD open primitive", () => {
+    // `items/sealing.ts` is the only one that touches item data. The provider unwraps the org key and the signer opens its own sealed signing key.
+    expect(importersOf("crypto/aead.js", "open")).toEqual(["crypto/local-provider.ts", "items/sealing.ts", "oauth/signer.ts"]);
+  });
+
+  it("no module outside authz/pep.ts imports issuePermit, so no other module can make a Permit", () => {
+    expect(importersOf("authz/permit.js", "issuePermit")).toEqual(["authz/pep.ts"]);
+  });
+
+  it("no module casts to Permit but the one that defines it", () => {
+    const casters = FILES.filter((f) => /\bas\s+(?:unknown\s+as\s+)?Permit\b|<Permit>/.test(f.text)).map((f) => f.path);
+    expect(casters).toEqual(["authz/permit.ts"]);
+  });
+
+  it("only search/projection.ts may import openForIndex", () => {
+    for (const f of importersOf("items/sealing.js", "openForIndex")) expect(f).toBe("search/projection.ts");
+  });
+
+  it("only the listed modules import the keyring store", () => {
+    const allowed = new Set(["bootstrap.ts", "crypto/key-service.ts", "items/sealing.ts", "oauth/signer.ts", "search/projection.ts", "test-seam/index.ts", "test-seam/main.ts", "test-seam/sign-hook.ts", "cli/setup.ts", "cli/kek-init.ts"]);
+    const importers = FILES.filter((f) => importsOf(f.text).some((i) => /(^|\/)keyring\/store\.js$/.test(i.from))).map((f) => f.path);
+    for (const f of importers) expect(allowed.has(f), `${f} imports the keyring store`).toBe(true);
+  });
+});

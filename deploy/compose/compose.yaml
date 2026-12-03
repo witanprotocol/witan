@@ -90,6 +90,8 @@ services:
       DATABASE_URL: postgres://witan:${POSTGRES_PASSWORD:-witan-local-dev}@db:5432/witan
       WITAN_KEYRING_DATABASE_URL: postgres://witan:${POSTGRES_PASSWORD:-witan-local-dev}@db:5432/witan_keyring
       WITAN_KEK_FILE: /run/secrets/witan-kek
+      # The server runs as the witan_app database role under row-level security; the owner role above only migrates and runs the startup checks.
+      WITAN_APP_DB_PASSWORD: ${WITAN_APP_DB_PASSWORD:-witan-app-local-dev}
       WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-http://localhost:3000}
     ports:
       - "127.0.0.1:${WITAN_PORT:-3000}:3000"

@@ -12,6 +12,11 @@ export interface Config {
   keyProvider: "local";
   /** The observation window W of REQ-SEC-035 in seconds, default 8 hours. Set on the owner connection at startup (OI-23: bounds are open). */
   readLogWindowSeconds: number;
+  /**
+   * The password the server gives the `witan_app` role at startup and then connects with (WITAN_APP_DB_PASSWORD). The running server uses
+   * that role, never the owner role in DATABASE_URL, which only migrates and runs the startup key-state checks. Unset: `createServer` refuses.
+   */
+  appDbPassword: string | undefined;
   port: number;
   accessTokenTtlSeconds: number;
   /** Browser origins other than the server's own that may call /mcp (WITAN_ALLOWED_ORIGINS, comma separated). */
@@ -42,6 +47,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (keyProvider !== "local") throw new Error("WITAN_KEY_PROVIDER must be local: no other key provider is built yet");
   const readLogWindowSeconds = integer(env, "WITAN_READ_LOG_WINDOW_SECONDS", 28_800);
   if (readLogWindowSeconds < 60) throw new Error("WITAN_READ_LOG_WINDOW_SECONDS must be at least 60");
+  const appDbPassword = env["WITAN_APP_DB_PASSWORD"] || undefined;
+  if (appDbPassword !== undefined && appDbPassword.length < 8) throw new Error("WITAN_APP_DB_PASSWORD must be at least 8 characters");
   const port = integer(env, "PORT", 3000);
   const accessTokenTtlSeconds = integer(
     env,
@@ -62,5 +69,5 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       if (u.origin === "null" || u.origin !== o.replace(/\/$/, "")) throw new Error(`WITAN_ALLOWED_ORIGINS entry "${o}" must be a bare origin`);
       return u.origin;
     });
-  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, port, accessTokenTtlSeconds, allowedOrigins };
+  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, port, accessTokenTtlSeconds, allowedOrigins };
 }
