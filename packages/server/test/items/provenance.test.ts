@@ -55,7 +55,8 @@ describe("write-time provenance", () => {
   }
   const snap = (c: PoolClient, person: "alice" | "bob" | "carol", declared: Array<{ versionId: string; recordedScopeId: string }> = []) =>
     snapshotForWrite(c, { person: w[person], privateScopeId: w.scopes.priv[person], declared });
-  const byId = (rows: SnapshotRow[]) => Object.fromEntries(rows.map((r) => [r.versionId, r]));
+  /** The direct row of each version (rows are sorted with the direct one first); a version's chain edges are checked by filtering `rows`. */
+  const byId = (rows: SnapshotRow[]) => Object.fromEntries([...rows].reverse().map((r) => [r.versionId, r]));
 
   it("records what the person read, through any agent, and nothing another person read", async () => {
     const a = await raw({ scope: w.scopes.fin, kind: "group", writer: w.carol });
@@ -89,7 +90,11 @@ describe("write-time provenance", () => {
         `do $$ declare slot timestamptz := to_timestamp(floor(extract(epoch from now()) / 1800) * 1800);
          begin execute format('create table readlog.entries_ptest partition of readlog.entries for values from (%L) to (%L)', slot - interval '30 minutes', slot); end $$`,
       );
-      await db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, read_at) values ($1, $2, $3, now() - interval '31 minutes')", [w.bob, old, w.scopes.org]);
+      // Five minutes before the start of the current slot: always inside the partition created above, and always older than the 60 second window.
+      await db.pool.query(
+        "insert into readlog.entries (person_handle, version_id, recorded_scope_id, read_at) values ($1, $2, $3, to_timestamp(floor(extract(epoch from now()) / 1800) * 1800) - interval '5 minutes')",
+        [w.bob, old, w.scopes.org],
+      );
       await read(w.bob, fresh, w.scopes.org);
       const rows = await asRequest("bob", true, (c) => snap(c, "bob"));
       expect(rows.map((r) => r.versionId)).toEqual([fresh]);
@@ -158,23 +163,77 @@ describe("write-time provenance", () => {
   it("never truncates the chain (REQ-PROV-012): 400 ancestors are all recorded", async () => {
     const s = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
     const ancestors = Array.from({ length: 400 }, () => mintId(ID_PREFIXES.version));
+    const mid = mintId(ID_PREFIXES.version);
     await db.pool.query(
-      "insert into version_sources (version_id, source_version_id, recorded_scope_id, via_version_id, kind) select $1, a, $2, null, 'chain' from unnest($3::text[]) a",
-      [s, w.scopes.fin, ancestors],
+      "insert into version_sources (version_id, source_version_id, recorded_scope_id, via_version_id, kind) select $1, a, $2, $4, 'chain' from unnest($3::text[]) a",
+      [s, w.scopes.fin, ancestors, mid],
     );
     await read(w.carol, s, w.scopes.org);
     const rows = await asRequest("carol", true, (c) => snap(c, "carol"));
-    for (const a of ancestors) expect(byId(rows)[a]).toMatchObject({ kind: "chain", viaVersionId: s });
+    for (const a of ancestors) expect(byId(rows)[a]).toMatchObject({ kind: "chain", viaVersionId: mid });
     expect(rows.filter((r) => r.kind === "chain").length).toBeGreaterThanOrEqual(400);
   });
 
-  it("lists each source once, so a source reached twice keeps its direct entry", async () => {
+  // B-T5-1 (REQ-SEC-059): the chain keeps one row per edge. The removed-source walk follows the edge of the removed member, so an ancestor reached
+  // through two members needs both edges: with one, whichever survived would leave the other member's walk with nothing to check.
+  it("keeps both edges of a diamond: F reached through X and through Y is stored as F via X and F via Y", async () => {
+    const f = mintId(ID_PREFIXES.version);
+    const x = await raw({ scope: w.scopes.fin, kind: "group", writer: w.carol });
+    const y = await raw({ scope: w.scopes.fin, kind: "group", writer: w.carol });
+    await source(x, f, w.scopes.fin, "declared");
+    await source(y, f, w.scopes.fin, "declared");
+    const rows = await asRequest("carol", true, (c) =>
+      snap(c, "carol", [
+        { versionId: x, recordedScopeId: w.scopes.fin },
+        { versionId: y, recordedScopeId: w.scopes.fin },
+      ]),
+    );
+    expect(rows.filter((r) => r.versionId === f)).toEqual(
+      [x, y].sort().map((via) => ({ versionId: f, recordedScopeId: w.scopes.fin, viaVersionId: via, kind: "chain" })),
+    );
+  });
+
+  it("keeps both the direct row and the chain edge of a source that is also reached through a member", async () => {
     const a = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
     const b = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
     await source(a, b, w.scopes.org, "declared");
     await read(w.carol, a, w.scopes.org);
     await read(w.carol, b, w.scopes.org);
     const rows = await asRequest("carol", true, (c) => snap(c, "carol"));
-    expect(rows.filter((r) => r.versionId === b)).toEqual([{ versionId: b, recordedScopeId: w.scopes.org, viaVersionId: null, kind: "observed" }]);
+    expect(rows.filter((r) => r.versionId === b)).toEqual([
+      { versionId: b, recordedScopeId: w.scopes.org, viaVersionId: null, kind: "observed" },
+      { versionId: b, recordedScopeId: w.scopes.org, viaVersionId: a, kind: "chain" },
+    ]);
+  });
+
+  it("stores one row per distinct edge, not per path: a wide diamond stays bounded by the edges of the ancestor graph", async () => {
+    const ancestor = mintId(ID_PREFIXES.version);
+    const mids = Array.from({ length: 20 }, () => mintId(ID_PREFIXES.version));
+    const r = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
+    const t = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
+    // Both members carry the same 20 chain edges `ancestor via mid_i`: 40 paths, 20 distinct edges.
+    for (const m of [r, t]) {
+      await db.pool.query(
+        "insert into version_sources (version_id, source_version_id, recorded_scope_id, via_version_id, kind) select $1, $2, $3, v, 'chain' from unnest($4::text[]) v",
+        [m, ancestor, w.scopes.fin, mids],
+      );
+    }
+    await read(w.carol, r, w.scopes.org);
+    await read(w.carol, t, w.scopes.org);
+    const rows = await asRequest("carol", true, (c) => snap(c, "carol"));
+    const edges = rows.filter((x) => x.versionId === ancestor);
+    expect(edges.map((e) => e.viaVersionId)).toEqual([...mids].sort());
+    expect(rows).toHaveLength(2 + 20);
+  });
+
+  it("the database refuses a duplicate edge, a direct row with a via and a chain row without one", async () => {
+    const v = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
+    const src = mintId(ID_PREFIXES.version);
+    await source(v, src, w.scopes.org, "declared");
+    await expect(source(v, src, w.scopes.org, "observed")).rejects.toThrow(/version_sources_edge/);
+    await source(v, src, w.scopes.org, "chain", v);
+    await expect(source(v, src, w.scopes.org, "chain", v)).rejects.toThrow(/version_sources_edge/);
+    await expect(source(v, mintId(ID_PREFIXES.version), w.scopes.org, "declared", v)).rejects.toThrow(/check/);
+    await expect(source(v, mintId(ID_PREFIXES.version), w.scopes.org, "chain")).rejects.toThrow(/check/);
   });
 });

@@ -23,7 +23,7 @@ describe("row-level security", () => {
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, 'unreviewed', $10, $11, '\\x00')`,
       [o.id, `it_${o.id}`, w.orgId, o.scope, o.kind, o.status, o.target ?? null, o.targetKind ?? null, o.writer, o.status === "published" ? 1 : null, `dk_${o.id}`],
     );
-    await db.pool.query("insert into version_sources (version_id, source_version_id, recorded_scope_id, kind) values ($1, 'iv_src', $2, 'chain')", [o.id, o.scope]);
+    await db.pool.query("insert into version_sources (version_id, source_version_id, recorded_scope_id, via_version_id, kind) values ($1, 'iv_src', $2, 'iv_via', 'chain')", [o.id, o.scope]);
     await db.pool.query("insert into version_events (version_id, event, actor_handle) values ($1, 'created', $2)", [o.id, o.writer]);
     await db.pool.query("insert into proposals (version_id, writer_handle, target_scope_id) values ($1, $2, $3)", [o.id, o.writer, o.target ?? o.scope]);
   }

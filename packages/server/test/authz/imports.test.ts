@@ -84,6 +84,14 @@ describe("decrypt and permit structure", () => {
     for (const f of importers) expect(allowed.has(f), `${f} imports the keyring store`).toBe(true);
   });
 
+  // I-T5-1: `witan_source_rows` hands out source records of versions the current agent may not read, mixed with visible ones. It is for the write-time
+  // snapshot only; a read path (a wire item's provenance, an inspection hook) reads `version_sources` through the request's own row-level security.
+  it("only items/provenance.ts names witan_source_rows, and only items/write.ts imports snapshotForWrite", () => {
+    const namers = FILES.filter((f) => f.text.includes("witan_source_rows")).map((f) => f.path);
+    expect(namers).toEqual(["items/provenance.ts"]);
+    expect(importersOf("items/provenance.js", "snapshotForWrite")).toEqual(["items/write.ts"]);
+  });
+
   it("only items/write.ts inserts an item version: no other module can store one for a caller, and there is no publish path (ruling #124)", () => {
     expect(importersOf("items/store.js", "insertVersion")).toEqual(["items/write.ts"]);
     for (const f of FILES.filter((x) => !x.path.startsWith("test-seam/"))) {

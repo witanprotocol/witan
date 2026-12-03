@@ -65,7 +65,10 @@ create table version_sources (
   recorded_scope_id text not null,
   via_version_id text,
   kind text not null check (kind in ('declared', 'observed', 'chain')),
-  primary key (version_id, source_version_id)
+  -- One row per edge (REQ-SEC-059): a source reached through two different members keeps both edges, because the removed-source walk follows the
+  -- edge of the removed member, not just the ancestor. A direct row has no via; a chain row always has one.
+  constraint version_sources_edge unique nulls not distinct (version_id, source_version_id, via_version_id),
+  check ((kind = 'chain') = (via_version_id is not null))
 );
 create index version_sources_source on version_sources (source_version_id);
 

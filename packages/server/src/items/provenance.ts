@@ -42,7 +42,7 @@ async function sourceRows(db: Db, ids: readonly string[]): Promise<SourceRow[]> 
     db.query<SourceRow>("select version_id, source_version_id, recorded_scope_id, via_version_id, kind from witan_source_rows($1::text[])", [list]),
   ]);
   const byKey = new Map<string, SourceRow>();
-  for (const r of [...seen.rows, ...more.rows]) byKey.set(`${r.version_id}\u0000${r.source_version_id}`, r);
+  for (const r of [...seen.rows, ...more.rows]) byKey.set(`${r.version_id}\u0000${r.source_version_id}\u0000${r.via_version_id ?? ""}`, r);
   return [...byKey.values()];
 }
 
@@ -52,8 +52,8 @@ async function sourceRows(db: Db, ids: readonly string[]): Promise<SourceRow[]> 
  *  2. the effective source set: those, plus recursively the declared and observed sources of every source that is a version in the writer's own
  *     private scope (REQ-SEC-050), each with the scope it was recorded in;
  *  3. the source chain: for every member of the effective set, its own recorded sources, with the version each was reached through (REQ-SEC-059).
- * A version appears once (declared before observed before chain), whatever the number of paths to it. Nothing is truncated; a failure to read
- * throws, and the write fails (REQ-PROV-012).
+ * An edge appears once: a direct member is one row (declared before observed), a chain row is one per (version, via) however many paths lead to it.
+ * Nothing is truncated; a failure to read throws, and the write fails (REQ-PROV-012).
  */
 export async function snapshotForWrite(db: Db, a: { person: string; privateScopeId: string; declared: readonly DeclaredSource[] }): Promise<SnapshotRow[]> {
   const direct = new Map<string, SnapshotRow>();
@@ -78,11 +78,15 @@ export async function snapshotForWrite(db: Db, a: { person: string; privateScope
     }
   }
 
-  // The chain: every recorded source of every member, reached through the member (or through the version its own snapshot recorded).
-  const out = new Map(direct);
+  // The chain: every recorded source of every member, reached through the member (or through the version its own snapshot recorded). One row per
+  // edge (version, via), not per ancestor: a direct member that is also reached through another member keeps both rows, and an ancestor reached
+  // through two members keeps both edges (REQ-SEC-059). Only an edge already present is skipped, so the chain is bounded by the ancestor graph's edges.
+  const chain = new Map<string, SnapshotRow>();
   for (const r of await sourceRows(db, [...direct.keys()])) {
-    if (out.has(r.source_version_id)) continue;
-    out.set(r.source_version_id, { versionId: r.source_version_id, recordedScopeId: r.recorded_scope_id, viaVersionId: r.via_version_id ?? r.version_id, kind: "chain" });
+    const via = r.via_version_id ?? r.version_id;
+    const key = `${r.source_version_id}\u0000${via}`;
+    if (!chain.has(key)) chain.set(key, { versionId: r.source_version_id, recordedScopeId: r.recorded_scope_id, viaVersionId: via, kind: "chain" });
   }
-  return [...out.values()].sort((x, y) => (x.versionId < y.versionId ? -1 : x.versionId > y.versionId ? 1 : 0));
+  const order = (x: SnapshotRow, y: SnapshotRow) => (x.versionId !== y.versionId ? (x.versionId < y.versionId ? -1 : 1) : (x.viaVersionId ?? "") < (y.viaVersionId ?? "") ? -1 : 1);
+  return [...direct.values(), ...chain.values()].sort(order);
 }
