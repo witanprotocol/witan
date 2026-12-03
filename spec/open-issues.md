@@ -27,7 +27,7 @@ Both reviewers agree with B, on these conditions (to be folded into the wording 
 4. **Order.** The pause is checked while the request context is established, before any named version or scope is looked up (REQ-AUTHZ-043), so a write into a group scope and into the private scope are refused the same way.
 5. **No override.** No admin "resume now" in v0.1: an admin cannot know what was read, and an override would recreate option A with a click. If an override is wanted, it needs fresh sign-in (REQ-SEC-048) and an audit record.
 
-If an 8-hour write pause is not acceptable, the crypto architect's fallback (better than C): writes continue, but each version written during the window carries a server-side class M flag, and neither it nor any version whose source set or chain reaches it can be proposed or published. No confirmation is needed; the cost is notes that stay private for good. D stays out. Related: the observation window has no upper limit today, so the pause, and the read log as a reading record, grow with it; the crypto architect suggests a cap (for example 24 hours), which needs its own ruling.
+If an 8-hour write pause is not acceptable, the crypto architect's fallback (better than C): writes continue, but each version written during the window carries a server-side class M flag, and neither it nor any version whose source set or chain reaches it can be proposed or published. No confirmation is needed; the cost is notes that stay private for good. D stays out. Related: the observation window has no upper limit today, so the pause, and the read log as a reading record, grow with it; the crypto architect suggests a cap (for example 24 hours), which needs its own ruling (OI-23).
 
 ### OI-19. How a rate-limited tool call is answered
 
@@ -40,6 +40,8 @@ MCP 2026-07-28 requires servers to rate limit tool invocations but does not say 
 | C | A new tool error code `rate_limited` in `schemas/error.schema.json`, with an optional retry hint. | Most useful to an agent, which can wait and retry. Changes the closed error enum, so every client and SDK sees a fifth code. |
 
 Recommendation: A, as written provisionally in REQ-TOOL-014. The security model owner agrees with A on the condition, now written into REQ-TOOL-014 items 1 and 2, that the 429 is decided after the access token is verified, that the limit is keyed on the verified request context, and that its body is the same whatever the call names.
+
+A second question under this issue: does a call refused by the limit count against it? Either answer meets REQ-TOOL-014 item 1, since both depend only on the verified context and treat every call the same, and neither changes the cost of a flood (the 429 is decided after token verification, and unverified requests are limited separately). (i) It counts: a client that keeps retrying keeps the human and agent locked out for as long as it retries. (ii) It does not count: the pair recovers when the limit's period turns, as in a token bucket. Recommendation (security model owner and spec author): (ii), a refused call does not count against the limit, applied the same to every call whatever it names (item 1) and stated in the documented limits (item 4).
 
 ### OI-20. Steward reads on the approval page and the read log
 
@@ -54,7 +56,7 @@ Recommendation (security model owner): A, as a new item of REQ-SEC-070 in the sl
 
 ### OI-21. Binding `private` versus `pending` and the target scope in the person-wrap AAD
 
-The AAD of a data key wrapped under a person key binds the writer, not whether the version is `private` or `pending`, and not its target scope (REQ-CRYPT-022, 122). From slice 2b, when stewards read pending versions, a database writer (CA4) who is or knows a steward of a scope can set a person's private item to `pending` with that scope as target, and the steward's read then opens it: the only class M edit found that exposes another person's private content. Section 1.3 item 8 of `spec/security/crypto/key-management.md` states the limit whatever is ruled.
+The AAD of a data key wrapped under a person key binds the writer, not whether the version is `private` or `pending`, and not its target scope (REQ-CRYPT-022, 122). From slice 2b, when stewards read pending versions, a database writer (CA4) who is or knows a steward of a scope can set a person's private item to `pending` with that scope as target, and the steward's read then opens it. This is one of two class M edits found that can expose another person's private content; the other, moving a private item into another person's private scope while keeping its writer, is below. Section 1.3 item 8 of `spec/security/crypto/key-management.md` states the limit whatever is ruled.
 
 | Option | What it does | Trade-off |
 |---|---|---|
@@ -62,7 +64,9 @@ The AAD of a data key wrapped under a person key binds the writer, not whether t
 | B | Bind the status class (`private` or `pending`) and the `target_scope_id` (empty when private) in the AAD of person-wrapped data keys. Proposing and withdrawing rewrap the data key in the keyring: one unwrap and one wrap under the same person key, no content re-encryption, the same cross-database pattern as publication (REQ-CRYPT-032). Shared-wrap statuses stay unbound, with the same-audience limit stated. | Closes the exposure. Slice 2a fixes the AAD format and already creates pending versions, so adding the fields later means rewrapping every stored key. The informative note under the table in section 3.2 of `key-management.md` ("proposing ... keep the existing wrapping") changes, and TC-CRYPT-006 gets a variant run from slice 2b: PA set to pending with target S-fin, read by an S-fin steward, gives NX-EQ. |
 | C | B, and also bind the shared statuses (`published`, `superseded`, `withheld`), rewrapping on every supersede, withhold and restore. | Also stops a database writer from un-withholding a version. Adds a keyring write to each of those transitions, and cascades touch many versions at once, for an exposure within the same audience. |
 
-Recommendation (crypto architect): B, decided before slice 2a fixes the AAD format. Note from the spec author for the crypto architect: the person-wrap AAD does not bind the scope ID either, so a database writer can also move a private item into another person's private scope while keeping its writer (section 1.3 item 8 lists it); option B could bind the scope ID of a private version as well.
+Every option, A included, also adds the scope ID of the version to the person-wrap AAD; REQ-CRYPT-022 and 122 change with the ruling. This needs no extra rewrap, because the scope of a `private` or `pending` version never changes while its data key is person-wrapped (publication and rejection rewrap anyway). It closes the second edit: a database writer who moves a private item into another person's private scope while keeping its writer. That edit does not pass a `brain_get` (the PDP decides private-scope ownership from its own records, REQ-AUTHZ-018), but it could surface through a path that filters by scope ID rather than by writer, such as the search pre-filter of REQ-AUTHZ-020. With option B the person-wrap AAD binds the writer, the scope ID, the status class and the target scope ID.
+
+Recommendation (crypto architect): B, decided before slice 2a fixes the AAD format.
 
 ### OI-22. Key file mode check on Windows
 
@@ -75,6 +79,29 @@ REQ-CRYPT-119 item 4 refuses a key file that users other than its owner can writ
 | C | Refuse, with a documented setting to accept a loose mode. | A setting that gets copied into every guide, so the guard is off in practice. |
 
 Recommendation (crypto architect): A.
+
+### OI-23. Bounds and change control for the observation window
+
+REQ-SEC-035 sets the observation window to 8 hours by default, "configurable by an admin", with no floor, no cap and no change control. REQ-SEC-048 does not list changing it, no audit record is required, and a lowered window applies at once. Two problems follow. On the short side, an admin (or anyone holding an admin page session) can set the window to 0, have an agent read group items, write a summary with no declared sources and propose it to the org scope: no observed source is recorded, so no declassification is asked (REQ-SEC-036, 037), and setting the window back leaves no trace. On the long side, a window of days or weeks turns the read log into a long who-read-what record (REQ-SEC-057 says it exists only to compute observed sources), lets a volume snapshot or physical copy hold more of it (REQ-CRYPT-118 item 2), and lengthens the OI-18 restore pause by the same amount.
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | No bounds; document the setting. | No cost. Leaves both problems above. |
+| B | Bounds and change control, all MUST: the window is at least 1 hour and at most 24 hours; changing it is a REQ-SEC-048 action (fresh sign-in) and is recorded in the audit log with the old and the new value; a lowered window applies to the laundering check only once the previous window has passed since the change, so it never shortens the window for reads already recorded. | Closes the short-side bypass and bounds the read log's privacy exposure, physical copies and the restore pause to one day, which covers a working day plus overnight. Cost: an organisation that wants a longer window cannot have one; a human who waits longer and retells is already residual risk R13. |
+| C | Change control only (fresh sign-in, audit record, delayed lowering), without a floor or cap. | Makes a change visible and slows the bypass, but a window of 0 or of weeks stays possible. |
+
+Recommendation (security model owner, with the crypto architect's cap): B. Proposed wording, to be added to REQ-SEC-035 if ruled: "The observation window MUST be at least 1 hour and at most 24 hours. Changing it is a REQ-SEC-048 action and MUST be recorded in the audit log with the old and the new value. A lowered window MUST apply to the laundering check only once the previous window has passed since the change."
+
+### OI-24. Display name when a person record fails to open (slice 2c)
+
+When the server resolves `display_name` (REQ-PROV-009) for a version the caller may read and the person record of that person fails to open (a tampered or swapped record), REQ-AUTHZ-043 row 1 would answer the whole version `not_found`. A database writer (CA4) could then hide every item one person wrote by tampering with one record. No effect before slice 2c, which resolves display names.
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | Keep row 1: `not_found` for the version, plus an integrity alert. | One rule for every cryptographic failure. A whole person's work can be hidden by one edit. |
+| B | Answer the version, omit `display_name` exactly as for an erased writer, and raise the content-free integrity alert (REQ-CRYPT-002). The answer MUST be identical in shape to the erased-writer case. | Removes the availability attack. The omitted name is already the normal shape for an erased writer, so the answer gives a permitted reader nothing new and is no oracle. Adds a second rule to row 1 of REQ-AUTHZ-043. |
+
+Recommendation (crypto architect): B. The security model owner owns the REQ-AUTHZ-043 row and has not yet agreed; this stays open until both agree and the user rules.
 
 ## Resolved
 
