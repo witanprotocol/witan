@@ -422,7 +422,7 @@ Input: `query` (required); `scope_ids`, `limit`, `cursor` (optional). Output: `{
 
 **REQ-TOOL-201.** Results MUST follow `REQ-RET-001` to `REQ-RET-013`.
 
-**REQ-TOOL-202.** When `scope_ids` is given, the server MUST search only the intersection of the scopes the caller may read (REQ-AUTHZ-020) with the given ids. An id that does not exist, or that names a scope the caller cannot see or may not read, contributes nothing to that intersection: the result MUST be identical to the result with that id replaced by a random unused id. When the intersection is empty, including when `scope_ids` is an empty list, the result MUST be an empty `results` array with no `next_cursor`; it MUST NOT be the result of a search without `scope_ids`. `brain_search` never returns `not_found` for a scope id.
+**REQ-TOOL-202.** When `scope_ids` is given, the server MUST search only the intersection of the scopes the caller may read (REQ-AUTHZ-020) with the given ids. An id that does not exist, or that names a scope the caller cannot see or may not read, contributes nothing to that intersection: the result MUST hold the same items as the result with that id replaced by a random unused id, with a `next_cursor` on the same pages. When the intersection is empty, including when `scope_ids` is an empty list, the result MUST be an empty `results` array with no `next_cursor`; it MUST NOT be the result of a search without `scope_ids`. `brain_search` never returns `not_found` for a scope id.
 
 Request:
 
