@@ -3,6 +3,7 @@
 // Entry point of the test image only: node dist/test-seam/main.js
 import { createServer } from "../bootstrap.js";
 import { OffsetClock } from "../clock.js";
+import pg from "pg";
 import { createPool } from "../db/pool.js";
 import { createKeyringOwner } from "../keyring/store.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
@@ -21,11 +22,14 @@ async function main(): Promise<void> {
   // app role cannot select from. In the release build no owner connection exists after startup.
   const pool = createPool(cfg);
   const ring = await createKeyringOwner(cfg);
+  const keyringPool = new pg.Pool({ connectionString: cfg.keyringDatabaseUrl, max: 2, connectionTimeoutMillis: 2000, statement_timeout: 10_000 });
+  keyringPool.on("error", () => undefined);
   app.addHook("onClose", async () => {
     await ring.close();
+    await keyringPool.end().catch(() => undefined);
     await pool.end().catch(() => undefined);
   });
-  registerTestSeam(app, { pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, ...(hookToken ? { hookToken } : {}) });
+  registerTestSeam(app, { pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, keyringPool, ...(hookToken ? { hookToken } : {}) });
   await app.listen({ port: cfg.port, host: "0.0.0.0" });
 }
 

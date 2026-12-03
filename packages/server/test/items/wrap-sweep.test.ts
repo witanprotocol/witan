@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runtimeConfig } from "../../src/db/roles.js";
-import { resolveStatesFrom, sweepStaleWraps } from "../../src/items/wrap-sweep.js";
+import { guardedSweep, MAX_ORPHANS, resolveStatesFrom, sweepStaleWraps } from "../../src/items/wrap-sweep.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
 import { makeWorld, type World } from "../helpers/authz.js";
 import { seedVersion, type Seeded } from "../helpers/items.js";
@@ -124,5 +124,85 @@ describe("the stale-wrap sweep", () => {
               (select exists (select 1 from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where p.proname = 'witan_dek_states' and a.grantee = 0)) as public`,
     );
     expect(acl.rows[0]).toEqual({ app: true, indexer: false, public: false });
+  });
+
+  describe("the guards (Cass B-9b-1)", () => {
+    const appDb = () => ({ query: (sql: string, params: unknown[]) => k.db.app.query(sql, params) });
+    // Earlier tests leave aged wraps behind; these tests count what a pass removes.
+    beforeEach(async () => {
+      await kr.query("delete from item_data_keys where created_at < now() - interval '10 minutes'");
+    });
+    const orgOf = async () => (await k.db.pool.query<{ org_id: string }>("select org_id from org")).rows[0]?.org_id as string;
+    /** `n` data keys that no item row holds, all old. */
+    async function orphans(n: number): Promise<string[]> {
+      const own = await ring.getDataKey((await pending()).dekId, "person");
+      const ids = Array.from({ length: n }, (_, i) => `dk_orphan_${Math.random().toString(36).slice(2)}_${i}`);
+      for (const dekId of ids) await ring.insertDataKey({ ...(own as NonNullable<typeof own>), dekId }, { person: { handle: w.alice, version: 1 } });
+      await kr.query("update item_data_keys set created_at = now() - interval '1 hour' where dek_id like 'dk_orphan_%'");
+      return ids;
+    }
+    const left = async (ids: string[]) => Number((await kr.query<{ n: string }>("select count(*) as n from item_data_keys where dek_id = any ($1::text[])", [ids])).rows[0]?.n);
+    const run = (over: { serving?: boolean; org?: string | null } = {}, log: string[] = []) =>
+      guardedSweep({
+        ring,
+        db: over.org === null ? { query: (sql, params) => (sql.includes("from org") ? Promise.resolve({ rows: [] }) : k.db.app.query(sql, params)) } : appDb(),
+        keys: { serving: () => over.serving ?? true, currentOrgId: over.org ?? "" },
+        log: (m) => log.push(m),
+      });
+
+    it("(a) an item store with no organisation row: nothing is removed, and the skip is logged", async () => {
+      const ids = await orphans(3);
+      const log: string[] = [];
+      expect(await run({ org: null }, log)).toBe(0);
+      expect(await left(ids)).toBe(3);
+      expect(log.join("\n")).toMatch(/skipped .*item store is not the organisation/);
+    });
+
+    it("(a) an item store of another organisation, or a key service that is not serving: nothing is removed, the skip is logged", async () => {
+      const ids = await orphans(3);
+      const log: string[] = [];
+      expect(await run({ org: "someone-else" }, log)).toBe(0);
+      expect(await run({ serving: false, org: await orgOf() }, log)).toBe(0);
+      expect(await left(ids)).toBe(3);
+      expect(log).toHaveLength(2);
+      expect(log[1]).toMatch(/not serving/);
+    });
+
+    it("the verified item store is swept, and a pass that removes nothing says nothing", async () => {
+      const ids = await orphans(2);
+      const log: string[] = [];
+      expect(await run({ org: await orgOf() }, log)).toBe(2);
+      expect(await left(ids)).toBe(0);
+      expect(log).toEqual(["keyring: removed 2 stale data key wraps"]);
+      log.length = 0;
+      expect(await run({ org: await orgOf() }, log)).toBe(0);
+      expect(log).toEqual([]);
+    });
+
+    it("(b) more orphans than the cap: none of them is removed, an alert with the count is logged, and the matched-state removal still happens", async () => {
+      const orphaned = await orphans(MAX_ORPHANS + 1);
+      const v = await pending();
+      const stale = await addOther(v, { statusClass: "pending", targetScopeId: w.scopes.fin });
+      await age(stale, 3600);
+      const log: string[] = [];
+      expect(await run({ org: await orgOf() }, log)).toBe(1);
+      expect(await left(orphaned)).toBe(MAX_ORPHANS + 1);
+      expect(await ids(v)).toHaveLength(1);
+      expect(log.join("\n")).toContain(`ALERT the stale wrap sweep found ${MAX_ORPHANS + 1} data key wraps`);
+      expect(log.join("\n")).not.toContain("dk_orphan");
+    });
+
+    it("exactly the cap is removed", async () => {
+      const ids = await orphans(MAX_ORPHANS);
+      expect(await run({ org: await orgOf() })).toBe(MAX_ORPHANS);
+      expect(await left(ids)).toBe(0);
+    });
+
+    it("never throws: a failing item store is a logged retry", async () => {
+      const log: string[] = [];
+      const r = await guardedSweep({ ring, db: { query: () => Promise.reject(new Error("down")) }, keys: { serving: () => true, currentOrgId: "x" }, log: (m) => log.push(m) });
+      expect(r).toBe(0);
+      expect(log.join("\n")).toMatch(/skipped|failed; will retry/);
+    });
   });
 });

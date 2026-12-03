@@ -11,7 +11,7 @@ import { runItemMigrations, runKeyringMigrations } from "./db/migrate.js";
 import { createPool } from "./db/pool.js";
 import { indexerConfig, provisionAppRole, provisionIndexerRoles, runtimeConfig } from "./db/roles.js";
 import { createKeyringStore } from "./keyring/store.js";
-import { resolveStatesFrom, sweepStaleWraps, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
+import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
 import { readLogStartup, startReadLogMaintenance, type PauseHooks } from "./items/read-log.js";
 import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
@@ -146,15 +146,8 @@ export async function createServer(
   // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.
   const timer = setInterval(() => void keys.tick().catch(() => undefined), 30_000);
   timer.unref();
-  // REQ-CRYPT-032 item 4: wraps that match no committed state are resolved at startup and then every hour. A failure is logged without detail and retried.
-  const sweep = async (): Promise<void> => {
-    try {
-      const n = await sweepStaleWraps(ring, resolveStatesFrom({ query: (sql, params) => pool.query(sql, params) }));
-      if (n > 0) log(`keyring: removed ${n} stale data key wrap${n === 1 ? "" : "s"}`);
-    } catch {
-      log("keyring: the stale wrap sweep failed; will retry");
-    }
-  };
+  // REQ-CRYPT-032 item 4: wraps that match no committed state are resolved at startup and then every hour, only against a verified item store (Cass B-9b-1).
+  const sweep = (): Promise<number> => guardedSweep({ ring, db: { query: (sql, params) => pool.query(sql, params) }, keys, log });
   await sweep();
   const sweepTimer = setInterval(() => void sweep(), SWEEP_INTERVAL_MS);
   sweepTimer.unref();

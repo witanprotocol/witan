@@ -8,6 +8,12 @@
 // or the other), and either the version's row is absent (a write that rolled back) or another wrap of the same data key matches the row's state (a
 // transition that committed leaves the old wrap stale, and one that rolled back leaves the new one stale). A data key with no matching wrap at all is
 // never touched: that is an integrity problem for an operator, not a leftover. Nothing here reads item content or opens a key.
+//
+// Two guards (Cass B-9b-1). The sweep runs only against an item store whose organisation the server has verified (`guardedSweep`): an empty, new or
+// restored-later item store would make every wrap look orphaned. And "no item row holds this data key" never removes more than `MAX_ORPHANS` wraps in
+// one pass: a rolled-back write leaves one orphan and the sweep runs hourly, so many mean a wrong store, which is for an operator or the restore
+// procedure, not for the sweep. When a pass finds more, it removes none of them and says so.
+import { getOrgId } from "../directory/org.js";
 import { sameValues, wrapSpecOf, type WrapState, type WrapValues } from "./wrap-spec.js";
 
 /** A stored wrap as the sweep sees it (the keyring store's `StoredWrap` fits; this module does not import the store). */
@@ -33,14 +39,34 @@ export type ResolveStates = (dekIds: readonly string[]) => Promise<Map<string, W
 /** Longer than any request transaction (the pool's statement and query timeouts are 10 and 12 seconds). */
 export const STALE_WRAP_GRACE_SECONDS = 900;
 export const SWEEP_INTERVAL_MS = 3_600_000;
+/** The most wraps of a data key that no item row holds that one pass removes; more than this and it removes none of them. */
+export const MAX_ORPHANS = 50;
 const BATCH = 500;
 
-export async function sweepStaleWraps(ring: SweepRing, resolve: ResolveStates, graceSeconds = STALE_WRAP_GRACE_SECONDS): Promise<number> {
+export interface SweepOptions {
+  graceSeconds?: number;
+  maxOrphans?: number;
+  /** Called once when a pass found more orphans than it may remove: the count, and nothing else. */
+  onOrphansHeld?: (count: number) => void;
+}
+
+export async function sweepStaleWraps(ring: SweepRing, resolve: ResolveStates, opts: SweepOptions = {}): Promise<number> {
+  const graceSeconds = opts.graceSeconds ?? STALE_WRAP_GRACE_SECONDS;
+  const maxOrphans = opts.maxOrphans ?? MAX_ORPHANS;
   let removed = 0;
   let after = 0;
+  let orphanCount = 0;
+  const orphans: number[] = [];
   for (;;) {
     const batch = await ring.wrapsOlderThan(graceSeconds, after, BATCH);
-    if (batch.length === 0) return removed;
+    if (batch.length === 0) {
+      if (orphanCount > maxOrphans) opts.onOrphansHeld?.(orphanCount);
+      else {
+        await ring.deleteWraps(orphans);
+        removed += orphans.length;
+      }
+      return removed;
+    }
     after = Math.max(...batch.map((w) => w.wrapId));
     const deks = [...new Set(batch.map((w) => w.dekId))];
     const states = await resolve(deks);
@@ -50,7 +76,11 @@ export async function sweepStaleWraps(ring: SweepRing, resolve: ResolveStates, g
       const wraps = all.filter((w) => w.dekId === dek);
       const state = states.get(dek);
       if (!state) {
-        doomed.push(...wraps.filter((w) => w.ageSeconds > graceSeconds).map((w) => w.wrapId));
+        for (const w of wraps) {
+          if (w.ageSeconds <= graceSeconds) continue;
+          orphanCount++;
+          if (orphans.length <= maxOrphans) orphans.push(w.wrapId);
+        }
         continue;
       }
       const spec = wrapSpecOf(state);
@@ -75,4 +105,47 @@ export function resolveStatesFrom(db: { query: (sql: string, params: unknown[]) 
       ]),
     );
   };
+}
+
+export interface GuardedSweepDeps {
+  ring: SweepRing;
+  /** The app role's item-store connection. */
+  db: { query: (sql: string, params: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> };
+  keys: { serving(): boolean; readonly currentOrgId: string };
+  log: (m: string) => void;
+}
+
+/**
+ * One sweep pass, only when the key service is serving and the item store's organisation is the one the verified org key belongs to. Otherwise nothing
+ * is removed and the pass says why. Never throws: a failure is logged without detail and the next pass tries again.
+ */
+export async function guardedSweep(d: GuardedSweepDeps, opts: SweepOptions = {}): Promise<number> {
+  try {
+    if (!d.keys.serving()) {
+      d.log("keyring: the stale wrap sweep was skipped (the key service is not serving)");
+      return 0;
+    }
+    let itemOrg: string | null;
+    try {
+      itemOrg = await getOrgId(d.db as never);
+    } catch {
+      itemOrg = null;
+    }
+    if (itemOrg === null || itemOrg !== d.keys.currentOrgId) {
+      d.log("keyring: the stale wrap sweep was skipped (the item store is not the organisation of the verified org key)");
+      return 0;
+    }
+    const n = await sweepStaleWraps(d.ring, resolveStatesFrom(d.db), {
+      ...opts,
+      onOrphansHeld: (count) => {
+        d.log(`keyring: ALERT the stale wrap sweep found ${count} data key wraps that no item row holds and removed none of them; check that the item store is the right one`);
+        opts.onOrphansHeld?.(count);
+      },
+    });
+    if (n > 0) d.log(`keyring: removed ${n} stale data key wrap${n === 1 ? "" : "s"}`);
+    return n;
+  } catch {
+    d.log("keyring: the stale wrap sweep failed; will retry");
+    return 0;
+  }
 }

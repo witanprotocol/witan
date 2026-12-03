@@ -128,7 +128,7 @@ if [ "$up" != 1 ]; then
   exit 1
 fi
 
-for route in seed-directory clock; do
+for route in seed-directory clock tamper; do
   code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{}' "http://localhost:$PORT/__test/$route")"
   if [ "$code" != "404" ]; then
     echo "FAIL: POST /__test/$route answered $code, expected 404" >&2

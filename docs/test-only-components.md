@@ -37,6 +37,11 @@ REQ-SEC-068 also sets three rules for every component reached over the network:
 4. **Directory and clock routes** (`src/test-seam/index.ts`, routes under `/__test/`): `seed-directory` (replaces the built-in directory with the fixture accounts and flat groups), `users` (create, delete, disable, revoke sessions), `groups/:group/members` (add, remove) and `clock` (moves the server clock). They change state a release server changes only through sign-in, the setup CLI or the admin page.
    - Enabled by: the test entry point, with `WITAN_ENV=test`; the seam refuses to start otherwise.
    - Absent from the release image because the module is not compiled into it and the route prefix `/__test` does not exist there.
+5. **Tamper route** (`src/test-seam/tamper.ts`, `POST /__test/tamper`). Changes stored rows the way a database writer (CA4) could, so TC-CRYPT-006 and 007 can show that the server's read path refuses what it should: item columns (`scopeId`, `status`, `writerHandle`, `targetScopeId`), a swap of two versions' sealed bodies or data key IDs, and the keyring's wrap columns (`wrapKind`, `scopeId`, `writerHandle`, `status`, `targetScopeId`, `layout`).
+   - Answers 204 only when exactly one row changed and every named field maps to a stored column; otherwise 400 naming the field (`unchanged` when the values were already there).
+   - The item update lifts the table's cross-column CHECK constraints for that one update and puts them back `NOT VALID` in the same transaction; single-column domains stay. The keyring update runs on the seam's own owner connection to the keyring database; the keyring store has no method for it.
+   - Behind the same guard as every `/__test/` route (loopback or the per-run credential, checked for the whole prefix).
+   - Absent from the release image because the module is not compiled into it; the release image check expects 404 for it.
 
 ## Components slice 2a adds (planned)
 

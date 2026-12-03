@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerTamper } from "../../src/test-seam/tamper.js";
 import { ContextRejected } from "../../src/authz/context.js";
 import type { Pdp } from "../../src/authz/pdp.js";
 import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, toCallToolResult, type ToolOutcome } from "../../src/tools/result.js";
@@ -164,6 +166,39 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
       const alerts = await e.k.db.pool.query<{ kind: string; key_id: string }>("select kind, key_id from integrity_alerts");
       expect(alerts.rows.length).toBeGreaterThan(0);
       expect(JSON.stringify(alerts.rows)).not.toContain(e.w.bob);
+    });
+
+    // Cass's ruling on TC-CRYPT-006 (f): the tampered state must reach the server. Over brain_get the access decision comes first, so only the base action
+    // (PA to S-fin, published) gets as far as the integrity check; (f) and (g) are an access denial there, and `test-seam-tamper.test.ts` shows their
+    // `bad_state` at the sealing layer. Every one of them answers with the NX-EQ bytes.
+    it("after the seam's tamper route, brain_get answers NX-EQ for (f), (g) and the base action, and the base action is recorded as a missing data key", async () => {
+      const app = Fastify();
+      registerTamper(app, { pool: e.k.db.pool, keyring: e.kr });
+      const tamper = async (id: string, set: object) => (await app.inject({ method: "POST", url: "/__test/tamper", payload: { store: "item", versionId: id, set } })).statusCode;
+      /** The integrity alert kinds recorded for the data key of a version (the reason of each failure; aggregated per key and hour). */
+      const kindsFor = async (id: string) =>
+        (await e.k.db.pool.query<{ kind: string }>("select a.kind from integrity_alerts a join item_versions v on v.dek_id = a.key_id where v.id = $1 order by a.kind", [id])).rows.map((r) => r.kind);
+      const note = (title: string) => e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title, content: "n" });
+      const nxEq = JSON.stringify(toCallToolResult(await get(RANDOM, e.w.alice)));
+      try {
+        // (f) a private version made published in its own scope: an access denial (a private scope has no members), so no integrity alert.
+        const pa = await note("PA");
+        expect(await tamper(pa, { status: "published" })).toBe(204);
+        expect(JSON.stringify(toCallToolResult(await get(pa, e.w.alice)))).toBe(nxEq);
+        expect(await kindsFor(pa)).toEqual([]);
+        // (g) a pending proposal moved to the finance scope while it is still pending: pending is readable in a private scope only.
+        const pf = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status: "pending", writer: e.w.alice, title: "PF", content: "x", target: { id: e.w.scopes.fin, kind: "group" } });
+        expect(await tamper(pf, { scopeId: e.w.scopes.fin })).toBe(204);
+        expect(JSON.stringify(toCallToolResult(await get(pf, e.w.alice)))).toBe(nxEq);
+        expect(await kindsFor(pf)).toEqual([]);
+        // The base action: PA to S-fin and published. Alice is a member of Finance, the access decision passes, and no shared wrap with that scope exists.
+        const base = await note("base");
+        expect(await tamper(base, { scopeId: e.w.scopes.fin, status: "published" })).toBe(204);
+        expect(JSON.stringify(toCallToolResult(await get(base, e.w.alice)))).toBe(nxEq);
+        expect(await kindsFor(base)).toEqual(["missing_data_key"]);
+      } finally {
+        await app.close();
+      }
     });
 
     it("a missing data key is NOT_FOUND; a keyring that cannot be read is unavailable", async () => {

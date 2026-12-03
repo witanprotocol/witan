@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import pg from "pg";
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
+import { readLogStoreExists, recreateReadLogStore } from "./read-log-store.js";
 import type { Config } from "../config.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
@@ -148,13 +149,18 @@ export async function readLogStartup(cfg: Config, clock: Clock, log: (m: string)
   const c = new pg.Client({ connectionString: cfg.databaseUrl, connectionTimeoutMillis: 5000 });
   await c.connect();
   try {
+    // REQ-SEC-071 item 4: the markers are checked first, so a missing read log store starts the pause before anything creates a new, empty one.
+    await checkMarkers(c, clock, log, hooks);
+    if (!(await readLogStoreExists(c))) {
+      await recreateReadLogStore(c);
+      log("witan: the read log store was missing and has been created again, empty.");
+    }
     await ensurePartitions(c);
     await purge(c);
     const stored = (await c.query<{ window_seconds: number }>("select window_seconds from read_log_state")).rows[0]?.window_seconds;
     if (cfg.readLogWindowSeconds !== undefined && stored !== undefined && cfg.readLogWindowSeconds !== stored) {
       log("witan: WITAN_READ_LOG_WINDOW_SECONDS differs from the stored observation window and is ignored. Only an admin changes the window after setup.");
     }
-    await checkMarkers(c, clock, log, hooks);
   } finally {
     await c.end().catch(() => undefined);
   }

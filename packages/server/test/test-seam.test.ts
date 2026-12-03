@@ -180,4 +180,57 @@ describe("test seam", () => {
       expect((await post(app, "/__test/users/nobody/revoke-sessions")).statusCode).toBe(404);
     });
   });
+
+  // Cass I-9b-3: the guard of REQ-SEC-068 item 2 covers the whole `/__test/` prefix, not only the signing hook.
+  describe("every seam route answers only to loopback or the per-run credential", () => {
+    const TOKEN = "per-run-credential-0123456789";
+    const build2 = (hookToken?: string) => {
+      const app = Fastify();
+      const clock = new OffsetClock();
+      registerTestSeam(app, { pool: db.pool, clock, env: "test", sessions: createSessions(db.pool, clock), signer, ring, ...(hookToken ? { hookToken } : {}) });
+      return app;
+    };
+    const routes: Array<[string, string, object | undefined]> = [
+      ["POST", "/__test/clock", { at: "2030-01-01T00:00:00Z" }],
+      ["POST", "/__test/seed-directory", { groups: [], users: [] }],
+      ["POST", "/__test/users", { username: "x", password: "x", groups: [] }],
+      ["DELETE", "/__test/users/nobody", undefined],
+      ["POST", "/__test/groups/G/members", { username: "x" }],
+      ["POST", "/__test/tamper", { store: "item", versionId: "iv_nope", set: { status: "private" } }],
+      ["POST", "/__test/sign", { claims: {} }],
+      ["GET", "/__test/key-log", undefined],
+      ["GET", "/__test/a-route-that-does-not-exist-yet", undefined],
+    ];
+    const hit = (app: ReturnType<typeof build2>, method: string, url: string, payload: object | undefined, remoteAddress: string, headers: Record<string, string> = {}) =>
+      app.inject({ method: method as "GET", url, remoteAddress, headers, ...(payload ? { payload } : {}) });
+
+    it("refuses a request from another address, with no credential or the wrong one, before the route runs", async () => {
+      const app = build2(TOKEN);
+      for (const [method, url, payload] of routes) {
+        expect((await hit(app, method, url, payload, "10.1.2.3")).statusCode, `${method} ${url}`).toBe(403);
+        expect((await hit(app, method, url, payload, "10.1.2.3", { "x-witan-test-hook": "wrong-credential-0123456789" })).statusCode, `${method} ${url} wrong`).toBe(403);
+        expect((await hit(app, method, url, payload, "2001:db8::1")).statusCode, `${method} ${url} v6`).toBe(403);
+      }
+    });
+
+    it("refuses every request from another address when no credential is configured", async () => {
+      const app = build2();
+      for (const [method, url, payload] of routes) expect((await hit(app, method, url, payload, "10.1.2.3", { "x-witan-test-hook": "" })).statusCode, `${method} ${url}`).toBe(403);
+    });
+
+    it("lets the credential through from another address, and loopback through without one (the route then answers for itself)", async () => {
+      const app = build2(TOKEN);
+      for (const [method, url, payload] of routes) {
+        expect((await hit(app, method, url, payload, "10.1.2.3", { "x-witan-test-hook": TOKEN })).statusCode, `${method} ${url} with the credential`).not.toBe(403);
+        expect((await hit(app, method, url, payload, "127.0.0.1")).statusCode, `${method} ${url} loopback`).not.toBe(403);
+      }
+      expect((await hit(app, "POST", "/__test/clock", { at: "2030-01-01T00:00:00Z" }, "10.1.2.3", { "x-witan-test-hook": TOKEN })).statusCode).toBe(204);
+    });
+
+    it("leaves the paths outside the prefix alone", async () => {
+      const app = build2(TOKEN);
+      app.get("/healthz", async () => ({ ok: true }));
+      expect((await hit(app, "GET", "/healthz", undefined, "10.1.2.3")).statusCode).toBe(200);
+    });
+  });
 });

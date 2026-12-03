@@ -18,6 +18,13 @@ function sameSecret(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
+/** The socket address, not req.ip: nothing the caller sends can make it look like loopback. A request passes from loopback, or with the per-run credential. */
+export function seamAllowed(req: FastifyRequest, hookToken: string | undefined): boolean {
+  if (LOOPBACK.test(req.socket.remoteAddress ?? "unknown")) return true;
+  const given = req.headers[HOOK_CREDENTIAL_HEADER];
+  return hookToken !== undefined && hookToken !== "" && typeof given === "string" && sameSecret(given, hookToken);
+}
+
 /** `ring` is the seam's own owner connection: the app role cannot read `key_log`, and the hook's uses are written and read through it. */
 export function registerSignHook(
   app: FastifyInstance,
@@ -25,13 +32,7 @@ export function registerSignHook(
 ): void {
   const { signer, ring, clock, hookToken } = deps;
 
-  // The socket address, not req.ip: nothing the caller sends can make it look like loopback.
-  const remoteOf = (req: FastifyRequest): string => req.socket.remoteAddress ?? "unknown";
-  const allowed = (req: FastifyRequest): boolean => {
-    if (LOOPBACK.test(remoteOf(req))) return true;
-    const given = req.headers[HOOK_CREDENTIAL_HEADER];
-    return hookToken !== undefined && hookToken !== "" && typeof given === "string" && sameSecret(given, hookToken);
-  };
+  const allowed = (req: FastifyRequest): boolean => seamAllowed(req, hookToken);
   // REQ-SEC-068 item 4: every use, allowed or refused, is a key lifecycle log entry (REQ-CRYPT-072). Key ID, kind, a fixed outcome code: no claims, no caller.
   const record = (action: "sign" | "read-log", outcome: string, kid?: string): Promise<void> =>
     ring.log({ event: "signing_hook_use", at: clock.now(), keyId: kid, trigger: action, reason: outcome });

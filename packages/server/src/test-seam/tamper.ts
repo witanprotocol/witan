@@ -2,16 +2,15 @@
 // Copyright 2026 The Witan Authors
 // Test-only: POST /__test/tamper changes stored rows the way a database writer (CA4) could, bypassing the server (TC-CRYPT-006, 007). Compiled only with
 // the test seam. It answers 204 only when exactly one row changed and every field it was given maps to a stored column; anything else is a 400 that names
-// the field, so a typo in a test never passes as a tamper that did nothing.
+// the field, so a typo in a test never passes as a tamper that did nothing. A change to the values a row already holds is `unchanged`, also a 400.
+//
+// The item-store update models CA4, a database writer who is not bound by the schema (a compromised migration or an owner console can replace a
+// CHECK): it lifts the table's cross-column CHECK constraints for that one update and puts them back `NOT VALID`, in the same transaction. Single-column
+// domains (the status values and the like) stay, so a typo is still refused. The cases test the server's read path (REQ-CRYPT-122), not the schema.
 import type { FastifyInstance, FastifyReply } from "fastify";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 type Value = string | number | null;
-
-/** The keyring side of the seam: the owner connection's `tamperWrap` (declared here so this module does not import the keyring store). */
-export interface WrapTamperer {
-  tamperWrap(dekId: string, cols: Record<string, Value>): Promise<number>;
-}
 
 /** Item-store fields and the column each one sets. `scopeId` and `targetScopeId` also set the kind column next to them, which the foreign key needs. */
 const ITEM_FIELDS = { scopeId: "scope_id", status: "status", writerHandle: "writer_handle", targetScopeId: "target_scope_id" } as const;
@@ -70,8 +69,20 @@ async function tamperItem(pool: Pool, versionId: string, set: unknown): Promise<
   const c = await pool.connect();
   try {
     await c.query("begin");
-    const r = await c.query(`update item_versions set ${cols.join(", ")} where id = $1`, [versionId, ...vals]);
-    if (r.rowCount !== 1) throw new Bad("versionId");
+    const checks = await crossColumnChecks(c);
+    for (const ch of checks) await c.query(`alter table item_versions drop constraint ${c.escapeIdentifier(ch.conname)}`);
+    // Counts only a row whose values really change: setting a row to what it already holds is `unchanged`.
+    const changed = cols.map((x) => x.replace(/ = \$(\d+)$/, " is distinct from $$$1")).join(" or ");
+    const r = await c.query(`update item_versions set ${cols.join(", ")} where id = $1 and (${changed})`, [versionId, ...vals]);
+    if (r.rowCount !== 1) {
+      const exists = (await c.query("select 1 from item_versions where id = $1", [versionId])).rowCount === 1;
+      throw exists ? new Bad((fields[0] as [string, Value])[0], "unchanged") : new Bad("versionId");
+    }
+    // Back, for every later insert and update; the tampered row stays as it is, so they are not checked against it.
+    for (const ch of checks) {
+      const def = /not valid\s*$/i.test(ch.def) ? ch.def : `${ch.def} NOT VALID`;
+      await c.query(`alter table item_versions add constraint ${c.escapeIdentifier(ch.conname)} ${def}`);
+    }
     await c.query("commit");
   } catch (e) {
     await c.query("rollback").catch(() => undefined);
@@ -81,17 +92,36 @@ async function tamperItem(pool: Pool, versionId: string, set: unknown): Promise<
   }
 }
 
-async function tamperKeyring(pool: Pool, ring: WrapTamperer, versionId: string, set: unknown): Promise<void> {
+/** The cross-column CHECK constraints of `item_versions`: name and definition. */
+async function crossColumnChecks(c: PoolClient): Promise<Array<{ conname: string; def: string }>> {
+  const sql = "select conname, pg_get_constraintdef(oid) as def from pg_constraint where conrelid = 'item_versions'::regclass and contype = 'c' and cardinality(conkey) > 1 order by conname";
+  return (await c.query<{ conname: string; def: string }>(sql)).rows;
+}
+
+/** The keyring side runs on the seam's own owner connection to the keyring database (raw `pg`: no keyring-store method exists for this in the release build). */
+async function tamperKeyring(pool: Pool, keyring: Pool | undefined, versionId: string, set: unknown): Promise<void> {
   const fields = mapFields(set, KEYRING_FIELDS);
+  if (!keyring) throw new Bad("store", "keyring_unavailable");
   const dek = (await pool.query<{ dek_id: string }>("select dek_id from item_versions where id = $1", [versionId])).rows[0]?.dek_id;
   if (dek === undefined) throw new Bad("versionId");
-  let n: number;
+  const cols = fields.map(([k, v], i) => ({ col: KEYRING_FIELDS[k], v, at: i + 2 }));
+  const c = await keyring.connect();
   try {
-    n = await ring.tamperWrap(dek, Object.fromEntries(fields.map(([k, v]) => [KEYRING_FIELDS[k], v])));
+    await c.query("begin");
+    // One wrap only: with two, which one a case means is not known.
+    const n = Number((await c.query<{ n: string }>("select count(*) as n from item_data_keys where dek_id = $1", [dek])).rows[0]?.n);
+    if (n !== 1) throw new Bad("versionId", n === 0 ? "no_wrap" : "more_than_one_wrap");
+    const set = cols.map((x) => `${x.col} = $${x.at}`).join(", ");
+    const changed = cols.map((x) => `${x.col} is distinct from $${x.at}`).join(" or ");
+    const r = await c.query(`update item_data_keys set ${set} where dek_id = $1 and (${changed})`, [dek, ...cols.map((x) => x.v)]);
+    if (r.rowCount !== 1) throw new Bad((fields[0] as [string, Value])[0], "unchanged");
+    await c.query("commit");
   } catch (e) {
+    await c.query("rollback").catch(() => undefined);
     throw refused(e) ?? e;
+  } finally {
+    c.release();
   }
-  if (n !== 1) throw new Bad("versionId", n === 0 ? "no_wrap" : "more_than_one_wrap");
 }
 
 /** Swaps the sealed bodies, or the data key IDs, of two versions: two rows change or nothing does. */
@@ -118,7 +148,7 @@ async function swap(pool: Pool, part: "body" | "dek", a: string, b: string): Pro
   }
 }
 
-export function registerTamper(app: FastifyInstance, deps: { pool: Pool; ring: WrapTamperer }): void {
+export function registerTamper(app: FastifyInstance, deps: { pool: Pool; keyring: Pool | undefined }): void {
   app.post("/__test/tamper", async (req, reply) => {
     const b = req.body;
     if (!isRecord(b)) return reject(reply, "body");
@@ -132,7 +162,7 @@ export function registerTamper(app: FastifyInstance, deps: { pool: Pool; ring: W
       } else if (store === "item") {
         await tamperItem(deps.pool, versionId, b["set"]);
       } else if (store === "keyring") {
-        await tamperKeyring(deps.pool, deps.ring, versionId, b["set"]);
+        await tamperKeyring(deps.pool, deps.keyring, versionId, b["set"]);
       } else {
         return reject(reply, "store");
       }

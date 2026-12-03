@@ -44,6 +44,17 @@ describe("read log markers, the write pause and the observation window", () => {
   });
 
   describe("with no version in the item store", () => {
+    it("with no version and no read log store, the store is created again and nothing pauses", async () => {
+      await q("truncate item_versions cascade").catch(() => undefined);
+      if ((await q("select 1 from item_versions")).rowCount === 0) {
+        await q("drop schema readlog cascade");
+        await start();
+        expect((await state()).resume_at).toBeNull();
+        expect((await q("select to_regclass('readlog.entries')::text as r")).rows[0].r).toBe("readlog.entries");
+        expect(await readLogMarker()).toBe((await state()).marker);
+      }
+    });
+
     it("initialises both markers, equal, and does not pause; a later start changes nothing", async () => {
       await q("truncate item_versions cascade").catch(() => undefined);
       if ((await q("select 1 from item_versions")).rowCount === 0) {
@@ -135,6 +146,54 @@ describe("read log markers, the write pause and the observation window", () => {
       expect(after.resume_at?.getTime()).toBeGreaterThanOrEqual((mid.resume_at as Date).getTime()); // never shortened
       expect(await readLogMarker()).toBe(after.marker);
       expect(await writesPausedUntil(k.db.app, k.clock)).toEqual(after.resume_at);
+    });
+
+    /** What the migrations built for the read log store, read from the catalogs: everything the startup's recreation must give back. */
+    const storeSignature = async (): Promise<unknown> =>
+      (
+        await q(`select json_build_object(
+          'columns', (select json_agg(json_build_array(c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull) order by c.relname, a.attnum)
+                        from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+                       where c.relnamespace = 'readlog'::regnamespace and c.relname in ('entries', 'marker')),
+          'rls', (select json_build_array(relrowsecurity, relforcerowsecurity, relkind, pg_get_partkeydef(oid)) from pg_class where oid = 'readlog.entries'::regclass),
+          'policies', (select json_agg(json_build_array(polname, polcmd, pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid), polroles::regrole[]::text[]) order by polname)
+                         from pg_policy where polrelid = 'readlog.entries'::regclass),
+          'acl', (select json_build_array(c.relacl::text[], (select nspacl::text[] from pg_namespace where oid = 'readlog'::regnamespace),
+                          (select relacl::text[] from pg_class where oid = 'readlog.marker'::regclass)) from pg_class c where c.oid = 'readlog.entries'::regclass),
+          'functions', (select json_agg(json_build_array(p.proname, pg_get_functiondef(p.oid), p.proacl::text[], p.prosecdef) order by p.proname)
+                          from pg_proc p where p.pronamespace = 'readlog'::regnamespace)
+        ) as sig`)
+      ).rows[0].sig;
+
+    it("(I-9b-1) a missing read log store starts the pause first, is created again with what the migrations gave it, and the markers are equal; the start does not fail", async () => {
+      await start();
+      const before = await storeSignature();
+      await q("update read_log_state set resume_at = null");
+      await q("drop schema readlog cascade");
+      logs.length = 0;
+      await start();
+      const s = await state();
+      expect(s.resume_at?.toISOString()).toBe(new Date(k.clock.now().getTime() + s.window_seconds * 1000).toISOString());
+      expect(await writesPausedUntil(k.db.app, k.clock)).toEqual(s.resume_at);
+      expect(await readLogMarker()).toBe(s.marker);
+      expect((await q("select to_regclass('readlog.entries')::text as r")).rows[0].r).toBe("readlog.entries");
+      expect((await q("select count(*)::int as n from pg_inherits where inhparent = 'readlog.entries'::regclass")).rows[0].n).toBeGreaterThan(0);
+      expect(await storeSignature()).toEqual(before);
+      expect(logs.join("\n")).toMatch(/created again/);
+      // The app role reads and writes it again, under its policies.
+      const c = await k.db.app.connect();
+      try {
+        await c.query("begin");
+        await c.query("select set_config('witan.person', 'ph_x', true)");
+        await c.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ('ph_x', 'iv_x', 'sc_x')");
+        expect((await c.query("select 1 from readlog.entries")).rowCount).toBe(1);
+        await c.query("select set_config('witan.person', 'ph_y', true)");
+        expect((await c.query("select 1 from readlog.entries")).rowCount).toBe(0);
+        await c.query("rollback");
+      } finally {
+        c.release();
+      }
+      await q("update read_log_state set resume_at = null");
     });
 
     it("the app role can read the pause time and the window and write neither, and cannot read the marker", async () => {

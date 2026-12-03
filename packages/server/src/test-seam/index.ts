@@ -14,7 +14,7 @@ import type { KeyService } from "../crypto/key-service.js";
 import type { KeyringStore } from "../keyring/store.js";
 import { retimeReadLog } from "./clock-jump.js";
 import type { Signer } from "../oauth/signer.js";
-import { registerSignHook } from "./sign-hook.js";
+import { registerSignHook, seamAllowed } from "./sign-hook.js";
 import { registerTamper } from "./tamper.js";
 
 export class SeamRefused extends Error {}
@@ -82,12 +82,22 @@ async function insertUser(db: Q, u: SeedUser, hash: string, groupIds: (name: str
 
 export function registerTestSeam(
   app: FastifyInstance,
-  deps: { pool: Pool; clock: OffsetClock; env: string | undefined; sessions: Sessions; signer: Signer; ring: KeyringStore; keys?: KeyService; hookToken?: string },
+  deps: { pool: Pool; clock: OffsetClock; env: string | undefined; sessions: Sessions; signer: Signer; ring: KeyringStore; keys?: KeyService; hookToken?: string; keyringPool?: Pool },
 ): void {
   if (deps.env !== "test") throw new SeamRefused("the test seam starts only with WITAN_ENV=test");
   const { pool, clock, sessions } = deps;
+  // Every seam route, present and future, answers only to loopback or to the per-run credential (REQ-SEC-068 item 2; Cass I-9b-3). The hook is added
+  // before any route, and the sign hook keeps its own check so it can record a refused use.
+  // The signing hook and the key log keep their own check, which also writes a refused use to the key log (REQ-SEC-068 item 4).
+  app.addHook("onRequest", async (req, reply) => {
+    const path = req.url.split("?")[0] ?? "";
+    if (/^\/__test(\/|$)/.test(path) && path !== "/__test/sign" && path !== "/__test/key-log" && !seamAllowed(req, deps.hookToken)) {
+      return reply.code(403).send({ error: "forbidden" });
+    }
+    return undefined;
+  });
   registerSignHook(app, { signer: deps.signer, ring: deps.ring, clock, hookToken: deps.hookToken });
-  registerTamper(app, { pool, ring: deps.ring });
+  registerTamper(app, { pool, keyring: deps.keyringPool });
 
   // Replaces the whole directory (and everything that hangs off it). The built-in directory has flat
   // groups in slice 1, so a group with `parent` is refused until nested groups exist.

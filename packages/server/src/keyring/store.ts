@@ -327,33 +327,6 @@ export class KeyringStore {
     }));
   }
 
-  /**
-   * For the test seam only (the owner connection): sets stored columns of the wrap of one data key, as a database writer (CA4) would. Changes the row
-   * only when exactly one wrap matches, and returns how many did. The column names are checked against a fixed list here, never taken from the caller.
-   */
-  async tamperWrap(dekId: string, cols: Partial<Record<"wrap_kind" | "scope_id" | "writer_handle" | "status_class" | "target_scope_id" | "aad_layout", string | number | null>>): Promise<number> {
-    const allowed = ["wrap_kind", "scope_id", "writer_handle", "status_class", "target_scope_id", "aad_layout"];
-    const names = Object.keys(cols);
-    if (names.length === 0 || names.some((n) => !allowed.includes(n))) throw new Error("tamperWrap: unknown column");
-    const c = await this.pool.connect();
-    try {
-      await c.query("begin");
-      const set = names.map((n, i) => `${n} = $${i + 2}`).join(", ");
-      const r = await c.query(`update item_data_keys set ${set} where dek_id = $1`, [dekId, ...names.map((n) => (cols as Record<string, unknown>)[n])]);
-      if (r.rowCount !== 1) {
-        await c.query("rollback");
-        return r.rowCount ?? 0;
-      }
-      await c.query("commit");
-      return 1;
-    } catch (e) {
-      await c.query("rollback").catch(() => undefined);
-      throw e;
-    } finally {
-      c.release();
-    }
-  }
-
   async ownerRoleBypassesRls(): Promise<boolean> {
     const { rows } = await this.pool.query<{ ok: boolean }>("select (rolsuper or rolbypassrls) as ok from pg_roles where rolname = current_user");
     return rows[0]?.ok === true;
