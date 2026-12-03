@@ -9,8 +9,8 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
-import { openScopeNames, type ItemBody, type OpenContext } from "../items/sealing.js";
-import type { VersionLinks, VersionMeta } from "../items/store.js";
+import { openScopeNames, wrapMatchesRow, type ItemBody, type OpenContext } from "../items/sealing.js";
+import { loadSealedRows, type VersionLinks, type VersionMeta } from "../items/store.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import type { Embedder } from "../search/embedder.js";
 import type { SearchAlarm } from "../search/query.js";
@@ -63,7 +63,13 @@ export interface Prepared {
 export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly Prepared[]): Promise<Array<WireItem | null>> {
   const linked = [...new Set(items.flatMap((i) => linkedVersionIds(i.meta, i.links)))];
   const refs = await ctx.versionRefs(linked);
-  const visible = new Set((await checkVersions(ctx, refs)).map((p) => p.id));
+  // A linked version is shown only if the reader may read it AND its wrap matches its row (REQ-CRYPT-122): a row a database writer changed so that it
+  // looks readable is not visible, and is left out like a version the reader may not read, with no marker (REQ-RET-007). No decrypt: the wrap's stored
+  // bound values are compared with the row's own.
+  const permitted = (await checkVersions(ctx, refs)).map((p) => p.id);
+  const rows = await loadSealedRows(ctx.client, permitted);
+  const intact = await Promise.all(rows.map(async (r) => ((await wrapMatchesRow(r, d.ring)) ? r.id : null)));
+  const visible = new Set(intact.filter((id): id is string => id !== null));
   const scopeIds = new Set<string>();
   for (const i of items) {
     if (i.meta.scopeKind !== "private") scopeIds.add(i.meta.scopeId);

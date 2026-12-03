@@ -232,6 +232,26 @@ async function openRow(row: SealedRow, keys: KeyService, ring: Pick<KeyringStore
   }
 }
 
+/**
+ * Whether the stored wrap of this row's data key is the one the row's own values call for, with no decrypt: the wrapping kind and the bound values
+ * (writer, scope, status class, target) come from the row and must equal what the wrap carries, and the wrap's layout must be one this code knows
+ * (REQ-CRYPT-122). A row a database writer changed to look readable fails here, so a caller treats it as not visible. A keyring outage propagates.
+ */
+export async function wrapMatchesRow(row: SealedRow, ring: Pick<KeyringStore, "getDataKey">): Promise<boolean> {
+  const spec = wrapSpecOf(row);
+  if (!spec) return false;
+  const dk = await ring.getDataKey(row.dekId, spec.kind, spec.values);
+  if (!dk) return false;
+  try {
+    if (spec.kind === "person") personWrapAad(row.orgId, row.id, row.dekId, dk.keyRef, spec.values, dk.aadLayout);
+    else sharedWrapAad(row.orgId, row.id, row.dekId, dk.keyRef, row.scopeId, dk.aadLayout);
+  } catch (e) {
+    if (e instanceof UnknownLayout) return false;
+    throw e;
+  }
+  return true;
+}
+
 async function openOne(p: Permit, row: SealedRow, ctx: OpenContext): Promise<ItemBody> {
   // The row the access decision used must be the row being opened.
   if (row.scopeId !== p.scopeId || row.status !== p.status || row.writerHandle !== p.writerHandle) throw new IntegrityFailure("row_mismatch");
