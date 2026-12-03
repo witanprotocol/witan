@@ -6,6 +6,7 @@ import { OffsetClock } from "../clock.js";
 import pg from "pg";
 import { createPool } from "../db/pool.js";
 import { createKeyringOwner } from "../keyring/store.js";
+import { operationalLog } from "../log.js";
 import { disableRuntimeTelemetry } from "../search/local-embedder.js";
 import { Faults, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
@@ -28,6 +29,7 @@ async function main(): Promise<void> {
     wrapEmbedder: wrapEmbedder(faults),
     wrapProvider: wrapProvider(faults),
     wrapHealth: wrapHealth(faults),
+    log: operationalLog,
     notice: "Test build: this server has test-only routes and is not for production use.",
   });
   const hookToken = env["WITAN_TEST_HOOK_TOKEN"];

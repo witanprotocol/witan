@@ -66,6 +66,8 @@ export function newToolServer(d: ToolDeps, state: RequestState): McpServer {
           if (!isRelease()) throw new Error(`tool ${name} produced a result that does not match its output schema`);
           outcome = UNAVAILABLE;
         }
+        // The tool and the code it answered with; never an argument, an ID or any part of the result.
+        d.log?.(`tool ${name} ${outcome.isError ? ((outcome.structured["error"] as { code?: string } | undefined)?.code ?? "error") : "ok"}`);
         return toCallToolResult(outcome);
       },
     );
