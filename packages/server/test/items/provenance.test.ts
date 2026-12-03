@@ -58,16 +58,18 @@ describe("write-time provenance", () => {
   /** The direct row of each version (rows are sorted with the direct one first); a version's chain edges are checked by filtering `rows`. */
   const byId = (rows: SnapshotRow[]) => Object.fromEntries([...rows].reverse().map((r) => [r.versionId, r]));
 
-  it("a writer who writes many versions in a row costs rows in proportion to the chain, not to every copy of it (BP-20 run4 item 7)", async () => {
-    // Each new version observes every earlier one, as when an agent keeps calling brain_remember (each answer is a read). The chain of version k then
-    // holds one edge per (ancestor, via) pair, about k^2 / 2 rows, and every earlier version holds its own copy of most of them. The snapshot must not
-    // pull all those copies to the server: the rows it reads stay within a small factor of the rows it returns.
-    const k = 24;
+  /**
+   * A writer who keeps writing: each new private version observes every earlier one (each brain_remember answer is a read), as an agent does. The
+   * snapshot of each write is stored as the version's rows, in one statement. Returns the last snapshot, the rows the last snapshot read and its time.
+   */
+  async function burst(k: number): Promise<{ last: SnapshotRow[]; fetched: number; ms: number }> {
     let last: SnapshotRow[] = [];
     let fetched = 0;
+    let ms = 0;
     for (let i = 0; i < k; i++) {
       const v = await raw({ scope: w.scopes.priv.alice, kind: "private", writer: w.alice });
       fetched = 0;
+      const t0 = performance.now();
       last = await asRequest("alice", true, (c) => {
         const counting = {
           query: async (...a: unknown[]) => {
@@ -78,11 +80,56 @@ describe("write-time provenance", () => {
         } as unknown as Pick<PoolClient, "query">;
         return snapshotForWrite(counting, { person: w.alice, privateScopeId: w.scopes.priv.alice, declared: [] });
       });
-      for (const r of last) await source(v, r.versionId, r.recordedScopeId, r.kind, r.viaVersionId);
+      ms = performance.now() - t0;
+      await db.pool.query(
+        "insert into version_sources (version_id, source_version_id, recorded_scope_id, via_version_id, kind) select $1, a, b, c, d from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as t(a, b, c, d)",
+        [v, last.map((r) => r.versionId), last.map((r) => r.recordedScopeId), last.map((r) => r.viaVersionId), last.map((r) => r.kind)],
+      );
       await read(w.alice, v, w.scopes.priv.alice);
     }
-    expect(last.length, "the chain of the last version is not truncated").toBeGreaterThanOrEqual((k * (k - 1)) / 2);
-    expect(fetched, `rows read from the store (${fetched}) for a snapshot of ${last.length} rows`).toBeLessThan(last.length * 4);
+    return { last, fetched, ms };
+  }
+
+  // REQ-SEC-059 as ruled on 2026-12-03 (BP-20 run4 item 7, Kai's option 2): the chain records only shared ancestry, so a burst of private notes adds none.
+  it("a burst of own private versions: the k-th snapshot is the k-1 direct rows and no chain row, read in about k rows", async () => {
+    const k = 24;
+    const { last, fetched } = await burst(k);
+    expect(last).toHaveLength(k - 1);
+    expect(last.every((r) => r.kind === "observed" && r.viaVersionId === null)).toBe(true);
+    expect(fetched, `rows read from the store for a snapshot of ${last.length} rows`).toBeLessThan(last.length * 4 + 20);
+  });
+
+  it("the 1000th sequential write of one person stays within a second and holds 999 rows", { timeout: 300_000 }, async () => {
+    const { last, ms } = await burst(1000);
+    expect(last).toHaveLength(999);
+    expect(ms, "time of the 1000th snapshot").toBeLessThan(1000);
+  });
+
+  it("the chain keeps shared ancestry through own private versions, and not the private versions themselves (TC-POIS-042 shape)", async () => {
+    // alice reads X (whose own source is F, in G-fin), writes N1 (E = {X}), then N2 (E = {X, N1}). N2's chain is F via X once; X and N1 are direct rows.
+    const f = mintId(ID_PREFIXES.version);
+    const x = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
+    await source(x, f, w.scopes.fin, "declared");
+    await read(w.alice, x, w.scopes.org);
+    const n1 = await raw({ scope: w.scopes.priv.alice, kind: "private", writer: w.alice });
+    for (const r of await asRequest("alice", true, (c) => snap(c, "alice"))) await source(n1, r.versionId, r.recordedScopeId, r.kind, r.viaVersionId);
+    await read(w.alice, n1, w.scopes.priv.alice);
+    const rows = await asRequest("alice", true, (c) => snap(c, "alice"));
+    expect(rows.map((r) => `${r.kind}:${r.versionId}:${r.viaVersionId ?? ""}`).sort()).toEqual(
+      [`observed:${x}:`, `observed:${n1}:`, `chain:${f}:${x}`].sort(),
+    );
+  });
+
+  it("an entry whose recorded scope is private is not recorded in the chain, but the shared source beside it is (TC-POIS-043 shape)", async () => {
+    // alice's published Z1 has the private note N0 (recorded in alice's private scope) and the shared F1 as sources. bob reads Z1.
+    const f1 = await raw({ scope: w.scopes.fin, kind: "group", writer: w.carol });
+    const n0 = mintId(ID_PREFIXES.version);
+    const z1 = await raw({ scope: w.scopes.org, kind: "org", writer: w.alice });
+    await source(z1, n0, w.scopes.priv.alice, "observed");
+    await source(z1, f1, w.scopes.fin, "observed");
+    await read(w.bob, z1, w.scopes.org);
+    const rows = await asRequest("bob", true, (c) => snap(c, "bob"));
+    expect(rows.map((r) => `${r.kind}:${r.versionId}:${r.viaVersionId ?? ""}`).sort()).toEqual([`observed:${z1}:`, `chain:${f1}:${z1}`].sort());
   });
 
   it("records what the person read, through any agent, and nothing another person read", async () => {
@@ -139,8 +186,16 @@ describe("write-time provenance", () => {
     const outer = await raw({ scope: w.scopes.priv.alice, kind: "private", writer: w.alice });
     await source(outer, s1, w.scopes.org, "declared");
     await source(outer, inner, w.scopes.priv.alice, "declared");
+    // As the server stores it: a private note's rows are its whole effective set, closure included, so `inner`'s own source is there too and `inner`
+    // needs no expansion of its own (it is covered by `outer`). A second note that nothing covers is expanded on its own.
+    await source(outer, s2, w.scopes.fin, "observed");
+    const lone = await raw({ scope: w.scopes.priv.alice, kind: "private", writer: w.alice });
+    const s3 = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
+    await source(lone, s3, w.scopes.org, "observed");
+    await read(w.alice, lone, w.scopes.priv.alice);
     const rows = await asRequest("alice", true, (c) => snap(c, "alice", [{ versionId: outer, recordedScopeId: w.scopes.priv.alice }]));
     const m = byId(rows);
+    expect(m[s3]).toMatchObject({ kind: "observed", recordedScopeId: w.scopes.org });
     expect(m[outer]).toMatchObject({ kind: "declared", viaVersionId: null });
     expect(m[s1]).toMatchObject({ kind: "observed", recordedScopeId: w.scopes.org });
     expect(m[inner]).toMatchObject({ kind: "observed", recordedScopeId: w.scopes.priv.alice });
@@ -220,16 +275,28 @@ describe("write-time provenance", () => {
     );
   });
 
-  it("keeps both the direct row and the chain edge of a source that is also reached through a member", async () => {
+  // REQ-SEC-059 as ruled on 2026-12-03 (Kai's option 2, a): a source that is already in the effective set with the same recorded scope is a starting
+  // point of the walk, so the chain does not repeat it as an edge. (Before the ruling it kept both rows.)
+  it("records a source that is also reached through a member as its direct row only", async () => {
     const a = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
     const b = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
     await source(a, b, w.scopes.org, "declared");
     await read(w.carol, a, w.scopes.org);
     await read(w.carol, b, w.scopes.org);
     const rows = await asRequest("carol", true, (c) => snap(c, "carol"));
+    expect(rows.filter((r) => r.versionId === b)).toEqual([{ versionId: b, recordedScopeId: w.scopes.org, viaVersionId: null, kind: "observed" }]);
+  });
+
+  it("keeps the chain edge of a source that is in the effective set under another recorded scope", async () => {
+    const a = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
+    const b = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
+    await source(a, b, w.scopes.fin, "declared"); // a recorded b in G-fin, where it was then
+    await read(w.carol, a, w.scopes.org);
+    await read(w.carol, b, w.scopes.org);
+    const rows = await asRequest("carol", true, (c) => snap(c, "carol"));
     expect(rows.filter((r) => r.versionId === b)).toEqual([
       { versionId: b, recordedScopeId: w.scopes.org, viaVersionId: null, kind: "observed" },
-      { versionId: b, recordedScopeId: w.scopes.org, viaVersionId: a, kind: "chain" },
+      { versionId: b, recordedScopeId: w.scopes.fin, viaVersionId: a, kind: "chain" },
     ]);
   });
 

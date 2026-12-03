@@ -58,22 +58,31 @@ interface Edge {
 }
 
 /**
- * The distinct (source, via) edges recorded by these versions, direct rows and chain rows alike, each direct row reached through its own version. The
- * database removes the duplicates: a writer that wrote many versions in a row has the same ancestors in every one of their chains, and shipping every
- * copy to the server is cubic in the number of versions (BP-20 run4 item 7).
+ * The distinct (source, via) edges recorded by these versions, direct rows and chain rows alike, each direct row reached through its own version, and
+ * only the ones that belong in the chain (REQ-SEC-059, ruling of 2026-12-03): none whose recorded scope is a private scope, and none that is already in
+ * the effective set with the same recorded scope (`inSet`, parallel arrays of version and scope), because that version is a starting point of the walk.
+ * The filtering and the removal of duplicates are done by the database, so a writer's own history never travels to the server.
  */
-async function edgesOf(db: Db, ids: readonly string[]): Promise<Edge[]> {
+async function edgesOf(db: Db, ids: readonly string[], inSet: { versions: string[]; scopes: string[] }): Promise<Edge[]> {
   if (ids.length === 0) return [];
   const list = [...ids];
-  const seen = await db.query<Edge>(
-    "select distinct source_version_id, coalesce(via_version_id, version_id) as via, recorded_scope_id from version_sources where version_id = any($1::text[])",
-    [list],
-  );
-  const more = await db.query<Edge>(
-    "select distinct source_version_id, coalesce(via_version_id, version_id) as via, recorded_scope_id from witan_source_rows($1::text[])",
-    [list],
-  );
+  const rest =
+    "and not exists (select 1 from scopes sc where sc.id = r.recorded_scope_id and sc.kind = 'private') " +
+    "and (r.source_version_id, r.recorded_scope_id) not in (select * from unnest($2::text[], $3::text[]))";
+  const cols = "select distinct r.source_version_id, coalesce(r.via_version_id, r.version_id) as via, r.recorded_scope_id";
+  const args = [list, inSet.versions, inSet.scopes];
+  // One after the other: both run on the request's one client.
+  const seen = await db.query<Edge>(`${cols} from version_sources r where r.version_id = any($1::text[]) ${rest}`, args);
+  const more = await db.query<Edge>(`${cols} from witan_source_rows($1::text[]) r where true ${rest}`, args);
   return [...seen.rows, ...more.rows];
+}
+
+/** These versions, newest first, as this request may see them; any it cannot see (an own private note hidden from this agent) come last. */
+async function newestFirst(db: Db, ids: readonly string[]): Promise<string[]> {
+  if (ids.length < 2) return [...ids];
+  const { rows } = await db.query<{ id: string }>("select id from item_versions where id = any($1::text[]) order by created_at desc, id", [[...ids]]);
+  const known = new Set(rows.map((r) => r.id));
+  return [...rows.map((r) => r.id), ...ids.filter((id) => !known.has(id))];
 }
 
 /**
@@ -93,25 +102,30 @@ export async function snapshotForWrite(db: Db, a: { person: string; privateScope
   }
 
   // The closure through the writer's own private versions: their own declared and observed sources are observed sources of this version too.
-  let frontier = [...direct.values()].filter((r) => r.recordedScopeId === a.privateScopeId).map((r) => r.versionId);
+  // Newest first, and a note that an expanded newer note already holds is not expanded: the stored direct rows of a private note are its whole
+  // effective set, closure included, so a member of it brings nothing the newer note did not. A burst of k notes reads one note's rows, not k.
+  const own = [...direct.values()].filter((r) => r.recordedScopeId === a.privateScopeId).map((r) => r.versionId);
   const expanded = new Set<string>();
-  while (frontier.length > 0) {
-    const batch = frontier.filter((id) => !expanded.has(id));
-    for (const id of batch) expanded.add(id);
-    frontier = [];
-    for (const r of await directRows(db, batch)) {
+  const covered = new Set<string>();
+  for (const id of await newestFirst(db, own)) {
+    if (covered.has(id)) continue;
+    expanded.add(id);
+    for (const r of await directRows(db, [id])) {
       if (!direct.has(r.source_version_id)) {
         direct.set(r.source_version_id, { versionId: r.source_version_id, recordedScopeId: r.recorded_scope_id, viaVersionId: null, kind: "observed" });
-        if (r.recorded_scope_id === a.privateScopeId) frontier.push(r.source_version_id);
       }
+      if (r.recorded_scope_id === a.privateScopeId) covered.add(r.source_version_id);
     }
   }
 
-  // The chain: every recorded source of every member, reached through the member (or through the version its own snapshot recorded). One row per
-  // edge (version, via), not per ancestor: a direct member that is also reached through another member keeps both rows, and an ancestor reached
-  // through two members keeps both edges (REQ-SEC-059). Only an edge already present is skipped, so the chain is bounded by the ancestor graph's edges.
+  // The chain (REQ-SEC-059, ruling of 2026-12-03): the recorded sources of every member, reached through the member (or through the version its own
+  // snapshot recorded), one row per edge (version, via), so an ancestor reached through two members keeps both edges. It records shared ancestry
+  // only: an entry already in the effective set with the same recorded scope is not repeated, and an entry recorded in a private scope is left out.
+  // An own private note that a newer expanded note holds adds no edge the newer note's rows do not already give, so its rows are not read.
+  const members = [...direct.keys()].filter((id) => !covered.has(id) || expanded.has(id));
+  const set = [...direct.values()];
   const chain = new Map<string, SnapshotRow>();
-  for (const r of await edgesOf(db, [...direct.keys()])) {
+  for (const r of await edgesOf(db, members, { versions: set.map((x) => x.versionId), scopes: set.map((x) => x.recordedScopeId) })) {
     const key = `${r.source_version_id}\u0000${r.via}`;
     if (!chain.has(key)) chain.set(key, { versionId: r.source_version_id, recordedScopeId: r.recorded_scope_id, viaVersionId: r.via, kind: "chain" });
   }
