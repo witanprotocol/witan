@@ -76,8 +76,18 @@ describe("decrypt and permit structure", () => {
   });
 
   it("only the listed modules import the keyring store", () => {
-    const allowed = new Set(["bootstrap.ts", "crypto/key-service.ts", "items/sealing.ts", "oauth/signer.ts", "search/projection.ts", "test-seam/index.ts", "test-seam/main.ts", "test-seam/sign-hook.ts", "cli/setup.ts", "cli/kek-init.ts"]);
+    const allowed = new Set([
+      "bootstrap.ts", "crypto/key-service.ts", "items/sealing.ts", "items/integrity.ts", "items/write.ts", "oauth/signer.ts", "search/projection.ts",
+      "test-seam/index.ts", "test-seam/main.ts", "test-seam/sign-hook.ts", "cli/setup.ts", "cli/kek-init.ts",
+    ]);
     const importers = FILES.filter((f) => importsOf(f.text).some((i) => /(^|\/)keyring\/store\.js$/.test(i.from))).map((f) => f.path);
     for (const f of importers) expect(allowed.has(f), `${f} imports the keyring store`).toBe(true);
+  });
+
+  it("only items/write.ts inserts an item version: no other module can store one for a caller, and there is no publish path (ruling #124)", () => {
+    expect(importersOf("items/store.js", "insertVersion")).toEqual(["items/write.ts"]);
+    for (const f of FILES.filter((x) => !x.path.startsWith("test-seam/"))) {
+      expect(/'published'|"published"/.test(f.text) && /insert into item_versions/.test(f.text), `${f.path} inserts published rows`).toBe(false);
+    }
   });
 });

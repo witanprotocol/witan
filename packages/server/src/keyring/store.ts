@@ -56,6 +56,27 @@ interface SigningKeyDbRow {
   created_at: Date;
 }
 
+/** One person key, wrapped under the person key-wrapping key of `orgKeyVersion` (REQ-CRYPT-030). */
+export interface PersonKeyRecord {
+  handle: string;
+  version: number;
+  wrapped: Buffer;
+  orgKeyVersion: number;
+  wrapCount: number;
+}
+
+/** One item data key wrap. `keyRef` is the person key version or the shared epoch; it is itself bound in the AAD (REQ-CRYPT-122). */
+export interface DataKeyRecord {
+  dekId: string;
+  wrapKind: "person" | "shared";
+  wrapped: Buffer;
+  keyRef: number;
+  aadLayout: number;
+}
+
+/** Which wrapping key a new data key wrap is counted against (REQ-CRYPT-023). */
+export type WrapCounter = { person: { handle: string; version: number } } | { epoch: number };
+
 const KEYRING_LOCK = 7_340_002;
 const SIGNING_KEY_LOCK = 7_340_003;
 
@@ -156,6 +177,74 @@ export class KeyringStore {
     } finally {
       c.release();
     }
+  }
+
+  /** The person's current (highest version) key record, or the given version; null when the person has none. */
+  async getPersonKey(handle: string, version?: number): Promise<PersonKeyRecord | null> {
+    const { rows } = await this.pool.query<{ person_handle: string; version: number; wrapped: Buffer; org_key_version: number; wrap_count: string }>(
+      version === undefined
+        ? "select person_handle, version, wrapped, org_key_version, wrap_count from person_keys where person_handle = $1 order by version desc limit 1"
+        : "select person_handle, version, wrapped, org_key_version, wrap_count from person_keys where person_handle = $1 and version = $2",
+      version === undefined ? [handle] : [handle, version],
+    );
+    const r = rows[0];
+    return r ? { handle: r.person_handle, version: r.version, wrapped: r.wrapped, orgKeyVersion: r.org_key_version, wrapCount: Number(r.wrap_count) } : null;
+  }
+
+  /** Inserts a person key unless that version exists: two first writes at once leave one key, and the caller reads back the winner. */
+  async insertPersonKey(rec: Pick<PersonKeyRecord, "handle" | "version" | "wrapped" | "orgKeyVersion">): Promise<void> {
+    await this.pool.query("insert into person_keys (person_handle, version, wrapped, org_key_version) values ($1, $2, $3, $4) on conflict do nothing", [
+      rec.handle,
+      rec.version,
+      rec.wrapped,
+      rec.orgKeyVersion,
+    ]);
+  }
+
+  /** The current shared key epoch, or null when the keyring registers none. */
+  async currentSharedEpoch(): Promise<number | null> {
+    const { rows } = await this.pool.query<{ epoch: number }>("select epoch from shared_epochs order by epoch desc limit 1");
+    return rows[0]?.epoch ?? null;
+  }
+
+  async getDataKey(dekId: string, wrapKind: DataKeyRecord["wrapKind"]): Promise<DataKeyRecord | null> {
+    const { rows } = await this.pool.query<{ dek_id: string; wrap_kind: DataKeyRecord["wrapKind"]; wrapped: Buffer; key_ref: number; aad_layout: number }>(
+      "select dek_id, wrap_kind, wrapped, key_ref, aad_layout from item_data_keys where dek_id = $1 and wrap_kind = $2",
+      [dekId, wrapKind],
+    );
+    const r = rows[0];
+    return r ? { dekId: r.dek_id, wrapKind: r.wrap_kind, wrapped: r.wrapped, keyRef: r.key_ref, aadLayout: r.aad_layout } : null;
+  }
+
+  /** Stores a data key wrap and counts it on its wrapping key in one transaction. */
+  async insertDataKey(rec: DataKeyRecord, counter: WrapCounter): Promise<void> {
+    const c = await this.pool.connect();
+    try {
+      await c.query("begin");
+      await c.query("insert into item_data_keys (dek_id, wrap_kind, wrapped, key_ref, aad_layout) values ($1, $2, $3, $4, $5)", [
+        rec.dekId,
+        rec.wrapKind,
+        rec.wrapped,
+        rec.keyRef,
+        rec.aadLayout,
+      ]);
+      if ("person" in counter) {
+        await c.query("update person_keys set wrap_count = wrap_count + 1 where person_handle = $1 and version = $2", [counter.person.handle, counter.person.version]);
+      } else {
+        await c.query("update shared_epochs set wrap_count = wrap_count + 1 where epoch = $1", [counter.epoch]);
+      }
+      await c.query("commit");
+    } catch (err) {
+      await c.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      c.release();
+    }
+  }
+
+  /** Removes every wrap of a data key (a version that was never stored, or an erasure). */
+  async deleteDataKey(dekId: string): Promise<void> {
+    await this.pool.query("delete from item_data_keys where dek_id = $1", [dekId]);
   }
 
   async log(entry: KeyLogEntry): Promise<void> {

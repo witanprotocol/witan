@@ -40,6 +40,112 @@ export async function createGroupScope(db: Db, keys: KeyService, a: { orgId: str
   return id;
 }
 
+/** What opening a version needs from its row: the class M values its AAD binds, the data key ID and the sealed body (REQ-CRYPT-122). */
+export interface SealedRow {
+  id: string;
+  orgId: string;
+  scopeId: string;
+  status: string;
+  writerHandle: string;
+  dekId: string;
+  body: Buffer;
+}
+
+/** The sealed rows of these versions as `db` may see them: on a request's client, row-level security hides what the request may not read. */
+export async function loadSealedRows(db: Db, ids: readonly string[]): Promise<SealedRow[]> {
+  if (ids.length === 0) return [];
+  const { rows } = await db.query<{ id: string; org_id: string; scope_id: string; status: string; writer_handle: string; dek_id: string; body: Buffer }>(
+    "select id, org_id, scope_id, status, writer_handle, dek_id, body from item_versions where id = any($1::text[])",
+    [[...ids]],
+  );
+  return rows.map((r) => ({ id: r.id, orgId: r.org_id, scopeId: r.scope_id, status: r.status, writerHandle: r.writer_handle, dekId: r.dek_id, body: r.body }));
+}
+
+/**
+ * Counts one integrity failure in its hour (REQ-CRYPT-044: aggregated per key ID and hour). Content-free: a kind code and a key ID, no reader.
+ * Returns true for the first failure of that kind and key in the hour.
+ */
+export async function bumpIntegrityAlert(db: Db, kind: string, keyId: string, at: Date): Promise<boolean> {
+  const hour = new Date(Math.floor(at.getTime() / 3_600_000) * 3_600_000);
+  const { rows } = await db.query<{ inserted: boolean }>(
+    `insert into integrity_alerts (kind, key_id, hour) values ($1, $2, $3)
+     on conflict (kind, key_id, hour) do update set occurrences = integrity_alerts.occurrences + 1
+     returning (xmax = 0) as inserted`,
+    [kind, keyId, hour],
+  );
+  return rows[0]?.inserted === true;
+}
+
+/** The agent facts a version records at write time (REQ-PROV-002, 013, REQ-ITEM-020): its assurance level and display name, as the registry holds them now. */
+export async function agentSnapshot(db: Db, clientId: string): Promise<{ level: string; name: string } | null> {
+  const { rows } = await db.query<{ level: string; name: string }>(
+    "select a.level, coalesce(c.client_name, a.client_id) as name from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = $1",
+    [clientId],
+  );
+  return rows[0] ?? null;
+}
+
+export interface NewVersionRow {
+  id: string;
+  itemId: string;
+  orgId: string;
+  scopeId: string;
+  scopeKind: "private" | "group" | "org";
+  status: "private" | "pending";
+  targetScopeId: string | null;
+  targetScopeKind: "group" | "org" | null;
+  writerHandle: string;
+  agentClientId: string;
+  agentLevel: string;
+  agentName: string;
+  createdAt: Date;
+  dekId: string;
+  body: Buffer;
+}
+
+/** The write path inserts private and pending versions only; no `returning`, because the request may not be allowed to read the row back. */
+export async function insertVersion(db: Db, r: NewVersionRow): Promise<void> {
+  await db.query(
+    `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, target_scope_id, target_scope_kind, writer_handle,
+                                agent_client_id, agent_level, agent_name, agent_written, trust_level, created_at, dek_id, body)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true, 'unreviewed', $13, $14, $15)`,
+    [r.id, r.itemId, r.orgId, r.scopeId, r.scopeKind, r.status, r.targetScopeId, r.targetScopeKind, r.writerHandle, r.agentClientId, r.agentLevel, r.agentName, r.createdAt, r.dekId, r.body],
+  );
+}
+
+/** Item citations in their declared positions (external citations are inside the sealed body at the same positions). */
+export async function insertCitations(db: Db, versionId: string, cites: ReadonlyArray<{ position: number; citedVersionId: string }>): Promise<void> {
+  if (cites.length === 0) return;
+  await db.query("insert into version_citations (version_id, position, kind, cited_version_id) select $1, p, 'item', c from unnest($2::int[], $3::text[]) as t(p, c)", [
+    versionId,
+    cites.map((c) => c.position),
+    cites.map((c) => c.citedVersionId),
+  ]);
+}
+
+/** The source snapshot: one row per version, with no bound on the number of rows (REQ-PROV-012). */
+export async function insertSourceRows(
+  db: Db,
+  versionId: string,
+  rows: ReadonlyArray<{ versionId: string; recordedScopeId: string; viaVersionId: string | null; kind: "declared" | "observed" | "chain" }>,
+): Promise<void> {
+  if (rows.length === 0) return;
+  await db.query(
+    `insert into version_sources (version_id, source_version_id, recorded_scope_id, via_version_id, kind)
+     select $1, s, r, v, k from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as t(s, r, v, k)`,
+    [versionId, rows.map((r) => r.versionId), rows.map((r) => r.recordedScopeId), rows.map((r) => r.viaVersionId), rows.map((r) => r.kind)],
+  );
+}
+
+export async function insertEvents(db: Db, versionId: string, events: readonly string[], actor: string, at: Date): Promise<void> {
+  await db.query("insert into version_events (version_id, event, actor_handle, at) select $1, e, $3, $4 from unnest($2::text[]) as t(e)", [versionId, [...events], actor, at]);
+}
+
+/** One proposal row per T2 write, so slice 2b needs no data migration. */
+export async function insertProposal(db: Db, versionId: string, writerHandle: string, targetScopeId: string): Promise<void> {
+  await db.query("insert into proposals (version_id, writer_handle, target_scope_id) values ($1, $2, $3)", [versionId, writerHandle, targetScopeId]);
+}
+
 /** Sets the org scope's name (setup, or the admin page later). Default `Organisation` when never set. */
 export async function setOrgScopeName(db: Db, keys: KeyService, orgId: string, name: string): Promise<void> {
   assertScopeNameAllowed(name);

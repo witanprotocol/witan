@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// Write-time provenance (REQ-PROV-007, 011, 012; REQ-SEC-035, 050, 057, 059): the source snapshot of a new version. Taint is recorded when the
+// version is written, because it cannot be rebuilt later: the read log it comes from expires at the end of the observation window.
+import type { Pool, PoolClient } from "pg";
+import { recentReads } from "./read-log.js";
+
+type Db = Pick<Pool | PoolClient, "query">;
+
+export type SourceKind = "declared" | "observed" | "chain";
+
+/** One row of `version_sources`: a version ID, the scope it was in when recorded, and the version it was reached through (null when direct). */
+export interface SnapshotRow {
+  versionId: string;
+  recordedScopeId: string;
+  viaVersionId: string | null;
+  kind: SourceKind;
+}
+
+export interface DeclaredSource {
+  versionId: string;
+  recordedScopeId: string;
+}
+
+interface SourceRow {
+  version_id: string;
+  source_version_id: string;
+  recorded_scope_id: string;
+  via_version_id: string | null;
+  kind: SourceKind;
+}
+
+/**
+ * The recorded sources of these versions: the rows this request may see, and the rows `witan_source_rows` hands out for the person's own private
+ * versions and versions they have read (invisible to this request when its agent has fewer grants than the one that read them).
+ */
+async function sourceRows(db: Db, ids: readonly string[]): Promise<SourceRow[]> {
+  if (ids.length === 0) return [];
+  const list = [...ids];
+  const [seen, more] = await Promise.all([
+    db.query<SourceRow>("select version_id, source_version_id, recorded_scope_id, via_version_id, kind from version_sources where version_id = any($1::text[])", [list]),
+    db.query<SourceRow>("select version_id, source_version_id, recorded_scope_id, via_version_id, kind from witan_source_rows($1::text[])", [list]),
+  ]);
+  const byKey = new Map<string, SourceRow>();
+  for (const r of [...seen.rows, ...more.rows]) byKey.set(`${r.version_id}\u0000${r.source_version_id}`, r);
+  return [...byKey.values()];
+}
+
+/**
+ * The source snapshot for a version about to be written by `person`:
+ *  1. the declared sources, and the versions returned to the person within W through any agent (observed);
+ *  2. the effective source set: those, plus recursively the declared and observed sources of every source that is a version in the writer's own
+ *     private scope (REQ-SEC-050), each with the scope it was recorded in;
+ *  3. the source chain: for every member of the effective set, its own recorded sources, with the version each was reached through (REQ-SEC-059).
+ * A version appears once (declared before observed before chain), whatever the number of paths to it. Nothing is truncated; a failure to read
+ * throws, and the write fails (REQ-PROV-012).
+ */
+export async function snapshotForWrite(db: Db, a: { person: string; privateScopeId: string; declared: readonly DeclaredSource[] }): Promise<SnapshotRow[]> {
+  const direct = new Map<string, SnapshotRow>();
+  for (const d of a.declared) direct.set(d.versionId, { versionId: d.versionId, recordedScopeId: d.recordedScopeId, viaVersionId: null, kind: "declared" });
+  for (const [versionId, recordedScopeId] of await recentReads(db, a.person)) {
+    if (!direct.has(versionId)) direct.set(versionId, { versionId, recordedScopeId, viaVersionId: null, kind: "observed" });
+  }
+
+  // The closure through the writer's own private versions: their own declared and observed sources are observed sources of this version too.
+  let frontier = [...direct.values()].filter((r) => r.recordedScopeId === a.privateScopeId).map((r) => r.versionId);
+  const expanded = new Set<string>();
+  while (frontier.length > 0) {
+    const batch = frontier.filter((id) => !expanded.has(id));
+    for (const id of batch) expanded.add(id);
+    frontier = [];
+    for (const r of await sourceRows(db, batch)) {
+      if (r.kind === "chain") continue;
+      if (!direct.has(r.source_version_id)) {
+        direct.set(r.source_version_id, { versionId: r.source_version_id, recordedScopeId: r.recorded_scope_id, viaVersionId: null, kind: "observed" });
+        if (r.recorded_scope_id === a.privateScopeId) frontier.push(r.source_version_id);
+      }
+    }
+  }
+
+  // The chain: every recorded source of every member, reached through the member (or through the version its own snapshot recorded).
+  const out = new Map(direct);
+  for (const r of await sourceRows(db, [...direct.keys()])) {
+    if (out.has(r.source_version_id)) continue;
+    out.set(r.source_version_id, { versionId: r.source_version_id, recordedScopeId: r.recorded_scope_id, viaVersionId: r.via_version_id ?? r.version_id, kind: "chain" });
+  }
+  return [...out.values()].sort((x, y) => (x.versionId < y.versionId ? -1 : x.versionId > y.versionId ? 1 : 0));
+}
