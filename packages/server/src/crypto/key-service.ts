@@ -29,7 +29,14 @@ export class KeyServiceUnavailable extends Error {
   }
 }
 
+/** How long the cached org key may be served after its last successful unwrap (REQ-CRYPT-034). */
 export const REFRESH_MS = 15 * 60_000;
+/**
+ * How often the key is unwrapped again. Shorter than the bound on purpose: the timer ticks every 30 seconds and the unwrap takes time, so a refresh due
+ * at the bound itself leaves a lapse of up to a tick in which every request answers `unavailable` although the key provider is fine. 12 minutes
+ * leaves three minutes (several failed attempts, one a minute) before the bound.
+ */
+const REFRESH_EVERY_MS = 12 * 60_000;
 const RETRY_AFTER_FAILURE_MS = 60_000;
 const DEFAULT_HOST_PATH = "deploy/compose/secrets/witan-kek";
 
@@ -218,7 +225,7 @@ export class KeyService {
       this.record = ev.record;
       const now = this.d.clock.now().getTime();
       this.lastOkMs = now;
-      this.nextAttemptMs = now + REFRESH_MS;
+      this.nextAttemptMs = now + REFRESH_EVERY_MS;
     }
   }
 
@@ -316,7 +323,7 @@ export class KeyService {
       const ev = await checkRecord({ ...this.d, trigger: "periodic" }, rec, this.orgId);
       if (ev.kind === "ready") {
         this.lastOkMs = this.d.clock.now().getTime();
-        this.nextAttemptMs = this.lastOkMs + REFRESH_MS;
+        this.nextAttemptMs = this.lastOkMs + REFRESH_EVERY_MS;
         return;
       }
       throw new StartupRefusal("pending", "unexpected pending state");
