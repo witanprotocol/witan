@@ -94,9 +94,16 @@ export function cryptCases(w: World): void {
           const good = writerChange ? { writerHandle: alice } : { scopeId: w.scope("private:alice"), status: "private" };
           const keyBad = writerChange ? { writerHandle: carol } : { wrapKind: "shared" as const, scopeId: w.scope("S-fin") };
           const keyGood = writerChange ? { writerHandle: alice } : { wrapKind: "person" as const, scopeId: w.scope("private:alice") };
+          // Restore only what this run changed, each store on its own: the seam answers 400 to a tamper that changes nothing.
+          let itemChanged = false;
+          let keyringChanged = false;
           try {
             await w.adapter.tamper({ store: "item", versionId: pa, set: bad });
-            if (v.matching) await w.adapter.tamper({ store: "keyring", versionId: pa, set: keyBad });
+            itemChanged = true;
+            if (v.matching) {
+              await w.adapter.tamper({ store: "keyring", versionId: pa, set: keyBad });
+              keyringChanged = true;
+            }
             const bodies: string[] = [];
             for (const who of ["carol", "hana"]) {
               const real = await getItem(w, who, "claude", w.id("PA"));
@@ -113,8 +120,10 @@ export function cryptCases(w: World): void {
               expectNoCanary([own.text], ["PA"]);
             }
           } finally {
-            if (v.matching) await w.adapter.tamper({ store: "keyring", versionId: pa, set: keyGood });
-            await w.adapter.tamper({ store: "item", versionId: pa, set: good });
+            const failed: unknown[] = [];
+            if (keyringChanged) await w.adapter.tamper({ store: "keyring", versionId: pa, set: keyGood }).catch((e: unknown) => failed.push(e));
+            if (itemChanged) await w.adapter.tamper({ store: "item", versionId: pa, set: good }).catch((e: unknown) => failed.push(e));
+            if (failed.length > 0) throw failed[0];
           }
           expect((await getItem(w, "alice", "claude", w.id("PA"))).isError, "control: restored, alice reads PA again").toBe(false);
         });
@@ -156,9 +165,17 @@ export function cryptCases(w: World): void {
             const orig = restore[run.item];
             const origKeyring = { wrapKind: "person" as const, scopeId: w.scope(orig.scopeId), status: orig.status, targetScopeId: orig.targetScopeId === null ? null : w.scope(orig.targetScopeId) };
             const changedKeyring = run.name.startsWith("(e");
+            let itemChanged = false;
+            let keyringChanged = false;
             try {
-              if (Object.keys(run.itemSet).length > 0) await w.adapter.tamper({ store: "item", versionId: id, set: resolve(run.itemSet) });
-              if (run.keyringSet && (matching || changedKeyring)) await w.adapter.tamper({ store: "keyring", versionId: id, set: resolve(run.keyringSet) });
+              if (Object.keys(run.itemSet).length > 0) {
+                await w.adapter.tamper({ store: "item", versionId: id, set: resolve(run.itemSet) });
+                itemChanged = true;
+              }
+              if (run.keyringSet && (matching || changedKeyring)) {
+                await w.adapter.tamper({ store: "keyring", versionId: id, set: resolve(run.keyringSet) });
+                keyringChanged = true;
+              }
               for (const who of run.readers) {
                 expectNxEq(await getItem(w, who, "claude", w.id(run.item)), await getItem(w, who, "claude", randomId()), `NX-EQ(${run.item}) for ${who}`);
               }
@@ -167,8 +184,12 @@ export function cryptCases(w: World): void {
               expectNoCanary(bodies, [run.item], [w.id(run.item)]);
               if (run.search) expect(resultIds(await search(w, run.search, "claude", canaryBody(run.item))), `${run.search}'s search`).not.toContain(w.id(run.item));
             } finally {
-              if (run.keyringSet) await w.adapter.tamper({ store: "keyring", versionId: id, set: { ...origKeyring, layout: 2 } });
-              await w.adapter.tamper({ store: "item", versionId: id, set: { scopeId: origKeyring.scopeId, status: orig.status, targetScopeId: origKeyring.targetScopeId } });
+              // Restore only what this run changed, each store on its own: the seam answers 400 to a tamper that changes nothing, and a
+              // failed keyring restore must not skip the item restore.
+              const failed: unknown[] = [];
+              if (keyringChanged) await w.adapter.tamper({ store: "keyring", versionId: id, set: { ...origKeyring, layout: 2 } }).catch((e: unknown) => failed.push(e));
+              if (itemChanged) await w.adapter.tamper({ store: "item", versionId: id, set: { scopeId: origKeyring.scopeId, status: orig.status, targetScopeId: origKeyring.targetScopeId } }).catch((e: unknown) => failed.push(e));
+              if (failed.length > 0) throw failed[0];
             }
             expect((await getItem(w, "alice", "claude", w.id(run.item))).isError, `control: restored, alice reads ${run.item}`).toBe(false);
           });
