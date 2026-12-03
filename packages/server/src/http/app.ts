@@ -6,7 +6,7 @@ import type { Config } from "../config.js";
 import cookie from "@fastify/cookie";
 import formbody from "@fastify/formbody";
 import type { Sessions } from "../auth/sessions.js";
-import type { KeyService } from "../crypto/key-service.js";
+import { KeyServiceUnavailable, type KeyService } from "../crypto/key-service.js";
 import type { Directory } from "../directory/types.js";
 import { systemClock, type Clock } from "../clock.js";
 import { mountMcp } from "../mcp/endpoint.js";
@@ -16,6 +16,7 @@ import { registerMetadata } from "../oauth/metadata.js";
 import { createOAuthStore } from "../oauth/refresh.js";
 import { registerToken } from "../oauth/token.js";
 import { createTokenService, type TokenService } from "../oauth/tokens.js";
+import { lazySigner, type Signer } from "../oauth/signer.js";
 import { registerSignin } from "../web/signin.js";
 import { registerHealth } from "./health.js";
 
@@ -29,6 +30,8 @@ export interface AppDeps {
   /** Source of "now" for expiry decisions; the test seam moves it. */
   clock?: Clock;
   tokens?: TokenService;
+  /** The sealed signing key (Task 2). When neither this nor `tokens` is given, token routes answer 503 until a signer exists. */
+  signer?: Signer;
   /** Overrides for the CIMD fetch (tests only). */
   cimd?: CimdDeps;
 }
@@ -56,7 +59,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({ logger: false, trustProxy: true });
   // Fail closed: an unhandled error never leaks detail; a database outage is 503.
   app.setErrorHandler((err, _req, reply) => {
-    if (isDbUnavailable(err)) return reply.code(503).send({ error: "unavailable" });
+    if (isDbUnavailable(err) || err instanceof KeyServiceUnavailable) return reply.code(503).send({ error: "unavailable" });
     const status =
       typeof (err as { statusCode?: unknown }).statusCode === "number"
         ? (err as { statusCode: number }).statusCode
@@ -70,7 +73,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     void app.register(formbody);
     const { cfg, pool, directory, sessions } = deps;
     const clock = deps.clock ?? systemClock;
-    const tokens = deps.tokens ?? createTokenService({ cfg, pool, clock });
+    const tokens = deps.tokens ?? createTokenService({ cfg, pool, clock, signer: deps.signer ?? lazySigner().signer });
     const store = createOAuthStore(pool, clock);
     // Sign-out and admin revocation end OAuth sessions too (REQ-SEC-016).
     sessions.addRevoker((handle, db) => store.revokeFamiliesFor(handle, db));

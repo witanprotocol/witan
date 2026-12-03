@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { SignJWT, compactVerify, decodeJwt, decodeProtectedHeader, importJWK, type JWK } from "jose";
+import { compactVerify, decodeJwt, decodeProtectedHeader, importJWK, type JWK } from "jose";
 import { fullFlow, setupOAuth, type OAuthEnv } from "./helpers/oauth.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
 
@@ -57,21 +57,19 @@ describe("JWK Set and token header parameters", () => {
   async function withHeader(real: string, extra: Record<string, unknown>): Promise<string> {
     const claims = decodeJwt(real);
     const { kid } = decodeProtectedHeader(real);
-    const { rows } = await db.pool.query<{ private_jwk: JWK; public_jwk: JWK }>(
-      "select private_jwk, public_jwk from oauth_signing_keys where kid = $1",
-      [kid],
-    );
-    const key = await importJWK({ ...rows[0]?.private_jwk, alg: "ES256" }, "ES256");
-    const fill = extra["jwk"] === "own" ? { jwk: rows[0]?.public_jwk } : extra;
-    return new SignJWT({ client_id: claims["client_id"], org: claims["org"], sid: claims["sid"], scope: claims["scope"] })
-      .setProtectedHeader({ alg: "ES256", kid: kid ?? "", typ: "at+jwt", ...fill })
-      .setIssuer(claims.iss as string)
-      .setAudience(claims.aud as string)
-      .setSubject(claims.sub as string)
-      .setJti(claims.jti as string)
-      .setIssuedAt(claims.iat as number)
-      .setExpirationTime(claims.exp as number)
-      .sign(key);
+    const fill = extra["jwk"] === "own" ? { jwk: env.signer.publicJwks().find((k) => k.kid === kid) } : extra;
+    return env.signer.sign(fill, {
+      client_id: claims["client_id"],
+      org: claims["org"],
+      sid: claims["sid"],
+      scope: claims["scope"],
+      iss: claims.iss,
+      aud: claims.aud,
+      sub: claims.sub,
+      jti: claims.jti,
+      iat: claims.iat,
+      exp: claims.exp,
+    });
   }
 
   it("control: the same recipe with no extra header parameter is accepted", async () => {

@@ -3,6 +3,7 @@
 // Entry point of the test image only: node dist/test-seam/main.js
 import { createServer } from "../bootstrap.js";
 import { OffsetClock } from "../clock.js";
+import { createKeyringOwner } from "../keyring/store.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
 import { registerTestSeam } from "./index.js";
 
@@ -13,9 +14,12 @@ async function main(): Promise<void> {
   const host = env["WITAN_TEST_HARNESS_HOST"];
   const ca = env["WITAN_TEST_HARNESS_CA"];
   const cimd = host && ca ? harnessCimdDeps({ host, ca }) : undefined;
-  const { cfg, app, pool, sessions } = await createServer(env, clock, cimd ? { cimd } : {});
+  const { cfg, app, pool, sessions, signer } = await createServer(env, clock, cimd ? { cimd } : {});
   const hookToken = env["WITAN_TEST_HOOK_TOKEN"];
-  registerTestSeam(app, { pool, clock, env: env["WITAN_ENV"], sessions, ...(hookToken ? { hookToken } : {}) });
+  // The seam's own keyring connection (the owner pool): it writes and reads `key_log`, which the app role cannot select from.
+  const ring = await createKeyringOwner(cfg);
+  app.addHook("onClose", async () => ring.close());
+  registerTestSeam(app, { pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, ...(hookToken ? { hookToken } : {}) });
   await app.listen({ port: cfg.port, host: "0.0.0.0" });
 }
 

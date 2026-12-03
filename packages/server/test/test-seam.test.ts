@@ -6,14 +6,22 @@ import { createSessions } from "../src/auth/sessions.js";
 import { OffsetClock } from "../src/clock.js";
 import { BuiltinDirectory } from "../src/directory/builtin.js";
 import { registerTestSeam, SeamRefused } from "../src/test-seam/index.js";
+import { createKeyringStore, type KeyringStore } from "../src/keyring/store.js";
+import type { Signer } from "../src/oauth/signer.js";
+import { memorySigner } from "./helpers/signer.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
 
 describe("test seam", () => {
   let db: TestDb;
+  let signer: Signer;
+  let ring: KeyringStore;
   beforeAll(async () => {
     db = await startTestDb();
+    signer = await memorySigner();
+    ring = createKeyringStore(db.cfg);
   });
   afterAll(async () => {
+    await ring.close();
     await db.stop();
   });
 
@@ -28,7 +36,7 @@ describe("test seam", () => {
   function build(env: string | undefined) {
     const app = Fastify();
     const clock = new OffsetClock();
-    registerTestSeam(app, { pool: db.pool, clock, env, sessions: createSessions(db.pool, clock) });
+    registerTestSeam(app, { pool: db.pool, clock, env, sessions: createSessions(db.pool, clock), signer, ring });
     return { app, clock };
   }
 

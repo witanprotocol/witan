@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { SignJWT, decodeJwt, decodeProtectedHeader, importJWK, type JWK } from "jose";
+import { decodeJwt } from "jose";
 import { fullFlow, setupOAuth, type OAuthEnv } from "./helpers/oauth.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
 
@@ -69,19 +69,22 @@ describe("token checks are identical on 2026-07-28 and the legacy protocol", () 
 
   async function resign(real: string, over: { iss?: string; aud?: string; org?: string; lifetime?: number; noIat?: boolean }): Promise<string> {
     const claims = decodeJwt(real);
-    const { kid } = decodeProtectedHeader(real);
-    const { rows } = await db.pool.query<{ private_jwk: JWK }>("select private_jwk from oauth_signing_keys where kid = $1", [kid]);
-    const key = await importJWK({ ...rows[0]?.private_jwk, alg: "ES256" }, "ES256");
     const iat = claims.iat as number;
-    const jwt = new SignJWT({ client_id: claims["client_id"], org: over.org ?? claims["org"], sid: claims["sid"], scope: claims["scope"] })
-      .setProtectedHeader({ alg: "ES256", kid: kid ?? "", typ: "at+jwt" })
-      .setIssuer(over.iss ?? (claims.iss as string))
-      .setAudience(over.aud ?? (claims.aud as string))
-      .setSubject(claims.sub as string)
-      .setJti(claims.jti as string)
-      .setExpirationTime(over.lifetime !== undefined ? iat + over.lifetime : (claims.exp as number));
-    if (!over.noIat) jwt.setIssuedAt(iat);
-    return jwt.sign(key);
+    return env.signer.sign(
+      {},
+      {
+        client_id: claims["client_id"],
+        org: over.org ?? claims["org"],
+        sid: claims["sid"],
+        scope: claims["scope"],
+        iss: over.iss ?? claims.iss,
+        aud: over.aud ?? claims.aud,
+        sub: claims.sub,
+        jti: claims.jti,
+        exp: over.lifetime !== undefined ? iat + over.lifetime : claims.exp,
+        ...(over.noIat ? {} : { iat }),
+      },
+    );
   }
 
   const refused = (res: { statusCode: number; headers: Record<string, unknown> }) => {

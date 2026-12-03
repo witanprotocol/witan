@@ -56,3 +56,40 @@ export class ManualClock implements Clock {
     this.at = new Date(this.at.getTime() + m * 60_000);
   }
 }
+
+import { runSetup } from "../../src/cli/setup.js";
+import { unlockKeys, type KeyService } from "../../src/crypto/key-service.js";
+import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
+import { startTestDb, type TestDb } from "./testdb.js";
+
+export interface Keyed {
+  db: TestDb;
+  kf: TempKeyFile;
+  clock: ManualClock;
+  keys: KeyService;
+  ring: KeyringStore;
+  stop(): Promise<void>;
+}
+
+/** A migrated database with setup done and the keys unlocked: the starting point for every test that needs the real key hierarchy. */
+export async function startKeyed(extraEnv: Record<string, string> = {}): Promise<Keyed> {
+  const kf = makeKeyFile();
+  const db = await startTestDb({ WITAN_KEK_FILE: kf.path, ...extraEnv });
+  const clock = new ManualClock();
+  await runSetup(db.pool, { admin: "admin", password: "correct horse battery" }, { cfg: db.cfg, clock, log: () => undefined });
+  const keys = await unlockKeys(db.cfg, clock, { log: () => undefined });
+  const ring = createKeyringStore(db.cfg);
+  return {
+    db,
+    kf,
+    clock,
+    keys,
+    ring,
+    async stop() {
+      await keys.close();
+      await ring.close();
+      await db.stop();
+      kf.cleanup();
+    },
+  };
+}

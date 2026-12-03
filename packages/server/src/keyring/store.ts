@@ -35,7 +35,29 @@ const toRecord = (r: OrgKeyDbRow): OrgKeyRecord => ({
   createdAt: r.created_at,
 });
 
+export interface SigningKeyRecord {
+  kid: string;
+  alg: string;
+  publicJwk: Record<string, unknown>;
+  /** Null once the private part is destroyed (REQ-CRYPT-123 item 2). */
+  sealedPrivate: Buffer | null;
+  orgKeyVersion: number;
+  state: "current" | "retired" | "destroyed";
+  createdAt: Date;
+}
+
+interface SigningKeyDbRow {
+  kid: string;
+  alg: string;
+  public_jwk: Record<string, unknown>;
+  sealed_private: Buffer | null;
+  org_key_version: number;
+  state: SigningKeyRecord["state"];
+  created_at: Date;
+}
+
 const KEYRING_LOCK = 7_340_002;
+const SIGNING_KEY_LOCK = 7_340_003;
 
 export class KeyringStore {
   private constructor(private readonly pool: pg.Pool) {}
@@ -96,6 +118,43 @@ export class KeyringStore {
       throw err;
     } finally {
       client.release();
+    }
+  }
+
+  /** Every signing key row, oldest first. The running server reads it through the app role's select grant. */
+  async signingKeyRows(): Promise<SigningKeyRecord[]> {
+    const { rows } = await this.pool.query<SigningKeyDbRow>(
+      "select kid, alg, public_jwk, sealed_private, org_key_version, state, created_at from signing_keys order by created_at, kid",
+    );
+    return rows.map((r) => ({
+      kid: r.kid, alg: r.alg, publicJwk: r.public_jwk, sealedPrivate: r.sealed_private,
+      orgKeyVersion: r.org_key_version, state: r.state, createdAt: r.created_at,
+    }));
+  }
+
+  /** Inserts a current signing key unless one exists (two servers starting together create one). Returns whether this call created it. */
+  async createSigningKeyIfNone(rec: Omit<SigningKeyRecord, "createdAt" | "state">, entries: KeyLogEntry[]): Promise<boolean> {
+    const c = await this.pool.connect();
+    try {
+      await c.query("begin");
+      await c.query("select pg_advisory_xact_lock($1)", [SIGNING_KEY_LOCK]);
+      const { rows } = await c.query("select 1 from signing_keys where state = 'current' limit 1");
+      if (rows.length > 0) {
+        await c.query("rollback");
+        return false;
+      }
+      await c.query(
+        "insert into signing_keys (kid, alg, public_jwk, sealed_private, org_key_version, state) values ($1, $2, $3, $4, $5, 'current')",
+        [rec.kid, rec.alg, JSON.stringify(rec.publicJwk), rec.sealedPrivate, rec.orgKeyVersion],
+      );
+      for (const e of entries) await writeKeyLog(c, e);
+      await c.query("commit");
+      return true;
+    } catch (err) {
+      await c.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      c.release();
     }
   }
 

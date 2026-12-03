@@ -9,6 +9,8 @@ import { loadConfig, type Config } from "./config.js";
 import { StartupRefusal, refuseDebugOptions, unlockKeys, type KeyService } from "./crypto/key-service.js";
 import { runItemMigrations, runKeyringMigrations } from "./db/migrate.js";
 import { createPool } from "./db/pool.js";
+import { createKeyringStore } from "./keyring/store.js";
+import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
 import { buildApp } from "./http/app.js";
 import type { CimdDeps } from "./oauth/cimd.js";
@@ -19,6 +21,7 @@ export interface Server {
   app: FastifyInstance;
   sessions: Sessions;
   keys: KeyService;
+  signer: Signer;
 }
 
 /**
@@ -57,10 +60,30 @@ export async function createServer(env: NodeJS.ProcessEnv, clock: Clock, extra: 
   const keys = await unlockKeys(cfg, clock, extra.log ? { log: extra.log } : {});
   const pool = createPool(cfg);
   const sessions = createSessions(pool, clock);
+  // The signing key is created or loaded as soon as the keys are unlocked: now, or at pickup once setup has run (Task 1 pickup).
+  const ring = createKeyringStore(cfg);
+  const lazy = lazySigner();
+  const startSigner = async (): Promise<void> => {
+    lazy.set(
+      await createSigner({
+        keys,
+        ring,
+        clock,
+        log: extra.log ?? (() => undefined),
+        legacyDestroyedCount: async () => {
+          const { rows } = await pool.query<{ destroyed_count: number }>("select destroyed_count from signing_key_upgrade_note");
+          return rows[0]?.destroyed_count ?? 0;
+        },
+      }),
+    );
+  };
+  if (keys.serving()) await startSigner();
+  keys.onReady(startSigner);
   const app = buildApp({
     cfg,
     pool,
     keys,
+    signer: lazy.signer,
     clock,
     directory: new BuiltinDirectory(pool),
     sessions,
@@ -72,6 +95,7 @@ export async function createServer(env: NodeJS.ProcessEnv, clock: Clock, extra: 
   app.addHook("onClose", async () => {
     clearInterval(timer);
     await keys.close();
+    await ring.close();
   });
-  return { cfg, pool, app, sessions, keys };
+  return { cfg, pool, app, sessions, keys, signer: lazy.signer };
 }

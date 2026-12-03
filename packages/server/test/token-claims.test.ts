@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { SignJWT, decodeJwt, decodeProtectedHeader, importJWK, type JWK } from "jose";
+import { decodeJwt } from "jose";
 import { fullFlow, setupOAuth, type OAuthEnv } from "./helpers/oauth.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
 
@@ -28,18 +28,21 @@ describe("access token issuer and audience checks", () => {
 
   async function resign(real: string, over: { iss?: string; aud?: string }): Promise<string> {
     const claims = decodeJwt(real);
-    const { kid } = decodeProtectedHeader(real);
-    const { rows } = await db.pool.query<{ private_jwk: JWK }>("select private_jwk from oauth_signing_keys where kid = $1", [kid]);
-    const key = await importJWK({ ...rows[0]?.private_jwk, alg: "ES256" }, "ES256");
-    return new SignJWT({ client_id: claims["client_id"], org: claims["org"], sid: claims["sid"], scope: claims["scope"] })
-      .setProtectedHeader({ alg: "ES256", kid: kid ?? "", typ: "at+jwt" })
-      .setIssuer(over.iss ?? (claims.iss as string))
-      .setAudience(over.aud ?? (claims.aud as string))
-      .setSubject(claims.sub as string)
-      .setJti(claims.jti as string)
-      .setIssuedAt(claims.iat as number)
-      .setExpirationTime(claims.exp as number)
-      .sign(key);
+    return env.signer.sign(
+      {},
+      {
+        client_id: claims["client_id"],
+        org: claims["org"],
+        sid: claims["sid"],
+        scope: claims["scope"],
+        iss: over.iss ?? claims.iss,
+        aud: over.aud ?? claims.aud,
+        sub: claims.sub,
+        jti: claims.jti,
+        iat: claims.iat,
+        exp: claims.exp,
+      },
+    );
   }
 
   const call = (token: string) =>
