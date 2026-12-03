@@ -18,6 +18,7 @@ import { registerToken } from "../oauth/token.js";
 import { createTokenService, type TokenService } from "../oauth/tokens.js";
 import { lazySigner, type Signer } from "../oauth/signer.js";
 import { registerSignin } from "../web/signin.js";
+import type { ToolDeps } from "../tools/shared.js";
 import { registerHealth } from "./health.js";
 
 export interface AppDeps {
@@ -34,6 +35,8 @@ export interface AppDeps {
   signer?: Signer;
   /** Overrides for the CIMD fetch (tests only). */
   cimd?: CimdDeps;
+  /** The three tools. Without it /mcp serves an empty tool list (the slice 1 tests of the OAuth layer). */
+  tools?: ToolDeps;
 }
 
 /** Postgres connection-level failures: the request cannot be answered, so 503 and no body content. */
@@ -90,7 +93,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
-      mountMcp(scope, { cfg, tokens, directory, store });
+      mountMcp(scope, { cfg, tokens, directory, store, ...(deps.tools ? { tools: deps.tools } : {}) });
     });
   }
   return app;

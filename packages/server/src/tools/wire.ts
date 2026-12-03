@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The only producer of a `WireItem` (REQ-ITEM-001, 013, 014, 021, REQ-RET-006, 007, REQ-PROV-009, 013, 014). It is a pure function of data that a
+// permitted read already produced: the opened body, the version's plaintext columns, and the set of versions the caller may see (computed by the
+// enforcement point). It has no database, no keys and no way to open anything, and its `body` is an `ItemBody`, which the branded text that only
+// the search projection rebuild handles cannot be passed as.
+import type { ItemBody } from "../items/sealing.js";
+import type { VersionMeta } from "../items/store.js";
+
+export interface WirePrincipal {
+  id: string;
+  type: "user";
+}
+export interface WireScope {
+  id: string;
+  type: "private" | "group" | "org";
+  name: string;
+}
+export type WireCitation = { type: "item"; item_id: string } | { type: "external"; uri: string; title?: string; accessed_at?: string };
+
+export interface WireItem {
+  id: string;
+  org_id: string;
+  version?: number;
+  supersedes?: string;
+  superseded_by?: string;
+  status: "private" | "pending" | "published" | "superseded";
+  scope: WireScope;
+  target_scope?: WireScope;
+  title: string;
+  content: string;
+  label?: { name: string; rank?: number };
+  agent_written: boolean;
+  trust_level: "unreviewed" | "reviewed";
+  provenance: {
+    writer: WirePrincipal;
+    agent: { client_id: string; name?: string; assurance: "A1" | "A2" | "A3" | "A4" } | null;
+    created_at: string;
+    approver?: WirePrincipal;
+    approved_at?: string;
+    sources: WireCitation[];
+    observed_sources?: Array<{ type: "item"; item_id: string }>;
+  };
+}
+
+/** The states a tool result may carry; withheld and erased versions are never returned (REQ-ERA-004, REQ-WRT-060). */
+export const WIRE_STATUSES: ReadonlySet<string> = new Set(["private", "pending", "published", "superseded"]);
+
+export interface WireInput {
+  meta: VersionMeta;
+  body: ItemBody;
+  /** The person the result is for. A `pending` version names its target scope to its writer only (REQ-ITEM-013). */
+  viewer: string;
+  /** Opened names of the group and org scopes this item refers to; a name that failed to open is `undefined` (an integrity failure). */
+  scopeNames: ReadonlyMap<string, string | undefined>;
+  /** The versions the caller may see now, as the enforcement point decided; every version a link points at is looked up here (REQ-RET-007). */
+  visible: ReadonlySet<string>;
+  /** Declared item citations of the version, by position. */
+  declared: ReadonlyArray<{ position: number; citedVersionId: string }>;
+  /** The version's recorded observed sources (direct rows; never a chain row). */
+  observed: readonly string[];
+  /** Versions that name this one as their predecessor. */
+  successors: readonly string[];
+  /** The deployment's labels, for the rank of the version's label (REQ-ITEM-031). */
+  labels: ReadonlyArray<{ name: string; rank: number }>;
+}
+
+/** Code point order, as `COLLATE "C"` gives on UTF-8 data and as REQ-PROV-014 requires (never the runtime's locale order). */
+export const byCodePoints = (a: string, b: string): number => {
+  const x = [...a];
+  const y = [...b];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const d = (x[i] as string).codePointAt(0)! - (y[i] as string).codePointAt(0)!;
+    if (d !== 0) return d;
+  }
+  return x.length - y.length;
+};
+
+function scopeRef(id: string, kind: "private" | "group" | "org", names: WireInput["scopeNames"]): WireScope | null {
+  if (kind === "private") return { id, type: "private", name: "Private" };
+  const name = names.get(id);
+  return name === undefined ? null : { id, type: kind, name };
+}
+
+/**
+ * The wire form of one permitted, opened version, or `null` when the version cannot be shown: its status is not a wire status, or the name of a
+ * scope it must show failed to open. The caller treats `null` as for any integrity failure of a permitted version (NOT_FOUND for `brain_get`,
+ * left out of `brain_search`).
+ */
+export function toWireItem(i: WireInput): WireItem | null {
+  const m = i.meta;
+  if (!WIRE_STATUSES.has(m.status)) return null;
+  const scope = scopeRef(m.scopeId, m.scopeKind, i.scopeNames);
+  if (!scope) return null;
+  let targetScope: WireScope | undefined;
+  if (m.status === "pending" && m.targetScopeId !== null && m.targetScopeKind !== null && m.writerHandle === i.viewer) {
+    const t = scopeRef(m.targetScopeId, m.targetScopeKind, i.scopeNames);
+    if (!t) return null;
+    targetScope = t;
+  }
+
+  // Declared citations in the order the writer gave them, item and external interleaved; an item citation the caller may not see is simply absent.
+  const itemAt = new Map(i.declared.map((d) => [d.position, d.citedVersionId]));
+  const external = new Map(i.body.external.map((e) => [e.position, e]));
+  const positions = [...new Set([...itemAt.keys(), ...external.keys()])].sort((a, b) => a - b);
+  const sources: WireCitation[] = [];
+  for (const p of positions) {
+    const cited = itemAt.get(p);
+    if (cited !== undefined) {
+      if (i.visible.has(cited)) sources.push({ type: "item", item_id: cited });
+      continue;
+    }
+    const e = external.get(p);
+    if (e) sources.push({ type: "external", uri: e.uri, ...(e.title !== undefined ? { title: e.title } : {}), ...(e.accessedAt !== undefined ? { accessed_at: e.accessedAt } : {}) });
+  }
+  const observed = [...new Set(i.observed)]
+    .filter((id) => i.visible.has(id))
+    .sort(byCodePoints)
+    .map((id) => ({ type: "item" as const, item_id: id }));
+
+  const rank = i.body.label === null ? undefined : i.labels.find((l) => l.name === i.body.label)?.rank;
+  const label = i.body.label === null ? undefined : { name: i.body.label, ...(rank !== undefined ? { rank } : {}) };
+  const successor = i.successors.find((id) => i.visible.has(id));
+  const agent =
+    m.agentClientId !== null && m.agentLevel !== null
+      ? { client_id: m.agentClientId, ...(m.agentName !== null ? { name: m.agentName } : {}), assurance: m.agentLevel as "A1" | "A2" | "A3" | "A4" }
+      : null;
+
+  return {
+    id: m.id,
+    org_id: m.orgId,
+    ...(m.versionNumber !== null ? { version: m.versionNumber } : {}),
+    ...(m.supersedes !== null && i.visible.has(m.supersedes) ? { supersedes: m.supersedes } : {}),
+    ...(successor !== undefined ? { superseded_by: successor } : {}),
+    status: m.status as WireItem["status"],
+    scope,
+    ...(targetScope ? { target_scope: targetScope } : {}),
+    title: i.body.title,
+    content: i.body.content,
+    ...(label ? { label } : {}),
+    agent_written: m.agentWritten,
+    trust_level: m.trustLevel,
+    provenance: {
+      // The handle only: no display name is resolved for a built-in account (an account name is not a display name, REQ-PROV-009, ruling #129).
+      writer: { id: m.writerHandle, type: "user" },
+      agent,
+      created_at: m.createdAt.toISOString(),
+      ...(m.approverHandle !== null && m.approvedAt !== null ? { approver: { id: m.approverHandle, type: "user" as const }, approved_at: m.approvedAt.toISOString() } : {}),
+      sources,
+      ...(observed.length > 0 ? { observed_sources: observed } : {}),
+    },
+  };
+}
+
+/** Every version a wire item links to: its declared citations, observed sources, predecessor and successors. The tool checks all of them in one pass. */
+export function linkedVersionIds(meta: VersionMeta, links: { declared: ReadonlyArray<{ citedVersionId: string }>; observed: readonly string[]; successors: readonly string[] }): string[] {
+  return [...new Set([...links.declared.map((d) => d.citedVersionId), ...links.observed, ...links.successors, ...(meta.supersedes !== null ? [meta.supersedes] : [])])];
+}

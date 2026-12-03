@@ -3,18 +3,23 @@
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import { McpServer, createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
 import type { Config } from "../config.js";
 import type { Directory } from "../directory/types.js";
 import type { OAuthStore } from "../oauth/refresh.js";
 import type { TokenService } from "../oauth/tokens.js";
-import { requireToken } from "./auth.js";
+import { newToolServer, SERVER_INFO, type RequestState } from "../tools/register.js";
+import type { ToolDeps } from "../tools/shared.js";
+import { OAUTH_SCOPE } from "../oauth/tokens.js";
+import { challengeOf, requestContext, requireToken } from "./auth.js";
 
 export interface McpDeps {
   cfg: Config;
   tokens: TokenService;
   directory: Directory;
   store: OAuthStore;
+  /** The three tools (Task 7). Absent in tests of the OAuth layer, which then serve an empty tool list as slice 1 did. */
+  tools?: ToolDeps;
 }
 
 /** The web-standard request the SDK handler serves, rebuilt from the already-verified Fastify request. */
@@ -45,20 +50,33 @@ function requireAllowedOrigin(cfg: Config) {
 
 /**
  * Stateless MCP at /mcp, served by the official SDK (`@modelcontextprotocol/server`): 2026-07-28 per-request
- * envelope and `server/discover`, with the SDK's stateless legacy fallback for older clients. Slice 1 registers no tools.
+ * envelope and `server/discover`, with the SDK's stateless legacy fallback for older clients. Registers the three tools of slice 2a (Task 7).
  */
 export function mountMcp(app: FastifyInstance, deps: McpDeps): void {
   const guard = [requireAllowedOrigin(deps.cfg), requireToken(deps.cfg, deps.tokens, deps.directory, deps.store)];
-  // A fresh server instance per request: no session state to leak between principals.
-  const handler = createMcpHandler(() => new McpServer({ name: "witan", version: "0.0.0" }, { capabilities: { tools: {} } }));
+  // A fresh server instance per request: no session state to leak between principals. The caller's identity reaches it through `authInfo.extra`
+  // (the SDK passes it through and verifies nothing); the bearer token itself is never handed over.
+  const handler = createMcpHandler((ctx) => {
+    const state = ctx.authInfo?.extra?.["witan"] as RequestState | undefined;
+    return deps.tools && state ? newToolServer(deps.tools, state) : new McpServer(SERVER_INFO, { capabilities: { tools: {} } });
+  });
   app.addHook("onClose", async () => {
     await handler.close();
   });
 
   app.post("/mcp", { onRequest: guard }, async (req: FastifyRequest, reply: FastifyReply) => {
-    const res = await handler.fetch(toWebRequest(req, deps.cfg), { parsedBody: req.body });
+    const state: RequestState = { token: requestContext(req), rejected: false };
+    const authInfo: AuthInfo = { token: "", clientId: state.token.clientId, scopes: [OAUTH_SCOPE], extra: { witan: state } };
+    const res = await handler.fetch(toWebRequest(req, deps.cfg), { parsedBody: req.body, authInfo });
+    // A context that is established but no longer valid (a blocked agent, another org) is HTTP 401 whatever the call was (REQ-TOOL-013).
+    if (state.rejected) {
+      await res.body?.cancel().catch(() => undefined);
+      return reply.code(401).header("www-authenticate", challengeOf(deps.cfg)).header("cache-control", "no-store").send({ error: "unauthorized" });
+    }
     reply.code(res.status);
     res.headers.forEach((value, key) => void reply.header(key, value));
+    // Every response of this endpoint may carry item data (REQ-RET-010, REQ-AUTHZ-039).
+    reply.header("cache-control", "private, no-store");
     return reply.send(res.body ? Readable.fromWeb(res.body as NodeReadableStream) : undefined);
   });
 

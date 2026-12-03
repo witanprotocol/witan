@@ -39,20 +39,25 @@ export interface WriteDeps {
   embedder: Embedder;
 }
 
-export type WriteResult =
-  | { kind: "not_found" }
-  | {
-      kind: "written";
-      versionId: string;
-      itemId: string;
-      scopeId: string;
-      status: "private" | "pending";
-      targetScopeId: string | null;
-      createdAt: Date;
-      /** What the caller sent: the result of a write holds nothing else of the content. */
-      body: ItemBody;
-      agent: { level: string; name: string };
-    };
+/** What a stored version consists of, as the write path knows it: what the caller sent and what the server set. */
+export interface Written {
+  versionId: string;
+  itemId: string;
+  scopeId: string;
+  status: "private" | "pending";
+  targetScopeId: string | null;
+  targetScopeKind: "group" | "org" | null;
+  createdAt: Date;
+  /** What the caller sent: the result of a write holds nothing else of the content. */
+  body: ItemBody;
+  agent: { level: string; name: string };
+  /** The declared item citations, by position (all of them were permitted a moment ago). */
+  declared: Array<{ position: number; citedVersionId: string }>;
+  /** The observed sources recorded for the version: versions the person was shown within the window, through any agent. Unfiltered. */
+  observed: string[];
+}
+
+export type WriteResult<R = undefined> = { kind: "not_found" } | ({ kind: "written"; rendered: R } & Written);
 
 /** The version, its source chain or its read log entry could not be stored, or the key service failed: nothing is stored, the tool answers `unavailable`. */
 export class WriteUnavailable extends Error {
@@ -70,7 +75,13 @@ export class WriteUnavailable extends Error {
  * outcome is unknown (the connection dropped once COMMIT was sent) it is left, because the version may exist and would then be unreadable
  * (a keyring row without an item row is harmless and the slice 5 sweeper takes it).
  */
-export async function writeVersion(ctx: RequestCtx, deps: WriteDeps, input: WriteInput): Promise<WriteResult> {
+export async function writeVersion(ctx: RequestCtx, deps: WriteDeps, input: WriteInput): Promise<WriteResult>;
+/**
+ * With `render`, the result the caller sends is built after the version is stored and recorded and before the transaction commits, on the same
+ * transaction: a failure to build it rolls the whole write back and nothing is returned.
+ */
+export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: WriteInput, render: (w: Written) => Promise<R>): Promise<WriteResult<R>>;
+export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: WriteInput, render?: (w: Written) => Promise<R>): Promise<WriteResult<R | undefined>> {
   let sealed: SealedVersion | undefined;
   let committing = false;
   try {
@@ -141,9 +152,24 @@ export async function writeVersion(ctx: RequestCtx, deps: WriteDeps, input: Writ
     // The new version is a version the result carries as an item: it is recorded in this transaction, before anything is sent (REQ-SEC-070 item 1).
     await record(ctx.client, ctx.person, [{ versionId, recordedScopeId: ctx.privateScopeId }]);
 
+    const written: Written = {
+      versionId,
+      itemId,
+      scopeId: ctx.privateScopeId,
+      status,
+      targetScopeId: input.targetScopeId ?? null,
+      targetScopeKind: targetKind,
+      createdAt,
+      body,
+      agent,
+      declared: itemCites.map((c) => ({ position: c.position, citedVersionId: c.citedVersionId })),
+      observed: snapshot.filter((r) => r.kind === "observed").map((r) => r.versionId),
+    };
+    const rendered = render ? await render(written) : undefined;
+
     committing = true;
     await ctx.commit();
-    return { kind: "written", versionId, itemId, scopeId: ctx.privateScopeId, status, targetScopeId: input.targetScopeId ?? null, createdAt, body, agent };
+    return { kind: "written", rendered, ...written };
   } catch (e) {
     await ctx.abort().catch(() => undefined);
     // An answer from the server (an error with a SQLSTATE) means the transaction did not commit. Anything else after COMMIT was sent is unknown.
@@ -153,7 +179,7 @@ export async function writeVersion(ctx: RequestCtx, deps: WriteDeps, input: Writ
   }
 }
 
-async function refuse(ctx: RequestCtx): Promise<WriteResult> {
+async function refuse(ctx: RequestCtx): Promise<{ kind: "not_found" }> {
   await ctx.abort();
   return { kind: "not_found" };
 }

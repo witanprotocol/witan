@@ -22,6 +22,12 @@ export interface Config {
    * them at startup (WITAN_INDEXER_DB_PASSWORD). Unset: no rebuild can run, so search stays `unavailable` (fail closed).
    */
   indexerDbPassword: string | undefined;
+  /**
+   * The deployment's ordered set of sensitivity labels (REQ-ITEM-031), from WITAN_LABELS as a JSON array of `{ "name", "rank" }`. Metadata only:
+   * a label never takes part in an access decision (REQ-ITEM-030). Empty by default, so a write that names a label is `invalid_input` until an admin
+   * configures some.
+   */
+  labels: ReadonlyArray<{ name: string; rank: number }>;
   port: number;
   accessTokenTtlSeconds: number;
   /** Browser origins other than the server's own that may call /mcp (WITAN_ALLOWED_ORIGINS, comma separated). */
@@ -41,6 +47,29 @@ function integer(env: NodeJS.ProcessEnv, name: string, fallback: number): number
   if (raw === undefined || raw === "") return fallback;
   if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a positive integer`);
   return Number(raw);
+}
+
+/** WITAN_LABELS: a JSON array of `{ "name": 1 to 64 characters, "rank": integer >= 0 }`, names unique. Anything else refuses to start. */
+function parseLabels(raw: string | undefined): Config["labels"] {
+  if (raw === undefined || raw.trim() === "") return [];
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    throw new Error("WITAN_LABELS must be a JSON array of { name, rank }");
+  }
+  if (!Array.isArray(v)) throw new Error("WITAN_LABELS must be a JSON array of { name, rank }");
+  const seen = new Set<string>();
+  return v.map((e: unknown) => {
+    const o = typeof e === "object" && e !== null ? (e as Record<string, unknown>) : {};
+    const name = o["name"];
+    const rank = o["rank"];
+    if (typeof name !== "string" || [...name].length < 1 || [...name].length > 64 || !Number.isInteger(rank) || (rank as number) < 0 || seen.has(name)) {
+      throw new Error("WITAN_LABELS entries need a unique name of 1 to 64 characters and an integer rank of 0 or more");
+    }
+    seen.add(name);
+    return { name, rank: rank as number };
+  });
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
@@ -76,5 +105,5 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       if (u.origin === "null" || u.origin !== o.replace(/\/$/, "")) throw new Error(`WITAN_ALLOWED_ORIGINS entry "${o}" must be a bare origin`);
       return u.origin;
     });
-  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, port, accessTokenTtlSeconds, allowedOrigins };
+  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), port, accessTokenTtlSeconds, allowedOrigins };
 }

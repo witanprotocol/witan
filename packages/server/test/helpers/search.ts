@@ -16,7 +16,8 @@ import type { Embedder } from "../../src/search/embedder.js";
 import { createProjection, index, vectorLiteral, type Projection } from "../../src/search/projection.js";
 import type { SearchAlarm, SearchDeps } from "../../src/search/query.js";
 import { addAgent, addGrant, makeWorld, type World } from "./authz.js";
-import { bodyOf, seedVersion } from "./items.js";
+import type { ExternalCitation } from "../../src/items/sealing.js";
+import { bodyOf, seedVersion, type SeedOptions } from "./items.js";
 import { startKeyed, type Keyed } from "./keys.js";
 
 const DIMS = 48;
@@ -43,7 +44,12 @@ export function vectorOf(text: string): number[] {
 export class FakeEmbedder implements Embedder {
   modelId = "fake-embed-1";
   fail = false;
+  /** The model is not available (the request context's embedder check), as opposed to failing a call. */
+  down = false;
   calls = 0;
+  healthy(): boolean {
+    return !this.down;
+  }
   async embed(texts: readonly string[]): Promise<number[][]> {
     this.calls++;
     if (this.fail) throw new Error("embedder down");
@@ -66,7 +72,19 @@ export interface SearchEnv {
   deps: SearchDeps;
   ctxFor(person: string, agent?: string, wrapPdp?: (pdp: Pdp) => Pdp): Promise<RequestCtx>;
   /** A sealed version in the item store and its projection row (owner pool). */
-  put(o: { scope: string; kind: "private" | "group" | "org"; status?: "private" | "pending" | "published" | "withheld"; writer: string; title: string; content: string }): Promise<string>;
+  put(o: {
+    scope: string;
+    kind: "private" | "group" | "org";
+    status?: "private" | "pending" | "published" | "superseded" | "withheld";
+    writer: string;
+    title: string;
+    content: string;
+    label?: string;
+    external?: ExternalCitation[];
+    target?: { id: string; kind: "group" | "org" };
+    supersedes?: string;
+    agent?: SeedOptions["agent"];
+  }): Promise<string>;
   /** `n` placeholder versions with projection rows, in one statement each (no real sealing: for ranking and filtering tests). */
   bulk(n: number, o: { scope: string; kind: "group" | "org"; writer: string; text: (i: number) => string }): Promise<string[]>;
   /** Writes the readiness row for the fake model, as a finished rebuild would (the ranking tests do not rebuild). */
@@ -114,7 +132,10 @@ export async function startSearchEnv(dbOpts: { hostPort?: number } = {}): Promis
         scopeKind: o.kind,
         status,
         writer: o.writer,
-        body: bodyOf({ title: o.title, content: o.content }),
+        body: bodyOf({ title: o.title, content: o.content, label: o.label ?? null, external: o.external ?? [] }),
+        ...(o.target ? { targetScopeId: o.target.id, targetScopeKind: o.target.kind } : {}),
+        ...(o.supersedes ? { supersedes: o.supersedes } : {}),
+        ...(o.agent !== undefined ? { agent: o.agent } : {}),
         ...(status === "private" || status === "pending" ? {} : { versionNumber: 1 }),
       });
       const text = indexTextOf({ title: o.title, content: o.content });

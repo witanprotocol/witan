@@ -61,6 +61,108 @@ export async function loadSealedRows(db: Db, ids: readonly string[]): Promise<Se
   return rows.map((r) => ({ id: r.id, orgId: r.org_id, scopeId: r.scope_id, status: r.status, writerHandle: r.writer_handle, dekId: r.dek_id, body: r.body }));
 }
 
+/** The plaintext class M columns of a version that a result is built from (never the sealed body). */
+export interface VersionMeta {
+  id: string;
+  orgId: string;
+  scopeId: string;
+  scopeKind: "private" | "group" | "org";
+  status: string;
+  targetScopeId: string | null;
+  targetScopeKind: "group" | "org" | null;
+  writerHandle: string;
+  agentClientId: string | null;
+  agentLevel: string | null;
+  agentName: string | null;
+  agentWritten: boolean;
+  trustLevel: "unreviewed" | "reviewed";
+  versionNumber: number | null;
+  supersedes: string | null;
+  approverHandle: string | null;
+  approvedAt: Date | null;
+  createdAt: Date;
+}
+
+interface MetaRow {
+  id: string;
+  org_id: string;
+  scope_id: string;
+  scope_kind: VersionMeta["scopeKind"];
+  status: string;
+  target_scope_id: string | null;
+  target_scope_kind: VersionMeta["targetScopeKind"];
+  writer_handle: string;
+  agent_client_id: string | null;
+  agent_level: string | null;
+  agent_name: string | null;
+  agent_written: boolean;
+  trust_level: VersionMeta["trustLevel"];
+  version_number: number | null;
+  supersedes: string | null;
+  approver_handle: string | null;
+  approved_at: Date | null;
+  created_at: Date;
+}
+
+/** The metadata of these versions as `db` may see them (a request's client: row-level security hides the rest). Called only with permitted IDs. */
+export async function loadVersionMeta(db: Db, ids: readonly string[]): Promise<VersionMeta[]> {
+  if (ids.length === 0) return [];
+  const { rows } = await db.query<MetaRow>(
+    `select id, org_id, scope_id, scope_kind, status, target_scope_id, target_scope_kind, writer_handle, agent_client_id, agent_level, agent_name,
+            agent_written, trust_level, version_number, supersedes, approver_handle, approved_at, created_at
+       from item_versions where id = any($1::text[])`,
+    [[...ids]],
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    orgId: r.org_id,
+    scopeId: r.scope_id,
+    scopeKind: r.scope_kind,
+    status: r.status,
+    targetScopeId: r.target_scope_id,
+    targetScopeKind: r.target_scope_kind,
+    writerHandle: r.writer_handle,
+    agentClientId: r.agent_client_id,
+    agentLevel: r.agent_level,
+    agentName: r.agent_name,
+    agentWritten: r.agent_written,
+    trustLevel: r.trust_level,
+    versionNumber: r.version_number,
+    supersedes: r.supersedes,
+    approverHandle: r.approver_handle,
+    approvedAt: r.approved_at,
+    createdAt: r.created_at,
+  }));
+}
+
+/** What a result's provenance and links are built from, per version: declared item citations in order, observed sources, and successors. */
+export interface VersionLinks {
+  declared: Array<{ position: number; citedVersionId: string }>;
+  /** Direct `observed` rows only: never a `chain` row, never `declared` (those are `sources`), and never read through the write-time source-rows function (I-T5-1). */
+  observed: string[];
+  successors: string[];
+}
+
+export async function loadVersionLinks(db: Db, ids: readonly string[]): Promise<Map<string, VersionLinks>> {
+  const out = new Map<string, VersionLinks>(ids.map((id) => [id, { declared: [], observed: [], successors: [] }]));
+  if (ids.length === 0) return out;
+  const list = [...ids];
+  // One after the other: they share the request's one client.
+  const cites = await db.query<{ version_id: string; position: number; cited_version_id: string }>(
+    "select version_id, position, cited_version_id from version_citations where version_id = any($1::text[]) and kind = 'item' order by version_id, position",
+    [list],
+  );
+  for (const r of cites.rows) out.get(r.version_id)?.declared.push({ position: r.position, citedVersionId: r.cited_version_id });
+  const seen = await db.query<{ version_id: string; source_version_id: string }>(
+    "select version_id, source_version_id from version_sources where version_id = any($1::text[]) and kind = 'observed' and via_version_id is null",
+    [list],
+  );
+  for (const r of seen.rows) out.get(r.version_id)?.observed.push(r.source_version_id);
+  const next = await db.query<{ id: string; supersedes: string }>("select id, supersedes from item_versions where supersedes = any($1::text[]) order by id", [list]);
+  for (const r of next.rows) out.get(r.supersedes)?.successors.push(r.id);
+  return out;
+}
+
 /**
  * The next page of versions eligible for search (REQ-CRYPT-126), after `afterId` in ID order, as the rebuild's `witan_indexer` connection sees them.
  * Same eligibility as `search.indexable_count()`; there is no request here, so no access decision.
@@ -136,7 +238,7 @@ export async function insertCitations(db: Db, versionId: string, cites: Readonly
   ]);
 }
 
-/** The source snapshot: one row per version, with no bound on the number of rows (REQ-PROV-012). */
+/** The source snapshot: one row per edge (version, source, via), with no bound on the number of rows (REQ-PROV-012). */
 export async function insertSourceRows(
   db: Db,
   versionId: string,
