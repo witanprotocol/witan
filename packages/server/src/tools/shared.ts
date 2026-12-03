@@ -26,6 +26,8 @@ export interface ToolDeps {
   labels: Config["labels"];
   /** An enforcement-point deny on a version the search had already filtered in: an invariant violation, raised for the operator (never to the caller). */
   alarm: (a: SearchAlarm) => void;
+  /** Starts a rebuild of the search projection (the embedder's vectors no longer match the stored ones). */
+  rebuild?: () => void;
   /** Content-free operator log (a tool name and a fixed phrase, never an argument, an ID or a result). */
   log?: (m: string) => void;
 }

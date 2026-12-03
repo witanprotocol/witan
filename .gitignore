@@ -7,3 +7,4 @@ dist/
 conformance-results.json
 packages/conformance/.synthetic-*
 deploy/compose/secrets/
+packages/server/.models/

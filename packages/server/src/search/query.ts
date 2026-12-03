@@ -18,7 +18,7 @@ import type { Permit } from "../authz/permit.js";
 import type { Position } from "./cursor.js";
 import { canonicalScopeIds } from "./cursor.js";
 import type { Embedder } from "./embedder.js";
-import { ready, vectorLiteral } from "./projection.js";
+import { readiness, vectorLiteral } from "./projection.js";
 
 /** The search cannot answer for reasons that depend on the request context only: the projection, the embedder or the database (REQ-RET-004). */
 export class SearchUnavailable extends Error {
@@ -33,6 +33,8 @@ export type SearchAlarm = { kind: "denied_after_filter"; versionId: string };
 export interface SearchDeps {
   embedder: Embedder;
   alarm(a: SearchAlarm): void;
+  /** Called when the embedder's vectors have a size the projection does not hold under the same model ID: a rebuild is due. */
+  stale?: () => void;
 }
 
 export interface SearchRequest {
@@ -84,8 +86,14 @@ select version_id, score::text as score from fused
 export async function search(ctx: RequestCtx, deps: SearchDeps, req: SearchRequest): Promise<SearchPage> {
   let queryVector: number[];
   try {
-    if (!(await ready(ctx.client, deps.embedder.modelId))) throw new SearchUnavailable();
+    const state = await readiness(ctx.client, deps.embedder.modelId);
+    if (state === null) throw new SearchUnavailable();
     queryVector = (await deps.embedder.embed([req.query]))[0] ?? [];
+    // A provider that answers with another vector size under the same model ID cannot be compared with the stored vectors: not ready until rebuilt.
+    if (queryVector.length === 0 || (state.dimension !== null && queryVector.length !== state.dimension)) {
+      deps.stale?.();
+      throw new SearchUnavailable();
+    }
   } catch {
     throw new SearchUnavailable();
   }

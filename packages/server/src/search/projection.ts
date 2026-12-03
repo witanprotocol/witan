@@ -42,8 +42,13 @@ export async function remove(db: Db, versionId: string): Promise<void> {
 
 /** Whether a finished rebuild by this model is on record. `search.state` is unlogged: a crash empties it, which is what makes search unavailable. */
 export async function ready(db: Db, modelId: string): Promise<boolean> {
-  const { rows } = await db.query("select 1 from search.state where model_id = $1", [modelId]);
-  return rows.length === 1;
+  return (await readiness(db, modelId)) !== null;
+}
+
+/** The readiness row for this model ID: the size of the vectors the projection holds (null while it holds none), or null when it is not ready. */
+export async function readiness(db: Db, modelId: string): Promise<{ dimension: number | null } | null> {
+  const { rows } = await db.query<{ dimension: number | null }>("select dimension from search.state where model_id = $1", [modelId]);
+  return rows.length === 1 ? { dimension: (rows[0] as { dimension: number | null }).dimension } : null;
 }
 
 export interface RebuildResult {
@@ -137,7 +142,9 @@ export function createProjection(d: ProjectionDeps): Projection {
       // even though every version counted as reported.
       const reason = scanned > 0 && missingKeys === scanned ? "no_data_keys" : indexed + reported !== expected ? "count_mismatch" : undefined;
       if (reason === undefined) {
-        await d.indexer.query("insert into search.state (built_at, model_id, row_count) values (now(), $1, $2)", [d.embedder.modelId, indexed]);
+        // Every stored vector has the size of the first one: the insert above refuses a mixed set, and the dimension is read back from the table.
+        const dimension = indexed === 0 ? null : await count(d.indexer, "select vector_dims(embedding) as n from search.entries limit 1");
+        await d.indexer.query("insert into search.state (built_at, model_id, row_count, dimension) values (now(), $1, $2, $3)", [d.embedder.modelId, indexed, dimension]);
       }
       await d.ring.log({
         event: "rebuild_end",

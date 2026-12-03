@@ -17,7 +17,8 @@ import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
 import { buildApp } from "./http/app.js";
 import type { CimdDeps } from "./oauth/cimd.js";
-import { unconfiguredEmbedder, type Embedder } from "./search/embedder.js";
+import type { Embedder } from "./search/embedder.js";
+import { createEmbedder } from "./search/embedder-factory.js";
 import { createProjection, type Projection } from "./search/projection.js";
 import type { ToolDeps } from "./tools/shared.js";
 
@@ -105,9 +106,9 @@ export async function createServer(
   if (keys.serving()) await startSigner();
   keys.onReady(startSigner);
   // The search projection is rebuilt on its own database roles (REQ-CRYPT-126). Without WITAN_INDEXER_DB_PASSWORD no rebuild can run and search stays
-  // unavailable. Until a model is configured (Task 8) the embedder is the unconfigured one, so `brain_remember` and `brain_search` are `unavailable`.
-  const embedder = extra.embedder ?? unconfiguredEmbedder;
+  // unavailable. The embedder is the configured provider (local by default); one that cannot load makes `brain_remember` and `brain_search` `unavailable`.
   const log = extra.log ?? (() => undefined);
+  const embedder = extra.embedder ?? createEmbedder(cfg.embedder, log);
   const icfg = indexerConfig(cfg);
   const indexerPool = icfg ? createPool(icfg) : null;
   const indexerRing = icfg ? createKeyringStore(icfg) : null;
@@ -127,6 +128,7 @@ export async function createServer(
     clock,
     embedder,
     labels: cfg.labels,
+    ...(projection ? { rebuild: () => projection.ensure() } : {}),
     alarm: (a) => log(`search: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,
   };
@@ -158,6 +160,8 @@ export async function createServer(
   sweepTimer.unref();
   const maintenance = startReadLogMaintenance(pool, extra.log ?? (() => undefined));
   // First rebuild in the background as soon as the server is up; `healthy()` starts another whenever a search finds the index not ready.
+  // The model is loaded first, so the projection is compared with the model ID the embedder will really report.
+  if (!(await Promise.resolve(embedder.healthy?.() ?? true))) log("search: the embedding provider is not ready; search and writes are unavailable until it is");
   projection?.ensure();
   app.addHook("onClose", async () => {
     clearInterval(timer);

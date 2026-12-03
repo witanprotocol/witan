@@ -41,7 +41,7 @@ export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknow
   const ctx = await establish(d, token, { embedder: true, projection: true });
   if (ctx === "unavailable") return UNAVAILABLE;
   try {
-    const page = await search(ctx, { embedder: d.embedder, alarm: d.alarm }, { query: a.query, limit, scopeIds, after });
+    const page = await search(ctx, { embedder: d.embedder, alarm: d.alarm, ...(d.rebuild ? { stale: d.rebuild } : {}) }, { query: a.query, limit, scopeIds, after });
     const opened = await openVersions(page.permits, { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(d) });
     // A permitted version that fails its integrity checks is left out; the page may then be short by that version (REQ-RET-002).
     const shown = page.permits.filter((p) => opened.opened.has(p.id));

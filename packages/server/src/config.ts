@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { normaliseBaseUrl } from "./search/openai-embedder.js";
 
 export interface Config {
   /** The issuer and the base of the MCP canonical URI. */
@@ -31,6 +32,11 @@ export interface Config {
    * configures some.
    */
   labels: ReadonlyArray<{ name: string; rank: number }>;
+  /**
+   * The embedding provider (ruling #152). `local` (the default) runs the model in this process from `modelDir` and sends nothing out. `openai-compatible`
+   * sends note text and search queries to `baseUrl`; the key is read from `apiKeyFile` and has no environment-variable form.
+   */
+  embedder: { provider: "local"; modelDir: string } | { provider: "openai-compatible"; baseUrl: string; model: string; apiKeyFile: string };
   port: number;
   accessTokenTtlSeconds: number;
   /** Browser origins other than the server's own that may call /mcp (WITAN_ALLOWED_ORIGINS, comma separated). */
@@ -75,6 +81,24 @@ function parseLabels(raw: string | undefined): Config["labels"] {
   });
 }
 
+function parseEmbedder(env: NodeJS.ProcessEnv): Config["embedder"] {
+  // The key is never an environment variable: refusing it loudly beats an operator believing it was used.
+  if (env["WITAN_EMBEDDER_API_KEY"] !== undefined) throw new Error("WITAN_EMBEDDER_API_KEY is not accepted: put the key in a file and set WITAN_EMBEDDER_API_KEY_FILE");
+  const provider = env["WITAN_EMBEDDER"] || "local";
+  if (provider === "local") {
+    for (const n of ["WITAN_EMBEDDER_BASE_URL", "WITAN_EMBEDDER_MODEL", "WITAN_EMBEDDER_API_KEY_FILE"]) {
+      if (env[n]) throw new Error(`${n} is set but WITAN_EMBEDDER is local`);
+    }
+    return { provider, modelDir: env["WITAN_EMBEDDER_MODEL_DIR"] || "/opt/witan/models/all-MiniLM-L6-v2" };
+  }
+  if (provider !== "openai-compatible") throw new Error("WITAN_EMBEDDER must be local or openai-compatible");
+  if (env["WITAN_EMBEDDER_MODEL_DIR"]) throw new Error("WITAN_EMBEDDER_MODEL_DIR is set but WITAN_EMBEDDER is openai-compatible");
+  const baseUrl = normaliseBaseUrl(required(env, "WITAN_EMBEDDER_BASE_URL"));
+  const model = required(env, "WITAN_EMBEDDER_MODEL");
+  if ([...model].length > 200 || /[\u0000-\u001f]/.test(model)) throw new Error("WITAN_EMBEDDER_MODEL must be a model name of at most 200 characters");
+  return { provider, baseUrl, model, apiKeyFile: required(env, "WITAN_EMBEDDER_API_KEY_FILE") };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const publicBaseUrl = new URL(required(env, "WITAN_PUBLIC_BASE_URL"));
   const databaseUrl = required(env, "DATABASE_URL");
@@ -111,5 +135,5 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       if (u.origin === "null" || u.origin !== o.replace(/\/$/, "")) throw new Error(`WITAN_ALLOWED_ORIGINS entry "${o}" must be a bare origin`);
       return u.origin;
     });
-  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), port, accessTokenTtlSeconds, allowedOrigins };
+  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, accessTokenTtlSeconds, allowedOrigins };
 }
