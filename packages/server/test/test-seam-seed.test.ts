@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import Fastify, { type FastifyInstance } from "fastify";
+import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSessions } from "../src/auth/sessions.js";
 import { OffsetClock } from "../src/clock.js";
@@ -21,6 +22,7 @@ describe("test seam: seeding", () => {
   let ring: KeyringStore;
   let app: FastifyInstance;
   let orgId: string;
+  let kr: pg.Pool;
   const embedder = new FakeEmbedder();
 
   beforeAll(async () => {
@@ -29,7 +31,8 @@ describe("test seam: seeding", () => {
     orgId = await getOrgId(k.db.pool);
     const clock = new OffsetClock();
     app = Fastify();
-    registerTestSeam(app, { pool: k.db.pool, clock, env: "test", sessions: createSessions(k.db.pool, clock), signer: await memorySigner(), ring, keys: k.keys, embedder });
+    kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    registerTestSeam(app, { pool: k.db.pool, clock, env: "test", sessions: createSessions(k.db.pool, clock), signer: await memorySigner(), ring, keys: k.keys, embedder, keyringPool: kr });
     const dir = await app.inject({
       method: "POST",
       url: "/__test/seed-directory",
@@ -46,6 +49,7 @@ describe("test seam: seeding", () => {
   });
   afterAll(async () => {
     await app.close();
+    await kr.end().catch(() => undefined);
     await ring.close();
     await k.stop();
   });
@@ -197,6 +201,80 @@ describe("test seam: seeding", () => {
       expect((await post("/__test/items", item({ scope_id: "scope_nope" }))).code).toBe(404);
       expect((await post("/__test/items", item({ sources: ["ver_nope"] }))).code).toBe(404);
       expect((await q("select count(*)::int as n from item_versions"))[0].n).toBe(before);
+    });
+  });
+
+  describe("inspect", () => {
+    const get = async (id: string) => {
+      const r = await app.inject({ method: "GET", url: `/__test/inspect/${id}` });
+      expect(r.statusCode).toBe(200);
+      return r.json() as {
+        found: boolean;
+        fields: Record<string, unknown>;
+        stores: Record<string, unknown>;
+        sources: { declared: unknown[]; observed: unknown[]; chain: unknown[] };
+        sealed: Record<string, unknown> | null;
+      };
+    };
+    const seed = async (over: Record<string, unknown> = {}) =>
+      (await post("/__test/items", { scope_id: fin, status: "published", writer: "alice", approver: "carol", title: "Inspect me CANARY-I-TITLE", content: "Inspect body CANARY-I-BODY", ...over })).body as unknown as {
+        item_id: string;
+        version_id: string;
+      };
+
+    it("reports the class M fields, every store and the sealed header of a seeded version, by version ID and by item ID", async () => {
+      const v = await seed();
+      const dek = (await q("select dek_id from item_versions where id = $1", [v.version_id]))[0].dek_id as string;
+      const byVersion = await get(v.version_id);
+      expect(byVersion.found).toBe(true);
+      expect(byVersion.fields).toEqual({
+        version_id: v.version_id, item_id: v.item_id, scope_id: fin, status: "published", target_scope_id: null, writer_handle: await handleOf("alice"), agent_client_id: null,
+        agent_written: false, trust_level: "reviewed", version_number: 1, supersedes: null, approver_handle: await handleOf("carol"),
+      });
+      expect(byVersion.stores).toEqual({ item_row: true, ciphertext: true, data_key: true, projection_row: true, embedding: true, keyword_index: true, read_log_entries: 0 });
+      expect(byVersion.sealed).toMatchObject({ dekId: dek, wrapKind: "shared", keyPresent: true });
+      expect(typeof byVersion.sealed?.["format"]).toBe("number");
+      expect(typeof byVersion.sealed?.["epochOrKeyVersion"]).toBe("number");
+      expect(await get(v.item_id)).toEqual(byVersion);
+    });
+
+    it("reports the source snapshot: declared with the scope each was recorded in, and the chain with the version it was reached through", async () => {
+      const a = await seed();
+      const b = await seed({ scope_id: orgScope, approver: "dave", sources: [a.version_id] });
+      const c = await seed({ scope_id: orgScope, approver: "dave", sources: [b.version_id] });
+      expect((await get(b.version_id)).sources).toEqual({ declared: [{ versionId: a.version_id, recordedScopeId: fin }], observed: [], chain: [] });
+      const sc = (await get(c.version_id)).sources;
+      expect(sc.declared).toEqual([{ versionId: b.version_id, recordedScopeId: orgScope }]);
+      expect(sc.chain).toEqual([{ versionId: a.version_id, recordedScopeId: fin, viaVersionId: b.version_id }]);
+    });
+
+    it("counts read log entries of the version for any person", async () => {
+      const v = await seed();
+      for (const who of ["alice", "carol"]) await q("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ($1, $2, $3)", [await handleOf(who), v.version_id, fin]);
+      expect((await get(v.version_id)).stores["read_log_entries"]).toBe(2);
+    });
+
+    it("queries each store on its own: a missing projection row or data key shows as absent while the rest still shows", async () => {
+      const v = await seed();
+      await q("delete" + " from search.entries where version_id = $1", [v.version_id]);
+      expect((await get(v.version_id)).stores).toMatchObject({ item_row: true, ciphertext: true, data_key: true, projection_row: false, embedding: false, keyword_index: false });
+      const dek = (await q("select dek_id from item_versions where id = $1", [v.version_id]))[0].dek_id as string;
+      await kr.query("delete" + " from item_data_keys where dek_id = $1", [dek]);
+      const after = await get(v.version_id);
+      expect(after.stores).toMatchObject({ item_row: true, data_key: false });
+      expect(after.sealed).toBeNull();
+    });
+
+    it("answers an unknown ID with empty lists, and never holds content, names or key material", async () => {
+      const none = await get("ver_00000000000000000000000000");
+      expect(none).toEqual({
+        found: false, fields: {},
+        stores: { item_row: false, ciphertext: false, data_key: false, projection_row: false, embedding: false, keyword_index: false, read_log_entries: 0 },
+        sources: { declared: [], observed: [], chain: [] }, sealed: null,
+      });
+      const v = await seed();
+      const text = JSON.stringify(await get(v.version_id));
+      for (const secret of ["CANARY-I", "S-fin", "alice", "carol", "G-fin"]) expect(text).not.toContain(secret);
     });
   });
 });

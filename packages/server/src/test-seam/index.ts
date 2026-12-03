@@ -17,6 +17,7 @@ import type { Signer } from "../oauth/signer.js";
 import { registerSignHook, seamAllowed } from "./sign-hook.js";
 import { registerTamper } from "./tamper.js";
 import { groupId, personOf, type Q } from "./lookup.js";
+import { registerInspect } from "./inspect.js";
 import { registerSeeding } from "./seed.js";
 import type { Embedder } from "../search/embedder.js";
 
@@ -111,6 +112,7 @@ export function registerTestSeam(
   });
   registerSignHook(app, { signer: deps.signer, ring: deps.ring, clock, hookToken: deps.hookToken });
   registerTamper(app, { pool, keyring: deps.keyringPool });
+  registerInspect(app, { pool, keyring: deps.keyringPool });
   if (deps.keys && deps.embedder) registerSeeding(app, { pool, keys: deps.keys, ring: deps.ring, embedder: deps.embedder, clock });
 
   // Replaces the whole directory (and everything that hangs off it). The built-in directory has flat
