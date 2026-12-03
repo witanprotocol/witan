@@ -22,9 +22,17 @@ export function vectorLiteral(v: readonly number[]): string {
   return `[${v.join(",")}]`;
 }
 
+/**
+ * The most code points of one version's text that feed the keyword index. `to_tsvector` fails above 1 MB of lexemes and positions, and a write or a
+ * rebuild must never fail because of it. The cap is far above the longest title and content `brain_remember` accepts (16,384 code points), so today
+ * it changes nothing; it holds if that limit is raised. The embedder always gets the whole text.
+ */
+export const KEYWORD_TEXT_CAP = 100_000;
+export const keywordText = (text: string): string => (text.length <= KEYWORD_TEXT_CAP ? text : Array.from(text).slice(0, KEYWORD_TEXT_CAP).join(""));
+
 /** Adds the projection row of one version: on the request's transaction at write time, so the item and its row commit or roll back together. */
 export async function index(db: Db, versionId: string, text: string, vector: readonly number[]): Promise<void> {
-  await db.query("insert into search.entries (version_id, tsv, embedding) values ($1, to_tsvector('simple', $2), $3::vector)", [versionId, text, vectorLiteral(vector)]);
+  await db.query("insert into search.entries (version_id, tsv, embedding) values ($1, to_tsvector('simple', $2), $3::vector)", [versionId, keywordText(text), vectorLiteral(vector)]);
 }
 
 /** Removes the projection row of one version (the indexer role or the owner; the app role cannot). */
@@ -119,7 +127,7 @@ export function createProjection(d: ProjectionDeps): Projection {
             `insert into search.entries (version_id, tsv, embedding)
              select id, to_tsvector('simple', t), v::vector from unnest($1::text[], $2::text[], $3::text[]) as x(id, t, v)
              on conflict (version_id) do nothing`,
-            [ok.map((o) => o.id), ok.map((o) => o.text), vectors.map(vectorLiteral)],
+            [ok.map((o) => o.id), ok.map((o) => keywordText(o.text)), vectors.map(vectorLiteral)],
           );
         }
       }

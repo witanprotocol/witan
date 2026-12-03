@@ -49,6 +49,23 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, timeout]).finally(() => clearTimeout(t));
 }
 
+/**
+ * One request's decision-point calls run one at a time. They share the request's single database client, and a client runs one query at a time
+ * (running two at once is deprecated in `pg` 8 and removed in 9). The lock is held until a call has really finished, also after it timed out, so a
+ * timed-out query cannot overlap the next. The timeout starts when a call starts, not while it waits.
+ */
+const pdpLocks = new WeakMap<object, Promise<void>>();
+function guarded<T>(c: PepContext, call: () => Promise<T>, timed = true): Promise<T> {
+  const prev = pdpLocks.get(c) ?? Promise.resolve();
+  let release!: () => void;
+  pdpLocks.set(c, new Promise<void>((r) => (release = r)));
+  return prev.then(() => {
+    const inner = Promise.resolve().then(call);
+    inner.then(release, release);
+    return timed ? withTimeout(inner, c.timeoutMs ?? PDP_TIMEOUT_MS) : inner;
+  });
+}
+
 export function requestContextOf(c: PepContext): RequestContext {
   return { org: c.org, session: c.session, freshness: c.snapshotAt.toISOString(), private_scope: c.privateScopeId };
 }
@@ -94,7 +111,7 @@ function pair(c: PepContext, action: ActionName, id: string, props: EvaluationRe
 /** One two-principal check. Permits only when the answer holds exactly two decisions and both are `true`. Any failure is deny. */
 async function bothPermit(c: PepContext, req: AccessEvaluationsRequest): Promise<boolean> {
   try {
-    const d = strictDecisions(await withTimeout(c.pdp.evaluations(req), c.timeoutMs ?? PDP_TIMEOUT_MS), 2);
+    const d = strictDecisions(await guarded(c, () => c.pdp.evaluations(req)), 2);
     return d !== null && d[0] === true && d[1] === true;
   } catch {
     return false;
@@ -115,7 +132,7 @@ async function searchAll(c: PepContext, subject: { type: "user" | "agent"; id: s
     };
     let resp: unknown;
     try {
-      resp = await withTimeout(c.pdp.searchResources(req), c.timeoutMs ?? PDP_TIMEOUT_MS);
+      resp = await guarded(c, () => c.pdp.searchResources(req));
     } catch {
       throw new AccessUnavailable();
     }
@@ -148,7 +165,7 @@ export async function readableScopes(c: PepContext): Promise<ReadableScopes> {
   const [user, agent] = await Promise.all([searchAll(c, { type: "user", id: c.person }), searchAll(c, { type: "agent", id: c.agent })]);
   const agentSet = new Set(agent);
   const both = [...new Set(user)].filter((id) => agentSet.has(id));
-  const info = await c.scopeInfo(both);
+  const info = await guarded(c, () => c.scopeInfo(both), false);
   const scopeIds: string[] = [];
   let privateReadable = false;
   for (const id of both) {
@@ -197,7 +214,7 @@ export async function checkTargetScope(c: PepContext, scopeId: string): Promise<
 export async function checkCitations(c: PepContext, citedIds: readonly string[]): Promise<boolean> {
   if (citedIds.length === 0) return true;
   const unique = [...new Set(citedIds)];
-  const refs = await c.versionRefs(unique);
+  const refs = await guarded(c, () => c.versionRefs(unique), false);
   if (refs.length !== unique.length) return false;
   const permits = await checkVersions(c, refs);
   return permits.length === unique.length;

@@ -37,10 +37,9 @@ interface SourceRow {
 async function sourceRows(db: Db, ids: readonly string[]): Promise<SourceRow[]> {
   if (ids.length === 0) return [];
   const list = [...ids];
-  const [seen, more] = await Promise.all([
-    db.query<SourceRow>("select version_id, source_version_id, recorded_scope_id, via_version_id, kind from version_sources where version_id = any($1::text[])", [list]),
-    db.query<SourceRow>("select version_id, source_version_id, recorded_scope_id, via_version_id, kind from witan_source_rows($1::text[])", [list]),
-  ]);
+  // One after the other: both run on the request's one client, which runs one query at a time.
+  const seen = await db.query<SourceRow>("select version_id, source_version_id, recorded_scope_id, via_version_id, kind from version_sources where version_id = any($1::text[])", [list]);
+  const more = await db.query<SourceRow>("select version_id, source_version_id, recorded_scope_id, via_version_id, kind from witan_source_rows($1::text[])", [list]);
   const byKey = new Map<string, SourceRow>();
   for (const r of [...seen.rows, ...more.rows]) byKey.set(`${r.version_id}\u0000${r.source_version_id}\u0000${r.via_version_id ?? ""}`, r);
   return [...byKey.values()];
