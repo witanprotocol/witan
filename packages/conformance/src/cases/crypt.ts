@@ -273,7 +273,9 @@ export function cryptCases(w: World): void {
       const strings = [tag, ...queries, ...tokens, ...allCanaries()];
       expectNoHits("server log", logs.server, strings);
       expectNoHits("database log", logs.database, strings);
-      expect(logs.server.length + logs.database.length, "control: the run produced log lines").toBeGreaterThan(0);
+      // Control: the log reader works. A server that logs nothing for these calls leaks nothing, so the control reads the whole of both logs.
+      const whole = await w.adapter.logs("1970-01-01T00:00:00.000Z");
+      expect(whole.server.length + whole.database.length, "control: the log reader returns the containers' logs").toBeGreaterThan(0);
     });
     notBuilt("TC-CRYPT-011 other tools", "the other tools and the approval page are not built (slice 2b)");
     notBuilt("TC-CRYPT-012", "erasure, backups and the audit chain are not built (slices 4 and 5)");

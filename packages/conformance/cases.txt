@@ -115,7 +115,7 @@ TC-AUTH items and tools TC-AUTH-011 admin revoke [not built yet: the admin page'
 TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 admin revokes alice's sessions
 TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 block claude
 TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 remove claude's read groups grant
-TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 unmap G-fin from S-fin
+TC-AUTH items and tools TC-AUTH-011 brain-held changes take effect immediately TC-AUTH-011 unmap G-fin from a scope
 TC-AUTH items and tools TC-AUTH-013 admin page [not built yet: dave seeing the new agent on the admin page is not built (slice 3)]
 TC-AUTH items and tools TC-AUTH-013 new agents get the default grants only
 TC-AUTH items and tools TC-AUTH-020 identity fields in requests are ignored

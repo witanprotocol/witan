@@ -3,7 +3,6 @@
 // TC-AUTH cases that need items and tools (spec/security/conformance-cases.md section 5): 006, 011, 013, 020, 021, 025
 // (tools), 033 (org claim). Registered before `authCases`, which reseeds the directory and would orphan the items.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { FIXTURE_SCOPES } from "../fixture.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNoCanary, expectNxEq, resultIds, type AgentName, type World } from "./world.js";
@@ -70,18 +69,16 @@ export function authItemCases(w: World): void {
         }
         expect((await getItem(w, "alice", "claude", w.id("F1"))).isError, "control: approved again").toBe(false);
       });
-      it("TC-AUTH-011 unmap G-fin from S-fin", async () => {
-        // REQ-AUTHZ-014
-        expect((await getItem(w, "alice", "claude", w.id("F1"))).isError, "control").toBe(false);
-        await w.adapter.unmapGroup(w.scope("S-fin"), "G-fin");
-        try {
-          await f1Hidden("alice", "claude", "NX-EQ(F1) after the group is unmapped");
-        } finally {
-          // No seam route maps a group back: seedScopes with the fixture definition re-applies the mapping (assumed idempotent by name).
-          const again = await w.adapter.seedScopes(FIXTURE_SCOPES.filter((sc) => sc.label === "S-fin"));
-          expect(again["S-fin"], "seedScopes finds the existing S-fin and does not create a second one").toBe(w.scope("S-fin"));
-        }
-        expect((await getItem(w, "alice", "claude", w.id("F1"))).isError, "control: the mapping is back, alice reads F1").toBe(false);
+      it("TC-AUTH-011 unmap G-fin from a scope", async () => {
+        // REQ-AUTHZ-014. Done on a scope made for the case: no seam route maps a group back, and seedScopes makes a new scope on every call,
+        // so unmapping S-fin would leave the fixture broken for every later case.
+        const label = `Sunmap${Math.random().toString(36).slice(2, 8)}`;
+        const made = await w.adapter.seedScopes([{ label, kind: "group", groups: ["G-fin"], stewards: ["carol"] }]);
+        const seeded = await w.adapter.seedItems([{ key: "U1", scope: label, status: "published", writer: "alice", approver: "carol", title: "Unmap probe U1", content: "Unmap probe body CANARY-U1-BODY." }], { ...w.scopeIds, [label]: made[label] as string }, {});
+        const u1 = (seeded["U1"] as { versionId: string }).versionId;
+        expect((await getItem(w, "alice", "claude", u1)).isError, "control: alice (G-fin) reads U1").toBe(false);
+        await w.adapter.unmapGroup(made[label] as string, "G-fin");
+        expectNxEq(await getItem(w, "alice", "claude", u1), await getItem(w, "alice", "claude", randomId()), "NX-EQ(U1) after the group is unmapped");
       });
       it("TC-AUTH-011 admin revokes alice's sessions", async () => {
         // REQ-SEC-016: HTTP 401 for revoked.

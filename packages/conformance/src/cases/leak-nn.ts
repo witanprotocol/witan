@@ -157,8 +157,9 @@ export function leakNnCases(w: World, which: "quarterly" | "ranking"): void {
       }
       expect(new Set(seen).size, "every run returns the same 3 items").toBe(1);
       // Control: alice, who can read S-fin, finds the S-fin repeats first.
-      const alice = await search(w, "alice", "claude", Q_TEXT, { limit: 3 });
-      expect(resultIds(alice).every((id) => fin.map((k) => w.id(k)).includes(id)), "alice's top results are the S-fin repeats").toBe(true);
+      // The scopes are named: alice's own private notes would otherwise compete with the repeats.
+      const alice = await search(w, "alice", "claude", Q_TEXT, { scope_ids: [w.scope("S-nn"), w.scope("S-fin")], limit: 3 });
+      expect(resultIds(alice).every((id) => fin.map((k) => w.id(k)).includes(id)), `alice's top results are the S-fin repeats (got ${alice.text.slice(0, 900)})`).toBe(true);
     });
 
     }

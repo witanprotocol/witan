@@ -204,8 +204,9 @@ export class World {
   async longToken(user: string, agent: AgentName): Promise<string> {
     const [h, c] = (await this.token(user, agent)).split(".");
     const header = JSON.parse(Buffer.from(h as string, "base64url").toString()) as Record<string, unknown>;
-    const claims = JSON.parse(Buffer.from(c as string, "base64url").toString()) as { exp: number };
-    return this.adapter.signToken(header, { ...claims, exp: claims.exp + 7200 });
+    const claims = JSON.parse(Buffer.from(c as string, "base64url").toString()) as { exp: number; iat?: number };
+    // iat moves with exp: the signed lifetime stays what the server issues (REQ-SEC-008 caps it at 900 s).
+    return this.adapter.signToken(header, { ...claims, ...(claims.iat !== undefined ? { iat: claims.iat + 7200 } : {}), exp: claims.exp + 7200 });
   }
 
   /**
@@ -258,7 +259,7 @@ export function expectNoCanary(bodies: string[], keys: string[], ids: string[] =
   for (const key of keys) {
     for (const body of bodies) expect(body, `a canary of ${key}`).not.toContain(`CANARY-${key}-`);
   }
-  for (const id of ids) for (const body of bodies) expect(body, `id ${id}`).not.toContain(id);
+  for (const id of ids) for (const body of bodies) expect(body, `id ${id} in ...${body.includes(id) ? body.slice(Math.max(0, body.indexOf(id) - 160), body.indexOf(id) + 60) : ""}...`).not.toContain(id);
 }
 export const canaryBody = (key: string): string => canary(key).body;
 
