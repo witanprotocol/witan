@@ -80,7 +80,7 @@ with candidates as (
 )
 select version_id, score::text as score from fused
  where $7::bigint is null or score < $7::bigint or (score = $7::bigint and version_id collate "C" > $8::text)
- order by score desc, version_id collate "C"
+ order by fused.score desc, version_id collate "C"
  limit $9`;
 
 export async function search(ctx: RequestCtx, deps: SearchDeps, req: SearchRequest): Promise<SearchPage> {
