@@ -6,11 +6,12 @@ updates:
     groups:
       npm: { patterns: ["*"] }
     ignore:
-      # Decision #103 (BP-18): "typescript" is an alias of @typescript/typescript6 (kept for typescript-eslint and for the
-      # conformance gate, src/lint-cases.ts, which uses the compiler API that TS 7.0 lacks)
-      # and "@typescript/native" is TypeScript 7 (runs tsc). Dependabot reads the alias target version, so it would
-      # try to force both onto one version. Both are bumped by hand until typescript-eslint supports TS 7 AND TS 7
-      # ships the compiler API (expected 7.1), or lint-cases.ts moves off it; then drop TS 6 (see the BP-18 PR description).
+      # Decision #103 (BP-18): "typescript" is an alias of @typescript/typescript6 (kept for typescript-eslint and for
+      # the conformance gate, src/lint-cases.ts, which uses the compiler API that TS 7.0 lacks) and "@typescript/native"
+      # is TypeScript 7 (runs tsc). Dependabot reads the alias target version, so it would try to force both onto one
+      # version. They are bumped by hand; .github/workflows/typescript-outdated.yml opens an issue when any is behind.
+      # Drop TS 6 only when typescript-eslint supports TS 7 AND TS 7 ships the compiler API (expected 7.1), or
+      # lint-cases.ts moves off it (see the BP-18 PR description).
       - dependency-name: typescript
       - dependency-name: "@typescript/native"
       - dependency-name: "@typescript/typescript6"
