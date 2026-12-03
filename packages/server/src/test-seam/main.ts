@@ -7,6 +7,7 @@ import pg from "pg";
 import { createPool } from "../db/pool.js";
 import { createKeyringOwner } from "../keyring/store.js";
 import { disableRuntimeTelemetry } from "../search/local-embedder.js";
+import { Faults, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
 import { registerTestSeam } from "./index.js";
 
@@ -18,7 +19,16 @@ async function main(): Promise<void> {
   const host = env["WITAN_TEST_HARNESS_HOST"];
   const ca = env["WITAN_TEST_HARNESS_CA"];
   const cimd = host && ca ? harnessCimdDeps({ host, ca }) : undefined;
-  const { cfg, app, sessions, signer, keys } = await createServer(env, clock, cimd ? { cimd } : {});
+  // The faults a case switches on over `/__test/faults`: each wrapper reads them on every call, so switching one on or off needs no restart.
+  const faults = new Faults();
+  const { cfg, app, sessions, signer, keys, embedder } = await createServer(env, clock, {
+    ...(cimd ? { cimd } : {}),
+    wrapPdp: wrapPdp(faults),
+    wrapDirectory: wrapDirectory(faults),
+    wrapEmbedder: wrapEmbedder(faults),
+    wrapProvider: wrapProvider(faults),
+    wrapHealth: wrapHealth(faults),
+  });
   const hookToken = env["WITAN_TEST_HOOK_TOKEN"];
   // The seam's own connections, as the owner role (the test build only): the item store, to seed and inspect, and the keyring, whose `key_log` the
   // app role cannot select from. In the release build no owner connection exists after startup.
@@ -31,7 +41,7 @@ async function main(): Promise<void> {
     await keyringPool.end().catch(() => undefined);
     await pool.end().catch(() => undefined);
   });
-  registerTestSeam(app, { pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, keyringPool, ...(hookToken ? { hookToken } : {}) });
+  registerTestSeam(app, { pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, ...(hookToken ? { hookToken } : {}) });
   await app.listen({ port: cfg.port, host: "0.0.0.0" });
 }
 

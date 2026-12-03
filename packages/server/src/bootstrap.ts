@@ -15,6 +15,9 @@ import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
 import { readLogStartup, startReadLogMaintenance, type PauseHooks } from "./items/read-log.js";
 import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
+import { LocalKeyProvider } from "./crypto/local-provider.js";
+import type { KeyProvider } from "./crypto/provider.js";
+import type { Directory } from "./directory/types.js";
 import { buildApp } from "./http/app.js";
 import type { CimdDeps } from "./oauth/cimd.js";
 import type { Embedder } from "./search/embedder.js";
@@ -30,6 +33,7 @@ export interface Server {
   keys: KeyService;
   signer: Signer;
   projection: Projection | null;
+  embedder: Embedder;
 }
 
 /**
@@ -62,7 +66,18 @@ async function refuseOrdinaryOwner(urls: string[]): Promise<void> {
 export async function createServer(
   env: NodeJS.ProcessEnv,
   clock: Clock,
-  extra: { cimd?: CimdDeps; log?: (m: string) => void; pauseHooks?: PauseHooks; embedder?: Embedder; wrapPdp?: ToolDeps["context"]["wrapPdp"] } = {},
+  extra: {
+    cimd?: CimdDeps;
+    log?: (m: string) => void;
+    pauseHooks?: PauseHooks;
+    embedder?: Embedder;
+    wrapPdp?: ToolDeps["context"]["wrapPdp"];
+    /** The test build's fault injection (Task 9): each wraps one collaborator. The release entry point passes none of them. */
+    wrapDirectory?: (d: Directory) => Directory;
+    wrapEmbedder?: (e: Embedder) => Embedder;
+    wrapProvider?: (p: KeyProvider) => KeyProvider;
+    wrapHealth?: <H extends { projection?: () => boolean | Promise<boolean> }>(h: H) => H;
+  } = {},
 ): Promise<Server> {
   const cfg = loadConfig(env);
   refuseDebugOptions(env, process.execArgv);
@@ -83,7 +98,10 @@ export async function createServer(
   // Everything from here on runs as the app role: the key service's and the signing key's keyring connections, and the request pool. The owner
   // connections of the startup checks are closed inside unlockKeys before it returns.
   const runtime = runtimeConfig(cfg);
-  const keys = await unlockKeys(cfg, clock, extra.log ? { log: extra.log } : {});
+  const keys = await unlockKeys(cfg, clock, {
+    ...(extra.log ? { log: extra.log } : {}),
+    ...(extra.wrapProvider ? { provider: extra.wrapProvider(new LocalKeyProvider(cfg.kekFile, (m) => (extra.log ?? (() => undefined))(m))) } : {}),
+  });
   const pool = createPool(runtime);
   const sessions = createSessions(pool, clock);
   // The signing key is created or loaded as soon as the keys are unlocked: now, or at pickup once setup has run (Task 1 pickup).
@@ -108,19 +126,22 @@ export async function createServer(
   // The search projection is rebuilt on its own database roles (REQ-CRYPT-126). Without WITAN_INDEXER_DB_PASSWORD no rebuild can run and search stays
   // unavailable. The embedder is the configured provider (local by default); one that cannot load makes `brain_remember` and `brain_search` `unavailable`.
   const log = extra.log ?? (() => undefined);
-  const embedder = extra.embedder ?? createEmbedder(cfg.embedder, log);
+  const baseEmbedder = extra.embedder ?? createEmbedder(cfg.embedder, log);
+  const embedder = extra.wrapEmbedder ? extra.wrapEmbedder(baseEmbedder) : baseEmbedder;
   const icfg = indexerConfig(cfg);
   const indexerPool = icfg ? createPool(icfg) : null;
   const indexerRing = icfg ? createKeyringStore(icfg) : null;
   const projection = indexerPool && indexerRing ? createProjection({ indexer: indexerPool, app: pool, keys, ring: indexerRing, embedder, clock }) : null;
   const directory = new BuiltinDirectory(pool);
+  const health = { embedder: async () => (embedder.healthy ? embedder.healthy() : true), projection: async () => (projection ? projection.healthy() : false) };
   const tools: ToolDeps = {
     context: {
       pool,
-      directory,
+      // Sign-in keeps the real directory; only the tools' request context reads through the test build's wrapper.
+      directory: extra.wrapDirectory ? extra.wrapDirectory(directory) : directory,
       keys,
       clock,
-      health: { embedder: async () => (embedder.healthy ? embedder.healthy() : true), projection: async () => (projection ? projection.healthy() : false) },
+      health: extra.wrapHealth ? extra.wrapHealth(health) : health,
       ...(extra.wrapPdp ? { wrapPdp: extra.wrapPdp } : {}),
     },
     keys,
@@ -166,5 +187,5 @@ export async function createServer(
     await indexerRing?.close();
     await indexerPool?.end().catch(() => undefined);
   });
-  return { cfg, pool, app, sessions, keys, signer: lazy.signer, projection };
+  return { cfg, pool, app, sessions, keys, signer: lazy.signer, projection, embedder };
 }

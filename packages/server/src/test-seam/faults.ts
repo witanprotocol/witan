@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// Fault injection for the conformance suite (REQ-SEC-068, plan Task 9): the decision point, the directory, the key provider, the embedder, the read log
+// write and the projection can each be made to fail or answer wrongly, so a case can show that the server then answers `unavailable` and returns nothing
+// (REQ-AUTHZ-043, TC-LEAK-039, 060 to 062, 078). The wrappers are handed to `createServer` by the test entry point only; the release entry point passes none.
+import type { FastifyInstance } from "fastify";
+import type { Pool } from "pg";
+import { PDP_TIMEOUT_MS } from "../authz/pep.js";
+import type { Pdp } from "../authz/pdp.js";
+import type { KeyProvider } from "../crypto/provider.js";
+import type { Directory, DirectoryFacts, PersonHandle } from "../directory/types.js";
+import type { Embedder } from "../search/embedder.js";
+
+export const FAULT_TARGETS = ["decision_point", "directory", "key_provider", "embedder", "read_log_write", "projection"] as const;
+export type FaultTarget = (typeof FAULT_TARGETS)[number];
+export const FAULT_MODES = ["error", "timeout", "http_500", "respond"] as const;
+export type FaultMode = (typeof FAULT_MODES)[number];
+
+export interface Fault {
+  target: FaultTarget;
+  mode: FaultMode;
+  /** `respond`: the body the target answers with instead. */
+  response?: unknown;
+  /** Succeed for the calls before this one and fail from it on (1 is the first call). Decision point and directory only. */
+  failFromCall?: number;
+  /** `item_evaluations`: only Access Evaluations that name an item, so the context check before the lookup still succeeds. */
+  appliesTo?: "item_evaluations";
+}
+
+/** The faults now in force and the Resource Search page size setting. One instance per test server. */
+export class Faults {
+  private readonly active = new Map<FaultTarget, Fault>();
+  /** The page size Resource Search answers with, so a case can make page 1 succeed and page 2 fail. Null: the decision point's own size. */
+  pageSize: number | null = null;
+  /** Directory calls since the directory fault was set. */
+  directoryCalls = 0;
+
+  get(target: FaultTarget): Fault | undefined {
+    return this.active.get(target);
+  }
+  set(f: Fault): void {
+    this.active.set(f.target, f);
+    if (f.target === "directory") this.directoryCalls = 0;
+  }
+  clear(): void {
+    this.active.clear();
+    this.pageSize = null;
+    this.directoryCalls = 0;
+  }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** What a faulty target does: answer with the given body, or fail (after a delay longer than the caller's bound for `timeout`). */
+async function misbehave(f: Fault, delayMs: number): Promise<unknown> {
+  if (f.mode === "respond") return f.response;
+  if (f.mode === "timeout") await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+  throw new Error(`injected fault: ${f.target} ${f.mode}`);
+}
+
+/** A `respond` body is for one kind of call: an Access Evaluations body has `evaluations`, a Resource Search body has `results`. */
+const answersKind = (f: Fault, kind: "evaluations" | "search"): boolean => f.mode !== "respond" || (isObject(f.response) && (kind === "evaluations" ? "evaluations" in f.response : "results" in f.response));
+
+export function wrapPdp(faults: Faults): (pdp: Pdp) => Pdp {
+  const late = PDP_TIMEOUT_MS + 500;
+  return (pdp) => {
+    // Resource Search calls of this request, per subject: `failFromCall: 2` lands on the second page of each subject's search.
+    const searchCalls = new Map<string, number>();
+    return {
+      async evaluations(req) {
+        const f = faults.get("decision_point");
+        const namesItem = Array.isArray(req.evaluations) && req.evaluations.some((e) => e.resource?.id !== "new");
+        if (f && f.failFromCall === undefined && answersKind(f, "evaluations") && (f.appliesTo !== "item_evaluations" || namesItem)) return misbehave(f, late);
+        return pdp.evaluations(req);
+      },
+      async searchResources(req) {
+        const n = (searchCalls.get(req.subject?.type ?? "") ?? 0) + 1;
+        searchCalls.set(req.subject?.type ?? "", n);
+        const f = faults.get("decision_point");
+        if (f && f.appliesTo === undefined && answersKind(f, "search") && (f.failFromCall === undefined || n >= f.failFromCall)) return misbehave(f, late);
+        const size = faults.pageSize;
+        return pdp.searchResources(size === null ? req : { ...req, page: { ...req.page, limit: size } });
+      },
+      async health() {
+        const f = faults.get("decision_point");
+        if (f && f.failFromCall === undefined && f.appliesTo === undefined && f.mode !== "respond") await misbehave(f, late);
+        return pdp.health();
+      },
+    };
+  };
+}
+
+/** The directory the tools' request context reads (sign-in keeps the real one). */
+export function wrapDirectory(faults: Faults): (d: Directory) => Directory {
+  return (d) => ({
+    authenticate: (username, password) => d.authenticate(username, password),
+    async facts(handle: PersonHandle): Promise<DirectoryFacts> {
+      const f = faults.get("directory");
+      if (f) {
+        faults.directoryCalls += 1;
+        if (faults.directoryCalls >= (f.failFromCall ?? 1)) return (await misbehave(f, PDP_TIMEOUT_MS + 500)) as DirectoryFacts;
+      }
+      return d.facts(handle);
+    },
+  });
+}
+
+export function wrapEmbedder(faults: Faults): (e: Embedder) => Embedder {
+  return (e) => ({
+    get modelId() {
+      return e.modelId;
+    },
+    healthy: async () => (faults.get("embedder") ? false : (await e.healthy?.()) ?? true),
+    async embed(texts) {
+      const f = faults.get("embedder");
+      if (f) await misbehave(f, PDP_TIMEOUT_MS + 500);
+      return e.embed(texts);
+    },
+  });
+}
+
+/** The provider the key service refreshes through: while the fault is on, every call to it fails, as if the provider could not be reached. */
+export function wrapProvider(faults: Faults): (p: KeyProvider) => KeyProvider {
+  const down = (): void => {
+    if (faults.get("key_provider")) throw new Error("injected fault: key_provider unreachable");
+  };
+  return (p) => ({
+    type: p.type,
+    currentKekId() {
+      down();
+      return p.currentKekId();
+    },
+    wrap(plain, ctx) {
+      down();
+      return p.wrap(plain, ctx);
+    },
+    unwrap(kekId, kekVersion, blob, ctx) {
+      down();
+      return p.unwrap(kekId, kekVersion, blob, ctx);
+    },
+    describe: () => p.describe(),
+  });
+}
+
+/** The server-wide health the request context checks: a projection fault makes the projection read as not ready. */
+export function wrapHealth(faults: Faults): <H extends { projection?: () => boolean | Promise<boolean> }>(h: H) => H {
+  return (h) => ({ ...h, projection: async () => (faults.get("projection") ? false : (await h.projection?.()) ?? true) });
+}
+
+// The read log write and the projection write are faults of the stores themselves: a trigger that refuses every insert, in the test database only, removed
+// when the faults are cleared. No release code names them.
+const TRIGGER = "witan_seam_fault";
+const STORES: Record<"read_log_write" | "projection", string> = { read_log_write: "readlog.entries", projection: "search.entries" };
+
+async function setStoreFault(pool: Pool, target: keyof typeof STORES, on: boolean): Promise<void> {
+  const table = STORES[target];
+  await pool.query(`drop trigger if exists ${TRIGGER} on ${table}`);
+  if (!on) return;
+  await pool.query(`create or replace function public.${TRIGGER}() returns trigger language plpgsql as $$ begin raise exception 'injected fault'; end $$`);
+  await pool.query(`create trigger ${TRIGGER} before insert on ${table} for each row execute function public.${TRIGGER}()`);
+}
+
+export function registerFaults(app: FastifyInstance, d: { pool: Pool; faults: Faults }): void {
+  const { pool, faults } = d;
+  const bad = { error: "bad_request" };
+
+  app.post("/__test/faults", async (req, reply) => {
+    const b = req.body;
+    if (!isObject(b)) return reply.code(400).send(bad);
+    // The Resource Search page size is a setting, sent through the same route.
+    if (b["setting"] === "resource_search_page_size") {
+      const v = b["value"];
+      if (v === null) faults.pageSize = null;
+      else if (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 100) faults.pageSize = v;
+      else return reply.code(400).send(bad);
+      return reply.code(204).send();
+    }
+    const { target, mode, failFromCall, appliesTo } = b;
+    if (
+      typeof target !== "string" || !(FAULT_TARGETS as readonly string[]).includes(target) ||
+      typeof mode !== "string" || !(FAULT_MODES as readonly string[]).includes(mode) ||
+      (failFromCall !== undefined && !(typeof failFromCall === "number" && Number.isInteger(failFromCall) && failFromCall >= 1)) ||
+      (appliesTo !== undefined && appliesTo !== "item_evaluations") ||
+      (mode === "respond" && b["response"] === undefined)
+    ) {
+      return reply.code(400).send(bad);
+    }
+    const t = target as FaultTarget;
+    // Call counts and item-only faults make sense where calls are counted or named; elsewhere they would silently do nothing.
+    if ((failFromCall !== undefined && t !== "decision_point" && t !== "directory") || (appliesTo !== undefined && t !== "decision_point")) return reply.code(400).send(bad);
+    faults.set({ target: t, mode: mode as FaultMode, ...(b["response"] !== undefined ? { response: b["response"] } : {}), ...(failFromCall !== undefined ? { failFromCall: failFromCall as number } : {}), ...(appliesTo !== undefined ? { appliesTo } : {}) });
+    if (t === "read_log_write" || t === "projection") await setStoreFault(pool, t, true);
+    return reply.code(204).send();
+  });
+
+  app.delete("/__test/faults", async (_req, reply) => {
+    faults.clear();
+    await setStoreFault(pool, "read_log_write", false);
+    await setStoreFault(pool, "projection", false);
+    return reply.code(204).send();
+  });
+}

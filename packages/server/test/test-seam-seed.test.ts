@@ -204,6 +204,16 @@ describe("test seam: seeding", () => {
     });
   });
 
+  describe("read log window", () => {
+    it("sets W in the item store, never below 60 seconds and never above a day", async () => {
+      expect((await post("/__test/read-log-window", { seconds: 120 })).code).toBe(204);
+      expect((await q("select window_seconds from read_log_state"))[0].window_seconds).toBe(120);
+      for (const bad of [59, 0, 86_401, 1.5, "60", null]) expect((await post("/__test/read-log-window", { seconds: bad })).code, String(bad)).toBe(400);
+      expect((await q("select window_seconds from read_log_state"))[0].window_seconds).toBe(120);
+      expect((await post("/__test/read-log-window", { seconds: 28_800 })).code).toBe(204);
+    });
+  });
+
   describe("inspect", () => {
     const get = async (id: string) => {
       const r = await app.inject({ method: "GET", url: `/__test/inspect/${id}` });

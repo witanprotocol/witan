@@ -17,6 +17,7 @@ import type { Signer } from "../oauth/signer.js";
 import { registerSignHook, seamAllowed } from "./sign-hook.js";
 import { registerTamper } from "./tamper.js";
 import { groupId, personOf, type Q } from "./lookup.js";
+import { Faults, registerFaults } from "./faults.js";
 import { registerInspect } from "./inspect.js";
 import { registerSeeding } from "./seed.js";
 import type { Embedder } from "../search/embedder.js";
@@ -84,6 +85,8 @@ export function registerTestSeam(
     ring: KeyringStore;
     keys?: KeyService;
     embedder?: Embedder;
+    /** The faults in force; the test entry point passes the same object to the wrappers it hands to `createServer`. */
+    faults?: Faults;
     hookToken?: string;
     keyringPool?: Pool;
   },
@@ -113,6 +116,7 @@ export function registerTestSeam(
   registerSignHook(app, { signer: deps.signer, ring: deps.ring, clock, hookToken: deps.hookToken });
   registerTamper(app, { pool, keyring: deps.keyringPool });
   registerInspect(app, { pool, keyring: deps.keyringPool });
+  registerFaults(app, { pool, faults: deps.faults ?? new Faults() });
   if (deps.keys && deps.embedder) registerSeeding(app, { pool, keys: deps.keys, ring: deps.ring, embedder: deps.embedder, clock });
 
   // Replaces the whole directory (and everything that hangs off it). The built-in directory has flat
@@ -211,6 +215,14 @@ export function registerTestSeam(
     const [gid, p] = [await groupId(pool, group), await personOf(pool, username)];
     if (!gid || !p) return reply.code(404).send({ error: "not_found" });
     await pool.query("delete" + " from group_members where group_id = $1 and person_id = $2", [gid, p.id]);
+    return reply.code(204).send();
+  });
+
+  // The observation window W of the read log (REQ-SEC-035), set in the item store as setup sets it; the table's own floor is 60 seconds.
+  app.post("/__test/read-log-window", async (req, reply) => {
+    const seconds = (req.body as { seconds?: unknown } | null)?.seconds;
+    if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 60 || seconds > 86_400) return reply.code(400).send({ error: "bad_request" });
+    await pool.query("update read_log_state set window_seconds = $1", [seconds]);
     return reply.code(204).send();
   });
 
