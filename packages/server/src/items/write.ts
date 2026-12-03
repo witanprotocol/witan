@@ -12,7 +12,9 @@ import { ID_PREFIXES, mintId } from "../ids.js";
 import type { KeyringStore } from "../keyring/store.js";
 import { snapshotForWrite } from "./provenance.js";
 import { record, recordedScope } from "./read-log.js";
-import { sealVersion, type ExternalCitation, type ItemBody, type SealedVersion } from "./sealing.js";
+import type { Embedder } from "../search/embedder.js";
+import { index } from "../search/projection.js";
+import { indexTextOf, sealVersion, type ExternalCitation, type ItemBody, type SealedVersion } from "./sealing.js";
 import { agentSnapshot, insertCitations, insertEvents, insertProposal, insertSourceRows, insertVersion } from "./store.js";
 
 /** The wire's `item_id` of an item citation names a version (an item's `id` on the wire is its version ID, REQ-ITEM-001). */
@@ -33,6 +35,8 @@ export interface WriteDeps {
   keys: KeyService;
   ring: KeyringStore;
   clock: Clock;
+  /** Embeds the new version for the search projection, whose row is inserted in the same transaction as the version (REQ-RET-010). */
+  embedder: Embedder;
 }
 
 export type WriteResult =
@@ -101,6 +105,10 @@ export async function writeVersion(ctx: RequestCtx, deps: WriteDeps, input: Writ
       else external.push({ position, uri: s.uri, ...(s.title !== undefined ? { title: s.title } : {}), ...(s.accessedAt !== undefined ? { accessedAt: s.accessedAt } : {}) });
     });
     const body: ItemBody = { title: input.title, content: input.content, label: input.label, external };
+    // Embedded before anything is stored in either database: a model that cannot run fails the write with nothing to clean up.
+    const text = indexTextOf(body);
+    const vector = (await deps.embedder.embed([text]))[0];
+    if (!vector) throw new Error("the embedder returned no vector");
 
     const versionId = mintId(ID_PREFIXES.version);
     const itemId = mintId(ID_PREFIXES.item);
@@ -125,6 +133,7 @@ export async function writeVersion(ctx: RequestCtx, deps: WriteDeps, input: Writ
       dekId: sealed.dekId,
       body: sealed.sealedBody,
     });
+    await index(ctx.client, versionId, text, vector);
     await insertCitations(ctx.client, versionId, itemCites);
     await insertSourceRows(ctx.client, versionId, snapshot);
     await insertEvents(ctx.client, versionId, status === "pending" ? ["write", "propose"] : ["write"], ctx.person, createdAt);

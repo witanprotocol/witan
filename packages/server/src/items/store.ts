@@ -62,6 +62,19 @@ export async function loadSealedRows(db: Db, ids: readonly string[]): Promise<Se
 }
 
 /**
+ * The next page of versions eligible for search (REQ-CRYPT-126), after `afterId` in ID order, as the rebuild's `witan_indexer` connection sees them.
+ * Same eligibility as `search.indexable_count()`; there is no request here, so no access decision.
+ */
+export async function scanSealedRows(db: Db, afterId: string, limit: number): Promise<SealedRow[]> {
+  const { rows } = await db.query<{ id: string; org_id: string; scope_id: string; status: string; writer_handle: string; dek_id: string; body: Buffer }>(
+    `select id, org_id, scope_id, status, writer_handle, dek_id, body from item_versions
+      where status in ('private', 'pending', 'published') and id > $1 order by id limit $2`,
+    [afterId, limit],
+  );
+  return rows.map((r) => ({ id: r.id, orgId: r.org_id, scopeId: r.scope_id, status: r.status, writerHandle: r.writer_handle, dekId: r.dek_id, body: r.body }));
+}
+
+/**
  * Counts one integrity failure in its hour (REQ-CRYPT-044: aggregated per key ID and hour). Content-free: a kind code and a key ID, no reader.
  * Returns true for the first failure of that kind and key in the hour.
  */

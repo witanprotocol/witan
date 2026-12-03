@@ -9,7 +9,7 @@ import { loadConfig, type Config } from "./config.js";
 import { StartupRefusal, refuseDebugOptions, unlockKeys, type KeyService } from "./crypto/key-service.js";
 import { runItemMigrations, runKeyringMigrations } from "./db/migrate.js";
 import { createPool } from "./db/pool.js";
-import { provisionAppRole, runtimeConfig } from "./db/roles.js";
+import { provisionAppRole, provisionIndexerRoles, runtimeConfig } from "./db/roles.js";
 import { createKeyringStore } from "./keyring/store.js";
 import { readLogStartup, startReadLogMaintenance } from "./items/read-log.js";
 import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
@@ -68,6 +68,8 @@ export async function createServer(env: NodeJS.ProcessEnv, clock: Clock, extra: 
     );
   }
   await provisionAppRole(cfg);
+  // The projection rebuild roles get their login too (a no-op without WITAN_INDEXER_DB_PASSWORD, in which case no rebuild can run).
+  await provisionIndexerRoles(cfg);
   // Everything from here on runs as the app role: the key service's and the signing key's keyring connections, and the request pool. The owner
   // connections of the startup checks are closed inside unlockKeys before it returns.
   const runtime = runtimeConfig(cfg);

@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { search, SearchUnavailable } from "../../src/search/query.js";
+import { startSearchEnv, type SearchEnv } from "../helpers/search.js";
+
+// The projection rebuild (Task 6; REQ-CRYPT-012, 126, REQ-AUTHZ-043; Cass round 5).
+describe("projection rebuild", () => {
+  let e: SearchEnv;
+
+  beforeAll(async () => {
+    e = await startSearchEnv();
+  });
+  afterAll(async () => {
+    await e.stop();
+  });
+  beforeEach(async () => {
+    const o = e.k.db.pool;
+    await o.query("delete from search.state");
+    await o.query("delete from search.entries");
+    await o.query("delete from item_versions");
+    await o.query("delete from integrity_alerts");
+    await e.kr.query("delete from key_log where event in ('rebuild_start', 'rebuild_end', 'unwrap_failed')");
+  });
+
+  const seed = async () => ({
+    org: await e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.carol, title: "car policy", content: "for everyone" }),
+    fin: await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "car budget", content: "finance only" }),
+    note: await e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title: "car note", content: "alice's own" }),
+  });
+  const isReady = () => e.projection.ready();
+  const keyLog = async (event: string) => (await e.kr.query<{ key_id: string | null; reason: string | null; trigger: string | null; count: number | null; detail: unknown }>(
+    "select key_id, reason, trigger, count, detail from key_log where event = $1 order by id",
+    [event],
+  )).rows;
+  const alertCount = async (kind: string) => Number((await e.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = $1", [kind])).rows[0]?.n);
+
+  it("indexes every live version, becomes ready, writes no read log entry, and logs start and end with counts and no version IDs", async () => {
+    const ids = await seed();
+    await e.k.db.pool.query("delete from search.entries"); // as after a restore that emptied the projection
+    expect(await isReady()).toBe(false);
+    const reads = Number((await e.k.db.pool.query<{ n: string }>("select count(*) as n from readlog.entries")).rows[0]?.n);
+
+    const r = await e.projection.rebuild();
+    expect(r).toMatchObject({ ready: true, indexed: 3, reported: 0, expected: 3 });
+    expect(await isReady()).toBe(true);
+    expect((await e.k.db.pool.query("select version_id from search.entries order by 1")).rows.map((x) => x.version_id)).toEqual(Object.values(ids).sort());
+    expect(Number((await e.k.db.pool.query<{ n: string }>("select count(*) as n from readlog.entries")).rows[0]?.n)).toBe(reads);
+
+    const start = await keyLog("rebuild_start");
+    const end = await keyLog("rebuild_end");
+    expect(start).toHaveLength(1);
+    expect(end).toHaveLength(1);
+    expect(end[0]).toMatchObject({ count: 3 });
+    const text = JSON.stringify([start, end]);
+    for (const id of Object.values(ids)) expect(text).not.toContain(id);
+
+    // And search works on the rebuilt projection.
+    const ctx = await e.ctxFor(e.w.alice);
+    try {
+      expect((await search(ctx, e.deps, { query: "car", limit: 10, scopeIds: null, after: null })).permits).toHaveLength(3);
+    } finally {
+      await ctx.abort();
+    }
+  });
+
+  it("a rebuild that sees zero rows of an item store that has rows is not ready: the test breaks the indexer's policy, not just the table", async () => {
+    await seed();
+    await e.k.db.pool.query("alter policy item_versions_indexer_select on item_versions using (false)");
+    try {
+      const r = await e.projection.rebuild();
+      expect(r).toMatchObject({ ready: false, indexed: 0, expected: 3 });
+      expect(await isReady()).toBe(false);
+    } finally {
+      await e.k.db.pool.query("alter policy item_versions_indexer_select on item_versions using (true)");
+    }
+    expect((await e.projection.rebuild()).ready).toBe(true);
+  });
+
+  it("one tampered version: the rebuild becomes ready, leaves it out, and writes one failed-unwrap entry and one integrity alert", async () => {
+    const ids = await seed();
+    await e.k.db.pool.query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [ids.fin]);
+    const r = await e.projection.rebuild();
+    expect(r).toMatchObject({ ready: true, indexed: 2, reported: 1, expected: 3 });
+    expect((await e.k.db.pool.query("select version_id from search.entries order by 1")).rows.map((x) => x.version_id)).toEqual([ids.org, ids.note].sort());
+    const failed = await keyLog("unwrap_failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ reason: "auth_failed", trigger: "read" });
+    expect(await alertCount("auth_failed")).toBe(1);
+    expect(JSON.stringify(failed)).not.toContain(e.w.alice);
+  });
+
+  it("a keyring read that returns nothing is not silently ready: every version raises an alert and a failed-unwrap entry, and the projection stays unavailable", async () => {
+    await seed();
+    await e.kr.query("create table dk_backup as table item_data_keys");
+    await e.kr.query("delete from item_data_keys");
+    try {
+      const r = await e.projection.rebuild();
+      expect(r).toMatchObject({ ready: false, indexed: 0, reported: 3, expected: 3, reason: "no_data_keys" });
+      expect(await isReady()).toBe(false);
+      expect(await alertCount("missing_data_key")).toBe(3);
+      expect(await keyLog("unwrap_failed")).toHaveLength(3);
+    } finally {
+      await e.kr.query("insert into item_data_keys select * from dk_backup");
+      await e.kr.query("drop table dk_backup");
+    }
+    expect((await e.projection.rebuild()).ready).toBe(true);
+  });
+
+  it("a keyring query error fails the rebuild and leaves search unavailable", async () => {
+    await seed();
+    await e.kr.query("revoke select on item_data_keys from witan_keyring_indexer");
+    try {
+      await expect(e.projection.rebuild()).rejects.toThrow();
+      expect(await isReady()).toBe(false);
+      expect(await keyLog("rebuild_end")).toMatchObject([{ reason: "failed" }]);
+    } finally {
+      await e.kr.query("grant select on item_data_keys to witan_keyring_indexer");
+    }
+    expect((await e.projection.rebuild()).ready).toBe(true);
+  });
+
+  it("a failed embedder fails the rebuild and leaves search unavailable", async () => {
+    await seed();
+    e.embedder.fail = true;
+    try {
+      await expect(e.projection.rebuild()).rejects.toThrow();
+      expect(await isReady()).toBe(false);
+    } finally {
+      e.embedder.fail = false;
+    }
+  });
+
+  it("search answers unavailable while the projection is not ready, whatever exists", async () => {
+    await seed();
+    const ctx = await e.ctxFor(e.w.bob);
+    try {
+      await expect(search(ctx, e.deps, { query: "car", limit: 10, scopeIds: null, after: null })).rejects.toBeInstanceOf(SearchUnavailable);
+    } finally {
+      await ctx.abort();
+    }
+  });
+
+  it("a projection built by another model is not ready, and `ensure` starts one background rebuild at a time", async () => {
+    await seed();
+    await e.projection.rebuild();
+    await e.k.db.pool.query("update search.state set model_id = 'old-model'");
+    expect(await isReady()).toBe(false);
+    e.projection.ensure();
+    e.projection.ensure();
+    await e.projection.idle();
+    expect(await isReady()).toBe(true);
+    expect(await keyLog("rebuild_start")).toHaveLength(2); // the first rebuild and one background rebuild, not two
+  });
+
+  it("the rebuild roles have exactly their listed grants", async () => {
+    const grants = async (role: string) =>
+      (
+        await e.k.db.pool.query<{ g: string }>(
+          `select n.nspname || '.' || c.relname || ' ' || a.privilege_type as g
+             from pg_class c join pg_namespace n on n.oid = c.relnamespace, aclexplode(c.relacl) a
+            where c.relkind in ('r', 'p') and n.nspname not in ('pg_catalog', 'information_schema') and a.grantee = (select oid from pg_roles where rolname = $1)`,
+          [role],
+        )
+      ).rows
+        .map((r) => r.g)
+        .sort();
+    expect(await grants("witan_indexer")).toEqual(
+      ["public.item_versions SELECT", "search.entries SELECT", "search.entries INSERT", "search.entries DELETE", "search.state SELECT", "search.state INSERT", "search.state DELETE"].sort(),
+    );
+    const app = await grants("witan_app");
+    expect(app).toContain("search.entries SELECT");
+    expect(app).toContain("search.entries INSERT");
+    expect(app).toContain("search.state SELECT");
+    expect(app).not.toContain("search.entries DELETE");
+    expect(app).not.toContain("search.state INSERT");
+    await expect(e.k.db.indexer.query("select 1 from readlog.entries")).rejects.toThrow(/permission denied/);
+    await expect(e.k.db.indexer.query("select 1 from scopes")).rejects.toThrow(/permission denied/);
+  });
+});

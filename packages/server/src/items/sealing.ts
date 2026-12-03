@@ -192,31 +192,64 @@ function parseBody(plain: Buffer): ItemBody {
   return { title: o["title"], content: o["content"], label: o["label"] as string | null, external };
 }
 
-async function openOne(p: Permit, row: SealedRow, ctx: OpenContext): Promise<ItemBody> {
-  // The AAD comes from the row the access decision used, never from the keyring record (REQ-CRYPT-122).
-  if (row.scopeId !== p.scopeId || row.status !== p.status || row.writerHandle !== p.writerHandle) throw new IntegrityFailure("row_mismatch");
+/** Unwraps the data key and opens the body of one sealed row. Every AAD value comes from the row, never from the keyring record (REQ-CRYPT-122). */
+async function openRow(row: SealedRow, keys: KeyService, ring: Pick<KeyringStore, "getDataKey" | "getPersonKey">): Promise<ItemBody> {
   const kind = wrapKindOf(row.status as SealInput["status"]);
-  const dk = await ctx.ring.getDataKey(row.dekId, kind);
+  const dk = await ring.getDataKey(row.dekId, kind);
   if (!dk) throw new IntegrityFailure("missing_data_key");
   let dek: Buffer;
   try {
     if (kind === "person") {
-      const pkRec = await ctx.ring.getPersonKey(row.writerHandle, dk.keyRef);
+      const pkRec = await ring.getPersonKey(row.writerHandle, dk.keyRef);
       if (!pkRec) throw new IntegrityFailure("missing_person_key");
       const wrapAad = aad(
         "item_dek_wrap_person",
         { org_id: row.orgId, version_id: row.id, scope_id: row.scopeId, writer_handle: row.writerHandle, dek_id: row.dekId, person_key_version: dk.keyRef },
         dk.aadLayout,
       );
-      dek = open(deriveKey(unwrapPersonKey(ctx.keys, pkRec), info(personWrapLabel)), dk.wrapped, wrapAad, `person-wrap_${dk.keyRef}`);
+      dek = open(deriveKey(unwrapPersonKey(keys, pkRec), info(personWrapLabel)), dk.wrapped, wrapAad, `person-wrap_${dk.keyRef}`);
     } else {
       const wrapAad = aad("item_dek_wrap_shared", { org_id: row.orgId, version_id: row.id, scope_id: row.scopeId, dek_id: row.dekId, epoch: dk.keyRef }, dk.aadLayout);
-      dek = open(ctx.keys.sharedKey(dk.keyRef), dk.wrapped, wrapAad, `shared_${dk.keyRef}`);
+      dek = open(keys.sharedKey(dk.keyRef), dk.wrapped, wrapAad, `shared_${dk.keyRef}`);
     }
     return parseBody(open(createSecretKey(dek), row.body, bodyAad(row.orgId, row.id, row.dekId), row.dekId));
   } catch (e) {
     if (e instanceof CryptoError) throw new IntegrityFailure(e.reason);
     if (e instanceof UnknownLayout) throw new IntegrityFailure("unknown_layout");
+    throw e;
+  }
+}
+
+async function openOne(p: Permit, row: SealedRow, ctx: OpenContext): Promise<ItemBody> {
+  // The row the access decision used must be the row being opened.
+  if (row.scopeId !== p.scopeId || row.status !== p.status || row.writerHandle !== p.writerHandle) throw new IntegrityFailure("row_mismatch");
+  return openRow(row, ctx.keys, ctx.ring);
+}
+
+declare const indexTextBrand: unique symbol;
+/**
+ * The text of a version as the search projection indexes it. Only `openForIndex` makes one and only `search/projection.ts` may import that, so
+ * plaintext opened without an access decision (REQ-CRYPT-126) can reach the indexer and the embedder and nothing else: no wire item, log or
+ * tool result takes this type.
+ */
+export type IndexText = { readonly text: string; readonly [indexTextBrand]: true };
+
+/** The text indexed for a version: title and content. Used at write time and at rebuild, so both build the same projection row. */
+export const indexTextOf = (b: Pick<ItemBody, "title" | "content">): string => `${b.title}\n${b.content}`;
+
+export type IndexOpen = { ok: true; text: IndexText } | { ok: false; reason: IntegrityReason; keyId: string };
+
+/**
+ * REQ-CRYPT-126: opens one version for the projection rebuild, with no request and no access decision, through the rebuild's own keyring
+ * connection. Records nothing in the read log. An integrity failure is returned, not thrown, so the rebuild can skip and report the version; a
+ * keyring or key service error propagates and fails the rebuild (search stays unavailable).
+ */
+export async function openForIndex(row: SealedRow, d: { keys: KeyService; ring: Pick<KeyringStore, "getDataKey" | "getPersonKey"> }): Promise<IndexOpen> {
+  try {
+    const b = await openRow(row, d.keys, d.ring);
+    return { ok: true, text: { text: indexTextOf(b) } as IndexText };
+  } catch (e) {
+    if (e instanceof IntegrityFailure) return { ok: false, reason: e.reason, keyId: row.dekId };
     throw e;
   }
 }

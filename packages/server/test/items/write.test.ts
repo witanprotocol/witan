@@ -12,6 +12,7 @@ import type { TokenContext } from "../../src/oauth/tokens.js";
 import { addAgent, addGrant, makeWorld, type World } from "../helpers/authz.js";
 import { openContext, permitFor, seedVersion } from "../helpers/items.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
+import { FakeEmbedder } from "../helpers/search.js";
 
 // The single write path (Task 5; REQ-TOOL-101 to 104, REQ-PROV-005, 007, 011, 012, REQ-SEC-050, 070, REQ-AUTHZ-043).
 describe("write path", () => {
@@ -19,6 +20,7 @@ describe("write path", () => {
   let w: World;
   let appRing: KeyringStore;
   let kr: pg.Pool;
+  const embedder = new FakeEmbedder();
 
   beforeAll(async () => {
     k = await startKeyed();
@@ -47,7 +49,7 @@ describe("write path", () => {
   const token = (handle: string, clientId: string): TokenContext => ({ handle: handle as PersonHandle, clientId, sessionId: "sess-1", orgId: w.orgId, tokenId: "jti" });
   const cdeps = (): ContextDeps => ({ pool: k.db.app, directory: w.directory, keys: k.keys, clock: k.clock });
   const ctxFor = (person: string, agent: string): Promise<RequestCtx> => establishContext(cdeps(), token(person, agent));
-  const deps = () => ({ keys: k.keys, ring: appRing, clock: k.clock });
+  const deps = () => ({ keys: k.keys, ring: appRing, clock: k.clock, embedder });
   const input = (over: Partial<WriteInput> = {}): WriteInput => ({ title: "Plan", content: "The plan.", label: null, sources: [], ...over });
   const count = async (sql: string, values: unknown[] = []) => Number((await k.db.pool.query<{ n: string }>(sql, values)).rows[0]?.n);
   const dataKeys = async () => Number((await kr.query<{ n: string }>("select count(*) as n from item_data_keys")).rows[0]?.n);
@@ -84,6 +86,8 @@ describe("write path", () => {
     expect(new Date(row.created_at as string).getTime()).toBe(k.clock.now().getTime());
     expect((row.body as Buffer).toString("latin1")).not.toContain("Secret");
     expect(await appRing.getDataKey(row.dek_id as string, "person")).not.toBeNull();
+    // The projection row is committed with the version (REQ-RET-010), and holds only a tsvector and an embedding.
+    expect(await count("select count(*) as n from search.entries where version_id = $1", [r.versionId])).toBe(1);
     expect((await k.db.pool.query("select event, actor_handle from version_events where version_id = $1", [r.versionId])).rows).toEqual([{ event: "write", actor_handle: w.alice }]);
     expect(await count("select count(*) as n from proposals where version_id = $1", [r.versionId])).toBe(0);
     expect((await k.db.pool.query("select person_handle, version_id, recorded_scope_id from readlog.entries")).rows).toEqual([
@@ -192,7 +196,12 @@ describe("write path", () => {
   });
 
   describe("fails with unavailable, and stores nothing, when", () => {
-    const snapshot = async () => ({ v: await versions(), d: await dataKeys(), r: await count("select count(*) as n from readlog.entries") });
+    const snapshot = async () => ({
+      v: await versions(),
+      d: await dataKeys(),
+      r: await count("select count(*) as n from readlog.entries"),
+      e: await count("select count(*) as n from search.entries"),
+    });
     const nothingStored = async (run: () => Promise<unknown>) => {
       const before = await snapshot();
       await expect(run()).rejects.toBeInstanceOf(WriteUnavailable);
@@ -201,6 +210,19 @@ describe("write path", () => {
 
     it("the read log cannot be written (REQ-SEC-070 item 2)", async () => {
       await nothingStored(async () => writeVersion(faulty(await ctxFor(w.alice, "ag-prop"), /insert into readlog\.entries/), deps(), input()));
+    });
+
+    it("the projection row cannot be written: the version is not stored either", async () => {
+      await nothingStored(async () => writeVersion(faulty(await ctxFor(w.alice, "ag-prop"), /insert into search\.entries/), deps(), input()));
+    });
+
+    it("the embedder is down: nothing is stored in either database, not even the data key", async () => {
+      embedder.fail = true;
+      try {
+        await nothingStored(async () => writeVersion(await ctxFor(w.alice, "ag-prop"), deps(), input()));
+      } finally {
+        embedder.fail = false;
+      }
     });
 
     it("the source chain cannot be recorded (REQ-PROV-012)", async () => {

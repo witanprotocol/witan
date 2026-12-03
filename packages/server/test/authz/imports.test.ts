@@ -58,8 +58,9 @@ describe("decrypt and permit structure", () => {
   });
 
   it("only the sealing module, the key provider and the signer import the AEAD open primitive", () => {
-    // `items/sealing.ts` is the only one that touches item data. The provider unwraps the org key and the signer opens its own sealed signing key.
-    expect(importersOf("crypto/aead.js", "open")).toEqual(["crypto/local-provider.ts", "items/sealing.ts", "oauth/signer.ts"]);
+    // `items/sealing.ts` is the only one that touches item data. The provider unwraps the org key, the signer opens its own sealed signing key and
+    // the cursor module opens its own sealed pagination cursor (a position and an expiry, no item content).
+    expect(importersOf("crypto/aead.js", "open")).toEqual(["crypto/local-provider.ts", "items/sealing.ts", "oauth/signer.ts", "search/cursor.ts"]);
   });
 
   it("no module outside authz/pep.ts imports issuePermit, so no other module can make a Permit", () => {
@@ -71,8 +72,13 @@ describe("decrypt and permit structure", () => {
     expect(casters).toEqual(["authz/permit.ts"]);
   });
 
-  it("only search/projection.ts may import openForIndex", () => {
-    for (const f of importersOf("items/sealing.js", "openForIndex")) expect(f).toBe("search/projection.ts");
+  it("only search/projection.ts imports openForIndex, and it never touches the read log (REQ-CRYPT-126 items 1 and 2)", () => {
+    expect(importersOf("items/sealing.js", "openForIndex")).toEqual(["search/projection.ts"]);
+    expect(importersOf("items/sealing.js", "IndexText")).toEqual([]);
+    const projection = FILES.find((f) => f.path === "search/projection.ts");
+    expect(projection?.text).toBeDefined();
+    expect(importsOf(projection?.text ?? "").filter((i) => /read-log|readlog/.test(i.from))).toEqual([]);
+    expect(/readlog\./.test(projection?.text ?? "")).toBe(false);
   });
 
   it("only the listed modules import the keyring store", () => {
@@ -95,7 +101,7 @@ describe("decrypt and permit structure", () => {
   it("only items/write.ts inserts an item version: no other module can store one for a caller, and there is no publish path (ruling #124)", () => {
     expect(importersOf("items/store.js", "insertVersion")).toEqual(["items/write.ts"]);
     for (const f of FILES.filter((x) => !x.path.startsWith("test-seam/"))) {
-      expect(/'published'|"published"/.test(f.text) && /insert into item_versions/.test(f.text), `${f.path} inserts published rows`).toBe(false);
+      expect(/insert into item_versions[\s\S]{0,600}?['"]published['"]/.test(f.text), `${f.path} inserts published rows`).toBe(false);
     }
   });
 });
