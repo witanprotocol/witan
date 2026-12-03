@@ -65,7 +65,7 @@ The server MUST NOT return `invalid_state`, or any other error or message that d
 
 **REQ-TOOL-008.** (REQ-AUTHZ-032.) For an item or scope id that does not exist, has been erased, is not visible to the caller, or that the caller may not act on, the server MUST return the same result: the `not_found` code with the same `message`. Two such results MUST be identical except for the JSON-RPC `id`.
 
-**REQ-TOOL-009.** When the server cannot complete an access decision the call needs (`REQ-CORE-007`), it MUST fail closed, and whether it returns `unavailable` MUST depend only on the request context, never on the item or scope ids the call names (REQ-AUTHZ-043). The server MUST establish that context (the token, the session, the human's group memberships, and the reachability of the decision point, the directory, the key provider (REQ-CRYPT-034) and, for `brain_search`, the search index, REQ-CRYPT-012) before it looks up any named item or scope, and MUST return `unavailable` with no item data if that fails. A decision about a named item or scope that fails after that point MUST be treated as a deny and yield `not_found` (`REQ-RET-004`).
+**REQ-TOOL-009.** When the server cannot complete an access decision the call needs (`REQ-CORE-007`), it MUST fail closed, and whether it returns `unavailable` MUST depend only on the request context, never on the item or scope ids the call names (REQ-AUTHZ-043). The server MUST establish that context (the token, the session, the human's group memberships, and the reachability of the decision point, the directory, the key provider (REQ-CRYPT-034), for `brain_search` the search index (REQ-CRYPT-012), and for a call that creates a version whether writes are paused after a restore (REQ-SEC-071)) before it looks up any named item or scope, and MUST return `unavailable` with no item data if that fails or writes are paused. A decision about a named item or scope that fails after that point MUST be treated as a deny and yield `not_found` (`REQ-RET-004`).
 
 **REQ-TOOL-010.** Failures at the OAuth layer follow MCP 2026-07-28 authorization: HTTP 401 for a missing, invalid or expired token, HTTP 403 with `insufficient_scope` for a token lacking the OAuth scope that REQ-SEC-007 requires. That scope value is the fixed string `witan`, the same in every deployment (REQ-SEC-058); protected resource metadata lists it as `"scopes_supported": ["witan"]`, and a challenge carries `scope="witan"`. What a caller may do with a tool is decided server-side (`REQ-TOOL-012`), not by OAuth scopes. A 403 MUST depend only on the token, never on which item or scope the call names.
 
@@ -77,10 +77,10 @@ The server MUST NOT return `invalid_state`, or any other error or message that d
 
 **REQ-TOOL-014.** Rate limiting. MCP 2026-07-28 requires servers to rate limit tool invocations (tools, security considerations). The server MUST limit the rate of `tools/call` requests, under these rules:
 
-1. Whether a call is limited MUST depend only on the request context (the human, the agent, the session and the org), the tool name, the time and the number of earlier calls in that context. It MUST NOT depend on the item or scope ids a call names, on its other arguments, or on the result of any call: every call counts the same, whatever its result. The request context used for the limit MUST be the one established from a verified access token (REQ-SEC-001, `REQ-TOOL-013`); claims read from a token that has not been verified MUST NOT select or consume any context's limit. A request whose token is missing or does not verify MUST NOT count against any request context; the server SHOULD limit such requests separately, by network source. The server SHOULD key its limits on the human and the agent together. A limit shared by the whole org lets one user observe when others are busy; a server that has one MUST say so in the documentation of item 4.
-2. **Provisional (OI-19).** The server MUST answer a limited call with HTTP status 429 (RFC 6585 section 4) and a `Retry-After` header (RFC 9110 section 10.2.3), after the access token is verified and before step 1 of `REQ-TOOL-007` and before it looks up any named item or scope.
-3. The answer to a limited call MUST carry no item data and MUST be the same whatever the call names, apart from timing values such as `Retry-After`.
-4. The server MUST document its limits. An admin MAY change them.
+1. Whether a call is limited MUST depend only on the request context (the human, the agent, the session and the org), the tool name, the time and the number of earlier calls in that context. It MUST NOT depend on the item or scope ids a call names, on its other arguments, or on the result of any call: every call the limit lets through counts the same, whatever its result. A call refused by the limit (item 2) MUST NOT count against any limit. The request context used for the limit MUST be the one established from a verified access token (REQ-SEC-001, `REQ-TOOL-013`); claims read from a token that has not been verified MUST NOT select or consume any context's limit. A request whose token is missing or does not verify MUST NOT count against any request context; the server SHOULD limit such requests separately, by network source. The server SHOULD key its limits on the human and the agent together. A limit shared by the whole org lets one user observe when others are busy; a server that has one MUST say so in the documentation of item 4.
+2. The server MUST answer a limited call with HTTP status 429 (RFC 6585 section 4) and a `Retry-After` header (RFC 9110 section 10.2.3). It MUST decide that a call is limited after the access token is verified, and before step 1 of `REQ-TOOL-007` and before it looks up any named item or scope.
+3. The answer to a limited call MUST carry no item data and no JSON-RPC result, and MUST be the same whatever the call names, apart from `Retry-After` and other timing values. The `Retry-After` value MUST depend only on the inputs item 1 allows.
+4. The server MUST document its limits, including that a refused call does not count against them. An admin MAY change them.
 
 ### Error codes
 
@@ -89,7 +89,7 @@ The server MUST NOT return `invalid_state`, or any other error or message that d
 | `invalid_input` | Arguments fail the input schema, a size limit, an unknown label name, or a rule that depends only on the arguments |
 | `not_found` | The item or scope does not exist, is erased, is not visible to the caller, or the caller may not act on it. Deliberately one code (`REQ-TOOL-008`) |
 | `invalid_state` | The caller may act on the item, but not in its current state |
-| `unavailable` | An access decision or a dependency it needs failed; the server failed closed |
+| `unavailable` | An access decision or a dependency it needs failed, and the server failed closed; or, for a call that creates a version, writes are paused after a restore (REQ-SEC-071) |
 
 Servers SHOULD use these fixed messages so that `REQ-TOOL-008` holds trivially: `not_found`: "No item with this id is available to you."; `unavailable`: "The brain cannot check access right now. Try again later."
 
@@ -213,7 +213,7 @@ Response:
 }
 ```
 
-Errors: `invalid_input` (schema, sizes, unknown label), `not_found` (target scope or cited item not available, or the agent lacks `write_private`), `unavailable`.
+Errors: `invalid_input` (schema, sizes, unknown label), `not_found` (target scope or cited item not available, or the agent lacks `write_private`), `unavailable` (including while writes are paused after a restore, REQ-SEC-071).
 
 ### brain_propose
 
@@ -422,7 +422,7 @@ Input: `query` (required); `scope_ids`, `limit`, `cursor` (optional). Output: `{
 
 **REQ-TOOL-201.** Results MUST follow `REQ-RET-001` to `REQ-RET-013`.
 
-**REQ-TOOL-202.** Ids in `scope_ids` that do not exist or that name a scope the caller cannot see MUST be ignored, and the result MUST be the same as if they had not been given. `brain_search` never returns `not_found` for a scope id.
+**REQ-TOOL-202.** When `scope_ids` is given, the server MUST search only the intersection of the scopes the caller may read (REQ-AUTHZ-020) with the given ids. An id that does not exist, or that names a scope the caller cannot see or may not read, contributes nothing to that intersection: the result MUST hold the same items as the result with that id replaced by a random unused id, with a `next_cursor` on the same pages. When the intersection is empty, including when `scope_ids` is an empty list, the result MUST be an empty `results` array with no `next_cursor`; it MUST NOT be the result of a search without `scope_ids`. `brain_search` never returns `not_found` for a scope id.
 
 Request:
 
@@ -1340,6 +1340,7 @@ Errors: `invalid_input`, `not_found`, `unavailable`.
 - **Tool annotations are hints.** MCP 2026-07-28 says clients must treat them as untrusted. Nothing in this protocol depends on a client honouring `destructiveHint`; the confirmation step for approval and shared deletion is enforced by the server.
 - **The agent grant counts for every tool.** A steward signed in through a newly seen agent with a private-only grant cannot list, approve or reject the scope's pending items through it (`REQ-TOOL-012`). Checking only the human's role would let that agent read every pending item in the queue.
 - **`unavailable` is not an oracle.** It depends only on the request context (`REQ-TOOL-009`), so a fault in the decision point does not tell existing ids from random ones.
-- **Rate limits are not an oracle.** A limit that counted calls naming hidden items differently from others, or that tripped on `not_found` results, would let a caller probe ids by watching when the limit applies. `REQ-TOOL-014` keys the limit to the request context only (TC-LEAK-079).
+- **Rate limits are not an oracle.** A limit that counted calls naming hidden items differently from others, or that tripped on `not_found` results, would let a caller probe ids by watching when the limit applies. `REQ-TOOL-014` keys the limit to the request context only, and a refused call does not count, so a client that keeps retrying does not lock out its human and agent past the limit's period (TC-LEAK-079).
+- **Write pause after a restore.** For one observation window after a restore, calls that create a version return `unavailable` (REQ-SEC-071). The pause depends only on server-wide state, so it reveals nothing about what a call names.
 - **Model-facing text.** Item content in results is written by other people and their agents. Clients should present it to the model as quoted data.
 - For review by the security model owner: `REQ-TOOL-006` to `REQ-TOOL-014`, `REQ-TOOL-102` to `REQ-TOOL-104`, `REQ-TOOL-111`, `REQ-TOOL-121`, `REQ-TOOL-401`, `REQ-TOOL-501`, `REQ-TOOL-601`, `REQ-TOOL-701`, `REQ-TOOL-801`, `REQ-TOOL-901`, `REQ-TOOL-902`.
