@@ -59,6 +59,19 @@ describe("search: filtering before ranking", () => {
     expect(await run(e.w.bob, { query: "car", limit: 3 })).toEqual(withHidden);
   });
 
+  // TC-LEAK-076 control, run 6: the score is a number of 7 or 8 digits. Ordering by the text of the score put a 7-digit score ("8064516") above an
+  // 8-digit one ("30679156"), so a weak vector-only match came first.
+  it("orders by the numeric score: matches with a keyword and a near vector rank above many vector-only matches with a 7-digit score", async () => {
+    const strong = await e.bulk(3, { scope: org(), kind: "org", writer: e.w.carol, text: (i) => `umbral heron cadastre umbral heron cadastre strong${i}` });
+    await e.bulk(60, { scope: org(), kind: "org", writer: e.w.carol, text: (i) => `garden allotment shed potatoes filler${i}` });
+    const first = await run(e.w.bob, { query: "umbral heron cadastre", limit: 3 });
+    expect([...first.ids].sort()).toEqual([...strong].sort());
+    // Paging by the same order: 2 then 1, no repeats, no gaps.
+    const p1 = await run(e.w.bob, { query: "umbral heron cadastre", limit: 2 });
+    const p2 = await run(e.w.bob, { query: "umbral heron cadastre", limit: 2, after: p1.next as NonNullable<typeof p1.next> });
+    expect([...p1.ids, ...p2.ids.slice(0, 1)].sort()).toEqual([...strong].sort());
+  });
+
   it("matching rule: every visible version is a match; those with a query word are ranked ahead of those without", async () => {
     const withWord = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "car wash schedule", content: "weekly" });
     const near = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "automobile maintenance log", content: "monthly" });

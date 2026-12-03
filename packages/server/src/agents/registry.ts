@@ -31,6 +31,15 @@ export function redirectHost(uri: string): string {
   }
 }
 
+/** The origin of a URI, port included: the client's metadata host (`url.host`) has its port, so a redirect on that host is compared the same way. */
+const originOf = (uri: string): string | null => {
+  try {
+    return new URL(uri).origin;
+  } catch {
+    return null;
+  }
+};
+
 const isLoopbackUri = (uri: string): boolean => {
   try {
     const u = new URL(uri);
@@ -49,7 +58,7 @@ const isLoopbackUri = (uri: string): boolean => {
 export function assuranceLevel(c: Pick<Client, "source" | "tokenEndpointAuthMethod" | "redirectUris" | "host">): AssuranceLevel {
   if (c.tokenEndpointAuthMethod === "private_key_jwt") return "A1";
   if (c.redirectUris.length > 0 && c.redirectUris.every(isLoopbackUri)) return "A3";
-  if (c.source === "cimd" && c.host !== null && c.redirectUris.length > 0 && c.redirectUris.every((u) => redirectHost(u) === `https://${c.host}`)) return "A2";
+  if (c.source === "cimd" && c.host !== null && c.redirectUris.length > 0 && c.redirectUris.every((u) => originOf(u) === `https://${c.host}`)) return "A2";
   return "A4";
 }
 

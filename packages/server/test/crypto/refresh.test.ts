@@ -89,6 +89,20 @@ describe("key refresh", () => {
     expect(ks.serving()).toBe(false);
   });
 
+  it("REQ-CRYPT-034: with the key file intact, requests that arrive between timer ticks never find the key service unavailable (BP-20 run4 item 7)", async () => {
+    // The refresh must happen before the 15-minute bound, not at it: a request that lands between the bound and the next 30-second tick would answer
+    // `unavailable` although the key provider is fine. Steps of 24 s keep the ticks off the 15-minute mark, as the real timer is.
+    const ks = await started();
+    const lapses: number[] = [];
+    for (let s = 24; s <= 3 * 3600; s += 24) {
+      clock.advanceMinutes(0.4);
+      if (!ks.serving()) lapses.push(s);
+      await ks.tick();
+    }
+    expect(lapses, "seconds after startup at which a request would have found the key service unavailable").toEqual([]);
+    expect(ks.serving()).toBe(true);
+  });
+
   it("a clock jump flips availability on the next request without waiting for the timer", async () => {
     const ks = await started();
     clock.advanceMinutes(16);

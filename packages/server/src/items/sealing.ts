@@ -206,25 +206,27 @@ function parseBody(plain: Buffer): ItemBody {
   return { title: o["title"], content: o["content"], label: o["label"] as string | null, external };
 }
 
-/** Unwraps the data key and opens the body of one sealed row. Every AAD value comes from the row, never from the keyring record (REQ-CRYPT-122). */
-async function openRow(row: SealedRow, keys: KeyService, ring: Pick<KeyringStore, "getDataKey" | "getPersonKey">): Promise<ItemBody> {
-  // The wrapping kind and every bound value come from this row (REQ-CRYPT-122). A status and scope type that no wrap fits is an integrity failure.
+type WrapRing = Pick<KeyringStore, "getDataKey" | "getPersonKey">;
+
+/**
+ * Selects and unwraps the data key of one sealed row. The wrapping kind and every AAD value come from the row, never from the keyring record
+ * (REQ-CRYPT-122); a wrap whose stored values do not match, or that was sealed with other values, does not authenticate.
+ */
+async function unwrapDek(row: SealedRow, keys: KeyService, ring: WrapRing): Promise<Buffer> {
+  // A status and scope type that no wrap fits is an integrity failure.
   const spec = wrapSpecOf(row);
   if (!spec) throw new IntegrityFailure("bad_state");
   const dk = await ring.getDataKey(row.dekId, spec.kind, spec.values);
   if (!dk) throw new IntegrityFailure("missing_data_key");
-  let dek: Buffer;
   try {
     if (spec.kind === "person") {
       const pkRec = await ring.getPersonKey(row.writerHandle, dk.keyRef);
       if (!pkRec) throw new IntegrityFailure("missing_person_key");
       const wrapAad = personWrapAad(row.orgId, row.id, row.dekId, dk.keyRef, spec.values, dk.aadLayout);
-      dek = open(deriveKey(unwrapPersonKey(keys, pkRec), info(personWrapLabel)), dk.wrapped, wrapAad, `person-wrap_${dk.keyRef}`);
-    } else {
-      const wrapAad = sharedWrapAad(row.orgId, row.id, row.dekId, dk.keyRef, row.scopeId, dk.aadLayout);
-      dek = open(keys.sharedKey(dk.keyRef), dk.wrapped, wrapAad, `shared_${dk.keyRef}`);
+      return open(deriveKey(unwrapPersonKey(keys, pkRec), info(personWrapLabel)), dk.wrapped, wrapAad, `person-wrap_${dk.keyRef}`);
     }
-    return parseBody(open(createSecretKey(dek), row.body, bodyAad(row.orgId, row.id, row.dekId), row.dekId));
+    const wrapAad = sharedWrapAad(row.orgId, row.id, row.dekId, dk.keyRef, row.scopeId, dk.aadLayout);
+    return open(keys.sharedKey(dk.keyRef), dk.wrapped, wrapAad, `shared_${dk.keyRef}`);
   } catch (e) {
     if (e instanceof CryptoError) throw new IntegrityFailure(e.reason);
     if (e instanceof UnknownLayout) throw new IntegrityFailure("unknown_layout");
@@ -232,24 +234,32 @@ async function openRow(row: SealedRow, keys: KeyService, ring: Pick<KeyringStore
   }
 }
 
-/**
- * Whether the stored wrap of this row's data key is the one the row's own values call for, with no decrypt: the wrapping kind and the bound values
- * (writer, scope, status class, target) come from the row and must equal what the wrap carries, and the wrap's layout must be one this code knows
- * (REQ-CRYPT-122). A row a database writer changed to look readable fails here, so a caller treats it as not visible. A keyring outage propagates.
- */
-export async function wrapMatchesRow(row: SealedRow, ring: Pick<KeyringStore, "getDataKey">): Promise<boolean> {
-  const spec = wrapSpecOf(row);
-  if (!spec) return false;
-  const dk = await ring.getDataKey(row.dekId, spec.kind, spec.values);
-  if (!dk) return false;
+/** Unwraps the data key and opens the body of one sealed row. */
+async function openRow(row: SealedRow, keys: KeyService, ring: WrapRing): Promise<ItemBody> {
+  const dek = await unwrapDek(row, keys, ring);
   try {
-    if (spec.kind === "person") personWrapAad(row.orgId, row.id, row.dekId, dk.keyRef, spec.values, dk.aadLayout);
-    else sharedWrapAad(row.orgId, row.id, row.dekId, dk.keyRef, row.scopeId, dk.aadLayout);
+    return parseBody(open(createSecretKey(dek), row.body, bodyAad(row.orgId, row.id, row.dekId), row.dekId));
   } catch (e) {
-    if (e instanceof UnknownLayout) return false;
+    if (e instanceof CryptoError) throw new IntegrityFailure(e.reason);
     throw e;
   }
-  return true;
+}
+
+export type WrapCheck = { ok: true } | { ok: false; reason: IntegrityReason };
+
+/**
+ * Whether the data key wrap of this row authenticates against the row's own values (REQ-CRYPT-122): the data key is unwrapped, the body is not
+ * opened. A row a database writer changed to look readable fails here even when the wrap's stored values were changed to match, because the AAD the
+ * wrap was sealed with still holds the old ones. The caller treats a failure as "not visible". A keyring or key service outage propagates.
+ */
+export async function wrapAuthenticates(row: SealedRow, keys: KeyService, ring: WrapRing): Promise<WrapCheck> {
+  try {
+    await unwrapDek(row, keys, ring);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof IntegrityFailure) return { ok: false, reason: e.reason };
+    throw e;
+  }
 }
 
 async function openOne(p: Permit, row: SealedRow, ctx: OpenContext): Promise<ItemBody> {

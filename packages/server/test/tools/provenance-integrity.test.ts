@@ -75,6 +75,22 @@ describe("wire provenance leaves out sources whose wrap does not match their row
     expect(tampered).toEqual({ cited: [keep], observed: [keep] });
   });
 
+  // TC-CRYPT-006 matching runs (run 6): the database writer changes the row AND the wrap's bound values to agree. The values match, but the wrap was
+  // sealed with the old ones in its AAD, so it does not authenticate (REQ-CRYPT-122): the source is left out like a hidden one.
+  it("omits a source whose row and wrap were changed together, because the wrap no longer authenticates", async () => {
+    const keep = await org("Keep");
+    const fin = () => e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "Finance only", content: "finance body" });
+    const hidden = await fin();
+    const genuine = await provenanceOf([keep, hidden]);
+    expect(genuine, "control: bob is not in G-fin, so the source is hidden").toEqual({ cited: [keep], observed: [keep] });
+    const moved = await fin();
+    await change("item", moved, { scopeId: e.w.scopes.org });
+    await change("keyring", moved, { scopeId: e.w.scopes.org });
+    const tampered = await provenanceOf([keep, moved]);
+    expect(tampered).toEqual({ cited: [keep], observed: [keep] });
+    expect(tampered).toEqual(genuine);
+  });
+
   it("an intact source stays listed after an unrelated version is tampered", async () => {
     const a = await org("A");
     const b = await org("B");

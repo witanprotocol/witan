@@ -14,7 +14,11 @@ describe("assurance level (REQ-PRIN-012)", () => {
     ["a pre-registered client with loopback-only redirects", c({}), "A3"],
     ["a metadata-document client with loopback-only redirects", c({ source: "cimd", host: "app.example" }), "A3"],
     ["a public metadata-document client with https redirects on its own host", c({ source: "cimd", host: "app.example", redirectUris: ["https://app.example/cb"] }), "A2"],
-    ["the same with one redirect on another host", c({ source: "cimd", host: "app.example", redirectUris: ["https://app.example/cb", "https://evil.example/cb"] }), "A4"],
+    // TC-POIS-006 run 6: the document's host includes its port, so the redirect is compared by origin, port and all.
+    ["a public metadata-document client whose host has a port, with https redirects on that origin", c({ source: "cimd", host: "app.example:8446", redirectUris: ["https://app.example:8446/cb"] }), "A2"],
+    ["the same with a redirect on the same host and another port", c({ source: "cimd", host: "app.example:8446", redirectUris: ["https://app.example:9000/cb"] }), "A4"],
+    ["the same with a redirect on the host without the port", c({ source: "cimd", host: "app.example:8446", redirectUris: ["https://app.example/cb"] }), "A4"],
+    ["the same with one redirect on another host",c({ source: "cimd", host: "app.example", redirectUris: ["https://app.example/cb", "https://evil.example/cb"] }), "A4"],
     ["a loopback redirect mixed with a remote one", c({ redirectUris: ["http://localhost:1/cb", "https://app.example/cb"] }), "A4"],
     ["a pre-registered public client with remote redirects (not in the table: weakest)", c({ redirectUris: ["https://app.example/cb"] }), "A4"],
     ["a client with no redirect URIs", c({ redirectUris: [] }), "A4"],

@@ -9,7 +9,7 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
-import { openScopeNames, wrapMatchesRow, type ItemBody, type OpenContext } from "../items/sealing.js";
+import { openScopeNames, wrapAuthenticates, type ItemBody, type OpenContext } from "../items/sealing.js";
 import { loadSealedRows, type VersionLinks, type VersionMeta } from "../items/store.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import type { Embedder } from "../search/embedder.js";
@@ -68,7 +68,16 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
   // bound values are compared with the row's own.
   const permitted = (await checkVersions(ctx, refs)).map((p) => p.id);
   const rows = await loadSealedRows(ctx.client, permitted);
-  const intact = await Promise.all(rows.map(async (r) => ((await wrapMatchesRow(r, d.ring)) ? r.id : null)));
+  // Once per version in this request (`permitted` has each ID once). A failure is reported as its class only, then the version counts as not visible.
+  const report = reporterOf(d);
+  const intact = await Promise.all(
+    rows.map(async (r) => {
+      const check = await wrapAuthenticates(r, d.keys, d.ring);
+      if (check.ok) return r.id;
+      await report(check.reason, r.dekId);
+      return null;
+    }),
+  );
   const visible = new Set(intact.filter((id): id is string => id !== null));
   const scopeIds = new Set<string>();
   for (const i of items) {
