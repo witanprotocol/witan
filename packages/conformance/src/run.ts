@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HttpAdapter, DEFAULT_CLIENT, type ServerAdapter } from "./adapter.js";
 import { authCases } from "./cases/auth.js";
+import { cryptCases } from "./cases/crypt.js";
 import { leakCases } from "./cases/leak.js";
 import { poisCases } from "./cases/pois.js";
 import { World } from "./cases/world.js";
@@ -64,5 +65,6 @@ const world = new World(adapter, () => {
 });
 leakCases(world);
 poisCases(world);
+cryptCases(world);
 
 authCases(get, getHarness);

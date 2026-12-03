@@ -95,6 +95,9 @@ export interface StoreDumps {
   readLog: Buffer;
   /** `pg_basebackup` of the cluster as an uncompressed tar (REQ-CRYPT-118 item 2). Only when asked for. */
   physical?: Buffer;
+  /** `pg_dump` of the prepared empty keyring and of the second deployment's keyring (TC-CRYPT-026 e and f). Only when asked for. */
+  emptyKeyring?: Buffer;
+  otherKeyring?: Buffer;
 }
 
 export type Tamper =
@@ -157,6 +160,7 @@ export interface ServerAdapter {
   keyLog(): Promise<unknown[]>;
   /** A plain-SQL dump of the server's database, for storage checks (TC-AUTH-012). */
   dbDump(): Promise<string>;
+  /** `GET /__test/inspect/:id` with an item ID or a version ID. */
   inspect(id: string): Promise<InspectResult>;
 
   // ---- Slice 2a seam (plan Task 9 routes). Every call carries the per-run credential in `x-witan-test-hook`. -------
@@ -191,8 +195,8 @@ export interface ServerAdapter {
   setSearchPageSize(n: number | null): Promise<void>;
   /** `POST /__test/read-log-window` `{seconds}` (204): W, never below 60 seconds. */
   setReadLogWindow(seconds: number): Promise<void>;
-  /** Raw dumps of the stores by the database's own tools, run by the adapter against the run's database container. */
-  dumps(opts?: { physical?: boolean }): Promise<StoreDumps>;
+  /** Raw dumps of the stores by the database's own tools, run by the adapter against the run's database container. `extraKeyrings` also dumps the databases `witan_keyring_empty` and `witan_keyring_other` the run script prepares. */
+  dumps(opts?: { physical?: boolean; extraKeyrings?: boolean }): Promise<StoreDumps>;
   /** `POST /__test/tamper` with the Tamper (204): changes storage bypassing the server. */
   tamper(t: Tamper): Promise<void>;
   /** Marks now, for `logs`. */
@@ -527,7 +531,7 @@ export class HttpAdapter implements ServerAdapter {
     if (!c) throw new Error(`${name} is not set (the conformance run script sets it)`);
     return c;
   }
-  async dumps(opts: { physical?: boolean } = {}): Promise<StoreDumps> {
+  async dumps(opts: { physical?: boolean; extraKeyrings?: boolean } = {}): Promise<StoreDumps> {
     const db = this.container("WITAN_CONFORMANCE_DB_CONTAINER");
     const exec = async (args: string[]): Promise<Buffer> => {
       const { stdout } = await run("docker", ["exec", db, ...args], { maxBuffer: 1024 * 1024 * 1024, encoding: "buffer" });
@@ -540,6 +544,10 @@ export class HttpAdapter implements ServerAdapter {
       projection: await dump("witan", "--schema=search"),
       readLog: await dump("witan", "--schema=readlog"),
     };
+    if (opts.extraKeyrings) {
+      out.emptyKeyring = await dump("witan_keyring_empty");
+      out.otherKeyring = await dump("witan_keyring_other");
+    }
     if (opts.physical) out.physical = await exec(["pg_basebackup", "-U", "witan", "-D", "-", "-Ft", "-X", "fetch", "-c", "fast"]);
     return out;
   }

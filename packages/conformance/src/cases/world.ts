@@ -88,7 +88,8 @@ export class World {
       const res = await this.call(r.as, r.agent as AgentName, "brain_remember", { title: r.title, content: r.content, ...(target ? { target_scope_id: target } : {}) });
       expect(res.isError, `fixture: ${r.key} was stored (${res.text})`).toBe(false);
       const item = (res.structured as { item: WireItem }).item;
-      this.items[r.key] = { itemId: item.id, versionId: item.id };
+      const version = (await a.inspect(item.id)).fields["version_id"];
+      this.items[r.key] = { itemId: item.id, versionId: typeof version === "string" ? version : item.id };
     }
     this.items = { ...this.items, ...(await a.seedItems(FIXTURE_SEAM_ITEMS, this.scopeIds, this.items)) };
   }
@@ -181,6 +182,34 @@ export class World {
       structured = undefined;
     }
     return { http: res.status, isError, structured, text: captured.body, captured };
+  }
+
+  /** The person handle (the token's `sub`, REQ-PRIN-003) of a fixture user. */
+  async handle(user: string): Promise<string> {
+    const claims = JSON.parse(Buffer.from((await this.token(user, "claude")).split(".")[1] as string, "base64url").toString()) as { sub: string };
+    return claims.sub;
+  }
+
+  /**
+   * A token for the context that outlives a clock jump of up to two hours: the signing hook (test build) signs the real
+   * token's header and claims again with a later `exp`. Used where the server's own tokens would expire during the case.
+   */
+  async longToken(user: string, agent: AgentName): Promise<string> {
+    const [h, c] = (await this.token(user, agent)).split(".");
+    const header = JSON.parse(Buffer.from(h as string, "base64url").toString()) as Record<string, unknown>;
+    const claims = JSON.parse(Buffer.from(c as string, "base64url").toString()) as { exp: number };
+    return this.adapter.signToken(header, { ...claims, exp: claims.exp + 7200 });
+  }
+
+  /**
+   * Makes every earlier read older than W: sets W to `seconds` (at least 60) and jumps the server clock forward two hours,
+   * which re-times and expires the read log, then sets the clock back. Cases that need "no observed sources yet" call it first.
+   */
+  async quiesceReads(seconds = 600): Promise<void> {
+    await this.adapter.setReadLogWindow(seconds);
+    await this.adapter.setClock(new Date(Date.now() + 2 * 3600_000));
+    await this.adapter.setClock(new Date());
+    this.forget();
   }
 
   /** The tool error code (`not_found`, `unavailable`, `invalid_input`, `invalid_state`) of an error result. */
