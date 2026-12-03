@@ -354,6 +354,7 @@ export function cryptCases(w: World): void {
             const after = await w.adapter.dumps({ extraKeyrings: true });
             expect(rowsOf(before.itemStore, SEALED).length, "control: the item store holds sealed rows").toBeGreaterThan(0);
             expect(rowsOf(after.itemStore, SEALED), "no sealed row of the item store changed").toBe(rowsOf(before.itemStore, SEALED));
+            if (run.keyring === "empty") expect(rowsOf(before.keyring, ORG_KEYS).length, "control: the org key pattern finds D3's own org key, so a table name mismatch fails here").toBeGreaterThan(0);
             if (run.keyring === "empty") expect(rowsOf(after.emptyKeyring as Buffer, ORG_KEYS), "the empty keyring still holds no org key (no new one was created)").toBe("");
             if (run.keyring === "other-deployment") {
               expect(rowsOf(before.otherKeyring as Buffer, NOT_LOG).length, "control: the second deployment's keyring was loaded").toBeGreaterThan(0);
