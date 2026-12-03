@@ -118,10 +118,13 @@ export function restorePauseCases(adapter: ServerAdapter, w: World): void {
         // No version was created while paused: alice sees her own private and pending versions, so the search finds Nb and nothing else.
         // The 8-hour clock jump makes the key service refresh before it serves again: the search may answer unavailable for a moment.
         let found = await as("brain_search", { query: marker });
-        for (let tries = 0; found.isError && tries < 15; tries++) {
+        let retries = 0;
+        for (; found.isError && retries < 15; retries++) {
           await new Promise((r) => setTimeout(r, 2000));
           found = await as("brain_search", { query: marker });
         }
+        // Reviewers read this line in the run output: 1 or 2 retries is one key refresh tick, 15 is an outage.
+        console.log(`TC-LEAK-080 (b) search retries after the clock jump: ${retries}`);
         expect(found.isError, `the search answers (${found.text.slice(0, 200)})`).toBe(false);
         expect(idsWithMarker(found, marker), "exactly Nb carries the marker").toEqual([itemIdOf(nb)]);
       } finally {

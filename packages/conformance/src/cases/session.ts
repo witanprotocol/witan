@@ -47,7 +47,6 @@ export function sessionCases(env: CaseEnv, reseed: () => Promise<void>): void {
     notBuilt("TC-AUTH-007", "Entra ID mode (Microsoft Graph), decision #105: the built-in directory has no Graph to be unreachable");
     notBuilt("TC-AUTH-008", "Entra ID mode (Microsoft Graph), decision #105: the built-in directory has no partial Graph answers");
     notBuilt("TC-AUTH-009", "Entra ID mode (the groups claim), decision #105: tokens carry no groups claim in built-in mode");
-    notBuilt("TC-AUTH-016", "not written in 2a: the consent page shows the client host, a case that reads the page is still to be built");
     notBuilt("TC-AUTH-022", "token exchange is a later version and not in the v0.1 gate");
     notBuilt("TC-AUTH-010 entra", "Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in");
   });

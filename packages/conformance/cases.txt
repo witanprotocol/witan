@@ -35,7 +35,6 @@ TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 d
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 disabled
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 entra [not built yet: Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in]
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 sessions revoked
-TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-016 [not built yet: not written in 2a: the consent page shows the client host, a case that reads the page is still to be built]
 TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-022 [not built yet: token exchange is a later version and not in the v0.1 gate]
 TC-AUTH TC-AUTH-012 refresh token rotation and reuse detection
 TC-AUTH TC-AUTH-012 storage TC-AUTH-012 refresh tokens, codes and session ids appear in the store only as hashes
@@ -68,6 +67,8 @@ TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (e) control: a client_id on the 
 TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (f) a same-origin 302 is refused and never followed
 TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 control: a valid document on the harness host proceeds to sign-in, then to consent
 TC-AUTH TC-AUTH-015 dynamic registration is off by default
+TC-AUTH TC-AUTH-016 humans see the real client host TC-AUTH-016 admin page [not built yet: the admin page is not built (slice 3); the consent page part is built]
+TC-AUTH TC-AUTH-016 humans see the real client host TC-AUTH-016 consent page: the document host and redirect host next to the name, a warning for loopy
 TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 /authorize refuses a request with no PKCE, plain, or no method
 TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 /token refuses a wrong, mis-sized or missing code_verifier
 TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 every authorization response carries iss, including an error response

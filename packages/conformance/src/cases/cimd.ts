@@ -3,7 +3,7 @@
 // TC-AUTH-014 (CIMD validation) and TC-AUTH-026 (loopback redirect port), through documents on the harness host.
 import { beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../adapter.js";
-import type { CaseEnv } from "./support.js";
+import { notBuilt, type CaseEnv } from "./support.js";
 
 const name = (envVar: string, fallback: string): string => process.env[envVar] ?? fallback;
 /** A name the server container resolves to a private address (run script: --add-host, nothing listens there). */
@@ -236,6 +236,33 @@ export function cimdCases(env: CaseEnv): void {
       const anon = await get().authorize("", { clientId: `${base}/doc`, redirectUri });
       expect(anon.res.headers.get("location") ?? "", "(j) control proceeds to sign-in").toContain("/signin");
     });
+  });
+
+  describe("TC-AUTH-016 humans see the real client host", () => {
+    it("TC-AUTH-016 consent page: the document host and redirect host next to the name, a warning for loopy", async () => {
+      // REQ-PRIN-013, REQ-SEC-006. A document named "Claude" on the harness host (another domain than the server's), and loopy.
+      const h = env.harness();
+      const claudeId = h.serverUrl("/claude16.json");
+      const redirectUri = new URL("/cb", claudeId).href;
+      h.serve("/claude16.json", json({ client_id: claudeId, client_name: "Claude", redirect_uris: [redirectUri], token_endpoint_auth_method: "none" }));
+      const loopyId = h.serverUrl("/loopy16.json");
+      h.serve("/loopy16.json", json({ client_id: loopyId, client_name: "loopy", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" }));
+      const cookie = await get().login("alice");
+      const claude = await get().authorize(cookie, { clientId: claudeId, redirectUri });
+      expect(claude.res.status, "Claude's consent page").toBe(200);
+      const page = await claude.res.text();
+      expect(page, "the client name").toContain("Claude");
+      expect(page, "the document host next to the name").toContain(new URL(claudeId).host);
+      expect(page, "the redirect host").toContain(new URL(redirectUri).host);
+      expect(page.toLowerCase(), "no warning for an A2 client").not.toMatch(/own computer|warning/);
+      const loopy = await get().authorize(cookie, { clientId: loopyId, redirectUri: "http://127.0.0.1/cb" });
+      expect(loopy.res.status, "loopy's consent page").toBe(200);
+      const loopyPage = await loopy.res.text();
+      expect(loopyPage, "the document host").toContain(new URL(loopyId).host);
+      expect(loopyPage, "the redirect host").toContain("127.0.0.1");
+      expect(loopyPage.toLowerCase(), "a warning for loopy").toMatch(/own computer|warning/);
+    });
+    notBuilt("TC-AUTH-016 admin page", "the admin page is not built (slice 3); the consent page part is built");
   });
 
   describe("TC-AUTH-026 loopback redirect port", () => {
