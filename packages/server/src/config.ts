@@ -95,7 +95,7 @@ function parseEmbedder(env: NodeJS.ProcessEnv): Config["embedder"] {
   if (env["WITAN_EMBEDDER_MODEL_DIR"]) throw new Error("WITAN_EMBEDDER_MODEL_DIR is set but WITAN_EMBEDDER is openai-compatible");
   const baseUrl = normaliseBaseUrl(required(env, "WITAN_EMBEDDER_BASE_URL"));
   const model = required(env, "WITAN_EMBEDDER_MODEL");
-  if ([...model].length > 200 || /[\u0000-\u001f]/.test(model)) throw new Error("WITAN_EMBEDDER_MODEL must be a model name of at most 200 characters");
+  if ([...model].length > 200 || [...model].some((c) => c.charCodeAt(0) < 32)) throw new Error("WITAN_EMBEDDER_MODEL must be a model name of at most 200 characters");
   return { provider, baseUrl, model, apiKeyFile: required(env, "WITAN_EMBEDDER_API_KEY_FILE") };
 }
 
