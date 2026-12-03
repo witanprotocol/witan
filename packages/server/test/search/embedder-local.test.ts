@@ -8,7 +8,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createLocalEmbedder, embedderFrom, loadLocalModel, poolAndNormalise, type LocalParts, type ModelManifest } from "../../src/search/local-embedder.js";
+import { createLocalEmbedder, disableRuntimeTelemetry, embedderFrom, loadLocalModel, poolAndNormalise, type LocalParts, type ModelManifest } from "../../src/search/local-embedder.js";
 
 // The local embedding provider (ruling #152, REQ-RET-011).
 const manifest = (over: Partial<ModelManifest> = {}): ModelManifest => ({
@@ -40,6 +40,31 @@ function stubParts(over: Partial<ModelManifest> = {}, log: Array<{ batch: number
   };
 }
 const make = (parts: LocalParts = stubParts()) => embedderFrom(async () => parts, (m) => `local:${m.id}@${m.revision.slice(0, 12)}`, "local:not-loaded");
+
+// The onnxruntime Linux binary carries a Microsoft telemetry client (OneCollector) that uploads whenever it finds a CA bundle. A governed brain must not
+// phone home, so the server switches it off before the runtime loads, whatever the environment held (found in the Task 8 image check).
+describe("the runtime's telemetry", () => {
+  const was = process.env["ORT_DISABLE_TELEMETRY"];
+  afterEach(() => {
+    if (was === undefined) delete process.env["ORT_DISABLE_TELEMETRY"];
+    else process.env["ORT_DISABLE_TELEMETRY"] = was;
+  });
+
+  it("is switched off by the server, over an unset, an empty and an operator-set value", () => {
+    for (const before of [undefined, "", "0", "false"]) {
+      if (before === undefined) delete process.env["ORT_DISABLE_TELEMETRY"];
+      else process.env["ORT_DISABLE_TELEMETRY"] = before;
+      disableRuntimeTelemetry();
+      expect(process.env["ORT_DISABLE_TELEMETRY"], String(before)).toBe("1");
+    }
+  });
+
+  it("is switched off before a model directory is read, so before the runtime loads", async () => {
+    process.env["ORT_DISABLE_TELEMETRY"] = "0";
+    await expect(loadLocalModel("/nonexistent-witan-model-dir")).rejects.toThrow(/no embedding model/);
+    expect(process.env["ORT_DISABLE_TELEMETRY"]).toBe("1");
+  });
+});
 
 describe("pooling", () => {
   it("averages over the real positions only and scales to unit length", () => {
@@ -248,6 +273,13 @@ describe.skipIf(!existsSync(join(MODEL_DIR, "witan-model.json")))("the real all-
     } finally {
       for (const s of spies) s.mockRestore();
     }
+  });
+
+  // Only the env value is asserted here. That the runtime is then silent on the network is proved by scripts/check-no-egress.sh (Cass T-1), nowhere else.
+  it("sets the telemetry switch before loading the runtime", async () => {
+    process.env["ORT_DISABLE_TELEMETRY"] = "0";
+    expect(await createLocalEmbedder(MODEL_DIR).healthy?.()).toBe(true);
+    expect(process.env["ORT_DISABLE_TELEMETRY"]).toBe("1");
   });
 
   it("embeds a text of a million characters (cut) and an empty text", async () => {

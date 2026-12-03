@@ -98,6 +98,27 @@ describe("decrypt and permit structure", () => {
     expect(importersOf("items/provenance.js", "snapshotForWrite")).toEqual(["items/write.ts"]);
   });
 
+  // Cass T-2: the runtime's own telemetry is switched off in process before the runtime loads (docs/embedding.md). That order holds only while the runtime
+  // is loaded in one place, lazily, after `disableRuntimeTelemetry()`; a static import elsewhere would load it first with every other test green.
+  it("only search/local-embedder.ts loads onnxruntime-node, only by a dynamic import after the telemetry switch, and nothing imports @huggingface/transformers", () => {
+    const names = (f: { text: string }, mod: string) => f.text.includes(mod);
+    expect(FILES.filter((f) => names(f, "onnxruntime-node")).map((f) => f.path)).toEqual(["search/local-embedder.ts"]);
+    const local = FILES.find((f) => f.path === "search/local-embedder.ts")?.text ?? "";
+    // Not a static import or export, not a require; the one load is `await import("onnxruntime-node")`.
+    expect(/(?:import|export)\s[^;]*?from\s+["']onnxruntime-node["']/.test(local)).toBe(false);
+    expect(/(?:^|[^.\w])import\s+["']onnxruntime-node["']/m.test(local)).toBe(false);
+    expect(/\brequire\(\s*["']onnxruntime-node["']/.test(local)).toBe(false);
+    expect([...local.matchAll(/\bimport\(\s*["']onnxruntime-node["']\s*\)/g)]).toHaveLength(1);
+    // It is loaded by `loadLocalModel`, whose first statement is the switch.
+    const body = local.slice(local.indexOf("export async function loadLocalModel"));
+    expect(body.indexOf("disableRuntimeTelemetry()")).toBeGreaterThan(-1);
+    expect(body.indexOf("disableRuntimeTelemetry()")).toBeLessThan(body.indexOf('import("onnxruntime-node")'));
+    expect(FILES.filter((f) => names(f, "@huggingface/transformers")).map((f) => f.path)).toEqual([]);
+    // The scan sees the forms it forbids.
+    expect(/(?:import|export)\s[^;]*?from\s+["']onnxruntime-node["']/.test('import * as ort from "onnxruntime-node";')).toBe(true);
+    expect(/\brequire\(\s*["']onnxruntime-node["']/.test('const o = require("onnxruntime-node")')).toBe(true);
+  });
+
   it("only items/write.ts inserts an item version: no other module can store one for a caller, and there is no publish path (ruling #124)", () => {
     expect(importersOf("items/store.js", "insertVersion")).toEqual(["items/write.ts"]);
     for (const f of FILES.filter((x) => !x.path.startsWith("test-seam/"))) {

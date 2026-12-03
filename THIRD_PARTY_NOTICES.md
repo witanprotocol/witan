@@ -1,0 +1,51 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+<!-- Copyright 2026 The Witan Authors -->
+# Third-party notices
+
+The Witan reference server container image includes the components below in addition to the dependencies listed in `pnpm-lock.yaml`. Their licence texts are kept in `deploy/third-party/` in this repository and are copied unchanged into the image at `/opt/witan/licenses/`.
+
+Status: this file covers the local embedder (ruling #152) and is pending the open source compliance review. The release image check lists the embedder as pending until that review clears it.
+
+## Embedding model: all-MiniLM-L6-v2
+
+- Used by the local embedder (`WITAN_EMBEDDER=local`, the default) to turn text into vectors for search.
+- Created by the sentence-transformers authors. Model repository: <https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2>, taken at revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`. The model card at that revision declares the licence `apache-2.0`.
+- Files used: `onnx/model.onnx` (SHA-256 `6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452`) and `tokenizer.json` (SHA-256 `be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037`). They are fetched at image build, checked against these digests, and never changed by Witan.
+- Licence: Apache License, Version 2.0. The full text is in `deploy/third-party/tokenizers/LICENSE` (the same standard text, unchanged). The model repository at that revision has no separate LICENSE or NOTICE file.
+
+## ONNX Runtime (onnxruntime-node 1.31.1)
+
+- Runs the embedding model on the CPU. Its Linux build contains a telemetry client that Witan switches off and checks every release for; see `docs/embedding.md`.
+- Copyright (c) Microsoft Corporation. Source: <https://github.com/microsoft/onnxruntime>, tag `v1.31.1`.
+- Licence: MIT. Microsoft's notices for the material it includes from third parties are in `deploy/third-party/onnxruntime/ThirdPartyNotices.txt` (unchanged, copied from the tag; it contains a character the Witan writing rules would not use, kept as published).
+- The image installs `onnxruntime-node` with `--onnxruntime-node-install=skip` and carries only the CPU binary. It carries no CUDA, TensorRT or DirectML provider files.
+
+```text
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## @huggingface/tokenizers (0.2.0)
+
+- Turns text into word pieces for the embedding model.
+- Source: the npm package `@huggingface/tokenizers` at version 0.2.0, licence field `Apache-2.0`.
+- Licence: Apache License, Version 2.0. The full text, copied unchanged from the package, is in `deploy/third-party/tokenizers/LICENSE`. The package ships no NOTICE file.

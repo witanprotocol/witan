@@ -6,10 +6,12 @@ import { OffsetClock } from "../clock.js";
 import pg from "pg";
 import { createPool } from "../db/pool.js";
 import { createKeyringOwner } from "../keyring/store.js";
+import { disableRuntimeTelemetry } from "../search/local-embedder.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
 import { registerTestSeam } from "./index.js";
 
 async function main(): Promise<void> {
+  disableRuntimeTelemetry(); // as in src/index.ts: the embedding runtime's telemetry is off before anything can load it
   const env = process.env;
   const clock = new OffsetClock();
   // The harness host and its per-run CA come together or not at all (REQ-SEC-068 items 2 and 3).

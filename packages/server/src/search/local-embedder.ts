@@ -142,8 +142,17 @@ export function embedderFrom(load: () => Promise<LocalParts>, modelIdOf: (m: Mod
   };
 }
 
+/**
+ * The onnxruntime Linux binary carries a Microsoft telemetry client (OneCollector) that uploads when it finds a CA bundle. This server never sends
+ * telemetry, so the runtime's own switch is forced on, over whatever the environment held, before the runtime loads.
+ */
+export function disableRuntimeTelemetry(): void {
+  process.env["ORT_DISABLE_TELEMETRY"] = "1";
+}
+
 /** Reads and checks the model directory, then loads the tokenizer and the inference session. Throws a message without file contents. */
 export async function loadLocalModel(dir: string): Promise<LocalParts> {
+  disableRuntimeTelemetry();
   const root = resolve(dir);
   let raw: unknown;
   try {
