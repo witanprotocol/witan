@@ -45,7 +45,7 @@ export interface SourceRef {
  */
 export interface InspectResult {
   found: boolean;
-  /** Class M fields of the version: version id, item id, scope id, status, target scope id, writer handle, agent client id, agent_written, trust_level, version number, supersedes, approver handle. */
+  /** Class M fields of the version, under these keys: `version_id`, `item_id`, `scope_id`, `status`, `target_scope_id`, `writer_handle`, `agent_client_id`, `agent_written`, `trust_level`, `version_number`, `supersedes`, `approver_handle`. */
   fields: Record<string, string | number | boolean | null>;
   stores: {
     item_row: boolean;

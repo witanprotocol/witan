@@ -4,6 +4,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HttpAdapter, DEFAULT_CLIENT, type ServerAdapter } from "./adapter.js";
 import { authCases } from "./cases/auth.js";
+import { leakCases } from "./cases/leak.js";
+import { poisCases } from "./cases/pois.js";
+import { World } from "./cases/world.js";
 import { FIXTURE_DIRECTORY } from "./fixture.js";
 import { startHarnessFromEnv, type HarnessListener } from "./harness.js";
 
@@ -51,5 +54,15 @@ describe("adapter smoke (slice 1)", () => {
     expect(((await res.json()) as { result: { tools: unknown[] } }).result.tools).toEqual([]);
   });
 });
+
+// Item cases first: authCases reseeds the directory over and over, and the item fixture (written by the fixture's
+// people) must be built and used before that. One world, built once, shared by the item case files.
+const world = new World(adapter, () => {
+  const h = getHarness();
+  if (!h) throw new Error("the item cases need the harness listener; run through scripts/conformance-run.sh");
+  return h;
+});
+leakCases(world);
+poisCases(world);
 
 authCases(get, getHarness);

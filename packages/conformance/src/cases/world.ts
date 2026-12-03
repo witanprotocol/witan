@@ -6,7 +6,7 @@
 import { expect } from "vitest";
 import { capture, nxEq, type Captured } from "../assertions.js";
 import type { ScopeIds, SeededItem, ServerAdapter, TestClient } from "../adapter.js";
-import { FIXTURE_AGENT_GRANTS, FIXTURE_DIRECTORY, FIXTURE_REMEMBERED, FIXTURE_SCOPES, FIXTURE_SEAM_ITEMS, canary, type SeamItem } from "../fixture.js";
+import { FIXTURE_AGENT_GRANTS, FIXTURE_DIRECTORY, FIXTURE_REMEMBERED, FIXTURE_SCOPES, FIXTURE_SEAM_ITEMS, canary, type DirectoryFixture, type FixtureScope, type SeamItem } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
 
 export type AgentName = "claude" | "newbie" | "chatgpt" | "loopy";
@@ -46,6 +46,8 @@ export class World {
   constructor(
     readonly adapter: ServerAdapter,
     private readonly harness: () => HarnessListener,
+    /** The directory the deployment is seeded with: the base fixture, or (D5) the base fixture plus G-nn. */
+    private readonly directory: DirectoryFixture = FIXTURE_DIRECTORY,
   ) {}
 
   /** The agent's client, registered on first use: a harness-hosted CIMD document, public client, HTTPS redirect. */
@@ -74,10 +76,10 @@ export class World {
 
   private async build(): Promise<void> {
     const a = this.adapter;
-    await a.seedDirectory(FIXTURE_DIRECTORY);
+    await a.seedDirectory(this.directory);
     // Real sign-ins create the agents rows (status `new`); only then can the seam approve and grant.
     for (const agent of ["claude", "newbie"] as const) await a.signIn("alice", this.client(agent));
-    const privates = FIXTURE_DIRECTORY.users.map((u) => ({ label: `private:${u.username}`, kind: "private" as const, groups: [], stewards: [], owner: u.username }));
+    const privates = this.directory.users.map((u) => ({ label: `private:${u.username}`, kind: "private" as const, groups: [], stewards: [], owner: u.username }));
     this.scopeIds = await a.seedScopes([...FIXTURE_SCOPES, ...privates]);
     await a.setAgentStatus(this.client("claude").clientId, "approved");
     for (const g of FIXTURE_AGENT_GRANTS["claude"] ?? []) await a.addGrant(this.client("claude").clientId, this.resolveGrant(g));
@@ -98,6 +100,11 @@ export class World {
     scopeId?: string;
   } {
     return { selector: g.selector, actions: g.actions as never[], effect: g.effect, ...(g.scope ? { scopeId: this.scope(g.scope) } : {}) };
+  }
+
+  /** Adds scopes after the base fixture (the S-nn extension on D5). */
+  async extendScopes(scopes: FixtureScope[]): Promise<void> {
+    this.scopeIds = { ...this.scopeIds, ...(await this.adapter.seedScopes(scopes)) };
   }
 
   /** Seeds extra items (the S-nn extension, TC-LEAK-012). */
