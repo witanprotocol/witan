@@ -16,6 +16,7 @@ export interface InspectDeps {
 interface VersionRow {
   id: string;
   item_id: string;
+  org_id: string;
   scope_id: string;
   status: string;
   target_scope_id: string | null;
@@ -36,7 +37,7 @@ export function registerInspect(app: FastifyInstance, d: InspectDeps): void {
     const id = (req.params as { id: string }).id;
     const row = (
       await pool.query<VersionRow>(
-        `select id, item_id, scope_id, status, target_scope_id, writer_handle, agent_client_id, agent_written, trust_level, version_number, supersedes, approver_handle, dek_id, body
+        `select id, item_id, org_id, scope_id, status, target_scope_id, writer_handle, agent_client_id, agent_written, trust_level, version_number, supersedes, approver_handle, dek_id, body
            from item_versions where id = $1 or item_id = $1 order by created_at desc limit 1`,
         [id],
       )
@@ -77,6 +78,7 @@ export function registerInspect(app: FastifyInstance, d: InspectDeps): void {
         ? {
             version_id: row.id,
             item_id: row.item_id,
+            org_id: row.org_id,
             scope_id: row.scope_id,
             status: row.status,
             target_scope_id: row.target_scope_id,

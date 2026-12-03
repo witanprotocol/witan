@@ -238,7 +238,7 @@ describe("test seam: seeding", () => {
       const byVersion = await get(v.version_id);
       expect(byVersion.found).toBe(true);
       expect(byVersion.fields).toEqual({
-        version_id: v.version_id, item_id: v.item_id, scope_id: fin, status: "published", target_scope_id: null, writer_handle: await handleOf("alice"), agent_client_id: null,
+        version_id: v.version_id, item_id: v.item_id, org_id: orgId, scope_id: fin, status: "published", target_scope_id: null, writer_handle: await handleOf("alice"), agent_client_id: null,
         agent_written: false, trust_level: "reviewed", version_number: 1, supersedes: null, approver_handle: await handleOf("carol"),
       });
       expect(byVersion.stores).toEqual({ item_row: true, ciphertext: true, data_key: true, projection_row: true, embedding: true, keyword_index: true, read_log_entries: 0 });
