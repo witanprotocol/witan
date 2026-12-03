@@ -16,6 +16,9 @@ import { retimeReadLog } from "./clock-jump.js";
 import type { Signer } from "../oauth/signer.js";
 import { registerSignHook, seamAllowed } from "./sign-hook.js";
 import { registerTamper } from "./tamper.js";
+import { groupId, personOf, type Q } from "./lookup.js";
+import { registerSeeding } from "./seed.js";
+import type { Embedder } from "../search/embedder.js";
 
 export class SeamRefused extends Error {}
 
@@ -53,17 +56,6 @@ function parseSeed(b: unknown): SeedBody | null {
   return okGroups && o.users.every(validUser) ? (o as SeedBody) : null;
 }
 
-type Q = Pick<Pool, "query">;
-const personOf = async (db: Q, username: string): Promise<{ id: string; handle: string } | undefined> =>
-  (
-    await db.query<{ id: string; handle: string }>(
-      "select p.id, p.person_handle as handle from users u join persons p on p.id = u.person_id where lower(u.username) = lower($1)",
-      [username],
-    )
-  ).rows[0];
-const groupId = async (db: Q, name: string): Promise<string | undefined> =>
-  (await db.query<{ id: string }>("select id from groups where name = $1", [name])).rows[0]?.id;
-
 async function insertUser(db: Q, u: SeedUser, hash: string, groupIds: (name: string) => Promise<string | undefined>): Promise<void> {
   const p = await db.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [newPersonHandle()]);
   const personId = p.rows[0]?.id;
@@ -82,7 +74,18 @@ async function insertUser(db: Q, u: SeedUser, hash: string, groupIds: (name: str
 
 export function registerTestSeam(
   app: FastifyInstance,
-  deps: { pool: Pool; clock: OffsetClock; env: string | undefined; sessions: Sessions; signer: Signer; ring: KeyringStore; keys?: KeyService; hookToken?: string; keyringPool?: Pool },
+  deps: {
+    pool: Pool;
+    clock: OffsetClock;
+    env: string | undefined;
+    sessions: Sessions;
+    signer: Signer;
+    ring: KeyringStore;
+    keys?: KeyService;
+    embedder?: Embedder;
+    hookToken?: string;
+    keyringPool?: Pool;
+  },
 ): void {
   if (deps.env !== "test") throw new SeamRefused("the test seam starts only with WITAN_ENV=test");
   const { pool, clock, sessions } = deps;
@@ -108,6 +111,7 @@ export function registerTestSeam(
   });
   registerSignHook(app, { signer: deps.signer, ring: deps.ring, clock, hookToken: deps.hookToken });
   registerTamper(app, { pool, keyring: deps.keyringPool });
+  if (deps.keys && deps.embedder) registerSeeding(app, { pool, keys: deps.keys, ring: deps.ring, embedder: deps.embedder, clock });
 
   // Replaces the whole directory (and everything that hangs off it). The built-in directory has flat
   // groups in slice 1, so a group with `parent` is refused until nested groups exist.
