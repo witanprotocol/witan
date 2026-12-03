@@ -10,17 +10,24 @@ acquire_lock conformance
 trap release_lock EXIT
 PG_IMAGE="$(sed -n 's/^ *image: \(pgvector\/pgvector:[^ ]*\)$/\1/p' deploy/compose/compose.yaml)" # the single pin Dependabot tracks
 
-IMG=witan-conformance
-NET=witan-conformance-net
+# CONFORMANCE_PREFIX renames every container, network and image (a second checkout can run beside the first only if the host lock allows it).
+P="${CONFORMANCE_PREFIX:-witan-conformance}"
+IMG="$P"
+NET="$P-net"
 # D4 and its database live on their own network: both databases are reached as `db` (TC-AUTH-033).
-NET2=witan-conformance-net2
-PG=witan-conformance-db
-APP=witan-conformance-app
+NET2="$P-net2"
+PG="$P-db"
+APP="$P-app"
 PORT="${CONFORMANCE_PORT:-3100}"
 # A second, fresh deployment (its own database), for TC-AUTH-033 (two deployments differ).
-PG2=witan-conformance-db2
-APP2=witan-conformance-app2
+PG2="$P-db2"
+APP2="$P-app2"
 PORT2="$((PORT + 10))"
+# D5 (its own database and adapter URL): the only deployment the S-nn extension is ever seeded on (TC-LEAK-012, 013, 076, 077).
+PG5="$P-db5"
+APP5="$P-app5"
+NET5="$P-net5"
+PORT5="$((PORT + 30))"
 
 # The harness host: a name the server container resolves to this machine. The harness listener (started by the
 # run) is the one host the test build exempts from the SSRF guard; its CA is per run and trusted only for it.
@@ -30,18 +37,21 @@ ALIAS_NAME="alias.conformance.test"
 PRIVATE_NAME="internal.conformance.test"
 # TC-AUTH-014 (e): a peer host on an address the SSRF guard permits (TEST-NET-2), counting connections made to it.
 # (The release image check uses TEST-NET-3, so the two never share a subnet.)
-PEER=witan-conformance-peer
-PUBNET=witan-conformance-pub
+PEER="$P-peer"
+PUBNET="$P-pub"
 PEER_IP=198.51.100.10
 PEER_NAME="peer.conformance.test"
 PEER_PORT=8444
 PEER_STATS_PORT="$((PORT + 20))"
 HARNESS_DIR=""
 HOOK_TOKEN="$(openssl rand -hex 24)"
+# Key files (REQ-CRYPT-119): one per deployment, so a key file of another deployment is a real foreign file (TC-CRYPT-026).
+# `live/` is the directory the main deployment (D3) mounts at /run/secrets; scripts/conformance-restart.sh swaps its content.
+mkkey() { printf 'witan-local-kek-v1 %s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$1"; chmod 0444 "$1"; }
 
 cleanup() {
-  docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$PEER" >/dev/null 2>&1 || true
-  docker network rm "$NET" "$NET2" "$PUBNET" >/dev/null 2>&1 || true
+  docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$PEER" >/dev/null 2>&1 || true
+  docker network rm "$NET" "$NET2" "$NET5" "$PUBNET" >/dev/null 2>&1 || true
   [ -z "$HARNESS_DIR" ] || rm -rf "$HARNESS_DIR"
 }
 on_exit() {
@@ -51,6 +61,13 @@ on_exit() {
 trap on_exit EXIT
 cleanup
 HARNESS_DIR="$(mktemp -d)"
+KEY_DIR="$HARNESS_DIR/keys"
+mkdir -p "$KEY_DIR/live"
+mkkey "$KEY_DIR/own.key"
+mkkey "$KEY_DIR/d2.key"
+mkkey "$KEY_DIR/d5.key"
+cp "$KEY_DIR/own.key" "$KEY_DIR/live/witan_kek"
+chmod a+rx "$KEY_DIR" "$KEY_DIR/live"
 # The harness leaf also names the peer: the peer serves TLS with it, a certificate signed by the harness CA for a host
 # other than the harness host (TC-AUTH-014 (c3)). The server must not trust the CA for that host.
 bash scripts/harness-ca.sh "$HARNESS_HOST" "$HARNESS_DIR" "$ALIAS_NAME" "$PEER_NAME"
@@ -79,7 +96,22 @@ done
 # same public origin: nothing in the configuration tells them apart. D4 uses the same configured public origin as D3 (it is reached on another host port); the script is also what the
 # TC-AUTH-033 case calls to recreate D4 with one environment value changed.
 export NAME="$APP2" IMG DEP_NET="$NET2" DB_HOST=db HOST_PORT="$PORT2" PUBLIC_URL="http://localhost:$PORT" HOOK_TOKEN
+export KEY_FILE_HOST="$KEY_DIR/d2.key" KEYRING_URL="postgres://witan:conf@db:5432/witan_keyring"
+docker exec "$PG2" createdb -U witan witan_keyring
 bash scripts/conformance-deployment.sh
+
+# D5: its own network, database, port and key file; only src/run-d5.ts touches it.
+docker network create "$NET5" >/dev/null
+docker run -d --name "$PG5" --network "$NET5" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
+  "$PG_IMAGE" >/dev/null
+for _ in $(seq 1 30); do
+  if docker exec "$PG5" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$PG5" createdb -U witan witan_keyring
+# D5 fetches client documents from its own harness listener (src/run-d5.ts), so it trusts the harness CA for that one host like D3.
+NAME="$APP5" DEP_NET="$NET5" HOST_PORT="$PORT5" PUBLIC_URL="http://localhost:$PORT5" KEY_FILE_HOST="$KEY_DIR/d5.key" bash scripts/conformance-deployment.sh \
+  --add-host "$HARNESS_HOST:host-gateway" -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")"
 
 docker run -d --name "$PEER" --network "$PUBNET" --ip "$PEER_IP" -p "127.0.0.1:$PEER_STATS_PORT:8445" \
   -v "$PWD/scripts/conformance-peer.mjs:/peer.mjs:ro" -v "$HARNESS_DIR/leaf.pem:/peer-cert.pem:ro" -v "$HARNESS_DIR/leaf.key:/peer-key.pem:ro" \
@@ -87,6 +119,9 @@ docker run -d --name "$PEER" --network "$PUBNET" --ip "$PEER_IP" -p "127.0.0.1:$
 
 # D3 is created by a script so the TC-AUTH-033 case can recreate it with one changed value.
 export D3_NAME="$APP" D3_NET="$NET" PORT ALIAS_NAME PRIVATE_NAME PEER_NAME PEER_IP HARNESS_HOST HARNESS_DIR PUBNET
+# D3 mounts the live key directory and reads its keyring from `witan_keyring` (scripts/conformance-restart.sh swaps both).
+export D3_KEY_DIR="$KEY_DIR/live" D3_KEYRING_URL="postgres://witan:conf@db:5432/witan_keyring"
+for db in witan_keyring witan_keyring_empty witan_keyring_other; do docker exec "$PG" createdb -U witan "$db"; done
 bash scripts/conformance-app.sh
 
 up=0
@@ -109,6 +144,16 @@ if [ "$up2" != 1 ]; then
   echo "second deployment did not become healthy" >&2
   exit 1
 fi
+up5=0
+for _ in $(seq 1 40); do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT5/healthz")" = "200" ]; then up5=1; break; fi
+  sleep 2
+done
+if [ "$up5" != 1 ]; then
+  docker logs "$APP5" >&2
+  echo "the D5 deployment did not become healthy" >&2
+  exit 1
+fi
 
 HARNESS_ADDR="$(docker exec "$APP" getent hosts "$HARNESS_HOST" | awk '{print $1; exit}')"
 case "$HARNESS_ADDR" in *[!0-9.]*|"") echo "could not resolve $HARNESS_HOST inside the app container (IPv4 needed): '$HARNESS_ADDR'" >&2; exit 1 ;; esac
@@ -116,6 +161,11 @@ case "$HARNESS_ADDR" in *[!0-9.]*|"") echo "could not resolve $HARNESS_HOST insi
 WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_HARNESS_ADDR="$HARNESS_ADDR" \
   WITAN_CONFORMANCE_URL_D2="http://localhost:$PORT2" \
+  WITAN_CONFORMANCE_URL_D5="http://localhost:$PORT5" \
+  WITAN_CONFORMANCE_KEK_FILE="$KEY_DIR/own.key" \
+  WITAN_CONFORMANCE_KEK_FILE_FOREIGN="$KEY_DIR/d2.key" \
+  WITAN_CONFORMANCE_KEY_DIR="$KEY_DIR" \
+  WITAN_CONFORMANCE_D2_DB_CONTAINER="$PG2" \
   WITAN_CONFORMANCE_APP_CONTAINER="$APP" \
   WITAN_CONFORMANCE_D4_CONTAINER="$APP2" \
   WITAN_CONFORMANCE_DB_CONTAINER="$PG" \
