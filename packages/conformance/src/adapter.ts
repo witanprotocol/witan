@@ -441,25 +441,127 @@ export class HttpAdapter implements ServerAdapter {
     return { tokens: (await tok.json()) as Tokens, cookie };
   }
 
-  // The slice 2a seam methods are implemented in Task 10 Step 2 (the wire contract is on the interface).
-  private later(name: string): never {
-    throw new NotYetImplemented(`${name}: implemented in Task 10 Step 2`);
+  private async json<T>(path: string, method: string, body?: unknown, expect = 200): Promise<T> {
+    const res = await this.seam(path, method, body);
+    if (res.status !== expect) throw new Error(`${method} ${path} failed: ${String(res.status)}`);
+    return expect === 204 ? (undefined as T) : ((await res.json()) as T);
   }
-  inspect(_id: string): Promise<InspectResult> { return this.later("inspect"); }
-  seedScopes(_s: FixtureScope[]): Promise<ScopeIds> { return this.later("seedScopes"); }
-  unmapGroup(_s: string, _g: string): Promise<void> { return this.later("unmapGroup"); }
-  setAgentStatus(_c: string, _s: AgentStatus): Promise<void> { return this.later("setAgentStatus"); }
-  addGrant(_c: string, _g: Omit<FixtureGrant, "scope"> & { scopeId?: string }): Promise<string> { return this.later("addGrant"); }
-  removeGrant(_c: string, _g: string): Promise<void> { return this.later("removeGrant"); }
-  seedItems(_i: SeamItem[], _s: ScopeIds, _p?: Record<string, SeededItem>): Promise<Record<string, SeededItem>> { return this.later("seedItems"); }
-  fault(_f: Fault): Promise<void> { return this.later("fault"); }
-  clearFaults(): Promise<void> { return this.later("clearFaults"); }
-  setSearchPageSize(_n: number | null): Promise<void> { return this.later("setSearchPageSize"); }
-  setReadLogWindow(_s: number): Promise<void> { return this.later("setReadLogWindow"); }
-  dumps(_o?: { physical?: boolean }): Promise<StoreDumps> { return this.later("dumps"); }
-  tamper(_t: Tamper): Promise<void> { return this.later("tamper"); }
-  markLogs(): Promise<LogMark> { return this.later("markLogs"); }
-  logs(_m: LogMark): Promise<ServerLogs> { return this.later("logs"); }
-  restart(_o: RestartOptions): Promise<RestartResult> { return this.later("restart"); }
-  restartClean(): Promise<void> { return this.later("restartClean"); }
+
+  async inspect(id: string): Promise<InspectResult> {
+    return this.json<InspectResult>(`/__test/inspect/${encodeURIComponent(id)}`, "GET");
+  }
+
+  async seedScopes(scopes: FixtureScope[]): Promise<ScopeIds> {
+    const ids: ScopeIds = {};
+    for (const s of scopes) {
+      const { id } = await this.json<{ id: string }>("/__test/scopes", "POST", { name: s.label, kind: s.kind, groups: s.groups, ...(s.owner ? { owner: s.owner } : {}) });
+      ids[s.label] = id;
+      for (const username of s.stewards) await this.json("/__test/stewards", "POST", { scope_id: id, username }, 204);
+    }
+    return ids;
+  }
+  unmapGroup(scopeId: string, group: string): Promise<void> {
+    return this.json(`/__test/scopes/${encodeURIComponent(scopeId)}/groups/${encodeURIComponent(group)}`, "DELETE", undefined, 204);
+  }
+  setAgentStatus(clientId: string, status: AgentStatus): Promise<void> {
+    return this.json("/__test/agents", "POST", { client_id: clientId, status }, 204);
+  }
+  async addGrant(clientId: string, g: Omit<FixtureGrant, "scope"> & { scopeId?: string }): Promise<string> {
+    const { id } = await this.json<{ id: string }>(`/__test/agents/${encodeURIComponent(clientId)}/grants`, "POST", {
+      selector: g.selector,
+      ...(g.scopeId ? { scope_id: g.scopeId } : {}),
+      actions: g.actions,
+      effect: g.effect,
+    });
+    return id;
+  }
+  removeGrant(clientId: string, grantId: string): Promise<void> {
+    return this.json(`/__test/agents/${encodeURIComponent(clientId)}/grants/${encodeURIComponent(grantId)}`, "DELETE", undefined, 204);
+  }
+  async seedItems(items: SeamItem[], scopeIds: ScopeIds, prior: Record<string, SeededItem> = {}): Promise<Record<string, SeededItem>> {
+    const out: Record<string, SeededItem> = {};
+    for (const i of items) {
+      const scope = scopeIds[i.scope];
+      if (!scope) throw new Error(`seedItems: unknown scope ${i.scope}`);
+      const sources = (i.sources ?? []).map((k) => (out[k] ?? prior[k])?.versionId ?? "");
+      if (sources.includes("")) throw new Error(`seedItems: ${i.key} cites a source that is not seeded yet`);
+      const r = await this.json<{ item_id: string; version_id: string }>("/__test/items", "POST", {
+        scope_id: scope,
+        status: i.status,
+        writer: i.writer,
+        approver: i.approver,
+        title: i.title,
+        content: i.content,
+        ...(sources.length ? { sources } : {}),
+      });
+      out[i.key] = { itemId: r.item_id, versionId: r.version_id };
+    }
+    return out;
+  }
+  fault(f: Fault): Promise<void> {
+    return this.json("/__test/faults", "POST", f, 204);
+  }
+  clearFaults(): Promise<void> {
+    return this.json("/__test/faults", "DELETE", undefined, 204);
+  }
+  setSearchPageSize(n: number | null): Promise<void> {
+    return this.json("/__test/faults", "POST", { setting: "resource_search_page_size", value: n }, 204);
+  }
+  setReadLogWindow(seconds: number): Promise<void> {
+    return this.json("/__test/read-log-window", "POST", { seconds }, 204);
+  }
+  tamper(t: Tamper): Promise<void> {
+    return this.json("/__test/tamper", "POST", t, 204);
+  }
+
+  /** The database container of the run, and the server container. Set by scripts/conformance-run.sh. */
+  private container(name: "WITAN_CONFORMANCE_DB_CONTAINER" | "WITAN_CONFORMANCE_APP_CONTAINER"): string {
+    const c = process.env[name];
+    if (!c) throw new Error(`${name} is not set (the conformance run script sets it)`);
+    return c;
+  }
+  async dumps(opts: { physical?: boolean } = {}): Promise<StoreDumps> {
+    const db = this.container("WITAN_CONFORMANCE_DB_CONTAINER");
+    const exec = async (args: string[]): Promise<Buffer> => {
+      const { stdout } = await run("docker", ["exec", db, ...args], { maxBuffer: 1024 * 1024 * 1024, encoding: "buffer" });
+      return stdout;
+    };
+    const dump = (database: string, ...extra: string[]): Promise<Buffer> => exec(["pg_dump", "-U", "witan", "-d", database, "--inserts", ...extra]);
+    const out: StoreDumps = {
+      itemStore: await dump("witan", "--exclude-schema=search", "--exclude-schema=readlog"),
+      keyring: await dump("witan_keyring"),
+      projection: await dump("witan", "--schema=search"),
+      readLog: await dump("witan", "--schema=readlog"),
+    };
+    if (opts.physical) out.physical = await exec(["pg_basebackup", "-U", "witan", "-D", "-", "-Ft", "-X", "fetch", "-c", "fast"]);
+    return out;
+  }
+  async markLogs(): Promise<LogMark> {
+    return new Date().toISOString();
+  }
+  async logs(since: LogMark): Promise<ServerLogs> {
+    const read = async (container: string): Promise<string> => {
+      const { stdout, stderr } = await run("docker", ["logs", "--since", since, container], { maxBuffer: 256 * 1024 * 1024 });
+      return `${stdout}${stderr}`;
+    };
+    return { server: await read(this.container("WITAN_CONFORMANCE_APP_CONTAINER")), database: await read(this.container("WITAN_CONFORMANCE_DB_CONTAINER")) };
+  }
+  /** Process control is done by scripts/conformance-restart.sh, which owns the containers, the key file and the keyring state. */
+  async restart(o: RestartOptions): Promise<RestartResult> {
+    const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
+    if (!root) throw new Error("restart needs WITAN_CONFORMANCE_REPO_ROOT (the conformance run script sets it)");
+    const args = "kill" in o ? ["kill"] : ["start", o.keyFile ?? "correct", o.keyring ?? "correct"];
+    try {
+      const { stdout } = await run("bash", [`${root}/scripts/conformance-restart.sh`, ...args], { maxBuffer: 64 * 1024 * 1024 });
+      return JSON.parse(stdout) as RestartResult;
+    } catch (e) {
+      const err = e as { stdout?: string };
+      if (err.stdout) return JSON.parse(err.stdout) as RestartResult;
+      throw e;
+    }
+  }
+  async restartClean(): Promise<void> {
+    const r = await this.restart({ keyFile: "correct", keyring: "correct" });
+    if (!r.listening) throw new Error(`restartClean: the server did not come back: ${r.output.slice(0, 500)}`);
+  }
 }

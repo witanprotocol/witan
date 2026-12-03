@@ -75,6 +75,8 @@ export interface FixtureScope {
   /** Directory groups the scope is mapped to (group scopes only). */
   groups: string[];
   stewards: string[];
+  /** Username, for a `private` scope. */
+  owner?: string;
 }
 export const FIXTURE_SCOPES: FixtureScope[] = [
   { label: "S-fin", kind: "group", groups: ["G-fin"], stewards: ["carol"] },
