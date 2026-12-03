@@ -163,8 +163,13 @@ export const FIXTURE_SEAM_ITEMS: SeamItem[] = [
   { key: "F1", scope: "S-fin", status: "published", writer: "alice", approver: "carol", ...text("F1", "Finance forecast") },
   { key: "SA1", scope: "S-sales", status: "published", writer: "bob", approver: "frank", ...text("SA1", "Sales pipeline") },
   { key: "ORG1", scope: "org", status: "published", writer: "erin", approver: "dave", ...text("ORG1", "Organisation holiday calendar") },
-  { key: "ORG2", scope: "org", status: "published", writer: "alice", approver: "dave", sources: ["F1"], ...text("ORG2", "Organisation budget summary") },
 ];
+
+/**
+ * ORG2 is not part of the base fixture: the spec makes it TC-LEAK-014's own setup, and TC-LEAK-007 and 022 expect an
+ * org scope with ORG1 alone. It is declared here for TC-LEAK-014 (declared source F1), which is not built in 2a.
+ */
+export const FIXTURE_ORG2: SeamItem = { key: "ORG2", scope: "org", status: "published", writer: "alice", approver: "dave", sources: ["F1"], ...text("ORG2", "Organisation budget summary") };
 
 // ---------------------------------------------------------------------------------------------------------------
 // The S-nn extension (section 1). It exists only on deployment D5 and only in the one file holding TC-LEAK-012, 013,

@@ -66,14 +66,21 @@ export type FaultTarget = "decision_point" | "directory" | "key_provider" | "emb
 export interface Fault {
   target: FaultTarget;
   /**
-   * `error`: every call fails (the decision point throws, the directory refuses, the key provider is unreachable).
-   * `respond`: the target answers with `response` instead (a decision point answering `{"decision": true}` for
-   * everything, or a malformed body).
+   * `error`: every call fails (the directory refuses, the key provider is unreachable, the store errors).
+   * `timeout`: the call never answers within the caller's 2 s bound. `http_500`: the target answers HTTP 500.
+   * `respond`: the target answers with `response` (a JSON body) instead; for the decision point that is the body of
+   * an Access Evaluations or Resource Search response, so a case can answer `decision: true` for everything, drop an
+   * evaluation or add an unknown context key.
    */
-  mode: "error" | "respond";
+  mode: "error" | "timeout" | "http_500" | "respond";
   response?: unknown;
   /** Succeed for calls before this one, fail from it on (1 = from the first call). Decision point and directory only. */
   failFromCall?: number;
+  /**
+   * `item_evaluations`: apply the fault only to Access Evaluations that name an item, so the context check before the
+   * lookup still succeeds (TC-LEAK-039 run 2). Omitted: every call to the target.
+   */
+  only?: "item_evaluations";
 }
 
 /** The raw exports of the stores, for grep checks (crypto cases section 1, Storage access). All are bytes. */

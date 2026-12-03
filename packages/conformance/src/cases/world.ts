@@ -131,6 +131,10 @@ export class World {
 
   /** One `tools/call` as the context. The request id is fixed so two answers compare equal without scrubbing. */
   async call(user: string, agent: AgentName, tool: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
+    const first = await this.callWith(await this.token(user, agent), tool, args);
+    if (first.http !== 401) return first;
+    // The cached token expired (a clock jump) or its session ended: one fresh sign-in, then the answer stands.
+    this.forget(user);
     return this.callWith(await this.token(user, agent), tool, args);
   }
   async callWith(token: string, tool: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
