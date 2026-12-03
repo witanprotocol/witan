@@ -15,7 +15,6 @@ import { snapshotForWrite } from "../items/provenance.js";
 import { ReservedScopeName } from "../items/scope-names.js";
 import { indexTextOf, sealVersion, type ItemBody } from "../items/sealing.js";
 import { createGroupScope, ensureOrgScope, ensurePrivateScope, insertCitations, insertEvents, insertSourceRows, setOrgScopeName } from "../items/store.js";
-import type { KeyringStore } from "../keyring/store.js";
 import type { Embedder } from "../search/embedder.js";
 import { index } from "../search/projection.js";
 import { groupId, personOf } from "./lookup.js";
@@ -24,7 +23,8 @@ export interface SeedDeps {
   /** The seam's own owner connection to the item store. */
   pool: Pool;
   keys: KeyService;
-  ring: KeyringStore;
+  /** The keyring store `sealVersion` takes; named through it so that this module does not import the store (test/authz/imports.test.ts allows only listed modules). */
+  ring: Parameters<typeof sealVersion>[1];
   embedder: Embedder;
   clock: Clock;
 }

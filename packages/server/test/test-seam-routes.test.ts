@@ -55,7 +55,8 @@ describe("test seam: the route table and the guard", () => {
     expect(SEAM_ROUTES.length).toBeGreaterThan(15);
     for (const [method, path] of SEAM_ROUTES) {
       const url = concrete(path);
-      for (const headers of [{}, { "x-witan-test-hook": "wrong-credential-0123456789" }, { "x-forwarded-for": "127.0.0.1" }, { "x-forwarded-for": "::1", "x-real-ip": "127.0.0.1", forwarded: "for=127.0.0.1" }]) {
+      const attempts: Array<Record<string, string>> = [{}, { "x-witan-test-hook": "wrong-credential-0123456789" }, { "x-forwarded-for": "127.0.0.1" }, { "x-forwarded-for": "::1", "x-real-ip": "127.0.0.1", forwarded: "for=127.0.0.1" }];
+      for (const headers of attempts) {
         const res = await hit(method, url, headers);
         expect(res.statusCode, `${method} ${url} ${JSON.stringify(headers)}`).toBe(403);
       }
