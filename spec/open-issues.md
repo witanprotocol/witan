@@ -4,11 +4,11 @@ Informative. Choices this draft needs that no ruling has yet settled. Requiremen
 
 ## Open
 
-Raised 2026-12-03 (BP-21). Each awaits a ruling by the project owner.
+Raised 2026-12-03 (BP-21). Each awaits a ruling by the project owner. Where the security model owner and the crypto architect reviewed an issue, their conditions are written in; they are part of the recommendation, not yet requirements.
 
 ### OI-18. Reads that a restore loses
 
-The read log is never backed up (REQ-SEC-057, REQ-CRYPT-118), so after a restore it is empty. A person who read a group item in the observation window before the restore, through any agent, can write a summary right after it, and the summary records no observed source: the laundering check (REQ-SEC-035 to 037) does not see the group item. A crash no longer has this effect, because the read log survives a crash (REQ-CRYPT-118 item 1). Today this is residual risk R10 in `spec/security/threat-model.md`, accepted in the threat model but not ruled on.
+The read log is in no logical dump or backup the server makes or documents, and every restore empties it (REQ-SEC-057, REQ-CRYPT-118 item 2), so after a restore it is empty. A person who read a group item in the observation window before the restore, through any agent, can write a summary right after it, and the summary records no observed source: the laundering check (REQ-SEC-035 to 037) does not see the group item. A crash no longer has this effect, because the read log survives a crash (REQ-CRYPT-118 item 1). Today this is residual risk R10 in `spec/security/threat-model.md`, accepted in the threat model but not ruled on.
 
 | Option | What it does | Trade-off |
 |---|---|---|
@@ -18,6 +18,16 @@ The read log is never backed up (REQ-SEC-057, REQ-CRYPT-118), so after a restore
 | D | Back up the read log separately, kept no longer than the window. | Contradicts REQ-SEC-057 (the read log is reading-habit data that must not outlive the window); a backup is seldom less than a window old, so it rarely helps. |
 
 Recommendation: B. Proposed wording, to be added to `spec/security/access-model.md` if ruled: "After every restore of the deployment from a backup, until the observation window has passed since the restore completed, the server MUST answer every tool call that creates a version with `unavailable` and store nothing, and the admin page MUST show when writes resume. The pause MUST NOT be shortened by any setting changed after the restore."
+
+Both reviewers agree with B, on these conditions (to be folded into the wording above if B is ruled):
+
+1. **Trigger, fail closed.** The pause starts as part of the same restore step that runs REQ-CRYPT-115 and empties the read log (REQ-CRYPT-118 item 2). It also starts on its own when the server cannot tell that no restore happened: the security model owner proposes a random read log epoch kept in both the item store and the read log store, with the pause started at startup when the two differ, or when the read log store's marker is missing while the item store holds versions; the crypto architect proposes the second test alone (the read log store missing or uninitialised while the item store holds any version). Either catches a logical restore done by hand and a lost read log volume. A volume snapshot of both stores restored outside the documented procedure cannot be detected, as for REQ-CRYPT-115; R10 stays the residual risk for that case only. A fresh install, with no versions, does not pause.
+2. **Calls covered.** Every path that creates a version: `brain_remember` (private, and with a target scope, which creates a pending version), `brain_supersede`, and any later import or extension method. Approving proposals made before the restore goes on, because their sources were recorded before the backup.
+3. **End time.** Fixed and stored when the pause starts, so a restart during the pause does not end it; measured on the server clock; the longer of the window in the restored configuration and the window in force at the restore.
+4. **Order.** The pause is checked while the request context is established, before any named version or scope is looked up (REQ-AUTHZ-043), so a write into a group scope and into the private scope are refused the same way.
+5. **No override.** No admin "resume now" in v0.1: an admin cannot know what was read, and an override would recreate option A with a click. If an override is wanted, it needs fresh sign-in (REQ-SEC-048) and an audit record.
+
+If an 8-hour write pause is not acceptable, the crypto architect's fallback (better than C): writes continue, but each version written during the window carries a server-side class M flag, and neither it nor any version whose source set or chain reaches it can be proposed or published. No confirmation is needed; the cost is notes that stay private for good. D stays out. Related: the observation window has no upper limit today, so the pause, and the read log as a reading record, grow with it; the crypto architect suggests a cap (for example 24 hours), which needs its own ruling.
 
 ### OI-19. How a rate-limited tool call is answered
 
@@ -29,7 +39,42 @@ MCP 2026-07-28 requires servers to rate limit tool invocations but does not say 
 | B | The existing `unavailable` tool error. | No new code. Its meaning ("cannot check access") becomes wrong, and a limit cannot be told from a fail-closed fault. |
 | C | A new tool error code `rate_limited` in `schemas/error.schema.json`, with an optional retry hint. | Most useful to an agent, which can wait and retry. Changes the closed error enum, so every client and SDK sees a fifth code. |
 
-Recommendation: A, as written provisionally in REQ-TOOL-014.
+Recommendation: A, as written provisionally in REQ-TOOL-014. The security model owner agrees with A on the condition, now written into REQ-TOOL-014 items 1 and 2, that the 429 is decided after the access token is verified, that the limit is keyed on the verified request context, and that its body is the same whatever the call names.
+
+### OI-20. Steward reads on the approval page and the read log
+
+From slice 2b, stewards read pending versions on the approval page. REQ-SEC-070 records reads that tool results carry; it says nothing about the approval page. No effect on slice 2a, where only the writer reads a pending version.
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | Record them. Every version whose title or content the approval page shows is recorded in the read log under the steward's person handle, with its recorded scope (for a pending version, its target scope, REQ-SEC-052). | The read log is keyed on the person, not the agent, and REQ-SEC-035's "through any agent" is meant to catch a human who relays between channels; this closes "review on the page, then ask my agent to write it up for the org scope". Cost: a steward's notes in the window carry the reviewed proposals as observed sources; writing into the same scope stays compatible, other scopes need a declassification the steward can usually confirm. |
+| B | Do not record them. Treat page reading as human retelling (`spec/security/access-model.md` section 5.1; residual risk R13 in `spec/security/threat-model.md`). | Simpler. Leaves the steward, the person who sees the most unpublished material, as the one reader whose reads are never observed. |
+
+Recommendation (security model owner): A, as a new item of REQ-SEC-070 in the slice 2b spec change.
+
+### OI-21. Binding `private` versus `pending` and the target scope in the person-wrap AAD
+
+The AAD of a data key wrapped under a person key binds the writer, not whether the version is `private` or `pending`, and not its target scope (REQ-CRYPT-022, 122). From slice 2b, when stewards read pending versions, a database writer (CA4) who is or knows a steward of a scope can set a person's private item to `pending` with that scope as target, and the steward's read then opens it: the only class M edit found that exposes another person's private content. Section 1.3 item 8 of `spec/security/crypto/key-management.md` states the limit whatever is ruled.
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | Do not bind. Keep the limit stated in section 1.3 item 8. | No cost. The exposure above stays possible from slice 2b. |
+| B | Bind the status class (`private` or `pending`) and the `target_scope_id` (empty when private) in the AAD of person-wrapped data keys. Proposing and withdrawing rewrap the data key in the keyring: one unwrap and one wrap under the same person key, no content re-encryption, the same cross-database pattern as publication (REQ-CRYPT-032). Shared-wrap statuses stay unbound, with the same-audience limit stated. | Closes the exposure. Slice 2a fixes the AAD format and already creates pending versions, so adding the fields later means rewrapping every stored key. The informative note under the table in section 3.2 of `key-management.md` ("proposing ... keep the existing wrapping") changes, and TC-CRYPT-006 gets a variant run from slice 2b: PA set to pending with target S-fin, read by an S-fin steward, gives NX-EQ. |
+| C | B, and also bind the shared statuses (`published`, `superseded`, `withheld`), rewrapping on every supersede, withhold and restore. | Also stops a database writer from un-withholding a version. Adds a keyring write to each of those transitions, and cascades touch many versions at once, for an exposure within the same audience. |
+
+Recommendation (crypto architect): B, decided before slice 2a fixes the AAD format. Note from the spec author for the crypto architect: the person-wrap AAD does not bind the scope ID either, so a database writer can also move a private item into another person's private scope while keeping its writer (section 1.3 item 8 lists it); option B could bind the scope ID of a private version as well.
+
+### OI-22. Key file mode check on Windows
+
+REQ-CRYPT-119 item 4 refuses a key file that users other than its owner can write. Docker Desktop on Windows shows a file bind-mounted from a Windows folder as mode 0777, and `chmod` does not change it; compose file secrets are bind mounts. A small business that clones the repository into a Windows folder and runs `docker compose up` gets a server that refuses to start, and the read-access warning always fires. Write access to the file mostly allows denial of service (a replaced file gives a KEK ID mismatch and a refusal); the confidentiality risk is read access, which is only a warning.
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | Keep the refusal (MUST). The refusal message and the quickstart tell Windows users to keep the deployment folder inside the WSL file system. | Safe default; one more instruction for Windows users. This is the current text, with the hint in the informative note. |
+| B | Lower the refusal to a SHOULD warning. | Works everywhere; drops the guard on Linux hosts too. |
+| C | Refuse, with a documented setting to accept a loose mode. | A setting that gets copied into every guide, so the guard is off in practice. |
+
+Recommendation (crypto architect): A.
 
 ## Resolved
 
