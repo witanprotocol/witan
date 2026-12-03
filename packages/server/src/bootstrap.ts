@@ -166,6 +166,7 @@ export async function createServer(
     tools,
     ...(extra.cimd ? { cimd: extra.cimd } : {}),
     ...(extra.notice ? { notice: extra.notice } : {}),
+    ...(extra.log ? { log: extra.log } : {}),
   });
   // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.
   const timer = setInterval(() => void keys.tick().catch(() => undefined), 30_000);

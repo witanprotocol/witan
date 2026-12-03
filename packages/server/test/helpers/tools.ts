@@ -132,7 +132,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
           return c;
         },
       };
-      const app = buildApp({ cfg: e.k.db.cfg, pool: e.k.db.app, directory: e.w.directory, sessions: createSessions(e.k.db.app, e.k.clock), clock: e.k.clock, tokens, tools: depsFor() });
+      const app = buildApp({ cfg: e.k.db.cfg, pool: e.k.db.app, directory: e.w.directory, sessions: createSessions(e.k.db.app, e.k.clock), clock: e.k.clock, tokens, tools: depsFor(), log: (m) => logs.push(m) });
       apps.push(app);
       await app.ready();
       const rpc: Http["rpc"] = async (method, params, bearer) => {
