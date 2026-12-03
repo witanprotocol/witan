@@ -2,7 +2,7 @@
 
 # Witan Protocol v0.1: encryption at rest, key management and crypto-shredding
 
-Status: draft 4, 2026-11-30. Normative unless marked informative. Draft 3 applied the erasure bound ruling (`open-questions.md` C10). Draft 4 adds the built-in account record and outbound notices (REQ-CRYPT-111, 112), email confirmation and email change records (REQ-CRYPT-117) and the signing key provider operations, revocation record and restore rule (REQ-CRYPT-113 to 115).
+Status: draft 5, 2026-12-03. Normative unless marked informative. Draft 3 applied the erasure bound ruling (`open-questions.md` C10). Draft 4 adds the built-in account record and outbound notices (REQ-CRYPT-111, 112), email confirmation and email change records (REQ-CRYPT-117) and the signing key provider operations, revocation record and restore rule (REQ-CRYPT-113 to 115). Draft 5 moves the read log out of the search projection into its own crash-safe store (REQ-CRYPT-118), and adds the local key file format and startup checks (REQ-CRYPT-119, 120), the encodings (REQ-CRYPT-121), the rule that AAD comes from the item row (REQ-CRYPT-122), the signing key at rest (REQ-CRYPT-123), the scope metadata key (REQ-CRYPT-124), one sealed record per version (REQ-CRYPT-125) and the projection rebuild path (REQ-CRYPT-126), and says which key events the key lifecycle log records (REQ-CRYPT-044); the sealed embedding copy becomes optional.
 Owner: crypto-architect. Companion files: `operator-access.md`, `conformance-cases.md`, `open-questions.md` in this folder. Builds on `spec/security/access-model.md` and `spec/security/threat-model.md` (authz-architect), and on `spec/provenance.md` and `spec/erasure.md` (spec author).
 
 ## 0. Conventions
@@ -17,7 +17,7 @@ Most requirements here bind the **reference server and any server that claims th
 
 ### 0.1 What encryption is for here
 
-**REQ-CRYPT-001.** Encryption at rest supports the access model; it never replaces it. Every read MUST pass the access checks of `access-model.md` before any item data is decrypted or returned. A successful decryption MUST NOT be treated as evidence that a principal may read the data.
+**REQ-CRYPT-001.** Encryption at rest supports the access model; it never replaces it. Every read MUST pass the access checks of `access-model.md` before any item data is decrypted or returned. A successful decryption MUST NOT be treated as evidence that a principal may read the data. The one exception is the projection rebuild of REQ-CRYPT-126, which returns nothing to any principal.
 
 **REQ-CRYPT-002.** Any cryptographic failure on a read path (unwrap failure, authentication tag mismatch, unknown key ID, unknown format version, key provider unreachable beyond the bound in REQ-CRYPT-034) MUST result in the same not-found or error response the access model gives for a hidden item (REQ-AUTHZ-001, REQ-AUTHZ-030), MUST NOT fall back to any unencrypted copy, and MUST raise an integrity alert to the admin that carries no content.
 
@@ -64,9 +64,11 @@ Most requirements here bind the **reference server and any server that claims th
 
 | Store | Holds | Encryption | Backed up |
 |---|---|---|---|
-| **Item store** (sealed) | Items and versions, titles, content, declared sources, per-version observed sources (REQ-CRYPT-016), embeddings (sealed copy), provenance, audit log, read audit (REQ-CRYPT-073), person records, scope definitions, grants | Application-level AEAD for every class S field (section 2.2); plaintext only for class M fields | Yes, long retention allowed |
+| **Item store** (sealed) | Items and versions, titles, content, declared sources, per-version observed sources (REQ-CRYPT-016), sealed embedding copies where the server keeps them (OPTIONAL: a server MAY keep none and re-embed from the decrypted content when it rebuilds the projection), provenance, audit log, read audit (REQ-CRYPT-073), person records, scope definitions, grants | Application-level AEAD for every class S field (section 2.2); plaintext only for class M fields | Yes, long retention allowed |
 | **Keyring** | Wrapped org key record, wrapped person keys, wrapped item data keys, read audit period keys, directory lookup index, key lifecycle log, erasure log | Every key wrapped (section 4); lookup index is a keyed MAC | Yes, separately, kept no longer than the erasure bound (REQ-CRYPT-061) |
-| **Search projection** | Plaintext keyword index terms and plaintext vectors for live, non-erased items; the read log of server-observed reads (REQ-CRYPT-016) | Volume encryption only | **Never**. Rebuilt from the item store and keyring |
+| **Search projection** | Plaintext keyword index terms and plaintext vectors for live, non-erased items | Volume encryption only | **Never**. Rebuilt from the item store and keyring |
+
+The read log of server-observed reads (REQ-CRYPT-016) is in none of these three stores. It cannot be rebuilt from them, so it has its own store (REQ-CRYPT-118).
 
 **REQ-CRYPT-011.** The keyring MUST be stored so that it can be backed up, restored and deleted independently of the item store. Item-store backups, snapshots, replicas and write-ahead-log archives MUST NOT contain the keyring.
 
@@ -74,13 +76,27 @@ Most requirements here bind the **reference server and any server that claims th
 
 Informative (Postgres, the reference storage): the three stores can be two or three Postgres databases. For the projection, `UNLOGGED` tables are excluded from WAL and from `pg_basebackup` (which keeps only the init fork), but `pg_dump` includes their data unless run with `--no-unlogged-table-data`. Physical backups and WAL archiving are per cluster, so an install that uses point-in-time recovery MUST put the keyring in a separate cluster (or a separate key-value store) to meet REQ-CRYPT-011. A `docker compose` install that uses logical dumps can keep all three databases in one cluster.
 
+**REQ-CRYPT-126.** Projection rebuild. Rebuilding the search projection (REQ-CRYPT-012) needs the plaintext of every live version, with no request and so no access decision. As the only exception to REQ-CRYPT-001, the server MAY decrypt item versions for a rebuild without an access decision, and only through a path that:
+1. is separate from every path that serves a request, and hands plaintext only to the indexer that writes the projection, never to a tool result, a page, a log or any other output;
+2. records nothing in the read log and nothing in the read audit;
+3. skips every version whose data key is absent (REQ-CRYPT-058);
+4. records the start and the end of each rebuild in the key lifecycle log, with counts and no version IDs.
+The rebuild path SHOULD run with storage credentials that can read item versions and write the projection, and nothing else (in particular not the read log).
+
+**REQ-CRYPT-118.** Read log store. The read log (REQ-CRYPT-016 item 1, REQ-SEC-057 item 1) MUST be kept logically separate from the item store, the keyring and the search projection, under these rules:
+1. It MUST survive a crash or an unclean shutdown of the server or of the database without losing any entry whose write was reported complete. A server MUST NOT keep it only in memory, or in storage that crash recovery empties.
+2. It MUST NOT be contained in any logical dump or backup that the server makes or that its documentation tells the operator to make. A physical copy of the storage it lives in (a volume snapshot, a physical base backup, or a write-ahead-log archive where the install keeps one) MAY hold entries no older than the observation window at the time of the copy. A restore MUST delete every read log entry it brings back before the server serves a request, so that the read log is empty after every restore.
+3. Each entry holds only a person handle, a version ID, the scope of that version at the time and the time of the read (class P, REQ-CRYPT-013). The server MUST delete each entry when it passes the observation window (REQ-SEC-035), and MUST delete a person's entries on their erasure (REQ-CRYPT-053).
+
+Informative (Postgres): an `UNLOGGED` table does not meet item 1, because crash recovery truncates it; a logged table does. The reference server keeps the read log in a logged table in its own schema of the item-store database, and its documented dump command excludes that schema, as it excludes the search projection's schema (`pg_dump --exclude-schema`). A logged table is written to the write-ahead log, so a physical copy or an archived write-ahead log holds at most one observation window of entries, and item 2 removes them on restore. An install that keeps a long write-ahead-log archive for point-in-time recovery can put the read log in a cluster that is not archived, as for the keyring (REQ-CRYPT-011). What a server does about the reads a restore loses is open (`spec/open-issues.md` OI-18).
+
 ### 2.2 Data classes
 
 **REQ-CRYPT-013.** Every persisted field MUST be assigned one of these classes, and the server's schema documentation MUST list the class of each field:
 
-- **Class S (sealed):** encrypted with an item data key, a person subkey or a read audit period key (section 4). Item title, content, every version, chunk text, sealed embedding vectors, declared outside-document citations (URLs and titles), sensitivity label free text if any, scope display names and descriptions, person record (directory subject identifiers, display name, email, UPN, and in built-in directory mode the account record of REQ-CRYPT-111), read audit records, notification payloads queued for delivery.
-- **Class M (metadata, plaintext in the item store):** needed for access decisions, filtering and joins: random item, version, scope and person-handle IDs, status, scope ID, writer handle (`provenance.writer`), agent ID, timestamps, trust level, agent-written flag, brain-item source IDs (declared and observed), `supersedes`, `pseudonymised` flag, key IDs and format versions.
-- **Class P (projection plaintext):** keyword index terms and vectors, and read log entries, in the search projection only.
+- **Class S (sealed):** encrypted with an item data key, a person subkey or a read audit period key (section 4). Item title, content, every version, chunk text, sealed embedding vectors, declared outside-document citations (URLs and titles), the sensitivity label a version carries (a name from the deployment's configured label set, or free text if a server allows it; the configured label set itself is deployment configuration, not item data), scope display names and descriptions, in built-in directory mode the names of directory groups (REQ-CRYPT-124), person record (directory subject identifiers, display name, email, UPN, and in built-in directory mode the account record of REQ-CRYPT-111), read audit records, notification payloads queued for delivery.
+- **Class M (metadata, plaintext in the item store):** needed for access decisions, filtering and joins: random item, version, scope and person-handle IDs, status, scope ID, writer handle (`provenance.writer`), agent ID, timestamps, trust level, agent-written flag, brain-item source IDs (declared and observed), the position of each declared citation in the declared order (REQ-PROV-005), `supersedes`, `pseudonymised` flag, key IDs and format versions.
+- **Class P (projection plaintext):** keyword index terms and vectors, in the search projection only, and read log entries, in the read log store only (REQ-CRYPT-118).
 - **Class X (never persisted):** access and refresh token values, authorization codes, session identifiers and email confirmation secrets (only their SHA-256 hashes are stored, REQ-CRYPT-117), search query text, request bodies, decrypted keys outside the keyring's wrapped form.
 
 **REQ-CRYPT-014.** Embeddings MUST be treated as content (class S in the item store, class P in the projection). Published research shows text can be largely reconstructed from its embedding (Morris et al., "Text Embeddings Reveal (Almost) As Much As Text", EMNLP 2023).
@@ -88,12 +104,12 @@ Informative (Postgres, the reference storage): the three stores can be two or th
 **REQ-CRYPT-015.** Scope IDs, item IDs and person handles MUST be random (at least 122 random bits, for example UUIDv4) and MUST NOT encode names, titles or directory identifiers, because they are class M and visible to CA3.
 
 **REQ-CRYPT-016.** Server-observed reads are kept in two different places with different lifetimes, and an implementation MUST NOT merge them:
-1. The **read log** (which items were returned to which person handle, and when) is the input to the laundering check of REQ-SEC-035. It lives only in the search projection, MUST be deleted as each entry passes the observation window (8 hours), is never backed up (REQ-CRYPT-012), and MUST be deleted for a person on erasure.
+1. The **read log** (which items were returned to which person handle, and when) is the input to the laundering check of REQ-SEC-035. It lives only in the read log store (REQ-CRYPT-118), MUST be deleted as each entry passes the observation window (8 hours by default), is never backed up, and MUST be deleted for a person on erasure.
 2. The **observed sources of a version** (`provenance.observed_sources`, REQ-PROV-007) are copied from the read log when the version is written. They are class M item metadata in the item store, persist for the life of the version, are backed up with the item store, and are what the erasure cascade of REQ-ERA-011 follows.
 
 The source chain of a version (REQ-SEC-059) is class M item metadata on the same terms as its observed sources: it holds only random version and scope IDs, is needed in plaintext for the removed-source walk, is deleted with its version from the live item store, and, like all class M metadata, is not removed from item-store backups by crypto-shredding.
 
-Informative: after a restore the read log is empty, so reads in the last window before the restore are not observed for versions written right after it. This is residual risk R10 in `threat-model.md`. The per-version copy is unaffected.
+Informative: after a restore the read log is empty, so reads in the last window before the restore are not observed for versions written right after it. This is residual risk R10 in `threat-model.md`; whether a server must close it, and how, is open (`spec/open-issues.md` OI-18). A crash does not empty the read log (REQ-CRYPT-118 item 1). The per-version copy is unaffected.
 
 ## 3. Encryption at rest
 
@@ -116,6 +132,13 @@ No other cipher, mode or construction MAY be used. Unauthenticated modes (CBC, C
 
 **REQ-CRYPT-022.** Every AEAD operation MUST bind associated data (AAD) built as an unambiguous, length-prefixed encoding of: format version, org ID, record type, record ID, field name, item version (where applicable) and key ID. Wrapped item data keys MUST additionally bind the wrapping context: for a key wrapped under a person key, the writer handle; for a key wrapped under the shared key, the scope ID. Effect: a database writer (CA4) who copies a ciphertext into another row, another item, another version or another org, or who changes an item's scope or writer column, causes an authentication failure on read, and REQ-CRYPT-002 denies.
 
+**REQ-CRYPT-121.** Encodings. `lp(x)` is the length of `x` in bytes as a 4-byte unsigned big-endian integer, followed by `x`. Text is encoded as UTF-8 and integers (versions, epochs, days) as unsigned decimal ASCII without leading zeros.
+1. Every HKDF `info` in this document is the concatenation of `lp` of each of its parts in the order written, label first. The diagram notation `"witan/v1/shared" || org ID || e` therefore means `lp("witan/v1/shared") || lp(org ID) || lp(e)`.
+2. Every HKDF derivation in this document uses an empty salt and a 32-byte output. RFC 5869 section 3.1 allows an empty salt; every input key here is already a uniformly random 256-bit key.
+3. The AAD of REQ-CRYPT-022 MUST be the concatenation of `lp` of each bound value, starting with a fixed label for the format (for example `witan/v1/aad`) and the record type, followed by the values that record type binds, in an order fixed per record type. Two different sets of bound values MUST NOT give the same AAD bytes.
+
+**REQ-CRYPT-122.** AAD comes from the authoritative row. When it opens an item version's data key and content, the server MUST take every value it binds in the AAD (org ID, version ID, scope ID, writer handle, data key ID) from the item-store row that the access decision for that read used. It MUST choose the wrapping kind from that row's status: the writer's person wrapping subkey for `private` and `pending`, the shared key for `published`, `superseded` and `withheld`. The keyring record of the wrapped key supplies only the wrapped bytes and the person key version or shared key epoch, each of which is itself bound in the AAD. The server MUST NOT take a scope, writer, status or wrapping kind from the keyring record. Effect: a database writer (CA4) who changes an item row's scope, status or writer, and also changes the keyring record to match, causes an authentication failure, and REQ-CRYPT-002 applies (TC-CRYPT-006).
+
 **REQ-CRYPT-023.** A key used with random 96-bit nonces MUST NOT be used for more than 2^32 encryptions (SP 800-38D section 8.3). Data keys encrypt only one item version's fields, so they stay far below this. Wrapping keys (person wrapping subkeys, shared key epochs, read audit period keys) MUST carry a use counter in the keyring and MUST be rotated before 2^31 uses.
 
 Informative: AES-GCM is not key-committing. Partitioning-oracle attacks need the attacker to choose or influence keys; here every key comes from the keyring through an authenticated unwrap, and the key ID is bound in the AAD, so the condition does not arise. Revisit if a future version lets clients supply keys.
@@ -124,14 +147,16 @@ Informative: AES-GCM is not key-committing. Partitioning-oracle attacks need the
 
 | Data | Store | Protection | Key |
 |---|---|---|---|
-| Private and pending item content, title, versions, sealed embeddings | Item store | AEAD per field | Item data key, wrapped under the **writer's person wrapping subkey** |
-| Published, superseded and withheld item content, title, sealed embeddings | Item store | AEAD per field | Item data key, wrapped under the **org shared key** (current epoch) |
+| Private and pending item content, title, versions, sealed embeddings | Item store | AEAD per field, or one sealed record per version (REQ-CRYPT-125) | Item data key, wrapped under the **writer's person wrapping subkey** |
+| Published, superseded and withheld item content, title, sealed embeddings | Item store | AEAD per field, or one sealed record per version (REQ-CRYPT-125) | Item data key, wrapped under the **org shared key** (current epoch) |
+| Scope display names and descriptions; in built-in directory mode, directory group names | Item store | AEAD per field | **Scope metadata key** (derived, REQ-CRYPT-124) |
 | Provenance | Item store | Class M handles and IDs, including observed sources (REQ-CRYPT-016); human-readable identity resolved from the person record at read time | Person record subkey (person record) |
 | Person record | Item store | AEAD | Person record subkey |
 | Audit log | Item store | Class M fields plus a sealed detail field; hash chain (REQ-CRYPT-071) | Audit key (derived) |
 | Read audit (REQ-CRYPT-073) | Item store | AEAD per record | Read audit period key (random, in the keyring, REQ-CRYPT-074) |
 | Directory lookup (`tid`+`oid` or `iss`+`sub` to person handle) | Keyring | HMAC blind index; the handle is the only value | Lookup key (derived) |
-| Read log (REQ-CRYPT-016) | Search projection | Volume only; entries expire at the 8-hour observation window | n/a |
+| Read log (REQ-CRYPT-016) | Read log store (REQ-CRYPT-118) | Volume only; entries expire at the 8-hour observation window | n/a |
+| Brain token signing private key, where held in the keyring | Keyring | AEAD | **Signing-key wrapping key** (derived, REQ-CRYPT-123) |
 | Keyword index, vector index | Search projection | Volume only | n/a |
 | Sessions, refresh token hashes, authorization codes | Item store | SHA-256 hashes of token values; session metadata class M | n/a |
 | Email confirmation records (REQ-CRYPT-117) | Item store | SHA-256 hash of the secret; person handle, address version and expiry class M; no address | n/a |
@@ -140,13 +165,15 @@ Informative: AES-GCM is not key-committing. Partitioning-oracle attacks need the
 
 Informative: the lifecycle transitions of `spec/write-approval.md` change key wrapping only at publication and at rejection back to private (REQ-CRYPT-032). Proposing a private item, withdrawing a proposal, superseding, withholding, rollback to withheld and restoring a withheld item keep the existing wrapping, because none of them changes the writer or the scope. Delete removes the data key (REQ-CRYPT-054), so a deleted item cannot be restored by any path (REQ-CRYPT-058).
 
+**REQ-CRYPT-125.** One sealed record per version. A server MAY seal all class S fields of one item version (title, content, label and external citations) together as one record, with one nonce and one AEAD operation under the version's data key. Such a record counts as one field, named `body`, for REQ-CRYPT-021 and REQ-CRYPT-022, and meets "AEAD per field" in the table above. It reveals only the total length of the fields it holds, not the length of each.
+
 **REQ-CRYPT-024.** Item store content in class S MUST be encrypted before it leaves the application process. Database-level transparent encryption (for example the pg_tde extension) or volume encryption alone does not satisfy this requirement, because a database reader (CA3) sees plaintext through them.
 
 **REQ-CRYPT-025.** Pagination tokens, approval and confirmation links, and any other opaque value the server hands to a client MUST be AEAD-sealed (not only signed) when they carry any item ID, query, offset or scope, so that decoding them yields nothing (TC-LEAK CANARY assertion). A link that carries only a random server-side lookup value satisfies this requirement.
 
 ### 3.3 Volume encryption
 
-**REQ-CRYPT-026.** Every volume that holds the item store, the keyring, the search projection, logs or temporary files SHOULD be encrypted at the block or filesystem layer (for example LUKS/dm-crypt, or the hosting provider's disk encryption). Deployments we operate MUST do so. The volume key MUST NOT be stored on the volume it protects.
+**REQ-CRYPT-026.** Every volume that holds the item store, the keyring, the search projection, the read log store, logs or temporary files SHOULD be encrypted at the block or filesystem layer (for example LUKS/dm-crypt, or the hosting provider's disk encryption). Deployments we operate MUST do so. The volume key MUST NOT be stored on the volume it protects.
 
 **REQ-CRYPT-027.** Swap MUST be disabled or encrypted on hosts running the application or the database. Core dumps and heap snapshots of the application MUST be disabled in production, and debugger or inspector ports (for Node, `--inspect`) MUST NOT be enabled, because each is a way to read keys out of memory.
 
@@ -155,6 +182,9 @@ Informative: the lifecycle transitions of `spec/write-approval.md` change key wr
 ### 4.1 Keys
 
 ```
+Local key file secret (local provider only, REQ-CRYPT-119)
+ ├─ Local KEK                       HKDF(file secret, info = "witan/v1/local-kek")
+ └─ Local KEK ID                    first 16 bytes of HKDF(file secret, info = "witan/v1/local-kek-id")
 KEK (key encryption key)            held by the key provider; never leaves it when the provider is external
  └─ Org key (256-bit random)        stored only wrapped by the KEK, in the keyring; used only as an HKDF key
      ├─ Person key-wrapping key      HKDF(org key, info = "witan/v1/person-kw" || org ID || org key version)
@@ -164,13 +194,19 @@ KEK (key encryption key)            held by the key provider; never leaves it wh
      ├─ Shared key, epoch e         HKDF(org key, info = "witan/v1/shared" || org ID || e)
      ├─ Lookup key                  HKDF(org key, info = "witan/v1/lookup" || org ID || org key version)
      ├─ Audit key, epoch e          HKDF(org key, info = "witan/v1/audit" || org ID || e)
-     └─ Pagination key, day d       HKDF(org key, info = "witan/v1/page" || org ID || d)
+     ├─ Pagination key, day d       HKDF(org key, info = "witan/v1/page" || org ID || d)
+     ├─ Scope metadata key          HKDF(org key, info = "witan/v1/scope-meta" || org ID || org key version)
+     └─ Signing-key wrapping key    HKDF(org key, info = "witan/v1/signing-kw" || org ID || org key version)
  Read audit period key (random, one per period)   wrapped by the shared key, in the keyring
  Item data key (random, one per item version)
      wrapped by the writer's person wrapping subkey while private or pending,
      wrapped by the shared key once published
- Separate roots: brain token signing key, directory app credential, backup recipient key, recovery escrow key
+ Separate roots: brain token signing key (its private part sealed under the signing-key wrapping key
+     when held in the keyring, REQ-CRYPT-123), directory app credential, backup recipient key,
+     recovery escrow key
 ```
+
+Every `info` above is encoded as REQ-CRYPT-121 states, with an empty salt.
 
 Every key has one purpose (NIST SP 800-57 Part 1 Rev. 5, section 5.2): the org key only derives subkeys; each subkey either wraps keys, encrypts data or computes MACs, never two of these.
 
@@ -183,6 +219,16 @@ Every key has one purpose (NIST SP 800-57 Part 1 Rev. 5, section 5.2): the org k
 **REQ-CRYPT-033.** The org key record in the keyring MUST include a key-check value (HMAC-SHA-256 under an HKDF subkey of the org key with info `"witan/v1/kcv"`, over a fixed label and the org ID). After unwrap, the server MUST verify it before use; a mismatch is a fatal startup error. This binds the KEK-wrapped blob to the org even when the provider's wrap operation accepts no AAD.
 
 **REQ-CRYPT-034.** The server holds the unwrapped org key in memory only, as an opaque key object, never as a string, never logged. It MUST unwrap again through the key provider at least every 15 minutes, matching the 15-minute membership refresh of the access model. If the provider is unreachable or refuses, the server MAY keep serving with the cached org key until 15 minutes after the last successful unwrap, and MUST then deny every request that needs decryption. A customer who revokes a KEK they hold therefore cuts off the running service within about 15 minutes, and an outage of the key provider beyond 15 minutes is an outage of the brain.
+
+**REQ-CRYPT-123.** Brain token signing key at rest (REQ-SEC-007, REQ-CRYPT-031).
+1. Where the signing key is held in the keyring rather than in a key provider (REQ-CRYPT-113), its private part MUST exist at rest only in the keyring, sealed with AES-256-GCM under the signing-key wrapping key of the current org key version, with AAD that binds at least the org ID, the key ID, the signing algorithm and the org key version. Its public part MAY be stored in the clear. No signing private key material MAY exist in the item store, the search projection or the read log store in any form.
+2. The server SHOULD destroy the private part of a signing key when the key is retired (REQ-SEC-065 item 2), and keep only its public part for as long as REQ-SEC-007 keeps it in the JWK Set.
+3. A signing private key that has existed at rest in any other form (for example in plaintext, as an earlier release of a server stored it) MUST be treated as exposed. Before the authorization server signs any further access token, the server MUST destroy that private key, remove its key from the JWK Set, generate a new signing key under item 1, publish it (REQ-SEC-065 item 1) and record both steps in the key lifecycle log (REQ-CRYPT-072). It MUST NOT seal the exposed key and keep using it. Every access token signed with the exposed key is then rejected (REQ-SEC-001), and clients refresh or sign in again.
+4. When the org key rotates (REQ-CRYPT-042), the server MUST rotate a signing key held in the keyring (REQ-SEC-067 item 2) instead of rewrapping it, and MUST destroy every signing private part sealed under the old org key before it destroys the old org key.
+
+Informative: item 3 does not reach copies made before the key was destroyed (older backups, archived write-ahead log). Once the key has left the JWK Set it verifies nothing at this brain, so such a copy cannot be used against it.
+
+**REQ-CRYPT-124.** Scope metadata key. Scope display names and descriptions, and in built-in directory mode the names of directory groups (class S, REQ-CRYPT-013), MUST be sealed under the scope metadata key of the current org key version, with AAD that binds at least the org ID, the record type, the scope or group ID and the field name. When the org key rotates (REQ-CRYPT-042), the server MUST re-seal them under the new scope metadata key before it destroys the old org key. The fixed name of every private scope (REQ-ITEM-014) is not stored and needs no key.
 
 ### 4.2 Key provider interface
 
@@ -198,7 +244,7 @@ Every key has one purpose (NIST SP 800-57 Part 1 Rev. 5, section 5.2): the org k
 | `public-key` | signing key reference | public key of each version as a JWK, with its key ID and whether the provider reports the version enabled or disabled |
 | `rotate-signing-key` | signing key reference | new key version and its public key |
 
-The interface wraps keys and, where the brain token signing key is held in the provider, signs brain tokens; it never sees item data. `sign`, `public-key` and `rotate-signing-key` are REQUIRED only of a provider that holds the signing key (REQ-CRYPT-113); with the `local` provider the signing key is held in the keyring, wrapped like any other key. Providers SHOULD bind the context as AAD or encryption context where they support it. Every `wrap` and `unwrap` MUST be logged by the brain (key lifecycle log, REQ-CRYPT-072) with time, KEK reference and version, purpose and the triggering event (startup, periodic refresh, rotation, mode switch), and SHOULD be logged by the provider itself. Every `rotate-signing-key` MUST be logged in the key lifecycle log in the same way. Every `sign` MUST be attributable to the token issuance it served: the audit record of that issuance MUST carry the signing key ID and the token's `jti`, and that record is the brain's log entry for the call (REQ-CRYPT-103).
+The interface wraps keys and, where the brain token signing key is held in the provider, signs brain tokens; it never sees item data. `sign`, `public-key` and `rotate-signing-key` are REQUIRED only of a provider that holds the signing key (REQ-CRYPT-113); with the `local` provider the signing key is held in the keyring, sealed under the signing-key wrapping key (REQ-CRYPT-123). Providers SHOULD bind the context as AAD or encryption context where they support it. Every `wrap` and `unwrap` MUST be logged by the brain (key lifecycle log, REQ-CRYPT-072) with time, KEK reference and version, purpose and the triggering event (startup, periodic refresh, rotation, mode switch), and SHOULD be logged by the provider itself. Every `rotate-signing-key` MUST be logged in the key lifecycle log in the same way. Every `sign` MUST be attributable to the token issuance it served: the audit record of that issuance MUST carry the signing key ID and the token's `jti`, and that record is the brain's log entry for the call (REQ-CRYPT-103).
 
 **REQ-CRYPT-113.** Provider-held signing key. When the brain token signing key is held in a key provider:
 1. The brain's identity at the provider MUST hold only `sign`, `public-key` and `rotate-signing-key` on its own signing key, in addition to REQ-CRYPT-091 where that applies. It MUST NOT be able to export, back up, delete, purge, import, enable or disable a signing key or version, or change its configuration or policy. In Azure Key Vault this is a custom role with only the data actions `Microsoft.KeyVault/vaults/keys/read`, `Microsoft.KeyVault/vaults/keys/sign/action` and `Microsoft.KeyVault/vaults/keys/rotate/action`, assigned on the signing key alone. The signing key MUST be a different key from the KEK.
@@ -212,10 +258,27 @@ Informative: the disable step is defence in depth. Once the version is out of th
 
 | Provider | KEK lives in | Operations used | Notes |
 |---|---|---|---|
-| `local` | A 32-byte file mounted read-only from outside every data volume (for example a Docker secret), mode 0400 | AES-256-GCM wrap in process | Default for `docker compose`. Protects volume copies and backups stored elsewhere; does not protect against a host compromise, because KEK and data sit on one host. Not allowed in deployments we operate (REQ-CRYPT-090). |
+| `local` | A key file holding 32 random bytes in the text form of REQ-CRYPT-119, mounted read-only from outside every data volume (for example a Docker secret, mode 0400) | AES-256-GCM wrap in process, under the local KEK derived from the file (REQ-CRYPT-119) | Default for `docker compose`. Protects volume copies and backups stored elsewhere; does not protect against a host compromise, because KEK and data sit on one host. Not allowed in deployments we operate (REQ-CRYPT-090). |
 | `vault-transit` | HashiCorp Vault or OpenBao transit engine, key type `aes256-gcm96`, created with `exportable` and `allow_plaintext_backup` false | `encrypt`/`decrypt` with `associated_data`, `rewrap` | Cloud independent; the audit device logs every call. Both flags can be switched on later by anyone with write access to the key's `config` path and then never switched off, so that path MUST be denied to the brain and to every standing human identity (REQ-CRYPT-102). Default for the provider-managed mode. |
 | `azure-keyvault` | Azure Key Vault (RSA 3072 or 4096, HSM-backed in Premium) or Managed HSM (AES-256) | `wrapKey`/`unwrapKey` (RSA-OAEP-256, or A256KW/AES-GCM on Managed HSM) | The brain's identity holds only the built-in role "Key Vault Crypto Service Encryption User" (role ID `e147488a-f6f5-4113-8e2d-b22465e65bf6`, "Read metadata of keys and perform wrap/unwrap operations"; vaults using the Azure RBAC permission model only), never delete, purge or export. Authenticate with a certificate or workload identity federation, not a client secret. Diagnostic logs (AuditEvent) go to the key owner's log workspace. |
 | `aws-kms`, `gcp-kms`, `pkcs11` | AWS KMS, Google Cloud KMS, an HSM | Encrypt/Decrypt with encryption context; PKCS#11 wrap | Optional, community. |
+
+**REQ-CRYPT-119.** Local key file. With the `local` provider:
+1. The key file MUST hold exactly one line: the ASCII text `witan-local-kek-v1`, one space, and the base64url encoding without padding (RFC 4648 section 5) of 32 bytes from the operating system CSPRNG, which is 43 characters; a single line feed MAY follow. These 32 bytes are the **file secret**. The server MUST reject a file with any other content.
+2. The server MUST derive from the file secret, with HKDF-SHA-256 (REQ-CRYPT-121): the **local KEK**, with info `"witan/v1/local-kek"`, used only to wrap and unwrap org keys; and the **local KEK ID**, the first 16 bytes of the output with info `"witan/v1/local-kek-id"`, written as text with the prefix `lk_`. The KEK ID is recorded in the org key record and in the key lifecycle log, and names the KEK without revealing it. The file secret itself MUST NOT be used as a key.
+3. The server MUST read the key file only from a path set in its configuration, and MUST NOT accept the file secret or the local KEK through an environment variable, a command-line argument or any store of REQ-CRYPT-010. The file MUST be outside every data volume and every backup set of those stores (REQ-CRYPT-063).
+4. The server MUST refuse to start if the path is not a regular file, or if the file is writable by any user other than its owner. It SHOULD log a warning if the file is readable by users other than its owner.
+5. A setup or init step MAY create the key file, but only when no file exists at the configured path. Nothing MAY overwrite, replace or regenerate an existing key file.
+6. An error message about the key file MUST name the path and the check that failed, and MUST NOT contain any byte of the file.
+
+Informative: a text form survives being copied into a password manager or printed in a recovery kit, which raw bytes do not. Deriving the KEK and the KEK ID through separate HKDF labels keeps one purpose per key: the ID never touches the wrapping key.
+
+**REQ-CRYPT-120.** Startup checks. Before it serves any request, the server MUST check its key state as below, and MUST NOT serve any request while a check fails: it exits, or opens no listener, or answers every route with an error that carries no item data. Each failure message MUST name the check that failed and MUST NOT contain key material.
+1. With the `local` provider: when the keyring holds an org key and the key file is missing, unreadable or fails REQ-CRYPT-119, the server MUST refuse.
+2. With the `local` provider: when the KEK ID derived from the key file differs from the KEK ID in the org key record, the server MUST refuse without attempting an unwrap.
+3. With any provider: when the unwrap of the org key fails or its key-check value does not verify (REQ-CRYPT-033), the server MUST refuse and MUST record the failed unwrap in the key lifecycle log (REQ-CRYPT-044).
+4. With any provider: when the keyring holds no org key, the server MAY create one only if the item store holds no sealed data and the keyring holds no other key. Otherwise it MUST refuse, because the keyring is lost or the server is pointed at the wrong one. The server MUST NOT create a new org key while sealed data or any other key exists.
+5. When it creates an org key, the server MUST record the creation in the key lifecycle log and SHOULD show the reminder of REQ-CRYPT-063 to keep a separate backup of the key file or provider reference.
 
 **REQ-CRYPT-037.** No external key provider is REQUIRED by the protocol or by a self-hosted reference server. Choosing one MUST NOT change any protocol behaviour or conformance result except the TC-CRYPT cases that name a provider capability.
 
@@ -257,6 +320,8 @@ Informative, TypeScript/Node examples (the reference server's language): `node:c
 
 **REQ-CRYPT-044.** Every key creation, rotation, rewrap, destruction, mode switch and failed unwrap MUST be recorded in the key lifecycle log (REQ-CRYPT-072).
 
+The creation of an item data key is recorded by its own keyring record, which carries its creation time; it needs no separate entry in the key lifecycle log. Opening or wrapping an item data key while serving a read or a write MUST NOT be recorded in the key lifecycle log, which is not backed by the sealing and retention rules of the read audit (REQ-CRYPT-073, 074) and would otherwise become a plaintext record of who read what. A failed unwrap of any key, including an item data key, MUST be recorded, with the key ID and no item content.
+
 **REQ-CRYPT-045.** The server MUST replace each person key at least every 2 years: generate a new person key, rewrap the person's private and pending item data keys under its wrapping subkey, re-encrypt the person record, and delete the old person key in one keyring transaction.
 
 **REQ-CRYPT-114.** Revocation record. Each revocation of a brain token signing key MUST be recorded in the key lifecycle log (REQ-CRYPT-072) and the audit log (REQ-SEC-067 item 1) with: the revoked key ID, whether it was the current signing key, the key ID of the key that replaced it where the action rotated, the time, the actor (admin handle, or "local operator" with the OS user), the reason, and how the private part was dealt with (destroyed in the keyring, or provider-held with the disable outstanding or confirmed, REQ-CRYPT-113). The server MUST NOT rely on this record surviving a restore: a restore can roll it back with the keyring and the item store, and REQ-CRYPT-115 is what keeps a revoked key out after a restore. The server SHOULD include the revoked key ID in the admin notice of REQ-SEC-067 item 1, so that a copy exists outside the deployment.
@@ -276,7 +341,7 @@ Informative, TypeScript/Node examples (the reference server's language): `node:c
 **REQ-CRYPT-052.** On sign-in, the server MUST find the person handle through the lookup index (HMAC-SHA-256 under the lookup key over a length-prefixed encoding of the directory issuer and immutable subject, per REQ-PRIN-003). If no entry exists, a new handle and person key are created. A person who signs in again after erasure therefore gets a new handle and nothing of their former private scope.
 
 **REQ-CRYPT-111.** Built-in account record. In built-in directory mode:
-1. The **built-in account record** (the account name, the email address if the account has one (REQ-PRIN-023), the password hash with its parameters and salt, and every authenticator: TOTP secrets, WebAuthn credential IDs and public keys, and the hashes of any recovery codes) is part of the person record. It MUST be sealed under the person record subkey (REQ-CRYPT-013, class S) and MUST NOT exist in the item store, the keyring or the search projection in any other form. A plaintext table of account names, email addresses or password hashes does not satisfy this requirement.
+1. The **built-in account record** (the account name, the email address if the account has one (REQ-PRIN-023), the display name if the account has one (REQ-PRIN-026), the password hash with its parameters and salt, and every authenticator: TOTP secrets, WebAuthn credential IDs and public keys, and the hashes of any recovery codes) is part of the person record. It MUST be sealed under the person record subkey (REQ-CRYPT-013, class S) and MUST NOT exist in the item store, the keyring or the search projection in any other form. A plaintext table of account names, email addresses or password hashes does not satisfy this requirement.
 2. The server finds an account at sign-in through **built-in lookup entries** in the keyring's lookup index: HMAC-SHA-256 under the lookup key over a length-prefixed encoding of a purpose label (`"witan/v1/builtin-name"` with the account name after the same normalisation the server applies at sign-in, or `"witan/v1/builtin-cred"` with a WebAuthn credential ID), mapping to the person handle only. The server then unwraps the person key, opens the record and checks the password or authenticator. An email address MUST NOT have a lookup entry (REQ-PRIN-023: it never identifies an account). A change of account name or authenticator MUST replace the matching entry in the same keyring transaction that re-seals the record.
 3. Failure counters (REQ-SEC-062) are class M keyed by person handle; counters for unknown account names MUST be keyed by the HMAC of item 2, never by the name, and MUST expire with the counting window.
 4. Org key rotation (REQ-CRYPT-042) recomputes the built-in lookup entries from the account records, and person key replacement (REQ-CRYPT-045) re-seals the account record with the rest of the person record.
@@ -299,7 +364,7 @@ Informative: a database reader (CA3) or a holder of item-store backups (CA2) the
 1. Revoke their sessions (REQ-SEC-043).
 2. In the keyring, in one transaction: delete every item data key wrapped under their person wrapping subkey, delete their person key, delete their lookup index entry, and append an erasure log entry (handle, time, acting admin handle, counts; no identity).
 3. Delete their private and pending items, every version, chunk and sealed embedding, from the item store (REQ-SEC-042), and their read audit records.
-4. Delete their index entries and read log entries from the search projection.
+4. Delete their index entries from the search projection and their entries from the read log store (REQ-CRYPT-118).
 5. Report completion, stating the date by which backups no longer hold the person key (REQ-CRYPT-061).
 
 In built-in directory mode, step 2 also deletes every built-in lookup entry and email confirmation record of the account (REQ-CRYPT-111 item 2, REQ-CRYPT-117 item 2), and step 3 also deletes their person record, which includes the built-in account record and every credential in it (REQ-CRYPT-111 item 1). After step 2 the account can no longer sign in, and in pre-erasure backups the account record is unreadable once the person key has left every keyring backup (REQ-CRYPT-061).
@@ -335,7 +400,7 @@ Step 2 comes before step 3 so that a failure part-way leaves the person's data u
 5. A decrease applies at once to every retained keyring backup. An increase applies only to keyring backups taken after the change, so no backup is kept past the date already given in an earlier erasure confirmation (REQ-CRYPT-057).
 6. When a deployment changes to a mode with a lower cap (for example a self-managed deployment that we start to operate), every keyring backup older than the new bound MUST be destroyed before the change takes effect.
 
-**REQ-CRYPT-062.** A restore MUST restore the keyring from a backup no older than the item-store backup, MUST replay the erasure log (REQ-SEC-042), and MUST rebuild the search projection only from items whose data key is present, and MUST apply REQ-CRYPT-115 to the brain token signing keys. Rows whose data key is absent MUST be treated as erased and purged.
+**REQ-CRYPT-062.** A restore MUST restore the keyring from a backup no older than the item-store backup, MUST replay the erasure log (REQ-SEC-042), and MUST rebuild the search projection only from items whose data key is present, MUST empty the read log (REQ-CRYPT-118 item 2), and MUST apply REQ-CRYPT-115 to the brain token signing keys. Rows whose data key is absent MUST be treated as erased and purged.
 
 **REQ-CRYPT-115.** Signing keys after a restore (REQ-SEC-065 item 4). As part of every restore of the deployment from a backup, before the authorization server signs any access token, the server MUST:
 1. destroy every brain token signing private key held in the restored keyring, and stop using every provider-held signing key version that was in use before the restore or is named in the restored keyring;
@@ -374,12 +439,13 @@ Informative: the erasure bound is a data-loss trade-off. If every keyring backup
 
 | Secret | Purpose | Lives in | Rotation |
 |---|---|---|---|
-| KEK | Wraps the org key | Key provider (or local file); per mode, REQ-CRYPT-039 | at most 2 years |
+| KEK | Wraps the org key | Key provider (or derived from the local key file, REQ-CRYPT-119); per mode, REQ-CRYPT-039 | at most 2 years |
+| Local key file | Holds the file secret the local KEK and KEK ID are derived from | A mounted file outside every data volume, backed up separately (REQ-CRYPT-063) | with the KEK |
 | Org key | Derives subkeys | Keyring, wrapped | at most 12 months, on suspicion |
 | Person keys | Wrap a person's private item keys and seal the person record (through subkeys) | Keyring, wrapped | at most 2 years, on compromise |
 | Item data keys | Encrypt one item version | Keyring, wrapped | Re-encrypted after 5 years |
 | Read audit period keys | Seal one week of read audit | Keyring, wrapped | Destroyed after retention |
-| Brain token signing key | Signs 15-minute access tokens | Key provider (sign operation) or keyring, wrapped | at most 90 days |
+| Brain token signing key | Signs 15-minute access tokens | Key provider (sign operation) or keyring, sealed under the signing-key wrapping key (REQ-CRYPT-123) | at most 90 days, and with every org key rotation |
 | Approval and admin session secret, CSRF key | Page sessions | Derived from org key or keyring, wrapped | at most 90 days |
 | Directory app credential | Sign-in and Graph | Key provider or mounted secret; certificate preferred over client secret | Per tenant policy, at most 1 year |
 | Backup recipient key | Seals backups | Private part offline; public part in config | at most 2 years |
@@ -389,11 +455,11 @@ Informative: the erasure bound is a data-loss trade-off. If every keyring backup
 
 | Area | Requirements | Cases |
 |---|---|---|
-| What is encrypted, transit | REQ-CRYPT-010 to 027, 070 to 082, 112 | TC-CRYPT-001 to 003, 011, 014, 015, 017, 023 |
-| Key hierarchy, rotation, provider interface | REQ-CRYPT-030 to 046, 113, 114 | TC-CRYPT-008 to 010, 016, 024 |
+| What is encrypted, transit | REQ-CRYPT-010 to 027, 070 to 082, 112, 118, 121, 124 to 126 | TC-CRYPT-001 to 003, 011, 014, 015, 017, 023 |
+| Key hierarchy, rotation, provider interface | REQ-CRYPT-030 to 046, 113, 114, 119, 120, 123 | TC-CRYPT-008 to 010, 016, 024, 026, 027 |
 | Crypto-shredding | REQ-CRYPT-050 to 063, 111, 115 | TC-CRYPT-004, 005, 012, 022, 025 |
 | Operator access and key ownership modes | `operator-access.md` REQ-CRYPT-090 to 097, 100 to 110, 116 | TC-CRYPT-009, 018 to 021 |
-| Integrity | REQ-CRYPT-002, 022, 071 | TC-CRYPT-006, 007, 013 |
+| Integrity | REQ-CRYPT-002, 022, 071, 122 | TC-CRYPT-006, 007, 013 |
 
 v0.1 release gate: TC-CRYPT-004, 005, 006, 011 and 012 (`open-questions.md` C7).
 
@@ -401,7 +467,7 @@ v0.1 release gate: TC-CRYPT-004, 005, 006, 011 and 012 (`open-questions.md` C7).
 
 - NIST SP 800-38D, Recommendation for Block Cipher Modes of Operation: GCM and GMAC, section 8.3 (2^32 limit with random IVs). https://csrc.nist.gov/pubs/sp/800/38/d/final
 - NIST SP 800-57 Part 1 Rev. 5 (May 2020), Recommendation for Key Management: Part 1, General. Section 5.2 (one key, one purpose), section 5.3.6 and Table 1 "Suggested cryptoperiods for key types", rows 1, 3, 6, 7, 9, 10, 11 and 13 as cited in REQ-CRYPT-040 (checked against the published PDF, pages 45 and 46). https://doi.org/10.6028/NIST.SP.800-57pt1r5
-- RFC 5869 HKDF; RFC 9180 HPKE; RFC 2104 HMAC; RFC 8446 TLS 1.3.
+- RFC 5869 HKDF (section 3.1 on the optional salt); RFC 9180 HPKE; RFC 2104 HMAC; RFC 8446 TLS 1.3; RFC 4648 base64url (section 5).
 - OWASP Cryptographic Storage Cheat Sheet. https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html
 - PostgreSQL, Streaming Replication Protocol, BASE_BACKUP (unlogged relations excluded except the init fork). https://www.postgresql.org/docs/current/protocol-replication.html
 - PostgreSQL, pg_basebackup (whole cluster only). https://www.postgresql.org/docs/current/app-pgbasebackup.html

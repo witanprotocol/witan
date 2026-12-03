@@ -1,10 +1,35 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. All issues below marked resolved were resolved on 2026-11-28.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28.
 
 ## Open
 
-None.
+Raised 2026-12-03 (BP-21). Each awaits a ruling by the project owner.
+
+### OI-18. Reads that a restore loses
+
+The read log is never backed up (REQ-SEC-057, REQ-CRYPT-118), so after a restore it is empty. A person who read a group item in the observation window before the restore, through any agent, can write a summary right after it, and the summary records no observed source: the laundering check (REQ-SEC-035 to 037) does not see the group item. A crash no longer has this effect, because the read log survives a crash (REQ-CRYPT-118 item 1). Today this is residual risk R10 in `spec/security/threat-model.md`, accepted in the threat model but not ruled on.
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | Keep R10 as a known limit. Document it. | No cost to availability. A laundering gap of one observation window (8 hours by default) after every restore. Restores are rare and run by an operator. |
+| B | Write pause. Until the observation window has passed since the restore completed, the server answers every tool call that creates a version (`brain_remember`, `brain_supersede`) with `unavailable`, and the admin page shows when writes resume. Reads, proposing existing versions and withdrawing go on as normal. | Closes the gap: every write after the pause has a complete read log behind it. `unavailable` depends only on server-wide state, so it is no oracle. Cost: up to 8 hours without new writes after a restore (less if the admin has set a shorter window). |
+| C | Taint marker. Versions written within the window after a restore carry a server-side flag, and proposing such a version, or one that has it in its effective source set, needs a confirmation on the approval page before it reaches the target stewards. | Writes go on. But no steward is the right one to confirm (the lost sources are unknown), so the confirmation is by an admin who cannot see what was lost; a new page flow for a rare event. |
+| D | Back up the read log separately, kept no longer than the window. | Contradicts REQ-SEC-057 (the read log is reading-habit data that must not outlive the window); a backup is seldom less than a window old, so it rarely helps. |
+
+Recommendation: B. Proposed wording, to be added to `spec/security/access-model.md` if ruled: "After every restore of the deployment from a backup, until the observation window has passed since the restore completed, the server MUST answer every tool call that creates a version with `unavailable` and store nothing, and the admin page MUST show when writes resume. The pause MUST NOT be shortened by any setting changed after the restore."
+
+### OI-19. How a rate-limited tool call is answered
+
+MCP 2026-07-28 requires servers to rate limit tool invocations but does not say how a limited call is answered. REQ-TOOL-014 fixes what the limit may depend on (the request context only); item 2, the form of the answer, is **Provisional** on this issue.
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | HTTP 429 with `Retry-After` (RFC 6585, RFC 9110), before the JSON-RPC message is processed. | Reuses HTTP standards and needs no schema change; cheap to apply early, before any lookup. Clients surface it as a transport error, so the model may get no actionable text. |
+| B | The existing `unavailable` tool error. | No new code. Its meaning ("cannot check access") becomes wrong, and a limit cannot be told from a fail-closed fault. |
+| C | A new tool error code `rate_limited` in `schemas/error.schema.json`, with an optional retry hint. | Most useful to an agent, which can wait and retry. Changes the closed error enum, so every client and SDK sees a fifth code. |
+
+Recommendation: A, as written provisionally in REQ-TOOL-014.
 
 ## Resolved
 

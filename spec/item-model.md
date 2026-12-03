@@ -59,6 +59,14 @@ The fields a client supplies are exactly `title`, `content`, `label`, `sources` 
 
 **REQ-ITEM-013.** Scope names are confidential (REQ-AUTHZ-035). A scope reference (`id`, `type`, `name`) MUST be returned only for a scope the caller may see under `spec/security/access-model.md`: the version's own `scope` when the version is visible, the `target_scope` of a pending version to its writer and to the stewards who may read it (REQ-AUTHZ-022), and the scopes listed by `brain_list_scopes`.
 
+**REQ-ITEM-014.** Scope names. The `name` in a scope reference is set as follows:
+
+- `private`: the fixed string `Private`, for every private scope and every caller. It MUST NOT contain or be derived from a person's display name, account name, email address or handle, so it reveals no identity, needs no sealing, and does not change at erasure (`REQ-ERA-021`).
+- `org`: the name chosen at first-run setup, or `Organisation` if none is given. An admin MAY change it on the admin page.
+- `group`: the name an admin gives the scope when defining it (REQ-PRIN-007). An admin MAY change it.
+
+Stored org and group scope names are confidential (REQ-AUTHZ-035) and sealed at rest (REQ-CRYPT-124). The schema enforces the private scope name.
+
 ### Immutability and versions
 
 **REQ-ITEM-020.** (Shared items: REQ-SEC-033.) The `title`, `content`, `label`, `provenance.sources`, `provenance.observed_sources`, `provenance.writer`, `provenance.agent`, `provenance.created_at` and `agent_written` of a version MUST NOT change after the version is created. Every change of meaning is a new version created with `brain_supersede`. The fields that may change on an existing version are `status`, `scope`, `target_scope`, `version` (set once, at publication), `superseded_by`, `provenance.approver`, `provenance.approved_at`, `provenance.superseded_at` and `provenance.history`, and only through the transitions in `spec/write-approval.md`. Principal references store the person handle, which does not change at erasure; only the `display_name` resolved from it disappears (`REQ-PROV-009`).
@@ -150,4 +158,4 @@ The item model itself has no operations. Errors raised when tools create or read
 - **Ids and versions as side channels.** Sequential ids would reveal how many items were created between two of the caller's own writes, including items in scopes the caller cannot see. `REQ-ITEM-003` closes that. Readable scope ids (for example one built from a confidential project name) would leak the scope name into logs, audit records and tombstones, so scope ids are random too. A version counter that counted private drafts or proposals would reveal that they exist; `REQ-ITEM-022` counts only versions published to the same audience, and `REQ-ITEM-021` hides links to versions the caller cannot see. A version number can still show a newer member that earlier versions were published in the scope before they joined, or that an earlier version was later withheld, deleted or erased (REQ-AUTHZ-031 exception 2); those versions were published to the same scope.
 - **Labels are not access control.** A deployment that wants to restrict a "confidential" item must put it in a narrower scope. Treating labels as a filter in version 0.1 would make two servers disagree on visibility, so `REQ-ITEM-030` forbids it.
 - **Content is untrusted input** written by other people's agents. It can contain text designed to instruct the reading agent. Detecting that is a non-goal of version 0.1; provenance and labels returned with every item (`REQ-RET-006`) let the reading agent and the human judge the source. See the poisoning cases in `spec/security/`.
-- For review by the security model owner: `REQ-ITEM-010`, `REQ-ITEM-013` (scope membership), `REQ-ITEM-021`, `REQ-ITEM-022` (leakage), `REQ-ITEM-030` (labels).
+- For review by the security model owner: `REQ-ITEM-010`, `REQ-ITEM-013` (scope membership), `REQ-ITEM-014` (scope names), `REQ-ITEM-021`, `REQ-ITEM-022` (leakage), `REQ-ITEM-030` (labels).

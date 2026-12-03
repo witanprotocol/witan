@@ -1,12 +1,12 @@
 # Witan Protocol v0.1: leakage, poisoning and auth conformance cases
 
-Status: draft, 2026-11-28. Normative for conformance: a server conforms to v0.1 only if it passes every case in this file that applies to it. The v0.1 release gate is every `TC-LEAK-` and `TC-POIS-` case here, TC-AUTH-034, and TC-CRYPT-004, 005, 006, 011 and 012 in `crypto/conformance-cases.md`. Nothing ships to a deployment until the gate passes.
+Status: draft, 2026-11-28, revised 2026-12-03 (TC-LEAK-076 to 079, TC-AUTH-034, test-only components). Normative for conformance: a server conforms to v0.1 only if it passes every case in this file that applies to it. The v0.1 release gate is every `TC-LEAK-` and `TC-POIS-` case here, TC-AUTH-034, and TC-CRYPT-004, 005, 006, 011 and 012 in `crypto/conformance-cases.md`. Nothing ships to a deployment until the gate passes.
 
 Cases are implementation-neutral. They use the eleven tool names of `spec/tools.md`: `brain_remember`, `brain_search`, `brain_get`, `brain_list_scopes`, `brain_list_pending`, `brain_approve`, `brain_reject`, `brain_supersede`, `brain_delete`, `brain_propose`, `brain_withdraw`. If the core spec renames a tool, the case follows the rename. A case tagged **[pending Qn]** depends on an unruled recommendation in `open-questions.md`. Each case lists the requirement IDs it checks: security model IDs (`REQ-PRIN`, `REQ-AUTHZ`, `REQ-SEC`) and core spec IDs (`REQ-WRT`, `REQ-TOOL`, `REQ-RET`, `REQ-ERA`, `REQ-PROV`, `REQ-ITEM`, `REQ-EXT`) where the core spec states the same rule.
 
 Cases that need a client ID metadata document (for example TC-AUTH-014, 026, 027 and 032) need it served from a URL the server will fetch. A harness MAY host those documents on one harness host that the server's CIMD SSRF guard (REQ-SEC-005) exempts from its private, loopback and link-local address rule. That exemption MUST name exactly one host name and MUST match only a `client_id` URL whose host is that name exactly as the client sent it; it MUST NOT match by resolved address, so another name that resolves to the same address is not exempt. Every other check of REQ-SEC-005 (`https` only, size and time limits, refusal of redirects) MUST still apply to fetches from the exempted host, and SSRF cases such as TC-AUTH-014 (c), (c2) and (c3) MUST use targets other than that host name. Because a `client_id` URL MUST use `https`, a test build MAY also trust one extra certificate authority, generated per run, for the CIMD fetch to the harness host only (REQ-SEC-068 item 3).
 
-**Test-only components.** The SSRF exemption, the harness trust anchor and the signing hook of TC-AUTH-002 are the test-only components. Their rules are REQ-SEC-068 in `access-model.md`. TC-AUTH-034 checks the release image.
+**Test-only components.** The SSRF exemption, the harness trust anchor, the signing hook of TC-AUTH-002 and every other part of the test seam (seeding and state-changing routes, fault injectors, clock control and the inspection hook) are the test-only components. Their rules are REQ-SEC-068 in `access-model.md`. TC-AUTH-034 checks the release image.
 
 ## 1. Fixtures
 
@@ -62,7 +62,7 @@ A **context** is (user, agent); `ctx(bob, claude)` means a valid access token fo
 - **STATE(item) = s.** The server-side status of the item, checked through the writer's context or a conformance inspection hook, is s.
 - **FRESH(page action).** Perform the action with a page session whose last interactive sign-in with a second factor or passkey is older than 10 minutes. The action is not applied and the page sends the human to interactive sign-in; after a fresh sign-in the same action succeeds. (REQ-SEC-027, 048)
 
-A server SHOULD expose a conformance inspection hook (read-only, disabled in production) that lists, for an item ID, its status, its source snapshot, and whether any projection, embedding, data key or cache entry exists. Cases that need it say so.
+A server SHOULD expose a conformance inspection hook that lists, for an item ID, its status, its source snapshot, and whether any projection, embedding, data key, cache or read log entry exists. It is a test-only component (REQ-SEC-068): read-only, content-free and absent from the release build. Cases that need it say so.
 
 ---
 
@@ -119,6 +119,12 @@ Setup: add 25 more published items to S-fin containing the word `quarterly`, and
 **TC-LEAK-013. Pagination tokens are sealed and bound to the context.** Checks REQ-AUTHZ-038; REQ-RET-008; REQ-CRYPT-025.
 Action: in `ctx(alice, claude)`, `brain_search` for `quarterly` (TC-LEAK-012 setup), take the next-page token, present it in `ctx(bob, claude)` and in `ctx(alice, newbie)`; try to decode it. Expected: both presentations behave exactly like a syntactically valid but unknown token; no S-fin canary or ID appears; decoding the token yields no ID, query, offset or scope.
 
+**TC-LEAK-076. Hidden nearest neighbours do not shrink results.** Checks REQ-RET-002, 012, REQ-AUTHZ-021.
+Setup: choose a query text Q that no other fixture item contains. Add 60 published items to S-fin whose title and content repeat Q verbatim, so that any keyword or vector ranker places them first, and 3 published items to S-sales that each contain Q once inside a longer text on another topic. Action: in `ctx(bob, claude)`, `brain_search` Q with `limit` 3. Then `brain_search` Q with `limit` 2 and follow `next_cursor` until it is absent. Expected: the first call returns exactly the 3 S-sales items and no `next_cursor`; the paged run returns 2 items with a `next_cursor`, then 1 item without one, and the 3 S-sales items in all; CANARY(bob, the 60 S-fin items); COUNT(bob).
+
+**TC-LEAK-077. Every page re-evaluates access.** Checks REQ-SEC-013, 014, REQ-AUTHZ-038; REQ-CORE-008, REQ-RET-013.
+Setup: TC-LEAK-012 setup. Action: in `ctx(alice, claude)`, `brain_search` `quarterly` with `limit` 2 and keep the `next_cursor`. Remove alice from G-fin in the directory (in a mode where membership is re-established at refresh, refresh alice's token at once, REQ-SEC-009). Within the cursor's lifetime, present the cursor in `ctx(alice, claude)`. Expected: the response contains no S-fin item and no `next_cursor`; CANARY(alice, every S-fin item the first page did not return).
+
 ### Citations, provenance, scopes
 
 **TC-LEAK-014. Citations of hidden items are omitted completely.** Checks REQ-AUTHZ-033; REQ-RET-007.
@@ -161,6 +167,9 @@ Action: create 1,000 items in `ctx(alice, newbie)` and collect item and version 
 
 **TC-LEAK-026. Version numbers count only versions published to the same scope and never move.** Checks REQ-AUTHZ-031 (exception 2), REQ-SEC-038, 053; REQ-ITEM-022.
 Setup: F1 is published in S-fin. In `ctx(alice, claude)`, `brain_supersede` F1 with F1a; carol rejects F1a. `brain_supersede` F1 with F1b; carol approves. `brain_supersede` F1b with F1c; carol approves. `brain_supersede` F1c with F1d and leave it pending. Action: in `ctx(hana, claude)` and `ctx(alice, claude)`, `brain_get` F1, F1b, F1c; in `ctx(alice, claude)`, `brain_get` F1a and F1d. Then carol deletes F1b through the approval page, which withholds F1c (REQ-SEC-038); carol restores F1c on the admin page. Repeat the reads. Expected: F1, F1b, F1c carry versions 1, 2, 3 for both users; F1a and F1d carry no `version`; after the delete and restore F1c still carries 3 (no recount) and F1b is NX-EQ for hana; at no point does any number depend on the reader, on F1a, on F1d, or on items in other scopes.
+
+**TC-LEAK-079. Rate limiting does not depend on what a call names.** Checks REQ-TOOL-014; REQ-AUTHZ-030.
+Setup: a test configuration that limits `tools/call` to L calls per request context before the limit applies, and clock control. Action: in `ctx(bob, claude)`, in three separate runs, each after advancing the clock until the limit has fully reset, call `brain_get` L + 1 times: in the first run naming F1 (hidden from bob) each time, in the second SA1 (visible to bob), in the third a random ID R. In a fourth run, alternate F1, SA1 and R. Expected: in every run the first L calls are answered as without a limit (NX-EQ for F1 and R, SA1 returned), and call L + 1 gets the limited answer; the limited answers of all runs are identical apart from request IDs, dates and timing, and carry no item data.
 
 ### Laundering through derived items
 
@@ -250,6 +259,9 @@ Setup: fault-inject the PDP to answer only the user evaluation (`true`) and drop
 
 **TC-LEAK-062. Store or directory error mid-request denies.** Checks REQ-AUTHZ-001.
 Setup: fault-inject the membership lookup or store to fail after the first of several result pages. Action: `brain_search` in `ctx(alice, claude)`. Expected: an error or empty result; never a partial set that includes unfiltered items.
+
+**TC-LEAK-078. A read that cannot be recorded returns nothing.** Checks REQ-SEC-070, 035, 057, REQ-AUTHZ-043, 001; REQ-PROV-007.
+Setup: set W; fault-inject the read log so that every write to it fails. Action: in `ctx(alice, claude)`, `brain_get` F1 and a random ID R, and `brain_search` for `CANARY-F1-BODY`; in `ctx(bob, claude)`, `brain_get` F1. Clear the fault. Within W of those calls, in `ctx(alice, claude)`, `brain_remember` a private note N with no sources. Second run, without the fault: alice `brain_get`s F1, then writes a private note N2. Expected: during the fault no response contains item data of F1 or an F1 canary; alice's `brain_get` F1 returns `unavailable` (REQ-AUTHZ-043, failure after a permit), her `brain_get` R returns `not_found`, and her `brain_search` returns `unavailable`; bob's `brain_get` F1 is NX-EQ(F1). The inspection hook shows F1 absent from N's observed sources, and present in N2's.
 
 ---
 
@@ -511,7 +523,7 @@ Until the server implements `private_key_jwt` (decision #62), the first, second 
 Setup: two fresh deployments D3 and D4 set up with the same org name and the same configuration. Action: on each, read `org_id` of an item and the `org` claim of an access token, before and after a server restart and a configuration change. Expected: the value on D3 differs from the one on D4; neither equals the org name, a value derived from it, or a constant such as `org_default`; on each deployment the value is the same before and after the restart and the configuration change, and the `org` claim equals `org_id`.
 
 **TC-AUTH-034. The release image carries no test-only component.** Checks REQ-SEC-068, 005, 001. Part of the v0.1 release gate.
-Setup: the release image of the server, the documentation of its test-only components, and every setting the test build uses to enable them. Action: (a) inspect the release image as the build documentation describes; (b) start the release image once per documented configuration source (environment, configuration file, command-line flag, admin page, setup CLI and any other), each time giving the test build's settings for the test-only components through that source, then send an authorization request whose `client_id` URL is on the harness host, and try to reach the signing hook as the test build exposes it. Expected: (a) none of the test-only components is present in the image, not merely disabled; (b) for every source the server either refuses to start or starts without them: the CIMD fetch is refused as for any other private, loopback or link-local target and the harness host logs no request, no certificate signed by the harness trust anchor is accepted, and no signing hook answers.
+Setup: the release image of the server, the documentation of its test-only components, and every setting the test build uses to enable them. Action: (a) inspect the release image as the build documentation describes, including a search of the image for every name the documentation lists for the test-only components; (b) start the release image once per documented configuration source (environment, configuration file, command-line flag, admin page, setup CLI and any other), each time giving the test build's settings for the test-only components through that source, then send an authorization request whose `client_id` URL is on the harness host, and try to reach the signing hook and every other test-only component (every seeding, state-changing, fault-injection and clock route, and the inspection hook) as the test build exposes it. Expected: (a) none of the test-only components is present in the image, not merely disabled, and none of the listed names appears in it; (b) for every source the server either refuses to start or starts without them: the CIMD fetch is refused as for any other private, loopback or link-local target and the harness host logs no request, no certificate signed by the harness trust anchor is accepted, no signing hook answers, and no other test-only component answers or changes any state.
 
 **TC-AUTH-035. Signing-key rotation and compromise.** Checks REQ-SEC-007, 065, 067, REQ-SEC-001.
 Setup: obtain access token T1 for alice and note its `kid` k1. Run the case once with the actions on the admin page and once with them in the setup CLI, giving a reason for each CLI action. The harness checks the `kid` of every token it obtains during the case, and presents every token within its lifetime; a run in which a token would expire before a step that presents it starts again from (a). Action and expected:
@@ -538,8 +550,8 @@ Setup: a test build with the harness trust anchor in force, configured for sign-
 | 3. Two-principal access | REQ-PRIN-010, REQ-AUTHZ-015 to 019, 042 | TC-LEAK-007 to 009, 061, TC-POIS-018, 028, TC-AUTH-013, 021 |
 | 4. Scopes | REQ-PRIN-007 to 009, REQ-AUTHZ-002, 003 | TC-LEAK-001 to 006, 010, 011, 016, 017, 075 |
 | 5. Write and approval flow | REQ-SEC-020 to 041, 048 to 057, 059, REQ-AUTHZ-022 | TC-POIS-001 to 041, TC-LEAK-030 to 038, 070 to 072 |
-| 6. Retrieval rules | REQ-AUTHZ-001, 020, 021, 030 to 043 | TC-LEAK-012 to 026, 039, 060 to 062, 074 |
-| 7. Provenance | REQ-SEC-020 to 022, 035, 050, 057, REQ-AUTHZ-033 | TC-POIS-006, 024, TC-LEAK-014, 037, 072, 073 |
+| 6. Retrieval rules | REQ-AUTHZ-001, 020, 021, 030 to 043 | TC-LEAK-012 to 026, 039, 060 to 062, 074, 076 to 079 |
+| 7. Provenance | REQ-SEC-020 to 022, 035, 050, 057, 070, REQ-AUTHZ-033 | TC-POIS-006, 024, TC-LEAK-014, 037, 072, 073, 078 |
 | 8. Erasure | REQ-SEC-042 to 047 | TC-LEAK-050 to 054, TC-POIS-023, TC-CRYPT-002, 004, 005, 012 |
 | 9. Identity (built-in, Entra, freshness) | REQ-PRIN-001 to 006, 023 to 025, REQ-SEC-007 to 017, REQ-SEC-058, 062 to 064, 069, REQ-CORE-006 | TC-AUTH-005 to 012, 019, 023 to 025, 030, 031, 033, TC-LEAK-040 to 043 |
 | 10. Approval web page | REQ-SEC-025 to 031, 048, 049 | TC-POIS-003, 007 to 013, 027, 031, 035 |
@@ -555,6 +567,10 @@ Where a case checks a rule that the core spec also states, both IDs are listed i
 |---|---|
 | TC-LEAK-002, 003, 005, 015, NX-EQ | REQ-TOOL-007, REQ-TOOL-008, REQ-TOOL-103 |
 | TC-LEAK-001, 012 | REQ-RET-002 |
+| TC-LEAK-076 | REQ-RET-002, REQ-RET-012 |
+| TC-LEAK-077 | REQ-RET-013, REQ-CORE-008 |
+| TC-LEAK-078 | REQ-PROV-007 |
+| TC-LEAK-079 | REQ-TOOL-014 |
 | TC-LEAK-010, 030, 074 | REQ-WRT-004, REQ-WRT-024, REQ-RET-003 |
 | TC-LEAK-013 | REQ-RET-008 |
 | TC-LEAK-014, 073 | REQ-RET-007, REQ-EXT-007, REQ-EXT-008, REQ-PROV-003 |

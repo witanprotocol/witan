@@ -54,14 +54,16 @@
           "maxItems": 50,
           "items": {
             "$ref": "#/$defs/Citation"
-          }
+          },
+          "description": "Declared sources in the order the writer gave them, item and external citations interleaved, with hidden item citations removed (REQ-PROV-005, REQ-RET-007)."
         },
         "observed_sources": {
-          "description": "Server-set at write time and stored with the version for its whole life (REQ-PROV-007): brain items the server returned to the writer within the observation window before the write, plus the declared and observed sources of any of the writer's own private or pending versions among the sources, recursively. Filtered per REQ-RET-007.",
+          "description": "Server-set at write time and stored with the version for its whole life (REQ-PROV-007): brain items the server returned to the writer within the observation window before the write, plus the declared and observed sources of any of the writer's own private or pending versions among the sources, recursively. Filtered per REQ-RET-007, ordered by item_id, and omitted when no entry remains (REQ-PROV-014).",
           "type": "array",
           "items": {
             "$ref": "#/$defs/ItemCitation"
-          }
+          },
+          "minItems": 1
         },
         "history": {
           "description": "Event history as permitted in tool results (REQ-PROV-010). Returned only when the extension is negotiated (REQ-EXT-007).",
