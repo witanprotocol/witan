@@ -116,7 +116,12 @@ export function restorePauseCases(adapter: ServerAdapter, w: World): void {
         const observed = (await adapter.inspect(itemIdOf(nb))).sources.observed.map((x) => x.versionId);
         expect(observed, "F1 is in the observed sources of Nb").toContain(w.items["F1"]!.versionId);
         // No version was created while paused: alice sees her own private and pending versions, so the search finds Nb and nothing else.
-        const found = await as("brain_search", { query: marker });
+        // The 8-hour clock jump makes the key service refresh before it serves again: the search may answer unavailable for a moment.
+        let found = await as("brain_search", { query: marker });
+        for (let tries = 0; found.isError && tries < 15; tries++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          found = await as("brain_search", { query: marker });
+        }
         expect(found.isError, `the search answers (${found.text.slice(0, 200)})`).toBe(false);
         expect(idsWithMarker(found, marker), "exactly Nb carries the marker").toEqual([itemIdOf(nb)]);
       } finally {

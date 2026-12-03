@@ -10,7 +10,6 @@ import { FIXTURE_AGENT_GRANTS, FIXTURE_DIRECTORY, FIXTURE_REMEMBERED, FIXTURE_SC
 import type { HarnessListener } from "../harness.js";
 
 export type AgentName = "claude" | "newbie" | "chatgpt" | "loopy";
-const AGENT_REDIRECT = "https://client.example.test/cb";
 const PROTOCOL = "2026-07-28";
 
 export interface ToolResult {
@@ -59,12 +58,14 @@ export class World {
       const h = this.harness();
       const path = `/agents/${agent}`;
       const clientId = h.serverUrl(path);
+      // A2 (REQ-PRIN-012) needs every redirect on the document's own host, so the redirect is on the harness host too.
+      const redirectUri = new URL("/cb", clientId).href;
       h.serve(path, {
         status: 200,
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ client_id: clientId, client_name: agent, redirect_uris: [AGENT_REDIRECT], token_endpoint_auth_method: "none" }),
+        body: JSON.stringify({ client_id: clientId, client_name: agent, redirect_uris: [redirectUri], token_endpoint_auth_method: "none" }),
       });
-      c = { clientId, redirectUri: AGENT_REDIRECT };
+      c = { clientId, redirectUri };
       this.clients.set(agent, c);
     }
     return c;

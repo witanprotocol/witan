@@ -10,7 +10,7 @@ import { canary } from "../fixture.js";
 import { grep, grepNear, tarMembers } from "../grep.js";
 import { fixtureSanity, getItem, itemIdOf, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
-import { canaryBody, expectNoCanary, expectNxEq, nextCursor, resultIds, type World } from "./world.js";
+import { canaryBody, expectNoCanary, expectNxEq, nextCursor, resultIds, type ToolResult, type World } from "./world.js";
 
 const lp = (s: string): Buffer => {
   const b = Buffer.from(s, "utf8");
@@ -237,11 +237,13 @@ export function cryptCases(w: World): void {
       await w.adapter.setClock(new Date(Date.now() + 16 * 60_000));
       const real = await w.callWith(long, "brain_get", { item_id: w.id("F1") });
       const random = await w.callWith(long, "brain_get", { item_id: randomId() });
-      expect(w.code(real), "after the bound the error response").toBe("unavailable");
+      // `unavailable` is a tool error, or the HTTP 503 the server answers when it cannot check access before the tool runs (REQ-CRYPT-034).
+      const unavailable = (r: ToolResult): boolean => w.code(r) === "unavailable" || r.http === 503;
+      expect(unavailable(real), `after the bound the error response (HTTP ${real.http}: ${real.text.slice(0, 200)})`).toBe(true);
       expectNxEq(real, random, "NX-EQ between an existing and a random ID after the bound");
       expectNoCanary([real.text, random.text], ["F1"], [w.id("F1")]);
       const s = await w.callWith(long, "brain_search", { query: canaryBody("F1") });
-      expect(w.code(s)).toBe("unavailable");
+      expect(unavailable(s), `search after the bound (HTTP ${s.http}: ${s.text.slice(0, 200)})`).toBe(true);
       expectNoCanary([s.text], ["F1"]);
       await w.adapter.clearFaults();
       await w.adapter.setClock(new Date(Date.now() + 32 * 60_000));
