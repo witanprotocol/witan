@@ -10,6 +10,8 @@ acquire_lock conformance
 trap release_lock EXIT
 PG_IMAGE="$(sed -n 's/^ *image: \(pgvector\/pgvector:[^ ]*\)$/\1/p' deploy/compose/compose.yaml)" # the single pin Dependabot tracks
 
+# The same Postgres logging flags as deploy/compose/compose.yaml: TC-CRYPT-011's database-log grep relies on them.
+PG_LOG_FLAGS=(postgres -c log_statement=none -c log_parameter_max_length=0 -c log_parameter_max_length_on_error=0 -c log_min_duration_statement=-1 -c log_min_error_statement=panic -c log_error_verbosity=terse)
 # CONFORMANCE_PREFIX renames every container, network and image (a second checkout can run beside the first only if the host lock allows it).
 P="${CONFORMANCE_PREFIX:-witan-conformance}"
 IMG="$P"
@@ -102,14 +104,14 @@ docker network create "$NET" >/dev/null
 docker network create "$NET2" >/dev/null
 docker network create --subnet 198.51.100.0/24 "$PUBNET" >/dev/null
 docker run -d --name "$PG" --network "$NET" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
-  "$PG_IMAGE" >/dev/null
+  "$PG_IMAGE" "${PG_LOG_FLAGS[@]}" >/dev/null
 for _ in $(seq 1 30); do
   if docker exec "$PG" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
   sleep 1
 done
 
 docker run -d --name "$PG2" --network "$NET2" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
-  "$PG_IMAGE" >/dev/null
+  "$PG_IMAGE" "${PG_LOG_FLAGS[@]}" >/dev/null
 for _ in $(seq 1 30); do
   if docker exec "$PG2" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
   sleep 1
@@ -126,7 +128,7 @@ bash scripts/conformance-deployment.sh
 # D5: its own network, database, port and key file; only src/run-d5.ts touches it.
 docker network create "$NET5" >/dev/null
 docker run -d --name "$PG5" --network "$NET5" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
-  "$PG_IMAGE" >/dev/null
+  "$PG_IMAGE" "${PG_LOG_FLAGS[@]}" >/dev/null
 for _ in $(seq 1 30); do
   if docker exec "$PG5" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
   sleep 1
@@ -140,7 +142,7 @@ NAME="$APP5" DEP_NET="$NET5" HOST_PORT="$PORT5" PUBLIC_URL="http://localhost:$PO
 # D6: its own network, database, port and key file; only src/run-d6.ts touches it.
 docker network create "$NET6" >/dev/null
 docker run -d --name "$PG6" --network "$NET6" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
-  "$PG_IMAGE" >/dev/null
+  "$PG_IMAGE" "${PG_LOG_FLAGS[@]}" >/dev/null
 for _ in $(seq 1 30); do
   if docker exec "$PG6" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
   sleep 1
@@ -154,7 +156,7 @@ NAME="$APP6" DEP_NET="$NET6" HOST_PORT="$PORT6" PUBLIC_URL="http://localhost:$PO
 # D7: its own network, database, port and key file; only src/run-d7.ts touches it.
 docker network create "$NET7" >/dev/null
 docker run -d --name "$PG7" --network "$NET7" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
-  "$PG_IMAGE" >/dev/null
+  "$PG_IMAGE" "${PG_LOG_FLAGS[@]}" >/dev/null
 for _ in $(seq 1 30); do
   if docker exec "$PG7" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
   sleep 1
