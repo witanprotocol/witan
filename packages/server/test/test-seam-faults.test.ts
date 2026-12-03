@@ -78,16 +78,17 @@ describe("test seam: fault wrappers", () => {
     await expect(p.health()).resolves.toBe(true);
   });
 
-  it("respond: an Access Evaluations body answers evaluations only, a Resource Search body answers searches only", async () => {
+  it("respond: the decision point answers every call with the body, a Resource Search too, unless appliesTo limits it to item evaluations", async () => {
     const body = { evaluations: [{ decision: true }, { decision: true }, { decision: true }] };
     fault({ target: "decision_point", mode: "respond", response: body });
     const p = wrapPdp(faults)(inner().pdp);
     await expect(p.evaluations(evaluation("ver_a"))).resolves.toEqual(body);
+    await expect(p.searchResources(search("user"))).resolves.toEqual(body); // a wrong-shaped answer to a search: the server must treat it as a failure
+    await expect(p.health()).resolves.toBe(true);
+    fault({ target: "decision_point", mode: "respond", response: body, appliesTo: "item_evaluations" });
+    await expect(p.evaluations(evaluation("ver_a"))).resolves.toEqual(body);
+    await expect(p.evaluations(evaluation("new"))).resolves.toEqual({ evaluations: [{ decision: true }, { decision: true }] });
     await expect(p.searchResources(search("user"))).resolves.toEqual({ results: [], page: {} });
-    const results = { results: [{ type: "scope", id: "scope_x" }], page: {} };
-    fault({ target: "decision_point", mode: "respond", response: results });
-    await expect(p.searchResources(search("user"))).resolves.toEqual(results);
-    await expect(p.evaluations(evaluation("ver_a"))).resolves.toEqual({ evaluations: [{ decision: true }, { decision: true }] });
   });
 
   it("the page size setting reaches Resource Search as the page limit, and null takes it away", async () => {
@@ -205,6 +206,18 @@ describe("test seam: fault routes and the tools", () => {
     const got = await bob("brain_get", { item_id: id });
     expect(got).not.toBe(UNAVAILABLE); // the context check succeeded
     expect(JSON.stringify(got.structured)).not.toContain("Holiday calendar");
+  });
+
+  it("TC-LEAK-039 shape: a decision point that answers a malformed body fails the context check (unavailable); limited to item evaluations it denies (not found)", async () => {
+    const id = await org("Fire drill plan", "Meet at the north car park");
+    for (const response of [{ evaluations: [{}, {}] }, { evaluations: [{ decision: true }] }, { evaluations: [{ decision: true, context: { unexpected: 1 } }, { decision: true, context: { unexpected: 1 } }] }]) {
+      expect(await post({ target: "decision_point", mode: "respond", response })).toBe(204);
+      expect(await bob("brain_get", { item_id: id }), JSON.stringify(response)).toBe(UNAVAILABLE);
+      expect(await post({ target: "decision_point", mode: "respond", response, appliesTo: "item_evaluations" })).toBe(204);
+      const got = await bob("brain_get", { item_id: id });
+      expect(got, JSON.stringify(response)).not.toBe(UNAVAILABLE);
+      expect(JSON.stringify(got.structured)).not.toContain("Fire drill plan");
+    }
   });
 
   it("read_log_write: the version is not returned when its read log entry cannot be written, and a clear lets it through", async () => {

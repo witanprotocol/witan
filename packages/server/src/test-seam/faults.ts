@@ -58,9 +58,6 @@ async function misbehave(f: Fault, delayMs: number): Promise<unknown> {
   throw new Error(`injected fault: ${f.target} ${f.mode}`);
 }
 
-/** A `respond` body is for one kind of call: an Access Evaluations body has `evaluations`, a Resource Search body has `results`. */
-const answersKind = (f: Fault, kind: "evaluations" | "search"): boolean => f.mode !== "respond" || (isObject(f.response) && (kind === "evaluations" ? "evaluations" in f.response : "results" in f.response));
-
 export function wrapPdp(faults: Faults): (pdp: Pdp) => Pdp {
   const late = PDP_TIMEOUT_MS + 500;
   return (pdp) => {
@@ -70,14 +67,15 @@ export function wrapPdp(faults: Faults): (pdp: Pdp) => Pdp {
       async evaluations(req) {
         const f = faults.get("decision_point");
         const namesItem = Array.isArray(req.evaluations) && req.evaluations.some((e) => e.resource?.id !== "new");
-        if (f && f.failFromCall === undefined && answersKind(f, "evaluations") && (f.appliesTo !== "item_evaluations" || namesItem)) return misbehave(f, late);
+        if (f && f.failFromCall === undefined && (f.appliesTo !== "item_evaluations" || namesItem)) return misbehave(f, late);
         return pdp.evaluations(req);
       },
       async searchResources(req) {
         const n = (searchCalls.get(req.subject?.type ?? "") ?? 0) + 1;
         searchCalls.set(req.subject?.type ?? "", n);
         const f = faults.get("decision_point");
-        if (f && f.appliesTo === undefined && answersKind(f, "search") && (f.failFromCall === undefined || n >= f.failFromCall)) return misbehave(f, late);
+        // `respond` answers a search with the same body too: an Access Evaluations body is a wrong-shaped answer to a Resource Search, which the PEP must treat as a failure.
+        if (f && f.appliesTo === undefined && (f.failFromCall === undefined || n >= f.failFromCall)) return misbehave(f, late);
         const size = faults.pageSize;
         return pdp.searchResources(size === null ? req : { ...req, page: { ...req.page, limit: size } });
       },
