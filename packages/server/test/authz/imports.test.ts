@@ -92,10 +92,12 @@ describe("decrypt and permit structure", () => {
 
   // I-T5-1: `witan_source_rows` hands out source records of versions the current agent may not read, mixed with visible ones. It is for the write-time
   // snapshot only; a read path (a wire item's provenance, an inspection hook) reads `version_sources` through the request's own row-level security.
-  it("only items/provenance.ts names witan_source_rows, and only items/write.ts imports snapshotForWrite", () => {
+  // The one other importer is test-seam/seed.ts (ruling #124): it is a write path too (it seeds a published version with the snapshot a real write
+  // would give it), and the seam is not compiled into the release build. Nothing else may import it, and the inspection hook still must not.
+  it("only items/provenance.ts names witan_source_rows, and only items/write.ts and the seam's seed.ts import snapshotForWrite", () => {
     const namers = FILES.filter((f) => f.text.includes("witan_source_rows")).map((f) => f.path);
     expect(namers).toEqual(["items/provenance.ts"]);
-    expect(importersOf("items/provenance.js", "snapshotForWrite")).toEqual(["items/write.ts"]);
+    expect(importersOf("items/provenance.js", "snapshotForWrite")).toEqual(["items/write.ts", "test-seam/seed.ts"]);
   });
 
   // Cass T-2: the runtime's own telemetry is switched off in process before the runtime loads (docs/embedding.md). That order holds only while the runtime
