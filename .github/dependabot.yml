@@ -5,6 +5,14 @@ updates:
     schedule: { interval: weekly }
     groups:
       npm: { patterns: ["*"] }
+    ignore:
+      # Decision #103 (BP-18): "typescript" is an alias of @typescript/typescript6 (kept only for typescript-eslint)
+      # and "@typescript/native" is TypeScript 7 (runs tsc). Dependabot reads the alias target version, so it would
+      # try to force both onto one version. Both are bumped by hand until typescript-eslint supports TS 7; then drop
+      # TS 6 (see the BP-18 PR description).
+      - dependency-name: typescript
+      - dependency-name: "@typescript/native"
+      - dependency-name: "@typescript/typescript6"
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
