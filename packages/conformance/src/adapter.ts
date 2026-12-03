@@ -3,7 +3,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { promisify } from "node:util";
-import type { DirectoryFixture, FixtureUser } from "./fixture.js";
+import type { DirectoryFixture, FixtureGrant, FixtureScope, FixtureUser, SeamItem } from "./fixture.js";
 
 const run = promisify(execFile);
 
@@ -23,7 +23,102 @@ export interface Tokens {
   expires_in: number;
   scope: string;
 }
-export type InspectResult = never;
+
+/** Scope label to scope ID. Private scopes are under `private:<username>`, the org scope under `org`. */
+export type ScopeIds = Record<string, string>;
+export type AgentStatus = "new" | "approved" | "blocked";
+export interface SeededItem {
+  itemId: string;
+  versionId: string;
+}
+export interface SourceRef {
+  versionId: string;
+  recordedScopeId: string;
+  /** The version the source was reached through (chain entries only). */
+  viaVersionId?: string;
+}
+/**
+ * The conformance inspection hook's answer for one ID (REQ-SEC-068 item 6): content-free. Each store is queried
+ * independently by ID, so a case can tell "row absent" from "row hidden". An unknown ID gives `found: false` and
+ * empty lists. Never a title, content, label, key material, wrapped bytes, display name, scope or group name,
+ * account name, email address or query text.
+ */
+export interface InspectResult {
+  found: boolean;
+  /** Class M fields of the version: version id, item id, scope id, status, target scope id, writer handle, agent client id, agent_written, trust_level, version number, supersedes, approver handle. */
+  fields: Record<string, string | number | boolean | null>;
+  stores: {
+    item_row: boolean;
+    ciphertext: boolean;
+    data_key: boolean;
+    projection_row: boolean;
+    embedding: boolean;
+    keyword_index: boolean;
+    /** Number of read log entries for this version (any person). */
+    read_log_entries: number;
+  };
+  /** The source snapshot written with the version (TC-LEAK-037, 078). */
+  sources: { declared: SourceRef[]; observed: SourceRef[]; chain: SourceRef[] };
+  sealed: { format: number; algorithm: number; dekId: string; wrapKind: "person" | "shared"; epochOrKeyVersion: number; keyPresent: boolean } | null;
+}
+
+export type FaultTarget = "decision_point" | "directory" | "key_provider" | "embedder" | "read_log_write" | "projection";
+export interface Fault {
+  target: FaultTarget;
+  /**
+   * `error`: every call fails (the decision point throws, the directory refuses, the key provider is unreachable).
+   * `respond`: the target answers with `response` instead (a decision point answering `{"decision": true}` for
+   * everything, or a malformed body).
+   */
+  mode: "error" | "respond";
+  response?: unknown;
+  /** Succeed for calls before this one, fail from it on (1 = from the first call). Decision point and directory only. */
+  failFromCall?: number;
+}
+
+/** The raw exports of the stores, for grep checks (crypto cases section 1, Storage access). All are bytes. */
+export interface StoreDumps {
+  /** `pg_dump` of the item store with `--exclude-schema=search --exclude-schema=readlog` (the documented dump). */
+  itemStore: Buffer;
+  /** A separate `pg_dump` of `witan_keyring`. */
+  keyring: Buffer;
+  /** `pg_dump --schema=search`. */
+  projection: Buffer;
+  /** `pg_dump --schema=readlog`. */
+  readLog: Buffer;
+  /** `pg_basebackup` of the cluster as an uncompressed tar (REQ-CRYPT-118 item 2). Only when asked for. */
+  physical?: Buffer;
+}
+
+export type Tamper =
+  /** Item store: set columns of one version row, bypassing the server (TC-CRYPT-006). */
+  | { store: "item"; versionId: string; set: Partial<{ scopeId: string; status: string; writerHandle: string }> }
+  /** Keyring: set the AAD-relevant fields of the version's data key record to match a tampered row (the matching-keyring variant). */
+  | { store: "keyring"; versionId: string; set: Partial<{ wrapKind: "person" | "shared"; scopeId: string; writerHandle: string }> }
+  /** Item store: swap the sealed bodies, or the data key ids, of two versions (TC-CRYPT-007). */
+  | { store: "item"; swap: "body" | "dek"; versionId: string; withVersionId: string };
+
+export type LogMark = string;
+export interface ServerLogs {
+  server: string;
+  database: string;
+}
+
+export type KeyFileState = "correct" | "removed" | "foreign" | "wrong-first-word" | "short-secret" | "second-line" | "bad-character" | "group-writable" | "world-writable";
+export type KeyringState = "correct" | "empty" | "other-deployment";
+export type RestartOptions =
+  /** Stop the server, start it with the key file and keyring in the given state (TC-CRYPT-026). `other-deployment` keyring comes with that deployment's own key file. */
+  | { keyFile?: KeyFileState; keyring?: KeyringState }
+  /** Kill the server and the database processes at once, then start them again and wait for the rebuild (TC-CRYPT-017 crash run). */
+  | { kill: "server-and-database" };
+export interface RestartResult {
+  /** Whether the server listened and answered `/healthz` within the wait. */
+  listening: boolean;
+  /** The server's exit code when it refused to start, else undefined. */
+  exitCode?: number;
+  /** Combined stdout and stderr of the start. */
+  output: string;
+}
 
 export interface ServerAdapter {
   baseUrl: URL;
@@ -55,7 +150,55 @@ export interface ServerAdapter {
   keyLog(): Promise<unknown[]>;
   /** A plain-SQL dump of the server's database, for storage checks (TC-AUTH-012). */
   dbDump(): Promise<string>;
-  inspect(itemId: string): Promise<InspectResult>;
+  inspect(id: string): Promise<InspectResult>;
+
+  // ---- Slice 2a seam (plan Task 9 routes). Every call carries the per-run credential in `x-witan-test-hook`. -------
+
+  /**
+   * Creates each scope with its group mapping and stewards and returns label to ID. Routes: `POST /__test/scopes`
+   * `{name, kind, groups, owner?}` answers `{id}` (kind `private` takes `owner` = username and gets or creates that
+   * person's private scope; kind `org` returns the org scope), then `POST /__test/stewards` `{scope_id, username}` per
+   * steward. Answers 200 (JSON) except where a route says 204.
+   */
+  seedScopes(scopes: FixtureScope[]): Promise<ScopeIds>;
+  /** `DELETE /__test/scopes/:id/groups/:group` (204): removes one group mapping (TC-AUTH-011). */
+  unmapGroup(scopeId: string, group: string): Promise<void>;
+  /** `POST /__test/agents` `{client_id, status}` (204). Only on a row a real sign-in already created; never creates one, never sets the level. */
+  setAgentStatus(clientId: string, status: AgentStatus): Promise<void>;
+  /** `POST /__test/agents/:client/grants` `{selector, scope_id?, actions, effect}` answers `{id}`. `grant.scope` is resolved to `scope_id` by the caller's ScopeIds. */
+  addGrant(clientId: string, grant: Omit<FixtureGrant, "scope"> & { scopeId?: string }): Promise<string>;
+  /** `DELETE /__test/agents/:client/grants/:id` (204). */
+  removeGrant(clientId: string, grantId: string): Promise<void>;
+  /**
+   * Stores each item through the write path of `brain_remember` and returns key to IDs. `POST /__test/items`
+   * `{scope_id, status, writer, approver, title, content, label?, sources?: versionId[], created_at?}` answers
+   * `{item_id, version_id}`. Overrides only server-set fields; wraps under the current shared epoch; records `approve` with
+   * `channel: approval_page`. `scopeIds` resolves the item's scope label; `prior` resolves `sources` keys.
+   */
+  seedItems(items: SeamItem[], scopeIds: ScopeIds, prior?: Record<string, SeededItem>): Promise<Record<string, SeededItem>>;
+  /** `POST /__test/faults` with the fault, or `{setting: "resource_search_page_size", value: n}` through `setSearchPageSize`. */
+  fault(f: Fault): Promise<void>;
+  /** `DELETE /__test/faults` (204): clears every fault and the page size setting. */
+  clearFaults(): Promise<void>;
+  /** Test build only: the Resource Search page size (TC-LEAK-062), `null` for the default. Sent as `POST /__test/faults` `{setting: "resource_search_page_size", value}`. */
+  setSearchPageSize(n: number | null): Promise<void>;
+  /** `POST /__test/read-log-window` `{seconds}` (204): W, never below 60 seconds. */
+  setReadLogWindow(seconds: number): Promise<void>;
+  /** Raw dumps of the stores by the database's own tools, run by the adapter against the run's database container. */
+  dumps(opts?: { physical?: boolean }): Promise<StoreDumps>;
+  /** `POST /__test/tamper` with the Tamper (204): changes storage bypassing the server. */
+  tamper(t: Tamper): Promise<void>;
+  /** Marks now, for `logs`. */
+  markLogs(): Promise<LogMark>;
+  /** Server and Postgres log text since the mark (docker logs). */
+  logs(since: LogMark): Promise<ServerLogs>;
+  /**
+   * Process control: stop and start the server in the given key file and keyring state, or kill server and database at once.
+   * Always followed by `restartClean()` in the case's cleanup so later cases find the deployment as the fixture defines it.
+   */
+  restart(o: RestartOptions): Promise<RestartResult>;
+  /** Restores the correct key file and keyring and restarts; waits for health. */
+  restartClean(): Promise<void>;
 }
 
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
@@ -156,10 +299,13 @@ export class HttpAdapter implements ServerAdapter {
 
   private async send(path: string, init: RequestInit & { jar?: Jar } = {}): Promise<Response> {
     const { jar, headers, ...rest } = init;
+    // The seam guard accepts a loopback socket or the per-run credential (REQ-SEC-068 item 4); the run reaches the
+    // container through a published port, so it sends the credential on every seam call.
+    const credential = path.startsWith("/__test/") ? this.hookHeaders() : {};
     const res = await fetch(new URL(path, this.baseUrl), {
       redirect: "manual",
       ...rest,
-      headers: { ...(headers as Record<string, string> | undefined), ...(jar ? { cookie: jar.header() } : {}) },
+      headers: { ...credential, ...(headers as Record<string, string> | undefined), ...(jar ? { cookie: jar.header() } : {}) },
     });
     jar?.absorb(res);
     return res;
@@ -295,7 +441,25 @@ export class HttpAdapter implements ServerAdapter {
     return { tokens: (await tok.json()) as Tokens, cookie };
   }
 
-  inspect(_itemId: string): Promise<InspectResult> {
-    throw new NotYetImplemented("inspect arrives with items in slice 2");
+  // The slice 2a seam methods are implemented in Task 10 Step 2 (the wire contract is on the interface).
+  private later(name: string): never {
+    throw new NotYetImplemented(`${name}: implemented in Task 10 Step 2`);
   }
+  inspect(_id: string): Promise<InspectResult> { return this.later("inspect"); }
+  seedScopes(_s: FixtureScope[]): Promise<ScopeIds> { return this.later("seedScopes"); }
+  unmapGroup(_s: string, _g: string): Promise<void> { return this.later("unmapGroup"); }
+  setAgentStatus(_c: string, _s: AgentStatus): Promise<void> { return this.later("setAgentStatus"); }
+  addGrant(_c: string, _g: Omit<FixtureGrant, "scope"> & { scopeId?: string }): Promise<string> { return this.later("addGrant"); }
+  removeGrant(_c: string, _g: string): Promise<void> { return this.later("removeGrant"); }
+  seedItems(_i: SeamItem[], _s: ScopeIds, _p?: Record<string, SeededItem>): Promise<Record<string, SeededItem>> { return this.later("seedItems"); }
+  fault(_f: Fault): Promise<void> { return this.later("fault"); }
+  clearFaults(): Promise<void> { return this.later("clearFaults"); }
+  setSearchPageSize(_n: number | null): Promise<void> { return this.later("setSearchPageSize"); }
+  setReadLogWindow(_s: number): Promise<void> { return this.later("setReadLogWindow"); }
+  dumps(_o?: { physical?: boolean }): Promise<StoreDumps> { return this.later("dumps"); }
+  tamper(_t: Tamper): Promise<void> { return this.later("tamper"); }
+  markLogs(): Promise<LogMark> { return this.later("markLogs"); }
+  logs(_m: LogMark): Promise<ServerLogs> { return this.later("logs"); }
+  restart(_o: RestartOptions): Promise<RestartResult> { return this.later("restart"); }
+  restartClean(): Promise<void> { return this.later("restartClean"); }
 }
