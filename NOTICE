@@ -1,2 +1,4 @@
 Witan
 Copyright 2026 The Witan Authors
+
+This product's container image includes third-party components under their own licences; see THIRD_PARTY_NOTICES.md.

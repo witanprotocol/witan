@@ -2,7 +2,13 @@
 // Copyright 2026 The Witan Authors
 import { pathToFileURL } from "node:url";
 import type { Pool } from "pg";
-import { loadConfig } from "../config.js";
+import { systemClock, type Clock } from "../clock.js";
+import { loadConfig, type Config } from "../config.js";
+import { KeyFileError, LocalKeyProvider } from "../crypto/local-provider.js";
+import { createOrgKey, sealedRowsExist, unlockKeys } from "../crypto/key-service.js";
+import { assertScopeNameAllowed, ReservedScopeName } from "../items/scope-names.js";
+import { ensureOrgScope, ensurePrivateScope, setOrgScopeName } from "../items/store.js";
+import { createKeyringOwner } from "../keyring/store.js";
 import { createPool } from "../db/pool.js";
 import { runMigrations } from "../db/migrate.js";
 import { hashPassword, newPersonHandle } from "../directory/builtin.js";
@@ -17,20 +23,124 @@ const SETUP_LOCK = 7_340_001;
 
 export class SetupRefused extends Error {}
 
+/** Printed on its own screen after the success line (REQ-CRYPT-063, REQ-CRYPT-120 item 5). Wording from BP-23; no key byte and no key ID. */
+export function recoveryReminder(keyFileHostPath = "deploy/compose/secrets/witan-kek"): string {
+  return [
+    "Your brain is set up.",
+    "",
+    "IMPORTANT: back up your key file now.",
+    "",
+    `  File: ${keyFileHostPath}`,
+    "",
+    "Without this file the server cannot read any of your data.",
+    "If you lose it, the data is gone. Witan cannot recover it for you.",
+    "",
+    "  1. Copy the file somewhere safe, apart from this server.",
+    `     On Linux you need: sudo cp ${keyFileHostPath} <destination>`,
+    "  2. Keep the copy in a password manager, or print the one line",
+    "     and store it with your other recovery papers.",
+    "  3. Never put the key in an environment variable, a chat or an email.",
+    "",
+    '"git clean -x" deletes this file. Back it up before you run it.',
+  ].join("\n");
+}
+
+/** What setup needs to create the keyring half. Omitted only by tests of the item-store half alone. */
+export interface SetupKeys {
+  cfg: Config;
+  clock: Clock;
+  log: (msg: string) => void;
+  /** Test hook: runs between the keyring half and the item-store half. */
+  afterKeyring?: () => void | Promise<void>;
+}
+
+/**
+ * Keyring first (org key v1 with the org ID about to be used, shared epoch 1, key log), then the item store. Safe to re-run: an org key
+ * whose org ID has no org row is completed with that ID, and a second org key is never made. Returns the org ID to use.
+ */
+async function setupKeyringHalf(pool: Pool, keys: SetupKeys): Promise<string> {
+  const ring = await createKeyringOwner(keys.cfg);
+  try {
+    const existingRow = (await pool.query<{ org_id: string }>("select org_id from org")).rows[0]?.org_id;
+    const record = await ring.getOrgKey();
+    let orgId: string;
+    if (record) {
+      if (existingRow !== undefined && existingRow !== record.orgId) {
+        throw new SetupRefused("setup refused: the keyring belongs to another organisation than this database");
+      }
+      orgId = record.orgId;
+    } else {
+      if ((await sealedRowsExist(pool)) || (await ring.otherKeysExist())) {
+        throw new SetupRefused(
+          "setup refused: this brain already holds sealed data or other keys but the keyring has no org key.\nRestore your keyring from its backup. No new org key was created.",
+        );
+      }
+      orgId = existingRow ?? newPersonHandle();
+      const provider = new LocalKeyProvider(keys.cfg.kekFile, keys.log);
+      try {
+        provider.currentKekId();
+      } catch (e) {
+        if (e instanceof KeyFileError) throw new SetupRefused(`setup refused: ${e.message}`);
+        throw e;
+      }
+      const made = await createOrgKey({ ring, provider, orgId, clock: keys.clock, trigger: "setup" });
+      if (made.created) keys.log(recoveryReminder());
+      orgId = made.record.orgId;
+    }
+    await keys.afterKeyring?.();
+    return orgId;
+  } finally {
+    await ring.close();
+  }
+}
+
+/** The name is sealed under the scope metadata key, so this opens the keys the way the server does at startup. A failure leaves the default name. */
+async function sealOrgName(pool: Pool, keys: SetupKeys, orgId: string, name: string): Promise<void> {
+  const service = await unlockKeys(keys.cfg, keys.clock, { log: keys.log });
+  try {
+    await setOrgScopeName(pool, service, orgId, name);
+  } finally {
+    await service.close();
+  }
+}
+
 /** Creates the first admin. Refuses if any user exists. */
-export async function runSetup(pool: Pool, opts: { admin: string; password: string }): Promise<PersonHandle> {
+export async function runSetup(
+  pool: Pool,
+  opts: { admin: string; password: string; orgName?: string },
+  keys?: SetupKeys,
+): Promise<PersonHandle> {
   if (opts.admin.trim() === "") throw new SetupRefused("admin username is required");
+  if (opts.orgName !== undefined) {
+    // Checked on the plaintext before anything is written; a refused name leaves no org, no scope and no key behind (REQ-ITEM-014).
+    if (!keys) throw new SetupRefused("an organisation name needs the key settings: it is stored sealed");
+    try {
+      assertScopeNameAllowed(opts.orgName);
+    } catch (e) {
+      if (e instanceof ReservedScopeName) throw new SetupRefused('the organisation name "Private" is reserved for private scopes: choose another');
+      if (e instanceof RangeError) throw new SetupRefused(e.message);
+      throw e;
+    }
+  }
   if ([...opts.password].length < MIN_PASSWORD_LENGTH) {
     throw new SetupRefused(`password must be at least ${MIN_PASSWORD_LENGTH} characters`);
   }
   const passwordHash = await hashPassword(opts.password);
+  const orgId = keys ? await setupKeyringHalf(pool, keys) : undefined;
   const client = await pool.connect();
   try {
     await client.query("begin");
     await client.query("select pg_advisory_xact_lock($1)", [SETUP_LOCK]);
     const existing = await client.query("select 1 from users limit 1");
     if (existing.rowCount !== 0) throw new SetupRefused("setup refused: a user already exists");
-    await ensureOrgId(client);
+    const org = await ensureOrgId(client, orgId);
+    await ensureOrgScope(client, org);
+    // The observation window is set at setup, before the item store holds any version, and after that only from the stored setting (REQ-SEC-072
+    // item 2). Setup has already checked the configured value against 1 to 24 hours. Unset: the stored default of 8 hours stays.
+    const window = keys?.cfg.readLogWindowSeconds;
+    if (window !== undefined && (await client.query("select 1 from item_versions limit 1")).rowCount === 0) {
+      await client.query("update read_log_state set window_seconds = $1", [window]);
+    }
     const handle = newPersonHandle();
     const person = await client.query<{ id: string }>(
       "insert into persons (person_handle) values ($1) returning id",
@@ -40,7 +150,9 @@ export async function runSetup(pool: Pool, opts: { admin: string; password: stri
       "insert into users (person_id, username, password_hash, is_admin) values ($1, $2, $3, true)",
       [person.rows[0]?.id, opts.admin, passwordHash],
     );
+    await ensurePrivateScope(client, org, handle);
     await client.query("commit");
+    if (opts.orgName !== undefined && keys) await sealOrgName(pool, keys, org, opts.orgName);
     return handle;
   } catch (err) {
     await client.query("rollback").catch(() => undefined);
@@ -133,12 +245,15 @@ async function main(): Promise<void> {
   }
   const i = process.argv.indexOf("--admin");
   const admin = i >= 0 ? process.argv[i + 1] : undefined;
-  if (!admin) throw new SetupRefused("usage: witan setup --admin <username>  (password on stdin)");
+  if (!admin) throw new SetupRefused("usage: witan setup --admin <username> [--org-name <name>]  (password on stdin)");
+  const n = process.argv.indexOf("--org-name");
+  const orgName = n >= 0 ? process.argv[n + 1] : undefined;
+  if (n >= 0 && !orgName) throw new SetupRefused("--org-name needs a value");
   const cfg = loadConfig(process.env);
   await runMigrations(cfg);
   const pool = createPool(cfg);
   try {
-    await runSetup(pool, { admin, password: await readStdin() });
+    await runSetup(pool, { admin, password: await readStdin(), ...(orgName ? { orgName } : {}) }, { cfg, clock: systemClock, log: (m) => console.log(m) });
     console.log(`admin "${admin}" created`);
   } finally {
     await pool.end();

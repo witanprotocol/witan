@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { Pdp } from "../../src/authz/pdp.js";
+import { search, SearchUnavailable, type SearchRequest } from "../../src/search/query.js";
+import { startSearchEnv, type SearchEnv } from "../helpers/search.js";
+
+// Search ranking and filtering (Task 6; REQ-RET-001 to 005, 012, REQ-AUTHZ-020, 021, 038, REQ-TOOL-202).
+//
+// THE MATCHING RULE of slice 2a (stated for Cora and Kai): every version the caller may see and that has a projection row is a candidate and a
+// match (REQ-RET-012 allows a vector ranker to treat every candidate as a match). The vector ranking orders all of them by cosine distance. The
+// keyword ranking orders those whose text contains at least one word of the query (`simple` configuration, any word, no stemming) by `ts_rank_cd`
+// of that document alone. The two ranks are fused by reciprocal rank fusion (k = 60); a version with no keyword hit still appears, ranked by
+// the vector half only. A search never comes back empty because no word matched while visible versions exist.
+describe("search: filtering before ranking", () => {
+  let e: SearchEnv;
+
+  beforeAll(async () => {
+    e = await startSearchEnv();
+  });
+  afterAll(async () => {
+    await e.stop();
+  });
+  beforeEach(async () => {
+    await e.k.db.pool.query("delete from search.entries");
+    await e.k.db.pool.query("delete from item_versions");
+    await e.markReady();
+  });
+  // A defence-in-depth deny in the search path is an invariant violation: it fails the suite wherever it happens.
+  afterEach(() => {
+    expect(e.alarms).toEqual([]);
+  });
+
+  async function run(person: string, r: Partial<SearchRequest> & { query: string }, agent?: string) {
+    const ctx = await e.ctxFor(person, agent);
+    try {
+      const page = await search(ctx, e.deps, { limit: 10, scopeIds: null, after: null, ...r });
+      return { ids: page.permits.map((p) => p.id), next: page.next };
+    } finally {
+      await ctx.abort();
+    }
+  }
+  const org = () => e.w.scopes.org;
+
+  it("1,000 hidden items nearer in vector space and 1,000 that rank higher by keyword do not change what three visible items return", async () => {
+    const a = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "car wash schedule", content: "weekly" });
+    const b = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "automobile maintenance log", content: "monthly" });
+    const c = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "garden tools inventory", content: "yearly" });
+    const nearer = await e.bulk(1000, { scope: e.w.scopes.other, kind: "group", writer: e.w.carol, text: (i) => `automobile automobile automobile n${i}` });
+    const keyword = await e.bulk(1000, { scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, text: (i) => `car car car car car car car car car k${i} notes` });
+
+    const withHidden = await run(e.w.bob, { query: "car", limit: 3 });
+    expect([...withHidden.ids].sort()).toEqual([a, b, c].sort());
+    expect(withHidden.next).toBeNull();
+
+    // The same answer, in the same order, as a deployment that holds only the three.
+    await e.k.db.pool.query("delete from search.entries where version_id = any($1::text[])", [[...nearer, ...keyword]]);
+    await e.k.db.pool.query("delete from item_versions where id = any($1::text[])", [[...nearer, ...keyword]]);
+    expect(await run(e.w.bob, { query: "car", limit: 3 })).toEqual(withHidden);
+  });
+
+  it("matching rule: every visible version is a match; those with a query word are ranked ahead of those without", async () => {
+    const withWord = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "car wash schedule", content: "weekly" });
+    const near = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "automobile maintenance log", content: "monthly" });
+    const far = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "garden tools inventory", content: "yearly" });
+    const r = await run(e.w.bob, { query: "car" });
+    expect(r.ids).toEqual([withWord, near, far]);
+    // A query with no word at all still returns what is visible.
+    expect((await run(e.w.bob, { query: "???" })).ids.sort()).toEqual([withWord, near, far].sort());
+  });
+
+  it("a projection row cannot widen the result: a withheld version, a missing version and another person's private note stay out", async () => {
+    const visible = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "car policy", content: "visible to all" });
+    await e.put({ scope: org(), kind: "org", status: "withheld", writer: e.w.carol, title: "car car car car", content: "withheld" });
+    await e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title: "car car car car", content: "alice private note" });
+    await e.k.db.pool.query("insert into search.entries (version_id, tsv, embedding) values ('iv_ghost', to_tsvector('simple', 'car car car'), $1::vector)", [`[${"1,".repeat(47)}1]`]);
+    expect((await run(e.w.bob, { query: "car car car" })).ids).toEqual([visible]);
+    expect((await run(e.w.alice, { query: "car car car" }, "ag-nopriv")).ids).toEqual([visible]); // the agent may not read private
+    expect((await run(e.w.alice, { query: "car car car" })).ids).toHaveLength(2); // the agent may: the visible one and her own note
+  });
+
+  it("scope_ids only narrows: a hidden scope gives exactly what a random one gives, and unknown ids are dropped without a trace", async () => {
+    const o = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "car org", content: "org" });
+    const f = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "car fin", content: "fin" });
+    const hiddenForBob = await run(e.w.bob, { query: "car", scopeIds: [e.w.scopes.fin] });
+    const random = await run(e.w.bob, { query: "car", scopeIds: ["sc_00000000000000000000000000"] });
+    expect(hiddenForBob).toEqual(random);
+    expect(hiddenForBob.ids).toEqual([]);
+    expect((await run(e.w.bob, { query: "car", scopeIds: [e.w.scopes.fin, org()] })).ids).toEqual([o]);
+    expect((await run(e.w.alice, { query: "car", scopeIds: [e.w.scopes.fin] })).ids).toEqual([f]);
+    expect((await run(e.w.alice, { query: "car", scopeIds: [org()] })).ids).toEqual([o]);
+    expect((await run(e.w.alice, { query: "car", scopeIds: [org(), e.w.scopes.fin, "sc_unknown"] })).ids.sort()).toEqual([o, f].sort());
+  });
+
+  it("scope_ids can leave out the caller's own private scope, and naming another person's private scope adds nothing", async () => {
+    const mine = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title: "car note", content: "mine" });
+    const o = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "car org", content: "org" });
+    expect((await run(e.w.alice, { query: "car" })).ids.sort()).toEqual([mine, o].sort());
+    expect((await run(e.w.alice, { query: "car", scopeIds: [org()] })).ids).toEqual([o]);
+    expect((await run(e.w.alice, { query: "car", scopeIds: [e.w.scopes.priv.alice] })).ids).toEqual([mine]);
+    expect((await run(e.w.bob, { query: "car", scopeIds: [e.w.scopes.priv.alice] })).ids).toEqual([]);
+  });
+
+  it("paging with limit 2 over 5 visible items returns each exactly once, in the order of the single limit 5 call", async () => {
+    for (let i = 0; i < 5; i++) await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: `car item ${i}`, content: "x ".repeat(i + 1) });
+    const single = await run(e.w.bob, { query: "car", limit: 5 });
+    expect(single.ids).toHaveLength(5);
+    expect(single.next).toBeNull();
+    const paged: string[] = [];
+    let after = null as SearchRequest["after"];
+    for (let page = 0; page < 5; page++) {
+      const r = await run(e.w.bob, { query: "car", limit: 2, after });
+      paged.push(...r.ids);
+      if (r.next === null) break;
+      expect(r.ids).toHaveLength(2);
+      after = r.next;
+    }
+    expect(paged).toEqual(single.ids);
+  });
+
+  it("every page recomputes the readable set: removing a person from a group between pages hides that group's items on the next page", async () => {
+    const fin: string[] = [];
+    for (let i = 0; i < 3; i++) fin.push(await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: `car finance ${i}`, content: "fin" }));
+    for (let i = 0; i < 3; i++) await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: `car general ${i}`, content: "org" });
+    const first = await run(e.w.alice, { query: "car", limit: 2 });
+    expect(first.next).not.toBeNull();
+    const member = await e.k.db.pool.query<{ person_id: string; group_id: string }>(
+      "delete from group_members where person_id = (select id from persons where person_handle = $1) returning person_id, group_id",
+      [e.w.alice],
+    );
+    try {
+      const second = await run(e.w.alice, { query: "car", limit: 10, after: first.next });
+      expect(second.ids.filter((id) => fin.includes(id))).toEqual([]);
+    } finally {
+      for (const m of member.rows) await e.k.db.pool.query("insert into group_members (group_id, person_id) values ($1, $2)", [m.group_id, m.person_id]);
+    }
+  });
+
+  it("a deny from the defence-in-depth check drops the result and raises an alarm that carries an ID and nothing else", async () => {
+    const keep = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "car keep", content: "kept" });
+    const drop = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "car drop", content: "denied late" });
+    const deny = (pdp: Pdp): Pdp => ({
+      health: () => pdp.health(),
+      searchResources: (r) => pdp.searchResources(r),
+      evaluations: async (r) => (r.evaluations.some((x) => x.resource.id === drop) ? { evaluations: r.evaluations.map(() => ({ decision: false })) } : pdp.evaluations(r)),
+    });
+    const ctx = await e.ctxFor(e.w.bob, "ag-all", deny);
+    try {
+      const page = await search(ctx, e.deps, { query: "car", limit: 10, scopeIds: null, after: null });
+      expect(page.permits.map((p) => p.id)).toEqual([keep]);
+    } finally {
+      await ctx.abort();
+    }
+    expect(e.alarms).toEqual([{ kind: "denied_after_filter", versionId: drop }]);
+    e.alarms.length = 0; // this alarm is the point of the test
+  });
+
+  it("answers unavailable, with no item data, when the projection is not ready, was built by another model, or the embedder is down", async () => {
+    await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "car", content: "x" });
+    await e.k.db.pool.query("update search.state set model_id = 'another-model'");
+    await expect(run(e.w.bob, { query: "car" })).rejects.toBeInstanceOf(SearchUnavailable);
+    await e.k.db.pool.query("delete from search.state");
+    await expect(run(e.w.bob, { query: "car" })).rejects.toBeInstanceOf(SearchUnavailable);
+    await e.markReady();
+    e.embedder.fail = true;
+    try {
+      await expect(run(e.w.bob, { query: "car" })).rejects.toBeInstanceOf(SearchUnavailable);
+    } finally {
+      e.embedder.fail = false;
+    }
+    expect((await run(e.w.bob, { query: "car" })).ids).toHaveLength(1);
+  });
+
+  it("the query text and its embedding are not logged", async () => {
+    const seen: string[] = [];
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((m) => {
+      const orig = console[m];
+      console[m] = (...a: unknown[]) => void seen.push(a.map(String).join(" "));
+      return () => void (console[m] = orig);
+    });
+    try {
+      await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "car", content: "x" });
+      await run(e.w.bob, { query: "canary-query-text-7731" });
+    } finally {
+      for (const restore of spies) restore();
+    }
+    expect(seen.join("\n")).not.toContain("canary-query-text-7731");
+  });
+});

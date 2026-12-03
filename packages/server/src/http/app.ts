@@ -6,6 +6,7 @@ import type { Config } from "../config.js";
 import cookie from "@fastify/cookie";
 import formbody from "@fastify/formbody";
 import type { Sessions } from "../auth/sessions.js";
+import { KeyServiceUnavailable, type KeyService } from "../crypto/key-service.js";
 import type { Directory } from "../directory/types.js";
 import { systemClock, type Clock } from "../clock.js";
 import { mountMcp } from "../mcp/endpoint.js";
@@ -15,19 +16,29 @@ import { registerMetadata } from "../oauth/metadata.js";
 import { createOAuthStore } from "../oauth/refresh.js";
 import { registerToken } from "../oauth/token.js";
 import { createTokenService, type TokenService } from "../oauth/tokens.js";
+import { lazySigner, type Signer } from "../oauth/signer.js";
 import { registerSignin } from "../web/signin.js";
+import type { ToolDeps } from "../tools/shared.js";
 import { registerHealth } from "./health.js";
 
 export interface AppDeps {
   cfg: Config;
   pool: Pool;
+  /** Absent in tests of slice 1 routes that need no keys. */
+  keys?: KeyService;
   directory?: Directory;
   sessions?: Sessions;
   /** Source of "now" for expiry decisions; the test seam moves it. */
   clock?: Clock;
   tokens?: TokenService;
+  /** The sealed signing key (Task 2). When neither this nor `tokens` is given, token routes answer 503 until a signer exists. */
+  signer?: Signer;
   /** Overrides for the CIMD fetch (tests only). */
   cimd?: CimdDeps;
+  /** The three tools. Without it /mcp serves an empty tool list (the slice 1 tests of the OAuth layer). */
+  tools?: ToolDeps;
+  /** A line the sign-in page shows above the form (the test build says there that it is a test build). */
+  notice?: string;
 }
 
 /** Postgres connection-level failures: the request cannot be answered, so 503 and no body content. */
@@ -53,21 +64,21 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({ logger: false, trustProxy: true });
   // Fail closed: an unhandled error never leaks detail; a database outage is 503.
   app.setErrorHandler((err, _req, reply) => {
-    if (isDbUnavailable(err)) return reply.code(503).send({ error: "unavailable" });
+    if (isDbUnavailable(err) || err instanceof KeyServiceUnavailable) return reply.code(503).send({ error: "unavailable" });
     const status =
       typeof (err as { statusCode?: unknown }).statusCode === "number"
         ? (err as { statusCode: number }).statusCode
         : 500;
     return reply.code(status >= 400 && status < 500 ? status : 500).send({ error: status < 500 ? "bad_request" : "internal" });
   });
-  registerHealth(app, deps.pool);
+  registerHealth(app, deps.pool, deps.keys);
   if (deps.directory && deps.sessions) {
     // Narrowed here so the closures below need no non-null assertions.
     void app.register(cookie);
     void app.register(formbody);
     const { cfg, pool, directory, sessions } = deps;
     const clock = deps.clock ?? systemClock;
-    const tokens = deps.tokens ?? createTokenService({ cfg, pool, clock });
+    const tokens = deps.tokens ?? createTokenService({ cfg, pool, clock, signer: deps.signer ?? lazySigner().signer });
     const store = createOAuthStore(pool, clock);
     // Sign-out and admin revocation end OAuth sessions too (REQ-SEC-016).
     sessions.addRevoker((handle, db) => store.revokeFamiliesFor(handle, db));
@@ -80,11 +91,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       );
     });
     void app.register(async (scope) => {
-      registerSignin(scope, { cfg, directory, sessions });
+      registerSignin(scope, { cfg, directory, sessions, ...(deps.notice ? { notice: deps.notice } : {}) });
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
-      registerToken(scope, { cfg, pool, clock, directory, tokens, store });
-      mountMcp(scope, { cfg, tokens, directory, store });
+      registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
+      mountMcp(scope, { cfg, tokens, directory, store, ...(deps.tools ? { tools: deps.tools } : {}) });
     });
   }
   return app;

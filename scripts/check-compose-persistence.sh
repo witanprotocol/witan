@@ -7,14 +7,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/../deploy/compose"
 
-export COMPOSE_PROJECT_NAME=witan-persist-check
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-witan-persist-check}"
+# Its own secrets folder, so the check never reads or replaces the key file of a real stack.
+WITAN_SECRETS_DIR="$(mktemp -d)"
+export WITAN_SECRETS_DIR
 export WITAN_PORT="${CHECK_PORT:-3102}"
 export WITAN_PUBLIC_BASE_URL="http://localhost:${WITAN_PORT}"
 DC="docker compose"
 
-cleanup() { $DC down -v >/dev/null 2>&1 || true; }
+cleanup() { $DC down -v >/dev/null 2>&1 || true; rm -rf "$WITAN_SECRETS_DIR"; }
 trap cleanup EXIT
-cleanup
+$DC down -v >/dev/null 2>&1 || true
 
 $DC up -d --build --wait db witan
 printf 'correct horse battery staple' | $DC exec -T witan node dist/cli/setup.js --admin persist-admin

@@ -19,6 +19,7 @@ describe("health", () => {
     cfg = loadConfig({
       WITAN_PUBLIC_BASE_URL: "http://localhost:3000",
       DATABASE_URL: pg.getConnectionUri(),
+      WITAN_KEYRING_DATABASE_URL: pg.getConnectionUri().replace(/\/[^/]*$/, "/witan_keyring"),
     });
     pool = createPool(cfg);
   });
@@ -51,7 +52,7 @@ describe("health", () => {
 });
 
 describe("loadConfig", () => {
-  const base = { WITAN_PUBLIC_BASE_URL: "http://localhost:3000", DATABASE_URL: "postgres://x/y" };
+  const base = { WITAN_PUBLIC_BASE_URL: "http://localhost:3000", DATABASE_URL: "postgres://x/y", WITAN_KEYRING_DATABASE_URL: "postgres://x/z" };
 
   it("rejects accessTokenTtlSeconds 901", () => {
     expect(() => loadConfig({ ...base, WITAN_ACCESS_TOKEN_TTL_SECONDS: "901" })).toThrow(/900/);

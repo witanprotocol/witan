@@ -22,3 +22,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Release image has no test seam
         run: scripts/check-release-image.sh
+  # The local embedder's runtime (onnxruntime-node) has a telemetry client; this proves the server sends nothing out, with a positive control that proves the
+  # detector is live (docs/embedding.md). Runs on every pull request, so also on every Dependabot change to pnpm-lock.yaml; mark it a required check.
+  no-egress:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The server sends nothing out
+        run: scripts/check-no-egress.sh

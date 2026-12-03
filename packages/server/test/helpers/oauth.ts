@@ -10,6 +10,8 @@ import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { buildApp } from "../../src/http/app.js";
 import { registerClient } from "../../src/oauth/clients.js";
 import { createTokenService, type TokenService } from "../../src/oauth/tokens.js";
+import type { Signer } from "../../src/oauth/signer.js";
+import { memorySigner } from "./signer.js";
 import type { CimdDeps } from "../../src/oauth/cimd.js";
 import type { Directory } from "../../src/directory/types.js";
 import type { TestDb } from "./testdb.js";
@@ -24,6 +26,7 @@ export interface OAuthEnv {
   sessions: Sessions;
   directory: Directory;
   tokens: TokenService;
+  signer: Signer;
 }
 
 /** Resets the database, creates admin "ana", registers CLIENT_ID and builds the app. */
@@ -38,11 +41,12 @@ export async function setupOAuth(
   const clock = new OffsetClock();
   const sessions = createSessions(db.pool, clock);
   const directory = directoryOverride ? directoryOverride(new BuiltinDirectory(db.pool)) : new BuiltinDirectory(db.pool);
-  const tokens = createTokenService({ cfg: db.cfg, pool: db.pool, clock });
+  const signer = await memorySigner();
+  const tokens = createTokenService({ cfg: db.cfg, pool: db.pool, clock, signer });
   const app = buildApp({ cfg: db.cfg, pool: db.pool, directory, sessions, clock, tokens, ...(cimd ? { cimd } : {}) });
   await runSetup(db.pool, { admin: "ana", password: PASSWORD });
   await registerClient(db.pool, { clientId: CLIENT_ID, name: "Test Client", redirectUris: [REDIRECT_URI] });
-  return { app, clock, sessions, directory, tokens };
+  return { app, clock, sessions, directory, tokens, signer };
 }
 
 export function pkce(): { verifier: string; challenge: string } {

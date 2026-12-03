@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import Fastify from "fastify";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerTamper } from "../../src/test-seam/tamper.js";
+import { ContextRejected } from "../../src/authz/context.js";
+import type { Pdp } from "../../src/authz/pdp.js";
+import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, toCallToolResult, type ToolOutcome } from "../../src/tools/result.js";
+import { validOutput } from "../../src/tools/schemas.js";
+import type { WireItem } from "../../src/tools/wire.js";
+import { startToolEnv, type ToolEnv } from "../helpers/tools.js";
+
+describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007)", () => {
+  let e: ToolEnv;
+  beforeAll(async () => {
+    e = await startToolEnv();
+  });
+  afterAll(async () => {
+    await e.stop();
+  });
+  beforeEach(async () => {
+    await e.reset();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    expect(e.alarms).toEqual([]);
+  });
+
+  const RANDOM = "iv_00000000000000000000000000";
+  const get = (id: unknown, person = e.w.bob, agent = "ag-all", wrapPdp?: (p: Pdp) => Pdp) => e.call("brain_get", { item_id: id }, { person, agent, ...(wrapPdp ? { wrapPdp } : {}) });
+  const item = (o: ToolOutcome): WireItem => {
+    expect(o.isError, JSON.stringify(o.structured)).toBe(false);
+    expect(validOutput("brain_get", o.structured)).toBe(true);
+    return (o.structured as { item: WireItem }).item;
+  };
+  const org = (title = "Policy", content = "p") => e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.carol, title, content });
+
+  it("returns a published version of the caller's scope with its approver, version number and the agent as it was at write time", async () => {
+    const id = await org("Expense policy", "Receipts above 50 euro.");
+    const w = item(await get(id));
+    expect(w).toMatchObject({
+      id,
+      org_id: e.w.orgId,
+      version: 1,
+      status: "published",
+      scope: { id: e.w.scopes.org, type: "org", name: "Acme" },
+      title: "Expense policy",
+      content: "Receipts above 50 euro.",
+      trust_level: "reviewed",
+      agent_written: true,
+      provenance: { writer: { id: e.w.carol, type: "user" }, agent: { client_id: "ag-all", name: "Test agent", assurance: "A3" }, approver: { id: "ph_approver", type: "user" }, sources: [] },
+    });
+    expect(JSON.stringify(w)).not.toContain("display_name");
+    expect(toCallToolResult(await get(id)).content[0]).toMatchObject({ type: "text" });
+  });
+
+  describe("REQ-TOOL-008: absent, hidden, denied and not shown are one answer", () => {
+    it("a random id, a hidden group item, another person's private note and pending proposal, and a withheld item are the same constant, byte for byte", async () => {
+      const hidden = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "Finance only", content: "f" });
+      const theirNote = await e.put({ scope: e.w.scopes.priv.carol, kind: "private", writer: e.w.carol, title: "Carol's note", content: "n" });
+      const theirPending = await e.put({ scope: e.w.scopes.priv.carol, kind: "private", status: "pending", writer: e.w.carol, title: "Proposal", content: "x", target: { id: e.w.scopes.org, kind: "org" } });
+      const withheld = await e.put({ scope: e.w.scopes.org, kind: "org", status: "withheld", writer: e.w.carol, title: "Withheld", content: "w" });
+      const answers = await Promise.all([RANDOM, hidden, theirNote, theirPending, withheld].map((id) => get(id)));
+      for (const a of answers) expect(a).toBe(NOT_FOUND);
+      expect(new Set(answers.map((a) => JSON.stringify(toCallToolResult(a)))).size).toBe(1);
+    });
+
+    it("the person's own private note is NOT_FOUND through an agent that may not read private, and readable through one that may", async () => {
+      const note = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title: "Mine", content: "m" });
+      expect(await get(note, e.w.alice, "ag-nopriv")).toBe(NOT_FOUND);
+      expect(item(await get(note, e.w.alice, "ag-all")).scope).toEqual({ id: e.w.scopes.priv.alice, type: "private", name: "Private" });
+    });
+
+    it("a person's own pending version names its target scope; nobody else can read it", async () => {
+      const id = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status: "pending", writer: e.w.alice, title: "Proposal", content: "x", target: { id: e.w.scopes.fin, kind: "group" } });
+      const w = item(await get(id, e.w.alice));
+      expect(w).toMatchObject({ status: "pending", scope: { type: "private", name: "Private" }, target_scope: { id: e.w.scopes.fin, type: "group", name: "Finance" } });
+      expect(await get(id, e.w.carol)).toBe(NOT_FOUND); // a fellow group member
+    });
+  });
+
+  describe("REQ-TOOL-007, 009: order of checks", () => {
+    it("validation comes first: an invalid argument is invalid_input even when the context cannot be established", async () => {
+      const down = (pdp: Pdp): Pdp => ({ ...pdp, health: async () => false });
+      expect(await get(5, e.w.bob, "ag-all", down)).toBe(INVALID_INPUT);
+      expect(await e.call("brain_get", { item_id: "iv_1", extra: 1 }, { person: e.w.bob, wrapPdp: down })).toBe(INVALID_INPUT);
+      expect(await get(RANDOM, e.w.bob, "ag-all", down)).toBe(UNAVAILABLE);
+    });
+
+    it("an unavailable decision point is the same unavailable for an existing and for a random id", async () => {
+      const id = await org();
+      const down = (pdp: Pdp): Pdp => ({ ...pdp, health: async () => false });
+      expect(await get(id, e.w.bob, "ag-all", down)).toBe(UNAVAILABLE);
+      expect(await get(RANDOM, e.w.bob, "ag-all", down)).toBe(UNAVAILABLE);
+    });
+
+    it("a decision about the named item that fails after the context is established is a deny: NOT_FOUND, the same as for a random id", async () => {
+      const id = await org();
+      const flaky = (pdp: Pdp): Pdp => ({ ...pdp, evaluations: async () => { throw new Error("pdp failed"); } });
+      expect(await get(id, e.w.bob, "ag-all", flaky)).toBe(NOT_FOUND);
+      expect(await get(RANDOM, e.w.bob, "ag-all", flaky)).toBe(NOT_FOUND);
+    });
+
+    it("a blocked agent is a rejected context, which the endpoint answers with HTTP 401", async () => {
+      await expect(get(RANDOM, e.w.bob, "ag-blocked")).rejects.toBeInstanceOf(ContextRejected);
+    });
+  });
+
+  describe("REQ-ITEM-021: successors and predecessors (slice 2a: a superseded version is read by nobody)", () => {
+    it("a superseded version is NOT_FOUND, and its successor omits `supersedes` without a marker", async () => {
+      const oldId = await e.put({ scope: e.w.scopes.org, kind: "org", status: "superseded", writer: e.w.carol, title: "v1", content: "old" });
+      const newId = await e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.carol, title: "v2", content: "new", supersedes: oldId });
+      expect(await get(oldId)).toBe(NOT_FOUND);
+      const w = item(await get(newId));
+      expect(w.status).toBe("published");
+      expect("supersedes" in w).toBe(false);
+      expect(JSON.stringify(w)).not.toContain(oldId);
+    });
+
+    it("a successor the caller may not see is omitted without a marker", async () => {
+      const cur = await e.put({ scope: e.w.scopes.org, kind: "org", writer: e.w.carol, title: "v1", content: "current" });
+      await e.put({ scope: e.w.scopes.org, kind: "org", status: "withheld", writer: e.w.carol, title: "v2", content: "held back", supersedes: cur });
+      const w = item(await get(cur));
+      expect("superseded_by" in w).toBe(false);
+    });
+  });
+
+  describe("REQ-AUTHZ-033, REQ-RET-007: ORG2, a shared version that cites a hidden one", () => {
+    it("bob sees no F1 id, no placeholder and no count; alice, who may read F1, sees it; the result is what it would be had F1 never been cited", async () => {
+      const f1 = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "F1", content: "finance only" });
+      const f2 = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "F2", content: "finance only, deeper" });
+      const v = await org("Visible source", "v");
+      const org2 = await org("ORG2", "cites F1 and V");
+      await e.cite(org2, [f1, v]);
+      await e.source(org2, f1, "declared", e.w.scopes.fin);
+      await e.source(org2, v, "declared", e.w.scopes.org);
+      await e.source(org2, f2, "observed", e.w.scopes.fin);
+      await e.source(org2, f2, "chain", e.w.scopes.fin, f1); // never on the wire, for anyone
+      const control = await org("ORG3", "cites V only");
+      await e.cite(control, [v]);
+      await e.source(control, v, "declared", e.w.scopes.org);
+
+      const bob = item(await get(org2, e.w.bob));
+      const text = JSON.stringify(bob);
+      expect(text).not.toContain(f1);
+      expect(text).not.toContain(f2);
+      expect(bob.provenance.sources).toEqual([{ type: "item", item_id: v }]);
+      expect("observed_sources" in bob.provenance).toBe(false);
+      const same = (w: WireItem) => JSON.stringify({ ...w.provenance, created_at: "" }).replaceAll(w.id, "");
+      expect(same(bob)).toBe(same(item(await get(control, e.w.bob))));
+
+      const alice = item(await get(org2, e.w.alice));
+      expect(alice.provenance.sources).toEqual([{ type: "item", item_id: f1 }, { type: "item", item_id: v }]);
+      expect(alice.provenance.observed_sources).toEqual([{ type: "item", item_id: f2 }]); // the observed row, not the chain row naming F1
+      expect(alice.provenance.sources).not.toContainEqual({ type: "item", item_id: f2 });
+    });
+  });
+
+  describe("REQ-AUTHZ-043: a permitted version that cannot be opened", () => {
+    it("tampered sealed data is NOT_FOUND, the same bytes as a random id, and leaves a content-free alert", async () => {
+      const id = await org();
+      await e.k.db.pool.query("update item_versions set body = set_byte(body, 20, get_byte(body, 20) # 255) where id = $1", [id]);
+      const a = await get(id);
+      expect(a).toBe(NOT_FOUND);
+      expect(JSON.stringify(toCallToolResult(a))).toBe(JSON.stringify(toCallToolResult(await get(RANDOM))));
+      const alerts = await e.k.db.pool.query<{ kind: string; key_id: string }>("select kind, key_id from integrity_alerts");
+      expect(alerts.rows.length).toBeGreaterThan(0);
+      expect(JSON.stringify(alerts.rows)).not.toContain(e.w.bob);
+    });
+
+    // Cass's ruling on TC-CRYPT-006 (f): the tampered state must reach the server. Over brain_get the access decision comes first, so only the base action
+    // (PA to S-fin, published) gets as far as the integrity check; (f) and (g) are an access denial there, and `test-seam-tamper.test.ts` shows their
+    // `bad_state` at the sealing layer. Every one of them answers with the NX-EQ bytes.
+    it("after the seam's tamper route, brain_get answers NX-EQ for (f), (g) and the base action, and the base action is recorded as a missing data key", async () => {
+      const app = Fastify();
+      registerTamper(app, { pool: e.k.db.pool, keyring: e.kr });
+      const tamper = async (id: string, set: object) => (await app.inject({ method: "POST", url: "/__test/tamper", payload: { store: "item", versionId: id, set } })).statusCode;
+      /** The integrity alert kinds recorded for the data key of a version (the reason of each failure; aggregated per key and hour). */
+      const kindsFor = async (id: string) =>
+        (await e.k.db.pool.query<{ kind: string }>("select a.kind from integrity_alerts a join item_versions v on v.dek_id = a.key_id where v.id = $1 order by a.kind", [id])).rows.map((r) => r.kind);
+      const note = (title: string) => e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title, content: "n" });
+      const nxEq = JSON.stringify(toCallToolResult(await get(RANDOM, e.w.alice)));
+      try {
+        // (f) a private version made published in its own scope: an access denial (a private scope has no members), so no integrity alert.
+        const pa = await note("PA");
+        expect(await tamper(pa, { status: "published" })).toBe(204);
+        expect(JSON.stringify(toCallToolResult(await get(pa, e.w.alice)))).toBe(nxEq);
+        expect(await kindsFor(pa)).toEqual([]);
+        // (g) a pending proposal moved to the finance scope while it is still pending: pending is readable in a private scope only.
+        const pf = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status: "pending", writer: e.w.alice, title: "PF", content: "x", target: { id: e.w.scopes.fin, kind: "group" } });
+        expect(await tamper(pf, { scopeId: e.w.scopes.fin })).toBe(204);
+        expect(JSON.stringify(toCallToolResult(await get(pf, e.w.alice)))).toBe(nxEq);
+        expect(await kindsFor(pf)).toEqual([]);
+        // The base action: PA to S-fin and published. Alice is a member of Finance, the access decision passes, and no shared wrap with that scope exists.
+        const base = await note("base");
+        expect(await tamper(base, { scopeId: e.w.scopes.fin, status: "published" })).toBe(204);
+        expect(JSON.stringify(toCallToolResult(await get(base, e.w.alice)))).toBe(nxEq);
+        expect(await kindsFor(base)).toEqual(["missing_data_key"]);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("a missing data key is NOT_FOUND; a keyring that cannot be read is unavailable", async () => {
+      const id = await org();
+      const ok = await org("second", "s");
+      await e.kr.query("delete from item_data_keys where dek_id = (select dek_id from (select $1::text as id) x join item_versions v on v.id = x.id limit 1)", [id]).catch(() => undefined);
+      const dek = (await e.k.db.pool.query<{ dek_id: string }>("select dek_id from item_versions where id = $1", [id])).rows[0]?.dek_id;
+      await e.kr.query("delete from item_data_keys where dek_id = $1", [dek]);
+      expect(await get(id)).toBe(NOT_FOUND);
+      vi.spyOn(e.ring, "getDataKey").mockRejectedValue(new Error("keyring unavailable"));
+      expect(await get(ok)).toBe(UNAVAILABLE);
+    });
+  });
+
+  describe("REQ-SEC-070: the read log", () => {
+    it("records the version against the scope it is read from, in the person's own entries", async () => {
+      const id = await org();
+      item(await get(id, e.w.bob));
+      const rows = await e.k.db.pool.query<{ person_handle: string; recorded_scope_id: string }>("select person_handle, recorded_scope_id from readlog.entries where version_id = $1", [id]);
+      expect(rows.rows).toEqual([{ person_handle: e.w.bob, recorded_scope_id: e.w.scopes.org }]);
+    });
+
+    it("a refused read is not recorded", async () => {
+      await get(RANDOM);
+      expect((await e.k.db.pool.query("select 1 from readlog.entries")).rowCount).toBe(0);
+    });
+
+    it("a read log that cannot be written gives unavailable and no item data (the global table)", async () => {
+      const id = await org();
+      await e.k.db.pool.query("revoke insert on readlog.entries from witan_app");
+      try {
+        const r = await get(id);
+        expect(r).toBe(UNAVAILABLE);
+        expect(JSON.stringify(r)).not.toContain(id);
+      } finally {
+        await e.k.db.pool.query("grant insert on readlog.entries to witan_app");
+      }
+    });
+  });
+});

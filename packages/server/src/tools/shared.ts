@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// What the three tools share: their dependencies, the request context step (REQ-TOOL-009, 013), and the rendering of permitted, opened versions as
+// wire items. Rendering is where REQ-RET-007 happens: every version a result links to is checked by the enforcement point in one pass, and a link
+// to a version the caller may not see is dropped without a trace.
+import { establishContext, ContextRejected, type ContextDeps, type Needs, type RequestCtx } from "../authz/context.js";
+import { checkVersions } from "../authz/pep.js";
+import type { Clock } from "../clock.js";
+import type { Config } from "../config.js";
+import type { KeyService } from "../crypto/key-service.js";
+import { makeIntegrityReporter } from "../items/integrity.js";
+import { openScopeNames, type ItemBody, type OpenContext } from "../items/sealing.js";
+import type { VersionLinks, VersionMeta } from "../items/store.js";
+import type { TokenContext } from "../oauth/tokens.js";
+import type { Embedder } from "../search/embedder.js";
+import type { SearchAlarm } from "../search/query.js";
+import { linkedVersionIds, toWireItem, type WireItem } from "./wire.js";
+
+export interface ToolDeps {
+  context: ContextDeps;
+  keys: KeyService;
+  /** The app role's keyring store. */
+  ring: OpenContext["ring"];
+  clock: Clock;
+  embedder: Embedder;
+  labels: Config["labels"];
+  /** An enforcement-point deny on a version the search had already filtered in: an invariant violation, raised for the operator (never to the caller). */
+  alarm: (a: SearchAlarm) => void;
+  /** Starts a rebuild of the search projection (the embedder's vectors no longer match the stored ones). */
+  rebuild?: () => void;
+  /** Content-free operator log (a tool name and a fixed phrase, never an argument, an ID or a result). */
+  log?: (m: string) => void;
+}
+
+/** The record of an integrity failure of a permitted version; shared so every tool reports the same way. */
+export const reporterOf = (d: ToolDeps) => makeIntegrityReporter({ pool: d.context.pool, ring: d.ring, clock: d.clock });
+
+/**
+ * The context of one call, after validation and before anything is looked up (REQ-TOOL-007, 009). `"unavailable"` means the server cannot decide
+ * for anyone right now. A rejected context (disabled user, blocked agent, another org) throws `ContextRejected`, which the endpoint answers with
+ * HTTP 401 (REQ-TOOL-013).
+ */
+export async function establish(d: ToolDeps, token: TokenContext, needs: Needs): Promise<RequestCtx | "unavailable"> {
+  try {
+    return await establishContext(d.context, token, needs);
+  } catch (e) {
+    if (e instanceof ContextRejected) throw e;
+    return "unavailable";
+  }
+}
+
+/** A version of the result with everything its wire item is built from. */
+export interface Prepared {
+  meta: VersionMeta;
+  body: ItemBody;
+  links: VersionLinks;
+}
+
+/**
+ * The wire items of these permitted, opened versions, in the same order; `null` for one that cannot be shown. One enforcement-point pass covers every
+ * version any of them links to (declared and observed sources, predecessor and successors), and one read opens the names of the scopes they show.
+ */
+export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly Prepared[]): Promise<Array<WireItem | null>> {
+  const linked = [...new Set(items.flatMap((i) => linkedVersionIds(i.meta, i.links)))];
+  const refs = await ctx.versionRefs(linked);
+  const visible = new Set((await checkVersions(ctx, refs)).map((p) => p.id));
+  const scopeIds = new Set<string>();
+  for (const i of items) {
+    if (i.meta.scopeKind !== "private") scopeIds.add(i.meta.scopeId);
+    if (i.meta.status === "pending" && i.meta.targetScopeId !== null && i.meta.writerHandle === ctx.person) scopeIds.add(i.meta.targetScopeId);
+  }
+  const scopeNames = await openScopeNames(d.keys, ctx.client, [...scopeIds]);
+  return items.map((i) =>
+    toWireItem({
+      meta: i.meta,
+      body: i.body,
+      viewer: ctx.person,
+      scopeNames,
+      visible,
+      declared: i.links.declared,
+      observed: i.links.observed,
+      successors: i.links.successors,
+      labels: d.labels,
+    }),
+  );
+}

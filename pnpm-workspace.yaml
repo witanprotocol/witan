@@ -2,6 +2,9 @@ packages:
   - "packages/*"
 allowBuilds:
   esbuild: true
+  # Never runs its postinstall: that downloads CUDA and TensorRT provider files the CPU-only embedder does not use (Otto, BP-20 Task 8). Installing with
+  # --onnxruntime-node-install=skip does the same where scripts run.
+  onnxruntime-node: false
   cpu-features: false
   protobufjs: false
   ssh2: false

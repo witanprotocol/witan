@@ -78,6 +78,7 @@ describe("MCP endpoint behind the token check", () => {
       cfg: { ...db.cfg, publicBaseUrl: new URL("http://other.example") },
       pool: db.pool,
       clock: env.clock,
+      signer: env.signer,
     });
     const good = await fullFlow(env);
     const other = await foreign.issueAccessToken({
