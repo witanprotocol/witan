@@ -17,7 +17,7 @@
       "items": {
         "$ref": "../common.schema.json#/$defs/Id"
       },
-      "description": "Restrict results to these scopes. Scopes the caller cannot see contribute nothing."
+      "description": "Restrict results to these scopes. Scopes the caller cannot see or read contribute nothing; if none of the given scopes is readable, the result is empty (REQ-TOOL-202)."
     },
     "limit": {
       "$ref": "../common.schema.json#/$defs/Limit"

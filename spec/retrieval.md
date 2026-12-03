@@ -163,7 +163,7 @@ The result item's `provenance.sources` lists only sources Dana can see. Had the 
 | Decision point, directory or group check unavailable | `unavailable`, no items (`REQ-RET-004`) |
 | One item's decision is uncertain | That item is hidden; the rest of the result is returned (`REQ-RET-004`) |
 | Cursor from another caller, query or set of `scope_ids`, expired or altered | `invalid_input`, one message for all (`REQ-RET-008`, `REQ-RET-013`) |
-| `scope_ids` names a hidden or nonexistent scope | Ignored, same result as without it (`REQ-TOOL-202`) |
+| `scope_ids` names a hidden or nonexistent scope | It contributes nothing, as a random unused id would; if no given id names a readable scope, the result is empty (`REQ-TOOL-202`) |
 
 ## Security considerations
 
