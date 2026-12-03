@@ -35,9 +35,11 @@ export function restorePauseCases(adapter: ServerAdapter, w: World): void {
       // REQ-AUTHZ-036; REQ-ITEM-003; REQ-CRYPT-015
       // Runs on D7 (with (d) and (b)) as hana: the spec's ctx(alice, newbie) only matters for the ID format, and 1,000 notes in alice's private
       // scope would crowd her search results (on D3 and in (b)); there is no delete to clean up. The pre-registered client signs in.
-      const token = (await adapter.signIn("hana", DEFAULT_CLIENT)).access_token;
+      let token = (await adapter.signIn("hana", DEFAULT_CLIENT)).access_token;
       const ids: string[] = [];
       for (let i = 0; i < 1000; i++) {
+        // An access token lives 15 minutes and the loop runs longer: a new sign-in every 100 notes.
+        if (i > 0 && i % 100 === 0) token = (await adapter.signIn("hana", DEFAULT_CLIENT)).access_token;
         const r = await w.callWith(token, "brain_remember", { title: `Id probe ${i}`, content: `Probe note ${i} ${randomBytes(4).toString("hex")}.` });
         expect(r.isError, r.text).toBe(false);
         ids.push(itemIdOf(r));

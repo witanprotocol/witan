@@ -201,12 +201,13 @@ export class World {
    * A token for the context that outlives a clock jump of up to two hours: the signing hook (test build) signs the real
    * token's header and claims again with a later `exp`. Used where the server's own tokens would expire during the case.
    */
-  async longToken(user: string, agent: AgentName): Promise<string> {
+  async longToken(user: string, agent: AgentName, shiftSeconds: number): Promise<string> {
     const [h, c] = (await this.token(user, agent)).split(".");
     const header = JSON.parse(Buffer.from(h as string, "base64url").toString()) as Record<string, unknown>;
     const claims = JSON.parse(Buffer.from(c as string, "base64url").toString()) as { exp: number; iat?: number };
-    // iat moves with exp: the signed lifetime stays what the server issues (REQ-SEC-008 caps it at 900 s).
-    return this.adapter.signToken(header, { ...claims, ...(claims.iat !== undefined ? { iat: claims.iat + 7200 } : {}), exp: claims.exp + 7200 });
+    // iat and exp move together: the signed lifetime stays what the server issues (REQ-SEC-008 caps it at 900 s), and the token
+    // is valid only around the server time `shiftSeconds` from now (the clock a case is about to move to).
+    return this.adapter.signToken(header, { ...claims, ...(claims.iat !== undefined ? { iat: claims.iat + shiftSeconds } : {}), exp: claims.exp + shiftSeconds });
   }
 
   /**

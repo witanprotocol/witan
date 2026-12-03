@@ -228,9 +228,11 @@ export function cryptCases(w: World): void {
 
     it("TC-CRYPT-008 key provider outage denies after the bound (with NX-EQ)", { timeout: 300_000 }, async () => {
       // REQ-CRYPT-034, 002. A token that outlives the clock jumps below, minted by the signing hook before the outage.
-      const long = await w.longToken("carol", "claude");
+      // A token is valid for 900 s around one server time: a plain one for the call before the jump, and one minted for the +16 minute clock.
+      const early = await w.token("carol", "claude");
+      const long = await w.longToken("carol", "claude", 930);
       await w.adapter.fault({ target: "key_provider", mode: "error" });
-      const first = await w.callWith(long, "brain_get", { item_id: w.id("F1") });
+      const first = await w.callWith(early, "brain_get", { item_id: w.id("F1") });
       expect(first.isError ? w.code(first) : "success", "the first call may succeed").toMatch(/^(success|unavailable)$/);
       await w.adapter.setClock(new Date(Date.now() + 16 * 60_000));
       const real = await w.callWith(long, "brain_get", { item_id: w.id("F1") });
@@ -243,7 +245,7 @@ export function cryptCases(w: World): void {
       expectNoCanary([s.text], ["F1"]);
       await w.adapter.clearFaults();
       await w.adapter.setClock(new Date(Date.now() + 32 * 60_000));
-      const back = await w.callWith(await w.longToken("carol", "claude"), "brain_get", { item_id: w.id("F1") });
+      const back = await w.callWith((w.forget(), await w.token("carol", "claude")), "brain_get", { item_id: w.id("F1") });
       expect(back.isError, `after the provider returns and the next refresh, get F1 succeeds (${back.text})`).toBe(false);
     });
     notBuilt("TC-CRYPT-008 admin page", "the provider status on the admin page is not built (slice 3)");
