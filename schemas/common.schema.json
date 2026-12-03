@@ -22,7 +22,7 @@
       ]
     },
     "ScopeRef": {
-      "description": "A scope as seen by the caller. Only scopes the caller may see are ever returned.",
+      "description": "A scope as seen by the caller. Only scopes the caller may see are ever returned. A private scope's name is always the fixed string \"Private\" (REQ-ITEM-014).",
       "type": "object",
       "required": [
         "id",
@@ -42,7 +42,29 @@
           "maxLength": 200
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "description": "REQ-ITEM-014: every private scope has the fixed name \"Private\".",
+          "if": {
+            "properties": {
+              "type": {
+                "const": "private"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "name": {
+                "const": "Private"
+              }
+            }
+          }
+        }
+      ]
     },
     "PrincipalRef": {
       "description": "A human principal. The id is the person's random handle, assigned at first sign-in and never an identity provider claim (REQ-CRYPT-050, REQ-PROV-009).",
@@ -62,7 +84,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200,
-          "description": "Resolved when the result is built. Absent once the person has been erased (REQ-PROV-009)."
+          "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased."
         },
         "pseudonymised": {
           "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -106,7 +128,7 @@
           "maxLength": 2048
         },
         "name": {
-          "description": "Display name. Self-asserted by the client registration; display only.",
+          "description": "Display name. Self-asserted by the client registration; display only. In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
           "type": "string",
           "minLength": 1,
           "maxLength": 200
@@ -186,7 +208,7 @@
       "maxLength": 1000
     },
     "Cursor": {
-      "description": "Opaque pagination cursor, bound to the caller (REQ-RET-008).",
+      "description": "Opaque pagination cursor, bound to the caller, the query and the scope_ids, and valid for at most 15 minutes (REQ-RET-008, REQ-RET-013).",
       "type": "string",
       "minLength": 1,
       "maxLength": 2048

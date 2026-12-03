@@ -10,6 +10,7 @@ Defines the unit of knowledge the brain holds: an immutable **item version** wit
 
 - JSON Schema 2020-12 for the shapes.
 - W3C PROV for the meaning of the provenance fields (`spec/provenance.md`).
+- Unicode Standard Annex #15 (NFKC normalisation), full case folding as defined by the Unicode Character Database (`CaseFolding.txt`), and Unicode Technical Standard #39 (confusable skeletons) for the reserved scope name of `REQ-ITEM-014`.
 - Google OKF has a comparable minimal knowledge document (Markdown body, title, timestamp). Witan Protocol adds what OKF does not have: scope, label, lifecycle status, approval and provenance. An OKF import and export mapping is out of scope for version 0.1.
 
 ## Fields
@@ -57,7 +58,17 @@ The fields a client supplies are exactly `title`, `content`, `label`, `sources` 
 
 **REQ-ITEM-012.** A version with status `pending` MUST have its `scope` set to the writer's private scope and MUST have a `target_scope` of type `group` or `org`. Once a version leaves `pending`, the server MUST omit `target_scope`.
 
-**REQ-ITEM-013.** Scope names are confidential (REQ-AUTHZ-035). A scope reference (`id`, `type`, `name`) MUST be returned only for a scope the caller may see under `spec/security/access-model.md`: the version's own `scope` when the version is visible, the `target_scope` of a pending version to its writer and to the stewards who may read it (REQ-AUTHZ-022), and the scopes listed by `brain_list_scopes`.
+**REQ-ITEM-013.** Scope names are confidential (REQ-AUTHZ-035). A scope reference (`id`, `type`, `name`) MUST be returned only for a scope the caller may see under `spec/security/access-model.md`: the version's own `scope` when the version is visible, the `target_scope` of a pending version to its writer and to the stewards who may read it (REQ-AUTHZ-022), the scopes listed by `brain_list_scopes`, and the `scope` of the version a write call has just created, in the result of that call (`REQ-TOOL-104`).
+
+**REQ-ITEM-014.** Scope names. The `name` in a scope reference is set as follows:
+
+- `private`: the fixed string `Private`, for every private scope and every caller. It MUST NOT contain or be derived from a person's display name, account name, email address or handle, so it reveals no identity, needs no sealing, and does not change at erasure (`REQ-ERA-021`).
+- `org`: the name chosen at first-run setup, or `Organisation` if none is given. An admin MAY change it on the admin page.
+- `group`: the name an admin gives the scope when defining it (REQ-PRIN-007). An admin MAY change it.
+
+An org or group scope name MUST NOT equal `Private` after Unicode NFKC normalisation and full case folding; first-run setup and the admin page MUST refuse such a name, so that an agent choosing a scope by name cannot be steered into a group scope that looks private. They SHOULD also refuse a name whose confusable skeleton (Unicode Technical Standard #39, section 4) equals that of `Private`.
+
+Stored org and group scope names are confidential (REQ-AUTHZ-035) and sealed at rest (REQ-CRYPT-124). The schema enforces the private scope name.
 
 ### Immutability and versions
 
@@ -148,6 +159,7 @@ The item model itself has no operations. Errors raised when tools create or read
 ## Security considerations
 
 - **Ids and versions as side channels.** Sequential ids would reveal how many items were created between two of the caller's own writes, including items in scopes the caller cannot see. `REQ-ITEM-003` closes that. Readable scope ids (for example one built from a confidential project name) would leak the scope name into logs, audit records and tombstones, so scope ids are random too. A version counter that counted private drafts or proposals would reveal that they exist; `REQ-ITEM-022` counts only versions published to the same audience, and `REQ-ITEM-021` hides links to versions the caller cannot see. A version number can still show a newer member that earlier versions were published in the scope before they joined, or that an earlier version was later withheld, deleted or erased (REQ-AUTHZ-031 exception 2); those versions were published to the same scope.
+- **A group scope that looks private.** Agents often pick a target scope by its name. A group scope named `Private` would let an instruction such as "keep this private" put a note in a scope its stewards read. `REQ-ITEM-014` reserves the name.
 - **Labels are not access control.** A deployment that wants to restrict a "confidential" item must put it in a narrower scope. Treating labels as a filter in version 0.1 would make two servers disagree on visibility, so `REQ-ITEM-030` forbids it.
 - **Content is untrusted input** written by other people's agents. It can contain text designed to instruct the reading agent. Detecting that is a non-goal of version 0.1; provenance and labels returned with every item (`REQ-RET-006`) let the reading agent and the human judge the source. See the poisoning cases in `spec/security/`.
-- For review by the security model owner: `REQ-ITEM-010`, `REQ-ITEM-013` (scope membership), `REQ-ITEM-021`, `REQ-ITEM-022` (leakage), `REQ-ITEM-030` (labels).
+- For review by the security model owner: `REQ-ITEM-010`, `REQ-ITEM-013` (scope membership), `REQ-ITEM-014` (scope names), `REQ-ITEM-021`, `REQ-ITEM-022` (leakage), `REQ-ITEM-030` (labels).
