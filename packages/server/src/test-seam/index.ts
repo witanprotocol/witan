@@ -88,10 +88,20 @@ export function registerTestSeam(
   const { pool, clock, sessions } = deps;
   // Every seam route, present and future, answers only to loopback or to the per-run credential (REQ-SEC-068 item 2; Cass I-9b-3). The hook is added
   // before any route, and the sign hook keeps its own check so it can record a refused use.
-  // The signing hook and the key log keep their own check, which also writes a refused use to the key log (REQ-SEC-068 item 4).
+  // The decision uses the raw path, the decoded path and the matched route: the router decodes percent-encoded characters before matching, so the raw URL
+  // alone is bypassed by `/%5F%5Ftest/...` (Cass NI-1). The signing hook and the key log are exempted by route: they keep their own check, which also
+  // writes a refused use to the key log (REQ-SEC-068 item 4).
   app.addHook("onRequest", async (req, reply) => {
-    const path = req.url.split("?")[0] ?? "";
-    if (/^\/__test(\/|$)/.test(path) && path !== "/__test/sign" && path !== "/__test/key-log" && !seamAllowed(req, deps.hookToken)) {
+    const raw = req.url.split("?")[0] ?? "";
+    const route = req.routeOptions.url ?? "";
+    let decoded = "/__test/";
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      /* undecodable: treated as a seam path */
+    }
+    const seam = [raw, decoded, route].some((p) => /^\/__test(\/|$)/.test(p));
+    if (seam && route !== "/__test/sign" && route !== "/__test/key-log" && !seamAllowed(req, deps.hookToken)) {
       return reply.code(403).send({ error: "forbidden" });
     }
     return undefined;

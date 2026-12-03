@@ -213,6 +213,32 @@ describe("test seam", () => {
       }
     });
 
+    it("(NI-1) refuses percent-encoded forms of every seam path too, which the router decodes before it matches", async () => {
+      const app = build2(TOKEN);
+      const encoded: Array<[string, string, object | undefined]> = [
+        ["POST", "/%5F%5Ftest/tamper", { store: "item", versionId: "iv_nope", set: { status: "private" } }],
+        ["POST", "/%5f_test/clock", { at: "2030-01-01T00:00:00Z" }],
+        ["POST", "/__test/t%61mper", { store: "item", versionId: "iv_nope", set: { status: "private" } }],
+        ["POST", "/%5f%5ftest/seed-directory", { groups: [], users: [] }],
+        ["POST", "/__%74est/users", { username: "x", password: "x", groups: [] }],
+        ["DELETE", "/%5F%5Ftest/users/nobody", undefined],
+        ["POST", "/%5F%5Ftest/groups/G/members", { username: "x" }],
+        ["POST", "/%5F%5Ftest/sign", { claims: {} }],
+        ["GET", "/%5F%5Ftest/key-log", undefined],
+        ["GET", "/__test//tamper", undefined],
+        ["GET", "/%5F%5Ftest/a-route-that-does-not-exist-yet", undefined],
+      ];
+      for (const [method, url, payload] of encoded) {
+        expect((await hit(app, method, url, payload, "10.1.2.3")).statusCode, `${method} ${url}`).toBe(403);
+        expect((await hit(app, method, url, payload, "10.1.2.3", { "x-witan-test-hook": "wrong-credential-0123456789" })).statusCode, `${method} ${url} wrong`).toBe(403);
+      }
+      // A malformed escape is refused by the server itself before any hook or route runs (400), never answered by a handler.
+      expect((await hit(app, "GET", "/%5F%5Ftest/%zz", undefined, "10.1.2.3")).statusCode).toBe(400);
+      // The credential and loopback still get through the encoded forms, to the route's own answer.
+      expect((await hit(app, "POST", "/%5F%5Ftest/clock", { at: "2030-01-01T00:00:00Z" }, "10.1.2.3", { "x-witan-test-hook": TOKEN })).statusCode).toBe(204);
+      expect((await hit(app, "POST", "/%5f_test/clock", { at: "2030-01-01T00:00:00Z" }, "127.0.0.1")).statusCode).toBe(204);
+    });
+
     it("refuses every request from another address when no credential is configured", async () => {
       const app = build2();
       for (const [method, url, payload] of routes) expect((await hit(app, method, url, payload, "10.1.2.3", { "x-witan-test-hook": "" })).statusCode, `${method} ${url}`).toBe(403);
