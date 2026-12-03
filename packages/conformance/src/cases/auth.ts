@@ -53,6 +53,26 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
     oauthCases(env, () => reseed());
     notBuiltCases();
 
+    describe("REQ-SEC-068 test-only components", () => {
+      it("REQ-SEC-068 key lifecycle log", async () => {
+        // REQ-CRYPT-072: every use of the signing hook is one content-free row {id, at, event, key_id, trigger, reason, count}.
+        type Row = { id: unknown; event: string; reason?: string; key_id?: string | null };
+        const rows = async (): Promise<Row[]> => (await get().keyLog()) as Row[];
+        const t = await get().signIn("alice", DEFAULT_CLIENT);
+        const { header, claims } = decode(t.access_token);
+        const before = await rows();
+        const signed = await get().signToken(header, claims);
+        const after = await rows();
+        expect(after.length, "one row for one use").toBe(before.length + 1);
+        const row = after.find((r) => !before.some((b) => b.id === r.id)) as Row;
+        expect(row.event).toBe("signing_hook_use");
+        expect(row.reason).toBe("signed");
+        const text = JSON.stringify(row);
+        for (const secret of [signed, t.access_token, String(claims["sub"]), String(claims["org"])]) expect(text, "the row holds no token, subject or claim value").not.toContain(secret);
+        expect((await rows()).length, "reading the log adds no row").toBe(after.length);
+      });
+    });
+
     it("TC-AUTH-001 no token", async () => {
       // REQ-SEC-001
       const res = await callMcp();

@@ -3,7 +3,6 @@
 # <id><TAB><full test name><TAB><reason>. The conformance run fails when a listed case was not recorded, ended anything
 # but todo, or is not listed here, and when an id does not match the id pattern. When the requirement is built, replace
 # the notBuilt call with a real case and remove its line here.
-REQ-SEC-068 key lifecycle log	TC-AUTH REQ-SEC-068 test-only components REQ-SEC-068 key lifecycle log [not built yet: the key lifecycle log (REQ-CRYPT-072); the hook writes to the test-only table test_key_log (decision #106)]	the key lifecycle log (REQ-CRYPT-072); the hook writes to the test-only table test_key_log (decision #106)
 TC-AUTH-010 entra	TC-AUTH TC-AUTH-010 deleted, disabled or revoked users are cut off TC-AUTH-010 entra [not built yet: Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in]	Entra ID mode (OIDC and SCIM), decision #105: there is no external identity provider to revoke in
 TC-AUTH-011 admin revoke	TC-AUTH items and tools TC-AUTH-011 admin revoke [not built yet: the admin page's revoke action is not built (slice 3); the case revokes through the seam]	the admin page's revoke action is not built (slice 3); the case revokes through the seam
 TC-AUTH-013 admin page	TC-AUTH items and tools TC-AUTH-013 admin page [not built yet: dave seeing the new agent on the admin page is not built (slice 3)]	dave seeing the new agent on the admin page is not built (slice 3)

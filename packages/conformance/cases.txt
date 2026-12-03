@@ -1,7 +1,7 @@
 # Every conformance case, by full test name (the names the vitest JSON report prints). The gate fails when a listed
 # case was not collected or a collected case is not listed, so a case cannot disappear or appear unreviewed.
 # Regenerate after adding or removing a case, from a full run: node src/expected.ts --write-cases (then review the diff).
-TC-AUTH REQ-SEC-068 test-only components REQ-SEC-068 key lifecycle log [not built yet: the key lifecycle log (REQ-CRYPT-072); the hook writes to the test-only table test_key_log (decision #106)]
+TC-AUTH REQ-SEC-068 test-only components REQ-SEC-068 key lifecycle log
 TC-AUTH TC-AUTH-001 no token
 TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (a) the genuine token is accepted (positive control)
 TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (a2) the hook's own token with G's header and claims is accepted (hook control)

@@ -20,7 +20,4 @@ export function notBuiltCases(): void {
   describe("TC-AUTH-035 signing-key rotation and compromise", () => {
     notBuilt("TC-AUTH-035", "signing-key rotation and revocation actions (REQ-SEC-067)");
   });
-  describe("REQ-SEC-068 test-only components", () => {
-    notBuilt("REQ-SEC-068 key lifecycle log", "the key lifecycle log (REQ-CRYPT-072); the hook writes to the test-only table test_key_log (decision #106)");
-  });
 }
