@@ -415,7 +415,7 @@ Informative: a database reader (CA3) or a holder of item-store backups (CA2) the
 4. Delete their index entries from the search projection and their entries from the read log store (REQ-CRYPT-118).
 5. Report completion, stating the date by which backups no longer hold the person key (REQ-CRYPT-061).
 
-In built-in directory mode, step 2 also deletes every built-in lookup entry and email confirmation record of the account (REQ-CRYPT-111 item 2, REQ-CRYPT-117 item 2), and step 3 also deletes their person record, which includes the built-in account record and every credential in it (REQ-CRYPT-111 item 1), and step 3 also deletes the class M factor state of the account (REQ-CRYPT-111 item 3), its pending WebAuthn challenges and its page sessions. After step 2 the account can no longer sign in, and in pre-erasure backups the account record is unreadable once the person key has left every keyring backup (REQ-CRYPT-061).
+In built-in directory mode, step 2 also deletes every built-in lookup entry and email confirmation record of the account (REQ-CRYPT-111 item 2, REQ-CRYPT-117 item 2), and step 3 also deletes their person record, which includes the built-in account record and every credential in it (REQ-CRYPT-111 item 1), the class M factor state of the account (REQ-CRYPT-111 item 3), its pending WebAuthn challenges and its page sessions. After step 2 the account can no longer sign in, and in pre-erasure backups the account record is unreadable once the person key has left every keyring backup (REQ-CRYPT-061).
 
 Step 2 comes before step 3 so that a failure part-way leaves the person's data unreadable rather than readable.
 
