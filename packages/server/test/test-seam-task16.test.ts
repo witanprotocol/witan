@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -112,6 +112,14 @@ describe("GET /__test/limits", () => {
     expect(l.L).toBeGreaterThan(l.N + 1);
   });
 
+  it("declares the factor counter's own cap when it is lower than the password cap, and no factor object when it is the same", () => {
+    const withFactor = limitsOf({ throttle: { ...throttle, factorMaxFailures: 4 }, productionThrottle: production });
+    expect(withFactor.L).toBe(6);
+    expect(withFactor).toHaveProperty("factor", { N: 1, L: 4, firstWaitSeconds: 2, secondWaitSeconds: 4, thirdWaitSeconds: 6, longestWaitSeconds: 8 });
+    expect(limitsOf({ throttle, productionThrottle: production })).not.toHaveProperty("factor");
+    expect(limitsOf({ throttle: { ...throttle, factorMaxFailures: 6 }, productionThrottle: production })).not.toHaveProperty("factor");
+  });
+
   it("a schedule with fewer entries declares only what exists", () => {
     const one = limitsOf({ throttle: { ...throttle, waitsSeconds: [5] }, productionThrottle: production });
     expect(one).not.toHaveProperty("secondWaitSeconds");
@@ -199,6 +207,17 @@ describe("the seam routes that need the database", () => {
       expect((await call("POST", "/__test/tamper", { store: "keyring", versionId: id, wrapAgeSeconds: age })).statusCode, String(age)).toBe(400);
     }
     expect((await call("POST", "/__test/tamper", { store: "keyring", versionId: "iv_nope", wrapAgeSeconds: 10 })).statusCode).toBe(400);
+  });
+});
+
+describe("the release code names nothing of the test build (TC-AUTH-034 (a))", () => {
+  it("no source file outside src/test-seam holds a route prefix, a directory name, a setting prefix or a seam fault name", () => {
+    const root = new URL("../src/", import.meta.url);
+    const names = ["/__test", "test-seam", "WITAN_TEST_", "transition_step", "wrapAgeSeconds", "nothing_held", "old_wraps"];
+    const walk = (dir: URL): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? (d.name === "test-seam" ? [] : walk(new URL(`${d.name}/`, dir))) : [new URL(d.name, dir).pathname]));
+    const hits = walk(root).flatMap((f) => names.filter((n) => readFileSync(f, "utf8").includes(n)).map((n) => `${f.slice(root.pathname.length)}: ${n}`));
+    expect(hits).toEqual([]);
   });
 });
 

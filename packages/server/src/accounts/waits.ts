@@ -8,6 +8,11 @@ export interface ThrottleConfig {
   waitsSeconds: readonly number[];
   /** Consecutive failures on one account after which password sign-in is disabled (REQ-SEC-062 item 3; at most 100). */
   maxFailures: number;
+  /**
+   * Consecutive wrong codes on one account after which its TOTP factor is disabled (REQ-SEC-075 item 1). Absent: the same number as `maxFailures`.
+   * The release configuration never sets it; the test entry point sets a lower one so a case can tell the two counters apart.
+   */
+  factorMaxFailures?: number;
   /** Failed attempts from one source, across all accounts, within one counting window, after which the source is refused unchecked. */
   sourceFailureLimit: number;
   /** How long the counters of unknown names and of a source live (REQ-CRYPT-111 item 3). */

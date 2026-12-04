@@ -85,6 +85,25 @@ describe("a steward reads a ready pending version", () => {
       expect(await logged(e.w.alice, id)).toEqual([e.w.scopes.priv.alice]);
     });
 
+    it("the real flow: a note written with brain_remember and proposed with brain_propose is read by the steward with brain_get (TC-LEAK-074, 071)", async () => {
+      const made = await e.call("brain_remember", { title: "Real flow note", content: "Body of the real flow note" }, { person: e.w.alice, agent: "ag-all" });
+      const itemId = (made.structured as { item: { id: string } }).item.id;
+      const proposed = await e.call("brain_propose", { item_id: itemId, target_scope_id: e.w.scopes.fin }, { person: e.w.alice, agent: "ag-all" });
+      expect(proposed.isError, JSON.stringify(proposed.structured)).toBe(false);
+      const got = await get(itemId, e.w.carol);
+      expect(got.isError, JSON.stringify(got.structured)).toBe(false);
+      expect(item(got)).toMatchObject({ status: "pending", title: "Real flow note" });
+    });
+
+    it("the conformance flow: brain_remember with a target scope writes a pending version the steward reads with brain_get (TC-LEAK-071, 074)", async () => {
+      const made = await e.call("brain_remember", { title: "Direct proposal", content: "Body of the direct proposal", target_scope_id: e.w.scopes.fin }, { person: e.w.alice, agent: "ag-all" });
+      expect(made.isError, JSON.stringify(made.structured)).toBe(false);
+      const itemId = (made.structured as { item: { id: string } }).item.id;
+      const got = await get(itemId, e.w.carol);
+      expect(got.isError, JSON.stringify(got.structured)).toBe(false);
+      expect(item(got)).toMatchObject({ status: "pending", title: "Direct proposal" });
+    });
+
     it("everyone else gets NOT_FOUND, byte for byte the answer for a random ID: a member who is not a steward, an outsider, a steward of another scope", async () => {
       const id = await proposal();
       const random = await get(`iv_${randomBytes(13).toString("hex").slice(0, 26)}`, e.w.carol);
