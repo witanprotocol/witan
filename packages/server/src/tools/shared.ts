@@ -91,7 +91,7 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
   const scopeIds = new Set<string>();
   for (const i of items) {
     if (i.meta.scopeKind !== "private") scopeIds.add(i.meta.scopeId);
-    if (i.meta.status === "pending" && i.meta.targetScopeId !== null && i.meta.writerHandle === ctx.person) scopeIds.add(i.meta.targetScopeId);
+    if (i.meta.status === "pending" && i.meta.targetScopeId !== null) scopeIds.add(i.meta.targetScopeId);
   }
   const scopeNames = await openScopeNames(d.keys, ctx.client, [...scopeIds]);
   return items.map((i) =>

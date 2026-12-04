@@ -93,7 +93,9 @@ export function toWireItem(i: WireInput): WireItem | null {
   const scope = scopeRef(m.scopeId, m.scopeKind, i.scopeNames);
   if (!scope) return null;
   let targetScope: WireScope | undefined;
-  if (m.status === "pending" && m.targetScopeId !== null && m.targetScopeKind !== null && m.writerHandle === i.viewer) {
+  // A pending version is seen only by its writer and by the stewards of its target (row-level security), so the target is shown to every viewer of one:
+  // REQ-ITEM-012 makes it required, and the output schema refuses a pending item without it.
+  if (m.status === "pending" && m.targetScopeId !== null && m.targetScopeKind !== null) {
     const t = scopeRef(m.targetScopeId, m.targetScopeKind, i.scopeNames);
     if (!t) return null;
     targetScope = t;
