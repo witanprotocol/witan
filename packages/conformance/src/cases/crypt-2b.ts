@@ -81,9 +81,12 @@ export function crypt2bCases(w: World): void {
           const p = await propose(w, "alice", "S-fin");
           const b = await session("carol");
           await a.faultTransition({ step, mode });
+          // The version page is loaded outside the try: an exception here is a failure of the case, not "the fault fired".
+          const vp = await versionPage(b, p.marker);
+          expect(vp, "carol's queue lists the version").toBeDefined();
           let failed = false;
           try {
-            const res = await confirmOnPage(b, p.marker);
+            const res = await b.submit((vp as NonNullable<typeof vp>).page, { action: /confirm/ });
             failed = res.status >= 500;
           } catch {
             failed = true;

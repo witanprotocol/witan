@@ -350,19 +350,24 @@ export function declassificationCases(w: World): void {
       expectNxEq(await getItem(w, "dave", "claude", z8Id), await getItem(w, "dave", "claude", randomId()), "(a) Z8 is hidden from dave");
       // (b) the read log cannot be written: no page shows a version's title or content.
       const pf2 = await propose(w, "alice", "S-fin");
+      // The version page's URL is recorded before the fault, from carol's live queue.
+      const before = await versionPage(carol, pf2.marker);
+      expect(before, "carol's queue lists pf2 before the fault").toBeDefined();
+      const pageUrl = (before as NonNullable<typeof before>).page.url;
       await a.fault({ target: "read_log_write", mode: "error" });
       try {
         const queue = await carol.get("/approvals");
-        const bodies = [queue.html];
-        const link = queue.links().find((l) => l.text.includes(pf2.marker) || l.href.includes(pf2.marker));
-        if (link) bodies.push((await carol.get(new URL(link.href, queue.url))).html);
-        for (const b of bodies) {
-          expect(b, "(b) no page response carries the title of a version").not.toContain(pf2.marker);
-          expect(b).not.toContain(canary("PF").body);
+        const under = await carol.get(pageUrl);
+        for (const [label, pg] of [["the queue", queue], ["the version page", under]] as const) {
+          expect(pg.html, `(b) ${label} carries no title of a version under the fault`).not.toContain(pf2.marker);
+          expect(pg.html, `(b) ${label} carries no content under the fault`).not.toContain(`Body ${pf2.marker}`);
+          expect(pg.html).not.toContain(canary("PF").body);
         }
       } finally {
         await a.clearFaults();
       }
+      // Control: with the fault cleared the same page shows the version.
+      expect((await carol.get(pageUrl)).text, "(b) control: the page shows the version once the fault is cleared").toContain(pf2.marker);
     });
 
     it("TC-LEAK-084 a source steward's declassification read is an observed read, and a rejected source returns the derived version to private", async () => {
