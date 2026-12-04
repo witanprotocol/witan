@@ -18,6 +18,9 @@ export function createPool(cfg: Config, opts: PoolOptions = {}): pg.Pool {
     max: 10,
     connectionTimeoutMillis: 2000,
     statement_timeout: opts.statementTimeoutMs ?? 10_000,
+    // A transaction left open and idle (a request stuck outside the database, a connection nobody returned) is ended by the server, so it cannot hold
+    // locks and a snapshot, or a pool slot, for ever. Requests wait for the embedder before they open a transaction, so this is a safety net.
+    idle_in_transaction_session_timeout: 30_000,
     // Client-side deadline: covers a stalled network path where the server never answers. pg rejects the
     // query and pool.query then releases the client with an error, which destroys the connection.
     query_timeout: opts.queryTimeoutMs ?? 12_000,

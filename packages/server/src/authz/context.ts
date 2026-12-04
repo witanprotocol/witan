@@ -55,6 +55,12 @@ export interface Needs {
   projection?: boolean;
   /** A call that creates a version: refused while writes are paused after a restore (REQ-SEC-071), decided here, before any named ID is looked up. */
   creates?: boolean;
+  /**
+   * Work that must finish before the request takes its connection and opens its transaction, and after the checks above, so a rejected or unavailable
+   * context is decided first: the embedding of the query or the new note, which may wait behind other embeddings for a long time. A failure here is
+   * `unavailable` like any other.
+   */
+  before?: () => Promise<void>;
 }
 
 export interface RequestCtx extends PepContext {
@@ -123,6 +129,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     if (needs.projection && deps.health?.projection && !(await deps.health.projection())) throw new ContextUnavailable("projection");
     if (needs.creates && (await writesPausedUntil(pool, clock)) !== null) throw new ContextUnavailable("write_pause");
     privateScopeId = await privateScopeOf(pool, orgId, token.handle);
+    await needs.before?.();
   } catch (e) {
     if (e instanceof ContextRejected) throw e;
     throw e instanceof ContextUnavailable ? e : new ContextUnavailable(failureClass(e));

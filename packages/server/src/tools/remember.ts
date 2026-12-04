@@ -5,6 +5,7 @@
 // and the write itself. Any refusal there is the one `NOT_FOUND`, and nothing is stored.
 import type { TokenContext } from "../oauth/tokens.js";
 import type { VersionMeta } from "../items/store.js";
+import { indexTextOf } from "../items/sealing.js";
 import { writeVersion, WriteUnavailable, type WriteSource } from "../items/write.js";
 import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
@@ -24,7 +25,16 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
   // A label the deployment has not configured is a rule that depends only on the arguments and the configuration (REQ-ITEM-031).
   if (a.label !== undefined && !d.labels.some((l) => l.name === a.label)) return INVALID_INPUT;
 
-  const ctx = await establish(d, token, { embedder: true, creates: true });
+  // Embedded before the request takes a connection and opens its transaction: the embedder may keep it waiting behind other work for a long time.
+  let vector: number[] | undefined;
+  const ctx = await establish(d, token, {
+    embedder: true,
+    creates: true,
+    before: async () => {
+      vector = (await d.embedder.embed([indexTextOf({ title: a.title, content: a.content })]))[0];
+      if (!vector) throw new Error("the embedder returned no vector");
+    },
+  });
   if (ctx === "unavailable") return UNAVAILABLE;
 
   const sources: WriteSource[] = (a.sources ?? []).map((s) =>
@@ -36,7 +46,7 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
     const r = await writeVersion(
       ctx,
       { keys: d.keys, ring: d.ring, clock: d.clock, embedder: d.embedder },
-      { title: a.title, content: a.content, label: a.label ?? null, sources, ...(a.target_scope_id !== undefined ? { targetScopeId: a.target_scope_id } : {}) },
+      { title: a.title, content: a.content, label: a.label ?? null, sources, ...(vector ? { vector } : {}), ...(a.target_scope_id !== undefined ? { targetScopeId: a.target_scope_id } : {}) },
       // Built before the commit, on the write's own transaction: the new version is returned even when the agent may not read `private`, with every
       // citation filtered as for any read (REQ-TOOL-104, REQ-RET-007), and a failure here stores nothing.
       async (w) => {

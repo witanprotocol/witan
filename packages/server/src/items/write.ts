@@ -29,6 +29,8 @@ export interface WriteInput {
   sources: readonly WriteSource[];
   /** A group or org scope to propose into. Omitted for a private (T1) write. */
   targetScopeId?: string;
+  /** The vector of `indexTextOf` of the title and content, when the caller embedded it before taking a connection. */
+  vector?: number[];
 }
 
 export interface WriteDeps {
@@ -119,7 +121,7 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     const body: ItemBody = { title: input.title, content: input.content, label: input.label, external };
     // Embedded before anything is stored in either database: a model that cannot run fails the write with nothing to clean up.
     const text = indexTextOf(body);
-    const vector = (await deps.embedder.embed([text]))[0];
+    const vector = input.vector ?? (await deps.embedder.embed([text]))[0];
     if (!vector) throw new Error("the embedder returned no vector");
 
     const versionId = mintId(ID_PREFIXES.version);
