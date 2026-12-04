@@ -22,7 +22,13 @@ DC="docker compose"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 # Removes the key file through the container's own view of the folder. On macOS file sharing a host-side removal can leave a stale
 # directory entry that `lstat` still answers inside the container, which would make this script test the cache and not kek-init.
-remove_key() { $DC run --rm --no-deps --entrypoint sh kek-init -c 'rm -f /secrets/witan-kek' >/dev/null 2>&1; }
+in_secrets() { $DC run --rm --no-deps --entrypoint sh kek-init -c "$1" >/dev/null 2>&1; }
+remove_key() { in_secrets 'rm -f /secrets/witan-kek'; }
+# The key file is 0400 and owned by the service uid, so on Linux the host user cannot read it (the documented backup needs sudo). Every read, copy
+# and comparison of it therefore happens inside the kek-init container (root with CHOWN, DAC_OVERRIDE and FOWNER), which also keeps the owner and
+# the mode when the backup is put back.
+backup_key() { in_secrets 'cp -p /secrets/witan-kek /secrets/backup' || fail "could not copy the key file"; }
+restore_key() { in_secrets 'cp -p /secrets/backup /secrets/witan-kek' || fail "could not put the key file back"; }
 cleanup() { $DC down -v >/dev/null 2>&1 || true; rm -rf "$WITAN_SECRETS_DIR"; }
 trap cleanup EXIT
 $DC down -v >/dev/null 2>&1 || true
@@ -32,14 +38,14 @@ $DC up -d --build --wait db witan
 [ -f "$KEY" ] || fail "the key path is not a regular file"
 [ ! -d "$KEY" ] || fail "the key path is a directory"
 inode_before=$(ls -i "$KEY" | awk '{print $1}')
-cp -p "$KEY" "$WITAN_SECRETS_DIR/backup"
+backup_key
 
 # 2. Setup, then a second `up` reuses the file.
 printf 'correct horse battery staple' | $DC exec -T witan node dist/cli/setup.js --admin keys-admin >/dev/null
 $DC down
 $DC up -d --wait db witan
 [ "$(ls -i "$KEY" | awk '{print $1}')" = "$inode_before" ] || fail "the second up replaced the key file"
-cmp -s "$KEY" "$WITAN_SECRETS_DIR/backup" || fail "the key file changed between starts"
+in_secrets 'cmp -s /secrets/witan-kek /secrets/backup' || fail "the key file changed between starts"
 
 # 3. The Postgres settings: no statement text in the log, no write-ahead log archive.
 [ "$($DC exec -T db psql -U witan -d witan -tA -c 'show archive_mode')" = "off" ] || fail "archive_mode is not off"
@@ -53,14 +59,14 @@ $DC up -d --wait db
 if out=$($DC run --rm --no-deps kek-init 2>&1); then fail "kek-init created a key for a brain that already has one"; fi
 echo "$out" | grep -q "this brain already has a key" || fail "kek-init did not say to restore the key file"
 [ ! -e "$KEY" ] || fail "kek-init created a file although the keyring holds an org key"
-cp -p "$WITAN_SECRETS_DIR/backup" "$KEY"
+restore_key
 
 # 5. The database unreachable: kek-init stops with an error and creates nothing.
 remove_key
 if out=$($DC run --rm --no-deps -e WITAN_KEYRING_DATABASE_URL=postgres://witan:x@db:1/witan_keyring kek-init 2>&1); then fail "kek-init created a key with the database unreachable"; fi
 echo "$out" | grep -q "created nothing" || fail "kek-init did not say it created nothing"
 [ ! -e "$KEY" ] || fail "kek-init created a file with the database unreachable"
-cp -p "$WITAN_SECRETS_DIR/backup" "$KEY"
+restore_key
 
 # 6. A slice 1 volume: item store migrated and an org row, but no witan_keyring database and no key file.
 $DC down -v
