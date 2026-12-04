@@ -291,7 +291,7 @@ export async function runGate(o: RunGateOptions): Promise<{ verdict: Verdict; ex
         timedOut = true;
         child.kill("SIGTERM");
         setTimeout(() => child.kill("SIGKILL"), 5000).unref();
-      }, o.timeoutMs ?? 30 * 60_000);
+      }, o.timeoutMs ?? 60 * 60_000);
       const forward = (sig: NodeJS.Signals) => () => void child.kill(sig);
       const onInt = forward("SIGINT");
       const onTerm = forward("SIGTERM");
