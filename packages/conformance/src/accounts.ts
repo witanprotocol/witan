@@ -174,7 +174,7 @@ export class AccountDriver {
     return startPage;
   }
 
-  private async csrfOf(b: Browser, path = "/account/factors"): Promise<string | undefined> {
+  async csrfOf(b: Browser, path = "/account/factors"): Promise<string | undefined> {
     return (await b.get(path)).csrf();
   }
 

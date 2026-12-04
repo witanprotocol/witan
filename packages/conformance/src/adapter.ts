@@ -139,9 +139,12 @@ export interface Limits {
   L: number;
   /** The wait after the failure N, and the longest wait (Wmax, REQ-SEC-062 item 1), in seconds. */
   firstWaitSeconds: number;
+  /** The wait after failure N + 1 and after failure N + 2 (TC-AUTH-030 (m), TC-AUTH-039 (i): "at most one of the parallel attempts is checked"). */
+  secondWaitSeconds?: number;
+  thirdWaitSeconds?: number;
   longestWaitSeconds: number;
   /** The factor counter's own values, when they differ from the password counter's. */
-  factor?: { N: number; L: number; firstWaitSeconds: number; longestWaitSeconds: number };
+  factor?: { N: number; L: number; firstWaitSeconds: number; secondWaitSeconds?: number; thirdWaitSeconds?: number; longestWaitSeconds: number };
   /** Lifetimes the cases move the clock past, in seconds. */
   pendingTotpSeconds: number;
   recoverySessionSeconds: number;

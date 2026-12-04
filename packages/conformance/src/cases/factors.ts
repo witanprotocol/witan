@@ -182,7 +182,7 @@ export function factorCases(w: World): void {
       expect(e.uri.label, "nor the org ID").not.toContain(w.scope("org"));
       expect(e.startPage.header("cache-control")).toContain("no-store");
       expect(e.startPage.header("referrer-policy")).toBe("no-referrer");
-      for (const r of loadedResources(e.startPage.html)) expect(new URL(r, a.baseUrl).origin, `the enrolment page loads ${r} from its own origin only`).toBe(a.baseUrl.origin);
+      for (const r of loadedResources(e.startPage.html)) expect(new URL(r, pub).origin, `the enrolment page loads ${r} from its own origin only`).toBe(pub.origin);
       const spaced = e.startPage.text.match(/(?:[A-Z2-7]{4}[\s-]){3,}[A-Z2-7]{1,4}/)?.[0];
       const needles: (string | Buffer)[] = [e.secret, ...(spaced ? [spaced] : [])];
       expect(grep(Buffer.from(b.requested.join("\n")), needles), "no URL the browser requested carried the secret").toEqual([]);
