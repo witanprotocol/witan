@@ -168,8 +168,11 @@ export interface OpenContext {
   ring: KeyringStore;
   /** The sealed rows of exactly these versions, as the request's database session sees them. Called only with permitted IDs. */
   loadRows(ids: readonly string[]): Promise<SealedRow[]>;
-  /** Records the failure content-free (an integrity alert and one failed-unwrap entry per key and hour). Never throws. */
-  report(reason: IntegrityReason, keyId: string): Promise<void>;
+  /**
+   * Records the failure content-free (an integrity alert and one failed-unwrap entry per key and hour). Never throws. `row` is the row the request
+   * read: with it, a missing data key is an alert only if that row has not changed since (a read that overlaps a transition is not tampering).
+   */
+  report(reason: IntegrityReason, keyId: string, row?: SealedRow): Promise<void>;
 }
 
 export interface OpenResult {
@@ -385,7 +388,7 @@ export async function openVersions(permitted: readonly (Permit | PagePermit)[], 
     } catch (e) {
       if (!(e instanceof IntegrityFailure)) throw e;
       result.failed.push(p.id);
-      await ctx.report(e.reason, row?.dekId ?? p.id);
+      await ctx.report(e.reason, row?.dekId ?? p.id, row);
     }
   }
   return result;

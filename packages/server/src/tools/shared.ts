@@ -11,7 +11,8 @@ import type { TransitionDeps } from "../items/transition.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, wrapsAuthenticate, type IntegrityReason, type ItemBody, type OpenContext } from "../items/sealing.js";
-import { loadSealedRows, type VersionLinks, type VersionMeta } from "../items/store.js";
+import { loadSealedRows, type SealedRow, type VersionLinks, type VersionMeta } from "../items/store.js";
+import type { Pool } from "pg";
 import type { TokenContext } from "../oauth/tokens.js";
 import type { Embedder } from "../search/embedder.js";
 import type { SearchAlarm } from "../search/query.js";
@@ -42,8 +43,27 @@ export interface ToolDeps {
  */
 export const reporterOf = (d: ToolDeps, ctx: Pick<RequestCtx, "afterRelease">) => {
   const write = makeIntegrityReporter({ pool: d.context.pool, ring: d.ring, clock: d.clock });
-  return async (reason: IntegrityReason, keyId: string): Promise<void> => ctx.afterRelease(() => write(reason, keyId));
+  return async (reason: IntegrityReason, keyId: string, row?: SealedRow): Promise<void> =>
+    ctx.afterRelease(async () => {
+      // A missing data key may only mean that the version changed state after this request took its snapshot (the old wrap is removed when a transition
+      // commits). The row is asked about on the pool, outside the snapshot: an alert only when it is still as the request read it (fix round 1, item 6).
+      if (reason === "missing_data_key" && row && !(await unchanged(d.context.pool, row))) {
+        d.log?.("integrity: a read overlapped a state change");
+        return;
+      }
+      await write(reason, keyId);
+    });
 };
+
+/** Whether the version is still as this request's snapshot read it. A failure to ask counts as unchanged: the alert is raised, never silently dropped. */
+async function unchanged(pool: Pick<Pool, "query">, row: SealedRow): Promise<boolean> {
+  try {
+    const { rows } = await pool.query<{ u: boolean }>("select witan_version_unchanged($1, $2, $3, $4, $5) as u", [row.id, row.status, row.scopeId, row.writerHandle, row.targetScopeId]);
+    return rows[0]?.u === true;
+  } catch {
+    return true;
+  }
+}
 
 /**
  * The context of one call, after validation and before anything is looked up (REQ-TOOL-007, 009). `"unavailable"` means the server cannot decide
@@ -86,7 +106,7 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
   for (const r of rows) {
     const check = checks.get(r.id);
     if (check?.ok) visible.add(r.id);
-    else if (check) await report(check.reason, r.dekId);
+    else if (check) await report(check.reason, r.dekId, r);
   }
   const scopeIds = new Set<string>();
   for (const i of items) {
