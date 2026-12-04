@@ -93,6 +93,74 @@ describe("sealed signing key (REQ-CRYPT-031, 123)", () => {
   });
 });
 
+// Final review round 1 (Cass I-F2, REQ-CRYPT-123 item 5): a token is verified only against a public key derived from a sealed private part that opens.
+// Anyone who can write the keyring could otherwise add a verification key of their own and sign a token for any person.
+describe("only a public key that the sealed private part derives is trusted (REQ-CRYPT-123 item 5)", () => {
+  let k: Keyed;
+  let keyring: pg.Pool;
+  beforeAll(async () => {
+    k = await startKeyed();
+    keyring = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl });
+  });
+  afterAll(async () => {
+    await keyring.end();
+    await k.stop();
+  });
+
+  const ring = async () => {
+    const owner = await createKeyringOwner(k.db.cfg);
+    try {
+      return await owner.allKeyLog();
+    } finally {
+      await owner.close();
+    }
+  };
+  const foreign = async () => {
+    const pair = await generateKeyPair("ES256", { extractable: true });
+    const pub = await exportJWK(pair.publicKey);
+    return { pair, jwk: { kty: pub.kty, crv: pub.crv, x: pub.x, y: pub.y } };
+  };
+
+  it("a retired row with a foreign public key and no private part is neither published nor used to verify, and the refusal is logged", async () => {
+    const first = await createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined });
+    const f = await foreign();
+    await keyring.query(
+      "insert into signing_keys (kid, alg, public_jwk, sealed_private, org_key_version, state) values ('foreign-kid', 'ES256', $1, null, 1, 'retired')",
+      [JSON.stringify({ ...f.jwk, kid: "foreign-kid", alg: "ES256", use: "sig" })],
+    );
+    const signer = await createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined });
+    expect(signer.publicJwks().map((j) => j.kid)).toEqual([first.currentKid()]);
+    expect(signer.verificationKey("foreign-kid")).toBeUndefined();
+    const now = Math.floor(Date.now() / 1000);
+    const forged = await new SignJWT({ sid: "A".repeat(43), client_id: "c", org: "o", scope: "witan" })
+      .setProtectedHeader({ alg: "ES256", kid: "foreign-kid", typ: "at+jwt" })
+      .setIssuer(k.db.cfg.publicBaseUrl.origin).setAudience(new URL("/mcp", k.db.cfg.publicBaseUrl).href)
+      .setSubject("ph_victim").setJti("j").setIssuedAt(now).setExpirationTime(now + 60).sign(f.pair.privateKey);
+    const tokens = createTokenService({ cfg: k.db.cfg, pool: k.db.pool, clock: k.clock, signer });
+    await expect(tokens.verifyAccessToken(forged)).rejects.toThrow(InvalidToken);
+    expect((await tokens.publicJwks()).keys.map((j) => j.kid)).toEqual([first.currentKid()]);
+    const entry = (await ring()).find((e) => e.event === "unwrap_failed" && e.reason === "signing_key_untrusted");
+    expect(entry).toMatchObject({ keyId: "foreign-kid" });
+    expect(JSON.stringify(entry)).not.toContain(f.jwk.x as string);
+    await keyring.query("delete from signing_keys where kid = 'foreign-kid'");
+  });
+
+  it("a current row whose public part was swapped for another key makes the signer refuse, with the refusal logged and no key material in the log", async () => {
+    const good = await createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined });
+    const kid = good.currentKid();
+    const original = (await keyring.query<{ public_jwk: unknown }>("select public_jwk from signing_keys where kid = $1", [kid])).rows[0]?.public_jwk;
+    const f = await foreign();
+    await keyring.query("update signing_keys set public_jwk = $2 where kid = $1", [kid, JSON.stringify({ ...f.jwk, kid, alg: "ES256", use: "sig" })]);
+    await expect(createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined })).rejects.toThrow(/public part/);
+    const log = await ring();
+    const entry = log.find((e) => e.event === "unwrap_failed" && e.reason === "signing_public_mismatch");
+    expect(entry).toMatchObject({ keyId: kid });
+    expect(JSON.stringify(log)).not.toContain(f.jwk.x as string);
+    await keyring.query("update signing_keys set public_jwk = $2 where kid = $1", [kid, JSON.stringify(original)]);
+    await expect(createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined })).resolves.toBeDefined();
+  });
+});
+
 describe("upgrade from slice 1 (migration 0008)", () => {
   let k: Keyed;
   beforeAll(async () => {
