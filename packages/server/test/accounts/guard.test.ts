@@ -12,6 +12,7 @@ import { loadConfig } from "../../src/config.js";
 import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.js";
 import type { Directory } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
+import { Gate } from "../../src/util/gate.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
 
 class SecClock implements Clock {
@@ -66,7 +67,8 @@ describe("sign-in throttling", () => {
       facts: (h, w) => inner.facts(h, w),
     };
     const sessions = createSessions(k.db.app, clock);
-    app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, directory, sessions, clock, throttle });
+    // The gate is wide here: the tests send up to 50 sign-ins at once and look at the guard, not at the gate (`signin-bounds.test.ts` has the gate).
+    app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, directory, sessions, clock, throttle, hashGate: new Gate(8, 200) });
     guard = new Guard({ pool: k.db.app, clock, keys: k.keys, throttle });
     await app.ready();
     csrfPair = undefined;

@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { Gate } from "../../src/util/gate.js";
+import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+
+const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
+
+describe("the gate", () => {
+  it("lets `running` holders in, queues `waiting` more in order, turns the rest away, and passes a slot on when one is given back", async () => {
+    const g = new Gate(1, 1);
+    const first = await g.acquire();
+    expect(first).not.toBeNull();
+    let second: (() => void) | null | undefined;
+    const waiting = g.acquire().then((r) => (second = r));
+    await Promise.resolve();
+    expect(second).toBeUndefined();
+    expect(await g.acquire()).toBeNull(); // the queue is full
+    first?.();
+    await waiting;
+    expect(second).not.toBeNull();
+    const third = g.acquire(); // the second holds the only slot, and the queue has room again
+    second?.();
+    second?.(); // giving a slot back twice gives back one
+    const t3 = await third;
+    expect(t3).not.toBeNull();
+    const fourth = g.acquire(); // waits: the double release freed no second slot
+    expect(await Promise.race([fourth.then(() => "got"), new Promise((r) => setTimeout(() => r("pending"), 50))])).toBe("pending");
+    expect(await g.acquire()).toBeNull(); // the queue holds the fourth
+    t3?.();
+    expect(await fourth).not.toBeNull();
+  });
+
+  it("refuses limits that cannot work", () => {
+    expect(() => new Gate(0, 1)).toThrow();
+    expect(() => new Gate(1, -1)).toThrow();
+  });
+});
+
+// BP-26 fix round 1, item 7 (Sol 2, Rex 2): the work of the sign-in page is bounded in size and in number.
+describe("sign-in is bounded", () => {
+  let w: FactorWorld;
+  beforeAll(async () => {
+    w = await startFactorWorld();
+  });
+  afterAll(async () => {
+    await w.stop();
+  });
+  beforeEach(async () => {
+    w.verifyHook.current = undefined;
+    w.verified.length = 0;
+    await w.boot({ throttle: NO_WAIT, hashGate: new Gate(1, 1) });
+  });
+
+  it("a username or password over the cap is the page of a wrong password, and no work is done on its length, the dummy check included", async () => {
+    const name = uniq("cap");
+    await w.mkUser(name);
+    const wrong = await w.browser().signin(name, "not the password");
+    const huge = "x".repeat(400_000);
+    const before = w.verified.length;
+    const stripped = (b: string) => b.replace(/value="[^"]*"/g, "");
+    for (const [u, p] of [
+      [name, huge],
+      [huge, PASSWORD],
+      [huge, huge],
+      [name, "p".repeat(1025)],
+      ["n".repeat(257), PASSWORD],
+    ] as const) {
+      const r = await w.browser().signin(u, p);
+      expect([r.statusCode, stripped(r.body)]).toEqual([wrong.statusCode, stripped(wrong.body)]);
+    }
+    // Each of the five did one verification (the dummy), on a password that is not longer than the cap.
+    expect(w.verified.slice(before)).toHaveLength(5);
+    expect(Math.max(...w.verified.slice(before))).toBeLessThanOrEqual(1024);
+  });
+
+  it("a password at the cap still signs in", async () => {
+    const name = uniq("atcap");
+    const h = await w.mkUser(name);
+    const pw = "q".repeat(1024);
+    await w.k.db.pool.query("update users set password_hash = $2 where person_id = (select id from persons where person_handle = $1)", [h, `h:${pw}`]);
+    expect((await w.browser().signin(name, pw)).statusCode).toBe(303);
+  });
+
+  it("too many at once: one is checked, one waits, the rest get 429 with a Retry-After, and the two that were let in finish", async () => {
+    const name = uniq("many");
+    await w.mkUser(name);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    w.verifyHook.current = async () => {
+      entered();
+      await held;
+    };
+    const attempt = () => w.browser().signin(name, PASSWORD);
+    const a = attempt();
+    await inside; // the first holds the slot
+    const b = attempt(); // the second waits
+    await new Promise((r) => setTimeout(r, 100));
+    const c = await attempt();
+    const d = await attempt();
+    for (const r of [c, d]) {
+      expect(r.statusCode).toBe(429);
+      expect(r.headers["retry-after"]).toBeDefined();
+      expect(r.body).not.toContain(name);
+    }
+    release();
+    expect([(await a).statusCode, (await b).statusCode]).toEqual([303, 303]);
+    w.verifyHook.current = undefined;
+    expect((await attempt()).statusCode).toBe(303); // the gate is open again
+  });
+
+  it("a request turned away counts nothing against the account or the source", async () => {
+    const name = uniq("nocount");
+    const h = await w.mkUser(name);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    w.verifyHook.current = async () => {
+      entered();
+      await held;
+    };
+    const a = w.browser().signin(name, PASSWORD);
+    await inside;
+    const b = w.browser().signin(name, PASSWORD);
+    await new Promise((r) => setTimeout(r, 100));
+    expect((await w.browser().signin(name, "wrong")).statusCode).toBe(429);
+    release();
+    await Promise.all([a, b]);
+    const row = await w.guardRow(h);
+    expect(Number(row?.["failures"] ?? 0)).toBe(0);
+  });
+});
