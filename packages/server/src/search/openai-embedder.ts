@@ -116,11 +116,11 @@ export function createOpenAiEmbedder(cfg: OpenAiEmbedderConfig, opts: OpenAiEmbe
       if (!Array.isArray(v) || v.length === 0 || !v.every((x) => typeof x === "number" && Number.isFinite(x))) throw new Error("the embedding endpoint returned a vector that is not numbers");
       ordered[i] = v as number[];
     });
-    // The dimension is whatever the first response says, and every later vector must agree with it.
+    // The vectors of one response have one size. Across calls the size is not locked (Remy-2): an endpoint reconfigured behind the same model ID answers
+    // with another size, the projection sees it and rebuilds, and a lock would refuse every call until a restart.
     return ordered.map((v) => {
       const vec = v as number[];
-      dimension ??= vec.length;
-      if (vec.length !== dimension) throw new Error("the embedding endpoint changed the size of its vectors");
+      if (vec.length !== (ordered[0] as number[]).length) throw new Error("the embedding endpoint changed the size of its vectors");
       return vec;
     });
   }
@@ -140,7 +140,12 @@ export function createOpenAiEmbedder(cfg: OpenAiEmbedderConfig, opts: OpenAiEmbe
     },
     async embed(texts) {
       const out: number[][] = [];
-      for (let i = 0; i < texts.length; i += batch) out.push(...(await request(texts.slice(i, i + batch), true)));
+      for (let i = 0; i < texts.length; i += batch) {
+        out.push(...(await request(texts.slice(i, i + batch), true)));
+        // Every batch of one call has the size of the first, so a rebuild never stores a mixed set.
+        if (out.some((v) => v.length !== (out[0] as number[]).length)) throw new Error("the embedding endpoint changed the size of its vectors");
+      }
+      dimension = out[0]?.length ?? dimension;
       return out;
     },
   };

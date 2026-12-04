@@ -77,14 +77,28 @@ describe("openai-compatible embedder", () => {
     expect(await make().embed(["a", "bbb", "cc"])).toEqual([vec("a"), vec("bbb"), vec("cc")]);
   });
 
-  it("reads the dimension from the first response, and refuses a later response of another size", async () => {
+  // Remy-2: the size is read from each call, not locked for the life of the process. A provider reconfigured behind the same model ID then reaches the
+  // projection, which sees the other size, marks itself not ready and rebuilds (ruling #152); a lock would refuse every call until a restart.
+  it("reads the dimension from the latest call and accepts a later call of another size", async () => {
     answer = ok;
     const e = make();
     expect(e.dimension).toBeNull();
     await e.embed(["x"]);
     expect(e.dimension).toBe(3);
     dim = 5;
-    await expect(e.embed(["y"])).rejects.toThrow(/changed the size of its vectors/);
+    expect(await e.embed(["y"])).toEqual([vec("y")]);
+    expect(e.dimension).toBe(5);
+  });
+
+  it("refuses a call whose batches answer with different sizes, and leaves the dimension as it was", async () => {
+    const e = make({}, { batch: 1 });
+    await e.embed(["x"]);
+    let n = 0;
+    answer = (r, s) => {
+      dim = n++ === 0 ? 3 : 4;
+      ok(r, s);
+    };
+    await expect(e.embed(["a", "b"])).rejects.toThrow(/changed the size of its vectors/);
     expect(e.dimension).toBe(3);
   });
 
