@@ -1,0 +1,19 @@
+{
+  "result": "intact",
+  "records_checked": 57,
+  "head": {
+    "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
+    "seq": 57,
+    "epoch": 1,
+    "mac": "9f2c4be07d1a55e3c0b8a6f41d97e2203b6c5a18e4f09d7c21ab3e5f6c8d0a14",
+    "time": "2026-12-04T10:15:30.123Z"
+  },
+  "expected_heads": [
+    {
+      "seq": 41,
+      "epoch": 1,
+      "mac": "4a7d10c9e2b85f36a01e9c4d72b3f85e60c1d9a2b7e43f08c5d6a91b2e7f3c40",
+      "found": true
+    }
+  ]
+}

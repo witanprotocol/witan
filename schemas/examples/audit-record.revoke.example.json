@@ -1,0 +1,31 @@
+{
+  "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
+  "seq": 43,
+  "epoch": 1,
+  "time": "2026-12-04T10:02:44.090Z",
+  "action_id": "act_7p1c5x9b3m0q8w2z6v4n1k7t3r",
+  "actor_kind": "local_operator",
+  "actor": "deploy",
+  "action": "signing_key.revoke",
+  "refs": [
+    {
+      "type": "signing_key",
+      "id": "sk_2026-11-02_a71c",
+      "role": "revoked"
+    },
+    {
+      "type": "signing_key",
+      "id": "sk_2026-12-04_0f3e",
+      "role": "new"
+    }
+  ],
+  "attrs": {
+    "was_current": "true",
+    "private_part": "destroyed"
+  },
+  "counts": {},
+  "detail": {
+    "reason": "Key file copied to a laptop that was later lost."
+  },
+  "mac": "c3e81a04b9d27f65e1a0c48d3b9f72e6150ad8c4e3b2f19a07d6c5e84b1f2a93"
+}

@@ -1,12 +1,14 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, and OI-18 to OI-24 on 2026-12-03. OI-25 to OI-28 are open.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, and OI-18 to OI-24 on 2026-12-03. OI-25 to OI-32 are open.
 
 ## Open
 
 Raised 2026-12-04 (BP-26, slice 2b). OI-25 awaits a ruling by the project owner; slice 2b does not depend on it. OI-26 and OI-27 are recorded for slice 3, where the features they concern are built; the slice 2b server offers no reject reason field and creates no account with an admin-set password, so neither blocks it. OI-28 is recorded for slice 2c, where the account name and password hash move into the sealed person record.
 
-The audit log mechanics that slice 2b relies on (the epoch key, the record fields, the chain and its verification, REQ-CRYPT-071, TC-CRYPT-013) are not an open choice and are not in the slice 2b change. They are specified in their own change with the audit log ticket (BP-27), merged before that build starts, on three conditions: (1) it states as a MUST that an action and its audit record commit together or not at all, because REQ-WRT-041 and REQ-SEC-075 to REQ-SEC-077 depend on it; (2) TC-CRYPT-013 verifies the chain through the documented interface (the inspection hook and the setup CLI) until the admin page exists; (3) the audit log is specified and built before any slice 2b task that writes an audit record.
+The audit log mechanics that slice 2b relies on are specified in `spec/audit-log.md` (BP-27), on the three conditions set for them: an action and its audit record commit together or not at all (REQ-AUD-020); TC-CRYPT-013 verifies the chain through the setup CLI's verification command, or in a test build the inspection hook, until the admin page exists (REQ-AUD-041); and the audit log is built before any slice 2b task that writes an audit record.
+
+Raised 2026-12-04 (BP-27, audit log). OI-29 to OI-32 await a ruling by the project owner. The audit log build depends on OI-30, OI-31 and OI-32, because each changes what that build writes; OI-29 changes only which slice 2b and slice 3 actions also write records. The requirements that depend on them are marked **Provisional** in `spec/audit-log.md` and written as recommended.
 
 ### OI-25. Removing the second factors of the only admin
 
@@ -51,6 +53,50 @@ A database writer (CA4) can put back an earlier sealed copy of a person record, 
 | B | A record generation floor in the keyring. The record's plaintext and AAD carry a generation number; the person key row in the keyring holds the lowest generation the server accepts. A change seals generation n+1 in the item store, commits, then raises the floor to n+1, so a failure in between leaves the floor behind, never ahead. A record below the floor fails to open (integrity alert, REQ-CRYPT-111 item 5), and a missing record while the floor is above zero fails closed, which also closes deletion. The restore procedure (REQ-CRYPT-062) lowers the floor to the restored record. | One keyring column, one keyring write per record change, one restore rule and one more TC-CRYPT-033 run. It protects against a database writer who cannot also write the keyring (a separate role), not against one who holds both. It adds nothing while the password hash is outside the record. |
 
 Recommendation (crypto architect): A in slice 2b, B decided with the slice 2c specification that seals the account name and password hash into the record.
+
+### OI-29. Which actions the audit log records
+
+The requirements name today: deletes, restores, rollbacks and erasures, the system reject, changes of an account's email address and display name, password re-enables, signing key rotation and revocation, observation window changes, and the binding, removal, reset, disable and recovery of second factors (REQ-AUD-070). Section 1.3 item 8 of `spec/security/crypto/key-management.md` and residual R16 count on the audit log to show "each lifecycle change the server makes", so that a status a database writer sets (for example `withheld` back to `published`) has no matching record. Approvals, declassifications, steward rejections and cascade withholds are recorded only as provenance events, which sit unchained in the item store, and admin changes to grants, scope mappings, steward roles and agent status are not recorded anywhere.
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | Only the actions named today. Section 1.3 item 8 and R16 are narrowed to what is recorded. | No extra records. A database writer's change of a shared status, a grant or a mapping cannot be told apart from a change the server made. |
+| B | A, plus REQ-AUD-071: every change into or out of a shared status (an approval with the predecessor it supersedes, a declassification, a steward reject, a cascade withhold), and in slice 3 every admin change on the REQ-SEC-048 list. | One record per human approval or admin action and one per cascade. Section 1.3 item 8 then holds as written. Slice 2b writes approve, declassify and reject records. |
+
+Recommendation (spec author): B. Requirements that change: REQ-AUD-071 (Provisional now), and under A, section 1.3 item 8 of `key-management.md` and R16.
+
+### OI-30. Detecting removal of the newest audit records
+
+The chain detects a changed, removed, inserted or reordered record anywhere except at the end: a database writer (CA4) who deletes the newest records, and the chain head kept with them, leaves a shorter chain that verifies (REQ-AUD-040). Kept heads catch it only where the operator keeps them outside the deployment (REQ-AUD-044, REQ-AUD-045); a small install usually keeps none.
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | Kept heads only: the setup CLI prints the head, the server SHOULD export it, and verification checks heads given to it. | Nothing more to build. Removal of the newest records goes undetected wherever no head is kept, for example the records of a factor binding by an attacker who also holds item store write access. |
+| B | A, plus a chain floor in the keyring (REQ-AUD-032): the `seq` and MAC of the newest appended record, raised after each appending commit, lowered only by a restore (REQ-AUD-063). | One keyring row, one keyring write per appending transaction and one restore step. Detects removal by a party who can write the item store but not the keyring, which has its own storage and credentials (REQ-CRYPT-011); not by a party who can write both. A failure between the two commits leaves the floor behind the head, never ahead. The same pattern as OI-28 option B. |
+
+Recommendation (spec author): B, decided before the audit log build, because the floor is part of every append. Requirements that change: REQ-AUD-032, REQ-AUD-040 item 6 and REQ-AUD-063 item 2 (Provisional now) are removed under A.
+
+### OI-31. Audited actions whose effect is outside the item store
+
+REQ-AUD-020 puts an action and its record in one item-store transaction. Signing key rotation and revocation commit their effect in the keyring or in a key provider, and the provider-staff disable of REQ-CRYPT-116 only in the key provider, so they cannot share a transaction with their record.
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | Record first: commit the audit record, then make the change; on a failure the server reports, append an `action.failed` record (REQ-AUD-021). | No such change takes effect without a record. A stop between the two leaves a record of a change that did not happen, which the key lifecycle log (REQ-CRYPT-072) shows. No reconciliation code, and the serving credentials keep no read access to the key lifecycle log. |
+| B | Change first, then record; at startup, append a record for every key lifecycle log entry of an audited action that has none. | Every record matches an effect, eventually. A stop between the two leaves an effect without a record until the next start. The server must read the key lifecycle log (the reference server's serving role cannot today) and link its entries to actions. |
+
+Recommendation (spec author): A. Requirement that changes: REQ-AUD-021 (Provisional now) and the `action.failed` row of REQ-AUD-070.
+
+### OI-32. How long audit records are kept
+
+Records hold no content and refer to people only by handle (REQ-AUD-011), but a free-text reason an admin or local operator gives is kept as long as its record (REQ-AUD-013), and records outlive every erasure (REQ-AUD-061).
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | For the life of the deployment in version 0.1 (REQ-AUD-060). | Nothing to build, no role that may delete records, and audit epoch keys are kept as long. A reason that names a person stays as long; REQ-AUD-013 asks the page or command to warn. |
+| B | A retention period the deployment sets, at least 12 months (the retention of break-glass logs, ruling R11), after which the oldest records are removed by credentials other than the serving ones; an in-chain record names the first kept `seq` and the MAC before it, so verification starts there, and an epoch key is destroyed with its last record (REQ-CRYPT-042). | Bounds how long handles and reasons are kept. More to build and test: a second storage role, the expiry record, verification from an anchor, and key destruction. |
+
+Recommendation (spec author): A for version 0.1, with B when a deployment needs a retention limit. Requirement that changes: REQ-AUD-060 (Provisional now).
 
 ## Resolved
 
