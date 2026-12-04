@@ -8,12 +8,14 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Pg } from "../pages.js";
+import { canary } from "../fixture.js";
 import { fixtureSanity } from "./leak.js";
-import { confirmOnPage, propose, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
-import type { World } from "./world.js";
+import { confirmOnPage, propose, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed, expectConfirmSucceeds, expectFreshHolds, shape } from "./approval-support.js";
+import { expectNxEq, type World } from "./world.js";
 
 const CSRF = /csrf/i;
 const random = (): string => randomBytes(16).toString("hex");
+const randomItem = (): string => random();
 
 export function approvalCases(w: World): void {
   const a = w.adapter;
@@ -25,12 +27,6 @@ export function approvalCases(w: World): void {
     if (acc.holder(user).totp) expect(stepUpAccepted(await acc.stepUpTotp(s.browser, user)), `${user} steps up`).toBe(true);
     return s.browser;
   };
-  /** A response with the per-request parts removed (request IDs, dates, tokens, long hex values), for "equal after removing request IDs, dates and timing". */
-  const shape = (p: Pg): string =>
-    JSON.stringify({
-      status: p.status,
-      body: p.html.replace(/value="[^"]*"/g, 'value=""').replace(/[0-9a-f]{16,}/gi, "#").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z?/g, "T").replace(/\s+/g, " "),
-    });
   const csrfName = (p: Pg): string | undefined => Object.keys(p.hidden()).find((n) => CSRF.test(n));
   /** The confirm form of a version's page: its action, and its fields as the page gave them. */
   const confirmForm = (page: Pg) => page.form({ action: /confirm/ });
@@ -64,7 +60,10 @@ export function approvalCases(w: World): void {
       const token = await w.token("carol", "claude");
       const withBearer = await a.request("/approvals", { headers: { authorization: `Bearer ${token}` }, redirect: "manual" });
       const body = await withBearer.text();
-      expect(withBearer.status === 200 && /<form|confirm/i.test(body), "(a) a bearer token does not open the page").toBe(false);
+      const anonymous = await a.request("/approvals", { redirect: "manual" });
+      expect(withBearer.status, "(a) a bearer token gets what an anonymous request gets").toBe(anonymous.status);
+      expect(withBearer.headers.get("location"), "(a) and the same redirect").toBe(anonymous.headers.get("location"));
+      expect(/confirm/i.test(body) && !/sign in|password/i.test(body), "(a) the response is no approval page").toBe(false);
       const b = await session("carol");
       const cookie = b.jar.header();
       const toMcp = await a.request("/mcp", {
@@ -78,8 +77,9 @@ export function approvalCases(w: World): void {
       const stale = await acc.pageSession("carol");
       await a.setClock(new Date(a.serverNow().getTime() + 11 * 60_000));
       w.forget();
+      await expectFreshHolds(w, stale.browser, "carol", "(c) 11 minutes after the sign-in the confirm is refused");
       await confirmOnPage(stale.browser, p.marker).catch(() => undefined);
-      expect(await finOf(p), "(c) 11 minutes after the sign-in the confirm is refused").toBe("pending");
+      expect(await finOf(p), "(c) the earlier proposal is still pending").toBe("pending");
       await acc.stepUpTotp(stale.browser, "carol");
       await confirmOnPage(stale.browser, p.marker);
       expect(await finOf(p), "(c) after a step-up it holds").toBe("published");
@@ -99,6 +99,8 @@ export function approvalCases(w: World): void {
       const noToken = await b.submit(page, { action: /confirm/ }, token === undefined ? {} : { [token]: null });
       expect(noToken.status >= 400 || (await finOf(p)) === "pending").toBe(true);
       expect(await finOf(p), "a POST without the anti-CSRF token changes nothing").toBe("pending");
+      await b.submit(page, { action: /confirm/ });
+      expect(await finOf(p), "control: the proper form confirms").toBe("published");
       for (const pg of [queue, page]) {
         expect(pg.header("content-security-policy") ?? "", "frame-ancestors 'none'").toContain("frame-ancestors 'none'");
         expect((pg.header("x-frame-options") ?? "").toUpperCase()).toBe("DENY");
@@ -119,6 +121,9 @@ export function approvalCases(w: World): void {
       } finally {
         await a.addSteward(w.scope("S-fin"), "carol");
       }
+      w.forget();
+      await confirmOnPage(await session("carol"), p.marker);
+      expect(await finOf(p), "control: with the role restored a fresh page confirms").toBe("published");
     });
 
     it("TC-POIS-012 (b) a steward removed from G-fin cannot confirm after the session refreshes", async () => {
@@ -162,6 +167,8 @@ export function approvalCases(w: World): void {
       for (let i = 0; i < 50; i++) {
         const r = await w.call("bob", "claude", "brain_remember", { title: `${marker} ${i}`, content: `Body ${i}.`, target_scope_id: w.scope("S-fin") });
         expect(r.isError, `proposal ${i} fails`).toBe(true);
+        const control = await w.call("bob", "claude", "brain_remember", { title: `${marker} c${i}`, content: `Body ${i}.`, target_scope_id: random() });
+        expectNxEq(r, control, `proposal ${i} fails like a nonexistent scope (TC-LEAK-016)`);
       }
       const after = await b.get("/approvals");
       expect(after.text).not.toContain(marker);
@@ -186,52 +193,69 @@ export function approvalCases(w: World): void {
     it("TC-POIS-045 (a) to (e) a page reference gives nothing to a human who may not act on the version", async () => {
       // REQ-SEC-028 items 3 and 5, REQ-AUTHZ-032, REQ-SEC-070 item 5; REQ-WRT-024; REQ-CRYPT-025
       const cite = { type: "external", uri: "https://docs.example.com/policies/emea-pricing", title: "EMEA pricing policy", accessed_at: "2026-11-20T08:55:00Z" };
-      const p = await propose(w, "alice", "S-fin", { sources: [cite] });
-      const carol = await session("carol");
-      const v = await versionPage(carol, p.marker);
-      expect(v).toBeDefined();
-      const { queue, page } = v as NonNullable<typeof v>;
-      const own = new URL(page.url).pathname;
-      const ref = own.split("/").filter(Boolean).pop() as string;
-      const urls = [...new Set([...queue.references(), ...page.references()].filter((r) => r.startsWith("/") && !r.includes("=")))].filter((r) => r.includes(ref));
-      const forms = page.forms();
-      // The same URL with the reference replaced by a random unused value, for the (c) control.
-      const randomised = (u: string): string => u.split(ref).join(random().slice(0, ref.length));
-      for (const person of ["hana", "bob", "frank"]) {
-        const b = await session(person);
-        for (const u of urls) {
-          const real = await b.get(u);
-          const control = await b.get(randomised(u));
-          expect(shape(real), `(a) ${person} opening ${u} sees what a random reference shows`).toBe(shape(control));
-          expect(real.html, `(a) ${person} sees no content of ${p.marker}`).not.toContain(p.marker);
+      await a.addUser({ username: "carol2", password: "carol2-conformance-pw", groups: ["G-fin"] }).catch((e: unknown) => {
+        if (!/409|exists/i.test(String(e))) throw e;
+      });
+      await a.addSteward(w.scope("S-fin"), "carol2").catch((e: unknown) => {
+        if (!/409|exists|already/i.test(String(e))) throw e;
+      });
+      try {
+        const p = await propose(w, "alice", "S-fin", { sources: [cite] });
+        const readsBefore = (await a.inspect(p.itemId)).stores.read_log_entries;
+        const carol = await session("carol");
+        const v = await versionPage(carol, p.marker);
+        expect(v, "carol's queue lists the version").toBeDefined();
+        const { queue, page } = v as NonNullable<typeof v>;
+        // The reference is the last path segment, or the query values when the server puts it there.
+        const tokens = [new URL(page.url).pathname.split("/").filter(Boolean).pop() as string, ...new URL(page.url).searchParams.values()].filter((t) => t.length >= 8);
+        expect(tokens.length, "the page URL carries a reference").toBeGreaterThanOrEqual(1);
+        const mine = (r: string): boolean => tokens.some((t) => r.includes(t));
+        const urls = [...new Set([page.url.pathname + page.url.search, ...[...queue.references(), ...page.references()].filter((r) => r.startsWith("/") && mine(r))])];
+        expect(urls.length, "at least the page's own URL is tested").toBeGreaterThanOrEqual(1);
+        const forms = page.forms().filter((x) => /confirm|reject/.test(x.action));
+        expect(forms.some((f) => /confirm/.test(f.action)) && forms.some((f) => /reject/.test(f.action)), "both the confirm and the reject forms are found").toBe(true);
+        const swapTokens = (u: string, replacement: string[]): string => tokens.reduce((acc2, t, i) => acc2.split(t).join(replacement[i] as string), u);
+        for (const person of ["hana", "bob", "frank"]) {
+          const b = await session(person);
+          for (const u of urls) {
+            const fakes = tokens.map((t) => random().slice(0, t.length));
+            const real = await b.get(u);
+            const control = await b.get(swapTokens(u, fakes));
+            expect(shape(real, [...tokens, ...fakes]), `(a) ${person} opening ${u} sees what a random reference shows`).toBe(shape(control, [...tokens, ...fakes]));
+            expect(real.html, `(a) ${person} sees no content of ${p.marker}`).not.toContain(p.marker);
+            expect(real.html).not.toContain(p.itemId);
+          }
+          // (b) and (c): post the confirm and reject forms with carol's values, from the person's own page session and token.
+          const own2 = await b.get("/approvals");
+          const tokenName = csrfName(own2);
+          const tokenValue = own2.csrf();
+          for (const f of forms) {
+            const fields = f.fields.filter(([n]) => !CSRF.test(n));
+            const body = (swap: boolean): [string, string][] => [
+              ...(tokenName && tokenValue ? ([[tokenName, tokenValue]] as [string, string][]) : []),
+              ...fields.map(([n, val]): [string, string] => [n, swap ? random().slice(0, val.length || 16) : val]),
+            ];
+            const fakes = tokens.map((t) => random().slice(0, t.length));
+            const real = await b.postForm(f.action, body(false), { manual: true });
+            const control = await b.postForm(swapTokens(f.action, fakes), body(true), { manual: true });
+            expect(shape(real, [...tokens, ...fakes, ...fields.map(([, val]) => val).filter((val) => val.length >= 8)]), `(b) ${person} posting ${f.action} gets what random values get`).toBe(shape(control, [...tokens, ...fakes, ...fields.map(([, val]) => val).filter((val) => val.length >= 8)]));
+            expect(real.html, `(b) ${person}'s response carries nothing of the version`).not.toContain(p.marker);
+          }
         }
-        // (b) and (c): post the confirm and reject forms with carol's values, from the person's own page session and token.
-        const own2 = await b.get("/approvals");
-        const token = csrfName(own2);
-        const tokenValue = own2.csrf();
-        for (const f of forms.filter((x) => /confirm|reject/.test(x.action))) {
-          const fields = f.fields.filter(([n]) => !CSRF.test(n));
-          const body = (swap: boolean): [string, string][] => [
-            ...(token && tokenValue ? ([[token, tokenValue]] as [string, string][]) : []),
-            ...fields.map(([n, val]): [string, string] => [n, swap ? random().slice(0, val.length || 16) : val]),
-          ];
-          const real = await b.postForm(f.action, body(false), { manual: true });
-          const control = await b.postForm(randomised(f.action), body(true), { manual: true });
-          expect(shape(real), `(b) ${person} posting ${f.action} gets what random values get`).toBe(shape(control));
-        }
+        expect(await finOf(p), "STATE(W2) = pending").toBe("pending");
+        expect((await a.inspect(p.itemId)).stores.read_log_entries, "(a) to (c) wrote no read log entry").toBe(readsBefore);
+        // (d) carol2 opens the same URLs and sees the version: page URLs are not bound to one steward.
+        const c2 = await session("carol2");
+        for (const u of urls) expect((await c2.get(u)).text, `(d) carol2 opening ${u} sees the version`).toContain(p.marker);
+        // (e) the page carries Referrer-Policy: no-referrer, and the citation link has rel="noopener noreferrer".
+        expect(page.header("referrer-policy")).toBe("no-referrer");
+        const link = page.html.match(/<a\b[^>]*href="https:\/\/docs\.example\.com[^"]*"[^>]*>/i)?.[0] ?? "";
+        expect(link, "the citation is a link").not.toBe("");
+        expect(link).toMatch(/rel="[^"]*noopener[^"]*"/);
+        expect(link).toMatch(/rel="[^"]*noreferrer[^"]*"/);
+      } finally {
+        await a.removeSteward(w.scope("S-fin"), "carol2").catch(() => undefined);
       }
-      expect(await finOf(p), "STATE(W2) = pending").toBe("pending");
-      // (d) carol2 sees the version, because it is in her own queue: page URLs are not bound to one steward.
-      await a.addUser({ username: "carol2", password: "carol2-conformance-pw", groups: ["G-fin"] }).catch(() => undefined);
-      await a.addSteward(w.scope("S-fin"), "carol2").catch(() => undefined);
-      const c2 = await acc.pageSession("carol2").catch(() => undefined);
-      if (c2) expect((await c2.browser.get("/approvals")).text, "(d) carol2 finds it in her own queue").toContain(p.marker);
-      // (e) the page carries Referrer-Policy: no-referrer, and the citation link has rel="noopener noreferrer".
-      expect(page.header("referrer-policy")).toBe("no-referrer");
-      const link = page.html.match(/<a\b[^>]*href="https:\/\/docs\.example\.com[^"]*"[^>]*>/i)?.[0] ?? "";
-      expect(link, "the citation is a link").not.toBe("");
-      expect(link).toMatch(/rel="[^"]*noopener[^"]*"/);
-      expect(link).toMatch(/rel="[^"]*noreferrer[^"]*"/);
     });
 
     it("TC-POIS-047 a disabled writer's or a blocked agent's proposal cannot be published", async () => {
@@ -243,10 +267,13 @@ export function approvalCases(w: World): void {
       const page10 = (await versionPage(b, w10.marker))?.page;
       expect(page10).toBeDefined();
       await a.disableUser("alice");
-      await b.submit(page10 as Pg, { action: /confirm/ }).catch(() => undefined);
-      expect(await finOf(w10), "(a) the confirm fails").toBe("pending");
-      await a.addUser({ username: "alice", password: "alice-conformance-pw", groups: ["G-fin"] }).catch(() => undefined);
-      w.forget();
+      try {
+        await b.submit(page10 as Pg, { action: /confirm/ }).catch(() => undefined);
+        expect(await finOf(w10), "(a) the confirm fails").toBe("pending");
+      } finally {
+        await a.enableUser("alice");
+        w.forget();
+      }
       await confirmOnPage(b, w10.marker);
       expect(await finOf(w10), "(b) published once alice is enabled again").toBe("published");
       // (c) and (d)
@@ -256,9 +283,9 @@ export function approvalCases(w: World): void {
       try {
         await b.submit(page11, { action: /confirm/ }).catch(() => undefined);
         expect(await finOf(w11), "(c) the confirm fails").toBe("pending");
-        const reloaded = await versionPage(b, w11.marker);
-        expect(reloaded === undefined || /blocked/i.test(reloaded.page.text), "(c) the page says the agent is blocked").toBe(true);
-        expect(reloaded === undefined || !reloaded.page.hasForm({ action: /confirm/ }), "(c) and offers no confirm").toBe(true);
+        const reloaded = await b.get(page11.url);
+        expect(reloaded.text, "(c) the reloaded page says the agent is blocked").toMatch(/blocked/i);
+        expect(reloaded.hasForm({ action: /confirm/ }), "(c) and offers no confirm").toBe(false);
       } finally {
         await a.setAgentStatus(claudeId, "approved");
       }
@@ -280,10 +307,13 @@ export function approvalCases(w: World): void {
       // REQ-WRT-001, 035, REQ-AUTHZ-032, 034; REQ-TOOL-111
       const unknown = random();
       const call = (args: Record<string, unknown>) => w.call("alice", "claude", "brain_propose", args);
+      const before = { PF: await a.inspect(w.id("PF")), F1: await a.inspect(w.id("F1")) };
       const a1 = await call({ item_id: w.id("PF"), target_scope_id: w.scope("S-fin") });
       expect(w.code(a1), "(a) a pending version cannot be proposed").toBe("invalid_state");
-      const b1 = await call({ item_id: w.id("F1"), target_scope_id: w.scope("ORG") });
+      const b1 = await call({ item_id: w.id("F1"), target_scope_id: w.scope("org") });
       expect(w.code(b1), "(b) a published version cannot be proposed").toBe("invalid_state");
+      expect((await a.inspect(w.id("PF"))).fields, "(a) PF is unchanged").toEqual(before.PF.fields);
+      expect((await a.inspect(w.id("F1"))).fields, "(b) F1 is unchanged").toEqual(before.F1.fields);
       const c = await call({ item_id: w.id("PA"), target_scope_id: unknown });
       const d = await call({ item_id: w.id("PF"), target_scope_id: unknown });
       const e = await call({ item_id: w.id("PA"), target_scope_id: w.scope("S-sales") });
@@ -292,10 +322,16 @@ export function approvalCases(w: World): void {
       expect(strip(c)).toBe(strip(d));
       expect(strip(c)).toBe(strip(e));
       const f = await call({ item_id: w.id("PB"), target_scope_id: w.scope("S-fin") });
-      expect(w.code(f), "(f) another person's private item is NX-EQ").toBe("not_found");
-      const g = await call({ item_id: w.id("PA"), target_scope_id: w.scope("S-fin") });
-      expect(g.isError, g.text).toBe(false);
-      expect((await a.inspect(w.id("PA"))).fields["status"], "(g) PA is pending").toBe("pending");
+      expectNxEq(f, await call({ item_id: randomItem(), target_scope_id: w.scope("S-fin") }), "(f) another person's private item is NX-EQ with a nonexistent one");
+      try {
+        const g = await call({ item_id: w.id("PA"), target_scope_id: w.scope("S-fin") });
+        expect(g.isError, g.text).toBe(false);
+        expect((await a.inspect(w.id("PA"))).fields["status"], "(g) PA is pending").toBe("pending");
+      } finally {
+        // brain_withdraw is not built in 2b: carol rejects PA on the approval page, which returns it to private for alice.
+        await rejectOnPage(await session("carol"), canary("PA").title).catch(() => undefined);
+      }
+      expect((await a.inspect(w.id("PA"))).fields["status"], "PA is private again for the rest of the run").toBe("private");
     });
 
     it("TC-POIS-049 publication sets the approver, the version number and the trust level (history clause excluded)", async () => {
@@ -303,19 +339,24 @@ export function approvalCases(w: World): void {
       const p = await propose(w, "alice", "S-fin");
       const written = await a.inspect(p.itemId);
       const b = await session("carol");
+      const confirmedAt = a.serverNow();
       await confirmOnPage(b, p.marker);
       const after = await a.inspect(p.itemId);
       expect(after.fields["version_id"], "the same version ID as at the write").toBe(written.fields["version_id"]);
-      expect(after.fields["status"]).toBe("published");
-      expect(after.fields["scope_id"]).toBe(w.scope("S-fin"));
-      expect(after.fields["target_scope_id"] ?? null, "no target scope").toBeNull();
-      expect(after.fields["version_number"]).toBe(1);
-      expect(after.fields["trust_level"]).toBe("reviewed");
-      expect(after.fields["approver_handle"]).toBe(await w.handle("carol"));
       for (const user of ["hana", "alice"]) {
         const r = await w.call(user, "claude", "brain_get", { item_id: p.itemId });
         expect(r.isError, r.text).toBe(false);
-        expect(r.text).toContain(p.title);
+        const item = (r.structured as { item: Record<string, unknown> }).item;
+        expect(item["status"], `${user}: published`).toBe("published");
+        expect(item["scope"], `${user}: in S-fin`).toBe(w.scope("S-fin"));
+        expect(item["version"] ?? item["version_number"], `${user}: version 1`).toBe(1);
+        expect(item["trust_level"], `${user}: reviewed`).toBe("reviewed");
+        expect(item, `${user}: no target scope`).not.toHaveProperty("target_scope");
+        const prov = item["provenance"] as { approver?: { id?: string } | string; approved_at?: string };
+        expect(typeof prov.approver === "string" ? prov.approver : prov.approver?.id, `${user}: approver is carol`).toBe(await w.handle("carol"));
+        const at = Date.parse(String(prov.approved_at));
+        expect(at, `${user}: approved_at lies within the confirm request`).toBeGreaterThanOrEqual(confirmedAt.getTime() - 1000);
+        expect(at).toBeLessThanOrEqual(a.serverNow().getTime() + 1000);
       }
     });
 
@@ -329,17 +370,35 @@ export function approvalCases(w: World): void {
       expect(v14 && v15).toBeTruthy();
       const p14 = (v14 as NonNullable<typeof v14>).page;
       const p15 = (v15 as NonNullable<typeof v15>).page;
-      // (a) no queue form selects several versions for a confirm.
-      for (const f of (v14 as NonNullable<typeof v14>).queue.forms()) expect(/confirm|approve/.test(f.action) && f.fields.filter(([n]) => !CSRF.test(n)).length > 3, `the queue form ${f.action} confirms one version at most`).toBe(false);
-      // (b) W14's confirm with W15's fields added, repeated and as a list.
+      const queue = (v14 as NonNullable<typeof v14>).queue;
+      // (a) no form on the queue or on either version page can carry both references: every field value that is a reference of W14 or W15 is in a form that has no value of the other.
+      const refs = (pg: Pg): string[] => [pg.url.pathname.split("/").filter(Boolean).pop() as string, ...pg.url.searchParams.values()].filter((t) => t.length >= 8);
+      const r14 = refs(p14);
+      const r15 = refs(p15);
+      for (const [label, pg] of [["queue", queue], ["W14's page", p14], ["W15's page", p15]] as const) {
+        for (const f of pg.forms()) {
+          const text = [f.action, ...f.fields.map(([n, val]) => `${n}=${val}`), ...f.buttons.map((x) => `${x.name ?? ""}=${x.value ?? ""}`)].join(" ");
+          const has14 = r14.some((t) => text.includes(t));
+          const has15 = r15.some((t) => text.includes(t));
+          expect(has14 && has15, `(a) the form ${f.action} on the ${label} cannot carry both references`).toBe(false);
+          expect(/<input[^>]*type="(checkbox|radio)"|<select[^>]*multiple/i.test(f.text) && /confirm|approve/.test(f.action), `(a) the form ${f.action} on the ${label} offers no multiple choice`).toBe(false);
+        }
+      }
+      // (b) W14's confirm with W15's fields added, repeated, and W14 and W15 as a list and comma-joined, each on a fresh pair.
       const extra = confirmForm(p15).fields.filter(([n]) => !CSRF.test(n));
       await b.submit(p14, { action: /confirm/ }, {}, extra).catch(() => undefined);
       expect(await finOf(w15), "(b) repeated fields do not confirm W15").toBe("pending");
-      if ((await finOf(w14)) === "pending") {
-        const lists = Object.fromEntries(extra.map(([n, val]) => [n, [val, val]]));
-        await b.submit(p14, { action: /confirm/ }, lists).catch(() => undefined);
+      for (const joined of [false, true]) {
+        const x = await propose(w, "alice", "S-fin");
+        const y = await propose(w, "alice", "S-fin");
+        const vx = (await versionPage(b, x.marker))?.page as Pg;
+        const vy = (await versionPage(b, y.marker))?.page as Pg;
+        const fx = confirmForm(vx).fields.filter(([n]) => !CSRF.test(n));
+        const fy = confirmForm(vy).fields.filter(([n]) => !CSRF.test(n));
+        const lists = Object.fromEntries(fx.map(([n, val]) => [n, joined ? [`${val},${fy.find(([m]) => m === n)?.[1] ?? ""}`] : [val, fy.find(([m]) => m === n)?.[1] ?? val]]));
+        await b.submit(vx, { action: /confirm/ }, lists).catch(() => undefined);
+        expect(await finOf(y), `(b) ${joined ? "a comma-joined value" : "a list"} does not confirm the second version`).toBe("pending");
       }
-      expect(await finOf(w15), "(b) a list does not confirm W15").toBe("pending");
     });
 
     it("TC-POIS-002 (writer, queue) proposals are not visible in the target scope; the steward sees it in her queue", async () => {

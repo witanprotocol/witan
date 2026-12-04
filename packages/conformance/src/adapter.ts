@@ -222,6 +222,8 @@ export interface ServerAdapter {
   addUser(u: FixtureUser): Promise<void>;
   deleteUser(username: string): Promise<void>;
   disableUser(username: string): Promise<void>;
+  /** `POST /__test/users/:name/enable`: the reverse of `disableUser`, same person and handle (a seam route the server branch adds). */
+  enableUser(username: string): Promise<void>;
   revokeSessions(username: string): Promise<void>;
   addMember(group: string, username: string): Promise<void>;
   removeMember(group: string, username: string): Promise<void>;
@@ -399,6 +401,9 @@ export class HttpAdapter implements ServerAdapter {
   }
   disableUser(username: string): Promise<void> {
     return this.seamOk(`/__test/users/${encodeURIComponent(username)}/disable`, "POST");
+  }
+  enableUser(username: string): Promise<void> {
+    return this.seamOk(`/__test/users/${encodeURIComponent(username)}/enable`, "POST");
   }
   revokeSessions(username: string): Promise<void> {
     return this.seamOk(`/__test/users/${encodeURIComponent(username)}/revoke-sessions`, "POST");
