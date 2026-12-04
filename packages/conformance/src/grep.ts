@@ -17,6 +17,32 @@ function base64Core(raw: Buffer, offset: 0 | 1 | 2, url: boolean): string {
   return full.slice(head, full.length - tail);
 }
 
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+/** RFC 4648 base32 without padding. */
+function base32Plain(buf: Buffer): string {
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const b of buf) {
+    value = ((value << 8) | b) & 0xffff;
+    bits += 8;
+    while (bits >= 5) {
+      out += B32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += B32[(value << (5 - bits)) & 31];
+  return out;
+}
+/**
+ * The base32 text every alignment of `raw` is guaranteed to contain: only the characters whose five bits all lie inside
+ * `raw`, so neither the padding nor the characters shared with neighbouring bytes are part of the needle.
+ */
+function base32Core(raw: Buffer, offset: 0 | 1 | 2 | 3 | 4): string {
+  const full = base32Plain(Buffer.concat([Buffer.alloc(offset), raw]));
+  return full.slice(Math.ceil((offset * 8) / 5), Math.floor(((offset + raw.length) * 8) / 5));
+}
+
 export function needles(s: string | Buffer): Needle[] {
   const raw = typeof s === "string" ? Buffer.from(s, "utf8") : s;
   const out: Needle[] = [{ encoding: "raw", bytes: raw }];
@@ -31,6 +57,12 @@ export function needles(s: string | Buffer): Needle[] {
       // A needle shorter than 8 characters would match by chance in binary data; strings under ~6 bytes are not canaries.
       if (core.length >= 8) out.push({ encoding: `${url ? "base64url" : "base64"}@${String(offset)}`, bytes: Buffer.from(core) });
     }
+  }
+  // RFC 4648 base32 (a TOTP secret is shown in it), upper and lower case, at the five byte alignments. Padding is never part of the needle,
+  // so the padded and the unpadded form of a value are both found (Cass PI10).
+  for (const offset of [0, 1, 2, 3, 4] as const) {
+    const core = base32Core(raw, offset);
+    if (core.length >= 8) out.push({ encoding: `base32@${String(offset)}`, bytes: Buffer.from(core) }, { encoding: `base32-lower@${String(offset)}`, bytes: Buffer.from(core.toLowerCase()) });
   }
   return out;
 }
