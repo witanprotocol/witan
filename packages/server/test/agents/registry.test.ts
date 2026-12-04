@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { assuranceLevel, getAgent, redirectHost, setAgentStatus } from "../../src/agents/registry.js";
-import { CLIENT_ID, fullFlow, setupOAuth, type OAuthEnv } from "../helpers/oauth.js";
+import type { Pool } from "pg";
+import { assuranceLevel, getAgent, recordRedemption, redirectHost, setAgentStatus } from "../../src/agents/registry.js";
+import type { Client } from "../../src/oauth/clients.js";
+import { registerClient } from "../../src/oauth/clients.js";
+import { CLIENT_ID, fullFlow, getCode, pkce, setupOAuth, signIn, tokenRequest, type OAuthEnv } from "../helpers/oauth.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
 
 describe("assurance level (REQ-PRIN-012)", () => {
@@ -26,9 +29,13 @@ describe("assurance level (REQ-PRIN-012)", () => {
     expect(assuranceLevel(client)).toBe(level);
   });
 
-  it("takes a redirect host with its scheme, port-free, and a host-less URI as its scheme", () => {
-    expect(redirectHost("http://localhost:8080/cb")).toBe("http://localhost");
+  // REQ-PRIN-022 (spec PR #18): a host is taken with its scheme and port, a URI without a port counting with its scheme's default port.
+  it("takes a redirect host with its scheme and port, the default port counting as no port, and a host-less URI as its scheme", () => {
+    expect(redirectHost("http://localhost:8080/cb")).toBe("http://localhost:8080");
     expect(redirectHost("https://app.example/cb")).toBe("https://app.example");
+    expect(redirectHost("https://app.example:443/cb")).toBe("https://app.example");
+    expect(redirectHost("https://app.example:8443/cb")).toBe("https://app.example:8443");
+    expect(redirectHost("http://app.example:80/cb")).toBe("http://app.example");
     expect(redirectHost("com.example.app:/cb")).toBe("com.example.app:");
   });
 });
@@ -53,7 +60,21 @@ describe("agent registry at code redemption (REQ-PRIN-011, 022)", () => {
     expect(await getAgent(db.pool, CLIENT_ID)).toBeNull();
     await fullFlow(env);
     const a = await getAgent(db.pool, CLIENT_ID);
-    expect(a).toMatchObject({ status: "new", level: "A3", authMethod: "none", registration: "pre_registered", redirectHosts: ["http://localhost"] });
+    expect(a).toMatchObject({ status: "new", level: "A3", authMethod: "none", registration: "pre_registered", redirectHosts: ["http://localhost:8080"] });
+  });
+
+  it("a redirect URI that moves to another port of the same host resets the entry and removes its grants (REQ-PRIN-022, Kai N-F1)", async () => {
+    await fullFlow(env);
+    await db.pool.query("update agents set status = 'approved'");
+    await db.pool.query("insert into agent_grants (client_id, selector, actions, effect) values ($1, 'org', '{read}', 'allow')", [CLIENT_ID]);
+    await registerClient(db.pool, { clientId: CLIENT_ID, name: "Test Client", redirectUris: ["http://localhost:9090/cb"] });
+    const cookie = await signIn(env.app);
+    const { verifier, challenge } = pkce();
+    const code = await getCode(env.app, cookie, { client_id: CLIENT_ID, redirect_uri: "http://localhost:9090/cb", code_challenge: challenge, code_challenge_method: "S256" });
+    const redeemed = await tokenRequest(env.app, { grant_type: "authorization_code", code, redirect_uri: "http://localhost:9090/cb", client_id: CLIENT_ID, code_verifier: verifier });
+    expect(redeemed.statusCode).toBe(200);
+    expect(await getAgent(db.pool, CLIENT_ID)).toMatchObject({ status: "new", redirectHosts: ["http://localhost:9090"] });
+    expect((await db.pool.query("select 1 from agent_grants")).rowCount).toBe(0);
   });
 
   it("a later redemption leaves an existing entry, its status and its grants unchanged", async () => {
@@ -70,13 +91,38 @@ describe("agent registry at code redemption (REQ-PRIN-011, 022)", () => {
     await db.pool.query("update agents set status = 'approved', redirect_hosts = '{https://old.example}'");
     await db.pool.query("insert into agent_grants (client_id, selector, actions, effect) values ($1, 'org', '{read}', 'allow')", [CLIENT_ID]);
     await fullFlow(env);
-    expect(await getAgent(db.pool, CLIENT_ID)).toMatchObject({ status: "new", redirectHosts: ["http://localhost"], level: "A3" });
+    expect(await getAgent(db.pool, CLIENT_ID)).toMatchObject({ status: "new", redirectHosts: ["http://localhost:8080"], level: "A3" });
     expect((await db.pool.query("select 1 from agent_grants")).rowCount).toBe(0);
 
     await db.pool.query("update agents set status = 'blocked', redirect_hosts = '{https://old.example}'");
     await db.pool.query("update oauth_sessions set revoked_at = null");
     await fullFlow(env);
     expect((await getAgent(db.pool, CLIENT_ID))?.status).toBe("blocked");
+  });
+
+  // Rex-5: the reset (grant removal, then the entry's update) is one transaction, so a failure part-way leaves the entry as it was, grants included.
+  it.each([
+    ["the grant removal", /delete from agent_grants/],
+    ["the entry update", /update agents set auth_method/],
+  ])("a failure of %s leaves the entry and its grants as they were", async (_n, failing) => {
+    await fullFlow(env);
+    await db.pool.query("update agents set status = 'approved'");
+    await db.pool.query("insert into agent_grants (client_id, selector, actions, effect) values ($1, 'org', '{read}', 'allow')", [CLIENT_ID]);
+    const orgId = (await getAgent(db.pool, CLIENT_ID))?.orgId as string;
+    const broken = {
+      query: (...a: unknown[]) => (db.pool.query as (...x: unknown[]) => unknown)(...a),
+      connect: async () => {
+        const c = await db.pool.connect();
+        const q = c.query.bind(c) as (...x: unknown[]) => Promise<unknown>;
+        (c as unknown as { query: unknown }).query = (...a: unknown[]) =>
+          typeof a[0] === "string" && failing.test(a[0]) ? Promise.reject(new Error("injected")) : q(...a);
+        return c;
+      },
+    } as unknown as Pool;
+    const moved: Client = { clientId: CLIENT_ID, name: "n", redirectUris: ["http://localhost:9090/cb"], host: null, source: "registered", tokenEndpointAuthMethod: "none" };
+    await expect(recordRedemption(broken, orgId, moved)).rejects.toThrow("injected");
+    expect(await getAgent(db.pool, CLIENT_ID)).toMatchObject({ status: "approved", redirectHosts: ["http://localhost:8080"] });
+    expect((await db.pool.query("select 1 from agent_grants")).rowCount).toBe(1);
   });
 
   it("an MCP request never creates an entry", async () => {

@@ -21,11 +21,14 @@ export interface AgentRow {
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-/** A host taken with its scheme; a redirect URI with no host (a private-use scheme) counts as its scheme (REQ-PRIN-022). Port-free. */
+/**
+ * A host taken with its scheme and port; a URI without a port counts with its scheme's default port (the URL parser drops it), and a redirect URI with
+ * no host (a private-use scheme) counts as its scheme (REQ-PRIN-022). A redirect that moves to another port of the same host is another host.
+ */
 export function redirectHost(uri: string): string {
   try {
     const u = new URL(uri);
-    return u.hostname === "" ? u.protocol : `${u.protocol}//${u.hostname}`;
+    return u.hostname === "" ? u.protocol : `${u.protocol}//${u.host}`;
   } catch {
     return uri;
   }
@@ -69,29 +72,45 @@ const hostsOf = (uris: string[]): string[] => [...new Set(uris.map(redirectHost)
  * client's authentication method or redirect hosts differ from the entry's, records the new ones, recomputes the level, sets the status to
  * `new` (a `blocked` entry stays blocked) and removes the entry's grants, which approving again does not restore (REQ-PRIN-022).
  */
-export async function recordRedemption(db: Db, orgId: string, client: Client): Promise<void> {
+export async function recordRedemption(pool: Pool, orgId: string, client: Client): Promise<void> {
   const registration = client.source === "cimd" ? "client_id_metadata" : "pre_registered";
   const hosts = hostsOf(client.redirectUris);
   const level = assuranceLevel(client);
-  await db.query(
-    `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level)
-     values ($1, $2, $3, $4, $5, $6) on conflict (client_id) do nothing`,
-    [client.clientId, orgId, registration, client.tokenEndpointAuthMethod, hosts, level],
-  );
-  const { rows } = await db.query<{ auth_method: string; redirect_hosts: string[] }>(
-    "select auth_method, redirect_hosts from agents where client_id = $1",
-    [client.clientId],
-  );
-  const cur = rows[0];
-  if (!cur) return;
-  const same = cur.auth_method === client.tokenEndpointAuthMethod && JSON.stringify([...cur.redirect_hosts].sort()) === JSON.stringify(hosts);
-  if (same) return;
-  await db.query(
-    `update agents set auth_method = $2, redirect_hosts = $3, level = $4, status = case when status = 'blocked' then 'blocked' else 'new' end
-      where client_id = $1`,
-    [client.clientId, client.tokenEndpointAuthMethod, hosts, level],
-  );
-  await db.query("delete from agent_grants where client_id = $1", [client.clientId]);
+  // One transaction (Rex-5): the grants go first and the entry's update follows, so a failure part-way leaves the entry, its status and its grants
+  // as they were, and never an entry reset to `new` that still holds the grants it earned before. The row lock serialises two redemptions.
+  const db = await pool.connect();
+  let unsound = false;
+  try {
+    await db.query("begin");
+    await db.query(
+      `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level)
+       values ($1, $2, $3, $4, $5, $6) on conflict (client_id) do nothing`,
+      [client.clientId, orgId, registration, client.tokenEndpointAuthMethod, hosts, level],
+    );
+    const { rows } = await db.query<{ auth_method: string; redirect_hosts: string[] }>(
+      "select auth_method, redirect_hosts from agents where client_id = $1 for update",
+      [client.clientId],
+    );
+    const cur = rows[0];
+    const same =
+      !cur || (cur.auth_method === client.tokenEndpointAuthMethod && JSON.stringify([...cur.redirect_hosts].sort()) === JSON.stringify(hosts));
+    if (!same) {
+      await db.query("delete from agent_grants where client_id = $1", [client.clientId]);
+      await db.query(
+        `update agents set auth_method = $2, redirect_hosts = $3, level = $4, status = case when status = 'blocked' then 'blocked' else 'new' end
+          where client_id = $1`,
+        [client.clientId, client.tokenEndpointAuthMethod, hosts, level],
+      );
+    }
+    await db.query("commit");
+  } catch (e) {
+    await db.query("rollback").catch(() => {
+      unsound = true;
+    });
+    throw e;
+  } finally {
+    db.release(unsound);
+  }
 }
 
 export async function getAgent(db: Db, clientId: string): Promise<AgentRow | null> {
