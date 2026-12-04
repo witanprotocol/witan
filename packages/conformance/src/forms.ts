@@ -19,6 +19,10 @@ export interface Form {
   buttons: FormButton[];
   /** The form's visible text. */
   text: string;
+  /** The form's inner HTML as written, for a check of what a tag carries. */
+  html: string;
+  /** Every `value` of an unchecked checkbox or radio and of every `<option>`: the values a person could choose, which a submission does not carry until chosen. */
+  choices: string[];
 }
 export interface Link {
   href: string;
@@ -64,6 +68,7 @@ export function parseForms(html: string): Form[] {
     const body = m[2] as string;
     const fields: [string, string][] = [];
     const buttons: FormButton[] = [];
+    const choices: string[] = [];
     for (const t of body.matchAll(/<input\b([^>]*)>/gi)) {
       const f = attrs(t[1] as string);
       const type = (f["type"] ?? "text").toLowerCase();
@@ -72,7 +77,10 @@ export function parseForms(html: string): Form[] {
         continue;
       }
       if (f["name"] === undefined || f["disabled"] !== undefined) continue;
-      if ((type === "checkbox" || type === "radio") && f["checked"] === undefined) continue;
+      if ((type === "checkbox" || type === "radio") && f["checked"] === undefined) {
+        if (f["value"] !== undefined) choices.push(f["value"]);
+        continue;
+      }
       fields.push([f["name"], f["value"] ?? ""]);
     }
     for (const t of body.matchAll(/<textarea\b([^>]*)>([\s\S]*?)<\/textarea>/gi)) {
@@ -82,6 +90,10 @@ export function parseForms(html: string): Form[] {
     for (const t of body.matchAll(/<select\b([^>]*)>([\s\S]*?)<\/select>/gi)) {
       const f = attrs(t[1] as string);
       const opts = [...(t[2] as string).matchAll(/<option\b([^>]*)>([\s\S]*?)<\/option>/gi)];
+      for (const o of opts) {
+        const v = attrs(o[1] as string)["value"];
+        if (v !== undefined) choices.push(v);
+      }
       const chosen = opts.find((o) => attrs(o[1] as string)["selected"] !== undefined) ?? opts[0];
       if (f["name"] !== undefined && chosen) fields.push([f["name"], attrs(chosen[1] as string)["value"] ?? decodeEntities(visibleText(chosen[2] as string))]);
     }
@@ -89,7 +101,7 @@ export function parseForms(html: string): Form[] {
       const f = attrs(t[1] as string);
       buttons.push({ name: f["name"], value: f["value"], label: visibleText(t[2] as string) });
     }
-    forms.push({ action: a["action"] ?? "", method: (a["method"] ?? "get").toLowerCase(), fields, buttons, text: visibleText(body) });
+    forms.push({ action: a["action"] ?? "", method: (a["method"] ?? "get").toLowerCase(), fields, buttons, text: visibleText(body), html: body, choices });
   }
   return forms;
 }

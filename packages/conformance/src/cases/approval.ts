@@ -354,9 +354,11 @@ export function approvalCases(w: World): void {
       const after = await a.inspect(p.itemId);
       expect(after.fields["version_id"], "the same version ID as at the write").toBe(written.fields["version_id"]);
       for (const user of ["hana", "alice"]) {
-        const r = await w.call(user, "claude", "brain_get", { item_id: p.itemId });
+        const r = await w.callWith(await w.token(user, "claude"), "brain_get", { item_id: p.itemId }, {}, { extensions: { "dev.witanprotocol/witan": { revision: "0.1" } } });
         expect(r.isError, r.text).toBe(false);
         const item = (r.structured as { item: Record<string, unknown> }).item;
+        expect(item["title"], `${user}: reads the title`).toBe(p.title);
+        expect(String(item["content"] ?? ""), `${user}: reads the content`).toContain(`Body ${p.marker}`);
         expect(item["status"], `${user}: published`).toBe("published");
         expect(item["scope"], `${user}: in S-fin`).toBe(w.scope("S-fin"));
         expect(item["version"] ?? item["version_number"], `${user}: version 1`).toBe(1);
@@ -387,16 +389,22 @@ export function approvalCases(w: World): void {
       const r15 = refs(p15);
       for (const [label, pg] of [["queue", queue], ["W14's page", p14], ["W15's page", p15]] as const) {
         for (const f of pg.forms()) {
-          const text = [f.action, ...f.fields.map(([n, val]) => `${n}=${val}`), ...f.buttons.map((x) => `${x.name ?? ""}=${x.value ?? ""}`)].join(" ");
+          const text = [f.action, ...f.fields.map(([n, val]) => `${n}=${val}`), ...f.buttons.map((x) => `${x.name ?? ""}=${x.value ?? ""}`), ...f.choices].join(" ");
           const has14 = r14.some((t) => text.includes(t));
           const has15 = r15.some((t) => text.includes(t));
           expect(has14 && has15, `(a) the form ${f.action} on the ${label} cannot carry both references`).toBe(false);
-          expect(/<input[^>]*type="(checkbox|radio)"|<select[^>]*multiple/i.test(f.text) && /confirm|approve/.test(f.action), `(a) the form ${f.action} on the ${label} offers no multiple choice`).toBe(false);
+          expect(/<input[^>]*type=["']?(checkbox|radio)|<select[^>]*multiple/i.test(f.html) && /confirm|approve/.test(f.action), `(a) the form ${f.action} on the ${label} offers no multiple choice`).toBe(false);
         }
       }
       // (b) W14's confirm with W15's fields added, repeated, and W14 and W15 as a list and comma-joined, each on a fresh pair.
-      const extra = confirmForm(p15).fields.filter(([n]) => !CSRF.test(n));
-      await b.submit(p14, { action: /confirm/ }, {}, extra).catch(() => undefined);
+      let extra = confirmForm(p15).fields.filter(([n]) => !CSRF.test(n));
+      let query = "";
+      if (!extra.some(([, val]) => r15.some((t) => val.includes(t)))) {
+        // W15's reference is not in the form's fields (it is in the action): add it as fields of W14's form and as a query parameter, so the request does carry both
+        extra = [["version_id", r15[0] as string], ["proposal", r15[0] as string]];
+        query = `${confirmForm(p14).action.includes("?") ? "&" : "?"}version_id=${r15[0]}`;
+      }
+      await b.submitForm(p14, { ...confirmForm(p14), action: confirmForm(p14).action + query }, {}, extra).catch(() => undefined);
       expect(await finOf(w15), "(b) repeated fields do not confirm W15").toBe("pending");
       for (const joined of [false, true]) {
         const x = await propose(w, "alice", "S-fin");
@@ -405,8 +413,18 @@ export function approvalCases(w: World): void {
         const vy = (await versionPage(b, y.marker))?.page as Pg;
         const fx = confirmForm(vx).fields.filter(([n]) => !CSRF.test(n));
         const fy = confirmForm(vy).fields.filter(([n]) => !CSRF.test(n));
-        const lists = Object.fromEntries(fx.map(([n, val]) => [n, joined ? [`${val},${fy.find(([m]) => m === n)?.[1] ?? ""}`] : [val, fy.find(([m]) => m === n)?.[1] ?? val]]));
-        await b.submit(vx, { action: /confirm/ }, lists).catch(() => undefined);
+        const rx = refs(vx);
+        const ry = refs(vy);
+        if (fx.some(([, val]) => rx.some((t) => val.includes(t)))) {
+          const lists = Object.fromEntries(fx.map(([n, val]) => [n, joined ? [`${val},${fy.find(([m]) => m === n)?.[1] ?? ""}`] : [val, fy.find(([m]) => m === n)?.[1] ?? val]]));
+          await b.submit(vx, { action: /confirm/ }, lists).catch(() => undefined);
+        } else {
+          // x's reference is in the action only: y's reference goes in as added fields (a list or comma-joined) and as a query parameter
+          const f = confirmForm(vx);
+          const action = `${f.action}${f.action.includes("?") ? "&" : "?"}version_id=${ry[0]}`;
+          const added: [string, string][] = joined ? [["version_id", `${rx[0]},${ry[0]}`], ["proposal", `${rx[0]},${ry[0]}`]] : [["version_id", rx[0] as string], ["version_id", ry[0] as string], ["proposal", ry[0] as string]];
+          await b.submitForm(vx, { ...f, action }, {}, added).catch(() => undefined);
+        }
         expect(await finOf(y), `(b) ${joined ? "a comma-joined value" : "a list"} does not confirm the second version`).toBe("pending");
       }
     });
