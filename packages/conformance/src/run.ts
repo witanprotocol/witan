@@ -3,11 +3,20 @@
 // The conformance run: `pnpm --filter conformance run:local` (WITAN_CONFORMANCE_URL, default http://localhost:3000).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HttpAdapter, DEFAULT_CLIENT, type ServerAdapter } from "./adapter.js";
+import { accountSecurityCases } from "./cases/account-security.js";
+import { approvalCases } from "./cases/approval.js";
 import { authCases } from "./cases/auth.js";
 import { authItemCases } from "./cases/auth-items.js";
+import { crypt033Cases } from "./cases/crypt-033.js";
+import { crypt2bCases } from "./cases/crypt-2b.js";
+import { cryptAuthnCases } from "./cases/crypt-authn.js";
 import { cryptCases } from "./cases/crypt.js";
+import { declassificationCases } from "./cases/declassification.js";
+import { factorCases } from "./cases/factors.js";
 import { leakCases } from "./cases/leak.js";
 import { poisCases } from "./cases/pois.js";
+import { scriptSafetyCases } from "./cases/script-safety.js";
+import { throttleCases } from "./cases/throttle.js";
 import { World } from "./cases/world.js";
 import { FIXTURE_DIRECTORY } from "./fixture.js";
 import { startHarnessFromEnv, type HarnessListener } from "./harness.js";
@@ -69,5 +78,15 @@ leakCases(world);
 poisCases(world);
 cryptCases(world);
 authItemCases(world);
+// Slice 2b: the cases that need pages, factors and the approval flow. The ones that restart the server or move the clock a long way run last.
+approvalCases(world);
+declassificationCases(world);
+factorCases(world);
+accountSecurityCases(world);
+cryptAuthnCases(world);
+crypt2bCases(world);
+scriptSafetyCases(world, getHarness);
+throttleCases(world);
+crypt033Cases(world);
 
 authCases(get, getHarness);

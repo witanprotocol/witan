@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** Same pattern as NOT_BUILT_ID in src/not-built.ts (a test pins them equal); node runs this file directly, without a .js to .ts mapping. */
-export const ID_PATTERN = /^(TC|REQ)-[A-Z]+-[0-9]{3}[a-z0-9 ()-]*$/;
+export const ID_PATTERN = /^(TC|REQ)-[A-Z]+-[0-9]{3}[a-z0-9 (),-]*$/;
 
 const CASES_HEADER = `# Every conformance case, by full test name (the names the vitest JSON report prints). The gate fails when a listed
 # case was not collected or a collected case is not listed, so a case cannot disappear or appear unreviewed.
