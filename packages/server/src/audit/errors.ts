@@ -17,3 +17,13 @@ export class UnknownAuditEpoch extends Error {
     super("unknown audit key epoch");
   }
 }
+
+/**
+ * A statement ran on a transaction client after `append` returned (REQ-AUD-020, the 2b lock order puts the audit chain last). It is a programming
+ * error in the caller, never a runtime condition: it is not mapped to `unavailable`.
+ */
+export class AuditOrderViolation extends Error {
+  constructor() {
+    super("a statement ran after the audit append; the append must be the last statement before commit");
+  }
+}

@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import type { PoolClient } from "pg";
+import type { Clock } from "../clock.js";
+import type { KeyService } from "../crypto/key-service.js";
+import type { KeyringStore } from "../keyring/store.js";
+import { bumpIntegrityAlert } from "../items/store.js";
+import { newActionId, type ActionId } from "./action-id.js";
+import { sealDetail } from "./detail.js";
+import { AuditOrderViolation, AuditUnavailable } from "./errors.js";
+import { raiseFloor, readFloor, type FloorRead } from "./floor.js";
+import { guardAfterAppend } from "./guard.js";
+import type { AuditHooks } from "./hooks.js";
+import { computeMac, GENESIS, macEquals } from "./mac.js";
+import { formatTime, recordMacInput, type AuditRecord, type AuditRef } from "./record.js";
+import { ACTIONS, AuditInputRefused, validateEntry, type AuditEntry } from "./vocabulary.js";
+
+export type { FloorRead } from "./floor.js";
+
+/** The advisory lock that serialises the chain (a constant, never derived from input). Taken inside `append`, so it is held only for the last statements. */
+export const AUDIT_LOCK = 7_340_201;
+/** The number of references at which one action's references go over several records (a constant of this build, never an error). */
+export const MAX_REFS_PER_RECORD = 500;
+
+/** The head of the chain after an append: what `afterCommit` raises the floor to. */
+export interface AppendedHead {
+  epoch: number;
+  seq: number;
+  mac: Buffer;
+}
+
+/** Told when the chain floor check fails, so the start gate (Task 4) can show `failed_closed`. Never the reason an append goes ahead. */
+export interface GateSink {
+  failClosed(reason: string, seq: number): void;
+}
+
+export interface AuditDeps {
+  keys: Pick<KeyService, "currentOrgId" | "auditEpoch" | "auditMacKey" | "auditSealKey">;
+  ring: Pick<KeyringStore, "auditFloor" | "raiseAuditFloor">;
+  /** Where the content-free integrity alert is written: a pool, outside the appending transaction. */
+  alerts: Parameters<typeof bumpIntegrityAlert>[0];
+  clock: Clock;
+  log?: (message: string) => void;
+  /** Test entry only; `undefined` in the release entry point. */
+  hooks?: AuditHooks;
+  gate?: GateSink;
+}
+
+export interface Audit {
+  /** Reads the chain floor before the appending transaction takes its snapshot. Throws `AuditUnavailable`. */
+  beginFloor(): Promise<FloorRead>;
+  /**
+   * Appends the records of one or more entries as the last statements of the action's transaction. Throws `AuditInputRefused` before any SQL for an
+   * entry the vocabulary does not allow, `AuditUnavailable` for every other failure that is not a retryable collision (those pass through for
+   * `withAuditedTx`), and `AuditOrderViolation` for any later statement on the client.
+   */
+  append(client: PoolClient, floorRead: FloorRead, entries: AuditEntry | readonly AuditEntry[]): Promise<AppendedHead>;
+  newActionId(): ActionId;
+  /** After the caller's own `commit`: raises the floor to the head this process holds. Never throws; a failure is logged and retried by the next raise. */
+  afterCommit(head: AppendedHead): Promise<void>;
+  /** Raises the floor again to the head this process holds (the hourly tick of Task 7 calls it). */
+  retryFloorRaise(): Promise<boolean>;
+}
+
+interface Planned {
+  refs: AuditRef[];
+  counts: Record<string, number>;
+  detail?: Readonly<Record<string, string>>;
+}
+
+/** Splits one entry's references over records (REQ-AUD-010): single references and the counts on the first record, the rest in stored order. */
+function plan(entry: AuditEntry): Planned[] {
+  const def = ACTIONS[entry.action];
+  if (!def) throw new AuditInputRefused("action_unknown");
+  const single = new Set(def.refs.filter((d) => d.card === "1" || d.card === "?").map((d) => `${d.type}:${d.role}`));
+  const refs = entry.refs ?? [];
+  const once = refs.filter((r) => single.has(`${r.type}:${r.role}`)).map((r) => ({ type: r.type, id: r.id, role: r.role }));
+  const many = refs.filter((r) => !single.has(`${r.type}:${r.role}`)).map((r) => ({ type: r.type, id: r.id, role: r.role }));
+  const out: Planned[] = [];
+  const firstRoom = Math.max(0, MAX_REFS_PER_RECORD - once.length);
+  out.push({ refs: [...once, ...many.slice(0, firstRoom)], counts: { ...(entry.counts ?? {}) }, ...(entry.detail && Object.keys(entry.detail).length > 0 ? { detail: entry.detail } : {}) });
+  for (let at = firstRoom; at < many.length; at += MAX_REFS_PER_RECORD) out.push({ refs: many.slice(at, at + MAX_REFS_PER_RECORD), counts: {} });
+  return out;
+}
+
+const retryable = (e: unknown): boolean => {
+  const err = e as { code?: string; constraint?: string };
+  return err?.code === "40001" || (err?.code === "23505" && err.constraint === "audit_records_pkey");
+};
+
+/**
+ * The one place the append path reads the log's tail, under the audit lock: the newest row and the MAC stored at the floor's `seq`. It reads in the
+ * transaction's snapshot (plan call 12), so a row committed after the snapshot is missed and the insert collides and is retried. A change to how
+ * the tail is read (BP-27 review ruling on the retry bound) is local to this function.
+ */
+async function readChainTail(client: PoolClient, floorSeq: number | undefined): Promise<{ last: { seq: string; epoch: number; mac: Buffer } | undefined; atFloor: Buffer | undefined }> {
+  const newest = await client.query<{ seq: string; epoch: number; mac: Buffer }>("select seq, epoch, mac from audit_records order by seq desc limit 1");
+  let atFloor: Buffer | undefined;
+  if (floorSeq !== undefined) atFloor = (await client.query<{ mac: Buffer }>("select mac from audit_records where seq = $1", [floorSeq])).rows[0]?.mac;
+  return { last: newest.rows[0], atFloor };
+}
+
+export function createAudit(d: AuditDeps): Audit {
+  const log = d.log ?? (() => undefined);
+  /** The highest head this process appended and committed. The floor is only ever raised to it, never to "the newest row in the table". */
+  let held: AppendedHead | null = null;
+
+  async function failClosed(reason: string, seq: number): Promise<never> {
+    d.gate?.failClosed(reason, seq);
+    try {
+      const first = await bumpIntegrityAlert(d.alerts, "audit_chain", `${reason}@${seq}`, d.clock.now());
+      if (first) log(`audit log integrity alert: ${reason} at seq ${seq}; appends are refused until the log is restored (see docs/audit-log.md)`);
+    } catch {
+      // The alert is best effort; the refusal below is not.
+    }
+    throw new AuditUnavailable(reason);
+  }
+
+  const audit: Audit = {
+    newActionId,
+
+    async beginFloor() {
+      try {
+        return await readFloor(d);
+      } catch (e) {
+        if (e instanceof AuditUnavailable) throw e;
+        throw new AuditUnavailable("floor_read");
+      }
+    },
+
+    async append(client, floorRead, input) {
+      const entries = Array.isArray(input) ? (input as readonly AuditEntry[]) : [input as AuditEntry];
+      if (entries.length === 0) throw new TypeError("audit append: no entry");
+      for (const e of entries) {
+        validateEntry(e);
+        if (e.detail && Object.keys(e.detail).length > 0 && e.actor.kind !== "provider_staff") throw new AuditInputRefused("detail_actor");
+      }
+      try {
+        const epoch = d.keys.auditEpoch();
+        const macKey = d.keys.auditMacKey(epoch);
+        const orgId = d.keys.currentOrgId;
+
+        await client.query("select pg_advisory_xact_lock($1)", [AUDIT_LOCK]);
+        const { last, atFloor } = await readChainTail(client, floorRead.floor?.seq);
+
+        // The check before every append (REQ-AUD-032): the floor is present, its tag verifies and the log holds the record it names.
+        const floor = floorRead.floor;
+        if (!last) return await failClosed("missing_start", 1);
+        if (!floor) return await failClosed("floor_invalid", 1);
+        if (!floorRead.tagOk) return await failClosed("floor_invalid", floor.seq);
+        if (!atFloor || !macEquals(atFloor, floor.mac)) return await failClosed("below_floor", floor.seq);
+
+        if (last.epoch > epoch) throw new AuditUnavailable("epoch_order");
+        let seq = Number(last.seq);
+        let prev: Buffer = last.mac ?? GENESIS;
+        const time = formatTime(d.clock.now());
+        if (d.hooks?.afterSeqAssigned) await d.hooks.afterSeqAssigned({ seq: seq + 1 });
+
+        let head: AppendedHead | undefined;
+        for (const entry of entries) {
+          const actionId = entry.actionId ?? newActionId();
+          const attrs = { ...(entry.attrs ?? {}) };
+          for (const part of plan(entry)) {
+            seq += 1;
+            const record: AuditRecord = {
+              org_id: orgId,
+              seq,
+              epoch,
+              time,
+              action_id: actionId,
+              actor_kind: entry.actor.kind,
+              actor: entry.actor.actor,
+              agent: entry.actor.agent,
+              action: entry.action,
+              refs: part.refs,
+              attrs,
+              counts: part.counts,
+              trace_id: "",
+              detail: part.detail ? sealDetail(d.keys.auditSealKey(epoch), { orgId, actionId, seq, epoch }, part.detail) : null,
+            };
+            const mac = computeMac(macKey, recordMacInput(record, prev));
+            await client.query(
+              `insert into audit_records (seq, org_id, epoch, time_text, action_id, actor_kind, actor, agent, action, refs, attrs, counts, trace_id, detail, mac)
+               values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13, $14, $15)`,
+              [
+                seq, orgId, epoch, time, actionId, record.actor_kind, record.actor, record.agent, record.action,
+                JSON.stringify(record.refs.map((r) => [r.type, r.id, r.role])), JSON.stringify(attrs), JSON.stringify(record.counts), record.trace_id, record.detail, mac,
+              ],
+            );
+            prev = mac;
+            head = { epoch, seq, mac };
+          }
+        }
+        const appended = head as AppendedHead;
+        if (d.hooks?.afterAppend) await d.hooks.afterAppend(appended);
+        guardAfterAppend(client);
+        return appended;
+      } catch (e) {
+        if (e instanceof AuditUnavailable || e instanceof AuditInputRefused || e instanceof AuditOrderViolation || retryable(e)) throw e;
+        throw new AuditUnavailable("store");
+      }
+    },
+
+    async afterCommit(head) {
+      if (!held || head.seq > held.seq) held = head;
+      await audit.retryFloorRaise();
+    },
+
+    async retryFloorRaise() {
+      const target = held;
+      if (!target) return false;
+      try {
+        return await raiseFloor(d, target);
+      } catch {
+        log("audit chain floor could not be raised after commit; it stays behind the log and is raised by the next append or the hourly tick");
+        return false;
+      }
+    },
+  };
+  return audit;
+}

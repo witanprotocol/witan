@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import type { ActionId } from "./action-id.js";
 import type { AuditActor, SessionKind } from "./actor.js";
 import type { ActorKind, AuditRef, RefType } from "./record.js";
 
@@ -253,6 +254,8 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
 
 /** What a caller hands to `append`: the action's whole entry, before any split over records. The actor is an `AuditActor` of `actor.ts`. */
 export interface AuditEntry {
+  /** The action's ID. Absent: `append` mints one. Caused records (a system return, `action.failed`) carry the causing action's ID. */
+  actionId?: ActionId;
   action: string;
   actor: AuditActor;
   refs?: readonly AuditRef[];

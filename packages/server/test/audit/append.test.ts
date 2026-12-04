@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import type { PoolClient } from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { mcpActor, systemActor } from "../../src/audit/actor.js";
+import { createAudit, MAX_REFS_PER_RECORD, type Audit, type AppendedHead } from "../../src/audit/append.js";
+import { openDetail, sealDetail } from "../../src/audit/detail.js";
+import { AuditOrderViolation, AuditUnavailable } from "../../src/audit/errors.js";
+import { computeMac, GENESIS } from "../../src/audit/mac.js";
+import { recordMacInput } from "../../src/audit/record.js";
+import { withAuditedTx } from "../../src/audit/tx.js";
+import { AuditInputRefused, type AuditEntry } from "../../src/audit/vocabulary.js";
+import { KeyServiceUnavailable } from "../../src/crypto/key-service.js";
+import { allRows, firstBadSeq, sampleEntry, startAuditForTest, startAuditRecords, type AuditHarness } from "../helpers/audit.js";
+import { startKeyed, type Keyed } from "../helpers/keys.js";
+
+const SCOPE = "sc_00000000000000000000000000";
+
+describe("the audit append path", () => {
+  let k: Keyed;
+  let h: AuditHarness;
+  let audit: Audit;
+
+  beforeAll(async () => {
+    k = await startKeyed();
+    h = await startAuditForTest(k);
+    audit = h.audit;
+    await k.db.pool.query("create table audit_test_effect (id text primary key)");
+    await k.db.pool.query("grant select, insert on audit_test_effect to witan_app");
+  });
+  afterAll(async () => {
+    await h.stop();
+    await k.stop();
+  });
+  beforeEach(async () => {
+    h.hooks.afterSeqAssigned = undefined;
+    h.hooks.afterAppend = undefined;
+    await k.db.pool.query("drop trigger if exists audit_test_fail on audit_records");
+    await k.db.pool.query("delete from integrity_alerts where kind = 'audit_chain'");
+  });
+
+  const count = async (sql = "select count(*)::int as n from audit_records") => ((await k.db.pool.query<{ n: number }>(sql)).rows[0] as { n: number }).n;
+  const effects = () => count("select count(*)::int as n from audit_test_effect");
+  const effect = (c: PoolClient, id: string) => c.query("insert into audit_test_effect (id) values ($1)", [id]);
+  const noSql = () => {
+    const spy = { calls: 0, query: async () => { spy.calls++; return { rows: [] }; } };
+    return spy;
+  };
+
+  it("an action's effect and its record commit together", async () => {
+    await withAuditedTx(audit, k.db.app, async (c, tx) => {
+      await effect(c, "e-ok");
+      await tx.append(sampleEntry("alice"));
+    });
+    expect(await effects()).toBe(1);
+    const rows = await allRows(k.db.pool);
+    expect(rows.map((r) => r.seq)).toEqual([1, 2]);
+    expect(rows[1]).toMatchObject({ action: "account.password_disable", actor_kind: "system", actor: "", agent: "", org_id: k.keys.currentOrgId, epoch: 1, trace_id: "", detail: null });
+    expect(rows[1]?.refs).toEqual([["person", "alice", "subject"]]);
+    expect(rows[1]?.action_id).toMatch(/^act_[0-9a-hjkmnp-tv-z]{26}$/);
+    expect(firstBadSeq(rows, k)).toBeNull();
+  });
+
+  it("a throw after the append leaves neither the effect nor the record", async () => {
+    await expect(
+      withAuditedTx(audit, k.db.app, async (c, tx) => {
+        await effect(c, "e-after");
+        await tx.append(sampleEntry());
+        throw new Error("work failed after append");
+      }),
+    ).rejects.toThrow("work failed after append");
+    expect(await effects()).toBe(1);
+    expect(await count()).toBe(2);
+  });
+
+  it("a throw before the append leaves neither", async () => {
+    await expect(
+      withAuditedTx(audit, k.db.app, async (c) => {
+        await effect(c, "e-before");
+        throw new Error("work failed before append");
+      }),
+    ).rejects.toThrow("before append");
+    expect(await effects()).toBe(1);
+    expect(await count()).toBe(2);
+  });
+
+  it("a forced failure of the insert rolls the effect back and reports unavailable", async () => {
+    await k.db.pool.query(
+      `create or replace function audit_test_fail() returns trigger language plpgsql as $$ begin raise exception 'forced'; end $$;
+       create trigger audit_test_fail before insert on audit_records for each row execute function audit_test_fail()`,
+    );
+    await expect(
+      withAuditedTx(audit, k.db.app, async (c, tx) => {
+        await effect(c, "e-forced");
+        await tx.append(sampleEntry());
+      }),
+    ).rejects.toBeInstanceOf(AuditUnavailable);
+    await k.db.pool.query("drop trigger audit_test_fail on audit_records");
+    expect(await effects()).toBe(1);
+    expect(await count()).toBe(2);
+  });
+
+  it("a statement after the append throws AuditOrderViolation; commit still works and the pool client is restored", async () => {
+    let seen: unknown;
+    await withAuditedTx(audit, k.db.app, async (c, tx) => {
+      await tx.append(sampleEntry());
+      try {
+        await c.query("insert into audit_test_effect (id) values ('late')");
+      } catch (e) {
+        seen = e;
+      }
+    });
+    expect(seen).toBeInstanceOf(AuditOrderViolation);
+    expect(await effects()).toBe(1); // the late insert was refused, not run
+    const c = await k.db.app.connect();
+    try {
+      await c.query("select 1"); // a client returned to the pool is not left guarded
+    } finally {
+      c.release();
+    }
+  });
+
+  it("seq is consecutive after audit.start and the chain verifies", async () => {
+    for (let i = 0; i < 3; i++) await withAuditedTx(audit, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry(`p${i}`))));
+    const rows = await allRows(k.db.pool);
+    expect(rows.map((r) => r.seq)).toEqual(Array.from({ length: rows.length }, (_, i) => i + 1));
+    expect(firstBadSeq(rows, k)).toBeNull();
+  });
+
+  it("a rollback leaves no gap: the next append reuses the seq", async () => {
+    const before = await count();
+    await expect(
+      withAuditedTx(audit, k.db.app, async (_c, tx) => {
+        await tx.append(sampleEntry());
+        throw new Error("rollback");
+      }),
+    ).rejects.toThrow("rollback");
+    await withAuditedTx(audit, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry())));
+    expect(await count()).toBe(before + 1);
+    expect(firstBadSeq(await allRows(k.db.pool), k)).toBeNull();
+  });
+
+  it("a stale snapshot is retried from the start and gets the next seq with no alert", async () => {
+    let attempts = 0;
+    await withAuditedTx(audit, k.db.app, async (c, tx) => {
+      attempts++;
+      await c.query("select 1 from audit_records limit 1"); // takes this transaction's snapshot
+      if (attempts === 1) await withAuditedTx(audit, k.db.app, async (_c2, tx2) => void (await tx2.append(sampleEntry("t1"))));
+      await tx.append(sampleEntry("t2"));
+    });
+    expect(attempts).toBe(2);
+    expect(await h.alerts()).toEqual([]);
+    expect(firstBadSeq(await allRows(k.db.pool), k)).toBeNull();
+  });
+
+  it("a work function that always collides gives AuditUnavailable after 3 attempts", async () => {
+    let attempts = 0;
+    await expect(
+      withAuditedTx(audit, k.db.app, async (c) => {
+        attempts++;
+        await c.query("select 1");
+        throw Object.assign(new Error("serialization"), { code: "40001" });
+      }),
+    ).rejects.toBeInstanceOf(AuditUnavailable);
+    expect(attempts).toBe(3);
+  });
+
+  it("a store error and a stopped key service both give AuditUnavailable, with no row", async () => {
+    const before = await count();
+    const gone = () => {
+      throw new KeyServiceUnavailable();
+    };
+    const dead = createAudit({
+      keys: { serving: () => false, auditEpoch: gone, auditMacKey: gone, auditSealKey: gone, get currentOrgId(): string { return gone(); } } as never,
+      ring: h.appRing,
+      alerts: k.db.app,
+      clock: k.clock,
+    });
+    await expect(withAuditedTx(dead, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry())))).rejects.toBeInstanceOf(AuditUnavailable);
+    const broken = createAudit({
+      keys: k.keys,
+      ring: { auditFloor: async () => { throw new Error("keyring down"); }, raiseAuditFloor: async () => false } as never,
+      alerts: k.db.app,
+      clock: k.clock,
+    });
+    await expect(withAuditedTx(broken, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry())))).rejects.toBeInstanceOf(AuditUnavailable);
+    expect(await count()).toBe(before);
+  });
+
+  it("hostile input is refused before any SQL", async () => {
+    const spy = noSql();
+    const floorRead = await audit.beginFloor();
+    const hostile: AuditEntry[] = [
+      { action: "version.restore", actor: systemActor(), refs: [] },
+      { action: "account.password_disable", actor: systemActor(), refs: [{ type: "person", id: "alice", role: "subject" }], attrs: { title: "My secret plan" } },
+      { action: "factor.bind", actor: mcpActor({ person: "alice" } as never), refs: [{ type: "person", id: "a", role: "subject" }, { type: "factor", id: "f", role: "" }], attrs: { kind: "x".repeat(129) } },
+      { action: "token.issue", actor: systemActor(), refs: [] },
+      { action: "no.such.action", actor: systemActor() },
+    ];
+    for (const e of hostile) await expect(audit.append(spy as never, floorRead, e)).rejects.toBeInstanceOf(AuditInputRefused);
+    expect(spy.calls).toBe(0);
+  });
+
+  it("a detail is refused for every self-hosted actor kind", async () => {
+    const spy = noSql();
+    const floorRead = await audit.beginFloor();
+    const e: AuditEntry = { action: "account.email", actor: systemActor(), refs: [{ type: "person", id: "alice", role: "subject" }], attrs: { change: "set" }, detail: { request_ref: "TICKET-1" } };
+    await expect(audit.append(spy as never, floorRead, e)).rejects.toBeInstanceOf(AuditInputRefused);
+    expect(spy.calls).toBe(0);
+  });
+
+  it("1,200 references go over three records of one action, the attributes on each and the counts on the first", async () => {
+    const versions = Array.from({ length: 1198 }, (_, i) => ({ type: "version" as const, id: `iv_${String(i).padStart(26, "0")}`, role: "withheld" }));
+    const big: AuditEntry = {
+      action: "version.rollback",
+      actor: mcpActor({ person: "alice", agent: "agent-1" } as never),
+      refs: [{ type: "person", id: "bob", role: "selector" }, { type: "scope", id: SCOPE, role: "" }, ...versions],
+      attrs: { mode: "withhold" },
+      counts: { withheld: 1198 },
+    };
+    const before = await count();
+    await withAuditedTx(audit, k.db.app, async (_c, tx) => void (await tx.append(big)));
+    const rows = (await allRows(k.db.pool)).slice(before);
+    expect(rows).toHaveLength(3);
+    expect(new Set(rows.map((r) => r.action_id)).size).toBe(1);
+    expect(rows.every((r) => r.attrs.mode === "withhold" && r.actor === "alice" && r.agent === "agent-1" && r.action === "version.rollback")).toBe(true);
+    expect(rows.map((r) => r.refs.length)).toEqual([MAX_REFS_PER_RECORD, MAX_REFS_PER_RECORD, 200]);
+    expect(rows[0]?.counts).toEqual({ withheld: 1198 });
+    expect(rows[1]?.counts).toEqual({});
+    expect(rows[2]?.counts).toEqual({});
+    expect(rows[0]?.refs[0]).toEqual(["person", "bob", "selector"]);
+    expect(rows.slice(1).some((r) => r.refs.some(([t, , role]) => t === "person" && role === "selector"))).toBe(false);
+    expect(firstBadSeq(await allRows(k.db.pool), k)).toBeNull();
+  });
+
+  it("whether an append fails does not depend on the number of references", async () => {
+    const noFloor = createAudit({ keys: k.keys, ring: { auditFloor: async () => null, raiseAuditFloor: async () => false } as never, alerts: k.db.app, clock: k.clock });
+    const make = (n: number): AuditEntry => ({
+      action: "version.rollback",
+      actor: mcpActor({ person: "alice" } as never),
+      refs: [{ type: "person", id: "bob", role: "selector" }, { type: "scope", id: SCOPE, role: "" }, ...Array.from({ length: n }, (_, i) => ({ type: "version" as const, id: `iv_${i}`, role: "withheld" }))],
+      attrs: { mode: "withhold" },
+    });
+    const errs: string[] = [];
+    for (const n of [0, 1500]) {
+      await withAuditedTx(noFloor, k.db.app, async (_c, tx) => void (await tx.append(make(n)))).catch((e: Error) => errs.push(`${e.constructor.name}:${e.message}`));
+    }
+    expect(errs).toHaveLength(2);
+    expect(errs[0]).toBe(errs[1]);
+  });
+
+  it("a floor whose tag was changed fails every append as floor_invalid", async () => {
+    const f = (await h.owner.auditFloor())!;
+    const bad = Buffer.from(f.tag);
+    bad[0] = (bad[0] ?? 0) ^ 0xff;
+    await h.owner.lowerAuditFloor({ orgId: f.orgId, epoch: f.epoch, seq: f.seq, mac: f.mac, tag: bad });
+    const before = await count();
+    for (let i = 0; i < 2; i++) await expect(withAuditedTx(audit, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry())))).rejects.toBeInstanceOf(AuditUnavailable);
+    expect(await count()).toBe(before);
+    expect((await h.alerts()).map((a) => a.key_id)).toEqual([`floor_invalid@${f.seq}`]);
+    await h.owner.lowerAuditFloor({ orgId: f.orgId, epoch: f.epoch, seq: f.seq, mac: f.mac, tag: f.tag });
+  });
+
+  it("afterCommit raises the floor to the head this process holds, never lowers it, and a failed raise leaves the action committed", async () => {
+    let head: AppendedHead | undefined;
+    const floor0 = (await h.owner.auditFloor())!.seq;
+    await withAuditedTx(audit, k.db.app, async (_c, tx) => {
+      head = await tx.append(sampleEntry("raise"));
+    });
+    expect((await h.owner.auditFloor())?.seq).toBe(floor0 + 1);
+    expect((await h.owner.auditFloor())?.mac.equals((head as AppendedHead).mac)).toBe(true);
+    await audit.afterCommit({ epoch: 1, seq: floor0, mac: Buffer.alloc(32, 7) }); // an older head never lowers it
+    expect((await h.owner.auditFloor())?.seq).toBe(floor0 + 1);
+    const flaky = createAudit({
+      keys: k.keys,
+      ring: { auditFloor: () => h.appRing.auditFloor(), raiseAuditFloor: async () => { throw new Error("keyring down"); } } as never,
+      alerts: k.db.app,
+      clock: k.clock,
+      log: (m) => h.logs.push(m),
+    });
+    await withAuditedTx(flaky, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("subject-late"))));
+    expect((await h.owner.auditFloor())?.seq).toBe(floor0 + 1);
+    expect(await count()).toBe(floor0 + 2);
+    expect(h.logs.join("\n")).not.toMatch(/subject-late/);
+    await withAuditedTx(audit, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("catch-up"))));
+    expect((await h.owner.auditFloor())?.seq).toBe(await count());
+  });
+
+  it("a sealed detail round-trips and a detail copied to another record does not open", () => {
+    const ctx = { orgId: k.keys.currentOrgId, actionId: "act_" + "1".repeat(26), seq: 7, epoch: 1 };
+    const key = k.keys.auditSealKey(1);
+    const sealed = sealDetail(key, ctx, { request_ref: "TICKET-42" });
+    expect(openDetail(key, ctx, sealed)).toEqual({ request_ref: "TICKET-42" });
+    expect(() => openDetail(key, { ...ctx, seq: 8 }, sealed)).toThrow();
+    expect(() => openDetail(key, { ...ctx, actionId: "act_" + "2".repeat(26) }, sealed)).toThrow();
+    expect(() => openDetail(key, { ...ctx, epoch: 2 }, sealed)).toThrow();
+  });
+
+  it("an absent detail is NULL, an empty one is never stored, and both enter the MAC the same way", async () => {
+    const rec = { org_id: "o", seq: 2, epoch: 1, time: "2026-12-03T10:00:00.000Z", action_id: "act_x", actor_kind: "system" as const, actor: "", agent: "", action: "audit.start", refs: [], attrs: {}, counts: {}, trace_id: "" };
+    const key = k.keys.auditMacKey(1);
+    expect(computeMac(key, recordMacInput({ ...rec, detail: null }, GENESIS)).equals(computeMac(key, recordMacInput({ ...rec, detail: Buffer.alloc(0) }, GENESIS)))).toBe(true);
+    await expect(
+      k.db.pool.query(
+        `insert into audit_records (seq, org_id, epoch, time_text, action_id, actor_kind, actor, agent, action, refs, attrs, counts, trace_id, detail, mac)
+         values (99999, 'o', 1, 't', 'a', 'system', '', '', 'audit.start', '[]', '{}', '{}', '', '\\x', decode(repeat('00', 32), 'hex'))`,
+      ),
+    ).rejects.toThrow(/detail/);
+  });
+
+  // Last: it cuts the log below the floor and rebuilds it.
+  it("deleting the two newest records with the server stopped: every audited action fails, nothing is added, the floor stays, one alert", async () => {
+    for (let i = 0; i < 3; i++) await withAuditedTx(audit, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry(`cut${i}`))));
+    const floorBefore = (await h.owner.auditFloor())!;
+    const newest = (await allRows(k.db.pool)).at(-1)!.seq;
+    expect(floorBefore.seq).toBe(newest);
+    await k.db.pool.query("delete from audit_records where seq >= $1", [newest - 1]);
+    const afterCut = await count();
+    const effectsBefore = await effects();
+    for (let i = 0; i < 3; i++) {
+      await expect(withAuditedTx(audit, k.db.app, async (c, tx) => { await effect(c, `cut-${i}`); await tx.append(sampleEntry()); })).rejects.toBeInstanceOf(AuditUnavailable);
+    }
+    expect(await count()).toBe(afterCut);
+    expect(await effects()).toBe(effectsBefore);
+    expect((await h.owner.auditFloor())?.seq).toBe(newest);
+    const alerts = await h.alerts();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ key_id: `below_floor@${newest}`, occurrences: 3 });
+    expect(h.logs.join("\n")).not.toMatch(/alice|cut\d/);
+    await k.db.pool.query("truncate audit_records");
+    await startAuditRecords(k, h.owner);
+  });
+});

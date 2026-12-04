@@ -59,6 +59,8 @@ export const RECORD_TYPES = {
   scope: { layouts: [1], fields: ["org_id", "scope_id", "field", "org_key_version"] },
   /** The brain token signing private key sealed under the signing-key wrapping key (REQ-CRYPT-123). */
   signing_key: { layouts: [1], fields: ["org_id", "kid", "alg", "org_key_version"] },
+  /** The sealed detail of an audit record (REQ-AUD-013): the record ID is the action ID, a slash and the record's `seq`; the key ID is the epoch. */
+  audit_detail: { layouts: [1], fields: ["org_id", "record_id", "field", "epoch"] },
   /** A pagination cursor (REQ-AUTHZ-038). */
   cursor: { layouts: [1], fields: ["org_id", "person_handle", "agent_id", "query_hash", "day"] },
 } as const satisfies Record<string, { layouts: readonly number[]; fields: readonly string[] }>;
