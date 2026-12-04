@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The one way a human page is built (REQ-SEC-078). A tagged template that escapes every interpolation unless it is already `Html`, so a value an agent,
+// a client or a user supplied cannot become markup by an author's mistake. `raw()` is the only way to mark a string as markup; a test lists the files
+// that may call it. Nothing here renders Markdown: content is shown as preformatted text.
+
+export class Html {
+  constructor(readonly value: string) {}
+  toString(): string {
+    return this.value;
+  }
+}
+
+/** Marks a string as already safe markup. Only this module and the files named in the pages test may call it. */
+export const raw = (s: string): Html => new Html(s);
+
+type Part = string | number | boolean | null | undefined | Html | readonly Part[];
+
+/** Escapes the five characters that matter in text and in quoted attribute values. Attribute values in templates are always quoted. */
+export function escapeText(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+function render(p: Part): string {
+  if (p instanceof Html) return p.value;
+  if (Array.isArray(p)) return (p as readonly Part[]).map(render).join("");
+  if (p === null || p === undefined || typeof p === "boolean") return "";
+  return escapeText(String(p));
+}
+
+export function html(strings: TemplateStringsArray, ...values: Part[]): Html {
+  let out = strings[0] ?? "";
+  for (let i = 0; i < values.length; i++) out += render(values[i] as Part) + (strings[i + 1] ?? "");
+  return new Html(out);
+}
+
+// --- Visible markers for invisible code points (REQ-SEC-078 item 4) -------------------------------------------------------------------------------
+
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cs}\p{Noncharacter_Code_Point}]/u;
+const ALLOWED_CONTROLS = new Set([0x09, 0x0a, 0x0d]);
+/** U+200C, U+200D, U+FE0E and U+FE0F may stay unmarked where item 4 allows it. */
+const EXEMPTABLE = new Set([0x200c, 0x200d, 0xfe0e, 0xfe0f]);
+
+export const markerFor = (cp: number): string => `[U+${cp.toString(16).toUpperCase().padStart(4, "0")}]`;
+
+export interface Shown {
+  /** Escaped text with a styled marker in place of each invisible code point; safe to put in a page. */
+  html: Html;
+  /** The number of markers in `html`. */
+  markers: number;
+}
+
+/**
+ * Shows a value as text. TAB, LF and CR stay. Every other Cc code point, every code point with Default_Ignorable_Code_Point (bidirectional controls,
+ * zero-width characters, U+FEFF, the variation selectors, the tag characters), every noncharacter and every lone surrogate becomes a marker `[U+XXXX]`.
+ * U+200C, U+200D, U+FE0E and U+FE0F stay unmarked only where they directly follow a code point that is not invisible, or directly follow a U+FE0F that
+ * itself does (so U+2764 U+FE0F U+200D U+1F525 shows no marker and the third U+FE0F of a run does). Nothing is removed.
+ */
+export function showText(s: string): Shown {
+  let out = "";
+  let markers = 0;
+  let prevVisible = false; // the previous code point is not invisible
+  let prevExemptFe0f = false; // the previous code point was an unmarked U+FE0F that followed a visible code point
+  for (const ch of s) {
+    const cp = ch.codePointAt(0) as number;
+    const invisible = !ALLOWED_CONTROLS.has(cp) && INVISIBLE.test(ch);
+    if (!invisible) {
+      out += escapeText(ch);
+      prevVisible = true;
+      prevExemptFe0f = false;
+      continue;
+    }
+    const exempt = EXEMPTABLE.has(cp) && (prevVisible || prevExemptFe0f);
+    if (exempt) {
+      out += ch;
+      prevExemptFe0f = cp === 0xfe0f && prevVisible;
+    } else {
+      out += `<span class="marker">${markerFor(cp)}</span>`;
+      markers++;
+      prevExemptFe0f = false;
+    }
+    prevVisible = false;
+  }
+  return { html: new Html(out), markers };
+}
+
+/** `showText(s).html`: for the places that do not state the count. */
+export const text = (s: string): Html => showText(s).html;
+
+/** The line a page states before a value's fields when they show markers (approval and declassification pages); empty when there are none. */
+export function markerNote(count: number): Html {
+  if (count === 0) return new Html("");
+  return html`<p class="marker-note" role="note">The content below holds ${count} invisible ${count === 1 ? "character" : "characters"}, shown as markers like [U+200B]. An agent that reads this version receives them.</p>`;
+}
+
+// --- Links an agent supplied -----------------------------------------------------------------------------------------------------------------
+
+/**
+ * A link whose address an agent or a client supplied. Only `https:` and `http:` become a link, with `rel="noopener noreferrer"` and the exact address
+ * shown as text beside it; anything else (`javascript:`, `data:`, `vbscript:`, a relative address, an address with a control or space character)
+ * is shown as text only. The href is the parsed, normalised address, never the original string.
+ */
+export function externalLink(uri: string): Html {
+  let u: URL | null = null;
+  // A control or space character anywhere means the address is not one a person typed: no link, and the parser's silent stripping is never relied on.
+  if (![...uri].some((ch) => (ch.codePointAt(0) as number) <= 0x20 || ((ch.codePointAt(0) as number) >= 0x7f && (ch.codePointAt(0) as number) <= 0x9f))) {
+    try {
+      u = new URL(uri);
+    } catch {
+      u = null;
+    }
+  }
+  const shown = text(uri);
+  if (u && (u.protocol === "https:" || u.protocol === "http:")) return html`<a href="${u.href}" rel="noopener noreferrer">${shown}</a>`;
+  return html`<span class="muted">${shown}</span>`;
+}

@@ -21,6 +21,7 @@ import { Guard } from "../accounts/guard.js";
 import { Notices } from "../accounts/notices.js";
 import { trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
+import { registerAssets } from "../web/assets.js";
 import { registerNotices } from "../web/notices.js";
 import { registerSignin } from "../web/signin.js";
 import type { ToolDeps } from "../tools/shared.js";
@@ -127,6 +128,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
           }
         : undefined;
       const notices = new Notices(pool, clock);
+      registerAssets(scope);
       registerNotices(scope, { cfg, sessions, notices });
       registerSignin(scope, { cfg, directory, sessions, notices, ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
       registerMetadata(scope, cfg, tokens);

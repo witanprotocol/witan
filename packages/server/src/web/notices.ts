@@ -5,7 +5,9 @@ import type { FastifyInstance } from "fastify";
 import { SESSION_COOKIE, type Sessions } from "../auth/sessions.js";
 import type { Notice, Notices, NoticeKind } from "../accounts/notices.js";
 import type { Config } from "../config.js";
-import { esc, page, sendHtml } from "./layout.js";
+import { html } from "./html.js";
+import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
+import { humanRoute } from "./pages.js";
 import { csrfOk, issueCsrf, safeReturnTo } from "./signin.js";
 
 const WHAT: Record<NoticeKind, string> = {
@@ -25,7 +27,7 @@ const describe = (n: Notice): string => `${WHAT[n.kind]}. Account: ${n.aboutSelf
 export function registerNotices(app: FastifyInstance, deps: { cfg: Config; sessions: Sessions; notices: Notices }): void {
   const { cfg, sessions, notices } = deps;
 
-  app.get("/notices", async (req, reply) => {
+  humanRoute(app, { method: "GET", path: "/notices", session: "page" }, async (req, reply) => {
     const returnTo = safeReturnTo((req.query as Record<string, unknown>)["return_to"], cfg.publicBaseUrl);
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
@@ -33,23 +35,26 @@ export function registerNotices(app: FastifyInstance, deps: { cfg: Config; sessi
     const unread = await notices.unreadFor(session.handle);
     if (unread.length === 0) return reply.code(303).header("location", returnTo).send();
     const csrf = issueCsrf(reply);
-    const items = unread
-      .map(
-        (n) => `<li>${esc(describe(n))}
-<form method="post" action="/notices/${esc(n.id)}/dismiss"><input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="return_to" value="${esc(returnTo)}"><button type="submit">Dismiss</button></form></li>`,
-      )
-      .join("\n");
-    return sendHtml(reply, 200, page("Notices", `<h1>Notices</h1>\n<ul>\n${items}\n</ul>\n<p><a href="${esc(returnTo)}">Continue</a></p>\n<p class="muted">A notice stays until you dismiss it.</p>`));
+    const items = unread.map(
+      (n) => html`<li>${describe(n)}
+<form method="post" action="/notices/${n.id}/dismiss"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="return_to" value="${returnTo}"><button type="submit">Dismiss</button></form></li>`,
+    );
+    return sendHtml(reply, 200, page("Notices", html`<h1>Notices</h1>
+<ul>
+${items}
+</ul>
+<p><a href="${returnTo}">Continue</a></p>
+<p class="muted">A notice stays until you dismiss it.</p>`));
   });
 
-  app.post("/notices/:id/dismiss", async (req, reply) => {
-    if (!csrfOk(req)) return sendHtml(reply, 403, page("Forbidden", "<h1>Forbidden</h1>"));
+  humanRoute(app, { method: "POST", path: "/notices/:id/dismiss", session: "page" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
-    if (!session) return sendHtml(reply, 403, page("Forbidden", "<h1>Forbidden</h1>"));
+    if (!session) return forbiddenPage(reply);
     const id = (req.params as { id: string }).id;
     const returnTo = safeReturnTo((req.body as Record<string, unknown> | undefined)?.["return_to"], cfg.publicBaseUrl);
     const ok = /^[0-9a-f-]{36}$/.test(id) && (await notices.dismiss(session.handle, id));
-    if (!ok) return sendHtml(reply, 404, page("Not found", "<h1>Not found</h1>"));
+    if (!ok) return notFoundPage(reply);
     return reply.code(303).header("location", `/notices?return_to=${encodeURIComponent(returnTo)}`).send();
   });
 }
