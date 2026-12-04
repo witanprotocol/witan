@@ -15,7 +15,7 @@ import { forbiddenPage, page, sendHtml } from "./layout.js";
 import { humanRoute } from "./pages.js";
 
 export const CSRF_COOKIE = "__Host-witan_csrf";
-const COOKIE_OPTS = { httpOnly: true, secure: true, sameSite: "lax", path: "/" } as const;
+export const COOKIE_OPTS = { httpOnly: true, secure: true, sameSite: "lax", path: "/" } as const;
 
 /** True when `p` is a path that a Location header cannot turn into another origin. */
 function isLocalPath(p: string, base: URL): boolean {
@@ -49,6 +49,17 @@ export function csrfOk(req: FastifyRequest): boolean {
   return sameToken(req.cookies[CSRF_COOKIE], body["csrf"]);
 }
 
+/** The anti-CSRF check of the JSON passkey routes: the same cookie, sent back in a header. */
+export function csrfHeaderOk(req: FastifyRequest): boolean {
+  return sameToken(req.cookies[CSRF_COOKIE], req.headers["x-csrf-token"]);
+}
+
+/** The control of a page that offers a passkey; `webauthn.js` finds it by the attribute and reports in the status line (as text). */
+export function passkeyControl(purpose: "signin" | "stepup"): Html {
+  return html`<p><button type="button" data-passkey="${purpose}" hidden>Use a passkey</button></p>
+<p class="error" id="passkey-status" role="alert"></p>`;
+}
+
 function form(csrf: string, returnTo: string, error?: string, notice?: string): Html {
   return html`<h1>Sign in to Witan</h1>
 ${notice ? html`<p class="notice" role="note">${notice}</p>\n` : ""}${error ? html`<p class="error" role="alert">${error}</p>` : ""}
@@ -70,13 +81,21 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}<form method="po
 <input type="hidden" name="csrf" value="${csrf}">
 <label>Code from your authenticator app <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required autofocus></label>
 <button type="submit">Continue</button>
-</form>`;
+</form>
+${passkeyControl("signin")}`;
 }
 
 export function issueCsrf(reply: FastifyReply): string {
   const token = randomBytes(32).toString("base64url");
   reply.setCookie(CSRF_COOKIE, token, COOKIE_OPTS);
   return token;
+}
+
+/** Sets the session cookie and returns where to go next: through the notice page first when this session has unread notices. Shared with the passkey route. */
+export async function establishSession(reply: FastifyReply, session: PageSession & { cookie: string }, returnTo: string, notices: Notices | undefined): Promise<string> {
+  reply.clearCookie(CSRF_COOKIE, { path: "/", secure: true });
+  reply.setCookie(SESSION_COOKIE, session.cookie, COOKIE_OPTS);
+  return (notices ? await notices.interstitialFor(session.id, session.handle, returnTo) : null) ?? returnTo;
 }
 
 export interface SigninDeps {
@@ -105,10 +124,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
 
   /** Sets the session cookie and goes on: through the notice page first when this session has unread notices. */
   async function finish(reply: FastifyReply, session: PageSession & { cookie: string }, returnTo: string): Promise<FastifyReply> {
-    reply.clearCookie(CSRF_COOKIE, { path: "/", secure: true });
-    reply.setCookie(SESSION_COOKIE, session.cookie, COOKIE_OPTS);
-    const next = notices ? await notices.interstitialFor(session.id, session.handle, returnTo) : null;
-    return reply.code(303).header("location", next ?? returnTo).send();
+    return reply.code(303).header("location", await establishSession(reply, session, returnTo, notices)).send();
   }
 
   humanRoute(app, { method: "GET", path: "/signin", session: "none" }, async (req, reply) => {
@@ -156,7 +172,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         if (code === "") {
           const token = await attempts.create(account.handle, returnTo, longEnough);
           reply.setCookie(ATTEMPT_COOKIE, token, { ...COOKIE_OPTS, maxAge: ATTEMPT_LIFETIME_MS / 1000 });
-          return sendHtml(reply, 200, page("Enter your code", codeForm(issueCsrf(reply))));
+          return sendHtml(reply, 200, page("Enter your code", codeForm(issueCsrf(reply)), { passkeyScript: true }));
         }
         // The code came with the password: it is checked only now, after the password was right, and counts only on the factor counter.
         const out = await throttle.guard.attemptTotp(account.handle, code, {
@@ -182,7 +198,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     if (!csrfOk(req)) return forbiddenPage(reply);
     const body = (req.body ?? {}) as Record<string, unknown>;
     const code = typeof body["code"] === "string" ? body["code"] : "";
-    const failedStep = () => sendHtml(reply, 401, page("Enter your code", codeForm(issueCsrf(reply), "Sign-in failed.")));
+    const failedStep = () => sendHtml(reply, 401, page("Enter your code", codeForm(issueCsrf(reply), "Sign-in failed."), { passkeyScript: true }));
     if (!throttle || !accounts || !attempts) return failedStep();
     if (!throttle.keysServing()) return sendHtml(reply, 503, unavailablePage());
     const attempt = await attempts.find(req.cookies[ATTEMPT_COOKIE] ?? "");

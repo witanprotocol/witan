@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 // A world for the second-factor tests (BP-26 Task 6): a keyed database, the app with the sealed person records and a guard, a browser that keeps cookies,
 // and a way to bind a TOTP factor from test code only (never through a route).
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { Guard } from "../../src/accounts/guard.js";
 import type { PersonRecord } from "../../src/accounts/record.js";
@@ -16,6 +17,8 @@ import type { Directory } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
+import { ensureUserId, relyingParty, verifyRegistration } from "../../src/accounts/webauthn.js";
+import type { SoftAuthenticator } from "./authenticator.js";
 import { startKeyed, type Keyed } from "./keys.js";
 
 export class SecClock implements Clock {
@@ -51,6 +54,9 @@ export class Browser {
       headers: { cookie: this.cookieHeader(), ...(form ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
       ...(form ? { payload: new URLSearchParams({ csrf: this.csrf, ...form }).toString() } : {}),
     });
+    return this.absorb(res);
+  }
+  private absorb(res: LightMyRequestResponse): LightMyRequestResponse {
     for (const c of res.cookies) {
       this.seenCookies.push(c.name);
       if (c.value === "") this.jar.delete(c.name);
@@ -59,6 +65,17 @@ export class Browser {
     const token = /name="csrf" value="([^"]+)"/.exec(res.body)?.[1];
     if (token) this.csrf = token;
     return res;
+  }
+  /** A JSON POST as the page script makes it: the anti-CSRF token from the cookie in a header. */
+  async json(url: string, body: unknown, over: { csrf?: string } = {}): Promise<LightMyRequestResponse> {
+    const res = await this.getApp().inject({
+      method: "POST",
+      url,
+      remoteAddress: this.remoteAddress,
+      headers: { cookie: this.cookieHeader(), "content-type": "application/json", "x-csrf-token": over.csrf ?? this.jar.get("__Host-witan_csrf") ?? "" },
+      payload: JSON.stringify(body),
+    });
+    return this.absorb(res);
   }
   /** Loads the sign-in page (for the anti-CSRF pair), then posts the form. */
   async signin(username: string, password: string, extra: Record<string, string> = {}): Promise<LightMyRequestResponse> {
@@ -81,6 +98,7 @@ export interface FactorWorld {
   boot(over?: { throttle?: ThrottleConfig; step?: (name: "after_factor_verified") => Promise<void> | void }): Promise<void>;
   mkUser(name: string, opts?: { admin?: boolean; status?: string }): Promise<string>;
   bindTotp(handle: string): Promise<string>;
+  bindPasskey(handle: string, auth: SoftAuthenticator, name?: string): Promise<void>;
   code(secret: string, offsetSteps?: number): string;
   browser(address?: string): Browser;
   guardRow(handle: string): Promise<Record<string, unknown> | undefined>;
@@ -133,6 +151,17 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       const r = await store.changeRecord(handle, (rec: PersonRecord) => void (rec.totp = { secret }));
       if (r.kind !== "ok") throw new Error(`could not bind: ${r.kind}`);
       return secret;
+    },
+    async bindPasskey(handle: string, auth: SoftAuthenticator, name = "key") {
+      const userId = await ensureUserId(store, handle);
+      if (!userId) throw new Error("no user id");
+      const challenge = "bind-" + randomUUID();
+      const reg = await verifyRegistration(relyingParty(k.db.cfg.publicBaseUrl), auth.register(challenge), challenge);
+      if (!reg.ok) throw new Error("registration refused");
+      const r = await store.changeRecord(handle, (rec) => {
+        rec.passkeys.push({ ref: randomUUID(), credentialId: reg.credentialId, publicKey: reg.publicKey, alg: reg.alg, backupEligible: reg.backupEligible, name, addedAt: clock.now().toISOString() });
+      });
+      if (r.kind !== "ok") throw new Error(`could not bind: ${r.kind}`);
     },
     code(secret: string, offsetSteps = 0) {
       return codeFor(Buffer.from(secret, "base64url"), stepAt(clock.now().getTime()) + offsetSteps);

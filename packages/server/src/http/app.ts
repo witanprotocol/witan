@@ -23,6 +23,7 @@ import { trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { registerAssets } from "../web/assets.js";
 import { registerStepup } from "../web/stepup.js";
+import { registerWebauthn } from "../web/webauthn-routes.js";
 import { SigninAttempts } from "../accounts/signin.js";
 import type { AccountRecordStore } from "../accounts/store.js";
 import { registerNotices } from "../web/notices.js";
@@ -139,6 +140,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       registerNotices(scope, { cfg, sessions, notices });
       const attempts = new SigninAttempts(pool, clock);
       if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
+      if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted });
       registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, notices, ...(deps.accounts ? { accounts: deps.accounts } : {}), ...(deps.cimd ? { cimd: deps.cimd } : {}) });

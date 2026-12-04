@@ -17,8 +17,11 @@ import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import { lp } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
+import { bumpIntegrityAlert } from "../items/store.js";
+import type { PasskeyEntry } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
 import { advanceStep, matchTotp } from "./totp.js";
+import type { ChallengeOwner, ChallengePurpose, Verdict } from "./webauthn.js";
 import { waitAfter, type ThrottleConfig } from "./waits.js";
 
 export type Subject = { kind: "person" | "unknown"; key: string };
@@ -39,6 +42,28 @@ export type FactorOutcome<T> =
   | { kind: "refused" }
   | { kind: "unavailable" }
   | { kind: "nofactor" };
+
+/** What one passkey assertion needs the guard to do under its locks. */
+export interface AssertionAttempt<T> {
+  accounts: AccountRecordStore;
+  owner: ChallengeOwner;
+  purpose: ChallengePurpose;
+  /** SHA-256 of the challenge found in the signed client data. */
+  challengeHash: string;
+  /** The `sourceKey` of the requester's address. */
+  source: string;
+  /** The credential ID the client named (base64url); it must be one of the account's own. */
+  credentialId: string;
+  verify: (entry: PasskeyEntry, storedCounter: number) => Promise<Verdict>;
+  /** Runs on the verification's transaction; null means what it guards is gone and nothing is committed. */
+  onSuccess: (tx: PoolClient) => Promise<T | null>;
+}
+
+// Owner tables: the row an assertion's failures are counted on, and the condition for it to still be usable. Fixed text, never built from input.
+const OWNER_SQL = {
+  attempt: { table: "signin_attempts", live: "used_at is null and expires_at > $2" },
+  session: { table: "page_sessions", live: "revoked_at is null and session_kind = 'full' and created_at > $2::timestamptz - interval '24 hours' and (expires_at is null or expires_at > $2)" },
+} as const;
 
 export type Reservation = { ok: true; id: string; subject: Subject; source: string } | { ok: false };
 
@@ -213,6 +238,88 @@ export class Guard {
       await c.query("commit");
       committed = true;
       return { kind: "wrong" };
+    } finally {
+      if (!committed) await c.query("rollback").catch(() => undefined);
+      c.release();
+    }
+  }
+
+  /** Whether an assertion ceremony may start now for this owner and source (no wait in force, the source under its limit). Counts nothing. */
+  async assertionAllowed(owner: ChallengeOwner, source: string): Promise<boolean> {
+    const now = this.d.clock.now();
+    const o = OWNER_SQL[owner.kind];
+    return this.tx(async (c) => {
+      const { rows } = await c.query<{ assertion_wait_until: Date | null }>(`select assertion_wait_until from ${o.table} where id = $1 and ${o.live}`, [owner.id, now]);
+      const row = rows[0];
+      if (!row || (row.assertion_wait_until !== null && row.assertion_wait_until.getTime() > now.getTime())) return false;
+      const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
+      const expired = !src || src.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 <= now.getTime();
+      return expired || (src?.failures ?? 0) < this.d.throttle.sourceFailureLimit;
+    });
+  }
+
+  /**
+   * One passkey assertion for an account, in one transaction with the locks in the server's order (person share, record share, then the owner row and the
+   * source row for update). The challenge is used up first, whether or not the assertion then verifies; the credential must be one of this account's own
+   * whatever the client sent. A failure is counted on the owner (the page session or sign-in attempt that holds the challenge) and on the source as a
+   * wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises the content-free alert after the commit.
+   */
+  async attemptAssertion<T>(handle: string, a: AssertionAttempt<T>): Promise<FactorOutcome<T>> {
+    const now = this.d.clock.now();
+    const o = OWNER_SQL[a.owner.kind];
+    const windowMs = this.d.throttle.counterWindowSeconds * 1000;
+    const c = await this.d.pool.connect();
+    let committed = false;
+    let alert = false;
+    let outcome: FactorOutcome<T> = { kind: "wrong" };
+    try {
+      await c.query("begin");
+      await c.query("select set_config('witan.guard', '1', true)");
+      await c.query("select 1 from persons where person_handle = $1 for share", [handle]);
+      const opened = await a.accounts.openRecord(handle, { tx: c, lock: "share" });
+      if (opened.kind === "none") return { kind: "nofactor" };
+      if (opened.kind !== "ok") return { kind: "unavailable" };
+      const owner = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>(`select assertion_failures, assertion_wait_until from ${o.table} where id = $1 and ${o.live} for update`, [a.owner.id, now])).rows[0];
+      if (!owner) return { kind: "refused" };
+      await c.query("insert into source_guard (source, window_started) values ($1, $2) on conflict do nothing", [a.source, now]);
+      const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1 for update", [a.source])).rows[0];
+      if (!src) throw new Error("guard row missing");
+      const srcExpired = src.window_started.getTime() + windowMs <= now.getTime();
+      const srcFailures = srcExpired ? 0 : src.failures;
+      if ((owner.assertion_wait_until !== null && owner.assertion_wait_until.getTime() > now.getTime()) || srcFailures >= this.d.throttle.sourceFailureLimit) return { kind: "refused" };
+
+      let verified = false;
+      const used = await c.query(
+        `update webauthn_challenges set used_at = $2
+          where challenge_hash = $1 and purpose = $3 and used_at is null and expires_at > $2 and ${a.owner.kind === "session" ? "session_id" : "attempt_id"} = $4`,
+        [a.challengeHash, now, a.purpose, a.owner.id],
+      );
+      const entry = opened.record.passkeys.find((p) => p.credentialId === a.credentialId);
+      if ((used.rowCount ?? 0) === 1 && entry) {
+        await c.query("insert into passkey_state (credential_ref, person_handle) values ($1, $2) on conflict do nothing", [entry.ref, handle]);
+        const st = (await c.query<{ sign_count: string }>("select sign_count from passkey_state where credential_ref = $1 and person_handle = $2 for update", [entry.ref, handle])).rows[0];
+        const verdict = st ? await a.verify(entry, Number(st.sign_count)) : ({ kind: "failed" } as const);
+        if (verdict.kind === "regression") alert = true;
+        if (verdict.kind === "ok") {
+          await c.query("update passkey_state set sign_count = $2, flags = $3, last_used = $4 where credential_ref = $1", [entry.ref, verdict.counter, verdict.flags, now]);
+          await this.d.step?.("after_factor_verified");
+          const value = await a.onSuccess(c);
+          if (value === null) return { kind: "wrong" };
+          await c.query(`update ${o.table} set assertion_failures = 0, assertion_wait_until = null where id = $1`, [a.owner.id]);
+          verified = true;
+          outcome = { kind: "ok", value };
+        }
+      }
+      if (!verified) {
+        const n = owner.assertion_failures + 1;
+        const wait = waitAfter(n, this.d.throttle.waitsSeconds, false);
+        await c.query(`update ${o.table} set assertion_failures = $2, assertion_wait_until = $3 where id = $1`, [a.owner.id, n, new Date(now.getTime() + wait * 1000)]);
+        await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [a.source, srcFailures + 1, srcExpired, now]);
+      }
+      await c.query("commit");
+      committed = true;
+      if (alert) await bumpIntegrityAlert(this.d.pool, "passkey_counter", "", now).catch(() => undefined);
+      return outcome;
     } finally {
       if (!committed) await c.query("rollback").catch(() => undefined);
       c.release();
