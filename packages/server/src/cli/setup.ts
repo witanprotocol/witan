@@ -223,6 +223,20 @@ export function parseClientArgs(argv: string[]): ClientArgs {
   };
 }
 
+/** The numbers the server declares for sign-in throttling (REQ-SEC-062 item 1, TC-AUTH-030): printed by `witan setup --limits`. */
+export function describeLimits(cfg: Config): string[] {
+  const t = cfg.signin;
+  return [
+    "sign-in throttling (REQ-SEC-062):",
+    `  wait after the first failed password attempt on an account: ${String(t.waitsSeconds[0])} seconds`,
+    `  longest wait: ${String(t.waitsSeconds[t.waitsSeconds.length - 1])} seconds (waits: ${t.waitsSeconds.join(", ")})`,
+    `  consecutive failures after which password sign-in is disabled for the account: ${String(t.maxFailures)}`,
+    `  failed attempts from one source, across all accounts, per ${String(t.counterWindowSeconds)} seconds: ${String(t.sourceFailureLimit)}`,
+    `  trusted proxies: ${t.trustedProxies.length === 0 ? "none" : t.trustedProxies.join(", ")}`,
+    "  device token failures: not applicable, no device token is issued",
+  ];
+}
+
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const c of process.stdin) chunks.push(c as Buffer);
@@ -241,6 +255,10 @@ async function main(): Promise<void> {
     } finally {
       await pool.end();
     }
+    return;
+  }
+  if (process.argv.includes("--limits")) {
+    for (const line of describeLimits(loadConfig(process.env))) console.log(line);
     return;
   }
   const i = process.argv.indexOf("--admin");

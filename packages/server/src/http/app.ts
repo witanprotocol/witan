@@ -17,6 +17,9 @@ import { createOAuthStore } from "../oauth/refresh.js";
 import { registerToken } from "../oauth/token.js";
 import { createTokenService, type TokenService } from "../oauth/tokens.js";
 import { lazySigner, type Signer } from "../oauth/signer.js";
+import { Guard } from "../accounts/guard.js";
+import { trustedMatcher } from "../accounts/source.js";
+import type { ThrottleConfig } from "../accounts/waits.js";
 import { registerSignin } from "../web/signin.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { registerHealth } from "./health.js";
@@ -37,6 +40,8 @@ export interface AppDeps {
   cimd?: CimdDeps;
   /** The three tools. Without it /mcp serves an empty tool list (the slice 1 tests of the OAuth layer). */
   tools?: ToolDeps;
+  /** Sign-in throttle values. The server passes none (production configuration, `cfg.signin`); only the test entry point passes short values. */
+  throttle?: ThrottleConfig;
   /** A line the sign-in page shows above the form (the test build says there that it is a test build). */
   notice?: string;
   /** The operational log (REQ-CRYPT-070): one content-free line per request. Absent in most tests. */
@@ -63,7 +68,7 @@ export function isDbUnavailable(err: unknown): boolean {
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
-  const app = Fastify({ logger: false, trustProxy: true });
+  const app = Fastify({ logger: false, trustProxy: false });
   // Fail closed: an unhandled error never leaks detail; a database outage is 503.
   // One line per request: method, the route's template (never the URL, its query or its parameters; a request that matched no route is `unmatched`), the
   // status and the time. The health probe is not logged, because compose and the platform poll it every few seconds.
@@ -111,7 +116,15 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       );
     });
     void app.register(async (scope) => {
-      registerSignin(scope, { cfg, directory, sessions, ...(deps.notice ? { notice: deps.notice } : {}) });
+      const signinThrottle = deps.keys ? { cfg: deps.throttle ?? cfg.signin, keys: deps.keys } : undefined;
+      const throttle = signinThrottle
+        ? {
+            guard: new Guard({ pool, clock, keys: signinThrottle.keys, throttle: signinThrottle.cfg }),
+            keysServing: () => signinThrottle.keys.serving(),
+            isTrusted: trustedMatcher(signinThrottle.cfg.trustedProxies),
+          }
+        : undefined;
+      registerSignin(scope, { cfg, directory, sessions, ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });

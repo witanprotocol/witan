@@ -3,8 +3,10 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { SESSION_COOKIE, type Sessions } from "../auth/sessions.js";
+import { clientAddress } from "../accounts/source.js";
+import type { Guard } from "../accounts/guard.js";
 import type { Config } from "../config.js";
-import type { Directory } from "../directory/types.js";
+import type { Directory, PersonHandle } from "../directory/types.js";
 import { esc, page, sendHtml } from "./layout.js";
 
 export const CSRF_COOKIE = "__Host-witan_csrf";
@@ -64,12 +66,17 @@ export interface SigninDeps {
   cfg: Config;
   directory: Directory;
   sessions: Sessions;
+  /**
+   * The sign-in throttle (REQ-SEC-062): the guard, the key service check that comes first, and the trusted-proxy matcher. Absent only in tests of
+   * slice 1 routes that build no key service; `buildApp` always supplies it when it has keys, and the server always has keys.
+   */
+  throttle?: { guard: Guard; keysServing: () => boolean; isTrusted: (addr: string) => boolean };
   /** A line shown above the form. Only the test build sets it, to say that it is a test build. */
   notice?: string;
 }
 
 export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
-  const { cfg, directory, sessions, notice } = deps;
+  const { cfg, directory, sessions, notice, throttle } = deps;
 
   app.get("/signin", async (req, reply) => {
     const q = req.query as Record<string, unknown>;
@@ -83,10 +90,30 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const returnTo = safeReturnTo(body["return_to"], cfg.publicBaseUrl);
     const username = typeof body["username"] === "string" ? body["username"] : "";
     const password = typeof body["password"] === "string" ? body["password"] : "";
-    const handle = username && password ? await directory.authenticate(username, password) : null;
-    if (!handle) {
-      return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.", notice)));
+    const failed = () => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.", notice)));
+    let handle: PersonHandle | null;
+    if (!throttle) {
+      handle = username && password ? await directory.authenticate(username, password) : null;
+    } else {
+      // The key service is checked first, before any name is looked up: while it is not serving every request gets the one page (Cass PI3).
+      if (!throttle.keysServing()) return sendHtml(reply, 503, page("Sign in", "<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>"));
+      const account = username ? await directory.lookupAccount(username) : null;
+      const subject = throttle.guard.subjectFor(username, account?.handle ?? null);
+      const source = throttle.guard.sourceKey(clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], throttle.isTrusted));
+      const reservation = await throttle.guard.reservePassword(subject, source);
+      if (!reservation.ok) {
+        // A throttled or disabled attempt does the same work as a wrong password and is checked against nothing (REQ-SEC-062 item 5).
+        await directory.verifyPassword(null, password);
+        return failed();
+      }
+      const ok = await directory.verifyPassword(account?.passwordHash ?? null, password);
+      if (!ok || !account || account.status !== "active") return failed();
+      await throttle.guard.passwordSucceeded(reservation);
+      // Task 6 moves this after the second factor; until an account can bind one, the password ends the sign-in.
+      await throttle.guard.signinCompleted(subject);
+      handle = account.handle;
     }
+    if (!handle) return failed();
     const session = await sessions.createPageSession(handle, {});
     reply.clearCookie(CSRF_COOKIE, { path: "/", secure: true });
     reply.setCookie(SESSION_COOKIE, session.cookie, COOKIE_OPTS);

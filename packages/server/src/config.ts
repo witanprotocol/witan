@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { assertProductionWaits, DEFAULT_WAITS_SECONDS, MAX_FAILURES_LIMIT, type ThrottleConfig } from "./accounts/waits.js";
+import { trustedMatcher } from "./accounts/source.js";
 import { normaliseBaseUrl } from "./search/openai-embedder.js";
 
 export interface Config {
@@ -47,6 +49,8 @@ export interface Config {
    * as a leftover.
    */
   transition: { transactionTimeoutSeconds: number; elapsedSeconds: number };
+  /** Sign-in throttling (REQ-SEC-062). Production configuration only: the loader refuses a longest wait under an hour. */
+  signin: ThrottleConfig;
 }
 
 /** A transition bound may be at most half of the stale-wrap grace (900 s): "well under" it. */
@@ -177,5 +181,15 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   for (const [name, v] of [["WITAN_TRANSITION_TIMEOUT_SECONDS", transition.transactionTimeoutSeconds], ["WITAN_TRANSITION_ELAPSED_SECONDS", transition.elapsedSeconds]] as const) {
     if (v < 1 || v > MAX_TRANSITION_BOUND_SECONDS) throw new Error(`${name} must be between 1 and ${MAX_TRANSITION_BOUND_SECONDS}: a transition must end well inside the 900 second stale wrap grace`);
   }
-  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, accessTokenTtlSeconds, allowedOrigins, transition };
+  const waitsRaw = env["WITAN_SIGNIN_WAITS_SECONDS"];
+  const waitsSeconds = waitsRaw === undefined || waitsRaw === "" ? [...DEFAULT_WAITS_SECONDS] : waitsRaw.split(",").map((w) => (/^\d+$/.test(w.trim()) ? Number(w.trim()) : Number.NaN));
+  assertProductionWaits(waitsSeconds);
+  const maxFailures = integer(env, "WITAN_SIGNIN_MAX_FAILURES", MAX_FAILURES_LIMIT);
+  if (maxFailures < 1 || maxFailures > MAX_FAILURES_LIMIT) throw new Error(`WITAN_SIGNIN_MAX_FAILURES must be between 1 and ${MAX_FAILURES_LIMIT} (REQ-SEC-062 item 3)`);
+  const sourceFailureLimit = integer(env, "WITAN_SIGNIN_SOURCE_FAILURE_LIMIT", 200);
+  if (sourceFailureLimit < 1) throw new Error("WITAN_SIGNIN_SOURCE_FAILURE_LIMIT must be at least 1");
+  const trustedProxies = (env["WITAN_TRUSTED_PROXIES"] ?? "").split(",").map((p) => p.trim()).filter((p) => p !== "");
+  trustedMatcher(trustedProxies); // throws on an entry that is not an address or a range
+  const signin: ThrottleConfig = { waitsSeconds, maxFailures, sourceFailureLimit, counterWindowSeconds: 86_400, trustedProxies };
+  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, accessTokenTtlSeconds, allowedOrigins, transition, signin };
 }
