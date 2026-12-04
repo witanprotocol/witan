@@ -14,6 +14,30 @@ export function normaliseAddress(raw: string): string {
   return mapped?.[1] ?? a;
 }
 
+/**
+ * The key a source is counted under: an IPv6 address becomes its /64 (`2001:db8:1:2::/64`), because one host usually holds a whole /64 and can use any
+ * address in it (fix round 1, item 11, Sol 3). An IPv4 address, or text that is not an address, is returned as it is. Not used to match trusted proxies.
+ */
+export function ipv6Prefix(raw: string): string {
+  const a = normaliseAddress(raw);
+  if (isIP(a) !== 6) return a;
+  const [headText = "", tailText] = a.split("::") as [string, string | undefined];
+  const groups = (text: string): string[] => {
+    if (text === "") return [];
+    const parts = text.split(":");
+    const last = parts[parts.length - 1] ?? "";
+    if (last.includes(".")) {
+      const o = last.split(".").map(Number);
+      parts.splice(parts.length - 1, 1, (((o[0] ?? 0) << 8) | (o[1] ?? 0)).toString(16), (((o[2] ?? 0) << 8) | (o[3] ?? 0)).toString(16));
+    }
+    return parts;
+  };
+  const head = groups(headText);
+  const tail = tailText === undefined ? [] : groups(tailText);
+  const all = tailText === undefined ? head : [...head, ...Array<string>(Math.max(0, 8 - head.length - tail.length)).fill("0"), ...tail];
+  return `${all.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":")}::/64`;
+}
+
 /** A matcher for the configured trusted proxies: exact addresses and CIDR ranges. Throws on an entry that is neither. */
 export function trustedMatcher(entries: readonly string[]): (addr: string) => boolean {
   const list = new BlockList();

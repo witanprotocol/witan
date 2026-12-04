@@ -22,7 +22,11 @@ import type { PasskeyEntry } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
 import { advanceStep, matchTotp } from "./totp.js";
 import type { ChallengeOwner, ChallengePurpose, Verdict } from "./webauthn.js";
-import { waitAfter, type ThrottleConfig } from "./waits.js";
+import { ipv6Prefix } from "./source.js";
+import { DEFAULT_UNKNOWN_ROW_CAP, waitAfter, type ThrottleConfig } from "./waits.js";
+
+/** The one row that unknown names share once there are too many of them. */
+const OVERFLOW_SUBJECT = "unknown-overflow";
 
 export type Subject = { kind: "person" | "unknown"; key: string };
 
@@ -81,7 +85,7 @@ export class Guard {
   }
 
   sourceKey(address: string): string {
-    return createHmac("sha256", this.d.keys.lookupKey()).update(lp("witan/v1/signin-source")).update(lp(address)).digest("hex");
+    return createHmac("sha256", this.d.keys.lookupKey()).update(lp("witan/v1/signin-source")).update(lp(ipv6Prefix(address))).digest("hex");
   }
 
   private async tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
@@ -108,11 +112,24 @@ export class Guard {
     const now = this.d.clock.now();
     const windowEnd = (started: Date): number => started.getTime() + this.d.throttle.counterWindowSeconds * 1000;
     return this.tx(async (c) => {
-      await c.query("insert into account_guard (subject, kind, window_started) values ($1, $2, $3) on conflict do nothing", [subject.key, subject.kind, now]);
+      let key = subject.key;
+      if (subject.kind === "unknown") {
+        // An unknown name makes a row only if its source is not already over its limit (a peek without a lock: the attempt would be refused anyway), and
+        // only while there are fewer than the cap of such rows; past it, new names share one row (fix round 1, item 11, Sol 3).
+        const peek = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
+        if (peek && windowEnd(peek.window_started) > now.getTime() && peek.failures >= this.d.throttle.sourceFailureLimit) return { ok: false } as const;
+        const have = await c.query("select 1 from account_guard where subject = $1", [key]);
+        if (have.rowCount === 0) {
+          const cap = this.d.throttle.unknownRowCap ?? DEFAULT_UNKNOWN_ROW_CAP;
+          const full = await c.query("select 1 from (select 1 from account_guard where kind = 'unknown' limit $1) t offset $2", [cap, cap - 1]);
+          if ((full.rowCount ?? 0) > 0) key = OVERFLOW_SUBJECT;
+        }
+      }
+      await c.query("insert into account_guard (subject, kind, window_started) values ($1, $2, $3) on conflict do nothing", [key, subject.kind, now]);
       const acc = (
         await c.query<{ pw_failures: number; pw_wait_until: Date | null; pw_disabled: boolean; pw_longest_wait: boolean; window_started: Date }>(
           "select pw_failures, pw_wait_until, pw_disabled, pw_longest_wait, window_started from account_guard where subject = $1 for update",
-          [subject.key],
+          [key],
         )
       ).rows[0];
       if (!acc) throw new Error("guard row missing");
@@ -139,7 +156,7 @@ export class Guard {
         `update account_guard set pw_failures = $2, pw_wait_until = $3, pw_disabled = pw_disabled or $4, pw_reservation = $5, updated_at = $6,
                 window_started = case when $7 then $6 else window_started end
           where subject = $1`,
-        [subject.key, n, new Date(now.getTime() + wait * 1000), disable, id, now, subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime()],
+        [key, n, new Date(now.getTime() + wait * 1000), disable, id, now, subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime()],
       );
       await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [source, srcFailures + 1, srcExpired, now]);
       return { ok: true, id, subject, source } as const;
