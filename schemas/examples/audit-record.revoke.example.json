@@ -21,11 +21,9 @@
   ],
   "attrs": {
     "was_current": "true",
-    "private_part": "destroyed"
+    "private_part": "destroyed",
+    "reason": "key_exposed"
   },
   "counts": {},
-  "detail": {
-    "reason": "Key file copied to a laptop that was later lost."
-  },
   "mac": "c3e81a04b9d27f65e1a0c48d3b9f72e6150ad8c4e3b2f19a07d6c5e84b1f2a93"
 }

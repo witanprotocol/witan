@@ -62,7 +62,7 @@
       "additionalProperties": false
     },
     "AuditRecord": {
-      "description": "One record of the audit log, with its sealed detail opened by the export command (REQ-AUD-050). Absent optional fields are empty in the MAC input (REQ-AUD-030).",
+      "description": "One record of the audit log as exported by the setup CLI (REQ-AUD-050): its sealed detail is written sealed as detail_sealed, opened as detail when the operator asks, or as detail_error when it fails to open, or left out. Absent optional fields are empty in the MAC input (REQ-AUD-030).",
       "type": "object",
       "required": [
         "org_id",
@@ -102,7 +102,7 @@
           ]
         },
         "actor": {
-          "description": "The person handle, the operating system user, or the provider staff identifier; absent for actor_kind system (REQ-AUD-010).",
+          "description": "The person handle, the operating system user (REQ-SEC-067 item 1), or an opaque identifier of the provider staff member, never an email address or name; absent for actor_kind system (REQ-AUD-010).",
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
@@ -150,12 +150,11 @@
           "pattern": "^(?!0{32}$)[0-9a-f]{32}$"
         },
         "detail": {
-          "description": "The opened sealed detail (REQ-AUD-013). Present only when the record has one.",
+          "description": "The opened sealed detail (REQ-AUD-013), written only when the operator asks for opened details. The only detail key is request_ref; no record holds a free-text reason.",
           "type": "object",
           "minProperties": 1,
           "propertyNames": {
             "enum": [
-              "reason",
               "request_ref"
             ]
           },
@@ -164,6 +163,17 @@
             "minLength": 1,
             "maxLength": 1000
           }
+        },
+        "detail_sealed": {
+          "description": "The stored sealed detail (header, nonce, ciphertext and tag), base64url without padding (REQ-AUD-050).",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "detail_error": {
+          "description": "Written in place of the detail when it fails to open; the export also raises the integrity alert (REQ-AUD-050).",
+          "enum": [
+            "open_failed"
+          ]
         },
         "mac": {
           "$ref": "#/$defs/Mac"
@@ -190,6 +200,31 @@
           "else": {
             "required": [
               "actor"
+            ]
+          }
+        },
+        {
+          "description": "REQ-AUD-050: detail, detail_sealed and detail_error are mutually exclusive.",
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "detail",
+                  "detail_sealed"
+                ]
+              },
+              {
+                "required": [
+                  "detail",
+                  "detail_error"
+                ]
+              },
+              {
+                "required": [
+                  "detail_sealed",
+                  "detail_error"
+                ]
+              }
             ]
           }
         }
@@ -225,7 +260,7 @@
       "additionalProperties": false
     },
     "VerifyResult": {
-      "description": "Output of the verification command (REQ-AUD-040, REQ-AUD-041, REQ-AUD-045).",
+      "description": "Output of the verification command (REQ-AUD-040 to REQ-AUD-042, REQ-AUD-045).",
       "type": "object",
       "required": [
         "result",
@@ -235,7 +270,8 @@
         "result": {
           "enum": [
             "intact",
-            "broken"
+            "broken",
+            "error"
           ]
         },
         "records_checked": {
@@ -264,11 +300,19 @@
                 "unknown_epoch",
                 "mac_mismatch",
                 "head_mismatch",
-                "below_floor"
+                "floor_invalid",
+                "below_floor",
+                "kept_head_missing"
               ]
             }
           },
           "additionalProperties": false
+        },
+        "error": {
+          "description": "Why verification could not run (REQ-AUD-042).",
+          "enum": [
+            "key_service_unavailable"
+          ]
         },
         "expected_heads": {
           "description": "One entry for each kept head given to the command (REQ-AUD-045).",
@@ -279,6 +323,7 @@
               "seq",
               "epoch",
               "mac",
+              "time",
               "found"
             ],
             "properties": {
@@ -291,8 +336,15 @@
               "mac": {
                 "$ref": "#/$defs/Mac"
               },
+              "time": {
+                "$ref": "#/$defs/RecordTime"
+              },
               "found": {
                 "type": "boolean"
+              },
+              "explained_by_restore": {
+                "description": "The seq of the deployment.restore record that explains a kept head the log does not hold (REQ-AUD-045).",
+                "$ref": "#/$defs/Seq"
               }
             },
             "additionalProperties": false
@@ -302,7 +354,7 @@
       "additionalProperties": false,
       "allOf": [
         {
-          "description": "An intact chain reports its head and no failure; a broken chain reports its first failure.",
+          "description": "An intact chain reports its head and no failure; a broken chain reports its first failure; an error reports why verification could not run, and neither a head nor a failure.",
           "if": {
             "properties": {
               "result": {
@@ -315,15 +367,57 @@
               "head"
             ],
             "not": {
-              "required": [
-                "first_failure"
+              "anyOf": [
+                {
+                  "required": [
+                    "first_failure"
+                  ]
+                },
+                {
+                  "required": [
+                    "error"
+                  ]
+                }
               ]
             }
           },
           "else": {
-            "required": [
-              "first_failure"
-            ]
+            "if": {
+              "properties": {
+                "result": {
+                  "const": "broken"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "first_failure"
+              ],
+              "not": {
+                "required": [
+                  "error"
+                ]
+              }
+            },
+            "else": {
+              "required": [
+                "error"
+              ],
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "head"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "first_failure"
+                    ]
+                  }
+                ]
+              }
+            }
           }
         }
       ]
