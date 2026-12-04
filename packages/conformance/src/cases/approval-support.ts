@@ -18,10 +18,10 @@ export interface Proposed {
 }
 
 /** `brain_remember` with a target scope: a pending version written by `as` through `agent`. The title carries a unique marker. */
-export async function propose(w: World, as: string, target: string, o: { agent?: "claude" | "chatgpt" | "newbie"; marker?: string; content?: string; title?: string } = {}): Promise<Proposed> {
+export async function propose(w: World, as: string, target: string, o: { agent?: "claude" | "chatgpt" | "newbie"; marker?: string; content?: string; title?: string; sources?: unknown[] } = {}): Promise<Proposed> {
   const marker = o.marker ?? uniq("pg");
   const title = o.title ?? `Proposal ${marker}`;
-  const r = await w.call(as, o.agent ?? "claude", "brain_remember", { title, content: o.content ?? `Body ${marker}.`, target_scope_id: w.scope(target) });
+  const r = await w.call(as, o.agent ?? "claude", "brain_remember", { title, content: o.content ?? `Body ${marker}.`, target_scope_id: w.scope(target), ...(o.sources ? { sources: o.sources } : {}) });
   if (r.isError) throw new Error(`propose ${marker} as ${as}: ${r.text.slice(0, 300)}`);
   const itemId = itemIdOf(r);
   const versionId = String((await w.adapter.inspect(itemId)).fields["version_id"] ?? itemId);
