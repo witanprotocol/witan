@@ -10,7 +10,7 @@ import { grep } from "../grep.js";
 import { loadedResources } from "../forms.js";
 import { parseOtpauth, base32Encode, stepOf, totpAt } from "../totp.js";
 import type { Browser, Pg } from "../pages.js";
-import { confirmsNow, stepUpAccepted, uniq } from "./approval-support.js";
+import { confirmsNow, shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
 import type { World } from "./world.js";
 
@@ -300,6 +300,125 @@ export function factorCases(w: World): void {
       const { options } = await acc.ceremonyOptions(s.browser, "register");
       expect(Buffer.from(options.user.id as string, "base64url")).toHaveLength(32);
       expect(options.user.id).not.toBe(await w.handle("frank"));
+    });
+
+    /** frank (or another) after the correct password, before any second factor: the browser holds the half-finished sign-in. */
+    const afterPassword = async (user: string): Promise<Browser> => {
+      const r = await acc.signIn(user, { factor: "none" });
+      expect(r.askedForCode, `${user}: the password step asks for a second factor`).toBe(true);
+      return r.browser;
+    };
+
+    it("TC-AUTH-040 (a) to (c) at sign-in: flag clear, another origin, another relying party ID", async () => {
+      // REQ-SEC-074 (also at sign-in)
+      const port = Number(a.baseUrl.port || 80);
+      const bends: [string, NonNullable<Parameters<typeof acc.stepUpPasskey>[2]>][] = [
+        ["(a) user verified flag clear", { uv: false }],
+        ["(b) another port", { origin: `${a.baseUrl.protocol}//${a.baseUrl.hostname}:${port + 1}` }],
+        ["(b) another host", { origin: "http://example.test" }],
+        ["(c) another relying party ID", { rpId: "example.test" }],
+      ];
+      for (const [label, bend] of bends) {
+        const b = await afterPassword("frank");
+        const r = await acc.ceremony({ optionsBrowser: b, as: "frank", optionsPurpose: "signin", bend });
+        expect(r.refused, `${label} at sign-in is refused`).toBe(true);
+        expect(await acc.signedIn(b), `${label} at sign-in creates no session`).toBe(false);
+      }
+    });
+
+    it("TC-AUTH-040 (d) a response to a challenge already used is refused", async () => {
+      // REQ-SEC-074
+      const s = (await acc.pageSession("frank")).browser;
+      const first = await acc.stepUpPasskey(s, "frank");
+      expect(first.refused, "the first use is the control").toBe(false);
+      const { options } = await acc.ceremonyOptions(s, "stepup");
+      const assertion = acc.holder("frank").authenticator?.assert({ challenge: options.challenge, rpId: options.rpId, allowCredentials: options.allowCredentials }, {});
+      const csrf = (await s.get("/stepup")).csrf();
+      const one = await s.postJson("/webauthn/verify", { purpose: "stepup", response: assertion }, csrf);
+      expect(one.status, "a response to a fresh challenge").toBeLessThan(400);
+      await jump(11 * 60);
+      const again = await s.postJson("/webauthn/verify", { purpose: "stepup", response: assertion }, csrf);
+      expect(again.status >= 400, "the same response a second time is refused and starts no window").toBe(true);
+      expect((await confirmsNow(w, s)).published, "FRESH still holds").toBe(false);
+    });
+
+    it("TC-AUTH-040 (e) expired, another session's and the other purpose's challenges are refused", async () => {
+      // REQ-SEC-074
+      const s1 = (await acc.pageSession("frank")).browser;
+      const s2 = (await acc.pageSession("frank")).browser;
+      await jump(11 * 60);
+      const other = await acc.ceremony({ optionsBrowser: s1, verifyBrowser: s2, as: "frank", optionsPurpose: "stepup" });
+      expect(other.refused, "a challenge issued to another page session of frank's").toBe(true);
+      const crossUp = await acc.ceremony({ optionsBrowser: s1, as: "frank", optionsPurpose: "signin", verifyPurpose: "stepup" });
+      expect(crossUp.refused, "a sign-in challenge at step-up").toBe(true);
+      const half = await afterPassword("frank");
+      const crossIn = await acc.ceremony({ optionsBrowser: s1, verifyBrowser: half, as: "frank", optionsPurpose: "stepup", verifyPurpose: "signin" });
+      expect(crossIn.refused, "a step-up challenge at sign-in").toBe(true);
+      expect(await acc.signedIn(half), "and no session").toBe(false);
+      const { options } = await acc.ceremonyOptions(s1, "stepup");
+      const assertion = acc.holder("frank").authenticator?.assert({ challenge: options.challenge, rpId: options.rpId, allowCredentials: options.allowCredentials }, {});
+      await jump(6 * 60);
+      const csrf = (await s1.get("/stepup")).csrf();
+      const late = await s1.postJson("/webauthn/verify", { purpose: "stepup", response: assertion }, csrf);
+      expect(late.status >= 400, "a response to a challenge more than 5 minutes old").toBe(true);
+      expect((await confirmsNow(w, s1)).published, "none of them started a window").toBe(false);
+    });
+
+    it("TC-AUTH-040 (f) frank's passkey answering carol's challenge fails, with and without carol's allowCredentials honoured", async () => {
+      // REQ-SEC-074 item 5 (spec follow-up SF1: carol binds a passkey of her own so her list is not empty)
+      if ((acc.holder("carol").authenticator?.credentials().length ?? 0) === 0) {
+        const c = (await acc.pageSession("carol")).browser;
+        await acc.stepUpTotp(c, "carol");
+        expect((await acc.enrolPasskey(c, "carol")).status, "carol binds a passkey of her own").toBe(200);
+      }
+      const carol = (await acc.pageSession("carol")).browser;
+      for (const ignore of [false, true]) {
+        const r = await acc.ceremony({ optionsBrowser: carol, as: "frank", optionsPurpose: "stepup", bend: ignore ? { ignoreAllowCredentials: true } : {} });
+        expect(r.refused, `at step-up, allowCredentials ${ignore ? "ignored" : "honoured"}`).toBe(true);
+      }
+      const wrongPw = await acc.signIn("carol", { password: "not-the-password-0000", factor: "none" });
+      for (const ignore of [false, true]) {
+        const half = await afterPassword("carol");
+        const r = await acc.ceremony({ optionsBrowser: half, as: "frank", optionsPurpose: "signin", bend: ignore ? { ignoreAllowCredentials: true } : {} });
+        expect(r.refused, `at sign-in, allowCredentials ${ignore ? "ignored" : "honoured"}`).toBe(true);
+        expect(await acc.signedIn(half), "no session for carol or frank").toBe(false);
+        if (r.status !== 0) expect(r.text.length > 0 || r.status >= 400, `the response: ${shape(wrongPw.page)}`).toBe(true);
+      }
+      expect((await confirmsNow(w, carol)).published, "no window started in carol's session").toBe(false);
+    });
+
+    it("TC-AUTH-040 (g) an assertion by a credential frank removed is refused", async () => {
+      // REQ-SEC-074
+      const s = (await acc.pageSession("frank")).browser;
+      await acc.stepUpTotp(s, "frank");
+      const before = acc.holder("frank").authenticator?.credentials().map((c) => c.id) ?? [];
+      expect((await acc.enrolPasskey(s, "frank")).status, "frank binds a second passkey").toBe(200);
+      const added = (acc.holder("frank").authenticator?.credentials().map((c) => c.id) ?? []).find((id) => !before.includes(id));
+      expect(added, "the new credential").toBeDefined();
+      const page = await s.get("/account/factors");
+      const form = page.forms().find((f) => /remove/.test(f.action) && /passkey/i.test(f.text) && f.fields.some(([, v]) => v === added) || /remove/.test(f.action) && f.action.includes(String(added)));
+      if (form) await s.submitForm(page, form);
+      const probe = (await acc.pageSession("frank")).browser;
+      const r = await acc.stepUpPasskey(probe, "frank", { credentialId: added as string, ignoreAllowCredentials: true });
+      expect(r.refused, "the removed credential neither steps up").toBe(true);
+      expect((await confirmsNow(w, probe)).published, "nor starts a window").toBe(false);
+    });
+
+    it("TC-AUTH-040 (j) a disabled account: the correct password then the correct assertion gives the wrong-password response", async () => {
+      // REQ-SEC-074, REQ-SEC-062 (a scratch account stands in for frank so the fixture's frank stays usable)
+      const user = uniq("t40j");
+      await a.addUser({ username: user, password: pwOf(user), groups: ["G-fin"] });
+      const s = (await acc.pageSession(user)).browser;
+      await acc.enrolTotp(s, user);
+      await acc.stepUpTotp(s, user);
+      expect((await acc.enrolPasskey(s, user)).status).toBe(200);
+      const wrongPw = await acc.signIn(user, { password: "not-the-password-0000", factor: "none" });
+      await a.disableUser(user);
+      const half = await acc.signIn(user, { factor: "none" });
+      const r = half.askedForCode ? await acc.ceremony({ optionsBrowser: half.browser, as: user, optionsPurpose: "signin" }) : { refused: true, status: 0, text: "" };
+      expect(r.refused, "the assertion is refused").toBe(true);
+      expect(await acc.signedIn(half.browser), "no session").toBe(false);
+      expect(shape(half.page), "the password step answers like a wrong password").toBe(shape(wrongPw.page));
     });
   });
 }
