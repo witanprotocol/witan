@@ -210,6 +210,8 @@ export interface ServerAdapter {
    * A consent page alone is not "no code": the consent is part of the flow that issues it (TC-AUTH-042).
    */
   codeIssued(cookie: string, client: TestClient, o?: { exchange?: boolean }): Promise<{ issued: boolean; tokenStatus?: number }>;
+  /** The /authorize request of a client as a path and query, with its PKCE verifier, for a browser to follow. */
+  authorizeUrl(client: TestClient): { path: string; verifier: string };
   tokenRequest(params: Record<string, string>): Promise<Response>;
   request(path: string, init?: RequestInit): Promise<Response>;
   /**
@@ -517,6 +519,21 @@ export class HttpAdapter implements ServerAdapter {
    * GET /authorize as a signed-in person. `overrides` replaces or (with null) removes a query parameter.
    * Returns the response untouched so a case can assert on a rejection.
    */
+  /** The /authorize request of a client as a path and query, with its PKCE verifier (a browser follows it itself). */
+  authorizeUrl(client: TestClient): { path: string; verifier: string } {
+    const verifier = randomBytes(32).toString("base64url");
+    const q = new URLSearchParams({
+      response_type: "code",
+      client_id: client.clientId,
+      redirect_uri: client.redirectUri,
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+      state: "st",
+      resource: new URL("/mcp", this.opts.publicOrigin ?? this.baseUrl).href,
+    });
+    return { path: `/authorize?${q.toString()}`, verifier };
+  }
+
   async authorize(
     cookie: string,
     client: TestClient,

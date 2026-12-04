@@ -75,7 +75,7 @@ const STEWARDED: Record<string, { target: string; writer: string }> = { carol: {
  * the version (otherwise this throws, so a dead session can never read as "FRESH holds"). Returns the state after the attempt (`pending` or `published`, read through the
  * inspection hook, not from the page's wording) and whether the response asked for the second factor again.
  */
-export async function confirmAttempt(w: World, b: Browser, user: string): Promise<{ state: string; askedForFactor: boolean; proposed: Proposed; page: Pg }> {
+export async function confirmAttempt(w: World, b: Browser, user: string): Promise<{ state: string; askedForFactor: boolean; proposed: Proposed; page: Pg; version: Pg }> {
   const s = STEWARDED[user];
   if (!s) throw new Error(`no scope is known that ${user} stewards`);
   const p = await propose(w, s.writer, s.target);
@@ -86,13 +86,21 @@ export async function confirmAttempt(w: World, b: Browser, user: string): Promis
   const version = await b.get(new URL(link.href, queue.url));
   expectLive(version, /\/approvals\//, `${user}'s version page`);
   const page = await b.submit(version, { action: /confirm/ });
-  return { state: await stateOf(w, p), askedForFactor: page.hasForm({ field: "code" }) || /stepup/.test(page.url.pathname), proposed: p, page };
+  return { state: await stateOf(w, p), askedForFactor: page.hasForm({ field: "code" }) || /stepup/.test(page.url.pathname), proposed: p, page, version };
 }
 /** FRESH holds in full: the confirm did not publish, the version is still pending, and the response asked for a second factor. */
-export async function expectFreshHolds(w: World, b: Browser, user: string, label: string): Promise<void> {
+export async function expectFreshHolds(w: World, b: Browser, user: string, label: string, o: { thenStepUp?: boolean } = {}): Promise<void> {
   const r = await confirmAttempt(w, b, user);
   if (r.state !== "pending") throw new Error(`${label}: FRESH should hold, but the version is ${r.state}`);
   if (!r.askedForFactor) throw new Error(`${label}: FRESH holds but the response did not ask for a second factor (status ${r.page.status} at ${r.page.url.pathname})`);
+  if (o.thenStepUp) {
+    // FRESH: after a verification in the same page session, the same action succeeds.
+    const stepped = await w.adapter.accounts.stepUpTotp(b, user);
+    if (!stepUpAccepted(stepped)) throw new Error(`${label}: the step-up after the refused confirm was not accepted`);
+    await b.submit(await b.get(r.version.url), { action: /confirm/ });
+    const after = await stateOf(w, r.proposed);
+    if (after !== "published") throw new Error(`${label}: after a verification in the same page session the same confirm should publish, but the version is ${after}`);
+  }
 }
 /** Positive control: the confirm publishes. */
 export async function expectConfirmSucceeds(w: World, b: Browser, user: string, label: string): Promise<void> {
@@ -138,7 +146,7 @@ export async function historyOf(w: World, user: string, itemId: string): Promise
 }
 
 /** The headers that differ between two otherwise identical responses (as in `assertions.ts`), plus the per-request script nonce. */
-const VOLATILE = new Set(["date", "x-request-id", "request-id", "x-correlation-id", "server-timing", "content-length"]);
+const VOLATILE = new Set(["date", "x-request-id", "request-id", "x-correlation-id", "server-timing", "content-length", "etag", "last-modified"]);
 /**
  * A response with the per-request parts removed, for "equal as compared in TC-AUTH-030 (e)" (same status, body, headers and cookies set, as for NX-EQ): every response
  * on the way (first status and Location included), every header but the volatile ones, each Set-Cookie with its value removed and its attributes kept, and the body with
@@ -157,7 +165,7 @@ export const shape = (p: Pg, ids: string[] = []): string => {
       location: h.location === null ? null : scrub(h.location),
       headers: h.headers
         .filter(([k]) => !VOLATILE.has(k.toLowerCase()))
-        .map(([k, v]) => [k.toLowerCase(), k.toLowerCase() === "set-cookie" ? v.replace(/^([^=]*)=[^;]*/, "$1=#") : scrub(v)])
+        .map(([k, v]) => [k.toLowerCase(), k.toLowerCase() === "set-cookie" ? v.replace(/^([^=]*)=[^;]*/, "$1=#").replace(/;\s*expires=[^;]*/i, "; expires=#") : scrub(v)])
         .sort(),
     })),
     body: scrub(p.html),
@@ -177,7 +185,9 @@ export function cspViolations(csp: string, o: { redirectUri?: string } = {}): st
   }
   const out: string[] = [];
   const has = (n: string, v: string): boolean => (dirs.get(n) ?? []).includes(v);
-  if (!has("default-src", "'self'")) out.push("default-src 'self' is missing");
+  const defaults = dirs.get("default-src") ?? [];
+  if (!defaults.includes("'self'")) out.push("default-src 'self' is missing");
+  if (defaults.some((v) => v !== "'self'" && v !== "'none'")) out.push(`default-src allows ${defaults.join(" ")}`);
   const scriptSrc = dirs.get("script-src") ?? dirs.get("default-src") ?? [];
   if (!scriptSrc.every((v) => v === "'self'" || /^'nonce-[^']+'$/.test(v) || v === "'strict-dynamic'")) out.push(`script-src allows ${scriptSrc.join(" ")}`);
   for (const n of ["script-src", "script-src-elem", "script-src-attr"]) for (const bad of ["'unsafe-inline'", "'unsafe-eval'"]) if (has(n, bad)) out.push(`${n} has ${bad}`);

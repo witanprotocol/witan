@@ -208,10 +208,13 @@ export function approvalCases(w: World): void {
       });
       try {
         const p = await propose(w, "alice", "S-fin", { sources: [cite] });
-        const readsBefore = (await a.inspect(p.itemId)).stores.read_log_entries;
+        const readsProposed = (await a.inspect(p.itemId)).stores.read_log_entries;
         const carol = await session("carol");
         const v = await versionPage(carol, p.marker);
         expect(v, "carol's queue lists the version").toBeDefined();
+        // The baseline is taken after carol's own page view, which REQ-SEC-070 item 5 requires to be recorded (control: the view was logged).
+        const readsBefore = (await a.inspect(p.itemId)).stores.read_log_entries;
+        expect(readsBefore, "control: carol's page view was recorded in the read log").toBeGreaterThan(readsProposed);
         const { queue, page } = v as NonNullable<typeof v>;
         // The reference is the last path segment, or the query values when the server puts it there.
         const tokens = [new URL(page.url).pathname.split("/").filter(Boolean).pop() as string, ...new URL(page.url).searchParams.values()].filter((t) => t.length >= 8);

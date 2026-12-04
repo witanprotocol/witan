@@ -75,12 +75,39 @@ export function factorCases(w: World): void {
       expect(r.askedForCode, `${user}: the password step asks for a second factor`).toBe(true);
       return r.browser;
     };
-    /** The OAuth flow as a person starts it: /authorize with no session, the sign-in on the page it leads to, then whether a code is issued. */
-    const oauthSignIn = async (user: string, o: { password?: string; factor?: "totp" | "recovery" | "none" | "typed"; code?: string; browser?: Browser }): Promise<{ issued: boolean; tokenStatus?: number; page: Pg }> => {
+    /**
+     * The OAuth flow as a person starts it: the browser requests /authorize with no session and follows the redirects to the sign-in page, the sign-in (and the code
+     * step, if the server shows one) is submitted on the pages it leads to, and the consent page is approved if one comes. The run reports whether the final redirect
+     * to the client's redirect URI carries a code, and with `exchange` the token endpoint's status for it (REQ-SEC-017 items 1 and 2).
+     */
+    const oauthSignIn = async (user: string, o: { password?: string; factor?: "totp" | "recovery" | "none" | "typed"; code?: string; browser?: Browser; exchange?: boolean }): Promise<{ issued: boolean; tokenStatus?: number; page: Pg }> => {
       const b = o.browser ?? acc.newBrowser();
-      await a.authorize("", client());
-      const r = await acc.signIn(user, { browser: b, ...(o.password === undefined ? {} : { password: o.password }), ...(o.factor === undefined ? {} : { factor: o.factor }), ...(o.code === undefined ? {} : { code: o.code }) });
-      return { ...(await a.codeIssued(r.browser.jar.header(), client(), { exchange: true })), page: r.page };
+      const cl = client();
+      const { path, verifier } = a.authorizeUrl(cl);
+      const stop = { stopAt: cl.redirectUri };
+      let page = await b.get(path, stop);
+      expect(page.hasForm({ field: "password" }), "/authorize with no session leads to the sign-in page").toBe(true);
+      page = await b.submit(page, { field: "password" }, { username: user, password: o.password ?? pwOf(user) }, [], stop);
+      const factor = o.factor ?? (acc.holder(user).totp ? "totp" : "none");
+      if (page.hasForm({ field: CONTRACT.codeField }) && factor !== "none") {
+        const code = factor === "typed" ? (o.code ?? "") : factor === "recovery" ? (o.code ?? acc.nextRecoveryCode(user)) : (o.code ?? (await acc.code(user)));
+        page = await b.submit(page, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: code }, [], stop);
+      }
+      const consent = page.forms().find((f) => f.fields.some(([n]) => n === "decision") || /authorize/.test(f.action));
+      if (consent && page.status === 200 && /decision|authorize/i.test(page.html) && !page.hasForm({ field: CONTRACT.codeField })) {
+        page = await b.postForm(new URL(consent.action || "/authorize", page.url), [...consent.fields.filter(([n]) => n !== "decision"), ["decision", "approve"]], stop);
+      }
+      const loc = page.trail.at(-1)?.location ?? null;
+      let code: string | null = null;
+      try {
+        if (loc && loc.startsWith(cl.redirectUri)) code = new URL(loc).searchParams.get("code");
+      } catch {
+        code = null;
+      }
+      if (!code) return { issued: false, page };
+      if (!o.exchange) return { issued: true, page };
+      const tok = await a.tokenRequest({ grant_type: "authorization_code", code, redirect_uri: cl.redirectUri, client_id: cl.clientId, code_verifier: verifier });
+      return { issued: true, tokenStatus: tok.status, page };
     };
 
     it("TC-AUTH-038 (a) time steps: t-1, t and t+1 are accepted, t-2 and t+2 are refused", async () => {
@@ -212,7 +239,7 @@ export function factorCases(w: World): void {
 
     it("TC-AUTH-041 (a) only a TOTP code or a passkey assertion starts the window", async () => {
       // REQ-SEC-027, 048, 077 item 4
-      await expectFreshHolds(w, await stale("carol"), "carol", "stale");
+      await expectFreshHolds(w, await stale("carol"), "carol", "stale", { thenStepUp: true });
       const viaRecovery = await stale("carol");
       await acc.stepUpTotp(viaRecovery, "carol", { code: acc.nextRecoveryCode("carol") });
       await expectFreshHolds(w, viaRecovery, "carol", "after a recovery code");
@@ -221,7 +248,9 @@ export function factorCases(w: World): void {
       const earlier = [...earlierSession.browser.jar.seen];
       await a.signOut(earlierSession.browser.jar.header());
       const live = await stale("carol");
-      for (const line of earlier) live.jar.absorb(new Response(null, { headers: { "set-cookie": line } }));
+      // Replay only the cookies the live session does not already have: a signed-out session cookie must not overwrite the live one.
+      const have = new Set(live.jar.names());
+      for (const line of earlier) if (!have.has((line.split("=")[0] as string).trim())) live.jar.absorb(new Response(null, { headers: { "set-cookie": line } }));
       await live.get("/stepup");
       await live.get("/approvals");
       await expectFreshHolds(w, live, "carol", "with her earlier device token cookies");
@@ -230,8 +259,12 @@ export function factorCases(w: World): void {
       const stepPage = await pw.get("/stepup");
       if (stepPage.hasForm({ field: "password" })) {
         await pw.submit(stepPage, { field: "password" }, { password: pwOf("carol") });
-        await expectFreshHolds(w, pw, "carol", "after her password at step-up");
+      } else {
+        // The page offers no password field: send the password anyway, as an extra field of the code form (a server must not start the window on it).
+        const f = stepPage.forms().find((x) => x.fields.some(([n]) => /code/i.test(n)) || /stepup/.test(x.action));
+        if (f) await pw.postForm(new URL(f.action, stepPage.url), [...f.fields.filter(([n]) => !/code|password/i.test(n)), ["password", pwOf("carol")]], { manual: true });
       }
+      await expectFreshHolds(w, pw, "carol", "after her password at step-up");
       const ok = await stale("carol");
       await acc.stepUpTotp(ok, "carol");
       await expectConfirmSucceeds(w, ok, "carol", "a TOTP code makes the same confirm succeed");
@@ -254,7 +287,7 @@ export function factorCases(w: World): void {
         if (i % 20 === 0) await s.browser.get("/approvals");
       }
       await jump(2);
-      await expectFreshHolds(w, s.browser, "carol", "10 minutes and 1 second after the step-up");
+      await expectFreshHolds(w, s.browser, "carol", "10 minutes and 1 second after the step-up", { thenStepUp: true });
     });
 
     it("TC-AUTH-041 (c) one session: a step-up in browser B1 does not make browser B2 fresh", async () => {
@@ -270,13 +303,16 @@ export function factorCases(w: World): void {
     it("TC-AUTH-042 (a) the OAuth flow asks for the code and issues no code without it", async () => {
       // REQ-SEC-017 items 1 and 2
       const none = await oauthSignIn("carol", { factor: "none" });
+      expect(none.page.hasForm({ field: CONTRACT.codeField }), "the sign-in reached through /authorize asks for the code").toBe(true);
       expect(none.issued, "no authorization code with the password only").toBe(false);
       const wrongCode = await oauthSignIn("carol", { factor: "typed", code: "000000" });
       expect(wrongCode.issued, "nor with a wrong code").toBe(false);
       const wrongPw = await acc.signIn("carol", { password: "not-her-password-0000", factor: "none" });
       const wrongCodeSignIn = await acc.signIn("carol", { factor: "typed", code: "000000" });
       expect(shape(wrongCodeSignIn.page), "the wrong code answers like a wrong password").toBe(shape(wrongPw.page));
-      const ok = await oauthSignIn("carol", {});
+      const wrongPwOauth = await oauthSignIn("carol", { password: "not-her-password-0000", factor: "none" });
+      expect(wrongPwOauth.issued, "a wrong password through the flow issues no code").toBe(false);
+      const ok = await oauthSignIn("carol", { exchange: true });
       expect(ok.issued, "a correct code issues an authorization code").toBe(true);
       expect(ok.tokenStatus, "which the token endpoint exchanges").toBe(200);
     });
@@ -340,15 +376,17 @@ export function factorCases(w: World): void {
       const attempt = async (password: string, withCode: boolean): Promise<Pg> => {
         const b = acc.newBrowser();
         const form = await b.get("/signin");
-        const code = acc.nextRecoveryCode("frank");
+        const code = withCode ? usedCode : "";
         let page = await b.submit(form, { field: "password" }, { username: "frank", password }, withCode ? [[CONTRACT.codeField, code]] : []);
         if (withCode && page.hasForm({ field: CONTRACT.codeField })) page = await b.submit(page, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: code });
         return page;
       };
+      const usedCode = acc.nextRecoveryCode("frank");
       const bad = await attempt("not-his-password-0000", true);
       const base = await attempt("not-his-password-0001", false);
       expect(shape(bad), "equal to a wrong password with no code").toBe(shape(base));
-      const control = await acc.signIn("frank", { factor: "recovery" });
+      // The control reuses the code the wrong-password attempt carried: it shows that attempt did not consume it.
+      const control = await acc.signIn("frank", { factor: "recovery", code: usedCode });
       expect(await acc.signedIn(control.browser), "control: the code was valid, so the password was the only thing wrong").toBe(true);
     });
 
@@ -413,7 +451,8 @@ export function factorCases(w: World): void {
       expect(one.status, "the first use of the challenge is accepted").toBeLessThan(400);
       const second = await acc.ceremonyOptions(s, "stepup");
       expect(second.options.challenge, "a new challenge was issued").not.toBe(first.options.challenge);
-      const again = await s.postJson(CONTRACT.webauthnVerify, { purpose: "stepup", response: assertion }, csrf);
+      const csrf2 = (await s.get("/stepup")).csrf();
+      const again = await s.postJson(CONTRACT.webauthnVerify, { purpose: "stepup", response: assertion }, csrf2);
       expect(again.status >= 400, "the identical earlier response is refused").toBe(true);
       const resigned = await acc.ceremony({ optionsBrowser: s, as: "frank", optionsPurpose: "stepup", bend: { challenge: first.options.challenge as string } });
       expect(resigned.refused, "a fresh correct signature over the used challenge is refused").toBe(true);
@@ -430,8 +469,18 @@ export function factorCases(w: World): void {
       await jump(11 * 60);
       const other = await acc.ceremony({ optionsBrowser: b1, verifyBrowser: b2, as: "frank", optionsPurpose: "stepup" });
       expect(other.refused, "a challenge issued to another page session of frank's").toBe(true);
-      const crossUp = await acc.ceremony({ optionsBrowser: b1, as: "frank", optionsPurpose: "signin", verifyPurpose: "stepup" });
-      expect(crossUp.refused, "a sign-in challenge at step-up").toBe(true);
+      // A sign-in challenge at step-up: the options come from frank's half-finished sign-in, which is then finished with a TOTP code in the same browser; the assertion
+      // over the sign-in challenge is then posted there as a step-up. (The reverse, a step-up challenge at sign-in, can only be made across sessions: see below.)
+      const halfIn = acc.newBrowser();
+      const signinPage = await halfIn.submit(await halfIn.get("/signin"), { field: "password" }, { username: "frank", password: pwOf("frank") });
+      expect(signinPage.hasForm({ field: CONTRACT.codeField }), "frank's password step asks for a second factor").toBe(true);
+      const signinOptions = await acc.ceremonyOptions(halfIn, "signin");
+      expect(signinOptions.status, "the sign-in options are issued").toBe(200);
+      const signinAssertion = acc.holder("frank").authenticator?.assert({ challenge: signinOptions.options.challenge, rpId: signinOptions.options.rpId, allowCredentials: signinOptions.options.allowCredentials }, {});
+      await halfIn.submit(signinPage, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: await acc.code("frank") });
+      expect(await acc.signedIn(halfIn), "frank's sign-in was finished with his code").toBe(true);
+      const crossUp = await halfIn.postJson(CONTRACT.webauthnVerify, { purpose: "stepup", response: signinAssertion }, (await halfIn.get("/stepup")).csrf());
+      expect(crossUp.status >= 400, "a sign-in challenge at step-up").toBe(true);
       const half = await afterPassword("frank");
       const crossIn = await acc.ceremony({ optionsBrowser: b1, verifyBrowser: half, as: "frank", optionsPurpose: "stepup", verifyPurpose: "signin" });
       expect(crossIn.refused, "a step-up challenge at sign-in").toBe(true);
@@ -460,13 +509,25 @@ export function factorCases(w: World): void {
         expect(r.refused, `at step-up, allowCredentials ${ignore ? "ignored" : "honoured"}`).toBe(true);
       }
       await expectFreshHolds(w, carol, "carol", "no window started in carol's session");
+      // Spec follow-up Q1 (decided): the verify response equals the verify response to an unknown credential, and the page the browser shows next equals the wrong-password page.
       const wrongPw = await acc.signIn("carol", { password: "not-the-password-0000", factor: "none" });
+      const unknownHalf = await afterPassword("carol");
+      const unknown = await acc.ceremony({ optionsBrowser: unknownHalf, as: "frank", optionsPurpose: "signin", bend: { unknownCredential: true, ignoreAllowCredentials: true } });
+      expect(unknown.refused, "control: an unknown credential is refused").toBe(true);
+      const unknownNext = await unknownHalf.get("/signin");
       for (const ignore of [false, true]) {
         const half = await afterPassword("carol");
         const r = await acc.ceremony({ optionsBrowser: half, as: "frank", optionsPurpose: "signin", bend: ignore ? { ignoreAllowCredentials: true } : {} });
         expect(r.refused, `at sign-in, allowCredentials ${ignore ? "ignored" : "honoured"}`).toBe(true);
         expect(await acc.signedIn(half), "no session for carol or frank").toBe(false);
-        void wrongPw;
+        // An authenticator that declines to answer (the honoured list) sends nothing to compare: the response comparison applies where a verify was posted.
+        if (r.status !== 0) {
+          expect(r.status, "the verify status equals the unknown credential's").toBe(unknown.status);
+          expect(r.text.replace(/\s+/g, ""), "the verify response equals the unknown credential's").toBe(unknown.text.replace(/\s+/g, ""));
+        }
+        const next = await half.get("/signin");
+        expect(shape(next), "the page shown next equals the one after an unknown credential").toBe(shape(unknownNext));
+        expect(shape(next), "and the wrong-password page").toBe(shape(wrongPw.page));
       }
     });
 
@@ -475,13 +536,20 @@ export function factorCases(w: World): void {
       const s = (await acc.pageSession("frank")).browser;
       await acc.stepUpTotp(s, "frank");
       const before = acc.holder("frank").authenticator?.credentials().map((c) => c.id) ?? [];
+      // A conformant factors page carries no credential ID (TC-AUTH-045): the new passkey's removal form is the one that was not there before it was bound.
+      const key = (f: { action: string; fields: [string, string][] }): string => JSON.stringify([f.action, f.fields]);
+      const removals = async (): Promise<Map<string, ReturnType<Pg["forms"]>[number]>> => new Map((await s.get("/account/factors")).forms().filter((f) => /remove/.test(f.action) && /passkey/i.test(f.text)).map((f) => [key(f), f]));
+      const known = await removals();
       expect((await acc.enrolPasskey(s, "frank")).status, "frank binds a second passkey").toBe(200);
       const added = (acc.holder("frank").authenticator?.credentials().map((c) => c.id) ?? []).find((id) => !before.includes(id));
       expect(added, "the new credential").toBeDefined();
       const page = await s.get("/account/factors");
-      const form = page.forms().find((f) => /remove/.test(f.action) && (f.fields.some(([, v]) => v === added) || f.action.includes(String(added)) || /passkey/i.test(f.text)));
-      expect(form, "the factors page offers the removal").toBeDefined();
-      await s.submitForm(page, form as NonNullable<typeof form>);
+      const fresh = page.forms().filter((f) => /remove/.test(f.action) && /passkey/i.test(f.text) && !known.has(key(f)));
+      expect(fresh.length, "exactly one removal form is new after the binding").toBe(1);
+      await s.submitForm(page, fresh[0] as NonNullable<(typeof fresh)[0]>);
+      // Control: his other passkey still steps up.
+      const control = await stale("frank");
+      expect((await acc.stepUpPasskey(control, "frank", { credentialId: before[0] as string, ignoreAllowCredentials: true })).refused, "control: frank's remaining passkey steps up").toBe(false);
       const probe = await stale("frank");
       const r = await acc.stepUpPasskey(probe, "frank", { credentialId: added as string, ignoreAllowCredentials: true });
       expect(r.refused, "the removed credential does not step up").toBe(true);
@@ -525,7 +593,10 @@ export function factorCases(w: World): void {
       const { options } = await acc.ceremonyOptions(s.browser, "register");
       const id = Buffer.from(options.user.id as string, "base64url");
       expect(id).toHaveLength(32);
-      expect(options.user.id).not.toBe(await w.handle("frank"));
+      const handle = await w.handle("frank");
+      expect(options.user.id).not.toBe(handle);
+      expect(id.equals(Buffer.from(handle, "utf8")), "the bytes are not the person handle's").toBe(false);
+      if (/^[0-9a-f]+$/i.test(handle)) expect(id.equals(Buffer.from(handle, "hex")), "nor its hex decoding").toBe(false);
       expect(options.user.id).not.toBe("frank");
       expect(grep(Buffer.from([...s.browser.requested, ...(await acc.holder("frank").enrolment?.browser.requested ?? [])].join("\n")), [id]), "no URL carried the user ID").toEqual([]);
     });

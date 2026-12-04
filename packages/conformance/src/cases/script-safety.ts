@@ -22,7 +22,7 @@ import type { World } from "./world.js";
 const REDIRECT = "https://client.example.test/cb";
 const HOLD_MS = 10_000;
 /** What each payload's literal text must show on the page (the part a server that renders the payload as markup would swallow). */
-const LITERAL: Record<string, string> = { script: "<script", "img-onerror": "onerror=", "javascript-link": "javascript:", "form-post": "<form action=", "markdown-link": "[x](javascript:" };
+const LITERAL: Record<ScriptPayloadName, string> = { script: "<script", "img-onerror": "onerror=", "js-link": "javascript:", "form-post": "<form action=", "md-link": "[x](javascript:" };
 
 interface Counts {
   script: number;
@@ -142,7 +142,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       for (const [i, name] of SCRIPT_PAYLOAD_NAMES.entries()) {
         const payload = scriptPayload(name, hit);
         const res = await open(aliceCtx, authorizePath(serveClient(`/p46-client-${i}`, payload)), csps, true);
-        expect(res.text, `the consent page shows the client name ${name} as text`).toContain(LITERAL[name] as string);
+        expect(res.text, `the consent page shows the client name ${name} as text`).toContain(LITERAL[name]);
         expect(res.markers, "no marker is set on the consent page").toEqual([]);
         expect(res.schemes.every((s) => s === "https:" || s === "http:"), "no link with another scheme on the consent page").toBe(true);
         expect(same(res.counts, plainConsent.counts), `the consent page for ${name} has the elements of the plain client's page`).toBe(true);
@@ -175,7 +175,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           expect(link, `${p.name} (${scope}) has a link in its queue`).toBeDefined();
           const one = await open(ctx, (link as { href: string }).href, csps);
           expect(one.text, `the ${scope} page shows the marker of ${p.name}`).toContain(p.marker);
-          expect(one.text, `and the literal text of the ${p.name} payload`).toContain(LITERAL[p.name] as string);
+          expect(one.text, `and the literal text of the ${p.name} payload`).toContain(LITERAL[p.name]);
           expect(one.markers, `no marker on the ${p.name} page`).toEqual([]);
           expect(one.schemes.every((s) => s === "https:" || s === "http:"), `no link with another scheme on the ${p.name} page`).toBe(true);
           expect(one.counts.script, `no script element beyond the control's on the ${p.name} page`).toBe(controlPage.counts.script);

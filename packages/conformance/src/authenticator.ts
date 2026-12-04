@@ -146,6 +146,8 @@ export interface Bend {
   ignoreAllowCredentials?: boolean;
   /** Which credential answers (an ID of this authenticator); default: the first one the list allows, or the newest. */
   credentialId?: string;
+  /** The assertion names a credential ID this authenticator never made (TC-AUTH-040 (f), the response to an unknown credential). */
+  unknownCredential?: boolean;
   /** Registration only: do not honour `excludeCredentials`. */
   ignoreExclude?: boolean;
 }
@@ -242,9 +244,10 @@ export class SoftwareAuthenticator {
     const cd = clientData(bend.type ?? "webauthn.get", bend.challenge ?? o.challenge, bend.origin ?? this.origin);
     const sig = sign("sha256", Buffer.concat([authData, sha256(cd)]), cred.privateKey);
     if (bend.corruptSignature) sig[sig.length - 1] = (sig[sig.length - 1] as number) ^ 1;
+    const shownId = bend.unknownCredential ? b64u(randomBytes(32)) : cred.id;
     return {
-      id: cred.id,
-      rawId: cred.id,
+      id: shownId,
+      rawId: shownId,
       type: "public-key",
       response: { clientDataJSON: b64u(cd), authenticatorData: b64u(authData), signature: b64u(sig), userHandle: b64u(cred.userId) },
       clientExtensionResults: {},

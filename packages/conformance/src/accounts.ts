@@ -210,23 +210,23 @@ export class AccountDriver {
    * session's owner for TC-AUTH-040 (f)), and the response is posted in `verifyBrowser` (default: the same browser) as `verifyPurpose` (default: the same purpose).
    * The signature, the options and the challenge are otherwise the server's own.
    */
-  async ceremony(o: { optionsBrowser: Browser; as: string; optionsPurpose: "signin" | "stepup"; verifyBrowser?: Browser; verifyPurpose?: "signin" | "stepup"; bend?: Bend }): Promise<{ status: number; text: string; refused: boolean }> {
+  async ceremony(o: { optionsBrowser: Browser; as: string; optionsPurpose: "signin" | "stepup"; verifyBrowser?: Browser; verifyPurpose?: "signin" | "stepup"; bend?: Bend }): Promise<{ status: number; text: string; refused: boolean; optionsStatus: number }> {
     const holder = this.holder(o.as).authenticator;
     if (!holder) throw new Error(`${o.as} has no authenticator`);
     const { options, status, text } = await this.ceremonyOptions(o.optionsBrowser, o.optionsPurpose);
-    if (status !== 200) return { status, text, refused: true };
+    if (status !== 200) return { status, text, refused: true, optionsStatus: status };
     let assertion: AssertionJSON;
     try {
       assertion = holder.assert({ challenge: options.challenge, rpId: options.rpId, allowCredentials: options.allowCredentials }, o.bend ?? {});
     } catch (e) {
-      if (e instanceof NotAllowedError) return { status: 0, text: "authenticator refused", refused: true };
+      if (e instanceof NotAllowedError) return { status: 0, text: "authenticator refused", refused: true, optionsStatus: status };
       throw e;
     }
     const target = o.verifyBrowser ?? o.optionsBrowser;
     const purpose = o.verifyPurpose ?? o.optionsPurpose;
     const csrf = await this.csrfOf(target, purpose === "stepup" ? "/stepup" : "/signin");
     const r = await target.postJson(CONTRACT.webauthnVerify, { purpose, response: assertion }, csrf);
-    return { status: r.status, text: r.text, refused: r.status >= 400 };
+    return { status: r.status, text: r.text, refused: r.status >= 400, optionsStatus: status };
   }
 
   /**

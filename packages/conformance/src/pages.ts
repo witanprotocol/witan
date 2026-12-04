@@ -151,6 +151,8 @@ export interface RequestOpts {
   headers?: Record<string, string>;
   /** Do not follow redirects (default: follow GET redirects up to 8). */
   manual?: boolean;
+  /** Stop before following a redirect whose Location starts with this prefix (the OAuth client's redirect URI: the harness has no listener there). */
+  stopAt?: string;
 }
 
 export class Browser {
@@ -195,7 +197,7 @@ export class Browser {
       trail.push({ status: r.status, location: r.headers.get("location"), headers: h });
     };
     note(res);
-    for (let hops = 0; !opts.manual && hops < 8 && [301, 302, 303, 307, 308].includes(res.status) && res.headers.get("location"); hops++) {
+    for (let hops = 0; !opts.manual && hops < 8 && [301, 302, 303, 307, 308].includes(res.status) && res.headers.get("location") && !(opts.stopAt && (res.headers.get("location") as string).startsWith(opts.stopAt)); hops++) {
       url = new URL(res.headers.get("location") as string, url);
       chain.push(url);
       res = await this.once("GET", url, { headers: opts.headers ?? {} });
