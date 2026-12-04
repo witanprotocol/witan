@@ -72,6 +72,13 @@ setup_deployment() { # $1 network, $2 key file on the host, $3 public base URL
 }
 
 cleanup() {
+  # Keep the tail of each server's log before the containers go: a failure class (for example a pool timeout) is read from it afterwards.
+  if [ -n "${HARNESS_DIR:-}" ]; then
+    mkdir -p "${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}"
+    for c in "$APP" "$APP2" "$APP5" "$APP6" "$APP7"; do
+      docker logs --tail 200 "$c" >"${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}/$c.log" 2>&1 || true
+    done
+  fi
   docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$PEER" >/dev/null 2>&1 || true
   docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$NET7" "$PUBNET" >/dev/null 2>&1 || true
   [ -z "$HARNESS_DIR" ] || rm -rf "$HARNESS_DIR"
