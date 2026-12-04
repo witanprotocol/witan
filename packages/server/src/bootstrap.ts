@@ -19,6 +19,8 @@ import { LocalKeyProvider } from "./crypto/local-provider.js";
 import type { KeyProvider } from "./crypto/provider.js";
 import type { Directory } from "./directory/types.js";
 import { Guard } from "./accounts/guard.js";
+import { AccountRecordStore } from "./accounts/store.js";
+import { makeIntegrityReporter } from "./items/integrity.js";
 import type { ThrottleConfig } from "./accounts/waits.js";
 import { buildApp } from "./http/app.js";
 import type { CimdDeps } from "./oauth/cimd.js";
@@ -159,10 +161,12 @@ export async function createServer(
     alarm: (a) => log(`search: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,
   };
+  const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }) });
   const app = buildApp({
     cfg,
     pool,
     keys,
+    accounts,
     signer: lazy.signer,
     clock,
     directory,

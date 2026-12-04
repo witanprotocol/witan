@@ -17,6 +17,8 @@ import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import { lp } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
+import type { AccountRecordStore } from "./store.js";
+import { advanceStep, matchTotp } from "./totp.js";
 import { waitAfter, type ThrottleConfig } from "./waits.js";
 
 export type Subject = { kind: "person" | "unknown"; key: string };
@@ -26,7 +28,17 @@ export interface GuardDeps {
   clock: Clock;
   keys: Pick<KeyService, "lookupKey" | "serving">;
   throttle: ThrottleConfig;
+  /** Test hook, called at named points inside a verification transaction (`after_factor_verified`). Absent in the release entry point. */
+  step?: (name: "after_factor_verified") => Promise<void> | void;
 }
+
+/** The outcome of one second-factor attempt. `refused` is a wait in force or a disabled factor: nothing was checked and nothing was counted. */
+export type FactorOutcome<T> =
+  | { kind: "ok"; value: T }
+  | { kind: "wrong" }
+  | { kind: "refused" }
+  | { kind: "unavailable" }
+  | { kind: "nofactor" };
 
 export type Reservation = { ok: true; id: string; subject: Subject; source: string } | { ok: false };
 
@@ -136,5 +148,74 @@ export class Guard {
     const cutoff = new Date(this.d.clock.now().getTime() - this.d.throttle.counterWindowSeconds * 1000);
     const { rows } = await this.d.pool.query<{ n: number }>("select witan_guard_expire($1) as n", [cutoff]);
     return rows[0]?.n ?? 0;
+  }
+
+  /** Whether TOTP is disabled for the account (written by Task 14, read here and by the freshness guard). */
+  async totpDisabled(handle: string): Promise<boolean> {
+    return this.tx(async (c) => {
+      const { rows } = await c.query<{ totp_disabled: boolean }>("select totp_disabled from account_guard where subject = $1", [handle]);
+      return rows[0]?.totp_disabled ?? false;
+    });
+  }
+
+  /**
+   * One TOTP attempt for an account, in one item-store transaction with the locks taken in the server's order: the person row `for share`, the record
+   * row `for share` (opened here), then the guard row `for update` (Kai PI1, Cass PB1, PR3). Under that lock: refuse unchecked while a wait is in force or
+   * TOTP is disabled; check the code against the steps after the last accepted one; on a match advance the step in the same statement chain, run
+   * `onSuccess` (which creates the session or sets the freshness window, on this transaction) and reset the factor counter; otherwise count the
+   * failure and set the next wait. The factor counter is separate from the password counter (REQ-SEC-075 item 1). `onSuccess` returning null means
+   * the thing it guards is gone (a used attempt, a revoked session): nothing is committed and the attempt is answered like a wrong code.
+   *
+   * Seam for Task 14: at the factor cap the disable, its audit record, notice and session revocation are applied here. Until then the factor counter
+   * only grows waits; `totp_disabled` is read, never written, by this task.
+   */
+  async attemptTotp<T>(
+    handle: string,
+    code: string,
+    deps: { accounts: AccountRecordStore; onSuccess: (tx: PoolClient) => Promise<T | null> },
+  ): Promise<FactorOutcome<T>> {
+    const now = this.d.clock.now();
+    const c = await this.d.pool.connect();
+    let committed = false;
+    try {
+      await c.query("begin");
+      await c.query("select set_config('witan.guard', '1', true)");
+      await c.query("select 1 from persons where person_handle = $1 for share", [handle]);
+      const opened = await deps.accounts.openRecord(handle, { tx: c, lock: "share" });
+      if (opened.kind === "none") return { kind: "nofactor" };
+      if (opened.kind !== "ok") return { kind: "unavailable" };
+      // An account with no TOTP secret can never match, but its attempts are counted like any other so the response and the counters look the same.
+      await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'person', $2) on conflict do nothing", [handle, now]);
+      const row = (
+        await c.query<{ factor_failures: number; factor_wait_until: Date | null; totp_disabled: boolean; totp_last_step: string | null }>(
+          "select factor_failures, factor_wait_until, totp_disabled, totp_last_step from account_guard where subject = $1 for update",
+          [handle],
+        )
+      ).rows[0];
+      if (!row) throw new Error("guard row missing");
+      if (row.totp_disabled || (row.factor_wait_until !== null && row.factor_wait_until.getTime() > now.getTime())) return { kind: "refused" };
+      const last = row.totp_last_step === null ? null : Number(row.totp_last_step);
+      const step = opened.record.totp ? matchTotp(opened.record.totp.secret, code, now.getTime(), last) : null;
+      if (step !== null && (await advanceStep(c, handle, step))) {
+        await this.d.step?.("after_factor_verified");
+        const value = await deps.onSuccess(c);
+        if (value !== null) {
+          await c.query("update account_guard set factor_failures = 0, factor_wait_until = null, updated_at = $2 where subject = $1", [handle, now]);
+          await c.query("commit");
+          committed = true;
+          return { kind: "ok", value };
+        }
+        return { kind: "wrong" };
+      }
+      const n = row.factor_failures + 1;
+      const wait = waitAfter(n, this.d.throttle.waitsSeconds, false);
+      await c.query("update account_guard set factor_failures = $2, factor_wait_until = $3, updated_at = $4 where subject = $1", [handle, n, new Date(now.getTime() + wait * 1000), now]);
+      await c.query("commit");
+      committed = true;
+      return { kind: "wrong" };
+    } finally {
+      if (!committed) await c.query("rollback").catch(() => undefined);
+      c.release();
+    }
   }
 }

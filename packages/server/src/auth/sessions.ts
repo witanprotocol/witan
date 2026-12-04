@@ -9,11 +9,36 @@ export const SESSION_COOKIE = "__Host-witan_session";
 /** Absolute page session lifetime (decision #22, REQ-SEC-015). */
 export const SESSION_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
+export type FactorKind = "totp" | "passkey" | "recovery_code";
+
 export interface PageSession {
   id: string;
   handle: PersonHandle;
   createdAt: Date;
+  /** The start of the freshness window (REQ-SEC-027): set only by a verified TOTP code or passkey assertion. */
   secondFactorAt: Date | null;
+  kind: "full" | "recovery";
+  /** The factor verified when the session was established; null for a password-only session (an account with no factor then). */
+  factorKind: FactorKind | null;
+  /** Whether the verified password had at least 15 code points; recorded at sign-in, server side. */
+  passwordLongEnough: boolean;
+}
+
+/** The freshness window is absolute: 10 minutes from `second_factor_at`, never extended by activity (REQ-SEC-027 item 1). */
+export const FRESH_WINDOW_MS = 10 * 60 * 1000;
+
+export function isFresh(session: Pick<PageSession, "secondFactorAt">, now: Date): boolean {
+  if (!session.secondFactorAt) return false;
+  const age = now.getTime() - session.secondFactorAt.getTime();
+  return age >= 0 && age <= FRESH_WINDOW_MS;
+}
+
+export interface NewSessionOpts {
+  secondFactorAt?: Date;
+  factorKind?: FactorKind;
+  passwordLongEnough?: boolean;
+  kind?: "full" | "recovery";
+  expiresAt?: Date;
 }
 
 /** A pool or a transaction client. */
@@ -25,11 +50,13 @@ export interface Db {
 export type Revoker = (handle: PersonHandle, db: Db) => Promise<void>;
 
 export interface Sessions {
-  createPageSession(
-    handle: PersonHandle,
-    opts: { secondFactorAt?: Date },
-  ): Promise<PageSession & { cookie: string }>;
+  /** With `db` (a transaction client) the row is written on that transaction, so a session and the check that earned it commit together. */
+  createPageSession(handle: PersonHandle, opts: NewSessionOpts, db?: Db): Promise<PageSession & { cookie: string }>;
+  /** A full session only. The limited recovery session is never returned here (Kai PI7); only the recovery routes ask `getRecoverySession`. */
   getPageSession(cookie: string): Promise<PageSession | null>;
+  getRecoverySession(cookie: string): Promise<PageSession | null>;
+  /** Revokes the person's page sessions other than `exceptSessionId`, and runs the OAuth family revokers (REQ-SEC-016). */
+  revokeOtherSessions(handle: PersonHandle, exceptSessionId: string): Promise<void>;
   /** Revokes every page session of the person and runs every registered revoker (OAuth families, REQ-SEC-016). */
   revokeSessionsFor(handle: PersonHandle): Promise<void>;
   addRevoker(fn: Revoker): void;
@@ -39,42 +66,80 @@ const hashToken = (t: string): string => createHash("sha256").update(t).digest("
 
 export function createSessions(pool: Pool, clock: Clock): Sessions {
   const revokers: Revoker[] = [];
+  async function load(cookie: string, kind: "full" | "recovery"): Promise<PageSession | null> {
+    if (!cookie) return null;
+    const { rows } = await pool.query<{
+      id: string;
+      person_handle: string;
+      created_at: Date;
+      second_factor_at: Date | null;
+      factor_kind: FactorKind | null;
+      password_long_enough: boolean;
+      expires_at: Date | null;
+    }>(
+      `select s.id, p.person_handle, s.created_at, s.second_factor_at, s.factor_kind, s.password_long_enough, s.expires_at
+         from page_sessions s join persons p on p.id = s.person_id
+        where s.token_hash = $1 and s.revoked_at is null and s.session_kind = $2`,
+      [hashToken(cookie), kind],
+    );
+    const row = rows[0];
+    if (!row) return null;
+    const now = clock.now().getTime();
+    if (now - row.created_at.getTime() > SESSION_LIFETIME_MS) return null;
+    if (row.expires_at && row.expires_at.getTime() <= now) return null;
+    return {
+      id: row.id,
+      handle: row.person_handle as PersonHandle,
+      createdAt: row.created_at,
+      secondFactorAt: row.second_factor_at,
+      kind,
+      factorKind: row.factor_kind,
+      passwordLongEnough: row.password_long_enough,
+    };
+  }
   return {
-    async createPageSession(handle, opts) {
+    async createPageSession(handle, opts, db) {
       const cookie = randomBytes(32).toString("base64url");
-      const { rows } = await pool.query<{ id: string }>(
-        `insert into page_sessions (token_hash, person_id, created_at, second_factor_at)
-         select $1, p.id, $3, $4 from persons p where p.person_handle = $2
+      const now = clock.now();
+      const kind = opts.kind ?? "full";
+      const { rows } = await (db ?? pool).query<{ id: string }>(
+        `insert into page_sessions (token_hash, person_id, created_at, second_factor_at, session_kind, factor_kind, expires_at, password_long_enough)
+         select $1, p.id, $3, $4, $5, $6, $7, $8 from persons p where p.person_handle = $2
          returning id`,
-        [hashToken(cookie), handle, clock.now(), opts.secondFactorAt ?? null],
+        [hashToken(cookie), handle, now, opts.secondFactorAt ?? null, kind, opts.factorKind ?? null, opts.expiresAt ?? null, opts.passwordLongEnough ?? false],
       );
       const row = rows[0];
       if (!row) throw new Error("unknown person");
-      return { id: row.id, handle, createdAt: clock.now(), secondFactorAt: opts.secondFactorAt ?? null, cookie };
+      return { id: row.id, handle, createdAt: now, secondFactorAt: opts.secondFactorAt ?? null, kind, factorKind: opts.factorKind ?? null, passwordLongEnough: opts.passwordLongEnough ?? false, cookie };
     },
 
     async getPageSession(cookie) {
-      if (!cookie) return null;
-      const { rows } = await pool.query<{
-        id: string;
-        person_handle: string;
-        created_at: Date;
-        second_factor_at: Date | null;
-      }>(
-        `select s.id, p.person_handle, s.created_at, s.second_factor_at
-           from page_sessions s join persons p on p.id = s.person_id
-          where s.token_hash = $1 and s.revoked_at is null`,
-        [hashToken(cookie)],
-      );
-      const row = rows[0];
-      if (!row) return null;
-      if (clock.now().getTime() - row.created_at.getTime() > SESSION_LIFETIME_MS) return null;
-      return {
-        id: row.id,
-        handle: row.person_handle as PersonHandle,
-        createdAt: row.created_at,
-        secondFactorAt: row.second_factor_at,
-      };
+      return load(cookie, "full");
+    },
+
+    async getRecoverySession(cookie) {
+      return load(cookie, "recovery");
+    },
+
+    async revokeOtherSessions(handle, exceptSessionId) {
+      const db = await pool.connect();
+      let failed = false;
+      try {
+        await db.query("begin");
+        await db.query(
+          `update page_sessions set revoked_at = $3
+            where revoked_at is null and id <> $2 and person_id = (select id from persons where person_handle = $1)`,
+          [handle, exceptSessionId, clock.now()],
+        );
+        for (const fn of revokers) await fn(handle, db);
+        await db.query("commit");
+      } catch (e) {
+        failed = true;
+        await db.query("rollback").catch(() => undefined);
+        throw e;
+      } finally {
+        db.release(failed);
+      }
     },
 
     async revokeSessionsFor(handle) {
