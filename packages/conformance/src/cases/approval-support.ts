@@ -73,3 +73,33 @@ export async function confirmsNow(w: World, b: Browser): Promise<{ published: bo
 
 /** Whether a step-up page answer means the factor was accepted: no error status and the page no longer asks for a code. */
 export const stepUpAccepted = (pg: Pg): boolean => pg.status < 400 && !pg.hasForm({ field: "code" });
+
+/** The declassification queue of the browser's steward (REQ-SEC-037). */
+export const declassQueueOf = (b: Browser): Promise<Pg> => b.get("/declassifications");
+
+/** The declassification page of the version whose title carries `marker`; undefined when the steward's queue does not offer it. */
+export async function declassPage(b: Browser, marker: string): Promise<{ queue: Pg; page: Pg } | undefined> {
+  const queue = await declassQueueOf(b);
+  const link = queue.links().find((l) => l.text.includes(marker) || l.href.includes(marker));
+  if (!link) return undefined;
+  return { queue, page: await b.get(new URL(link.href, queue.url)) };
+}
+export async function confirmDeclass(b: Browser, marker: string): Promise<Pg> {
+  const v = await declassPage(b, marker);
+  if (!v) throw new Error(`the declassification queue does not offer ${marker}`);
+  return b.submit(v.page, { action: /confirm/ });
+}
+export async function rejectDeclass(b: Browser, marker: string): Promise<Pg> {
+  const v = await declassPage(b, marker);
+  if (!v) throw new Error(`the declassification queue does not offer ${marker}`);
+  return b.submit(v.page, { action: /reject/ });
+}
+/** Whether the steward's approval queue lists the version (its title carries `marker`). */
+export const queueLists = async (b: Browser, marker: string): Promise<boolean> => (await queueOf(b)).text.includes(marker);
+
+/** `brain_get` with the Witan extension declared for this one request (REQ-EXT-004); the history events when the server returns them (REQ-EXT-007). */
+export async function historyOf(w: World, user: string, itemId: string): Promise<{ events: { activity: string }[] | undefined; text: string }> {
+  const r = await w.callWith(await w.token(user, "claude"), "brain_get", { item_id: itemId }, {}, { extensions: { "dev.witanprotocol/witan": { revision: "0.1" } } });
+  const events = (r.structured as { item?: { provenance?: { history?: { activity: string }[] } } } | undefined)?.item?.provenance?.history;
+  return { events, text: r.text };
+}

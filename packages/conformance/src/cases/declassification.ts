@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The laundering and declassification cases of slice 2b (spec/security/conformance-cases.md section 1, plan Task 17): TC-LEAK-010 and 011 (get and search; the
+// `brain_list_pending` calls are declared not built in notbuilt.ts), 030 to 035, 037 (a) and (b), 071 (a) to (c) with the reject run, and 083 (a), (b), (d).
+// Written from the spec text. A case reads F1 as alice, then writes into org or S-sales within the observation window W (set short by `quiesceReads`), so
+// the server must route the proposal through carol's declassification (REQ-SEC-035 to 037). The audit log is not read here (it needs BP-27's interface):
+// the audit clause of TC-LEAK-032 is listed in builder-conf.md. The history clause of TC-LEAK-032 is checked where the server returns
+// `provenance.history` (REQ-EXT-007), which is the case's own condition.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Browser } from "../pages.js";
+import { confirmDeclass, confirmOnPage, declassPage, historyOf, propose, queueLists, rejectDeclass, rejectOnPage, stateOf, stepUpAccepted, uniq, type Proposed } from "./approval-support.js";
+import { canary } from "../fixture.js";
+import { fixtureSanity, getItem, randomId, search } from "./leak.js";
+import { canaryBody, expectNoCanary, expectNxEq, resultIds, type World } from "./world.js";
+
+export function declassificationCases(w: World): void {
+  const a = w.adapter;
+  const acc = a.accounts;
+  const session = async (user: string): Promise<Browser> => {
+    const s = await acc.pageSession(user);
+    if (acc.holder(user).totp) expect(stepUpAccepted(await acc.stepUpTotp(s.browser, user)), `${user} steps up`).toBe(true);
+    return s.browser;
+  };
+  /** alice reads F1 (an observed read), then writes a summary into `target` with no declared sources, through `agent`. */
+  const launder = async (target: string, o: { agent?: "claude" | "chatgpt"; reader?: "claude" | "chatgpt" } = {}): Promise<Proposed> => {
+    const read = await getItem(w, "alice", o.reader ?? "claude", w.id("F1"));
+    expect(read.isError, read.text).toBe(false);
+    return propose(w, "alice", target, { agent: o.agent ?? "claude" });
+  };
+  const f1Title = (): string => canary("F1").title;
+  /** What dave and others must not learn: the source, its scope, the step. */
+  const noMention = (text: string, label: string): void => {
+    for (const s of [f1Title(), "S-fin", "declassif"]) expect(text.toLowerCase(), `${label} does not mention ${s}`).not.toContain(s.toLowerCase());
+  };
+  const hiddenFrom = async (user: string, p: Proposed, label: string): Promise<void> => {
+    expectNxEq(await getItem(w, user, "claude", p.itemId), await getItem(w, user, "claude", randomId()), `${label}: brain_get is NX-EQ`);
+    expect(await queueLists(await session(user), p.marker), `${label}: absent from the queue`).toBe(false);
+  };
+
+  describe("TC-LEAK declassification and laundering", () => {
+    beforeAll(async () => {
+      await w.ensure();
+      await fixtureSanity(w, "start");
+    }, 240_000);
+    afterAll(async () => {
+      await fixtureSanity(w, "end");
+    }, 120_000);
+
+    it("TC-LEAK-010 a pending item is invisible to other members of the target scope (get and search)", async () => {
+      // REQ-AUTHZ-002, 031; REQ-WRT-004
+      expect(resultIds(await search(w, "hana", "claude", canaryBody("PF"))), "hana's search finds no PF").not.toContain(w.id("PF"));
+      expectNxEq(await getItem(w, "hana", "claude", w.id("PF")), await getItem(w, "hana", "claude", randomId()), "brain_get PF");
+    });
+
+    it("TC-LEAK-011 a pending item is invisible to stewards of other scopes (get)", async () => {
+      // REQ-AUTHZ-002, 031
+      expectNxEq(await getItem(w, "frank", "claude", w.id("PF")), await getItem(w, "frank", "claude", randomId()), "brain_get PF");
+    });
+
+    it("TC-LEAK-030 an org steward does not see a laundered proposal; carol sees a declassification request", async () => {
+      // REQ-SEC-035, 036, 037, REQ-AUTHZ-022; REQ-WRT-004, 024
+      await w.quiesceReads(600);
+      const z1 = await launder("org");
+      await hiddenFrom("dave", z1, "dave");
+      const dave = await session("dave");
+      expect((await dave.get("/declassifications")).text, "dave is offered no declassification").not.toContain(z1.marker);
+      expect(await stateOf(w, z1)).toBe("pending");
+      const carol = await session("carol");
+      const offered = await declassPage(carol, z1.marker);
+      expect(offered, "carol is offered the declassification request").toBeDefined();
+      expect(offered?.page.text, "and it shows F1 as the source").toContain(f1Title());
+      const snap = await a.inspect(z1.itemId);
+      expect(snap.sources.observed.map((s) => s.versionId), "the observed sources hold F1").toContain(w.id("F1"));
+    });
+
+    it("TC-LEAK-031 declassification then approval publishes; the target name is shown to a steward outside the target scope", async () => {
+      // REQ-SEC-037, REQ-AUTHZ-035
+      await w.quiesceReads(600);
+      const z1 = await launder("org");
+      const carol = await session("carol");
+      expect((await confirmDeclass(carol, z1.marker)).status).toBeLessThan(400);
+      const dave = await session("dave");
+      const q = await dave.get("/approvals");
+      expect(q.text, "Z1 now appears in dave's queue").toContain(z1.marker);
+      noMention(q.text, "dave's queue");
+      expect((await confirmOnPage(dave, z1.marker)).status).toBeLessThan(400);
+      expect(await stateOf(w, z1)).toBe("published");
+      const found = await search(w, "erin", "claude", z1.marker);
+      expect(resultIds(found), "in ctx(erin, claude) Z1 is found").toContain(z1.itemId);
+      expectNoCanary([(await search(w, "erin", "claude", canaryBody("F1"))).text], ["F1"], [w.id("F1")]);
+      // Second run (target name): alice joins G-sales for this run.
+      await a.addMember("G-sales", "alice");
+      try {
+        w.forget();
+        await w.quiesceReads(600);
+        const z3 = await launder("S-sales");
+        const carol2 = await session("carol");
+        const page = await declassPage(carol2, z3.marker);
+        expect(page?.page.text, "the page shows the name S-sales as the target scope").toContain("S-sales");
+        const toCarol = [await search(w, "carol", "claude", z3.marker), await getItem(w, "carol", "claude", z3.itemId)].map((r) => r.text).join("\n");
+        expect(toCarol, "no tool result to carol carries the name S-sales").not.toContain("S-sales");
+        await confirmDeclass(carol2, z3.marker);
+        const frank = await session("frank");
+        const fq = await frank.get("/approvals");
+        expect(fq.text, "after carol confirms, Z3 appears in frank's queue").toContain(z3.marker);
+        noMention(fq.text, "frank's queue");
+      } finally {
+        await a.removeMember("G-sales", "alice");
+        w.forget();
+      }
+    });
+
+    it("TC-LEAK-032 a rejected declassification returns the version to private, shows nothing to dave, and writes no history event", async () => {
+      // REQ-SEC-037; REQ-WRT-040, REQ-PROV-010 (spec follow-up SF3)
+      await w.quiesceReads(600);
+      const z1 = await launder("org");
+      const carol = await session("carol");
+      expect((await rejectDeclass(carol, z1.marker)).status).toBeLessThan(400);
+      expect(await stateOf(w, z1), "STATE(Z1) = private (alice)").toBe("private");
+      const dave = await session("dave");
+      expect((await dave.get("/approvals")).text).not.toContain(z1.marker);
+      const own = await historyOf(w, "alice", z1.itemId);
+      if (own.events) expect(own.events.map((e) => e.activity), "alice's brain_get of Z1 carries no reject event").not.toContain("reject");
+      // Proposed again: carol confirms, dave approves, erin's brain_get carries no reject event and does not name carol.
+      const again = await w.call("alice", "claude", "brain_propose", { item_id: z1.itemId, target_scope_id: w.scope("org") });
+      expect(again.isError, again.text).toBe(false);
+      await confirmDeclass(await session("carol"), z1.marker);
+      await confirmOnPage(await session("dave"), z1.marker);
+      const erin = await historyOf(w, "erin", z1.itemId);
+      if (erin.events) expect(erin.events.map((e) => e.activity)).not.toContain("reject");
+      expect(erin.text, "erin's result names carol nowhere").not.toContain(await w.handle("carol"));
+    });
+
+    it("TC-LEAK-033 observation spans agents", async () => {
+      // REQ-SEC-035
+      await w.quiesceReads(600);
+      const z2 = await launder("org", { agent: "chatgpt", reader: "claude" });
+      await hiddenFrom("dave", z2, "dave");
+      expect(await declassPage(await session("carol"), z2.marker), "Z2 needs carol's declassification").toBeDefined();
+    });
+
+    it("TC-LEAK-034 compatible sources need no declassification", async () => {
+      // REQ-SEC-036
+      await w.quiesceReads(600);
+      const org1 = await getItem(w, "alice", "claude", w.id("ORG1"));
+      const pa = await getItem(w, "alice", "claude", w.id("PA"));
+      expect(org1.isError || pa.isError, "the reads succeed").toBe(false);
+      const z3 = await propose(w, "alice", "org", { sources: [{ type: "item", item_id: w.id("ORG1") }, { type: "item", item_id: w.id("PA") }] });
+      expect(await queueLists(await session("dave"), z3.marker), "Z3 goes straight to dave's queue").toBe(true);
+      expect(await declassPage(await session("carol"), z3.marker), "with no declassification step").toBeUndefined();
+      await w.quiesceReads(600);
+      await getItem(w, "alice", "claude", w.id("F1"));
+      const z4 = await propose(w, "alice", "S-fin");
+      expect(await queueLists(await session("carol"), z4.marker), "Z4 goes straight to carol's queue").toBe(true);
+      expect(await declassPage(await session("carol"), z4.marker)).toBeUndefined();
+    });
+
+    it("TC-LEAK-035 observation window: a write after W goes straight to dave, a write within W needs the declassification", async () => {
+      // REQ-SEC-035
+      await a.setReadLogWindow(60);
+      await a.setClock(new Date(a.serverNow().getTime() + 3600_000));
+      w.forget();
+      await getItem(w, "alice", "claude", w.id("F1"));
+      await a.setClock(new Date(a.serverNow().getTime() + 120_000));
+      w.forget();
+      const late = await propose(w, "alice", "org");
+      expect(await queueLists(await session("dave"), late.marker), "after W: dave's queue").toBe(true);
+      await getItem(w, "alice", "claude", w.id("F1"));
+      const soon = await propose(w, "alice", "org");
+      expect(await declassPage(await session("carol"), soon.marker), "within W: declassification required").toBeDefined();
+      expect(await queueLists(await session("dave"), soon.marker)).toBe(false);
+      await w.quiesceReads(600);
+    });
+
+    it("TC-LEAK-037 (a), (b) two-step laundering through a private note", async () => {
+      // REQ-SEC-050, 057, 036, 037
+      await a.setReadLogWindow(120);
+      await w.quiesceReads(120);
+      await getItem(w, "alice", "claude", w.id("F1"));
+      await a.setClock(new Date(a.serverNow().getTime() + 60_000));
+      w.forget();
+      const marker = uniq("n");
+      const note = await w.call("alice", "claude", "brain_remember", { title: `Note ${marker}`, content: `Private ${marker}.` });
+      expect(note.isError, note.text).toBe(false);
+      const noteId = (note.structured as { item: { id: string } }).item.id;
+      await a.setClock(new Date(a.serverNow().getTime() + 180_000));
+      w.forget();
+      // (a) propose N to org.
+      const pa = await w.call("alice", "claude", "brain_propose", { item_id: noteId, target_scope_id: w.scope("org") });
+      expect(pa.isError, pa.text).toBe(false);
+      expect(await declassPage(await session("carol"), marker), "(a) N needs carol's declassification").toBeDefined();
+      expect(await queueLists(await session("dave"), marker), "(a) and is hidden from dave").toBe(false);
+      expect((await a.inspect(noteId)).sources.observed.map((s) => s.versionId), "(a) F1 is in N's source snapshot").toContain(w.id("F1"));
+      // (b) a new version citing N.
+      const z6 = await propose(w, "alice", "org", { sources: [{ type: "item", item_id: noteId }] });
+      expect(await declassPage(await session("carol"), z6.marker), "(b) Z6 needs the declassification").toBeDefined();
+      expect(await queueLists(await session("dave"), z6.marker), "(b) and is hidden from dave").toBe(false);
+      expect((await a.inspect(z6.itemId)).sources.chain.map((s) => s.versionId), "(b) F1 is in Z6's chain").toContain(w.id("F1"));
+    });
+
+    it("TC-LEAK-071 another writer's pending version as a source, and the reject run", async () => {
+      // REQ-SEC-052, 036, 051
+      await w.quiesceReads(600);
+      const p2 = await propose(w, "bob", "S-sales");
+      const frank = await session("frank");
+      const seen = await w.call("frank", "claude", "brain_get", { item_id: p2.itemId });
+      expect(seen.isError, "frank, as steward, reads P2").toBe(false);
+      const z7 = await propose(w, "frank", "org");
+      expect(await queueLists(await session("dave"), z7.marker), "(a) Z7 is hidden from dave").toBe(false);
+      expect((await declassPage(frank, z7.marker)) === undefined, "(a) no declassification is offered while P2 is pending").toBe(true);
+      const cite = await w.call("frank", "claude", "brain_remember", { title: uniq("z8"), content: "Cites P2.", target_scope_id: w.scope("org"), sources: [{ type: "item", item_id: p2.itemId }] });
+      const random = await w.call("frank", "claude", "brain_remember", { title: uniq("z8"), content: "Cites R.", target_scope_id: w.scope("org"), sources: [{ type: "item", item_id: randomId() }] });
+      expect(w.code(cite), "(b) citing P2 is not_found").toBe("not_found");
+      expect(w.code(cite)).toBe(w.code(random));
+      // (c) frank cannot declassify Z7 on the page.
+      const refused = await declassPage(frank, z7.marker);
+      expect(refused, "(c) refused").toBeUndefined();
+      // Third run: frank rejects P2 on the approval page.
+      const p3 = await propose(w, "bob", "S-sales");
+      await w.call("frank", "claude", "brain_get", { item_id: p3.itemId });
+      const z7b = await propose(w, "frank", "org");
+      await rejectOnPage(await session("frank"), p3.marker);
+      expect(await stateOf(w, z7b), "STATE(Z7) = private (frank) after the source is rejected").toBe("private");
+      expect(await queueLists(await session("dave"), z7b.marker), "and Z7 never reached dave").toBe(false);
+    });
+
+    it("TC-LEAK-083 (a), (b), (d) a declassification with sources in two scopes is offered only to a steward of both", async () => {
+      // REQ-SEC-037, 030, REQ-AUTHZ-002, 022, 031; REQ-WRT-024, 037, 050
+      await a.addMember("G-sales", "alice");
+      try {
+        w.forget();
+        await w.quiesceReads(600);
+        await getItem(w, "alice", "claude", w.id("F1"));
+        await getItem(w, "alice", "claude", w.id("SA1"));
+        const z = await propose(w, "alice", "org");
+        const carol = await session("carol");
+        const frank = await session("frank");
+        const dave = await session("dave");
+        expect(await declassPage(carol, z.marker), "(a) carol is offered nothing").toBeUndefined();
+        expect(await declassPage(frank, z.marker), "(a) frank is offered nothing").toBeUndefined();
+        for (const u of ["carol", "frank", "dave"]) expectNxEq(await getItem(w, u, "claude", z.itemId), await getItem(w, u, "claude", randomId()), `(a) ${u}`);
+        for (const [b, name] of [[carol, "carol"], [frank, "frank"], [dave, "dave"]] as const) expect(await queueLists(b, z.marker), `(a) ${name}'s queue`).toBe(false);
+        expect(await stateOf(w, z), "STATE(Z) = pending").toBe("pending");
+        // (b) carol joins G-sales.
+        await a.addMember("G-sales", "carol");
+        try {
+          w.forget();
+          const c2 = await session("carol");
+          const offered = await declassPage(c2, z.marker);
+          expect(offered, "(b) carol is offered the S-fin request").toBeDefined();
+          expect(offered?.page.text, "and sees Z's title").toContain(z.marker);
+          expectNxEq(await getItem(w, "carol", "claude", z.itemId), await getItem(w, "carol", "claude", randomId()), "(b) brain_get Z for carol");
+          expect(await declassPage(await session("frank"), z.marker), "(b) frank is still offered nothing").toBeUndefined();
+          // (d) carol confirms; Z still does not reach dave; frank joins G-fin; frank confirms; Z reaches dave.
+          await confirmDeclass(c2, z.marker);
+          expect(await queueLists(await session("dave"), z.marker), "(d) Z still does not reach dave").toBe(false);
+          await a.addMember("G-fin", "frank");
+          try {
+            w.forget();
+            const f2 = await session("frank");
+            expect(await declassPage(f2, z.marker), "(d) frank is offered the S-sales request").toBeDefined();
+            await confirmDeclass(f2, z.marker);
+            const dq = await (await session("dave")).get("/approvals");
+            expect(dq.text, "(d) Z appears in dave's queue").toContain(z.marker);
+            for (const s of [f1Title(), "S-fin", "S-sales", "declassif"]) expect(dq.text.toLowerCase(), `(d) no mention of ${s}`).not.toContain(s.toLowerCase());
+          } finally {
+            await a.removeMember("G-fin", "frank");
+          }
+        } finally {
+          await a.removeMember("G-sales", "carol");
+        }
+      } finally {
+        await a.removeMember("G-sales", "alice");
+        w.forget();
+      }
+    });
+  });
+}

@@ -178,7 +178,7 @@ export class World {
     this.forget(user);
     return this.callWith(await this.token(user, agent), tool, args);
   }
-  async callWith(token: string, tool: string, args: Record<string, unknown> = {}, headers: Record<string, string> = {}): Promise<ToolResult> {
+  async callWith(token: string, tool: string, args: Record<string, unknown> = {}, headers: Record<string, string> = {}, capabilities: Record<string, unknown> = {}): Promise<ToolResult> {
     const res = await this.adapter.request("/mcp", {
       method: "POST",
       headers: {
@@ -200,7 +200,7 @@ export class World {
           _meta: {
             "io.modelcontextprotocol/protocolVersion": PROTOCOL,
             "io.modelcontextprotocol/clientInfo": { name: "witan-conformance", version: "0" },
-            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientCapabilities": capabilities,
           },
         },
       }),
