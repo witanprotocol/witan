@@ -10,7 +10,7 @@ import type { Clock } from "./clock.js";
 import { loadConfig, type Config } from "./config.js";
 import { StartupRefusal, refuseDebugOptions, unlockKeys, type KeyService } from "./crypto/key-service.js";
 import { runItemMigrations, runKeyringMigrations } from "./db/migrate.js";
-import { createPool, createTransitionPool } from "./db/pool.js";
+import { createPool, createTransitionPool, serverSupportsTransactionTimeout } from "./db/pool.js";
 import { indexerConfig, provisionAppRole, provisionIndexerRoles, runtimeConfig } from "./db/roles.js";
 import { createKeyringStore } from "./keyring/store.js";
 import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
@@ -156,7 +156,11 @@ export async function createServer(
   const directory = new BuiltinDirectory(pool);
   const health = { embedder: async () => (embedder.healthy ? embedder.healthy() : true), projection: async () => (projection ? projection.healthy() : false) };
   // The transition connection is the app role's, on its own pool (REQ-CRYPT-032): a version changes state only through it, under row-level security.
-  const transitionPool = createTransitionPool(runtime);
+  const serverTimeout = await serverSupportsTransactionTimeout(cfg.databaseUrl);
+  if (!serverTimeout) {
+    extra.log?.("transitions: this PostgreSQL is older than 17 and has no transaction_timeout; only the elapsed-time check bounds a version transition, so a stalled one holds its row lock until the statement and idle limits end it");
+  }
+  const transitionPool = createTransitionPool(runtime, { serverTimeout });
   const tools: ToolDeps = {
     transition: { pool: transitionPool, bounds: cfg.transition, ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
     context: {
