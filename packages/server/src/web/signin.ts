@@ -252,7 +252,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     // The account's enabled state is read again here: a disabled account never gets a session from an attempt made while it was enabled (Kai PN6).
     let facts;
     try {
-      facts = await directory.facts(attempt.handle as PersonHandle);
+      facts = await directory.facts(attempt.handle);
     } catch (e) {
       deps.log?.(`sign-in code step: directory unavailable: ${failureClass(e)}`);
       return sendHtml(reply, 503, unavailablePage());
@@ -262,7 +262,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       accounts,
       onSuccess: async (tx) => {
         if (!(await attempts.consume(tx, attempt.id))) return null;
-        return sessions.createPageSession(attempt.handle as PersonHandle, { secondFactorAt: clock.now(), factorKind: "totp", passwordLongEnough: attempt.passwordLongEnough }, tx);
+        return sessions.createPageSession(attempt.handle, { secondFactorAt: clock.now(), factorKind: "totp", passwordLongEnough: attempt.passwordLongEnough }, tx);
       },
     });
     if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());

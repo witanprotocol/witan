@@ -15,7 +15,7 @@ import { createSessions, type Sessions } from "../../src/auth/sessions.js";
 import type { Clock } from "../../src/clock.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.js";
-import type { Directory } from "../../src/directory/types.js";
+import type { Directory, PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
@@ -106,9 +106,9 @@ export interface FactorWorld {
   /** Runs inside each password verification, to hold it. */
   verifyHook: { current: ((password: string) => Promise<void>) | undefined };
   boot(over?: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void }): Promise<void>;
-  mkUser(name: string, opts?: { admin?: boolean; status?: string }): Promise<string>;
-  bindTotp(handle: string): Promise<string>;
-  bindPasskey(handle: string, auth: SoftAuthenticator, name?: string): Promise<void>;
+  mkUser(name: string, opts?: { admin?: boolean; status?: string }): Promise<PersonHandle>;
+  bindTotp(handle: PersonHandle): Promise<string>;
+  bindPasskey(handle: PersonHandle, auth: SoftAuthenticator, name?: string): Promise<void>;
   code(secret: string, offsetSteps?: number): string;
   browser(address?: string): Browser;
   guardRow(handle: string): Promise<Record<string, unknown> | undefined>;
@@ -169,13 +169,13 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       ]);
       return h;
     },
-    async bindTotp(handle: string) {
+    async bindTotp(handle: PersonHandle) {
       const secret = newSecret();
       const r = await store.changeRecord(handle, (rec: PersonRecord) => void (rec.totp = { secret }));
       if (r.kind !== "ok") throw new Error(`could not bind: ${r.kind}`);
       return secret;
     },
-    async bindPasskey(handle: string, auth: SoftAuthenticator, name = "key") {
+    async bindPasskey(handle: PersonHandle, auth: SoftAuthenticator, name = "key") {
       const userId = await ensureUserId(store, handle);
       if (!userId) throw new Error("no user id");
       const challenge = "bind-" + randomUUID();

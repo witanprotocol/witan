@@ -311,6 +311,36 @@ describe("passkeys", () => {
     });
   });
 
+  describe("the shape of the verify body is checked before any lock (fix round 1, item 13, Rex I7)", () => {
+    const good = (auth: SoftAuthenticator, challenge: string) => auth.assert(challenge, { counter: 0 }) as unknown as Record<string, unknown>;
+    const bad: [string, (r: Record<string, unknown>) => unknown][] = [
+      ["no response part", (r) => ({ id: r["id"] })],
+      ["a response part that is not an object", (r) => ({ ...r, response: "text" })],
+      ["a signature that is not a string", (r) => ({ ...r, response: { ...(r["response"] as object), signature: 7 } })],
+      ["a type other than public-key", (r) => ({ ...r, type: "password" })],
+      ["a raw id that is not text", (r) => ({ ...r, rawId: { a: 1 } })],
+      ["an id of absurd length", (r) => ({ ...r, id: "A".repeat(5000) })],
+      ["client data of absurd length", (r) => ({ ...r, response: { ...(r["response"] as object), clientDataJSON: "A".repeat(20000) } })],
+      ["extension results that are not an object", (r) => ({ ...r, clientExtensionResults: "x" })],
+    ];
+    it.each(bad)("%s: 400, nothing counted on the account, the owner or the source, and the attempt is still usable", async (_name, mutate) => {
+      await w.boot({ throttle: BASE_THROTTLE });
+      const { h, auth, b } = await atCodePage("shape");
+      const o = await options(b, "signin");
+      const sourceFailures = async () => Number((await w.k.db.pool.query<{ n: string }>("select coalesce(sum(failures), 0) as n from source_guard")).rows[0]?.n);
+      const before = await sourceFailures();
+      const res = await verify(b, "signin", mutate(good(auth, o.challenge)));
+      expect([res.statusCode, res.json()]).toEqual([400, { error: "bad_request" }]);
+      const row = await w.guardRow(h);
+      expect(Number(row?.["assertion_failures"] ?? 0)).toBe(0);
+      expect(row?.["assertion_wait_until"] ?? null).toBeNull();
+      expect(await sourceFailures()).toBe(before);
+      // The same attempt, and the same challenge, still sign in.
+      expect((await verify(b, "signin", good(auth, o.challenge))).statusCode).toBe(200);
+      await w.boot({ throttle: NO_WAIT });
+    });
+  });
+
   describe("options rows and the failure count across attempts (fix round 1, item 12, Sol I5, I6)", () => {
     it("a second options call replaces the first: one live challenge per owner, and the old one is refused", async () => {
       await w.boot({ throttle: NO_WAIT });

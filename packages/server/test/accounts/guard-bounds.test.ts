@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Guard } from "../../src/accounts/guard.js";
 import { ipv6Prefix, normaliseAddress } from "../../src/accounts/source.js";
+import type { PersonHandle } from "../../src/directory/types.js";
 import type { ThrottleConfig } from "../../src/accounts/waits.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
 
@@ -73,7 +74,7 @@ describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () 
   it("a person's row is never capped", async () => {
     const g = guardWith({ unknownRowCap: 1 });
     for (let i = 0; i < 4; i++) await g.reservePassword(g.subjectFor(`x${i}`, null), g.sourceKey(`10.6.0.${i}`));
-    const h = "ph_capcheck";
+    const h = "ph_capcheck" as PersonHandle;
     await k.db.pool.query("insert into persons (person_handle) values ($1)", [h]);
     const r = await g.reservePassword(g.subjectFor("someone", h), g.sourceKey("10.6.1.1"));
     expect(r.ok).toBe(true);

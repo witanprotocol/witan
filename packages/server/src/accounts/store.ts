@@ -15,6 +15,7 @@
 // No rollback or deletion detection in 2b: a database writer who puts back an earlier sealed copy of the record, or deletes the row, is not detected
 // (residual risk R16, section 1.3 item 10, OI-28 option B). The `generation` that the plaintext and the row both carry is what the 2c floor will
 // compare in the keyring; until then it only detects a half-copied record.
+import type { PersonHandle } from "../directory/types.js";
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import { CryptoError, open, seal } from "../crypto/aead.js";
@@ -43,7 +44,7 @@ export interface AccountRecordDeps {
 }
 
 const recordKeyId = (v: number): string => `person-record_${v}`;
-const recordAad = (orgId: string, handle: string, personKeyVersion: number): Buffer =>
+const recordAad = (orgId: string, handle: PersonHandle, personKeyVersion: number): Buffer =>
   aad("person_record", { org_id: orgId, person_handle: handle, field: "account", person_key_version: personKeyVersion });
 
 interface RecordRow {
@@ -62,7 +63,7 @@ export class AccountRecordStore {
   constructor(private readonly d: AccountRecordDeps) {}
 
   /** Raises the integrity alert at most once per instance, per record and per hour (REQ-CRYPT-111 item 5). */
-  private async alert(handle: string, reason: IntegrityReason): Promise<void> {
+  private async alert(handle: PersonHandle, reason: IntegrityReason): Promise<void> {
     const hour = Math.floor(this.d.clock.now().getTime() / 3_600_000);
     for (const [h, at] of this.reported) if (at < hour) this.reported.delete(h);
     if (this.reported.get(handle) === hour) return;
@@ -72,7 +73,7 @@ export class AccountRecordStore {
   }
 
   /** Opens the sealed value of one row. Throws `Away` for an outage; a record that does not open comes back as a reason (the caller alerts). */
-  private async openRow(handle: string, row: RecordRow): Promise<{ record: PersonRecord } | { reason: IntegrityReason }> {
+  private async openRow(handle: PersonHandle, row: RecordRow): Promise<{ record: PersonRecord } | { reason: IntegrityReason }> {
     let personKey;
     try {
       if (!this.d.keys.serving()) throw new Away();
@@ -110,7 +111,7 @@ export class AccountRecordStore {
     return e;
   }
 
-  private async lockedRow(tx: PoolClient, handle: string, lock: "none" | "share" | "update"): Promise<RecordRow | null> {
+  private async lockedRow(tx: PoolClient, handle: PersonHandle, lock: "none" | "share" | "update"): Promise<RecordRow | null> {
     await tx.query("select set_config('witan.account', $1, true)", [handle]);
     const suffix = lock === "none" ? "" : lock === "share" ? " for share" : " for update";
     const { rows } = await tx.query<RecordRow>(`select person_key_version, generation, sealed from account_records where person_handle = $1${suffix}`, [handle]);
@@ -121,7 +122,7 @@ export class AccountRecordStore {
    * Opens the record of one account. With `tx` it runs on the caller's transaction (the sign-in second step and step-up pass one, with the row
    * `for share`, so a removal that holds it `for update` is serialised against the verification, Cass PB1); without, it uses its own short one.
    */
-  async openRecord(handle: string, opts: { tx?: PoolClient; lock?: "none" | "share" | "update" } = {}): Promise<OpenOutcome> {
+  async openRecord(handle: PersonHandle, opts: { tx?: PoolClient; lock?: "none" | "share" | "update" } = {}): Promise<OpenOutcome> {
     const lock = opts.lock ?? "none";
     const own = opts.tx === undefined ? await this.d.pool.connect() : null;
     const tx = (opts.tx ?? own) as PoolClient;
@@ -150,7 +151,7 @@ export class AccountRecordStore {
    * place and the transaction, so the caller's own writes (audit record, notice, session revocation) commit or roll back with the change; a throw
    * rolls everything back. A record that does not yet exist is created from an empty one: that is a first binding (no row means no factors).
    */
-  async changeRecord<T>(handle: string, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T): Promise<ChangeOutcome<T>> {
+  async changeRecord<T>(handle: PersonHandle, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T): Promise<ChangeOutcome<T>> {
     let pk;
     try {
       if (!this.d.keys.serving()) return { kind: "unavailable" };

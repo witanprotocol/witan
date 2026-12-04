@@ -5,13 +5,12 @@
 // one answer `{"error":"failed"}`, whatever was wrong, and binds nothing.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { clientAddress } from "../accounts/source.js";
 import type { Guard } from "../accounts/guard.js";
 import type { Notices } from "../accounts/notices.js";
 import { ATTEMPT_COOKIE, type SigninAttempts } from "../accounts/signin.js";
 import type { AccountRecordStore } from "../accounts/store.js";
-import { authenticationOptions, challengeHash, challengeOf, issueChallenge, relyingParty, verifyAssertion, type ChallengeOwner } from "../accounts/webauthn.js";
+import { assertionShapeOk, authenticationOptions, challengeHash, challengeOf, issueChallenge, relyingParty, verifyAssertion, type ChallengeOwner } from "../accounts/webauthn.js";
 import { SESSION_COOKIE, type Sessions } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
@@ -36,7 +35,7 @@ export interface WebauthnDeps {
 }
 
 /** Who the ceremony is for: the sign-in attempt after a correct password, or the signed-in page session. */
-type Subject = { owner: ChallengeOwner; handle: string; purpose: "signin" | "stepup"; attemptPasswordLong?: boolean; attemptReturnTo?: string };
+type Subject = { owner: ChallengeOwner; handle: PersonHandle; purpose: "signin" | "stepup"; attemptPasswordLong?: boolean; attemptReturnTo?: string };
 
 const failed = (reply: FastifyReply): FastifyReply => reply.code(401).header("cache-control", "no-store").send({ error: "failed" });
 /**
@@ -86,11 +85,13 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     if (!csrfHeaderOk(req)) return json(reply, 403, { error: "forbidden" });
     const body = (req.body ?? {}) as Record<string, unknown>;
     const who = await subjectOf(req, body["purpose"]);
-    const response = body["response"] as AuthenticationResponseJSON | undefined;
-    if (!who || typeof response !== "object" || response === null || typeof response.id !== "string") return refusal(deps, reply, body["purpose"], who);
+    if (!who) return refusal(deps, reply, body["purpose"], who);
+    // A body that is not an assertion at all is a client error, answered before any lock and counted nowhere (it is not a failed assertion).
+    const response = body["response"];
+    if (!assertionShapeOk(response)) return json(reply, 400, { error: "bad_request" });
     // A disabled account's valid assertion gets the answer of a wrong password.
     try {
-      if (who.purpose === "signin" && (await directory.facts(who.handle as PersonHandle)).status !== "active") return refusal(deps, reply, who.purpose, who);
+      if (who.purpose === "signin" && (await directory.facts(who.handle)).status !== "active") return refusal(deps, reply, who.purpose, who);
     } catch (e) {
       deps.log?.(`passkey sign-in: directory unavailable: ${failureClass(e)}`);
       return json(reply, 503, { error: "unavailable" });
@@ -108,7 +109,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
       onSuccess: async (tx) => {
         if (who.purpose === "stepup") return (await openWindow(tx, who.owner.id, now)) ? { next: safeReturnTo(body["return_to"], cfg.publicBaseUrl) } : null;
         if (!(await attempts.consume(tx, who.owner.id))) return null;
-        const session = await sessions.createPageSession(who.handle as PersonHandle, { secondFactorAt: now, factorKind: "passkey", passwordLongEnough: who.attemptPasswordLong === true }, tx);
+        const session = await sessions.createPageSession(who.handle, { secondFactorAt: now, factorKind: "passkey", passwordLongEnough: who.attemptPasswordLong === true }, tx);
         return { session, next: who.attemptReturnTo ?? "/" };
       },
     });

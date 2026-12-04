@@ -10,6 +10,7 @@ import { aad } from "../../src/crypto/encoding.js";
 import { KeyServiceUnavailable, personRecordKey } from "../../src/crypto/key-service.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { newPersonHandle } from "../../src/directory/builtin.js";
+import type { PersonHandle } from "../../src/directory/types.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { personKeyFor } from "../../src/items/sealing.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
@@ -37,7 +38,7 @@ describe("the sealed person record", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  async function newPerson(): Promise<string> {
+  async function newPerson(): Promise<PersonHandle> {
     const h = newPersonHandle();
     await k.db.pool.query("insert into persons (person_handle) values ($1)", [h]);
     return h;
@@ -45,8 +46,8 @@ describe("the sealed person record", () => {
   const passkey = (ref: string, over: Partial<PersonRecord["passkeys"][number]> = {}) => ({
     ref, credentialId: `${CANARY_ID}-${ref}`, publicKey: "cHVibGljLWtleQ", alg: -7, backupEligible: false, name: "laptop", addedAt: "2026-12-05T10:00:00.000Z", ...over,
   });
-  const add = (h: string, ref: string) => store.changeRecord(h, (r) => void r.passkeys.push(passkey(ref)));
-  const refs = async (h: string) => {
+  const add = (h: PersonHandle, ref: string) => store.changeRecord(h, (r) => void r.passkeys.push(passkey(ref)));
+  const refs = async (h: PersonHandle) => {
     const o = await store.openRecord(h);
     return o.kind === "ok" ? o.record.passkeys.map((p) => p.ref).sort() : o.kind;
   };

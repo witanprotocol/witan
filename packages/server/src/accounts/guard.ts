@@ -12,6 +12,7 @@
 // account row and then the source row, in short transactions of its own, before any record is touched.
 //
 // No password path writes a `factor_*` or `totp_*` column, and nothing deletes the guard row of a real account (the app role has no delete grant).
+import type { PersonHandle } from "../directory/types.js";
 import { createHmac, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
@@ -78,7 +79,7 @@ export class Guard {
   constructor(private readonly d: GuardDeps) {}
 
   /** A real account's subject is its person handle; a name that matches no account is keyed by an HMAC under the lookup key, never by the name. */
-  subjectFor(name: string, handle: string | null): Subject {
+  subjectFor(name: string, handle: PersonHandle | null): Subject {
     if (handle !== null) return { kind: "person", key: handle };
     const mac = createHmac("sha256", this.d.keys.lookupKey()).update(lp("witan/v1/builtin-name")).update(lp(normaliseName(name))).digest("hex");
     return { kind: "unknown", key: mac };
@@ -193,7 +194,7 @@ export class Guard {
   }
 
   /** Whether TOTP is disabled for the account (written by Task 14, read here and by the freshness guard). */
-  async totpDisabled(handle: string): Promise<boolean> {
+  async totpDisabled(handle: PersonHandle): Promise<boolean> {
     return this.tx(async (c) => {
       const { rows } = await c.query<{ totp_disabled: boolean }>("select totp_disabled from account_guard where subject = $1", [handle]);
       return rows[0]?.totp_disabled ?? false;
@@ -213,7 +214,7 @@ export class Guard {
    * order (`src/db/lock-order.ts`, rule 4): never a record change, never the persons row `for update`.
    */
   async attemptTotp<T>(
-    handle: string,
+    handle: PersonHandle,
     code: string,
     deps: { accounts: AccountRecordStore; onSuccess: (tx: PoolClient) => Promise<T | null> },
   ): Promise<FactorOutcome<T>> {
@@ -263,7 +264,7 @@ export class Guard {
   }
 
   /** Whether an assertion ceremony may start now for this owner and source (no wait in force, the source under its limit). Counts nothing. */
-  async assertionAllowed(owner: ChallengeOwner, source: string, handle: string): Promise<boolean> {
+  async assertionAllowed(owner: ChallengeOwner, source: string, handle: PersonHandle): Promise<boolean> {
     const now = this.d.clock.now();
     const o = OWNER_SQL[owner.kind];
     return this.tx(async (c) => {
@@ -285,7 +286,7 @@ export class Guard {
    * whatever the client sent. A failure is counted on the owner (the page session or sign-in attempt that holds the challenge) and on the source as a
    * wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises the content-free alert in the same transaction.
    */
-  async attemptAssertion<T>(handle: string, a: AssertionAttempt<T>): Promise<FactorOutcome<T>> {
+  async attemptAssertion<T>(handle: PersonHandle, a: AssertionAttempt<T>): Promise<FactorOutcome<T>> {
     const now = this.d.clock.now();
     const o = OWNER_SQL[a.owner.kind];
     const windowMs = this.d.throttle.counterWindowSeconds * 1000;

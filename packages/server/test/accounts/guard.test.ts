@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PersonHandle } from "../../src/directory/types.js";
 import { Guard } from "../../src/accounts/guard.js";
 import { clientAddress, trustedMatcher } from "../../src/accounts/source.js";
 import { waitAfter, type ThrottleConfig } from "../../src/accounts/waits.js";
@@ -34,7 +35,7 @@ describe("sign-in throttling", () => {
   let app: FastifyInstance;
   let realVerifies: string[];
   let guard: Guard;
-  let alice = "";
+  let alice = "" as PersonHandle;
   let bob = "";
 
   beforeAll(async () => {
@@ -45,7 +46,7 @@ describe("sign-in throttling", () => {
     await k.stop();
   });
 
-  async function mkUser(name: string, pw: string, status = "active"): Promise<string> {
+  async function mkUser(name: string, pw: string, status = "active"): Promise<PersonHandle> {
     const h = newPersonHandle();
     const p = await k.db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [h]);
     await k.db.pool.query("insert into users (person_id, username, password_hash, status) values ($1, $2, $3, $4)", [p.rows[0]?.id, name, `h:${pw}`, status]);
