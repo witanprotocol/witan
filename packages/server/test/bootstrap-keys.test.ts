@@ -41,7 +41,7 @@ describe("startup key state", () => {
     await db.pool.query("delete from scopes");
     const ring = new pg.Client({ connectionString: db.cfg.keyringDatabaseUrl });
     await ring.connect();
-    await ring.query("truncate org_keys, shared_epochs, person_keys, item_data_keys, signing_keys, key_log cascade");
+    await ring.query("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
     await ring.end();
     spyOut = vi.spyOn(process.stdout, "write").mockImplementation((c: string | Uint8Array) => (written.push(String(c)), true));
     spyErr = vi.spyOn(process.stderr, "write").mockImplementation((c: string | Uint8Array) => (written.push(String(c)), true));
@@ -172,19 +172,21 @@ describe("startup key state", () => {
     expect((await keyLog()).map((r) => r.event)).toEqual(["created"]);
   });
 
-  it("an upgraded slice 1 install (org row, no sealed rows, no org key) gets its org key on the first start, with the reminder in the log", async () => {
+  it("a slice 1 install (org row, no sealed rows, no org key) is setup pending: the server never creates an org key", async () => {
     await ensureOrgId(db.pool);
     const ks = await unlockKeys(db.cfg, clock, { log });
-    expect(ks.serving()).toBe(true);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap"]);
-    expect(logs.join("\n")).toMatch(/A key file was created at .*Back it up now/);
-    noKeyBytes();
+    expect(ks.setupPending()).toBe(true);
+    expect(ks.serving()).toBe(false);
+    expect(await orgKeyCount()).toBe(0);
+    expect(await keyLog()).toEqual([]);
+    expect(logs.join("\n")).not.toMatch(/A key file was created/);
   });
 
-  it("an upgrade with no key file refuses and creates nothing", async () => {
+  it("with no key file, an org row and no org key is still pending and creates nothing", async () => {
     await ensureOrgId(db.pool);
     kf.remove();
-    await refuses(/key file is missing/);
+    const ks = await unlockKeys(db.cfg, clock, { log });
+    expect(ks.setupPending()).toBe(true);
     expect(await orgKeyCount()).toBe(0);
   });
 

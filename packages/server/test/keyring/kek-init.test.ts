@@ -165,7 +165,7 @@ describe("kek-init", () => {
     rmSync(path, { force: true });
     const admin = new pg.Client({ connectionString: keyringUrl() });
     await admin.connect();
-    await admin.query("truncate org_keys, shared_epochs, key_log cascade");
+    await admin.query("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, key_log cascade");
     await admin.end();
     expect(await runKekInit({ keyFilePath: path, keyringUrl: keyringUrl(), log })).toBe("created");
   });
