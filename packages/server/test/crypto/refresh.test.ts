@@ -110,6 +110,35 @@ describe("key refresh", () => {
     expect(ks.healthy()).toBe(false);
   });
 
+  it("TC-CRYPT-008 run 8: after the clock moved forward and back, the bound counts from the last unwrap on the restored clock", async () => {
+    const ks = await started();
+    clock.advanceMinutes(9 * 60); // a forward jump: the refresh that falls due unwraps at the jumped time
+    await ks.tick();
+    clock.advanceMinutes(-9 * 60); // the case ends and the clock returns to real time
+    await ks.tick(); // the seam ticks on every clock move
+    expect(ks.serving(), "positive control: the key unwrapped fine, so it serves").toBe(true);
+    kf.remove(); // the provider cannot be reached
+    clock.advanceMinutes(14);
+    await ks.tick();
+    expect(ks.serving(), "inside the bound the cached key serves").toBe(true);
+    clock.advanceMinutes(2); // 16 minutes after the last successful unwrap
+    await ks.tick();
+    expect(ks.serving(), "16 minutes after the last successful unwrap every request that needs decryption is denied").toBe(false);
+    kf.restore();
+    clock.advanceMinutes(1);
+    await ks.tick();
+    expect(ks.serving(), "after the provider returns and the next refresh").toBe(true);
+  });
+
+  it("a clock that went back never gives the key a negative age: it counts as unchecked until the next unwrap", async () => {
+    const ks = await started();
+    clock.advanceMinutes(60);
+    await ks.tick();
+    clock.advanceMinutes(-60);
+    kf.remove();
+    expect(ks.serving(), "the last unwrap lies in the future of this clock, so the bound cannot be shown to hold").toBe(false);
+  });
+
   it("a good refresh logs `unwrap` with trigger periodic and extends the window", async () => {
     const ks = await started();
     clock.advanceMinutes(15);
