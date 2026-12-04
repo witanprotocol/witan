@@ -58,6 +58,21 @@ There is **one way back**: restore the item store and the keyring from a backup 
 
 The only exception is the log line that says the log "was not started completely". That means setup stopped before the floor was written, and the start marker is still there. Run `witan audit finish-setup`.
 
+## Restoring a backup: `witan restore`
+
+`witan restore --backup-time <RFC 3339>` is the documented restore procedure (REQ-CRYPT-062, REQ-AUD-063). Restore the item store and the keyring first (the keyring backup no older than the item store backup), stop the server, then run `node dist/cli/restore.js --backup-time 2026-12-03T09:00:00Z` with the owner credentials. It refuses, and changes nothing, while a session of a serving role (`witan_app`, `witan_indexer`) is connected, and while the restored log holds no record. In this order it:
+
+0. starts the write pause (the resume time is the longer of the one stored and now plus the observation window, never earlier) and empties the read log store, whole storage files and never row by row, creating the store if it is missing. The pause comes first: a stop between the two leaves writes paused and the markers unequal, so the next start pauses again and a rerun empties the store;
+1. verifies the restored chain and prints the result. The floor's tag is checked and a floor that does not verify is reported as `floor_invalid` (and counted as 0 below); the floor's value is not compared, because the restored keyring can be newer than the restored item store. A broken chain raises the integrity alert and the restore still goes on;
+2. appends a `deployment.restore` record (actor kind `local_operator`, `backup_time`, and the counts `restored_head_seq` and `floor_seq_before`) chained to the head of the restored log, in one item-store transaction. The record is written even when nothing was lost: the command cannot tell;
+3. then sets the chain floor to that record, in one keyring write. This is the only code that lowers the floor.
+
+If the command stops between 2 and 3, the record still marks the restore. When the restored keyring is newer than the restored log, the floor names a record the log does not hold and the server fails closed; run `witan restore` again, which appends a further record and sets the floor to it. When the keyring is as old as the item store, the server serves and the next append raises the floor past the record. A server that starts over a restored item store without this command (a pause it started because a restore cannot be ruled out) never writes `deployment.restore` and never lowers the floor; the chain check at that start reports `below_floor`.
+
+Exit statuses: 0 done, 1 refused, 2 done but the restored chain is broken, 64 wrong arguments.
+
+**This command does not complete a restore.** It does not replay the erasure log (REQ-SEC-042), does not apply REQ-CRYPT-115 to the brain token signing keys, does not rebuild the search projection, and does not read the observation window in force before the item store was overwritten (REQ-SEC-071 item 5). It prints these as not done and never says the restore is complete. It also cannot yet announce the restore to every admin: no notice channel exists in this build, the command says so, and until it does an admin must be told by other means.
+
 ## Actions that must finish, and changes outside the item store
 
 An action whose first record is committed and whose later steps must still run (a personal-data erasure, a version delete) is marked **in progress** in the same transaction as its first record. The server resumes every action in progress from its first unfinished step when it starts, before it serves a request, again when it picks up a key, and every hour while the key service is serving. Every step is idempotent, and a step that fails keeps its row for the next try. A log line names the action ID and the kind, and nothing else. No `action.failed` record is written for these actions: they are completed, not abandoned.

@@ -30,6 +30,8 @@ export interface VerifyContext {
   /** The chain floor, read before the snapshot of the records was taken. */
   floor: AuditFloorRow | null;
   keptHeads: readonly ChainHead[];
+  /** Restore only (REQ-AUD-063 item 1): the floor's tag is checked and reported as `floor_invalid`, but the record it names is not required (`below_floor` is never reported). */
+  floorTagOnly?: boolean;
   /** Records read per query (default 1000), so a large log never sits in memory. */
   batchSize?: number;
 }
@@ -153,7 +155,7 @@ async function scan(src: RowSource, ctx: VerifyContext): Promise<VerifyResult> {
   let floorFail: Failure | undefined;
   if (floor === null) floorFail = { seq: 1, reason: "floor_invalid" };
   else if (!floorTagOk(keys, orgId, floor)) floorFail = { seq: floor.seq, reason: "floor_invalid" };
-  else if (floorMac === undefined || !macEquals(floorMac, floor.mac)) floorFail = { seq: floor.seq, reason: "below_floor" };
+  else if (ctx.floorTagOnly !== true && (floorMac === undefined || !macEquals(floorMac, floor.mac))) floorFail = { seq: floor.seq, reason: "below_floor" };
 
   // REQ-AUD-045: each kept head is looked up in the same snapshot, whatever the scan found.
   const keptFails: Failure[] = [];
@@ -193,7 +195,7 @@ export interface VerifyDeps {
  * Verifies the whole chain (REQ-AUD-040): reads the floor from the keyring first, then every record in one `REPEATABLE READ READ ONLY` transaction,
  * so a floor read first never names a record the snapshot lacks. Not serving gives `error` (REQ-AUD-042). Creates and changes nothing.
  */
-export async function verifyChain(d: VerifyDeps, opts: { keptHeads?: readonly ChainHead[] } = {}): Promise<VerifyResult> {
+export async function verifyChain(d: VerifyDeps, opts: { keptHeads?: readonly ChainHead[]; floorTagOnly?: boolean } = {}): Promise<VerifyResult> {
   if (!d.keys.serving()) return unavailable();
   const floor = await d.ring.auditFloor();
   const client = await d.pool.connect();
@@ -210,7 +212,7 @@ export async function verifyChain(d: VerifyDeps, opts: { keptHeads?: readonly Ch
         })),
     };
     try {
-      return await verifyRows(source, { keys: d.keys, floor, keptHeads: opts.keptHeads ?? [], ...(d.batchSize ? { batchSize: d.batchSize } : {}) });
+      return await verifyRows(source, { keys: d.keys, floor, keptHeads: opts.keptHeads ?? [], ...(opts.floorTagOnly ? { floorTagOnly: true } : {}), ...(d.batchSize ? { batchSize: d.batchSize } : {}) });
     } finally {
       await client.query("rollback").catch(() => {
         broken = true;
