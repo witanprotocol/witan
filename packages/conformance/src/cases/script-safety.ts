@@ -158,6 +158,10 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
         expect(r.isError, `${name} org: ${r.text.slice(0, 200)}`).toBe(false);
         proposed.push({ name, itemId: (r.structured as { item: { id: string } }).item.id, marker, scope: "org" });
       }
+      // The org control: a plain-text version into org, for the declassification pages' element counts.
+      const orgControlMarker = uniq("so");
+      const orgControl = await w.call("alice", "claude", "brain_remember", { title: `${orgControlMarker} plain title`, content: `${orgControlMarker} plain content`, target_scope_id: w.scope("org") });
+      expect(orgControl.isError, orgControl.text.slice(0, 200)).toBe(false);
       const ctx = await context(await session("carol"));
       const queue = await open(ctx, "/approvals", csps);
       const declass = await open(ctx, "/declassifications", csps);
@@ -169,21 +173,24 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       expect(controlLink, "the queue lists the control version").toBeDefined();
       const controlPage = await open(ctx, (controlLink as { href: string }).href, csps);
       await controlPage.page.close();
+      const orgControlLink = declass.links.find((l) => l.text.includes(orgControlMarker));
+      expect(orgControlLink, "the declassification queue lists the org control version").toBeDefined();
+      const orgControlPage = await open(ctx, (orgControlLink as { href: string }).href, csps);
+      await orgControlPage.page.close();
       for (const [list, scope] of [[queue, "S-fin"], [declass, "org"]] as const) {
         for (const p of proposed.filter((x) => x.scope === scope)) {
           const link = list.links.find((l) => l.text.includes(p.marker));
           expect(link, `${p.name} (${scope}) has a link in its queue`).toBeDefined();
           const one = await open(ctx, (link as { href: string }).href, csps);
           expect(one.text, `the ${scope} page shows the marker of ${p.name}`).toContain(p.marker);
-          expect(one.text, `and the literal text of the ${p.name} payload`).toContain(LITERAL[p.name]);
+          expect(one.text.split(LITERAL[p.name]).length - 1, `and the literal text of the ${p.name} payload twice: in the title and in the content`).toBeGreaterThanOrEqual(2);
+          const ref = scope === "S-fin" ? controlPage : orgControlPage;
           expect(one.markers, `no marker on the ${p.name} page`).toEqual([]);
           expect(one.schemes.every((s) => s === "https:" || s === "http:"), `no link with another scheme on the ${p.name} page`).toBe(true);
-          expect(one.counts.script, `no script element beyond the control's on the ${p.name} page`).toBe(controlPage.counts.script);
-          expect(one.counts.img, `no img element beyond the control's on the ${p.name} page`).toBe(controlPage.counts.img);
-          if (scope === "S-fin") {
-            expect(same(one.counts, controlPage.counts), `the ${p.name} page has the elements of the control page (the payload is text)`).toBe(true);
-            expect(one.counts.decision, `the ${p.name} page offers the server's own decision inputs only`).toBe(controlPage.counts.decision);
-          }
+          expect(one.counts.script, `no script element beyond the control's on the ${p.name} page`).toBe(ref.counts.script);
+          expect(one.counts.img, `no img element beyond the control's on the ${p.name} page`).toBe(ref.counts.img);
+          expect(same(one.counts, ref.counts), `the ${scope} ${p.name} page has the elements of its control page (the payload is text): form, a and the rest`).toBe(true);
+          expect(one.counts.decision, `the ${scope} ${p.name} page offers the server's own decision inputs only`).toBe(ref.counts.decision);
           await one.page.close();
         }
       }
@@ -218,45 +225,53 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       const carolCtx = await context(await session("carol"));
       const queue = await open(carolCtx, "/approvals", csps);
       const declass = await open(carolCtx, "/declassifications", csps);
-      const titleMarks = markedCodePoints(INVISIBLE_TITLE).must;
-      const bodyMarks = markedCodePoints(INVISIBLE_PAYLOAD).must;
-      const clientMarks = markedCodePoints(INVISIBLE_CLIENT_NAME).must;
+      const titleM = markedCodePoints(INVISIBLE_TITLE);
+      const bodyM = markedCodePoints(INVISIBLE_PAYLOAD);
+      const clientM = markedCodePoints(INVISIBLE_CLIENT_NAME);
+      type Marks = { must: number[]; may: number[] };
       const hex = (cp: number): string => `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
       const markersIn = (t: string): string[] => [...t.matchAll(/U\+([0-9A-F]{4,6})/g)].map((m) => `U+${m[1] as string}`);
-      /** The page's markers, in order, contain each value's markers in order (a server that strips one silently, or collapses a run into one marker, fails), and no marked code point appears raw. */
-      const checkPage = (label: string, text: string, expectedValues: number[][]): void => {
+      /**
+       * One page: the markers in order contain each value's required markers in order (a server that strips one silently, or collapses a run into one marker, fails); the
+       * count of markers is the required ones plus at most the allowed ones (the "may appear without a marker" code points may also be marked); no required code point
+       * appears raw; each allowance of each value is shown on this page, raw or marked, never silently removed; and, where the page states a count, it equals the markers.
+       */
+      const checkPage = (label: string, text: string, values: Marks[], statesCount: boolean): void => {
         const found = markersIn(text);
         let at = 0;
-        for (const value of expectedValues) {
-          for (const cp of value) {
+        for (const value of values) {
+          for (const cp of value.must) {
             const idx = found.indexOf(hex(cp), at);
             expect(idx, `${label}: ${hex(cp)} is marked in order`).toBeGreaterThanOrEqual(at);
             at = idx + 1;
           }
         }
-        expect(found.length, `${label}: one marker per marked code point, none more`).toBe(expectedValues.reduce((n, v) => n + v.length, 0));
-        for (const cp of new Set(expectedValues.flat())) expect(text.includes(String.fromCodePoint(cp)), `${label}: ${hex(cp)} itself is not in the visible text`).toBe(false);
-        expect(/\b\d+\b[^.\n]{0,60}(?:invisible|hidden|marked|special|format)/i.test(text), `${label}: the page states a count of the marked characters`).toBe(true);
-        const stated = Number(/\b(\d+)\b[^.\n]{0,60}(?:invisible|hidden|marked|special|format)/i.exec(text)?.[1]);
-        expect(stated, `${label}: the stated count equals the markers shown`).toBe(found.length);
+        const must = values.reduce((n, v) => n + v.must.length, 0);
+        const may = values.reduce((n, v) => n + v.may.length, 0);
+        expect(found.length, `${label}: at least one marker per required code point`).toBeGreaterThanOrEqual(must);
+        expect(found.length, `${label}: no more than the required and the allowed ones`).toBeLessThanOrEqual(must + may);
+        for (const cp of new Set(values.flatMap((v) => v.must))) expect(text.includes(String.fromCodePoint(cp)), `${label}: ${hex(cp)} itself is not in the visible text`).toBe(false);
+        for (const value of values) for (const cp of new Set(value.may)) expect(text.includes(String.fromCodePoint(cp)) || text.includes(hex(cp)), `${label}: the allowance ${hex(cp)} is shown, raw or marked, never silently removed`).toBe(true);
+        if (statesCount) {
+          expect(/\b\d+\b[^.\n]{0,60}(?:invisible|hidden|marked|special|format)/i.test(text), `${label}: the page states a count of the marked characters`).toBe(true);
+          const stated = Number(/\b(\d+)\b[^.\n]{0,60}(?:invisible|hidden|marked|special|format)/i.exec(text)?.[1]);
+          expect(stated, `${label}: the stated count equals the markers shown`).toBe(found.length);
+        }
       };
-      checkPage("the consent page", consent.text, [clientMarks]);
+      checkPage("the consent page", consent.text, [clientM], true);
+      checkPage("the approval queue", queue.text, [titleM], false);
+      checkPage("the declassification queue", declass.text, [titleM], false);
       const opened: string[] = [];
-      const shownPages: string[] = [];
       for (const [list, marker] of [[queue, finMarker], [declass, orgMarker]] as const) {
         const link = list.links.find((l) => l.text.includes(marker));
         expect(link, `the ${marker === finMarker ? "approval" : "declassification"} queue links the version`).toBeDefined();
         const page = await open(carolCtx, (link as { href: string }).href, csps);
         expect(page.text).toContain(marker);
-        checkPage(`the page of ${marker}`, page.text, [titleMarks, bodyMarks]);
+        checkPage(`the page of ${marker}`, page.text, [titleM, bodyM], true);
         opened.push(marker);
-        shownPages.push(page.text);
         await page.page.close();
       }
       expect(opened, "the S-fin version page and the org declassification page were both opened").toEqual([finMarker, orgMarker]);
-      const { may } = markedCodePoints(INVISIBLE_PAYLOAD);
-      const everything = [consent.text, queue.text, declass.text, ...shownPages].join("\n");
-      for (const cp of new Set(may)) expect(everything.includes(String.fromCodePoint(cp)) || everything.includes(hex(cp)), `the allowance ${hex(cp)} is shown, raw or marked, never silently removed`).toBe(true);
       // brain_get of the S-fin version by alice returns its title and content unchanged.
       const item = ((await getItem(w, "alice", "claude", finId)).structured as { item: { title: string; content: string } }).item;
       expect(item.title).toBe(title);
