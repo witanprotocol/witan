@@ -46,6 +46,21 @@ describe("createServer startup", () => {
     await srv.pool.end();
   });
 
+  it("warns at startup when no trusted proxy is set, and says nothing when one is (fix round 1, item 10, Sol 1)", async () => {
+    const lines: string[] = [];
+    const bare = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
+    await bare.app.close();
+    await bare.pool.end();
+    const warning = lines.filter((l) => l.includes("WITAN_TRUSTED_PROXIES"));
+    expect(warning).toHaveLength(1);
+    expect(warning[0]).toMatch(/every client|one address|X-Forwarded-For/);
+    lines.length = 0;
+    const proxied = await createServer({ ...env(container.getConnectionUri()), WITAN_TRUSTED_PROXIES: "10.0.0.0/8" }, new OffsetClock(), { log: (m) => lines.push(m) });
+    await proxied.app.close();
+    await proxied.pool.end();
+    expect(lines.filter((l) => l.includes("WITAN_TRUSTED_PROXIES"))).toEqual([]);
+  });
+
   it("refuses to start without an app role password: the server never runs as the owner role", async () => {
     const { WITAN_APP_DB_PASSWORD: _unset, ...noPassword } = env(container.getConnectionUri());
     const err = await createServer(noPassword, new OffsetClock(), { log: () => undefined }).then(

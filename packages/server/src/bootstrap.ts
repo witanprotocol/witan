@@ -141,6 +141,11 @@ export async function createServer(
   // The search projection is rebuilt on its own database roles (REQ-CRYPT-126). Without WITAN_INDEXER_DB_PASSWORD no rebuild can run and search stays
   // unavailable. The embedder is the configured provider (local by default); one that cannot load makes `brain_remember` and `brain_search` `unavailable`.
   const log = extra.log ?? (() => undefined);
+  // Behind a reverse proxy every client looks like one address unless the proxy is trusted: the per-source limit then counts all users together, and one
+  // person's failures lock everyone out. With no proxy in front, an empty list is right. The setup text and the compose file say more (Task 18).
+  if (cfg.signin.trustedProxies.length === 0) {
+    log("sign-in: WITAN_TRUSTED_PROXIES is empty, so the client address is the connection's own and X-Forwarded-For is ignored. Behind a reverse proxy every client then shares one address and one source limit; set it to the proxy's address or range");
+  }
   const baseEmbedder = extra.embedder ?? createEmbedder(cfg.embedder, log);
   const embedder = extra.wrapEmbedder ? extra.wrapEmbedder(baseEmbedder) : baseEmbedder;
   const icfg = indexerConfig(cfg);
