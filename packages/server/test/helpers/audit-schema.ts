@@ -25,3 +25,5 @@ function validator(def: string) {
 export const validateVerifyResult = validator("VerifyResult");
 /** Validates against `ChainHead` of `schemas/audit-log.schema.json`. */
 export const validateChainHead = validator("ChainHead");
+/** Validates against `AuditRecord` of `schemas/audit-log.schema.json` (one line of the export). */
+export const validateAuditRecord = validator("AuditRecord");

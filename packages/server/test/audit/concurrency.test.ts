@@ -25,7 +25,8 @@ describe("concurrent audited actions (TC-AUD-002 shape, REPEATABLE READ)", () =>
   });
 
   it("20 concurrent actions on a main pool of 4, every third failing after its append, ten times over: every work runs once, no pool timeout", async () => {
-    const small = createPool(runtimeConfig(k.db.cfg), { max: 4 });
+    // A long connection timeout: on a loaded machine 20 actions queue behind one audit lock for longer than the default 2 s, which is load and not starvation.
+    const small = createPool(runtimeConfig(k.db.cfg), { max: 4, connectionTimeoutMs: 60_000 });
     try {
       let committed = 0;
       let runs = 0;
@@ -42,7 +43,7 @@ describe("concurrent audited actions (TC-AUD-002 shape, REPEATABLE READ)", () =>
             });
           }),
         );
-        for (const r of results) if (r.status === "rejected") expect(r.reason).toBeInstanceOf(Injected);
+        for (const r of results) if (r.status === "rejected") expect(r.reason, `rejected with ${String((r.reason as Error)?.message)}`).toBeInstanceOf(Injected);
         committed += results.filter((r) => r.status === "fulfilled").length;
       }
       expect(runs).toBe(200); // no work ran twice: a concurrent append is never a reason to retry

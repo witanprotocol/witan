@@ -3,23 +3,34 @@
 import { pathToFileURL } from "node:url";
 import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
-import { ownerAuditKeys, StartupRefusal } from "../crypto/key-service.js";
+import { ownerAuditKeys, StartupRefusal, type OwnerAuditKeys } from "../crypto/key-service.js";
 import { createPool } from "../db/pool.js";
 import { runtimeConfig } from "../db/roles.js";
+import { bumpIntegrityAlert } from "../items/store.js";
 import { createKeyringStore } from "../keyring/store.js";
+import { UnknownAuditEpoch } from "../audit/errors.js";
+import { exportRecords } from "../audit/export.js";
 import { KeptHeadInvalid, readKeptHeads } from "../audit/kept-heads.js";
 import type { ChainHead, VerifyResult } from "../audit/schema-types.js";
 import { AuditSetupRefused, finishSetup } from "../audit/setup.js";
 import { verifyChain, verifyKeysFromOwner } from "../audit/verify.js";
 
-const USAGE = ["usage: witan audit finish-setup", "       witan audit verify [--json] [--expect-head <file>]...", "       witan audit head [--json]"].join("\n");
+const USAGE = [
+  "usage: witan audit finish-setup",
+  "       witan audit verify [--json] [--expect-head <file>]...",
+  "       witan audit head [--json]",
+  "       witan audit export [--from <seq>] [--to <seq>] [--open-details]",
+].join("\n");
 
 export class AuditCliUsage extends Error {}
 
 export type AuditCommand =
   | { name: "finish-setup" }
   | { name: "verify"; json: boolean; expectHeads: string[] }
-  | { name: "head"; json: boolean };
+  | { name: "head"; json: boolean }
+  | { name: "export"; from?: number; to?: number; openDetails: boolean };
+
+const SEQ = /^[1-9][0-9]{0,14}$/;
 
 /** Strict: only the commands and options below. An unknown option or a stray argument is an error, never silently dropped. */
 export function parseAuditArgs(argv: readonly string[]): AuditCommand {
@@ -27,6 +38,7 @@ export function parseAuditArgs(argv: readonly string[]): AuditCommand {
   const usage = (m: string): never => {
     throw new AuditCliUsage(`${m}\n${USAGE}`);
   };
+  const reject = (a: string): never => usage(a.startsWith("-") ? `unknown option: ${a}` : `unexpected argument: ${a}`);
   if (command === "finish-setup") {
     if (rest.length > 0) usage(`unexpected argument: ${rest[0]}`);
     return { name: "finish-setup" };
@@ -41,9 +53,24 @@ export function parseAuditArgs(argv: readonly string[]): AuditCommand {
         const file = rest[++i];
         if (file === undefined) usage("--expect-head needs a file");
         else expectHeads.push(file);
-      } else usage(a.startsWith("-") ? `unknown option: ${a}` : `unexpected argument: ${a}`);
+      } else reject(a);
     }
     return command === "verify" ? { name: "verify", json, expectHeads } : { name: "head", json };
+  }
+  if (command === "export") {
+    const out: { name: "export"; from?: number; to?: number; openDetails: boolean } = { name: "export", openDetails: false };
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i] as string;
+      if (a === "--open-details") out.openDetails = true;
+      else if (a === "--from" || a === "--to") {
+        const v = rest[++i];
+        if (v === undefined || !SEQ.test(v)) usage(`${a} needs a seq of 1 or more`);
+        else if (a === "--from") out.from = Number(v);
+        else out.to = Number(v);
+      } else reject(a);
+    }
+    if (out.from !== undefined && out.to !== undefined && out.from > out.to) usage("--from is after --to");
+    return out;
   }
   return usage(`unknown command${command ? `: ${command}` : ""}`);
 }
@@ -74,21 +101,23 @@ function humanLines(r: VerifyResult): string[] {
 
 const statusOf = (r: VerifyResult): number => (r.result === "intact" ? EXIT.ok : r.result === "broken" ? EXIT.broken : EXIT.error);
 
-/** Verifies as the CLI does: the audit keys from the owner keyring and the key file, the records and the floor read as the serving role. */
-async function verifyAsCli(deps: AuditCliDeps, keptHeads: readonly ChainHead[]): Promise<VerifyResult> {
-  let keys;
+/** The audit keys as the CLI derives them (owner keyring and the key file); null when they cannot be derived, which verification reports as an error. */
+async function loadKeys(deps: AuditCliDeps): Promise<OwnerAuditKeys | null> {
   try {
-    keys = await ownerAuditKeys(deps.cfg, deps.clock, { log: deps.err });
+    return await ownerAuditKeys(deps.cfg, deps.clock, { log: deps.err });
   } catch (e) {
-    if (e instanceof StartupRefusal) return errorResult();
+    if (e instanceof StartupRefusal) return null;
     throw e;
   }
-  if (keys === null) return errorResult();
+}
+
+/** The item store and the keyring as the serving role (witan_app): the commands that only read use no other credentials. */
+async function withStores<T>(deps: AuditCliDeps, fn: (s: { pool: ReturnType<typeof createPool>; ring: ReturnType<typeof createKeyringStore> }) => Promise<T>): Promise<T> {
   const rt = runtimeConfig(deps.cfg);
   const pool = createPool(rt);
   const ring = createKeyringStore(rt);
   try {
-    return await verifyChain({ keys: verifyKeysFromOwner(keys), ring, pool }, { keptHeads });
+    return await fn({ pool, ring });
   } finally {
     await pool.end().catch(() => undefined);
     await ring.close();
@@ -122,24 +151,53 @@ export async function runAuditCli(argv: readonly string[], deps: AuditCliDeps): 
     }
   }
 
+  const c = cmd; // narrowed to the commands that verify; a const keeps that inside the closure below
   let kept: ChainHead[] = [];
-  if (cmd.name === "verify") {
+  if (c.name === "verify") {
     try {
-      kept = readKeptHeads(cmd.expectHeads);
+      kept = readKeptHeads(c.expectHeads);
     } catch (e) {
       if (!(e instanceof KeptHeadInvalid)) throw e;
       deps.err(e.message);
       return EXIT.usage;
     }
   }
-  const result = await verifyAsCli(deps, kept);
-  if (cmd.name === "head" && result.result === "intact") {
-    deps.out(cmd.json ? JSON.stringify(result.head) : `org_id=${result.head.org_id} seq=${result.head.seq} epoch=${result.head.epoch} mac=${result.head.mac} time=${result.head.time}`);
-    return EXIT.ok;
-  }
-  // `head` never prints the head of a log that is not intact: it prints what `verify` prints, and exits with the same status.
-  deps.out(cmd.json ? JSON.stringify(result) : humanLines(result).join("\n"));
-  return statusOf(result);
+
+  const keys = await loadKeys(deps);
+  return withStores(deps, async ({ pool, ring }) => {
+    const result: VerifyResult = keys ? await verifyChain({ keys: verifyKeysFromOwner(keys), ring, pool }, { keptHeads: kept }) : errorResult();
+
+    if (c.name === "export") {
+      // REQ-AUD-050: the whole chain is verified whatever the range, the result goes to standard error (as its last line), and every record that can
+      // be read is still written. Details stay sealed unless the operator asks for them opened.
+      deps.err(JSON.stringify(result));
+      const sealKey = keys
+        ? (epoch: number) => {
+            if (epoch !== keys.epoch) throw new UnknownAuditEpoch();
+            return keys.sealKey;
+          }
+        : undefined;
+      const { openFailures } = await exportRecords(
+        {
+          pool,
+          ...(sealKey ? { sealKey } : {}),
+          onOpenFailed: async (seq) => void (await bumpIntegrityAlert(pool, "audit_chain", `open_failed@${seq}`, deps.clock.now()).catch(() => false)),
+        },
+        { ...(c.from !== undefined ? { from: c.from } : {}), ...(c.to !== undefined ? { to: c.to } : {}) },
+        c.openDetails,
+        deps.out,
+      );
+      return result.result === "intact" && openFailures > 0 ? EXIT.failed : statusOf(result);
+    }
+
+    if (c.name === "head" && result.result === "intact") {
+      deps.out(c.json ? JSON.stringify(result.head) : `org_id=${result.head.org_id} seq=${result.head.seq} epoch=${result.head.epoch} mac=${result.head.mac} time=${result.head.time}`);
+      return EXIT.ok;
+    }
+    // `head` never prints the head of a log that is not intact: it prints what `verify` prints, and exits with the same status.
+    deps.out(c.json ? JSON.stringify(result) : humanLines(result).join("\n"));
+    return statusOf(result);
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
