@@ -12,7 +12,7 @@ import { createPool } from "./db/pool.js";
 import { indexerConfig, provisionAppRole, provisionIndexerRoles, runtimeConfig } from "./db/roles.js";
 import { createKeyringStore } from "./keyring/store.js";
 import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
-import { readLogStartup, startReadLogMaintenance, type PauseHooks } from "./items/read-log.js";
+import { readLogStartup, startReadLogMaintenance, writesPausedUntil, type PauseHooks } from "./items/read-log.js";
 import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
 import { LocalKeyProvider } from "./crypto/local-provider.js";
@@ -172,7 +172,16 @@ export async function createServer(
   const timer = setInterval(() => void keys.tick().catch(() => undefined), 30_000);
   timer.unref();
   // REQ-CRYPT-032 item 4: wraps that match no committed state are resolved at startup and then every hour, only against a verified item store (Cass B-9b-1).
-  const sweep = (): Promise<number> => guardedSweep({ ring, db: { query: (sql, params) => pool.query(sql, params) }, keys, log });
+  // Every pass asks whether writes are paused (REQ-SEC-071). The first pass runs here, after `readLogStartup` above has made the check of REQ-SEC-071
+  // item 4 and the read log store check, so a pause that this start begins is already in force when the pass looks for one (REQ-CRYPT-032 item 4).
+  const sweep = (): Promise<number> =>
+    guardedSweep({
+      ring,
+      db: { query: (sql, params) => pool.query(sql, params) },
+      keys,
+      writesPaused: async () => (await writesPausedUntil(pool, clock)) !== null,
+      log,
+    });
   await sweep();
   const sweepTimer = setInterval(() => void sweep(), SWEEP_INTERVAL_MS);
   sweepTimer.unref();
