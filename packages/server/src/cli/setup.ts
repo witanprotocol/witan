@@ -24,6 +24,10 @@ const SETUP_LOCK = 7_340_001;
 export class SetupRefused extends Error {}
 
 /** Printed on its own screen after the success line (REQ-CRYPT-063, REQ-CRYPT-120 item 5). Wording from BP-23; no key byte and no key ID. */
+/** REQ-SEC-062 item 4: with no out-of-band channel, a notice about a change to an account waits for the next sign-in. Printed by `witan setup`. */
+export const NO_CHANNEL_WARNING =
+  "warning: no out-of-band channel (such as email) is configured. A notice about a change to an account (a factor added or removed, a password sign-in turned back on, a recovery code used) is shown only at the next sign-in of each recipient.";
+
 export function recoveryReminder(keyFileHostPath = "deploy/compose/secrets/witan-kek"): string {
   return [
     "Your brain is set up.",
@@ -273,6 +277,7 @@ async function main(): Promise<void> {
   try {
     await runSetup(pool, { admin, password: await readStdin(), ...(orgName ? { orgName } : {}) }, { cfg, clock: systemClock, log: (m) => console.log(m) });
     console.log(`admin "${admin}" created`);
+    console.log(NO_CHANNEL_WARNING);
   } finally {
     await pool.end();
   }

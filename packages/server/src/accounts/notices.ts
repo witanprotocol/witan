@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// Next-sign-in notices (REQ-SEC-062 item 4, REQ-SEC-075 item 2, REQ-SEC-076 item 5, REQ-SEC-077 item 5). There is no out-of-band channel in 2b, so
+// every notice waits for its recipient's next sign-in and stays until the recipient dismisses it. A row holds handles, an enum kind, an enum actor role
+// and a time; never a name, an address, a factor name or a secret.
+import type { Pool, PoolClient } from "pg";
+import type { Clock } from "../clock.js";
+
+export const NOTICE_KINDS = [
+  "password_reenabled",
+  "factor_bound",
+  "factor_removed",
+  "factor_disabled",
+  "factors_reset",
+  "recovery_used",
+  "recovery_codes_reissued",
+  "first_factor_privileged",
+] as const;
+export type NoticeKind = (typeof NOTICE_KINDS)[number];
+export type ActorRole = "holder" | "admin" | "local_operator";
+
+export interface Notice {
+  id: string;
+  kind: NoticeKind;
+  actorRole: ActorRole;
+  /** True when the event was about the recipient's own account; otherwise the page says "another account" (slice 3 may resolve a display name). */
+  aboutSelf: boolean;
+  createdAt: Date;
+}
+
+/** The handles of every admin of the org at this moment: the recipients of a notice that goes to "every admin". */
+export async function adminHandles(tx: Pick<PoolClient, "query">): Promise<string[]> {
+  const { rows } = await tx.query<{ person_handle: string }>(
+    "select p.person_handle from users u join persons p on p.id = u.person_id where u.is_admin and u.status = 'active' order by p.person_handle",
+  );
+  return rows.map((r) => r.person_handle);
+}
+
+/**
+ * Writes one notice per recipient, on the caller's transaction so it commits or rolls back with the change that causes it. The recipient set is fixed
+ * now: an admin added later does not receive older notices.
+ */
+export async function notify(
+  tx: Pick<PoolClient, "query">,
+  n: { recipients: readonly string[]; subject: string; kind: NoticeKind; actorRole: ActorRole; at: Date },
+): Promise<void> {
+  await tx.query("select set_config('witan.notify', '1', true)");
+  for (const r of new Set(n.recipients)) {
+    await tx.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at) values ($1, $2, $3, $4, $5)", [r, n.subject, n.kind, n.actorRole, n.at]);
+  }
+}
+
+export class Notices {
+  constructor(
+    private readonly pool: Pool,
+    private readonly clock: Clock,
+  ) {}
+
+  private async asRecipient<T>(handle: string, fn: (c: PoolClient) => Promise<T>): Promise<T> {
+    const c = await this.pool.connect();
+    try {
+      await c.query("begin");
+      await c.query("select set_config('witan.account', $1, true)", [handle]);
+      const r = await fn(c);
+      await c.query("commit");
+      return r;
+    } catch (e) {
+      await c.query("rollback").catch(() => undefined);
+      throw e;
+    } finally {
+      c.release();
+    }
+  }
+
+  async unreadFor(handle: string): Promise<Notice[]> {
+    return this.asRecipient(handle, async (c) => {
+      const { rows } = await c.query<{ id: string; kind: NoticeKind; actor_role: ActorRole; subject_handle: string; created_at: Date }>(
+        "select id, kind, actor_role, subject_handle, created_at from notices where person_handle = $1 and dismissed_at is null order by created_at, id",
+        [handle],
+      );
+      return rows.map((r) => ({ id: r.id, kind: r.kind, actorRole: r.actor_role, aboutSelf: r.subject_handle === handle, createdAt: r.created_at }));
+    });
+  }
+
+  /** True only when this recipient had that unread notice. Another person's notice, an unknown id and a dismissed one all give false. */
+  async dismiss(handle: string, id: string): Promise<boolean> {
+    return this.asRecipient(handle, async (c) => {
+      const r = await c.query("update notices set dismissed_at = $3 where id = $2 and person_handle = $1 and dismissed_at is null", [handle, id, this.clock.now()]);
+      return (r.rowCount ?? 0) === 1;
+    });
+  }
+
+  /** Where a freshly signed-in session goes first: the notice page when it has unread notices not yet shown to this session, else straight on. */
+  async interstitialFor(pageSessionId: string, handle: string, returnTo: string): Promise<string | null> {
+    const shown = await this.pool.query<{ notices_shown_at: Date | null }>("select notices_shown_at from page_sessions where id = $1", [pageSessionId]);
+    if (shown.rows[0]?.notices_shown_at) return null;
+    if ((await this.unreadFor(handle)).length === 0) return null;
+    return `/notices?return_to=${encodeURIComponent(returnTo)}`;
+  }
+
+  async markShown(pageSessionId: string): Promise<void> {
+    await this.pool.query("update page_sessions set notices_shown_at = $2 where id = $1 and notices_shown_at is null", [pageSessionId, this.clock.now()]);
+  }
+}

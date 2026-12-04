@@ -6,6 +6,7 @@ import { SESSION_COOKIE, type Sessions } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import { csrfOk, issueCsrf } from "../web/signin.js";
+import type { Notices } from "../accounts/notices.js";
 import { esc, page, sendHtml } from "../web/layout.js";
 import { assuranceLevel } from "../agents/registry.js";
 import { resolveClient, UnknownClient, type Client } from "./clients.js";
@@ -19,6 +20,8 @@ export interface AuthorizeDeps {
   pool: Pool;
   clock: Clock;
   sessions: Sessions;
+  /** Unread notices are shown once before consent (Task 4). Absent in tests that build no notice page. */
+  notices?: Notices;
   cimd?: CimdDeps;
 }
 
@@ -102,6 +105,9 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     }
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
+    // Unread notices are shown once before the flow continues (Task 4); Continue returns here.
+    const noticePage = deps.notices ? await deps.notices.interstitialFor(session.id, session.handle, req.url) : null;
+    if (noticePage) return reply.code(302).header("location", noticePage).send();
     const { client, redirectUri } = r.v;
     const csrf = issueCsrf(reply);
     const nonce = newSecret();

@@ -18,8 +18,10 @@ import { registerToken } from "../oauth/token.js";
 import { createTokenService, type TokenService } from "../oauth/tokens.js";
 import { lazySigner, type Signer } from "../oauth/signer.js";
 import { Guard } from "../accounts/guard.js";
+import { Notices } from "../accounts/notices.js";
 import { trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
+import { registerNotices } from "../web/notices.js";
 import { registerSignin } from "../web/signin.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { registerHealth } from "./health.js";
@@ -124,9 +126,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
             isTrusted: trustedMatcher(signinThrottle.cfg.trustedProxies),
           }
         : undefined;
-      registerSignin(scope, { cfg, directory, sessions, ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
+      const notices = new Notices(pool, clock);
+      registerNotices(scope, { cfg, sessions, notices });
+      registerSignin(scope, { cfg, directory, sessions, notices, ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
       registerMetadata(scope, cfg, tokens);
-      registerAuthorize(scope, { cfg, pool, clock, sessions, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
+      registerAuthorize(scope, { cfg, pool, clock, sessions, notices, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       mountMcp(scope, { cfg, tokens, directory, store, ...(deps.tools ? { tools: deps.tools } : {}) });
     });
