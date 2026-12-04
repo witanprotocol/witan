@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ensureUserId, registrationOptions, relyingParty, verifyRegistration } from "../../src/accounts/webauthn.js";
+import { ensureUserId, registrationOptions, relyingParty, sweepChallenges, verifyRegistration } from "../../src/accounts/webauthn.js";
 import { SESSION_COOKIE } from "../../src/auth/sessions.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { BASE_THROTTLE, NO_WAIT, PASSWORD, startFactorWorld, type Browser, type FactorWorld } from "../helpers/factors.js";
@@ -308,6 +308,58 @@ describe("passkeys", () => {
       // The stored counter did not move.
       const st = await w.k.db.pool.query("select sign_count from passkey_state where person_handle = $1", [h]);
       expect(Number(st.rows[0]?.sign_count)).toBe(5);
+    });
+  });
+
+  describe("options rows and the failure count across attempts (fix round 1, item 12, Sol I5, I6)", () => {
+    it("a second options call replaces the first: one live challenge per owner, and the old one is refused", async () => {
+      await w.boot({ throttle: NO_WAIT });
+      const { h, auth, b } = await atCodePage("onelive");
+      const first = await options(b, "signin");
+      let latest = first;
+      for (let i = 0; i < 4; i++) latest = await options(b, "signin");
+      const live = await w.k.db.pool.query<{ n: string }>(
+        "select count(*) as n from webauthn_challenges c join signin_attempts a on a.id = c.attempt_id where a.person_handle = $1 and c.used_at is null",
+        [h],
+      );
+      expect(Number(live.rows[0]?.n)).toBe(1);
+      expect((await verify(b, "signin", auth.assert(first.challenge, { counter: 0 }))).statusCode).toBe(401);
+      void latest;
+    });
+
+    it("the options call no longer deletes other owners' expired rows; the sweep does", async () => {
+      await w.boot({ throttle: NO_WAIT });
+      const a = await atCodePage("sweepa");
+      await options(a.b, "signin");
+      w.clock.advance(6 * 60); // past the five minutes of a challenge
+      const c = await atCodePage("sweepb");
+      await options(c.b, "signin"); // does not touch a's expired row
+      const rows = async () => Number((await w.k.db.pool.query<{ n: string }>("select count(*) as n from webauthn_challenges where expires_at <= $1", [w.clock.now()])).rows[0]?.n);
+      expect(await rows()).toBeGreaterThanOrEqual(1);
+      expect(await sweepChallenges(w.k.db.app, w.clock)).toBeGreaterThanOrEqual(1);
+      expect(await rows()).toBe(0);
+    });
+
+    it("the failures of a sign-in passkey are counted on the account, so a new sign-in attempt goes on from them", async () => {
+      await w.boot({ throttle: BASE_THROTTLE });
+      const { name, h, auth, b } = await atCodePage("carry");
+      const countOf = async () =>
+        (await w.k.db.pool.query<{ f: number; w: Date | null }>("select assertion_failures as f, assertion_wait_until as w from account_guard where subject = $1", [h])).rows[0];
+      const o = await options(b, "signin");
+      expect((await verify(b, "signin", auth.assert(o.challenge, { badSignature: true }))).statusCode).toBe(401);
+      expect((await countOf())?.f).toBe(1);
+      // The password again: a new attempt, which finds the one failure and the wait that came with it.
+      const b2 = w.browser();
+      expect((await b2.signin(name, PASSWORD)).statusCode).toBe(200);
+      const carried = await countOf();
+      expect(carried?.f).toBe(1);
+      expect(carried?.w).not.toBeNull();
+      expect((await b2.json("/webauthn/options", { purpose: "signin" })).statusCode).toBe(429);
+      w.clock.advance(31);
+      const o2 = await options(b2, "signin");
+      expect((await verify(b2, "signin", auth.assert(o2.challenge, { badSignature: true }))).statusCode).toBe(401);
+      expect((await countOf())?.f).toBe(2); // counted on, not started again
+      await w.boot({ throttle: NO_WAIT });
     });
   });
 

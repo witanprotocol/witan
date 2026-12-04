@@ -74,7 +74,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     const body = (req.body ?? {}) as Record<string, unknown>;
     const who = await subjectOf(req, body["purpose"]);
     if (!who) return failed(reply);
-    if (!(await guard.assertionAllowed(who.owner, sourceOf(req)))) return json(reply, 429, { error: "wait" });
+    if (!(await guard.assertionAllowed(who.owner, sourceOf(req), who.handle))) return json(reply, 429, { error: "wait" });
     // The list is the account's own credentials, taken from its opened record. A record that cannot be read is an outage, never "no credentials".
     const rec = await accounts.openRecord(who.handle);
     if (rec.kind === "unavailable" || rec.kind === "unreadable") return json(reply, 503, { error: "unavailable" });

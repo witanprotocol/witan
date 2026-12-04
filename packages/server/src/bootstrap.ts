@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { sweepChallenges } from "./accounts/webauthn.js";
 import { failureClass } from "./authz/context.js";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
@@ -214,6 +215,7 @@ export async function createServer(
   const sweepTimer = setInterval(() => {
     void sweep();
     void guardExpiry.expire().catch((e: unknown) => extra.log?.(`guard expiry failed: ${failureClass(e)}`));
+    void sweepChallenges(pool, clock).catch((e: unknown) => extra.log?.(`challenge sweep failed: ${failureClass(e)}`));
   }, SWEEP_INTERVAL_MS);
   sweepTimer.unref();
   const maintenance = startReadLogMaintenance(pool, extra.log ?? (() => undefined));

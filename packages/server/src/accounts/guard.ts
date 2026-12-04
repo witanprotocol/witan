@@ -263,13 +263,16 @@ export class Guard {
   }
 
   /** Whether an assertion ceremony may start now for this owner and source (no wait in force, the source under its limit). Counts nothing. */
-  async assertionAllowed(owner: ChallengeOwner, source: string): Promise<boolean> {
+  async assertionAllowed(owner: ChallengeOwner, source: string, handle: string): Promise<boolean> {
     const now = this.d.clock.now();
     const o = OWNER_SQL[owner.kind];
     return this.tx(async (c) => {
       const { rows } = await c.query<{ assertion_wait_until: Date | null }>(`select assertion_wait_until from ${o.table} where id = $1 and ${o.live}`, [owner.id, now]);
       const row = rows[0];
-      if (!row || (row.assertion_wait_until !== null && row.assertion_wait_until.getTime() > now.getTime())) return false;
+      if (!row) return false;
+      // At sign-in the count and the wait are the account's (they outlast the attempt); at step-up they are the page session's.
+      const waitUntil = owner.kind === "attempt" ? ((await c.query<{ w: Date | null }>("select assertion_wait_until as w from account_guard where subject = $1", [handle])).rows[0]?.w ?? null) : row.assertion_wait_until;
+      if (waitUntil !== null && waitUntil.getTime() > now.getTime()) return false;
       const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
       const expired = !src || src.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 <= now.getTime();
       return expired || (src?.failures ?? 0) < this.d.throttle.sourceFailureLimit;
@@ -297,8 +300,17 @@ export class Guard {
       const opened = await a.accounts.openRecord(handle, { tx: c, lock: "share" });
       if (opened.kind === "none") return { kind: "nofactor" };
       if (opened.kind !== "ok") return { kind: "unavailable" };
-      const owner = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>(`select assertion_failures, assertion_wait_until from ${o.table} where id = $1 and ${o.live} for update`, [a.owner.id, now])).rows[0];
-      if (!owner) return { kind: "refused" };
+      // At sign-in the failures are counted on the account's guard row, locked here (the order is persons, record, guard, owner, source), so that a new
+      // attempt goes on from them (Sol I6). At step-up they are counted on the page session, as before.
+      const onAccount = a.owner.kind === "attempt";
+      let account: { assertion_failures: number; assertion_wait_until: Date | null } | undefined;
+      if (onAccount) {
+        await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'person', $2) on conflict do nothing", [handle, now]);
+        account = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>("select assertion_failures, assertion_wait_until from account_guard where subject = $1 for update", [handle])).rows[0];
+      }
+      const ownerRow = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>(`select assertion_failures, assertion_wait_until from ${o.table} where id = $1 and ${o.live} for update`, [a.owner.id, now])).rows[0];
+      if (!ownerRow) return { kind: "refused" };
+      const owner = account ?? ownerRow;
       await c.query("insert into source_guard (source, window_started) values ($1, $2) on conflict do nothing", [a.source, now]);
       const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1 for update", [a.source])).rows[0];
       if (!src) throw new Error("guard row missing");
@@ -323,7 +335,8 @@ export class Guard {
           await this.d.step?.("after_factor_verified");
           const value = await a.onSuccess(c);
           if (value === null) return { kind: "wrong" };
-          await c.query(`update ${o.table} set assertion_failures = 0, assertion_wait_until = null where id = $1`, [a.owner.id]);
+          if (onAccount) await c.query("update account_guard set assertion_failures = 0, assertion_wait_until = null where subject = $1", [handle]);
+          else await c.query(`update ${o.table} set assertion_failures = 0, assertion_wait_until = null where id = $1`, [a.owner.id]);
           verified = true;
           outcome = { kind: "ok", value };
         }
@@ -331,7 +344,8 @@ export class Guard {
       if (!verified) {
         const n = owner.assertion_failures + 1;
         const wait = waitAfter(n, this.d.throttle.waitsSeconds, false);
-        await c.query(`update ${o.table} set assertion_failures = $2, assertion_wait_until = $3 where id = $1`, [a.owner.id, n, new Date(now.getTime() + wait * 1000)]);
+        if (onAccount) await c.query("update account_guard set assertion_failures = $2, assertion_wait_until = $3 where subject = $1", [handle, n, new Date(now.getTime() + wait * 1000)]);
+        else await c.query(`update ${o.table} set assertion_failures = $2, assertion_wait_until = $3 where id = $1`, [a.owner.id, n, new Date(now.getTime() + wait * 1000)]);
         await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [a.source, srcFailures + 1, srcExpired, now]);
       }
       // The alert of a regression is content-free and is written on this transaction: it commits with the bookkeeping of the failure, or neither does, so it

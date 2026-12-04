@@ -107,7 +107,7 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     }
   });
 
-  it("Task 7: a passkey at sign-in, a refused one, and one at step-up take persons, account_records, the owner row, source_guard, then the challenge and passkey state", async () => {
+  it("Task 7: a passkey at sign-in, a refused one, and one at step-up take persons, account_records, the guard or owner row, source_guard, then the challenge and passkey state", async () => {
     const t = traced(w.k.db.app);
     await w.boot({ throttle: NO_WAIT, guardPool: t.pool });
     const name = uniq("pk");
@@ -137,7 +137,8 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     expect(runs.length).toBeGreaterThanOrEqual(3);
     for (const locks of runs) {
       expect(locks.slice(0, 2)).toEqual(["persons", "account_records"]);
-      expect(["signin_attempts", "page_sessions"]).toContain(locks[2]);
+      expect(["account_guard", "page_sessions"]).toContain(locks[2]); // sign-in counts on the account row, step-up on the page session
+      if (locks[2] === "account_guard") expect(locks[3]).toBe("signin_attempts");
       expect(locks).toContain("source_guard");
       expect(locks.indexOf("source_guard")).toBeLessThan(locks.indexOf("webauthn_challenges"));
       expect(outOfOrder(locks)).toEqual([]);

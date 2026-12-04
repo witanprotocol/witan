@@ -49,13 +49,21 @@ export async function issueChallenge(db: Pick<Pool | PoolClient, "query">, clock
   const bytes = new Uint8Array(randomBytes(32));
   const challenge = Buffer.from(bytes).toString("base64url");
   const now = clock.now();
-  await db.query("delete from webauthn_challenges where expires_at <= $1", [now]);
+  // One live challenge per owner: asking again replaces the one before (so options requests cannot pile up rows). The rows of everyone else are not
+  // touched here; `sweepChallenges` removes what has expired.
+  await db.query(`delete from webauthn_challenges where ${owner.kind === "session" ? "session_id" : "attempt_id"} = $1 and used_at is null`, [owner.id]);
   await db.query(
     `insert into webauthn_challenges (challenge_hash, purpose, session_id, attempt_id, created_at, expires_at)
      values ($1, $2, $3, $4, $5, $6)`,
     [challengeHash(challenge), purpose, owner.kind === "session" ? owner.id : null, owner.kind === "attempt" ? owner.id : null, now, new Date(now.getTime() + CHALLENGE_LIFETIME_MS)],
   );
   return { bytes, challenge };
+}
+
+/** Removes the challenges that have expired, for every owner. Run by the timer; returns how many went. */
+export async function sweepChallenges(db: Pick<Pool | PoolClient, "query">, clock: Clock): Promise<number> {
+  const r = await db.query("delete from webauthn_challenges where expires_at <= $1", [clock.now()]);
+  return r.rowCount ?? 0;
 }
 
 /** Options for a sign-in or step-up assertion. `allowCredentials` lists only the credentials of the account's record; the server does not rely on it. */
