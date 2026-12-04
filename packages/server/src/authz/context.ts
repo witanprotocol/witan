@@ -65,6 +65,11 @@ export interface RequestCtx extends PepContext {
   commit(): Promise<void>;
   /** Rolls back and releases. Safe to call after `commit`. */
   abort(): Promise<void>;
+  /**
+   * Work that needs the pool but must not hold a second connection while the request holds its own, and that must survive a rollback (the
+   * integrity record): it runs once the request's connection is back in the pool, inside `commit` or `abort`, and never throws.
+   */
+  afterRelease(job: () => Promise<void>): void;
 }
 
 /** The row-level security settings of this request, in the current transaction only (REQ-AUTHZ-021). */
@@ -124,6 +129,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     throw new ContextUnavailable(failureClass(e));
   }
   let open = true;
+  const later: Array<() => Promise<void>> = [];
   const finish = async (sql: "commit" | "rollback"): Promise<void> => {
     if (!open) return;
     open = false;
@@ -131,6 +137,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
       await client.query(sql);
     } finally {
       client.release();
+      for (const job of later.splice(0)) await job().catch(() => undefined);
     }
   };
   try {
@@ -164,7 +171,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     };
     const readable = await readableScopes(ctx);
     await applyRlsSettings(client, { person: token.handle, ownScope: privateScopeId, readScopes: readable.scopeIds, privateReadable: readable.privateReadable });
-    return { ...ctx, client, readable, commit: () => finish("commit"), abort: () => finish("rollback") };
+    return { ...ctx, client, readable, commit: () => finish("commit"), abort: () => finish("rollback"), afterRelease: (job) => void later.push(job) };
   } catch (e) {
     await finish("rollback").catch(() => undefined);
     throw e instanceof ContextRejected || e instanceof ContextUnavailable ? e : new ContextUnavailable(failureClass(e));

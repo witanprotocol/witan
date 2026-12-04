@@ -26,7 +26,7 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
     const permit = await checkVersion(ctx, ref);
     if (!permit) return NOT_FOUND;
 
-    const opened = await openVersions([permit], { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(d) });
+    const opened = await openVersions([permit], { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(d, ctx) });
     const body = opened.opened.get(permit.id);
     if (!body) return NOT_FOUND;
 

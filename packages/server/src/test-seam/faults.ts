@@ -4,7 +4,7 @@
 // write and the projection can each be made to fail or answer wrongly, so a case can show that the server then answers `unavailable` and returns nothing
 // (REQ-AUTHZ-043, TC-LEAK-039, 060 to 062, 078). The wrappers are handed to `createServer` by the test entry point only; the release entry point passes none.
 import type { FastifyInstance } from "fastify";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { PDP_TIMEOUT_MS } from "../authz/pep.js";
 import type { Pdp } from "../authz/pdp.js";
 import type { KeyProvider } from "../crypto/provider.js";
@@ -92,13 +92,13 @@ export function wrapPdp(faults: Faults): (pdp: Pdp) => Pdp {
 export function wrapDirectory(faults: Faults): (d: Directory) => Directory {
   return (d) => ({
     authenticate: (username, password) => d.authenticate(username, password),
-    async facts(handle: PersonHandle): Promise<DirectoryFacts> {
+    async facts(handle: PersonHandle, within?: Pick<PoolClient, "query">): Promise<DirectoryFacts> {
       const f = faults.get("directory");
       if (f) {
         faults.directoryCalls += 1;
         if (faults.directoryCalls >= (f.failFromCall ?? 1)) return (await misbehave(f, PDP_TIMEOUT_MS + 500)) as DirectoryFacts;
       }
-      return d.facts(handle);
+      return d.facts(handle, within);
     },
   });
 }

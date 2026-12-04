@@ -9,7 +9,7 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
-import { openScopeNames, wrapAuthenticates, type ItemBody, type OpenContext } from "../items/sealing.js";
+import { openScopeNames, wrapAuthenticates, type IntegrityReason, type ItemBody, type OpenContext } from "../items/sealing.js";
 import { loadSealedRows, type VersionLinks, type VersionMeta } from "../items/store.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import type { Embedder } from "../search/embedder.js";
@@ -32,8 +32,15 @@ export interface ToolDeps {
   log?: (m: string) => void;
 }
 
-/** The record of an integrity failure of a permitted version; shared so every tool reports the same way. */
-export const reporterOf = (d: ToolDeps) => makeIntegrityReporter({ pool: d.context.pool, ring: d.ring, clock: d.clock });
+/**
+ * The record of an integrity failure of a permitted version; shared so every tool reports the same way. The record is written on the pool, outside the
+ * request's transaction (it survives a rollback), and only after the request has given its own connection back: a request never waits for a second
+ * connection while it holds the first.
+ */
+export const reporterOf = (d: ToolDeps, ctx: Pick<RequestCtx, "afterRelease">) => {
+  const write = makeIntegrityReporter({ pool: d.context.pool, ring: d.ring, clock: d.clock });
+  return async (reason: IntegrityReason, keyId: string): Promise<void> => ctx.afterRelease(() => write(reason, keyId));
+};
 
 /**
  * The context of one call, after validation and before anything is looked up (REQ-TOOL-007, 009). `"unavailable"` means the server cannot decide
@@ -70,7 +77,7 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
   const permitted = (await checkVersions(ctx, refs)).map((p) => p.id);
   const rows = await loadSealedRows(ctx.client, permitted);
   // Once per version in this request (`permitted` has each ID once). A failure is reported as its class only, then the version counts as not visible.
-  const report = reporterOf(d);
+  const report = reporterOf(d, ctx);
   const intact = await Promise.all(
     rows.map(async (r) => {
       const check = await wrapAuthenticates(r, d.keys, d.ring);

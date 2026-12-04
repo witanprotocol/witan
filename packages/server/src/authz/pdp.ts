@@ -74,7 +74,7 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string })
   const factsOf = (handle: string): Promise<DirectoryFacts> => {
     let f = facts.get(handle);
     if (!f) {
-      f = directory.facts(handle as PersonHandle);
+      f = directory.facts(handle as PersonHandle, db);
       facts.set(handle, f);
     }
     return f;
