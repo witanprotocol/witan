@@ -43,6 +43,9 @@ describe("tools after the key refresh bound (REQ-CRYPT-034)", () => {
     }
     expect(real.result.content[0].text).toBe(random.result.content[0].text);
     expect(real.raw).not.toContain("Outage policy");
+    // The operator's log names the class of the failure, so a lapse of the key service can be told from a database that did not answer.
+    expect(e.logs).toContain("context unavailable: key_service");
+    expect(e.logs.join("\n")).not.toContain("Outage policy");
     const searched = await h.call("brain_search", { query: "paper forms" }, bearer);
     expect(searched.result.structuredContent.error.code).toBe("unavailable");
 

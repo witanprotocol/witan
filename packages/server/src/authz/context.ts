@@ -18,7 +18,23 @@ import type { VersionRef } from "./permit.js";
 /** The token is fine but this person or agent may not call at all: the user is disabled, the agent is blocked or unknown (HTTP 401, REQ-TOOL-013). */
 export class ContextRejected extends Error {}
 /** The server cannot decide for anyone right now: the tool answers `unavailable` and returns no item data (REQ-AUTHZ-043). */
-export class ContextUnavailable extends Error {}
+export class ContextUnavailable extends Error {
+  /** Why, as a class only (never a name, an ID or content): the operator's log carries it, the caller never sees it. The message stays empty. */
+  constructor(readonly reason: string = "error") {
+    super("");
+  }
+}
+
+/** The class of a failure for the operator's log: a decision of this module, a database error code, a pool that gave no connection, or `error`. */
+export function failureClass(e: unknown): string {
+  if (e instanceof ContextUnavailable) return e.reason;
+  if (e instanceof Error) {
+    const code = (e as { code?: unknown }).code;
+    if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return `db_${code}`;
+    if (e.message.includes("timeout exceeded when trying to connect")) return "pool_timeout";
+  }
+  return "error";
+}
 
 export interface ContextDeps {
   /** The request pool: the app role, under forced row-level security. */
@@ -91,21 +107,21 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     if ((await directory.facts(token.handle)).status !== "active") throw new ContextRejected();
     const agent = await pool.query<{ status: string }>("select status from agents where client_id = $1 and org_id = $2", [token.clientId, orgId]);
     if (agent.rows[0] === undefined || agent.rows[0].status === "blocked") throw new ContextRejected();
-    if (!keys.serving()) throw new ContextUnavailable();
-    if (needs.embedder && deps.health?.embedder && !(await deps.health.embedder())) throw new ContextUnavailable();
-    if (needs.projection && deps.health?.projection && !(await deps.health.projection())) throw new ContextUnavailable();
-    if (needs.creates && (await writesPausedUntil(pool, clock)) !== null) throw new ContextUnavailable();
+    if (!keys.serving()) throw new ContextUnavailable("key_service");
+    if (needs.embedder && deps.health?.embedder && !(await deps.health.embedder())) throw new ContextUnavailable("embedder");
+    if (needs.projection && deps.health?.projection && !(await deps.health.projection())) throw new ContextUnavailable("projection");
+    if (needs.creates && (await writesPausedUntil(pool, clock)) !== null) throw new ContextUnavailable("write_pause");
     privateScopeId = await privateScopeOf(pool, orgId, token.handle);
   } catch (e) {
     if (e instanceof ContextRejected) throw e;
-    throw new ContextUnavailable();
+    throw e instanceof ContextUnavailable ? e : new ContextUnavailable(failureClass(e));
   }
 
   let client: PoolClient;
   try {
     client = await pool.connect();
-  } catch {
-    throw new ContextUnavailable();
+  } catch (e) {
+    throw new ContextUnavailable(failureClass(e));
   }
   let open = true;
   const finish = async (sql: "commit" | "rollback"): Promise<void> => {
@@ -121,7 +137,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     await client.query("begin isolation level repeatable read");
     const basePdp = createPdp({ db: client, directory, orgId });
     const pdp = deps.wrapPdp ? deps.wrapPdp(basePdp) : basePdp;
-    if (!(await pdp.health())) throw new ContextUnavailable();
+    if (!(await pdp.health())) throw new ContextUnavailable("decision_point");
     const ctx: PepContext = {
       pdp,
       org: orgId,
@@ -151,6 +167,6 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     return { ...ctx, client, readable, commit: () => finish("commit"), abort: () => finish("rollback") };
   } catch (e) {
     await finish("rollback").catch(() => undefined);
-    throw e instanceof ContextRejected ? e : new ContextUnavailable();
+    throw e instanceof ContextRejected || e instanceof ContextUnavailable ? e : new ContextUnavailable(failureClass(e));
   }
 }

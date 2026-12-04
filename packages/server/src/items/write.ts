@@ -4,7 +4,7 @@
 // else stores an item version for a caller, and it can store `private` and `pending` versions only: there is no publish path outside the test
 // seam (ruling #124), which seeds published versions through `sealVersion` on its own owner connection.
 import pg from "pg";
-import type { RequestCtx } from "../authz/context.js";
+import { failureClass, type RequestCtx } from "../authz/context.js";
 import { checkCitations, checkPrivateWrite, checkTargetScope } from "../authz/pep.js";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
@@ -61,7 +61,8 @@ export type WriteResult<R = undefined> = { kind: "not_found" } | ({ kind: "writt
 
 /** The version, its source chain or its read log entry could not be stored, or the key service failed: nothing is stored, the tool answers `unavailable`. */
 export class WriteUnavailable extends Error {
-  constructor() {
+  /** Why, as a class only (see `failureClass`): for the operator's log, never for the caller. */
+  constructor(readonly reason: string = "error") {
     super("");
   }
 }
@@ -175,7 +176,7 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     // An answer from the server (an error with a SQLSTATE) means the transaction did not commit. Anything else after COMMIT was sent is unknown.
     const outcomeUnknown = committing && !(e instanceof pg.DatabaseError);
     if (sealed && !outcomeUnknown) await sealed.discardKey().catch(() => undefined);
-    throw new WriteUnavailable();
+    throw new WriteUnavailable(failureClass(e));
   }
 }
 

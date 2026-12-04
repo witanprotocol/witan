@@ -3,7 +3,7 @@
 // What the three tools share: their dependencies, the request context step (REQ-TOOL-009, 013), and the rendering of permitted, opened versions as
 // wire items. Rendering is where REQ-RET-007 happens: every version a result links to is checked by the enforcement point in one pass, and a link
 // to a version the caller may not see is dropped without a trace.
-import { establishContext, ContextRejected, type ContextDeps, type Needs, type RequestCtx } from "../authz/context.js";
+import { establishContext, ContextRejected, failureClass, type ContextDeps, type Needs, type RequestCtx } from "../authz/context.js";
 import { checkVersions } from "../authz/pep.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
@@ -45,6 +45,7 @@ export async function establish(d: ToolDeps, token: TokenContext, needs: Needs):
     return await establishContext(d.context, token, needs);
   } catch (e) {
     if (e instanceof ContextRejected) throw e;
+    d.log?.(`context unavailable: ${failureClass(e)}`);
     return "unavailable";
   }
 }
