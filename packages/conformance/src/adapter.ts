@@ -3,6 +3,8 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { promisify } from "node:util";
+import { AccountDriver } from "./accounts.js";
+import { parseForms } from "./forms.js";
 import type { DirectoryFixture, FixtureGrant, FixtureScope, FixtureUser, SeamItem } from "./fixture.js";
 
 const run = promisify(execFile);
@@ -110,7 +112,44 @@ export type Tamper =
   /** Keyring: set the AAD-relevant fields of the version's data key record to match a tampered row (the matching-keyring variant). */
   | { store: "keyring"; versionId: string; set: Partial<{ wrapKind: "person" | "shared"; scopeId: string; writerHandle: string; status: string; targetScopeId: string | null; layout: number }> }
   /** Item store: swap the sealed bodies, or the data key ids, of two versions (TC-CRYPT-007). */
-  | { store: "item"; swap: "body" | "dek"; versionId: string; withVersionId: string };
+  | { store: "item"; swap: "body" | "dek"; versionId: string; withVersionId: string }
+  /**
+   * Keyring: age every wrap of one data key by this many seconds (`created_at = now() - interval`), owner connection, test build only.
+   * The harness realises "advance the clock past the grace" for the wrap sweep this way, with release code unchanged (plan Task 16, call 17).
+   */
+  | { store: "keyring"; versionId: string; wrapAgeSeconds: number };
+
+/**
+ * The step names of a transition and of the sweep at which a test can inject a failure or hold the work (plan Task 1 and Task 16, TC-CRYPT-032).
+ * `after_factor_verified` is the hold of Tasks 6 and 7 between a verification and its session or window.
+ */
+export type TransitionStep = "after_new_wrap" | "after_state_commit" | "before_old_wrap_removal" | "sweep_after_read" | "after_factor_verified";
+export interface TransitionFault {
+  step: TransitionStep;
+  /** `error`: throw once at the step; `exit`: kill the process at the step; `hold`: wait at the step until `releaseHold(step)`. Each fires once. */
+  mode: "error" | "exit" | "hold";
+}
+/** The values the test build declares for the throttle (TC-AUTH-030, 039): waits in seconds. Read from `GET /__test/limits`. */
+export interface Limits {
+  /** Consecutive failures on one account after which its per-account wait applies. */
+  N: number;
+  /** Failures from one source after which its per-source throttle applies. */
+  M: number;
+  /** Consecutive failures after which password sign-in (and, separately, TOTP) is disabled. */
+  L: number;
+  /** The wait after the failure N, and the longest wait (Wmax, REQ-SEC-062 item 1), in seconds. */
+  firstWaitSeconds: number;
+  longestWaitSeconds: number;
+  /** The factor counter's own values, when they differ from the password counter's. */
+  factor?: { N: number; L: number; firstWaitSeconds: number; longestWaitSeconds: number };
+  /** Lifetimes the cases move the clock past, in seconds. */
+  pendingTotpSeconds: number;
+  recoverySessionSeconds: number;
+  freshnessSeconds: number;
+  challengeSeconds: number;
+  /** Production values, read from the declared configuration (TC-AUTH-030 (k)). */
+  productionLongestWaitSeconds: number;
+}
 
 export type LogMark = string;
 export interface ServerLogs {
@@ -244,6 +283,21 @@ export interface ServerAdapter {
   restart(o: RestartOptions): Promise<RestartResult>;
   /** Restores the correct key file and keyring and restarts; waits for health. */
   restartClean(): Promise<void>;
+
+  // ---- Slice 2b additions (plan Task 17 Step 1). The seam routes are Task 16's; the harness assumes these names. ------
+
+  /** The harness side of the second-factor flows: browsers, sign-in with a factor, binding through the real pages, codes against the seam clock. No seam route binds or reads a factor (REQ-SEC-068 item 7). */
+  readonly accounts: AccountDriver;
+  /** The server clock as the seam last set it (real time until `setClock` is called; a restart resets it, see assumption 8). */
+  serverNow(): Date;
+  /** `GET /__test/limits`: N, M, L, the waits and the lifetimes the throttle was configured with for this run. */
+  limits(): Promise<Limits>;
+  /** `POST /__test/sweep` (204): runs one `guardedSweep` pass with its three guards. */
+  sweepOnce(): Promise<void>;
+  /** `POST /__test/faults` `{target: "transition_step", step, mode}` (204): one failure or hold at a named step of a transition. */
+  faultTransition(f: TransitionFault): Promise<void>;
+  /** `POST /__test/faults/release` `{step}` (204): lets a held step go on. */
+  releaseHold(step: TransitionStep): Promise<void>;
 }
 
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
@@ -280,11 +334,26 @@ const hidden = (html: string): Record<string, string> => {
 };
 
 export class HttpAdapter implements ServerAdapter {
+  readonly accounts: AccountDriver;
+  /** Milliseconds the seam clock is ahead of real time (0 until `setClock`). */
+  private clockOffsetMs = 0;
   constructor(
     readonly baseUrl: URL,
     private readonly passwords: Map<string, string> = new Map(),
     private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined; /** Act on deployment D7's containers (dropReadLogStore, restart, logs, dumps) instead of the main deployment's. */ deployment?: "d7" } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
-  ) {}
+  ) {
+    this.accounts = new AccountDriver(
+      baseUrl,
+      () => this.serverNow(),
+      (seconds) => this.setClock(new Date(this.serverNow().getTime() + seconds * 1000)),
+      (u) => this.passwords.get(u) ?? "",
+      (opts.publicOrigin ?? baseUrl).origin,
+    );
+  }
+
+  serverNow(): Date {
+    return new Date(Date.now() + this.clockOffsetMs);
+  }
 
   private async seam(path: string, method: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
     const res = await this.send(path, {
@@ -373,6 +442,7 @@ export class HttpAdapter implements ServerAdapter {
       body: JSON.stringify({ at: at.toISOString() }),
     });
     if (res.status !== 204) throw new Error(`clock failed: ${res.status}`);
+    this.clockOffsetMs = at.getTime() - Date.now();
   }
 
   async request(path: string, init: RequestInit = {}): Promise<Response> {
@@ -392,6 +462,18 @@ export class HttpAdapter implements ServerAdapter {
       body: new URLSearchParams({ ...hidden(await page.text()), username: user, password }),
     });
     if (login.status >= 400) throw new Error(`sign-in failed: ${login.status}`);
+    // An account with a bound factor is asked for it at every sign-in (REQ-SEC-017): answer the code page as the person would.
+    const next = await login.text();
+    const codeForm = parseForms(next).find((f) => f.fields.some(([n]) => n === "code"));
+    if (codeForm) {
+      const second = await this.send(codeForm.action || "/signin", {
+        method: "POST",
+        headers: FORM,
+        jar,
+        body: new URLSearchParams({ ...hidden(next), code: await this.accounts.code(user) }),
+      });
+      if (second.status >= 400) throw new Error(`second step of sign-in failed: ${second.status}`);
+    }
     return jar.header();
   }
 
@@ -631,5 +713,18 @@ export class HttpAdapter implements ServerAdapter {
   async restartClean(): Promise<void> {
     const r = await this.restart({ keyFile: "correct", keyring: "correct" });
     if (!r.listening) throw new Error(`restartClean: the server did not come back: ${r.output.slice(0, 500)}`);
+  }
+
+  limits(): Promise<Limits> {
+    return this.json<Limits>("/__test/limits", "GET");
+  }
+  sweepOnce(): Promise<void> {
+    return this.json("/__test/sweep", "POST", undefined, 204);
+  }
+  faultTransition(f: TransitionFault): Promise<void> {
+    return this.json("/__test/faults", "POST", { target: "transition_step", step: f.step, mode: f.mode }, 204);
+  }
+  releaseHold(step: TransitionStep): Promise<void> {
+    return this.json("/__test/faults/release", "POST", { step }, 204);
   }
 }

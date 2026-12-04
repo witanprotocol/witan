@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The harness side of the slice 2b account flows: sign in with a second factor, bind TOTP and passkeys through the real
+// enrolment pages, step up, and keep what a person would keep (each TOTP secret, the recovery codes, the authenticator).
+// Nothing here talks to a test seam: no test-only component binds, reads or seeds a factor (REQ-SEC-068 item 7, plan
+// Kai PI18, Cass PI10). The secret comes from the `otpauth://` URI on the enrolment page, as an authenticator app would
+// read it, and codes are computed against the server clock as the seam sets it (`serverNow`).
+import { NotAllowedError, SoftwareAuthenticator, type AssertionJSON, type Bend, type RegistrationJSON } from "./authenticator.js";
+import { Browser, CONTRACT, Pg } from "./pages.js";
+import { otpauthUris, parseOtpauth, stepOf, totpAt, STEP_SECONDS, type Otpauth } from "./totp.js";
+
+/** What the harness holds for one person. */
+export interface Holder {
+  totp?: { secret: Buffer; uri: Otpauth; lastStep: number };
+  /** The newest set shown, as shown. */
+  recoveryCodes?: string[];
+  authenticator?: SoftwareAuthenticator;
+}
+
+export interface SignInResult {
+  /** The last page of the sign-in. */
+  page: Pg;
+  /** The browser after the attempt (cookies set by the server). */
+  browser: Browser;
+  /** The page after the password step asked for a code (a form with a `code` field). */
+  askedForCode: boolean;
+}
+
+export interface Enrolled {
+  secret: Buffer;
+  uri: Otpauth;
+  /** The page that showed the URI (the response of the start request). */
+  startPage: Pg;
+  /** The page after the confirming code. */
+  confirmPage: Pg;
+  /** The recovery codes the page showed, when it showed a set. */
+  recoveryCodes: string[] | undefined;
+}
+
+/** Recovery codes: 10 distinct codes of 16 Crockford base32 characters (REQ-SEC-077; TC-AUTH-043 (a)). */
+export const RECOVERY_CODE = /\b[0-9A-HJKMNP-TV-Z]{16}\b/g;
+export const recoveryCodesIn = (text: string): string[] => [...new Set(text.toUpperCase().match(RECOVERY_CODE) ?? [])];
+
+export class AccountDriver {
+  private readonly holders = new Map<string, Holder>();
+  private readonly usedRecovery = new Set<string>();
+  constructor(
+    readonly base: URL,
+    /** The server clock as the seam last set it (the adapter tracks it). */
+    readonly serverNow: () => Date,
+    /** Moves the server clock forward by whole seconds through the seam. */
+    private readonly advance: (seconds: number) => Promise<void>,
+    private readonly passwordOf: (user: string) => string,
+    /** The origin the browser loads pages from: the server's public base URL origin (WebAuthn checks it, call 16 Q7). */
+    readonly origin: string = base.origin,
+  ) {}
+
+  holder(user: string): Holder {
+    let h = this.holders.get(user);
+    if (!h) this.holders.set(user, (h = {}));
+    return h;
+  }
+  hasFactor(user: string): boolean {
+    const h = this.holders.get(user);
+    return h?.totp !== undefined || (h?.authenticator?.credentials().length ?? 0) > 0;
+  }
+  forget(user: string): void {
+    this.holders.delete(user);
+  }
+  newBrowser(): Browser {
+    return new Browser(this.base);
+  }
+
+  // ---- codes -----------------------------------------------------------------------------------------------------
+
+  /**
+   * The code the person's authenticator app shows now. TOTP verification accepts a step only once, so a second code for
+   * the same account in the same 30 seconds needs the server clock a step forward (Kai PN14): the driver moves it.
+   * `k` shifts the code by whole steps (TC-AUTH-038 (a)); `reuse` presents a step already used (replay cases).
+   */
+  async code(user: string, o: { k?: number; reuse?: boolean } = {}): Promise<string> {
+    const t = this.holder(user).totp;
+    if (!t) throw new Error(`${user} has no TOTP secret to compute a code from`);
+    if (o.reuse !== true) {
+      while (stepOf(this.serverNow()) + (o.k ?? 0) <= t.lastStep) await this.advance(STEP_SECONDS);
+    }
+    const step = stepOf(this.serverNow()) + (o.k ?? 0);
+    t.lastStep = Math.max(t.lastStep, step);
+    return totpAt(t.secret, this.serverNow(), o.k ?? 0);
+  }
+  /** Marks a step as used without computing a code (a case that computed one by hand). */
+  noteStepUsed(user: string, step: number): void {
+    const t = this.holder(user).totp;
+    if (t) t.lastStep = Math.max(t.lastStep, step);
+  }
+
+  // ---- sign-in -----------------------------------------------------------------------------------------------------
+
+  /**
+   * POST /signin with the name and password, then, if the server asks for a code, the second step with `factor`: `totp`
+   * (the default when the person has one), `recovery` (the first unused recovery code, or `code` as given), `none`, or
+   * `typed` (`code` as given). `password` and `username` can be replaced (wrong passwords, another account name).
+   */
+  async signIn(user: string, o: { browser?: Browser; password?: string; username?: string; factor?: "totp" | "recovery" | "none" | "typed"; code?: string; headers?: Record<string, string> } = {}): Promise<SignInResult> {
+    const b = o.browser ?? this.newBrowser();
+    const opts = o.headers ? { headers: o.headers } : {};
+    const form = await b.get("/signin", opts);
+    let page = await b.submit(form, { field: "password" }, { username: o.username ?? user, password: o.password ?? this.passwordOf(user) }, [], opts);
+    const askedForCode = page.hasForm({ field: CONTRACT.codeField });
+    const factor = o.factor ?? (this.holder(user).totp ? "totp" : "none");
+    if (askedForCode && factor !== "none") {
+      let code: string;
+      if (factor === "typed") code = o.code ?? "";
+      else if (factor === "recovery") code = o.code ?? this.nextRecoveryCode(user);
+      else code = o.code ?? (await this.code(user));
+      page = await b.submit(page, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: code }, [], opts);
+    }
+    return { page, browser: b, askedForCode };
+  }
+
+  /** The first recovery code of the person's newest set that has not been used by this harness. */
+  nextRecoveryCode(user: string): string {
+    const c = this.holder(user).recoveryCodes?.find((x) => !this.usedRecovery.has(x));
+    if (!c) throw new Error(`${user} has no unused recovery code left`);
+    this.usedRecovery.add(c);
+    return c;
+  }
+
+  /** Whether the browser holds a page session: the factors page answers 200 on its own URL and does not send the person to sign in. */
+  async signedIn(b: Browser): Promise<boolean> {
+    const p = await b.get("/account/factors");
+    return p.status === 200 && !p.url.pathname.startsWith("/signin") && !p.hasForm({ field: "password" });
+  }
+
+  /** A page session of the person: sign in with every factor the person has (the verification starts the freshness window). */
+  async pageSession(user: string, o: { browser?: Browser } = {}): Promise<{ user: string; browser: Browser; page: Pg }> {
+    const r = await this.signIn(user, o.browser ? { browser: o.browser } : {});
+    if (!(await this.signedIn(r.browser))) throw new Error(`${user}: no page session after sign-in (${r.page.status}: ${r.page.text.slice(0, 200)})`);
+    return { user, browser: r.browser, page: r.page };
+  }
+
+  // ---- binding -----------------------------------------------------------------------------------------------------
+
+  /**
+   * Binds a TOTP factor through the enrolment page: start, read the URI, confirm with the first code. Throws where the page
+   * refuses; a case that expects a refusal drives the pages itself with `Browser` and `Pg`.
+   */
+  async enrolTotp(b: Browser, user: string): Promise<Enrolled> {
+    const factors = await b.get("/account/factors");
+    const startPage = await b.submit(factors, { action: /totp\/start/ });
+    const uris = otpauthUris(startPage.html);
+    if (uris.length === 0) throw new Error(`${user}: the TOTP start page showed no otpauth URI (${startPage.status}: ${startPage.text.slice(0, 200)})`);
+    const uri = parseOtpauth(uris[0] as string);
+    this.holder(user).totp = { secret: uri.secret, uri, lastStep: this.holder(user).totp?.lastStep ?? -1 };
+    const confirmPage = await b.submit(startPage, { action: /totp\/confirm/ }, { [CONTRACT.codeField]: await this.code(user) });
+    const recoveryCodes = recoveryCodesIn(confirmPage.html);
+    if (recoveryCodes.length === 10) this.holder(user).recoveryCodes = recoveryCodes;
+    return { secret: uri.secret, uri, startPage, confirmPage, recoveryCodes: recoveryCodes.length === 10 ? recoveryCodes : undefined };
+  }
+
+  private async csrfOf(b: Browser, path = "/account/factors"): Promise<string | undefined> {
+    return (await b.get(path)).csrf();
+  }
+
+  /** The options of a ceremony, as the JSON the page script would receive. */
+  async ceremonyOptions(b: Browser, purpose: "register" | "signin" | "stepup"): Promise<{ status: number; options: any; text: string }> { // eslint-disable-line @typescript-eslint/no-explicit-any
+    const csrf = await this.csrfOf(b, purpose === "stepup" ? "/stepup" : purpose === "register" ? "/account/factors" : "/signin");
+    const r = await b.postJson(CONTRACT.webauthnOptions, { purpose }, csrf);
+    const j = r.json as { options?: unknown } | undefined;
+    return { status: r.status, options: j && typeof j === "object" && "options" in j ? j.options : j, text: r.text };
+  }
+
+  /** Binds a passkey with the person's software authenticator (made on first use). */
+  async enrolPasskey(b: Browser, user: string, bend: Bend = {}): Promise<{ registration: RegistrationJSON; status: number; text: string; userId: Buffer }> {
+    const h = this.holder(user);
+    h.authenticator ??= new SoftwareAuthenticator(this.origin);
+    const { options, status, text } = await this.ceremonyOptions(b, "register");
+    if (status !== 200) throw new Error(`${user}: registration options refused (${status}: ${text.slice(0, 200)})`);
+    const registration = h.authenticator.register(options, bend);
+    const csrf = await this.csrfOf(b);
+    const r = await b.postJson(CONTRACT.webauthnVerify, { purpose: "register", response: registration }, csrf);
+    return { registration, status: r.status, text: r.text, userId: Buffer.from(options.user.id as string, "base64url") };
+  }
+
+  // ---- step-up -----------------------------------------------------------------------------------------------------
+
+  async stepUpTotp(b: Browser, user: string, o: { code?: string } = {}): Promise<Pg> {
+    const page = await b.get("/stepup");
+    return b.submit(page, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: o.code ?? (await this.code(user)) });
+  }
+
+  /** A step-up with a passkey assertion. `bend` makes the malformed variants of TC-AUTH-040. */
+  async stepUpPasskey(b: Browser, user: string, bend: Bend = {}): Promise<{ status: number; text: string; refused: boolean }> {
+    const a = this.holder(user).authenticator;
+    if (!a) throw new Error(`${user} has no authenticator`);
+    const { options, status, text } = await this.ceremonyOptions(b, "stepup");
+    if (status !== 200) return { status, text, refused: true };
+    let assertion: AssertionJSON;
+    try {
+      assertion = a.assert({ challenge: options.challenge, rpId: options.rpId, allowCredentials: options.allowCredentials }, bend);
+    } catch (e) {
+      if (e instanceof NotAllowedError) return { status: 0, text: "authenticator refused", refused: true };
+      throw e;
+    }
+    const csrf = await this.csrfOf(b, "/stepup");
+    const r = await b.postJson(CONTRACT.webauthnVerify, { purpose: "stepup", response: assertion }, csrf);
+    return { status: r.status, text: r.text, refused: r.status >= 400 };
+  }
+}
