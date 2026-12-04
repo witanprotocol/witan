@@ -289,7 +289,7 @@ Informative: the relying party ID ties every passkey to the public host name, so
 3. Failed passkey assertions MUST NOT count toward any disable: the server MUST NOT disable a passkey or an account because assertions failed. It MUST limit failed assertions per page session or sign-in attempt, and per source as REQ-SEC-062 item 2 defines the source. The wait of item 1 applies only to TOTP codes and recovery codes: it MUST NOT refuse a passkey assertion.
 4. The responses to a throttled attempt, a disabled factor, a wrong code and a failed assertion MUST follow REQ-SEC-062 item 5.
 5. The counters, the last accepted time step and the disabled state MUST survive a restart of the server (REQ-CRYPT-111 item 3).
-6. When the counter of item 1 reaches a number of consecutive failures that the server declares (RECOMMENDED: 5), the server SHOULD tell the holder, through the channels of REQ-SEC-062 item 4 and at most once per counting window, that their password was used with wrong codes and that they should change it.
+6. When the counter of item 1 reaches a number of consecutive failures that the server declares (RECOMMENDED: 5), the server SHOULD tell the holder, through the channels of REQ-SEC-062 item 4, that wrong codes were entered for their account after a correct password and that, if they did not enter them, they should change their password. It SHOULD give this notice at most once until a successful TOTP verification or recovery resets the counter.
 
 Informative: an assertion is a signature over a fresh challenge and cannot be guessed, so counting assertion failures adds no protection and would let anyone who can name a credential lock its holder out (AB57).
 
