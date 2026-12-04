@@ -163,7 +163,9 @@ export type RestartOptions =
   /** Stop the server, start it with the key file and keyring in the given state (TC-CRYPT-026). `other-deployment` keyring comes with that deployment's own key file. */
   | { keyFile?: KeyFileState; keyring?: KeyringState }
   /** Kill the server and the database processes at once, then start them again and wait for the rebuild (TC-CRYPT-017 crash run). */
-  | { kill: "server-and-database" };
+  | { kill: "server-and-database" }
+  /** Stop the server only; the database keeps running for storage access (TC-CRYPT-033). `restartClean()` starts it again. */
+  | { stop: true };
 export interface RestartResult {
   /** Whether the server listened and answered `/healthz` within the wait. */
   listening: boolean;
@@ -711,7 +713,7 @@ export class HttpAdapter implements ServerAdapter {
   async restart(o: RestartOptions): Promise<RestartResult> {
     const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
     if (!root) throw new Error("restart needs WITAN_CONFORMANCE_REPO_ROOT (the conformance run script sets it)");
-    const args = "kill" in o ? ["kill"] : ["start", o.keyFile ?? "correct", o.keyring ?? "correct"];
+    const args = "kill" in o ? ["kill"] : "stop" in o ? ["stop"] : ["start", o.keyFile ?? "correct", o.keyring ?? "correct"];
     try {
       const { stdout } = await run("bash", [`${root}/scripts/conformance-restart.sh`, ...args], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...(this.opts.deployment ? { WITAN_RESTART_TARGET: this.opts.deployment } : {}) } });
       return JSON.parse(stdout) as RestartResult;

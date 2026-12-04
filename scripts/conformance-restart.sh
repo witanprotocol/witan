@@ -6,6 +6,7 @@
 #   conformance-restart.sh start <keyfile> <keyring>   recreate the main deployment (D3) in the given state
 #   conformance-restart.sh prepare-other                load a copy of D2's keyring into witan_keyring_other
 #   conformance-restart.sh kill                        SIGKILL the server and its database at once, start both again
+#   conformance-restart.sh stop                        stop the server only (storage access with the server stopped, TC-CRYPT-033); `start correct correct` brings it back
 # <keyfile>: correct | removed | foreign | wrong-first-word | short-secret | second-line | bad-character | group-writable
 # <keyring>: correct | empty | other-deployment
 # Reads the environment scripts/conformance-run.sh exports (D3_NAME, WITAN_CONFORMANCE_KEY_DIR, ...).
@@ -65,6 +66,10 @@ kill)
   docker start "$APP" >/dev/null
   report
   ;;
+stop)
+  docker stop "$APP" >/dev/null 2>&1
+  emit false "" "stopped"
+  ;;
 start)
   keyfile="${2:-correct}"
   keyring="${3:-correct}"
@@ -94,6 +99,6 @@ start)
   report
   ;;
 *)
-  emit false 2 "usage: conformance-restart.sh start <keyfile> <keyring> | kill"
+  emit false 2 "usage: conformance-restart.sh start <keyfile> <keyring> | kill | stop"
   ;;
 esac
