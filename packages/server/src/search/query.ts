@@ -85,6 +85,12 @@ select version_id, score::text as score from fused
  order by fused.score desc, version_id collate "C"
  limit $9`;
 
+/** pgvector's error for two vectors of different sizes: SQLSTATE 22000 (data_exception) with the message `different vector dimensions`. */
+function isVectorSizeMismatch(e: unknown): boolean {
+  const err = e as { code?: unknown; message?: unknown } | null;
+  return err?.code === "22000" && typeof err.message === "string" && err.message.includes("different vector dimensions");
+}
+
 export async function search(ctx: RequestCtx, deps: SearchDeps, req: SearchRequest): Promise<SearchPage> {
   let queryVector: number[];
   try {
@@ -118,7 +124,10 @@ export async function search(ctx: RequestCtx, deps: SearchDeps, req: SearchReque
       req.after?.versionId ?? null,
       req.limit + 1,
     ]));
-  } catch {
+  } catch (e) {
+    // pgvector refuses to compare vectors of two sizes. The projection then holds a size other than the query's (the column has no fixed size, and the
+    // readiness row can be null or name another row's size), so a rebuild is asked for. Any other failure, a statement timeout for one, is not a reason.
+    if (isVectorSizeMismatch(e)) deps.stale?.();
     throw new SearchUnavailable();
   }
   const page = rows.slice(0, req.limit);

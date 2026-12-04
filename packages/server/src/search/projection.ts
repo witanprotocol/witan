@@ -67,7 +67,7 @@ export interface RebuildResult {
   /** `search.indexable_count()`: the versions eligible for search, counted by a function no indexer policy can hide rows from. */
   expected: number;
   /** Why the projection is not ready, when it is not. */
-  reason?: "count_mismatch" | "no_data_keys";
+  reason?: "count_mismatch" | "no_data_keys" | "mixed_vector_sizes";
 }
 
 export interface ProjectionDeps {
@@ -147,9 +147,13 @@ export function createProjection(d: ProjectionDeps): Projection {
       const expected = await count(d.indexer, "select search.indexable_count() as n");
       // Cass round 5: a keyring that holds no data key for any version while the item store holds versions is a broken read, not a finished rebuild,
       // even though every version counted as reported.
-      const reason = scanned > 0 && missingKeys === scanned ? "no_data_keys" : indexed + reported !== expected ? "count_mismatch" : undefined;
+      // The vector column has no fixed size and the embedder checks one call at a time, so nothing above refuses a mixed set (an endpoint that changes size
+      // while the rebuild runs gives batches of two sizes). More than one size is not a finished rebuild: not ready, and the next request retries.
+      const sizes = indexed === 0 ? 0 : await count(d.indexer, "select count(distinct vector_dims(embedding))::int as n from search.entries");
+      const reason =
+        scanned > 0 && missingKeys === scanned ? "no_data_keys" : indexed + reported !== expected ? "count_mismatch" : sizes > 1 ? "mixed_vector_sizes" : undefined;
       if (reason === undefined) {
-        // Every stored vector has the size of the first one: the insert above refuses a mixed set, and the dimension is read back from the table.
+        // Every stored vector has one size (checked just above), and the dimension is read back from the table.
         const dimension = indexed === 0 ? null : await count(d.indexer, "select vector_dims(embedding) as n from search.entries limit 1");
         await d.indexer.query("insert into search.state (built_at, model_id, row_count, dimension) values (now(), $1, $2, $3)", [d.embedder.modelId, indexed, dimension]);
       }
