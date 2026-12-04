@@ -5,6 +5,7 @@ import type { Pool } from "pg";
 import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
 import { KeyFileError, LocalKeyProvider } from "../crypto/local-provider.js";
+import { AuditSetupRefused, startAuditAtSetup } from "../audit/setup.js";
 import { createOrgKey, sealedRowsExist, unlockKeys } from "../crypto/key-service.js";
 import { assertScopeNameAllowed, ReservedScopeName } from "../items/scope-names.js";
 import { ensureOrgScope, ensurePrivateScope, setOrgScopeName } from "../items/store.js";
@@ -52,6 +53,9 @@ export interface SetupKeys {
   log: (msg: string) => void;
   /** Test hook: runs between the keyring half and the item-store half. */
   afterKeyring?: () => void | Promise<void>;
+  /** Test hooks: run after `audit.start` is appended, and after the chain floor replaced the start marker. */
+  afterAuditStart?: () => void | Promise<void>;
+  afterAuditFloor?: () => void | Promise<void>;
 }
 
 /**
@@ -127,6 +131,23 @@ export async function runSetup(
   }
   const passwordHash = await hashPassword(opts.password);
   const orgId = keys ? await setupKeyringHalf(pool, keys) : undefined;
+  if (keys) {
+    // REQ-AUD-025: after the org key, epoch 1 and the start marker, append audit.start and replace the marker by the chain floor. With neither a
+    // marker nor a floor this refuses and changes nothing (a log is never started over an org key that has no marker).
+    try {
+      await startAuditAtSetup({
+        cfg: keys.cfg,
+        clock: keys.clock,
+        log: keys.log,
+        pool,
+        ...(keys.afterAuditStart ? { afterStart: keys.afterAuditStart } : {}),
+        ...(keys.afterAuditFloor ? { afterFloor: keys.afterAuditFloor } : {}),
+      });
+    } catch (e) {
+      if (e instanceof AuditSetupRefused) throw new SetupRefused(`setup refused: the audit log cannot be started (${e.message})`);
+      throw e;
+    }
+  }
   const client = await pool.connect();
   try {
     await client.query("begin");

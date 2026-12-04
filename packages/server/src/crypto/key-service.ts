@@ -158,7 +158,8 @@ export async function createOrgKey(deps: {
 
 const deriveFromRaw = (raw: Buffer): KeyObject => createSecretKey(Buffer.from(raw));
 
-type Trigger = "startup" | "pickup" | "periodic";
+/** `cli`: a setup, restore or verify command that unwraps the org key to derive the audit keys; it is a real unwrap and is logged as one. */
+type Trigger = "startup" | "pickup" | "periodic" | "cli";
 
 export type Evaluation =
   | { kind: "pending" }
@@ -453,6 +454,39 @@ export async function sealedRowsExist(item: { query(text: string): Promise<{ row
     if ((r.rowCount ?? 0) > 0) return true;
   }
   return false;
+}
+
+
+/** What the setup, restore and verify commands need of the keys without a running server: the audit keys of the current epoch. */
+export interface OwnerAuditKeys {
+  orgId: string;
+  epoch: number;
+  macKey: KeyObject;
+  sealKey: KeyObject;
+}
+
+/**
+ * Unwraps the org key as the CLI does (owner keyring credentials, the key file) and derives the audit keys of the current epoch. Works without an
+ * org row in the item store (the keyring's own org ID is used), so `witan audit finish-setup` can finish a setup that stopped between its halves.
+ * Returns null when the keyring holds no org key. Throws a `StartupRefusal` for a failed key check; never creates anything.
+ */
+export async function ownerAuditKeys(cfg: Config, clock: Clock, opts: { log?: (m: string) => void; provider?: KeyProvider } = {}): Promise<OwnerAuditKeys | null> {
+  const log = opts.log ?? ((m: string) => console.log(m));
+  const ring = await createKeyringOwner(cfg);
+  try {
+    const record = await ring.getOrgKey();
+    if (record === null) return null;
+    const provider = opts.provider ?? new LocalKeyProvider(cfg.kekFile, (m) => log(m));
+    const ev = await checkRecord({ provider, ring, clock, kekFile: cfg.kekFile, trigger: "cli" }, record, record.orgId);
+    if (ev.kind !== "ready") return null;
+    const rows = (await ring.auditEpochs()).filter((r) => r.orgKeyVersion === record.version);
+    if (rows.length !== 1) throw new AuditUnavailable("audit_epoch");
+    const epoch = (rows[0] as AuditEpochRow).epoch;
+    const { macKey, sealKey } = deriveAuditKeys(ev.orgKey, record.orgId, epoch);
+    return { orgId: record.orgId, epoch, macKey, sealKey };
+  } finally {
+    await ring.close();
+  }
 }
 
 /**

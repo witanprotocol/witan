@@ -29,7 +29,7 @@ describe("key refresh", () => {
     kf.restore();
     clock = new ManualClock();
     logs.length = 0;
-    await db.pool.query("truncate org, users, persons cascade");
+    await db.pool.query("truncate org, users, persons, audit_records cascade");
     const ring = new pg.Client({ connectionString: db.cfg.keyringDatabaseUrl });
     await ring.connect();
     await ring.query("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
@@ -145,7 +145,7 @@ describe("key refresh", () => {
     await ks.tick();
     clock.advanceMinutes(10);
     expect(ks.serving()).toBe(true);
-    expect(await events()).toEqual(["created:setup", "unwrap:startup", "unwrap:periodic"]);
+    expect(await events()).toEqual(["created:setup", "unwrap:cli", "unwrap:startup", "unwrap:periodic"]);
   });
 
   it("a server started before setup picks the key up after setup, and two later refreshes check the KCV with the bound org ID", async () => {

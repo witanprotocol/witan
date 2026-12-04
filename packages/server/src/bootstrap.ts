@@ -3,6 +3,8 @@
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import type { Pool } from "pg";
+import { createAudit, type Audit } from "./audit/append.js";
+import { createGate, type AuditGate } from "./audit/gate.js";
 import { createSessions, type Sessions } from "./auth/sessions.js";
 import type { Clock } from "./clock.js";
 import { loadConfig, type Config } from "./config.js";
@@ -34,6 +36,9 @@ export interface Server {
   signer: Signer;
   projection: Projection | null;
   embedder: Embedder;
+  /** The audit append path (the `withAuditedTx` of 2b tasks takes it) and the start gate. */
+  audit: Audit;
+  gate: AuditGate;
 }
 
 /**
@@ -125,6 +130,16 @@ export async function createServer(
   };
   if (keys.serving()) await startSigner();
   keys.onReady(startSigner);
+  // The audit log (BP-27): the head pool is one connection used only by the holder of the audit lock; the start gate only reads and creates nothing.
+  // It is evaluated before the server listens, again when the key service picks up a key that setup created, and every hour.
+  const log0 = extra.log ?? (() => undefined);
+  const headPool = createPool(runtime, { max: 1 });
+  const gate = createGate({ keys, ring, pool, clock, log: log0 });
+  const audit = createAudit({ keys, ring, headPool, alerts: pool, clock, log: log0, gate });
+  await gate.evaluate();
+  keys.onReady(async () => void (await gate.evaluate()));
+  const gateTimer = setInterval(() => void gate.evaluate().then(() => audit.retryFloorRaise()), 3_600_000);
+  gateTimer.unref();
   // The search projection is rebuilt on its own database roles (REQ-CRYPT-126). Without WITAN_INDEXER_DB_PASSWORD no rebuild can run and search stays
   // unavailable. The embedder is the configured provider (local by default); one that cannot load makes `brain_remember` and `brain_search` `unavailable`.
   const log = extra.log ?? (() => undefined);
@@ -193,12 +208,14 @@ export async function createServer(
   app.addHook("onClose", async () => {
     clearInterval(timer);
     clearInterval(sweepTimer);
+    clearInterval(gateTimer);
     maintenance.stop();
     await projection?.idle();
     await keys.close();
+    await headPool.end().catch(() => undefined);
     await ring.close();
     await indexerRing?.close();
     await indexerPool?.end().catch(() => undefined);
   });
-  return { cfg, pool, app, sessions, keys, signer: lazy.signer, projection, embedder };
+  return { cfg, pool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate };
 }

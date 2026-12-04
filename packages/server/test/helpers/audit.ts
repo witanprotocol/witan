@@ -27,7 +27,7 @@ export interface AuditHarness {
   stop(): Promise<void>;
 }
 
-/** Writes `audit.start` at seq 1 and the chain floor at seq 1 with the owner credentials, in the order of REQ-AUD-025 (Task 4 replaces this body with the real setup path). */
+/** Rebuilds `audit.start` at seq 1 and the chain floor at 1 with the owner credentials, for tests that cut or emptied the log (the real path is `startAuditAtSetup`). */
 export async function startAuditRecords(k: Keyed, owner: KeyringOwner): Promise<void> {
   const orgId = k.keys.currentOrgId;
   const rec: AuditRecord = {
@@ -60,8 +60,8 @@ export async function startAuditRecords(k: Keyed, owner: KeyringOwner): Promise<
 }
 
 export async function startAuditForTest(k: Keyed, extra: { hooks?: AuditHooks } = {}): Promise<AuditHarness> {
+  // `startKeyed` ran the real setup, which started the log (audit.start at seq 1, the floor at 1).
   const owner = await createKeyringOwner(k.db.cfg);
-  await startAuditRecords(k, owner);
   const appRing = createKeyringStore(runtimeConfig(k.db.cfg));
   const headPool = createPool(runtimeConfig(k.db.cfg), { max: 1 });
   const hooks: AuditHooks = extra.hooks ?? {};

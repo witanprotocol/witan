@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import { describe, expect, it } from "vitest";
+import { AuditCliUsage, parseAuditArgs, runAuditCli } from "../../src/cli/audit.js";
+import { runSetup } from "../../src/cli/setup.js";
+import { createKeyringOwner } from "../../src/keyring/store.js";
+import { makeKeyFile, ManualClock } from "../helpers/keys.js";
+import { startTestDb } from "../helpers/testdb.js";
+
+describe("witan audit (the command group)", () => {
+  it("accepts only finish-setup and refuses unknown commands, options and stray arguments", () => {
+    expect(parseAuditArgs(["finish-setup"])).toBe("finish-setup");
+    for (const bad of [[], ["init"], ["finish-setup", "--reason", "x"], ["finish-setup", "extra"], ["--help"]]) {
+      expect(() => parseAuditArgs(bad)).toThrow(AuditCliUsage);
+    }
+  });
+
+  it("exits 2 on a usage error, 1 with the failed condition when it refuses, and prints nothing else", async () => {
+    const kf = makeKeyFile();
+    const db = await startTestDb({ WITAN_KEK_FILE: kf.path });
+    const clock = new ManualClock();
+    const out: string[] = [];
+    const err: string[] = [];
+    const deps = { cfg: db.cfg, clock, out: (m: string) => out.push(m), err: (m: string) => err.push(m) };
+    try {
+      expect(await runAuditCli(["init"], deps)).toBe(2);
+      expect(await runAuditCli(["finish-setup"], deps)).toBe(1); // no org key yet
+      expect(err.join("\n")).toMatch(/finish-setup refused: the keyring holds no org key$/);
+      await runSetup(db.pool, { admin: "admin", password: "correct horse battery" }, { cfg: db.cfg, clock, log: () => undefined });
+      err.length = 0;
+      expect(await runAuditCli(["finish-setup"], deps)).toBe(1); // already complete
+      expect(err.join("\n")).toMatch(/chain floor already exists/);
+      const owner = await createKeyringOwner(db.cfg);
+      expect((await owner.auditFloor())?.seq).toBe(1);
+      await owner.close();
+      expect(out).toEqual([]);
+    } finally {
+      await db.stop();
+      kf.cleanup();
+    }
+  });
+});

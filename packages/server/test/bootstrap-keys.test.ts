@@ -36,7 +36,7 @@ describe("startup key state", () => {
     logs.length = 0;
     kf.restore();
     // A clean slate in both databases for every case.
-    await db.pool.query("truncate org, users, persons cascade");
+    await db.pool.query("truncate org, users, persons, audit_records cascade");
     await db.pool.query("delete from item_versions");
     await db.pool.query("delete from scopes");
     const ring = new pg.Client({ connectionString: db.cfg.keyringDatabaseUrl });
@@ -97,11 +97,11 @@ describe("startup key state", () => {
     await setup();
     expect(await orgKeyCount()).toBe(1);
     const rows = await keyLog();
-    expect(rows.map((r) => r.event)).toEqual(["created"]);
+    expect(rows.map((r) => r.event)).toEqual(["created", "unwrap"]); // setup unwraps once to derive the audit keys
     expect(rows[0]?.kekId).toMatch(/^lk_/);
     const ks = await unlockKeys(db.cfg, clock, { log });
     expect(ks.serving()).toBe(true);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap"]);
+    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap"]);
     noKeyBytes([JSON.stringify(await keyLog())]);
   });
 
@@ -119,7 +119,7 @@ describe("startup key state", () => {
     kf.replaceWithAnother();
     const msg = await refuses(/does not belong to this brain/);
     expect(msg).toContain(kf.path);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created"]);
+    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap"]);
   });
 
   it("(c) a malformed key file refuses", async () => {
@@ -165,11 +165,11 @@ describe("startup key state", () => {
 
   it("a keyring with an org key and no org row is setup pending and never verifies the KCV against the keyring's org ID", async () => {
     await setup();
-    await db.pool.query("truncate org cascade");
+    await db.pool.query("truncate org, audit_records cascade");
     const ks = await unlockKeys(db.cfg, clock, { log });
     expect(ks.setupPending()).toBe(true);
     expect(ks.serving()).toBe(false);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created"]);
+    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap"]);
   });
 
   it("a slice 1 install (org row, no sealed rows, no org key) is setup pending: the server never creates an org key", async () => {
