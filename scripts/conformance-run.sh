@@ -237,6 +237,9 @@ if [ "$up5" != 1 ]; then
   exit 1
 fi
 
+# TC-POIS-046 renders the pages in a real headless browser: install Chromium from the conformance package's pinned playwright (conformance job only, never in the release image).
+pnpm --filter conformance exec playwright install chromium
+
 HARNESS_ADDR="$(docker exec "$APP" getent hosts "$HARNESS_HOST" | awk '{print $1; exit}')"
 case "$HARNESS_ADDR" in *[!0-9.]*|"") echo "could not resolve $HARNESS_HOST inside the app container (IPv4 needed): '$HARNESS_ADDR'" >&2; exit 1 ;; esac
 
