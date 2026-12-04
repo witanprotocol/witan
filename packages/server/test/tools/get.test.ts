@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { readLogStartup } from "../../src/items/read-log.js";
 import { registerTamper } from "../../src/test-seam/tamper.js";
 import { ContextRejected } from "../../src/authz/context.js";
 import type { Pdp } from "../../src/authz/pdp.js";
@@ -228,12 +229,61 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
       expect((await e.k.db.pool.query("select 1 from readlog.entries")).rowCount).toBe(0);
     });
 
+    // Run 14, TC-LEAK-080 (b): a brain_get answered unavailable and the operator's log said nothing about why. Every unavailable return now logs its stage
+    // and the class of the failure: never a name, an ID or content.
+    it("every unavailable answer logs its stage and failure class, and nothing else", async () => {
+      const id = await org();
+      e.logs.length = 0;
+      await e.k.db.pool.query("revoke insert on readlog.entries from witan_app");
+      try {
+        expect(await get(id)).toBe(UNAVAILABLE);
+      } finally {
+        await e.k.db.pool.query("grant insert on readlog.entries to witan_app");
+      }
+      expect(e.logs.filter((l) => l.startsWith("brain_get unavailable"))).toEqual(["brain_get unavailable: read_log: db_42501"]);
+
+      e.logs.length = 0;
+      vi.spyOn(e.ring, "getDataKey").mockRejectedValue(new Error("keyring unavailable"));
+      expect(await get(id)).toBe(UNAVAILABLE);
+      vi.restoreAllMocks();
+      expect(e.logs.filter((l) => l.startsWith("brain_get unavailable"))).toEqual(["brain_get unavailable: keyring: error"]);
+
+      e.logs.length = 0;
+      vi.spyOn(e.k.keys, "serving").mockReturnValue(false);
+      expect((await get(id)) === UNAVAILABLE).toBe(true);
+      vi.restoreAllMocks();
+      // The key service being out is decided before the item tools look anything up, so it is a context failure, with its own line.
+      expect(e.logs.join("\n")).toMatch(/unavailable: key_service/);
+      expect(e.logs.join("\n")).not.toContain(id);
+    });
+
     it("the keyring failing while the linked versions are checked is still unavailable", async () => {
       const cited = await org("Cited", "c");
       const id = await org("Citing", "x");
       await e.cite(id, [cited]);
       vi.spyOn(e.ring, "getDataKeys").mockRejectedValue(new Error("keyring unavailable"));
       expect(await get(id)).toBe(UNAVAILABLE);
+    });
+  });
+
+  // TC-LEAK-080 (b), run 14: the read log store is removed while the server is stopped and startup recreates it, which starts the write pause. A read must
+  // still be served and recorded in the new store: the pause covers calls that create a version, not reads (REQ-SEC-071). The pool's connections are the
+  // ones that were open before the store went away, as they are when only the process restarts around a database that kept running.
+  describe("a read during the write pause after the read log store was recreated (TC-LEAK-080 b)", () => {
+    it("is served and recorded in the recreated store", async () => {
+      const id = await org();
+      expect(item(await get(id)).id).toBe(id);
+      await e.k.db.pool.query("drop schema readlog cascade");
+      try {
+        await readLogStartup(e.k.db.cfg, e.k.clock, () => undefined);
+        expect((await e.k.db.pool.query("select resume_at from read_log_state")).rows[0]?.resume_at).not.toBeNull();
+        e.logs.length = 0;
+        expect(item(await get(id)).id).toBe(id);
+        expect((await e.k.db.pool.query("select person_handle from readlog.entries where version_id = $1", [id])).rows).toEqual([{ person_handle: e.w.bob }]);
+        expect(e.logs.filter((l) => /unavailable/.test(l))).toEqual([]);
+      } finally {
+        await e.k.db.pool.query("update read_log_state set resume_at = null");
+      }
     });
   });
 

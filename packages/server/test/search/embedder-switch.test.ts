@@ -173,6 +173,86 @@ describe("changing the embedding model", () => {
     }
   });
 
+  // Remy-2 residual, scenario A: the vector column has no fixed size, so a projection that was empty at its last rebuild (dimension null) can later hold
+  // vectors of another size than the query's. The SQL then fails with pgvector's "different vector dimensions", and that must start a rebuild.
+  it("(A) a projection empty at its last rebuild that later holds vectors of another size: search is unavailable, asks for a rebuild, and the rebuild makes it ready", async () => {
+    const c = new Sized("model-g", 20);
+    const p = projectionOf(c);
+    await p.rebuild();
+    expect(await state()).toEqual([{ model_id: "model-g", dimension: null, row_count: 0 }]);
+    await seed(); // written with the test environment's embedder: another size than c answers
+    expect(await dims()).not.toEqual([20]);
+    const ctx = await e.ctxFor(e.w.alice);
+    let rebuilds = 0;
+    try {
+      await expect(search(ctx, { embedder: c, alarm: () => undefined, stale: () => { rebuilds++; p.ensure(); } }, { query: "car", limit: 5, scopeIds: null, after: null })).rejects.toBeInstanceOf(SearchUnavailable);
+      expect(rebuilds).toBe(1);
+    } finally {
+      await ctx.abort();
+    }
+    await p.idle();
+    expect(await state()).toEqual([{ model_id: "model-g", dimension: 20, row_count: 2 }]);
+    const ctx2 = await e.ctxFor(e.w.alice);
+    try {
+      expect((await search(ctx2, { embedder: c, alarm: () => undefined }, { query: "car", limit: 5, scopeIds: null, after: null })).permits.length).toBeGreaterThan(0);
+    } finally {
+      await ctx2.abort();
+    }
+  });
+
+  it("a search that fails for another reason than a vector size mismatch does not start a rebuild", async () => {
+    const c = new Sized("model-h", 8);
+    const p = projectionOf(c);
+    await seed();
+    await p.rebuild();
+    const ctx = await e.ctxFor(e.w.alice);
+    let rebuilds = 0;
+    try {
+      // The readiness query goes to the real client; the search statement after it times out. A timeout is not a size mismatch.
+      const real = ctx.client;
+      let first = true;
+      const client = {
+        query: (...a: unknown[]) => {
+          if (first) {
+            first = false;
+            return (real.query as (...x: unknown[]) => unknown)(...a);
+          }
+          return Promise.reject(Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" }));
+        },
+      };
+      const failing = { ...ctx, client } as unknown as typeof ctx;
+      await expect(search(failing, { embedder: c, alarm: () => undefined, stale: () => { rebuilds++; } }, { query: "car", limit: 5, scopeIds: null, after: null })).rejects.toBeInstanceOf(SearchUnavailable);
+      expect(rebuilds).toBe(0);
+    } finally {
+      await ctx.abort();
+    }
+  });
+
+  // Remy-2 residual, scenario B: the endpoint changes size while a rebuild runs (replicas mid-rollout), so the batches of one rebuild differ in size.
+  // The rebuild must not mark itself ready on a mixed set.
+  it("(B) a rebuild whose batches come back in two sizes ends not ready with a logged reason, and the next rebuild on a steady endpoint is ready", async () => {
+    await seed();
+    const flaky = new Sized("model-i", 8);
+    const steady = flaky.embed.bind(flaky);
+    let calls = 0;
+    flaky.embed = async (texts) => {
+      flaky.dims = calls++ === 0 ? 8 : 12;
+      return steady(texts);
+    };
+    const p = createProjection({ indexer: e.k.db.indexer, app: e.k.db.app, keys: e.k.keys, ring: e.idxRing, embedder: flaky, clock: e.k.clock, batchSize: 1 });
+    const r = await p.rebuild();
+    expect(r.ready).toBe(false);
+    expect(r.reason).toBe("mixed_vector_sizes");
+    expect(await state()).toEqual([]);
+    expect(await p.ready()).toBe(false);
+    flaky.embed = steady;
+    flaky.dims = 12;
+    const again = await p.rebuild();
+    expect(again.ready).toBe(true);
+    expect(await state()).toEqual([{ model_id: "model-i", dimension: 12, row_count: 2 }]);
+    expect(await dims()).toEqual([12]);
+  });
+
   it("an embedder that cannot be reached during the rebuild leaves the projection not ready, never half built", async () => {
     await seed();
     const down = new Sized("model-d", 8);
