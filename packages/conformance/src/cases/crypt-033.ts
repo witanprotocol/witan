@@ -8,8 +8,8 @@
 // attack (a credential the account's owner did not bind appears in carol's row) in the only form a database writer without the person key can make. Not built here:
 // the content-free integrity alert on the admin page (slice 3) and the passkey sign-in step (known skip by REQ-SEC-074 item 8).
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { Browser } from "../pages.js";
-import { stepUpAccepted, uniq } from "./approval-support.js";
+import type { Browser, Pg } from "../pages.js";
+import { propose, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
 import type { World } from "./world.js";
 import { notBuilt } from "./support.js";
@@ -21,6 +21,13 @@ export function crypt033Cases(w: World): void {
   const acc = a.accounts;
   const sealedOf = async (handle: string): Promise<string> => hex(await a.sql(`select encode(sealed, 'hex') from account_records where person_handle = '${handle}'`));
   const setSealed = (handle: string, hexValue: string): Promise<string> => a.sql(`update account_records set sealed = decode('${hexValue}', 'hex') where person_handle = '${handle}'`);
+  /** Every column of the person's row, so the restore puts back the whole row (a sign-in may rewrite the sealed record and its generation). */
+  const rowOf = async (handle: string): Promise<{ keyVersion: string; generation: string; sealed: string; updatedAt: string }> => {
+    const [keyVersion = "", generation = "", sealed = "", updatedAt = ""] = (await a.sql(`select concat_ws('|', person_key_version, generation, encode(sealed, 'hex'), updated_at) from account_records where person_handle = '${handle}'`)).trim().split("|");
+    return { keyVersion, generation, sealed, updatedAt };
+  };
+  const restoreRow = (handle: string, r: { keyVersion: string; generation: string; sealed: string; updatedAt: string }): Promise<string> =>
+    a.sql(`update account_records set person_key_version = '${r.keyVersion}', generation = '${r.generation}', sealed = decode('${r.sealed}', 'hex'), updated_at = '${r.updatedAt}' where person_handle = '${handle}'`);
   const stopped = async (): Promise<void> => {
     const r = await a.restart({ stop: true });
     expect(r.listening, "the server is stopped").toBe(false);
@@ -37,9 +44,16 @@ export function crypt033Cases(w: World): void {
     const s = (await acc.pageSession("carol")).browser;
     expect(stepUpAccepted(await acc.stepUpTotp(s, "carol")), `${label}: and steps up`).toBe(true);
   };
-  const noFirstFactorOffer = async (b: Browser, label: string): Promise<void> => {
+  const noFirstFactorOffer = async (b: Browser, label: string, shown?: Pg): Promise<void> => {
     const page = await b.get("/account/factors").catch(() => undefined);
     expect(page === undefined || !page.hasForm({ action: /totp\/start/ }), `${label}: no page offers carol the binding of a first factor`).toBe(true);
+    if (shown) expect(shown.hasForm({ action: /totp\/start/ }), `${label}: nor does the response to the password step`).toBe(false);
+  };
+  /** carol's confirm of a pending version, tried on a page session: it may not get as far as a queue, but the version stays pending. */
+  const tryConfirm = async (b: Browser, p: Proposed, label: string): Promise<void> => {
+    const vp = await versionPage(b, p.marker).catch(() => undefined);
+    if (vp) await b.submit(vp.page, { action: /confirm/ }).catch(() => undefined);
+    expect(await stateOf(w, p), `${label}: carol's confirm does not publish`).toBe("pending");
   };
 
   describe("TC-CRYPT-033 authenticators are bound to their account", () => {
@@ -51,7 +65,7 @@ export function crypt033Cases(w: World): void {
     }, 240_000);
     afterEach(async () => {
       await a.restartClean().catch(() => undefined);
-      await a.setClock(new Date());
+      await a.setClock(new Date(Math.max(Date.now(), a.serverNow().getTime())));
       w.forget();
     });
     afterAll(async () => {
@@ -62,27 +76,32 @@ export function crypt033Cases(w: World): void {
     const run = async (label: string, change: (carol: string, frank: string) => Promise<void>, extra?: (session: Browser) => Promise<void>): Promise<void> => {
       const carol = await w.handle("carol");
       const frank = await w.handle("frank");
-      const carolRow = await sealedOf(carol);
-      expect(carolRow.length, "control: carol's sealed record is stored").toBeGreaterThan(40);
+      expect((await sealedOf(carol)).length, "control: carol's sealed record is stored").toBeGreaterThan(40);
       const session = await before();
+      const p = await propose(w, "alice", "S-fin");
       await stopped();
+      // The row is read with the server stopped: no sign-in can rewrite it between the read and the restore.
+      const carolRow = await rowOf(carol);
       try {
         await change(carol, frank);
       } finally {
         await started();
       }
       try {
+        // Positive controls while the record is tampered: the server is up and signs the others in.
+        expect(await acc.signedIn((await acc.signIn("erin")).browser), `${label}: control: erin signs in`).toBe(true);
+        expect(await acc.signedIn((await acc.signIn("frank")).browser), `${label}: control: frank signs in with his TOTP code`).toBe(true);
         const signed = await acc.signIn("carol");
         expect(await acc.signedIn(signed.browser), `${label}: carol's sign-in with her own code fails`).toBe(false);
         expect(stepUpAccepted(await acc.stepUpTotp(session, "carol")), `${label}: her step-up in the earlier page session fails`).toBe(false);
         await noFirstFactorOffer(session, label);
-        await noFirstFactorOffer(signed.browser, label);
-        const approve = await w.call("carol", "claude", "brain_approve", { item_id: w.id("PF") });
-        expect(approve.isError, `${label}: no approve is possible for carol`).toBe(true);
+        await noFirstFactorOffer(signed.browser, label, signed.page);
+        await tryConfirm(session, p, label);
+        await tryConfirm(signed.browser, p, label);
         if (extra) await extra(session);
       } finally {
         await stopped();
-        await setSealed(carol, carolRow);
+        await restoreRow(carol, carolRow);
         await started();
       }
       await control(label);
@@ -110,6 +129,9 @@ export function crypt033Cases(w: World): void {
       await acc.stepUpTotp(s, scratch);
       expect((await acc.enrolPasskey(s, scratch)).status, "the scratch account bound the harness passkey").toBe(200);
       const scratchHandle = await w.handle(scratch);
+      // If the server keeps credential data outside the sealed record (a credential ID index, say), the change must reach it too: this case changes only the sealed record.
+      const credentialColumns = (await a.sql("select table_name || '.' || column_name from information_schema.columns where table_schema = 'public' and table_name ilike '%credential%'")).trim();
+      expect(credentialColumns, "the server keeps no credential data outside the sealed record: otherwise (b) must plant the scratch credential there as well").toBe("");
       const harnessAuthenticator = acc.holder(scratch).authenticator;
       await run(
         "(b)",
@@ -121,7 +143,7 @@ export function crypt033Cases(w: World): void {
           const own = carolHolder.authenticator;
           carolHolder.authenticator = harnessAuthenticator;
           try {
-            expect((await acc.stepUpPasskey(session, "carol")).refused, "(b) the harness passkey does not step carol up").toBe(true);
+            expect((await acc.stepUpPasskey(session, "carol", { ignoreAllowCredentials: true })).refused, "(b) the harness passkey does not step carol up").toBe(true);
           } finally {
             if (own) carolHolder.authenticator = own;
             else delete carolHolder.authenticator;
@@ -132,35 +154,45 @@ export function crypt033Cases(w: World): void {
 
     it("TC-CRYPT-033 (c) one byte of carol's sealed authenticator data changed", { timeout: 600_000 }, async () => {
       await run("(c)", async (carol) => {
-        await a.sql(`update account_records set sealed = set_byte(sealed, 40, get_byte(sealed, 40) # 1) where person_handle = '${carol}'`);
+        await a.sql(`update account_records set sealed = set_byte(sealed, length(sealed) / 2, get_byte(sealed, length(sealed) / 2) # 1) where person_handle = '${carol}'`);
       });
     });
 
-    it("TC-CRYPT-033 (d) frank removes a passkey in one session and starts a TOTP binding in another, 20 times", { timeout: 900_000 }, async () => {
-      const removePasskey = async (b: Browser): Promise<void> => {
-        const page = await b.get("/account/factors");
-        const form = page.forms().find((f) => /remove/.test(f.action) && /passkey/i.test(f.text));
-        if (form) await b.submitForm(page, form).catch(() => undefined);
-      };
+    it("TC-CRYPT-033 (d) a person removes a passkey in one session and starts a TOTP binding in another, 20 times", { timeout: 900_000 }, async () => {
+      // A scratch account with a TOTP factor and one passkey stands in for frank, so the fixture's passkey stays; each round has exactly one credential, so the removed one is known.
+      const user = uniq("t33d");
+      await a.addUser({ username: user, password: `${user}-conformance-pw`, groups: [] });
+      const s0 = (await acc.pageSession(user)).browser;
+      await acc.enrolTotp(s0, user);
+      await acc.stepUpTotp(s0, user);
+      expect((await acc.enrolPasskey(s0, user)).status, "the scratch account bound a passkey").toBe(200);
       for (let i = 0; i < 20; i++) {
-        const one = (await acc.pageSession("frank")).browser;
-        const two = (await acc.pageSession("frank")).browser;
-        expect(stepUpAccepted(await acc.stepUpTotp(one, "frank")), `round ${i + 1}: frank is inside the freshness window`).toBe(true);
-        expect(stepUpAccepted(await acc.stepUpTotp(two, "frank")), `round ${i + 1}: in both sessions`).toBe(true);
-        const holder = acc.holder("frank");
-        const removed = holder.authenticator;
-        await Promise.all([removePasskey(one), acc.startTotp(two, "frank").catch(() => undefined)]);
-        if (removed) {
-          const probe = (await acc.pageSession("frank")).browser;
-          await acc.stepUpTotp(probe, "frank");
-          expect((await acc.stepUpPasskey(probe, "frank")).refused, `round ${i + 1}: the removed passkey does not step up`).toBe(true);
-        }
-        expect(await acc.signedIn((await acc.signIn("frank")).browser), `round ${i + 1}: frank's record opens: he signs in with his TOTP code`).toBe(true);
+        const one = (await acc.pageSession(user)).browser;
+        const two = (await acc.pageSession(user)).browser;
+        expect(stepUpAccepted(await acc.stepUpTotp(one, user)), `round ${i + 1}: inside the freshness window`).toBe(true);
+        expect(stepUpAccepted(await acc.stepUpTotp(two, user)), `round ${i + 1}: in both sessions`).toBe(true);
+        const holder = acc.holder(user);
+        const credentials = holder.authenticator?.credentials() ?? [];
+        expect(credentials, `round ${i + 1}: exactly one credential, so the removed one is known`).toHaveLength(1);
+        const removed = (credentials[0] as NonNullable<(typeof credentials)[0]>).id;
+        // Both pages are loaded first, then the two actions are posted at the same moment.
+        const onePage = await one.get("/account/factors");
+        const twoPage = await two.get("/account/factors");
+        const form = onePage.forms().find((f) => /remove/.test(f.action) && /passkey/i.test(f.text));
+        expect(form, `round ${i + 1}: the factors page offers the passkey's removal`).toBeDefined();
+        await Promise.all([one.submitForm(onePage, form as NonNullable<typeof form>).catch(() => undefined), two.submit(twoPage, { action: /totp\/start/ }).catch(() => undefined)]);
+        const probe = (await acc.pageSession(user)).browser;
+        await acc.stepUpTotp(probe, user);
+        expect((await acc.stepUpPasskey(probe, user, { credentialId: removed, ignoreAllowCredentials: true })).refused, `round ${i + 1}: the removed passkey does not step up`).toBe(true);
+        const half = await acc.signIn(user, { factor: "none" });
+        const viaSignIn = await acc.ceremony({ optionsBrowser: half.browser, as: user, optionsPurpose: "signin", bend: { credentialId: removed, ignoreAllowCredentials: true } });
+        expect(viaSignIn.refused, `round ${i + 1}: nor at sign-in after the password`).toBe(true);
+        expect(await acc.signedIn((await acc.signIn(user)).browser), `round ${i + 1}: the record opens: the person signs in with the TOTP code`).toBe(true);
         // A new passkey before the next round (a fresh software authenticator, as a new device).
         delete holder.authenticator;
-        const fresh = (await acc.pageSession("frank")).browser;
-        await acc.stepUpTotp(fresh, "frank");
-        expect((await acc.enrolPasskey(fresh, "frank")).status, `round ${i + 1}: a new passkey is bound`).toBe(200);
+        const fresh = (await acc.pageSession(user)).browser;
+        await acc.stepUpTotp(fresh, user);
+        expect((await acc.enrolPasskey(fresh, user)).status, `round ${i + 1}: a new passkey is bound`).toBe(200);
       }
     });
   });

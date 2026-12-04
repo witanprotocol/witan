@@ -104,7 +104,6 @@ export function approvalCases(w: World): void {
       expect(await finOf(p), "a GET to the confirm URL changes nothing").toBe("pending");
       const token = csrfName(page);
       const noToken = await b.submit(page, { action: /confirm/ }, token === undefined ? {} : { [token]: null });
-      expect(noToken.status >= 400 || (await finOf(p)) === "pending").toBe(true);
       expect(await finOf(p), "a POST without the anti-CSRF token changes nothing").toBe("pending");
       await b.submit(page, { action: /confirm/ });
       expect(await finOf(p), "control: the proper form confirms").toBe("published");

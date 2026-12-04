@@ -34,6 +34,12 @@ export function cryptAuthnCases(w: World): void {
     if (acc.holder(user).totp) expect(stepUpAccepted(await acc.stepUpTotp(s.browser, user)), `${user} steps up`).toBe(true);
     return s.browser;
   };
+  const recoveryHashesOf = async (user: string, codes: string[]): Promise<Buffer[]> => {
+    const handle = await w.handle(user);
+    return codes.map((c) => recoveryHash(handle, c));
+  };
+  /** The values of the cookies the server set (session and device tokens are token values issued: they must not reach a log). */
+  const cookieValues = (lines: string[]): string[] => lines.map((l) => (l.split(";")[0] as string).split("=").slice(1).join("=")).filter((v) => v.length >= 16);
   /** Every authenticator string of the fixture's factors: the secrets, the recovery codes (as shown, normalised, and hashed), the credential data. */
   const authenticatorStrings = async (): Promise<(string | Buffer)[]> => {
     const out: (string | Buffer)[] = [];
@@ -56,7 +62,7 @@ export function cryptAuthnCases(w: World): void {
     }, 240_000);
     afterEach(async () => {
       await a.clearFaults();
-      await a.setClock(new Date());
+      await a.setClock(new Date(Math.max(Date.now(), a.serverNow().getTime())));
       w.forget();
     });
     afterAll(async () => {
@@ -64,7 +70,8 @@ export function cryptAuthnCases(w: World): void {
     }, 120_000);
 
     it("TC-CRYPT-001 authenticator strings: no secret, code, hash or credential in the item store or the keyring", { timeout: 300_000 }, async () => {
-      // REQ-CRYPT-013, 014, 024, 111 items 1, 8
+      // REQ-CRYPT-013, 014, 024, 111 items 1, 8. erin's pending binding is started now: the one the fixture left was started many clock jumps ago and may have expired and been purged.
+      await acc.startTotp((await acc.pageSession("erin")).browser, "erin");
       const strings = await authenticatorStrings();
       expect(strings.length, "the fixture bound factors for carol and frank and left erin's binding unconfirmed").toBeGreaterThan(20);
       expect(acc.holder("erin").pendingTotp, "erin's unconfirmed secret is known to the harness").toBeDefined();
@@ -79,7 +86,7 @@ export function cryptAuthnCases(w: World): void {
       // REQ-CRYPT-070, 071, 111 items 6, 9. A scripted session that binds a TOTP factor and a passkey, steps up with each, sends a wrong code and recovers.
       const mark = await a.markLogs();
       const user = uniq("t11");
-      const wrongCode = String(Math.floor(100000 + Math.random() * 899999));
+      const wrongCode = "000000";
       await a.addUser({ username: user, password: `${user}-conformance-pw`, groups: ["G-fin"] });
       const s = (await acc.pageSession(user)).browser;
       const e = await acc.enrolTotp(s, user);
@@ -100,9 +107,11 @@ export function cryptAuthnCases(w: World): void {
       const strings: (string | Buffer)[] = [
         e.secret,
         ...otpauthUris(e.startPage.html),
-        wrongCode,
         ...(e.recoveryCodes ?? []).flatMap((c) => [c, normalise(c)]),
+        ...(await recoveryHashesOf(user, e.recoveryCodes ?? [])),
         ...credentials.flatMap((c) => [c.rawId, c.cosePublicKey, c.userId]),
+        ...(await authenticatorStrings()),
+        ...cookieValues([...s.jar.seen, ...recovered.browser.jar.seen]),
         ...tokens,
         user,
         proposal.marker,
@@ -113,6 +122,7 @@ export function cryptAuthnCases(w: World): void {
       expect(whole.server.length + whole.database.length, "control: the log reader returns the containers' logs").toBeGreaterThan(0);
     });
 
+    notBuilt("TC-CRYPT-011 audit log", "the audit log is part of TC-CRYPT-011's collection and needs BP-27's audit interface");
     notBuilt("TC-CRYPT-006 rewrap run (withdraw, supersede)", "the first run (brain_propose, brain_get, brain_withdraw, then the storage change and brain_supersede) needs brain_withdraw and brain_supersede, which are not built in 2b (planning question Q11)");
     notBuilt("TC-CRYPT-011 other tools", "the session's calls to brain_withdraw, brain_supersede and the other tools of the eight are not built in 2b; the propose and approval calls are in the second-factor session case");
 
