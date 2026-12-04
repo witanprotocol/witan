@@ -38,7 +38,13 @@ export function safeReturnTo(raw: unknown, base: URL): string {
       return "/";
     }
   }
-  return isLocalPath(candidate, base) ? candidate : "/";
+  if (!isLocalPath(candidate, base)) return "/";
+  // Normalised through the URL parser: its path and query come back percent-encoded, so a character outside printable ASCII (U+20AC, U+007F, U+2028)
+  // never reaches a Location header or a stored value, where Node would refuse it after the session was made (fix round 1, item 8, Rex I1). The fragment
+  // is dropped. Anything that is still not printable ASCII, or that normalisation turned into a network-path reference (`/..//x`), goes to "/".
+  const u = new URL(candidate, base);
+  const out = `${u.pathname}${u.search}`;
+  return /^[\x21-\x7e]+$/.test(out) && !out.startsWith("//") ? out : "/";
 }
 
 function sameToken(a: unknown, b: unknown): boolean {
