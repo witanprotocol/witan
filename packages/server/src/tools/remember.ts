@@ -67,7 +67,10 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
     );
     return r.kind !== "written" ? NOT_FOUND : success({ item: r.rendered });
   } catch (e) {
-    if (e instanceof WriteUnavailable) return UNAVAILABLE;
+    if (e instanceof WriteUnavailable) {
+      d.log?.(`write unavailable: ${e.reason}`);
+      return UNAVAILABLE;
+    }
     throw e;
   }
 }
