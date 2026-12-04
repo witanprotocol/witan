@@ -165,7 +165,7 @@
           "$ref": "common.schema.json#/$defs/Timestamp"
         },
         "actor": {
-          "description": "The human on whose authority the step was taken. Null only for system steps and for the reject event of a proposal rejected because a declassification was rejected (REQ-WRT-040).",
+          "description": "The human on whose authority the step was taken. Null only for system steps.",
           "oneOf": [
             {
               "$ref": "common.schema.json#/$defs/PrincipalRef"

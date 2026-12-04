@@ -76,7 +76,7 @@ T14 and T15 change the state of the same version: its id, content, declared sour
 
 **REQ-WRT-001.** The server MUST perform only the transitions T1 to T8 and T10 to T15. A request for any other transition on a version the caller may act on MUST fail with `invalid_state` and leave the version unchanged. Every transition MUST be atomic.
 
-**REQ-WRT-002.** Every transition MUST be recorded as an event in the version's provenance (`REQ-PROV-003`), except a system reject (`REQ-WRT-041`), which is recorded only in the audit log.
+**REQ-WRT-002.** Every transition MUST be recorded as an event in the version's provenance (`REQ-PROV-003`), except a system reject (`REQ-WRT-041`) and a rejection after a rejected declassification (`REQ-WRT-040`), which are recorded only in the audit log.
 
 **REQ-WRT-003.** A write MUST create a version in `private` or `pending`. No write, by any human in any role (writer, steward or admin), creates a `published` version directly.
 
@@ -136,7 +136,7 @@ The security requirements for both pages are REQ-SEC-026 to REQ-SEC-030 and REQ-
 
 ### Reject
 
-**REQ-WRT-040.** A rejection (T4) by a steward MUST move the version back to the writer's private scope with status `private`, remove `target_scope`, and record a `reject` event with the steward as actor and the reason, if one was given. The writer keeps the version and may propose it again with `brain_propose` (T14). A server MAY offer no reason field. A reason, where one is given, is shown only to the steward who gave it, on the approval page (`REQ-PROV-010`); how it is stored at rest is not yet specified (`spec/open-issues.md` OI-26). A rejection because a source-scope declassification was rejected (REQ-SEC-037) MUST have the same effect, except that its `reject` event MUST have a null `actor` and a null `agent`, with channel `approval_page`; the server MUST name the steward who rejected the declassification only in the audit log. That event is a record of a source-scope declassification, so no tool result carries it (`REQ-PROV-010`).
+**REQ-WRT-040.** A rejection (T4) by a steward MUST move the version back to the writer's private scope with status `private`, remove `target_scope`, and record a `reject` event with the steward as actor and the reason, if one was given. The writer keeps the version and may propose it again with `brain_propose` (T14). A server MAY offer no reason field. A reason, where one is given, is shown only to the steward who gave it, on the approval page (`REQ-PROV-010`); how it is stored at rest is not yet specified (`spec/open-issues.md` OI-26). A rejection because a source-scope declassification was rejected (REQ-SEC-037) MUST have the same effect, except that the server MUST NOT record it in the version's history (REQ-AUTHZ-033); it MUST record it in the audit log, naming the steward who rejected the declassification, and shows it to the writer only as the version's return to `private`.
 
 **REQ-WRT-041.** A rejection (T4) by the system, because a source of the pending version was removed (`REQ-ERA-011`), MUST have the same effect as `REQ-WRT-040`, and MUST void every declassification and confirmation link of that proposal (REQ-SEC-051). It MUST NOT erase the version. It MUST NOT be recorded in the version's history, because a later reader of the published version would learn from it that a source they cannot see was removed (REQ-AUTHZ-033); the server records it in the audit log and shows it to the writer only.
 
