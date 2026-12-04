@@ -103,3 +103,15 @@ export async function historyOf(w: World, user: string, itemId: string): Promise
   const events = (r.structured as { item?: { provenance?: { history?: { activity: string }[] } } } | undefined)?.item?.provenance?.history;
   return { events, text: r.text };
 }
+
+/**
+ * A response with the per-request parts removed (hidden field values, long hex values, dates, whitespace), plus the status and the names of the cookies set:
+ * "equal as compared in TC-AUTH-030 (e)" (same status, body, headers and cookies set, as for NX-EQ).
+ */
+export const shape = (p: Pg): string =>
+  JSON.stringify({
+    status: p.status,
+    cookies: p.headers.getSetCookie().map((c) => c.split("=")[0]),
+    location: p.headers.get("location"),
+    body: p.html.replace(/value="[^"]*"/g, 'value=""').replace(/[0-9a-f]{16,}/gi, "#").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z?/g, "T").replace(/\s+/g, " "),
+  });

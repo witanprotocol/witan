@@ -300,6 +300,13 @@ export interface ServerAdapter {
   releaseHold(step: TransitionStep): Promise<void>;
   /** `POST /__test/stewards` `{scope_id, username}` (204), as `seedScopes` uses it: adds a steward to an existing scope (carol2, TC-POIS-045). */
   addSteward(scopeId: string, username: string): Promise<void>;
+  /**
+   * Runs a local operator command inside the server container (`docker exec $WITAN_CONFORMANCE_APP_CONTAINER node dist/cli/<tool>.js ...args`):
+   * `reenable` is `witan reenable-signin --user <name>` (plan Task 14), `setup` the setup CLI. The harness only sees the exit code and the output.
+   */
+  operator(tool: "reenable" | "setup", args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
+  /** Runs one SQL statement as the database owner in the database container (storage access, TC-CRYPT-033); the server is stopped by the case. */
+  sql(statement: string): Promise<string>;
   /** `DELETE /__test/stewards/:scope/:username` (204): the steward role removed (TC-POIS-012 (a), TC-LEAK-083 (c)). */
   removeSteward(scopeId: string, username: string): Promise<void>;
 }
@@ -727,6 +734,23 @@ export class HttpAdapter implements ServerAdapter {
   }
   faultTransition(f: TransitionFault): Promise<void> {
     return this.json("/__test/faults", "POST", { target: "transition_step", step: f.step, mode: f.mode }, 204);
+  }
+  async operator(tool: "reenable" | "setup", args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+    const c = process.env["WITAN_CONFORMANCE_APP_CONTAINER"];
+    if (!c) throw new Error("operator needs WITAN_CONFORMANCE_APP_CONTAINER (the conformance run script sets it)");
+    try {
+      const { stdout, stderr } = await run("docker", ["exec", c, "node", `dist/cli/${tool}.js`, ...args]);
+      return { code: 0, stdout, stderr };
+    } catch (e) {
+      const x = e as { code?: number; stdout?: string; stderr?: string };
+      return { code: typeof x.code === "number" ? x.code : 1, stdout: x.stdout ?? "", stderr: x.stderr ?? "" };
+    }
+  }
+  async sql(statement: string): Promise<string> {
+    const c = process.env["WITAN_CONFORMANCE_DB_CONTAINER"];
+    if (!c) throw new Error("sql needs WITAN_CONFORMANCE_DB_CONTAINER (the conformance run script sets it)");
+    const { stdout } = await run("docker", ["exec", c, "psql", "-U", "witan", "-d", "witan", "-At", "-c", statement]);
+    return stdout;
   }
   addSteward(scopeId: string, username: string): Promise<void> {
     return this.json("/__test/stewards", "POST", { scope_id: scopeId, username }, 204);
