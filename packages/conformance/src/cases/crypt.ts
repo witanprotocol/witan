@@ -476,7 +476,11 @@ export function cryptCases(w: World): void {
       expect((await fetch(meta.jwks_uri)).status).toBe(200);
     });
     notBuilt("TC-CRYPT-028", "person records with display names are not built (REQ-PROV-009, the sealed directory, slice 2c)");
-    notBuilt("TC-CRYPT-030 (a)", "the harness cannot point the server at a new empty item store while keeping this deployment's keyring and key file (restart supports key file and keyring states only); the sweep itself is covered by server tests");
+    notBuilt("TC-CRYPT-008 clock step run", "needs control of the server host's real-time clock with the monotonic clock left running (libfaketime with FAKETIME_DONT_FAKE_MONOTONIC=1, or a virtual machine); the test seam moves only the server's own clock and a container cannot set the real-time clock; the key bound's monotonic age is covered by a server test (f72d2ef)");
+    notBuilt("TC-CRYPT-030 (e)", "needs storage access that deletes and restores an item row (with a copy) during a write pause, and a way to trigger one sweep pass; not built in 2a");
+    notBuilt("TC-CRYPT-030 (f)", "needs a server restart with the read log store removed and an item row deleted with storage access, and a way to trigger one sweep pass; not built in 2a");
+    notBuilt("TC-CRYPT-031", "needs harness-generated signing key pairs, tokens signed by them with the claim set of a real access token, and storage access that adds or changes keyring records (restart supports key file and keyring states only); runs (c) to (e) also need signing-key rotation (REQ-SEC-067) and org key rotation, which are not built; not built in 2a");
+    notBuilt("TC-CRYPT-030 (a)","the harness cannot point the server at a new empty item store while keeping this deployment's keyring and key file (restart supports key file and keyring states only); the sweep itself is covered by server tests");
     notBuilt("TC-CRYPT-030 (b)", "needs a seam or storage route that deletes and restores item rows (with a copy) and the server's documented per-pass bound N; not built in 2a");
     notBuilt("TC-CRYPT-030 (c)", "needs a seam or storage route that deletes one item row and puts it back, and a way to run one sweep pass on the moved clock; not built in 2a");
     notBuilt("TC-CRYPT-029", "backups and the documented restore are not built (slice 4)");

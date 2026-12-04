@@ -272,7 +272,24 @@ export function cimdCases(env: CaseEnv): void {
       expect(a4Page, "the redirect host, another host than the document").toContain("redirect16.example.test");
       expect(a4Page.toLowerCase(), "a warning for an A4 client").toMatch(/warning/);
     });
-    notBuilt("TC-AUTH-016 admin page", "the admin page is not built (slice 3); the consent page part is built");
+    it("TC-AUTH-016 P1 a redirect on another port of the document's host is A4", async () => {
+      // REQ-PRIN-012, 013: the port is part of the host. The document and its redirect are on the same host name, on different ports.
+      const h = env.harness();
+      const id = h.serverUrl("/port16.json");
+      const u = new URL(id);
+      const q = Number(u.port) + 1;
+      const redirectUri = `https://${u.hostname}:${q}/cb`;
+      h.serve("/port16.json", json({ client_id: id, client_name: "Portly", redirect_uris: [redirectUri], token_endpoint_auth_method: "none" }));
+      const cookie = await get().login("alice");
+      const r = await get().authorize(cookie, { clientId: id, redirectUri });
+      const page = await r.res.text();
+      expect(r.res.status, `P1 consent page (${(/role="alert">([^<]*)/.exec(page)?.[1] ?? page.slice(0, 200)).trim()})`).toBe(200);
+      expect(page, "the redirect host with port Q").toContain(`${u.hostname}:${q}`);
+      expect(page.toLowerCase(), "a warning (A4, another origin)").toMatch(/warning/);
+    });
+    // The harness listener always has a port, so the document cannot be served from an HTTPS URL with no port (TC-AUTH-016: report P2 as skipped).
+    it.skip("TC-AUTH-016 P2 the default port written out is A2", () => undefined);
+    notBuilt("TC-AUTH-016 admin page","the admin page is not built (slice 3); the consent page part is built");
   });
 
   describe("TC-AUTH-026 loopback redirect port", () => {
