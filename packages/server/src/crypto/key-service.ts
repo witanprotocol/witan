@@ -234,9 +234,14 @@ export class KeyService {
     return this.orgKey === undefined && this.lastOkMs === undefined;
   }
 
-  /** Computed from the injected clock on every request, not only from the timer. */
+  /**
+   * Computed from the injected clock on every request, not only from the timer. A last unwrap that lies after "now" (the clock went back) gives no
+   * age to measure, so the key counts as unchecked until the next unwrap: a negative age must never pass the bound (TC-CRYPT-008).
+   */
   serving(): boolean {
-    return this.lastOkMs !== undefined && this.d.clock.now().getTime() - this.lastOkMs <= REFRESH_MS;
+    if (this.lastOkMs === undefined) return false;
+    const age = this.d.clock.now().getTime() - this.lastOkMs;
+    return age >= 0 && age <= REFRESH_MS;
   }
 
   healthy(): boolean {
@@ -282,7 +287,8 @@ export class KeyService {
       await this.pickup();
       return;
     }
-    if (now >= this.nextAttemptMs) await this.refresh();
+    // A clock that went back leaves the last unwrap in its future: unwrap again at once instead of waiting for a time that may be hours away.
+    if (now >= this.nextAttemptMs || (this.lastOkMs !== undefined && now < this.lastOkMs)) await this.refresh();
   }
 
   /** A request may call this while setup is pending, so a key created by setup is picked up at once. At most once per second. */
