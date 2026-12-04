@@ -52,11 +52,12 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # Root only to create the file in the bind-mounted folder it does not own; no other capability but CHOWN and DAC_OVERRIDE.
+    # Root only to create the file in the bind-mounted folder it does not own, and to let the service user enter that folder (a folder of mode 0700
+    # that another user owns keeps it out: `chmod o+x` on a folder root does not own needs FOWNER); no other capability but CHOWN and DAC_OVERRIDE.
     user: "0:0"
     read_only: true
     cap_drop: [ALL]
-    cap_add: [CHOWN, DAC_OVERRIDE]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     security_opt:
       - no-new-privileges:true
     command: ["node", "dist/cli/kek-init.js"]
