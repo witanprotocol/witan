@@ -199,6 +199,11 @@ export interface KeyServiceDeps {
   /** Reads the org ID from the item store; null when setup has not created the org row. Used by the pickup path only. */
   readOrgId: () => Promise<string | null>;
   close?: () => Promise<void>;
+  /**
+   * Milliseconds on a monotonic clock, which a step of the wall clock does not move (REQ-CRYPT-034). Injectable so a test can drive the two clocks
+   * apart; the default is `performance.now`.
+   */
+  monotonicMs?: () => number;
 }
 
 /** Holds the unwrapped org key as an opaque key object in memory only, and re-checks it every 15 minutes (REQ-CRYPT-034, 120 item 7). */
@@ -208,10 +213,27 @@ export class KeyService {
   private orgId: string | null = null;
   private lastOkMs: number | undefined;
   private nextAttemptMs = 0;
+  /** The same two moments on the monotonic clock, and the earliest next try after a failed one (so an expired key is not retried on every tick). */
+  private lastOkMono: number | undefined;
+  private nextAttemptMono = 0;
+  private retryNotBeforeMono = 0;
   private lastPickupMs = 0;
   private readonly readyHooks: Array<() => Promise<void> | void> = [];
 
   constructor(private readonly d: KeyServiceDeps) {}
+
+  private mono(): number {
+    return (this.d.monotonicMs ?? (() => performance.now()))();
+  }
+
+  /** Records a successful unwrap on both clocks. */
+  private markUnwrapped(): void {
+    this.lastOkMs = this.d.clock.now().getTime();
+    this.nextAttemptMs = this.lastOkMs + REFRESH_EVERY_MS;
+    this.lastOkMono = this.mono();
+    this.nextAttemptMono = this.lastOkMono + REFRESH_EVERY_MS;
+    this.retryNotBeforeMono = 0;
+  }
 
   /** Runs once after an unlock, at startup or at pickup: the signing key is created here (Task 2). */
   onReady(hook: () => Promise<void> | void): void {
@@ -223,9 +245,7 @@ export class KeyService {
     if (ev.kind === "ready") {
       this.orgKey = ev.orgKey;
       this.record = ev.record;
-      const now = this.d.clock.now().getTime();
-      this.lastOkMs = now;
-      this.nextAttemptMs = now + REFRESH_EVERY_MS;
+      this.markUnwrapped();
     }
   }
 
@@ -235,13 +255,15 @@ export class KeyService {
   }
 
   /**
-   * Computed from the injected clock on every request, not only from the timer. A last unwrap that lies after "now" (the clock went back) gives no
-   * age to measure, so the key counts as unchecked until the next unwrap: a negative age must never pass the bound (TC-CRYPT-008).
+   * Computed from the clocks on every request, not only from the timer (REQ-CRYPT-034). The age of the last unwrap is measured twice. On the injected
+   * wall clock it must be within the bound and not negative: a last unwrap that lies after "now" (the clock went back) gives no age to measure, so
+   * the key counts as unchecked until the next unwrap (TC-CRYPT-008). On the monotonic clock, which a step of the wall clock does not move, it must
+   * be within the bound too: a wall clock stepped back or corrected cannot bring an expired key back, or extend a young one.
    */
   serving(): boolean {
-    if (this.lastOkMs === undefined) return false;
+    if (this.lastOkMs === undefined || this.lastOkMono === undefined) return false;
     const age = this.d.clock.now().getTime() - this.lastOkMs;
-    return age >= 0 && age <= REFRESH_MS;
+    return age >= 0 && age <= REFRESH_MS && this.mono() - this.lastOkMono <= REFRESH_MS;
   }
 
   healthy(): boolean {
@@ -287,8 +309,11 @@ export class KeyService {
       await this.pickup();
       return;
     }
-    // A clock that went back leaves the last unwrap in its future: unwrap again at once instead of waiting for a time that may be hours away.
-    if (now >= this.nextAttemptMs || (this.lastOkMs !== undefined && now < this.lastOkMs)) await this.refresh();
+    // Due on the wall clock or on the monotonic one (a wall clock stepped back or standing still must not postpone it), and at once when either age
+    // has put the cached key out of its bound: a clock that went back leaves the last unwrap in its future, and a wall clock stepped far ahead leaves
+    // it far in the past. After a failed try the next one waits a minute, so an expired key does not hit the provider on every tick.
+    const mono = this.mono();
+    if (now >= this.nextAttemptMs || mono >= this.nextAttemptMono || (!this.serving() && mono >= this.retryNotBeforeMono)) await this.refresh();
   }
 
   /** A request may call this while setup is pending, so a key created by setup is picked up at once. At most once per second. */
@@ -328,13 +353,14 @@ export class KeyService {
       if (!rec) throw new StartupRefusal("no_record", "the org key record is gone");
       const ev = await checkRecord({ ...this.d, trigger: "periodic" }, rec, this.orgId);
       if (ev.kind === "ready") {
-        this.lastOkMs = this.d.clock.now().getTime();
-        this.nextAttemptMs = this.lastOkMs + REFRESH_EVERY_MS;
+        this.markUnwrapped();
         return;
       }
       throw new StartupRefusal("pending", "unexpected pending state");
     } catch (e) {
       this.nextAttemptMs = now + RETRY_AFTER_FAILURE_MS;
+      this.nextAttemptMono = this.mono() + RETRY_AFTER_FAILURE_MS;
+      this.retryNotBeforeMono = this.nextAttemptMono;
       if (e instanceof StartupRefusal) this.d.log(e.message.split("\n")[0] ?? "key refresh failed");
       else this.d.log("key refresh failed: the keyring or the key provider did not answer");
     }
