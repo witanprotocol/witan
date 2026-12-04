@@ -277,7 +277,7 @@ export function approvalCases(w: World): void {
     });
 
     it("TC-POIS-048 propose checks the target before the state", async () => {
-      // REQ-WRT-001, 35, REQ-AUTHZ-032, 034; REQ-TOOL-111
+      // REQ-WRT-001, 035, REQ-AUTHZ-032, 034; REQ-TOOL-111
       const unknown = random();
       const call = (args: Record<string, unknown>) => w.call("alice", "claude", "brain_propose", args);
       const a1 = await call({ item_id: w.id("PF"), target_scope_id: w.scope("S-fin") });
