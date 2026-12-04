@@ -2,7 +2,8 @@
 // Copyright 2026 The Witan Authors
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { isReady, openProposal, qualifyingStewards, removedSourceWalk, requirementScopes } from "../../src/items/declass.js";
+import { applyRlsSettings } from "../../src/authz/context.js";
+import { openProposal, qualifyingStewards, removedSourceWalk, requirementScopes } from "../../src/items/declass.js";
 import type { SnapshotRow } from "../../src/items/provenance.js";
 import { startToolEnv, type ToolEnv } from "../helpers/tools.js";
 
@@ -64,6 +65,21 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
     openProposal(db(), { versionId: id, writerHandle: e.w.alice, targetScopeId: target, scopeIds, at: e.k.clock.now() });
   const states = async (id: string) =>
     (await db().query<{ recorded_scope_id: string; state: string }>("select recorded_scope_id, state from declassifications where proposal_version_id = $1 order by recorded_scope_id", [id])).rows;
+  /** Readiness has one definition, the database function the steward policy uses (Kai PB1, fix round 1 item 14). */
+  const isReady = async (_db: unknown, id: string): Promise<boolean> =>
+    (await db().query<{ r: boolean }>("select witan_proposal_ready(v.id, v.target_scope_id) as r from item_versions v where v.id = $1", [id])).rows[0]?.r === true;
+  /** `fn` on an app-role connection, in a transaction that is rolled back, with the given request settings (or none). */
+  async function asApp<T>(settings: Parameters<typeof applyRlsSettings>[1] | null, fn: (c: import("pg").PoolClient) => Promise<T>): Promise<T> {
+    const c = await e.k.db.app.connect();
+    try {
+      await c.query("begin");
+      if (settings) await applyRlsSettings(c, settings);
+      return await fn(c);
+    } finally {
+      await c.query("rollback").catch(() => undefined);
+      c.release();
+    }
+  }
   const personId = async (h: string) => (await db().query<{ id: string }>("select id from persons where person_handle = $1", [h])).rows[0]?.id as string;
 
   describe("requirementScopes (REQ-SEC-036)", () => {
@@ -147,6 +163,59 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
       await db().query("update declassifications set state = 'void' where proposal_version_id = $1 and recorded_scope_id = $2", [id, e.w.scopes.other]);
       await db().query("insert into scope_stewards (scope_id, person_id) values ($1, $2)", [e.w.scopes.fin, await personId(e.w.carol)]);
       expect(await qualifyingStewards(db(), id, e.w.scopes.fin)).toEqual([e.w.carol]);
+    });
+  });
+
+  describe("on the app role (fix round 1, items 2 and 3; Kai I1, I2, N4; Remy 2)", () => {
+    /** A proposal of alice to the org scope with requirements for Finance and People; carol stewards Finance and is not in the People group. */
+    const setup = async () => {
+      const id = await pending(e.w.scopes.org, "org");
+      await open(id, e.w.scopes.org, [e.w.scopes.fin, e.w.scopes.other]);
+      await db().query("insert into scope_stewards (scope_id, person_id) values ($1, $2)", [e.w.scopes.fin, await personId(e.w.carol)]);
+      return id;
+    };
+    const carolSettings = () => ({ person: e.w.carol, ownScope: e.w.scopes.priv.carol, readScopes: [e.w.scopes.fin, e.w.scopes.org], privateReadable: true });
+
+    it("qualification is the same on a connection that cannot see the proposal: with no settings, or as the steward, a non-qualifying steward is not listed", async () => {
+      const id = await setup();
+      for (const settings of [null, carolSettings()]) {
+        expect(await asApp(settings, (c) => qualifyingStewards(c, id, e.w.scopes.fin))).toEqual([]);
+      }
+      await open(id, e.w.scopes.org, [e.w.scopes.fin]);
+      for (const settings of [null, carolSettings()]) {
+        expect(await asApp(settings, (c) => qualifyingStewards(c, id, e.w.scopes.fin))).toEqual([e.w.carol]);
+      }
+    });
+
+    it("the requirement rows are the writer's alone: not visible to a steward of the target, a steward of the source, or with the declassification setting", async () => {
+      const id = await setup();
+      const count = (c: import("pg").PoolClient) => c.query<{ n: number }>("select count(*)::int as n from declassifications where proposal_version_id = $1", [id]).then((r) => r.rows[0]?.n);
+      const writer = { person: e.w.alice, ownScope: e.w.scopes.priv.alice, readScopes: [], privateReadable: true };
+      expect(await asApp(writer, count)).toBe(2);
+      expect(await asApp(null, count)).toBe(0);
+      expect(await asApp({ ...carolSettings(), declassScope: e.w.scopes.fin }, count)).toBe(0);
+      expect(await asApp({ ...carolSettings(), stewardScopes: [e.w.scopes.org] }, count)).toBe(0);
+    });
+
+    it("an app-role statement cannot insert a requirement that is already confirmed", async () => {
+      const id = await pending(e.w.scopes.org, "org");
+      await db().query("insert into proposals (version_id, writer_handle, target_scope_id, requirements_computed_at) values ($1, $2, $3, now())", [id, e.w.alice, e.w.scopes.org]);
+      const writer = { person: e.w.alice, ownScope: e.w.scopes.priv.alice, readScopes: [], privateReadable: true };
+      await expect(
+        asApp(writer, (c) => c.query("insert into declassifications (proposal_version_id, recorded_scope_id, state, confirmed_by, confirmed_at) values ($1, $2, 'confirmed', 'ph_x', now())", [id, e.w.scopes.fin])),
+      ).rejects.toThrow(/row-level security/);
+      await asApp(writer, (c) => c.query("insert into declassifications (proposal_version_id, recorded_scope_id) values ($1, $2)", [id, e.w.scopes.fin]));
+    });
+
+    it("the declassification is not offered while a source of the proposal is another writer's pending version (REQ-SEC-052, TC-LEAK-084)", async () => {
+      const id = await setup();
+      const bobPending = await e.put({ scope: e.w.scopes.priv.bob, kind: "private", status: "pending", writer: e.w.bob, title: "B", content: "b", target: { id: e.w.scopes.other, kind: "group" } });
+      const open1 = async () => (await db().query<{ o: boolean }>("select witan_declass_open($1, $2) as o", [id, e.w.scopes.fin])).rows[0]?.o;
+      expect(await open1()).toBe(true);
+      await db().query("insert into version_sources (version_id, source_version_id, recorded_scope_id, kind) values ($1, $2, $3, 'observed')", [id, bobPending, e.w.scopes.other]);
+      expect(await open1()).toBe(false);
+      await db().query("update item_versions set status = 'private', target_scope_id = null, target_scope_kind = null where id = $1", [bobPending]);
+      expect(await open1()).toBe(true);
     });
   });
 

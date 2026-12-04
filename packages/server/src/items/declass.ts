@@ -107,40 +107,11 @@ export async function openProposal(db: Db, a: { versionId: string; writerHandle:
 /**
  * The people who may confirm the declassification of recorded scope S for this proposal (REQ-SEC-037): a steward of S who is also a member of every
  * other recorded scope that has a requirement of the same proposal, because the proposal's content may carry any of them. Admins are the stewards of
- * the org scope, and every active person is a member of it. Evaluated when the page is shown and again at confirm.
+ * the org scope, and every active person is a member of it. Evaluated when the page is shown and again at confirm. It runs as a database function that
+ * reads every requirement of the proposal whatever the caller's connection can see, so it cannot fail open on one that cannot see the proposal
+ * (fix round 1, item 2). Readiness has one definition too: `witan_proposal_ready` (migration 0023).
  */
 export async function qualifyingStewards(db: Db, versionId: string, recordedScopeId: string): Promise<string[]> {
-  const { rows } = await db.query<{ person_handle: string }>(
-    `select p.person_handle
-       from persons p
-       join users u on u.person_id = p.id and u.status = 'active'
-      where (
-              exists (select 1 from scopes s where s.id = $2 and s.kind = 'org') and u.is_admin
-              or exists (select 1 from scope_stewards st where st.scope_id = $2 and st.person_id = p.id)
-            )
-        and not exists (
-              select 1
-                from declassifications d
-                join scopes ds on ds.id = d.recorded_scope_id
-               where d.proposal_version_id = $1 and d.state <> 'void' and d.recorded_scope_id <> $2 and ds.kind <> 'org'
-                 and not exists (
-                       select 1 from scope_groups sg join group_members gm on gm.group_id = sg.group_id
-                        where sg.scope_id = d.recorded_scope_id and gm.person_id = p.id
-                     )
-            )
-      order by p.person_handle`,
-    [versionId, recordedScopeId],
-  );
-  return rows.map((r) => r.person_handle);
-}
-
-/** Ready for the stewards of its target: the requirements were computed, and none is outstanding or rejected. A version with no computed requirements is not ready. */
-export async function isReady(db: Db, versionId: string): Promise<boolean> {
-  const { rows } = await db.query<{ ready: boolean }>(
-    `select p.requirements_computed_at is not null and p.state = 'open'
-            and not exists (select 1 from declassifications d where d.proposal_version_id = p.version_id and d.state in ('required', 'rejected')) as ready
-       from proposals p where p.version_id = $1`,
-    [versionId],
-  );
-  return rows[0]?.ready === true;
+  const { rows } = await db.query<{ h: string }>("select witan_declass_qualifying as h from witan_declass_qualifying($1, $2)", [versionId, recordedScopeId]);
+  return rows.map((r) => r.h);
 }
