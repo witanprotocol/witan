@@ -6,9 +6,9 @@ import { adminViewerFor, type AuditViewDeps } from "./view.js";
 
 /**
  * A live admin who verified a second factor in this page session within the freshness window (REQ-SEC-048, REQ-SEC-027). The state-changing admin
- * actions that REQ-SEC-048 lists take this type, so an action that needs a fresh sign-in cannot be called with anything less. Made only here (an import
- * scan forbids a cast to `FreshAdmin` anywhere else), by `freshAdminFor`, and in the test build by `testSeamFreshAdmin` in `src/test-seam/`, which the
- * release image check forbids. It holds a handle and the session it came from: it grants nothing by itself, and an action still checks what it needs.
+ * actions that REQ-SEC-048 lists take this type, so an action that needs a fresh sign-in cannot be called with anything less. Made only by
+ * `freshAdminFor` (an import scan forbids a cast to `FreshAdmin` anywhere else, and no unchecked way to make one exists). It holds a handle and the
+ * session it came from: it grants nothing by itself, and an action still checks what it needs.
  */
 declare const freshAdminBrand: unique symbol;
 export interface FreshAdmin {
@@ -29,7 +29,7 @@ function make(session: FullPageSession): FreshAdmin {
   return admin;
 }
 
-/** Whether this value was made by `freshAdminFor` or the test seam. */
+/** Whether this value was made by `freshAdminFor`. */
 export function isFreshAdmin(value: unknown): value is FreshAdmin {
   return typeof value === "object" && value !== null && minted.has(value);
 }
@@ -44,9 +44,4 @@ export async function freshAdminFor(deps: Pick<AuditViewDeps, "pool" | "director
   const age = deps.clock.now().getTime() - session.secondFactorAt.getTime();
   if (age < 0 || age > FRESHNESS_WINDOW_MS) return null;
   return (await adminViewerFor(deps, session)) ? make(session) : null;
-}
-
-/** Skips every check. Called only from `src/test-seam/fresh-admin.ts` (import scan in `test/audit/setting.test.ts`). */
-export function unsafeMintFreshAdmin(session: FullPageSession): FreshAdmin {
-  return make(session);
 }

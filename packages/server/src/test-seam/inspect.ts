@@ -11,6 +11,8 @@ export interface InspectDeps {
   pool: Pool;
   /** The seam's owner connection to the keyring database; without it the key stores read as absent. */
   keyring: Pool | undefined;
+  /** The content-free audit section (Task 11), present when the seam has the audit log's collaborators. */
+  audit?: (id: string) => Promise<unknown>;
 }
 
 interface VersionRow {
@@ -32,7 +34,7 @@ interface VersionRow {
 }
 
 export function registerInspect(app: FastifyInstance, d: InspectDeps): void {
-  const { pool, keyring } = d;
+  const { pool, keyring, audit } = d;
   app.get("/__test/inspect/:id", async (req) => {
     const id = (req.params as { id: string }).id;
     const row = (
@@ -73,6 +75,7 @@ export function registerInspect(app: FastifyInstance, d: InspectDeps): void {
     }
 
     return {
+      ...(audit ? { audit: await audit(id) } : {}),
       found: row !== undefined,
       fields: row
         ? {

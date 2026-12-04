@@ -42,7 +42,7 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
   beforeAll(async () => {
     k = await startKeyed();
     h = await startAuditForTest(k);
-    admin = testSeamFreshAdmin(await person("boss", { admin: true }));
+    admin = await testSeamFreshAdmin({ pool: k.db.app, directory: new BuiltinDirectory(k.db.app), clock: k.clock }, await person("boss", { admin: true }));
   });
   afterAll(async () => {
     await h.stop();
@@ -220,12 +220,16 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
       await expect(freshAdminFor({ pool: k.db.app, directory: broken, clock: k.clock }, session(boss, 1000))).rejects.toThrow();
     });
 
-    it("a FreshAdmin is made only in fresh-admin.ts, and the unchecked mint is used only there and in the test seam (import scan)", () => {
+    it("a FreshAdmin is made only in fresh-admin.ts, and no unchecked way to make one exists (import scan)", () => {
       const all = files(SRC);
-      const casts = all.filter((f) => /\bas FreshAdmin\b|<FreshAdmin>/.test(readFileSync(f, "utf8"))).map((f) => f.slice(SRC.length + 1));
+      const casts = all.filter((f) => /\bas FreshAdmin\b/.test(readFileSync(f, "utf8"))).map((f) => f.slice(SRC.length + 1));
       expect(casts).toEqual(["audit/fresh-admin.ts"]);
-      const mints = all.filter((f) => /\bunsafeMintFreshAdmin\b/.test(readFileSync(f, "utf8"))).map((f) => f.slice(SRC.length + 1));
-      expect(mints.sort()).toEqual(["audit/fresh-admin.ts", "test-seam/fresh-admin.ts"]);
+      expect(all.filter((f) => /unsafeMint/.test(readFileSync(f, "utf8")))).toEqual([]);
+    });
+
+    it("the test build's helper still needs a live admin: a person who is not one is refused", async () => {
+      const plain = await person("plain2");
+      await expect(testSeamFreshAdmin({ pool: k.db.app, directory: directory(), clock: k.clock }, plain)).rejects.toThrow();
     });
   });
 });

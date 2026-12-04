@@ -18,6 +18,7 @@ import { registerSignHook, seamAllowed } from "./sign-hook.js";
 import { registerTamper } from "./tamper.js";
 import { groupId, personOf, type Q } from "./lookup.js";
 import { Faults, registerFaults } from "./faults.js";
+import { auditInspector, registerAuditSeam, type AuditSeamDeps } from "./audit-seam.js";
 import { registerInspect } from "./inspect.js";
 import { registerSeeding } from "./seed.js";
 import type { Embedder } from "../search/embedder.js";
@@ -89,6 +90,8 @@ export function registerTestSeam(
     faults?: Faults;
     hookToken?: string;
     keyringPool?: Pool;
+    /** The audit log's collaborators (Task 11): without them the audit routes are not registered. */
+    audit?: AuditSeamDeps;
   },
 ): void {
   if (deps.env !== "test") throw new SeamRefused("the test seam starts only with WITAN_ENV=test");
@@ -115,7 +118,8 @@ export function registerTestSeam(
   });
   registerSignHook(app, { signer: deps.signer, ring: deps.ring, clock, hookToken: deps.hookToken });
   registerTamper(app, { pool, keyring: deps.keyringPool });
-  registerInspect(app, { pool, keyring: deps.keyringPool });
+  registerInspect(app, { pool, keyring: deps.keyringPool, ...(deps.audit && deps.keys ? { audit: auditInspector({ ...deps.audit, pool, keys: deps.keys }) } : {}) });
+  if (deps.audit && deps.keys) registerAuditSeam(app, { ...deps.audit, pool, keys: deps.keys, clock });
   registerFaults(app, { pool, faults: deps.faults ?? new Faults() });
   if (deps.keys && deps.embedder) registerSeeding(app, { pool, keys: deps.keys, ring: deps.ring, embedder: deps.embedder, clock });
 

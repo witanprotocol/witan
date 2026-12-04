@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import type { Pool } from "pg";
 import { createAudit, type Audit } from "./audit/append.js";
+import type { AuditHooks } from "./audit/hooks.js";
 import { createGate, type AuditGate } from "./audit/gate.js";
 import { createInProgress, type InProgress } from "./audit/in-progress.js";
 import { createResumeLoop } from "./audit/resume-loop.js";
@@ -94,6 +95,8 @@ export async function createServer(
     notice?: string;
     /** Registers the resumers of actions in progress before the startup resume runs (slice 5 passes its own; the startup test passes a synthetic one). */
     registerResumers?: (inProgress: InProgress) => void;
+    /** The test build's pause points and faults of the append path. The release entry point passes none. */
+    auditHooks?: AuditHooks;
   } = {},
 ): Promise<Server> {
   const cfg = loadConfig(env);
@@ -145,7 +148,7 @@ export async function createServer(
   const log0 = extra.log ?? (() => undefined);
   const headPool = createPool(runtime, { max: 1 });
   const gate = createGate({ keys, ring, pool, clock, log: log0 });
-  const audit = createAudit({ keys, ring, headPool, alerts: pool, clock, log: log0, gate });
+  const audit = createAudit({ keys, ring, headPool, alerts: pool, clock, log: log0, gate, ...(extra.auditHooks ? { hooks: extra.auditHooks } : {}) });
   const verifier = createScheduledVerifier({ keys, ring, pool, clock, log: log0 });
   await gate.evaluate();
   // Actions in progress (REQ-AUD-020 item 5): every one is resumed from its first unfinished step before the first request is served, again when the
