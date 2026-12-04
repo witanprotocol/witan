@@ -29,3 +29,22 @@ export function createPool(cfg: Config, opts: PoolOptions = {}): pg.Pool {
   pool.on("error", () => undefined);
   return pool;
 }
+
+/**
+ * The connection pool of version transitions (Task 1, Cass I4): the item-store transaction of a transition stays open across the keyring step, so
+ * the server ends it at `cfg.transition.transactionTimeoutSeconds` (`transaction_timeout`, Postgres 17 and later). The statement deadline stays at
+ * its usual value: only the whole transaction is given the longer bound.
+ */
+export function createTransitionPool(cfg: Config): pg.Pool {
+  const pool = new pg.Pool({
+    connectionString: cfg.databaseUrl,
+    max: 4,
+    connectionTimeoutMillis: 2000,
+    statement_timeout: 10_000,
+    idle_in_transaction_session_timeout: 30_000,
+    query_timeout: 12_000,
+    options: `-c transaction_timeout=${cfg.transition.transactionTimeoutSeconds * 1000}`,
+  });
+  pool.on("error", () => undefined);
+  return pool;
+}

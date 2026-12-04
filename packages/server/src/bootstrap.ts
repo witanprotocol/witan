@@ -18,6 +18,8 @@ import { BuiltinDirectory } from "./directory/builtin.js";
 import { LocalKeyProvider } from "./crypto/local-provider.js";
 import type { KeyProvider } from "./crypto/provider.js";
 import type { Directory } from "./directory/types.js";
+import { Guard } from "./accounts/guard.js";
+import type { ThrottleConfig } from "./accounts/waits.js";
 import { buildApp } from "./http/app.js";
 import type { CimdDeps } from "./oauth/cimd.js";
 import type { Embedder } from "./search/embedder.js";
@@ -79,6 +81,8 @@ export async function createServer(
     wrapHealth?: <H extends { projection?: () => boolean | Promise<boolean> }>(h: H) => H;
     /** The sign-in page's line saying this is a test build. */
     notice?: string;
+    /** Sign-in throttle values: only the test entry point passes any (short waits). The release entry point builds from `cfg.signin` alone. */
+    throttle?: ThrottleConfig;
   } = {},
 ): Promise<Server> {
   const cfg = loadConfig(env);
@@ -166,8 +170,11 @@ export async function createServer(
     tools,
     ...(extra.cimd ? { cimd: extra.cimd } : {}),
     ...(extra.notice ? { notice: extra.notice } : {}),
+    ...(extra.throttle ? { throttle: extra.throttle } : {}),
     ...(extra.log ? { log: extra.log } : {}),
   });
+  // Counters of unknown names and of sources leave with their counting window (REQ-CRYPT-111 item 3).
+  const guardExpiry = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin });
   // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.
   const timer = setInterval(() => void keys.tick().catch(() => undefined), 30_000);
   timer.unref();
@@ -183,7 +190,10 @@ export async function createServer(
       log,
     });
   await sweep();
-  const sweepTimer = setInterval(() => void sweep(), SWEEP_INTERVAL_MS);
+  const sweepTimer = setInterval(() => {
+    void sweep();
+    void guardExpiry.expire().catch(() => 0);
+  }, SWEEP_INTERVAL_MS);
   sweepTimer.unref();
   const maintenance = startReadLogMaintenance(pool, extra.log ?? (() => undefined));
   // First rebuild in the background as soon as the server is up; `healthy()` starts another whenever a search finds the index not ready.

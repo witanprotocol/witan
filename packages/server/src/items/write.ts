@@ -177,7 +177,7 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     await ctx.abort().catch(() => undefined);
     // An answer from the server (an error with a SQLSTATE) means the transaction did not commit. Anything else after COMMIT was sent is unknown.
     const outcomeUnknown = committing && !(e instanceof pg.DatabaseError);
-    if (sealed && !outcomeUnknown) await sealed.discardKey().catch(() => undefined);
+    if (sealed && !outcomeUnknown) await sealed.discardNeverStoredKey().catch(() => undefined);
     throw new WriteUnavailable(failureClass(e));
   }
 }

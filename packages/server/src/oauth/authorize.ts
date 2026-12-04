@@ -6,7 +6,10 @@ import { SESSION_COOKIE, type Sessions } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import { csrfOk, issueCsrf } from "../web/signin.js";
-import { esc, page, sendHtml } from "../web/layout.js";
+import type { Notices } from "../accounts/notices.js";
+import { html, text, type Html } from "../web/html.js";
+import { forbiddenPage, page, sendHtml } from "../web/layout.js";
+import { humanRoute } from "../web/pages.js";
 import { assuranceLevel } from "../agents/registry.js";
 import { resolveClient, UnknownClient, type Client } from "./clients.js";
 import type { CimdDeps } from "./cimd.js";
@@ -19,6 +22,8 @@ export interface AuthorizeDeps {
   pool: Pool;
   clock: Clock;
   sessions: Sessions;
+  /** Unread notices are shown once before consent (Task 4). Absent in tests that build no notice page. */
+  notices?: Notices;
   cimd?: CimdDeps;
 }
 
@@ -50,7 +55,7 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
   const issuer = issuerOf(cfg);
 
   const errorPage = (reply: FastifyReply, msg: string) =>
-    sendHtml(reply, 400, page("Cannot sign in", `<h1>Cannot sign in</h1><p class="error" role="alert">${esc(msg)}</p>`));
+    sendHtml(reply, 400, page("Cannot sign in", html`<h1>Cannot sign in</h1><p class="error" role="alert">${msg}</p>`));
 
   function redirectBack(reply: FastifyReply, status: 302 | 303, v: Pick<Valid, "redirectUri" | "state">, q: Record<string, string>) {
     const u = new URL(v.redirectUri);
@@ -93,7 +98,7 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     return { ok: true, v: { client, redirectUri, challenge, state, resource } };
   }
 
-  app.get("/authorize", async (req, reply) => {
+  humanRoute(app, { method: "GET", path: "/authorize", session: "page" }, async (req, reply) => {
     const q = req.query as Params;
     const r = await validate(q);
     if (!r.ok) {
@@ -102,6 +107,9 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     }
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
+    // Unread notices are shown once before the flow continues (Task 4); Continue returns here.
+    const noticePage = deps.notices ? await deps.notices.interstitialFor(session.id, session.handle, req.url) : null;
+    if (noticePage) return reply.code(302).header("location", noticePage).send();
     const { client, redirectUri } = r.v;
     const csrf = issueCsrf(reply);
     const nonce = newSecret();
@@ -111,34 +119,34 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
       "insert into oauth_consents (nonce_hash, page_session_id, request_hash, expires_at) values ($1, $2, $3, $4)",
       [hashSecret(nonce), session.id, requestHash(r.v), new Date(clock.now().getTime() + CONSENT_LIFETIME_MS)],
     );
-    const hidden = (name: string, value: string | undefined) =>
-      value === undefined ? "" : `<input type="hidden" name="${name}" value="${esc(value)}">\n`;
+    const hidden = (name: string, value: string | undefined): Html => (value === undefined ? html`` : html`<input type="hidden" name="${name}" value="${value}">\n`);
     const redirectHost = new URL(redirectUri).host || new URL(redirectUri).protocol;
     const formAction = /^https?:$/.test(new URL(redirectUri).protocol) ? new URL(redirectUri).origin : new URL(redirectUri).protocol;
     // The level is computed here, from the client as it stands now (REQ-PRIN-012), so a client that matches no row of the table (A4) is warned too.
     const level = assuranceLevel(client);
     const warning =
       level === "A3"
-        ? `<p class="warning" role="note" data-warning="a3"><strong>This application runs on your own computer.</strong> Another program on this computer could pretend to be it and receive the access you approve. Approve only if you just started this sign-in yourself. It begins with the least access, your private notes only, until an administrator grants more.</p>\n`
+        ? html`<p class="warning" role="note" data-warning="a3"><strong>This application runs on your own computer.</strong> Another program on this computer could pretend to be it and receive the access you approve. Approve only if you just started this sign-in yourself. It begins with the least access, your private notes only, until an administrator grants more.</p>\n`
         : level === "A4"
-          ? `<p class="warning" role="note" data-warning="a4"><strong>${esc("This application's address and its sign-in return address are on different sites.")}</strong> ${esc("Approve only if you trust it.")}</p>\n`
-          : "";
-    const body = `<h1>Allow ${esc(client.name)}?</h1>
-${warning}<p><strong>${esc(client.name)}</strong> ${client.host ? `(client document at <strong>${esc(client.host)}</strong>)` : "(registered with this server)"} asks to connect to your Witan brain. After approval it returns to <strong>${esc(redirectHost)}</strong>.</p>
+          ? html`<p class="warning" role="note" data-warning="a4"><strong>This application's address and its sign-in return address are on different sites.</strong> Approve only if you trust it.</p>\n`
+          : html``;
+    // The client's name, its document host and the return host are values a client supplied: shown as text with every invisible code point marked (REQ-SEC-078).
+    const body = html`<h1>Allow ${text(client.name)}?</h1>
+${warning}<p><strong>${text(client.name)}</strong> ${client.host ? html`(client document at <strong>${text(client.host)}</strong>)` : html`(registered with this server)`} asks to connect to your Witan brain. After approval it returns to <strong>${text(redirectHost)}</strong>.</p>
 <p>This application will act as you. It gets only the access an administrator has granted it in your organisation; approving does not widen that.</p>
 <form method="post" action="/authorize">
-<input type="hidden" name="csrf" value="${esc(csrf)}">
-<input type="hidden" name="consent" value="${esc(nonce)}">
+<input type="hidden" name="csrf" value="${csrf}">
+<input type="hidden" name="consent" value="${nonce}">
 ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${hidden("code_challenge", r.v.challenge)}${hidden("code_challenge_method", "S256")}${hidden("state", r.v.state)}${hidden("resource", r.v.resource)}${hidden("response_type", "code")}<button type="submit" name="decision" value="approve">Approve</button>
 <button type="submit" name="decision" value="deny">Cancel</button>
 </form>`;
     return sendHtml(reply, 200, page("Allow access", body), { formAction });
   });
 
-  app.post("/authorize", async (req, reply) => {
-    if (!csrfOk(req)) return sendHtml(reply, 403, page("Forbidden", "<h1>Forbidden</h1>"));
+  humanRoute(app, { method: "POST", path: "/authorize", session: "page" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
-    if (!session) return sendHtml(reply, 403, page("Forbidden", "<h1>Forbidden</h1>"));
+    if (!session) return forbiddenPage(reply);
     const body = (req.body ?? {}) as Params;
     const r = await validate(body);
     if (!r.ok) {

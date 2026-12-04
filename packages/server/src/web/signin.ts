@@ -3,9 +3,14 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { SESSION_COOKIE, type Sessions } from "../auth/sessions.js";
+import { clientAddress } from "../accounts/source.js";
+import type { Guard } from "../accounts/guard.js";
+import type { Notices } from "../accounts/notices.js";
 import type { Config } from "../config.js";
-import type { Directory } from "../directory/types.js";
-import { esc, page, sendHtml } from "./layout.js";
+import type { Directory, PersonHandle } from "../directory/types.js";
+import { html, type Html } from "./html.js";
+import { forbiddenPage, page, sendHtml } from "./layout.js";
+import { humanRoute } from "./pages.js";
 
 export const CSRF_COOKIE = "__Host-witan_csrf";
 const COOKIE_OPTS = { httpOnly: true, secure: true, sameSite: "lax", path: "/" } as const;
@@ -42,12 +47,12 @@ export function csrfOk(req: FastifyRequest): boolean {
   return sameToken(req.cookies[CSRF_COOKIE], body["csrf"]);
 }
 
-function form(csrf: string, returnTo: string, error?: string, notice?: string): string {
-  return `<h1>Sign in to Witan</h1>
-${notice ? `<p class="notice" role="note">${esc(notice)}</p>\n` : ""}${error ? `<p class="error" role="alert">${esc(error)}</p>` : ""}
+function form(csrf: string, returnTo: string, error?: string, notice?: string): Html {
+  return html`<h1>Sign in to Witan</h1>
+${notice ? html`<p class="notice" role="note">${notice}</p>\n` : ""}${error ? html`<p class="error" role="alert">${error}</p>` : ""}
 <form method="post" action="/signin" autocomplete="on">
-<input type="hidden" name="csrf" value="${esc(csrf)}">
-<input type="hidden" name="return_to" value="${esc(returnTo)}">
+<input type="hidden" name="csrf" value="${csrf}">
+<input type="hidden" name="return_to" value="${returnTo}">
 <label>Username <input type="text" name="username" autocomplete="username" required autofocus></label>
 <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
 <button type="submit">Sign in</button>
@@ -64,47 +69,75 @@ export interface SigninDeps {
   cfg: Config;
   directory: Directory;
   sessions: Sessions;
+  /**
+   * The sign-in throttle (REQ-SEC-062): the guard, the key service check that comes first, and the trusted-proxy matcher. Absent only in tests of
+   * slice 1 routes that build no key service; `buildApp` always supplies it when it has keys, and the server always has keys.
+   */
+  /** Shows unread notices once, right after the page session exists (Task 4). */
+  notices?: Notices;
+  throttle?: { guard: Guard; keysServing: () => boolean; isTrusted: (addr: string) => boolean };
   /** A line shown above the form. Only the test build sets it, to say that it is a test build. */
   notice?: string;
 }
 
 export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
-  const { cfg, directory, sessions, notice } = deps;
+  const { cfg, directory, sessions, notice, throttle, notices } = deps;
 
-  app.get("/signin", async (req, reply) => {
+  humanRoute(app, { method: "GET", path: "/signin", session: "none" }, async (req, reply) => {
     const q = req.query as Record<string, unknown>;
     const returnTo = safeReturnTo(q["return_to"], cfg.publicBaseUrl);
     return sendHtml(reply, 200, page("Sign in", form(issueCsrf(reply), returnTo, undefined, notice)));
   });
 
-  app.post("/signin", async (req, reply) => {
-    if (!csrfOk(req)) return sendHtml(reply, 403, page("Forbidden", "<h1>Forbidden</h1>"));
+  humanRoute(app, { method: "POST", path: "/signin", session: "none" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
     const body = req.body as Record<string, unknown>;
     const returnTo = safeReturnTo(body["return_to"], cfg.publicBaseUrl);
     const username = typeof body["username"] === "string" ? body["username"] : "";
     const password = typeof body["password"] === "string" ? body["password"] : "";
-    const handle = username && password ? await directory.authenticate(username, password) : null;
-    if (!handle) {
-      return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.", notice)));
+    const failed = () => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.", notice)));
+    let handle: PersonHandle | null;
+    if (!throttle) {
+      handle = username && password ? await directory.authenticate(username, password) : null;
+    } else {
+      // The key service is checked first, before any name is looked up: while it is not serving every request gets the one page (Cass PI3).
+      if (!throttle.keysServing()) return sendHtml(reply, 503, page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`));
+      const account = username ? await directory.lookupAccount(username) : null;
+      const subject = throttle.guard.subjectFor(username, account?.handle ?? null);
+      const source = throttle.guard.sourceKey(clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], throttle.isTrusted));
+      const reservation = await throttle.guard.reservePassword(subject, source);
+      if (!reservation.ok) {
+        // A throttled or disabled attempt does the same work as a wrong password and is checked against nothing (REQ-SEC-062 item 5).
+        await directory.verifyPassword(null, password);
+        return failed();
+      }
+      const ok = await directory.verifyPassword(account?.passwordHash ?? null, password);
+      if (!ok || !account || account.status !== "active") return failed();
+      await throttle.guard.passwordSucceeded(reservation);
+      // Task 6 moves this after the second factor; until an account can bind one, the password ends the sign-in.
+      await throttle.guard.signinCompleted(subject);
+      handle = account.handle;
     }
+    if (!handle) return failed();
     const session = await sessions.createPageSession(handle, {});
     reply.clearCookie(CSRF_COOKIE, { path: "/", secure: true });
     reply.setCookie(SESSION_COOKIE, session.cookie, COOKIE_OPTS);
-    return reply.code(303).header("location", returnTo).send();
+    const notices_ = notices ? await notices.interstitialFor(session.id, session.handle, returnTo) : null;
+    return reply.code(303).header("location", notices_ ?? returnTo).send();
   });
 
-  app.post("/signout", async (req, reply) => {
-    if (!csrfOk(req)) return sendHtml(reply, 403, page("Forbidden", "<h1>Forbidden</h1>"));
+  humanRoute(app, { method: "POST", path: "/signout", session: "page" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (session) await sessions.revokeSessionsFor(session.handle);
     reply.clearCookie(SESSION_COOKIE, { path: "/", secure: true });
     return reply.code(303).header("location", "/signin").send();
   });
 
-  app.get("/", async (req, reply) => {
+  humanRoute(app, { method: "GET", path: "/", session: "page" }, async (req, reply) => {
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) {
-      return sendHtml(reply, 200, page("Witan", `<h1>Witan</h1><p><a href="/signin">Sign in</a></p>`));
+      return sendHtml(reply, 200, page("Witan", html`<h1>Witan</h1><p><a href="/signin">Sign in</a></p>`));
     }
     const csrf = issueCsrf(reply);
     return sendHtml(
@@ -112,8 +145,8 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       200,
       page(
         "Witan",
-        `<h1>Witan</h1><p class="muted">You are signed in.</p>
-<form method="post" action="/signout"><input type="hidden" name="csrf" value="${esc(csrf)}"><button type="submit">Sign out</button></form>`,
+        html`<h1>Witan</h1><p class="muted">You are signed in.</p>
+<form method="post" action="/signout"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Sign out</button></form>`,
       ),
     );
   });

@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The one place a version changes state and wrap (REQ-CRYPT-032 items 1 to 4, REQ-SEC-029, 030): propose, approve and reject all run through
+// `transitionVersion`. Order, fixed by Cass C1 to C3 and I4:
+//   1. begin the item-store transaction on the transition pool and lock the version row (`for update`), so the access re-check, the "still in this
+//      state" compare and the commit see one state; the wait for the lock counts toward the bound;
+//   2. the caller's `decide` re-checks everything it needs against the locked row and names the state the version moves to (or declines);
+//   3. the data key is opened through the wrap of the locked row's values and wrapped for the new state (`ensureWrap`: added or refreshed);
+//   4. the caller's `apply` makes the item-store change (state, events, projection, read log, audit, notices) on the same transaction;
+//   5. commit; then `removeWrapIfUntouched` for the old wrap.
+// A failure at any step removes nothing: a rolled-back or half-finished transition leaves a wrap that the stale-wrap sweep resolves once the item
+// store shows the outcome. The word for deleting by data key is deliberately absent from this file (an import-scan test checks).
+import type { Pool, PoolClient } from "pg";
+import type { KeyService } from "../crypto/key-service.js";
+import type { KeyringStore } from "../keyring/store.js";
+import { rewrapForState } from "./sealing.js";
+import { loadSealedRows, type SealedRow } from "./store.js";
+import { STALE_WRAP_GRACE_SECONDS } from "./wrap-sweep.js";
+import type { WrapState } from "./wrap-spec.js";
+
+/** The named points at which a test may stop or fail a transition. `undefined` in the release entry point; only the test entry passes one. */
+export type TransitionStep = "after_new_wrap" | "after_state_commit" | "before_old_wrap_removal";
+
+export interface TransitionBounds {
+  /** The server-side `transaction_timeout` of the transition connection, seconds. */
+  transactionTimeoutSeconds: number;
+  /** The monotonic elapsed limit from before the lock to just before the commit, seconds. */
+  elapsedSeconds: number;
+}
+
+/** A bound is "well under" the grace when it is at most half of it. Used by the loader and by the entry points that build bounds themselves. */
+export function assertBoundsUnderGrace(b: TransitionBounds, graceSeconds = STALE_WRAP_GRACE_SECONDS): TransitionBounds {
+  for (const v of [b.transactionTimeoutSeconds, b.elapsedSeconds]) {
+    if (!(v > 0) || v > graceSeconds / 2) throw new Error("a transition bound must be positive and at most half of the stale wrap grace");
+  }
+  return b;
+}
+
+export interface TransitionDeps {
+  keys: KeyService;
+  ring: KeyringStore;
+  /** The transition pool (`createTransitionPool`). */
+  pool: Pool;
+  bounds: TransitionBounds;
+  step?: (name: TransitionStep) => void | Promise<void>;
+  /** Milliseconds on a monotonic clock. Default: `performance.now`. A test passes its own to cross the bound without waiting. */
+  monotonicMs?: () => number;
+}
+
+export interface TransitionSpec {
+  versionId: string;
+  /** Transaction-local settings (`set_config(name, value, true)`), for the row-level security of the acting person. */
+  settings?: Readonly<Record<string, string>>;
+  /** Re-checks against the locked row. Returns the state the version moves to, or `null` to leave it as it is (the outcome is `stale`). */
+  decide(tx: PoolClient, row: SealedRow): Promise<WrapState | null>;
+  /** Makes the item-store change on the same transaction, after the new wrap exists. */
+  apply(tx: PoolClient, row: SealedRow, to: WrapState): Promise<void>;
+}
+
+/** `stale`: no such row, or the caller's re-check declined. Nothing changed in either database. */
+export type TransitionResult = { kind: "done" } | { kind: "stale" };
+
+/** The transition ran past its bound and was rolled back. The version is unchanged; a wrap it added is resolved by the sweep. */
+export class TransitionTimedOut extends Error {
+  constructor() {
+    super("the transition ran past its bound");
+  }
+}
+
+export async function transitionVersion(deps: TransitionDeps, spec: TransitionSpec): Promise<TransitionResult> {
+  const mono = deps.monotonicMs ?? (() => performance.now());
+  const limitMs = deps.bounds.elapsedSeconds * 1000;
+  const client = await deps.pool.connect();
+  let committed = false;
+  let commitSent = false;
+  let toDestroy = false;
+  try {
+    const started = mono();
+    const overBound = (): boolean => mono() - started > limitMs;
+    await client.query("begin");
+    for (const [name, value] of Object.entries(spec.settings ?? {})) await client.query("select set_config($1, $2, true)", [name, value]);
+    // The lock first: `loadSealedRows` is a plain select, so the row is locked by a separate statement and then read.
+    const locked = await client.query("select 1 from item_versions where id = $1 for update", [spec.versionId]);
+    if (locked.rows.length === 0) {
+      await client.query("rollback");
+      return { kind: "stale" };
+    }
+    const row = (await loadSealedRows(client, [spec.versionId]))[0];
+    if (!row) {
+      await client.query("rollback");
+      return { kind: "stale" };
+    }
+    const to = await spec.decide(client, row);
+    if (to === null) {
+      await client.query("rollback");
+      return { kind: "stale" };
+    }
+    const rewrapped = await rewrapForState(deps.keys, deps.ring, row, to);
+    await deps.step?.("after_new_wrap");
+    await spec.apply(client, row, to);
+    if (overBound()) throw new TransitionTimedOut();
+    commitSent = true;
+    await client.query("commit");
+    committed = true;
+    await deps.step?.("after_state_commit");
+    await deps.step?.("before_old_wrap_removal");
+    // Removal is best effort: a failure, or a wrap touched since this transition read it, is left to the sweep.
+    await deps.ring.removeWrapIfUntouched(rewrapped.old.wrapId, rewrapped.old.createdAtText).catch(() => false);
+    return { kind: "done" };
+  } catch (e) {
+    if (!committed) {
+      // Before COMMIT was sent: a rollback. After it was sent with no answer, the outcome is unknown and the connection is not trusted again.
+      if (commitSent) toDestroy = true;
+      else await client.query("rollback").catch(() => undefined);
+    }
+    throw e;
+  } finally {
+    client.release(toDestroy ? true : undefined);
+  }
+}

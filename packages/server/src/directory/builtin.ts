@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { Algorithm, hash, verify } from "@node-rs/argon2";
 import type { Pool, PoolClient } from "pg";
-import type { Directory, DirectoryFacts, PersonHandle } from "./types.js";
+import type { AccountLookup, Directory, DirectoryFacts, PersonHandle } from "./types.js";
 
 const B32 = "abcdefghijklmnopqrstuvwxyz234567";
 
@@ -51,7 +51,7 @@ export class BuiltinDirectory implements Directory {
     return this.dummyHash;
   }
 
-  async authenticate(username: string, password: string): Promise<PersonHandle | null> {
+  async lookupAccount(username: string): Promise<AccountLookup | null> {
     const { rows } = await this.pool.query<{ person_handle: string; password_hash: string; status: string }>(
       `select p.person_handle, u.password_hash, u.status
          from users u join persons p on p.id = u.person_id
@@ -59,10 +59,19 @@ export class BuiltinDirectory implements Directory {
       [username],
     );
     const row = rows[0];
+    return row ? { handle: row.person_handle as PersonHandle, passwordHash: row.password_hash, status: row.status === "active" ? "active" : "disabled" } : null;
+  }
+
+  async verifyPassword(passwordHash: string | null, password: string): Promise<boolean> {
     // Same work for known and unknown users, so timing does not reveal which usernames exist.
-    const ok = await this.verifyFn(row?.password_hash ?? (await this.dummy()), password).catch(() => false);
+    return this.verifyFn(passwordHash ?? (await this.dummy()), password).catch(() => false);
+  }
+
+  async authenticate(username: string, password: string): Promise<PersonHandle | null> {
+    const row = await this.lookupAccount(username);
+    const ok = await this.verifyPassword(row?.passwordHash ?? null, password);
     if (!row || !ok || row.status !== "active") return null;
-    return row.person_handle as PersonHandle;
+    return row.handle;
   }
 
   async facts(handle: PersonHandle, within?: Pick<PoolClient, "query">): Promise<DirectoryFacts> {

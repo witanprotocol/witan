@@ -92,6 +92,8 @@ export function wrapPdp(faults: Faults): (pdp: Pdp) => Pdp {
 export function wrapDirectory(faults: Faults): (d: Directory) => Directory {
   return (d) => ({
     authenticate: (username, password) => d.authenticate(username, password),
+    lookupAccount: (username) => d.lookupAccount(username),
+    verifyPassword: (hash, password) => d.verifyPassword(hash, password),
     async facts(handle: PersonHandle, within?: Pick<PoolClient, "query">): Promise<DirectoryFacts> {
       const f = faults.get("directory");
       if (f) {
