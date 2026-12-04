@@ -3,7 +3,7 @@
 // The request context (REQ-AUTHZ-043, REQ-TOOL-009, 013). Built once per MCP request after the token verified and before any argument is resolved:
 // who is calling (token `sub` and `client_id`, never `clientInfo`), whether this server can decide for them right now, and the readable scope set
 // (user AND agent). It then holds one REPEATABLE READ transaction that the tool's own queries run in, with the row-level security settings applied.
-import type { Pool, PoolClient } from "pg";
+import pg, { type Pool, type PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { getOrgId } from "../directory/org.js";
@@ -88,6 +88,9 @@ async function privateScopeOf(pool: Pool, orgId: string, handle: string): Promis
   const found = await pool.query<{ id: string }>("select id from scopes where owner_handle = $1", [handle]);
   if (found.rows[0]) return found.rows[0].id;
   const c = await pool.connect();
+  // A connection that failed on the client side (a query timeout, a dropped socket) may still have a transaction open on the server: it is destroyed,
+  // not handed to the next request. A refusal by the server itself leaves it sound.
+  let unsound: Error | undefined;
   try {
     await c.query("begin");
     await c.query("select set_config('witan.person', $1, true)", [handle]);
@@ -95,10 +98,13 @@ async function privateScopeOf(pool: Pool, orgId: string, handle: string): Promis
     await c.query("commit");
     return id;
   } catch (e) {
-    await c.query("rollback").catch(() => undefined);
+    if (!(e instanceof pg.DatabaseError)) unsound = e instanceof Error ? e : new Error("query failed");
+    await c.query("rollback").catch((r: unknown) => {
+      unsound ??= r instanceof Error ? r : new Error("rollback failed");
+    });
     throw e;
   } finally {
-    c.release();
+    c.release(unsound);
   }
 }
 
@@ -133,10 +139,15 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
   const finish = async (sql: "commit" | "rollback"): Promise<void> => {
     if (!open) return;
     open = false;
+    let unsound: Error | undefined;
     try {
       await client.query(sql);
+    } catch (e) {
+      // The commit or rollback did not finish: the connection may still be inside the transaction, so it is destroyed instead of returned.
+      unsound = e instanceof Error ? e : new Error("query failed");
+      throw e;
     } finally {
-      client.release();
+      client.release(unsound);
       for (const job of later.splice(0)) await job().catch(() => undefined);
     }
   };
