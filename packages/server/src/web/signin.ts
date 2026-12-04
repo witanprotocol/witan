@@ -213,6 +213,8 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         if (rec.kind === "unavailable" || rec.kind === "unreadable") return sendHtml(reply, 503, unavailablePage());
         if (rec.kind === "ok" && hasFactors(rec.record)) state = "factors";
       }
+      // An account with a factor never gets a password-only session: where the attempts store is missing the answer is "unavailable" (Kai N1).
+      if (state === "factors" && !attempts) return sendHtml(reply, 503, unavailablePage());
       if (state === "factors" && accounts && attempts) {
         const code = typeof body["code"] === "string" ? body["code"].trim() : "";
         if (code === "") {

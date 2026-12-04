@@ -197,7 +197,28 @@ export function registerTestSeam(
     const p = await personOf(pool, (req.params as { username: string }).username);
     if (!p) return reply.code(404).send({ error: "not_found" });
     await sessions.revokeSessionsFor(p.handle as PersonHandle);
-    await pool.query("delete" + " from persons where id = $1", [p.id]);
+    // The rows that name the person without a cascade go first (a user who bound a factor, has a notice or started a sign-in would otherwise end in a
+    // 500 and block the harness's cleanup; Kai N3). Their challenges go with the attempts.
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      for (const sql of [
+        "delete" + " from notices where person_handle = $1 or subject_handle = $1",
+        "delete" + " from passkey_state where person_handle = $1",
+        "delete" + " from signin_attempts where person_handle = $1",
+        "delete" + " from account_guard where subject = $1",
+        "delete" + " from account_records where person_handle = $1",
+      ]) {
+        await client.query(sql, [p.handle]);
+      }
+      await client.query("delete" + " from persons where id = $1", [p.id]);
+      await client.query("commit");
+    } catch (e) {
+      await client.query("rollback").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
     return reply.code(204).send();
   });
 

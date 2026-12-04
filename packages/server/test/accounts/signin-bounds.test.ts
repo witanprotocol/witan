@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { randomUUID } from "node:crypto";
+import cookie from "@fastify/cookie";
+import formbody from "@fastify/formbody";
+import Fastify from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { Gate } from "../../src/util/gate.js";
+import { registerSignin } from "../../src/web/signin.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
@@ -161,5 +166,49 @@ describe("a directory failure at the second step is logged by class", () => {
     }
     expect(w.logs).toContain("sign-in code step: directory unavailable: db_57P01");
     expect(w.logs.join("\n")).not.toContain("secret text");
+  });
+});
+
+// Kai N1 (fix round 1 nits): an account with a factor never gets a password-only session, not even where the store of sign-in attempts is missing.
+describe("a factor without the attempts store fails closed", () => {
+  let w: FactorWorld;
+  beforeAll(async () => {
+    w = await startFactorWorld();
+    await w.boot({ throttle: NO_WAIT });
+  });
+  afterAll(async () => {
+    await w.stop();
+  });
+
+  it("answers the unavailable page and makes no session", async () => {
+    const app = Fastify({ logger: false });
+    await app.register(cookie);
+    await app.register(formbody);
+    const inner = new BuiltinDirectory(w.k.db.app, { verify: async (h, p) => h === `h:${p}` });
+    registerSignin(app, {
+      cfg: w.k.db.cfg,
+      directory: inner,
+      sessions: w.sessions,
+      clock: w.clock,
+      accounts: w.store,
+      throttle: { guard: w.guard, keysServing: () => true, isTrusted: () => false },
+    });
+    await app.ready();
+    const name = uniq("noattempts");
+    const h = await w.mkUser(name);
+    await w.bindTotp(h);
+    const page = await app.inject({ method: "GET", url: "/signin" });
+    const token = /name="csrf" value="([^"]+)"/.exec(page.body)?.[1] ?? "";
+    const cookieValue = page.cookies.find((c) => c.name === "__Host-witan_csrf")?.value ?? "";
+    const res = await app.inject({
+      method: "POST",
+      url: "/signin",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: `__Host-witan_csrf=${cookieValue}` },
+      payload: new URLSearchParams({ csrf: token, username: name, password: PASSWORD }).toString(),
+    });
+    expect(res.statusCode).toBe(503);
+    expect(res.headers["set-cookie"]).toBeUndefined();
+    expect(await w.liveSessions(h)).toBe(0);
+    await app.close();
   });
 });
