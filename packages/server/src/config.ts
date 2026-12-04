@@ -99,6 +99,31 @@ function parseEmbedder(env: NodeJS.ProcessEnv): Config["embedder"] {
   return { provider, baseUrl, model, apiKeyFile: required(env, "WITAN_EMBEDDER_API_KEY_FILE") };
 }
 
+/**
+ * The fallback passwords of deploy/compose/compose.yaml, which exist so that `docker compose up` works on one machine with nothing set. A server that
+ * is reachable under any other name than localhost must not run on them (Sol-2): it refuses to start. The message names the variable, never a value.
+ */
+const COMPOSE_DEFAULTS = { POSTGRES_PASSWORD: "witan-local-dev", WITAN_APP_DB_PASSWORD: "witan-app-local-dev", WITAN_INDEXER_DB_PASSWORD: "witan-indexer-local-dev" } as const;
+
+function refuseComposeDefaults(publicBaseUrl: URL, v: { DATABASE_URL: string; WITAN_KEYRING_DATABASE_URL: string; WITAN_APP_DB_PASSWORD: string | undefined; WITAN_INDEXER_DB_PASSWORD: string | undefined }): void {
+  const host = publicBaseUrl.hostname;
+  if (host === "localhost" || host === "[::1]" || /^127(\.\d{1,3}){3}$/.test(host)) return;
+  const passwordOf = (url: string): string | undefined => {
+    try {
+      return decodeURIComponent(new URL(url).password);
+    } catch {
+      return undefined;
+    }
+  };
+  const used: string[] = [];
+  if (passwordOf(v.DATABASE_URL) === COMPOSE_DEFAULTS.POSTGRES_PASSWORD || passwordOf(v.WITAN_KEYRING_DATABASE_URL) === COMPOSE_DEFAULTS.POSTGRES_PASSWORD) used.push("POSTGRES_PASSWORD");
+  if (v.WITAN_APP_DB_PASSWORD === COMPOSE_DEFAULTS.WITAN_APP_DB_PASSWORD) used.push("WITAN_APP_DB_PASSWORD");
+  if (v.WITAN_INDEXER_DB_PASSWORD === COMPOSE_DEFAULTS.WITAN_INDEXER_DB_PASSWORD) used.push("WITAN_INDEXER_DB_PASSWORD");
+  if (used.length > 0) {
+    throw new Error(`${used.join(", ")} still has the default of the compose file, and WITAN_PUBLIC_BASE_URL is not localhost: set ${used.length === 1 ? "it" : "each of them"} to a secret of your own`);
+  }
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const publicBaseUrl = new URL(required(env, "WITAN_PUBLIC_BASE_URL"));
   const databaseUrl = required(env, "DATABASE_URL");
@@ -115,6 +140,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (appDbPassword !== undefined && appDbPassword.length < 8) throw new Error("WITAN_APP_DB_PASSWORD must be at least 8 characters");
   const indexerDbPassword = env["WITAN_INDEXER_DB_PASSWORD"] || undefined;
   if (indexerDbPassword !== undefined && indexerDbPassword.length < 8) throw new Error("WITAN_INDEXER_DB_PASSWORD must be at least 8 characters");
+  refuseComposeDefaults(publicBaseUrl, { DATABASE_URL: databaseUrl, WITAN_KEYRING_DATABASE_URL: keyringDatabaseUrl, WITAN_APP_DB_PASSWORD: appDbPassword, WITAN_INDEXER_DB_PASSWORD: indexerDbPassword });
   const port = integer(env, "PORT", 3000);
   const accessTokenTtlSeconds = integer(
     env,
