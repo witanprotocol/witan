@@ -261,6 +261,16 @@ export function cimdCases(env: CaseEnv): void {
       expect(loopyPage, "the document host").toContain(new URL(loopyId).host);
       expect(loopyPage, "the redirect host").toContain("127.0.0.1");
       expect(loopyPage.toLowerCase(), "a warning for loopy").toMatch(/own computer|warning/);
+      // A4: the redirect is on another host than the document (REQ-PRIN-013). Both hosts are shown, told apart, with a warning.
+      const a4Id = h.serverUrl("/elsewhere16.json");
+      const a4Redirect = "https://redirect16.example.test/cb";
+      h.serve("/elsewhere16.json", json({ client_id: a4Id, client_name: "Elsewhere", redirect_uris: [a4Redirect], token_endpoint_auth_method: "none" }));
+      const a4 = await get().authorize(cookie, { clientId: a4Id, redirectUri: a4Redirect });
+      const a4Page = await a4.res.text();
+      expect(a4.res.status, `A4 consent page (${(/role="alert">([^<]*)/.exec(a4Page)?.[1] ?? a4Page.slice(0, 200)).trim()})`).toBe(200);
+      expect(a4Page, "the document host").toContain(new URL(a4Id).host);
+      expect(a4Page, "the redirect host, another host than the document").toContain("redirect16.example.test");
+      expect(a4Page.toLowerCase(), "a warning for an A4 client").toMatch(/warning/);
     });
     notBuilt("TC-AUTH-016 admin page", "the admin page is not built (slice 3); the consent page part is built");
   });
