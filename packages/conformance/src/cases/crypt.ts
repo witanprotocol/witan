@@ -150,13 +150,13 @@ export function cryptCases(w: World): void {
       };
       const runs: Run[] = [
         { name: "(a) PF private with no target", item: "PF", itemSet: { status: "private", targetScopeId: null }, keyringSet: { wrapKind: "person", status: "private", targetScopeId: null }, readers: ["alice"] },
-        { name: "(b) PF target changed to the org scope", item: "PF", itemSet: { targetScopeId: "org" }, keyringSet: { targetScopeId: "org" }, readers: ["alice"] },
-        { name: "(c) PA pending with target S-fin", item: "PA", itemSet: { status: "pending", targetScopeId: "S-fin" }, keyringSet: { status: "pending", targetScopeId: "S-fin" }, readers: ["alice"] },
+        { name: "(b) PF target changed to the org scope", item: "PF", itemSet: { targetScopeId: "org" }, keyringSet: { targetScopeId: "org" }, readers: ["alice", "dave"] },
+        { name: "(c) PA pending with target S-fin", item: "PA", itemSet: { status: "pending", targetScopeId: "S-fin" }, keyringSet: { status: "pending", targetScopeId: "S-fin" }, readers: ["alice", "carol"] },
         { name: "(d) PA scope column is bob's private scope", item: "PA", itemSet: { scopeId: "private:bob" }, keyringSet: { scopeId: "private:bob" }, readers: ["alice", "bob"], search: "bob" },
         { name: "(e1) PA wrap layout number 1", item: "PA", itemSet: {}, keyringSet: { layout: 1 }, readers: ["alice"] },
         { name: "(e2) PA wrap layout number no layout uses", item: "PA", itemSet: {}, keyringSet: { layout: 99 }, readers: ["alice"] },
         { name: "(f) PA published in alice's private scope", item: "PA", itemSet: { status: "published" }, readers: ["alice"] },
-        { name: "(g) PF scope S-fin and status pending", item: "PF", itemSet: { scopeId: "S-fin" }, readers: ["alice"] },
+        { name: "(g) PF scope S-fin and status pending", item: "PF", itemSet: { scopeId: "S-fin" }, readers: ["alice", "carol"] },
       ];
       for (const run of runs) {
         for (const matching of run.keyringSet && !run.name.startsWith("(e") ? [false, true] : [false]) {

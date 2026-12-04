@@ -121,7 +121,7 @@ export class World {
     }
     for (const user of FIXTURE_PENDING_TOTP) {
       const s = await acc.pageSession(user);
-      const start = await s.browser.submit(await s.browser.get("/account/factors"), { action: /totp\/start/ });
+      const start = await acc.startTotp(s.browser, user);
       expect(start.status, `fixture: ${user} started a TOTP binding`).toBe(200);
     }
   }

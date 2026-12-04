@@ -15,6 +15,8 @@ export interface Holder {
   /** The newest set shown, as shown. */
   recoveryCodes?: string[];
   authenticator?: SoftwareAuthenticator;
+  /** The secret of a TOTP binding started and left unconfirmed. */
+  pendingTotp?: Buffer;
 }
 
 export interface SignInResult {
@@ -158,6 +160,14 @@ export class AccountDriver {
     const recoveryCodes = recoveryCodesIn(confirmPage.html);
     if (recoveryCodes.length === 10) this.holder(user).recoveryCodes = recoveryCodes;
     return { secret: uri.secret, uri, startPage, confirmPage, recoveryCodes: recoveryCodes.length === 10 ? recoveryCodes : undefined };
+  }
+
+  /** Starts a TOTP binding and leaves it unconfirmed; remembers the pending secret (TC-CRYPT-001 greps for it). */
+  async startTotp(b: Browser, user: string): Promise<Pg> {
+    const startPage = await b.submit(await b.get("/account/factors"), { action: /totp\/start/ });
+    const uris = otpauthUris(startPage.html);
+    if (uris.length > 0) this.holder(user).pendingTotp = parseOtpauth(uris[0] as string).secret;
+    return startPage;
   }
 
   private async csrfOf(b: Browser, path = "/account/factors"): Promise<string | undefined> {
