@@ -15,7 +15,7 @@ const schemaDir = join(root, "schemas");
 const OUT = join(root, "packages/server/src/tools/bundled-schemas.ts");
 
 /** The tools built so far, in the fixed order `tools/list` returns them (REQ-TOOL-002). */
-export const TOOLS = ["brain_remember", "brain_search", "brain_get"];
+export const TOOLS = ["brain_remember", "brain_search", "brain_get", "brain_propose"];
 
 const read = (rel) => JSON.parse(readFileSync(join(schemaDir, rel), "utf8"));
 

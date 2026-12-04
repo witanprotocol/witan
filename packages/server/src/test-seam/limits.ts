@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// Test-only: GET /__test/limits declares the values the throttles and the short-lived states run on in this test build, so TC-AUTH-030 and 039 can
+// size their runs without guessing (REQ-SEC-068 item 4). Content-free: numbers only. The throttle values reach the server only through the test entry
+// point's argument; the release build has no setting for them.
+import type { FastifyInstance } from "fastify";
+import { CHALLENGE_SECONDS, PENDING_TOTP_SECONDS, RECOVERY_SESSION_SECONDS } from "../accounts/lifetimes.js";
+import { longestWait, type ThrottleConfig } from "../accounts/waits.js";
+import { FRESH_WINDOW_MS } from "../auth/sessions.js";
+
+export interface LimitsDeps {
+  /** What the test build's throttles run on. */
+  throttle: ThrottleConfig;
+  /** What the release configuration would run on (the longest wait of REQ-SEC-062 item 1, read from the declared configuration). */
+  productionThrottle: ThrottleConfig;
+}
+
+/** The answer. `N` is 1: a wait applies from the first failure on one account (the schedule's first entry). The factor counter shares the schedule. */
+export function limitsOf(d: LimitsDeps) {
+  const waits = d.throttle.waitsSeconds;
+  const at = (i: number): number | undefined => (i < waits.length ? waits[i] : undefined);
+  return {
+    N: 1,
+    M: d.throttle.sourceFailureLimit,
+    L: d.throttle.maxFailures,
+    firstWaitSeconds: waits[0] ?? 0,
+    // The wait after failure N + 1 and N + 2: declared only when the schedule has an entry for it (the last entry repeats, and a repeated wait is not a new one).
+    ...(at(1) !== undefined ? { secondWaitSeconds: at(1) } : {}),
+    ...(at(2) !== undefined ? { thirdWaitSeconds: at(2) } : {}),
+    longestWaitSeconds: longestWait(waits),
+    pendingTotpSeconds: PENDING_TOTP_SECONDS,
+    recoverySessionSeconds: RECOVERY_SESSION_SECONDS,
+    freshnessSeconds: FRESH_WINDOW_MS / 1000,
+    challengeSeconds: CHALLENGE_SECONDS,
+    productionLongestWaitSeconds: longestWait(d.productionThrottle.waitsSeconds),
+  };
+}
+
+export function registerLimits(app: FastifyInstance, d: LimitsDeps): void {
+  app.get("/__test/limits", async () => limitsOf(d));
+}

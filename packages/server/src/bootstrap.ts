@@ -8,7 +8,7 @@ import type { Clock } from "./clock.js";
 import { loadConfig, type Config } from "./config.js";
 import { StartupRefusal, refuseDebugOptions, unlockKeys, type KeyService } from "./crypto/key-service.js";
 import { runItemMigrations, runKeyringMigrations } from "./db/migrate.js";
-import { createPool } from "./db/pool.js";
+import { createPool, createTransitionPool } from "./db/pool.js";
 import { indexerConfig, provisionAppRole, provisionIndexerRoles, runtimeConfig } from "./db/roles.js";
 import { createKeyringStore } from "./keyring/store.js";
 import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
@@ -19,6 +19,8 @@ import { LocalKeyProvider } from "./crypto/local-provider.js";
 import type { KeyProvider } from "./crypto/provider.js";
 import type { Directory } from "./directory/types.js";
 import { Guard } from "./accounts/guard.js";
+import { AccountRecordStore } from "./accounts/store.js";
+import { makeIntegrityReporter } from "./items/integrity.js";
 import type { ThrottleConfig } from "./accounts/waits.js";
 import { buildApp } from "./http/app.js";
 import type { CimdDeps } from "./oauth/cimd.js";
@@ -74,6 +76,10 @@ export async function createServer(
     pauseHooks?: PauseHooks;
     embedder?: Embedder;
     wrapPdp?: ToolDeps["context"]["wrapPdp"];
+    /** The named points of a version transition, for the test build's fault seam (Task 16). Never set by the release entry point. */
+    transitionStep?: NonNullable<ToolDeps["transition"]>["step"];
+    /** The named point inside a verified factor check, for the test build's fault seam (`after_factor_verified`). Never set by the release entry point. */
+    guardStep?: (name: "after_factor_verified") => Promise<void> | void;
     /** The test build's fault injection (Task 9): each wraps one collaborator. The release entry point passes none of them. */
     wrapDirectory?: (d: Directory) => Directory;
     wrapEmbedder?: (e: Embedder) => Embedder;
@@ -140,7 +146,10 @@ export async function createServer(
   const projection = indexerPool && indexerRing ? createProjection({ indexer: indexerPool, app: pool, keys, ring: indexerRing, embedder, clock }) : null;
   const directory = new BuiltinDirectory(pool);
   const health = { embedder: async () => (embedder.healthy ? embedder.healthy() : true), projection: async () => (projection ? projection.healthy() : false) };
+  // The transition connection is the owner's, on its own short-lived pool (REQ-CRYPT-032): a version changes state only through it.
+  const transitionPool = createTransitionPool(cfg);
   const tools: ToolDeps = {
+    transition: { pool: transitionPool, bounds: cfg.transition, ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
     context: {
       pool,
       // Sign-in keeps the real directory; only the tools' request context reads through the test build's wrapper.
@@ -159,10 +168,14 @@ export async function createServer(
     alarm: (a) => log(`search: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,
   };
+  const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }) });
+  const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, ...(extra.guardStep ? { step: extra.guardStep } : {}) });
   const app = buildApp({
     cfg,
     pool,
     keys,
+    guard,
+    accounts,
     signer: lazy.signer,
     clock,
     directory,
@@ -209,6 +222,7 @@ export async function createServer(
     await ring.close();
     await indexerRing?.close();
     await indexerPool?.end().catch(() => undefined);
+    await transitionPool.end().catch(() => undefined);
   });
   return { cfg, pool, app, sessions, keys, signer: lazy.signer, projection, embedder };
 }

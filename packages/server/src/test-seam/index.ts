@@ -19,6 +19,8 @@ import { registerTamper } from "./tamper.js";
 import { groupId, personOf, type Q } from "./lookup.js";
 import { Faults, registerFaults } from "./faults.js";
 import { registerInspect } from "./inspect.js";
+import { registerLimits, type LimitsDeps } from "./limits.js";
+import { DEFAULT_WAITS_SECONDS, type ThrottleConfig } from "../accounts/waits.js";
 import { registerSeeding } from "./seed.js";
 import type { Embedder } from "../search/embedder.js";
 
@@ -89,6 +91,10 @@ export function registerTestSeam(
     faults?: Faults;
     hookToken?: string;
     keyringPool?: Pool;
+    /** The throttle values of this test build and of the release configuration, for `GET /__test/limits`. */
+    limits?: LimitsDeps;
+    /** One pass of the stale wrap sweep, with its three guards (`POST /__test/sweep`). */
+    sweep?: () => Promise<number>;
   },
 ): void {
   if (deps.env !== "test") throw new SeamRefused("the test seam starts only with WITAN_ENV=test");
@@ -117,6 +123,14 @@ export function registerTestSeam(
   registerTamper(app, { pool, keyring: deps.keyringPool });
   registerInspect(app, { pool, keyring: deps.keyringPool });
   registerFaults(app, { pool, faults: deps.faults ?? new Faults() });
+  const fallback: ThrottleConfig = { waitsSeconds: DEFAULT_WAITS_SECONDS, maxFailures: 10, sourceFailureLimit: 20, counterWindowSeconds: 86_400, trustedProxies: [] };
+  registerLimits(app, deps.limits ?? { throttle: fallback, productionThrottle: fallback });
+  // One pass of the sweep, as the server's own hourly one runs it (REQ-CRYPT-032 item 4): never throws, so 204 whatever it found.
+  app.post("/__test/sweep", async (_req, reply) => {
+    if (!deps.sweep) return reply.code(501).send({ error: "not_available" });
+    await deps.sweep();
+    return reply.code(204).send();
+  });
   if (deps.keys && deps.embedder) registerSeeding(app, { pool, keys: deps.keys, ring: deps.ring, embedder: deps.embedder, clock });
 
   // Replaces the whole directory (and everything that hangs off it). The built-in directory has flat
@@ -191,6 +205,13 @@ export function registerTestSeam(
     const p = await personOf(pool, (req.params as { username: string }).username);
     if (!p) return reply.code(404).send({ error: "not_found" });
     await pool.query("update users set status = 'disabled' where person_id = $1", [p.id]);
+    return reply.code(204).send();
+  });
+
+  app.post("/__test/users/:username/enable", async (req, reply) => {
+    const p = await personOf(pool, (req.params as { username: string }).username);
+    if (!p) return reply.code(404).send({ error: "not_found" });
+    await pool.query("update users set status = 'active' where person_id = $1", [p.id]);
     return reply.code(204).send();
   });
 

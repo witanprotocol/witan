@@ -241,7 +241,7 @@ describe("test seam: seeding", () => {
         version_id: v.version_id, item_id: v.item_id, org_id: orgId, scope_id: fin, status: "published", target_scope_id: null, writer_handle: await handleOf("alice"), agent_client_id: null,
         agent_written: false, trust_level: "reviewed", version_number: 1, supersedes: null, approver_handle: await handleOf("carol"),
       });
-      expect(byVersion.stores).toEqual({ item_row: true, ciphertext: true, data_key: true, projection_row: true, embedding: true, keyword_index: true, read_log_entries: 0 });
+      expect(byVersion.stores).toEqual({ item_row: true, ciphertext: true, data_key: true, projection_row: true, embedding: true, keyword_index: true, read_log_entries: 0, wraps: 1, old_wraps: 0 });
       expect(byVersion.sealed).toMatchObject({ dekId: dek, wrapKind: "shared", keyPresent: true });
       expect(typeof byVersion.sealed?.["format"]).toBe("number");
       expect(typeof byVersion.sealed?.["epochOrKeyVersion"]).toBe("number");
@@ -279,7 +279,7 @@ describe("test seam: seeding", () => {
       const none = await get("ver_00000000000000000000000000");
       expect(none).toEqual({
         found: false, fields: {},
-        stores: { item_row: false, ciphertext: false, data_key: false, projection_row: false, embedding: false, keyword_index: false, read_log_entries: 0 },
+        stores: { item_row: false, ciphertext: false, data_key: false, projection_row: false, embedding: false, keyword_index: false, read_log_entries: 0, wraps: 0, old_wraps: 0 },
         sources: { declared: [], observed: [], chain: [] }, sealed: null,
       });
       const v = await seed();

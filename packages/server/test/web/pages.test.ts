@@ -51,7 +51,7 @@ describe("human pages", () => {
     await env.app.ready();
   });
 
-  const NOT_HTML = [/^\/token$/, /^\/mcp/, /^\/\.well-known\//, /^\/assets\//, /^\/health/, /^\/jwks/, /^\/register/, /^\/revoke$/];
+  const NOT_HTML = [/^\/token$/, /^\/mcp/, /^\/\.well-known\//, /^\/assets\//, /^\/health/, /^\/jwks/, /^\/register/, /^\/revoke$/, /^\/webauthn\//];
 
   it("every route that returns HTML is in HUMAN_PAGES, and every HUMAN_PAGES entry is a registered route", () => {
     const routes = registered.filter((r) => (r.method === "GET" || r.method === "POST") && !NOT_HTML.some((re) => re.test(r.url)));
@@ -82,7 +82,7 @@ describe("human pages", () => {
         expect(res.headers["referrer-policy"], where).toBe("no-referrer");
         expect(res.headers["cache-control"], where).toBe("no-store");
         expect(res.headers["x-content-type-options"], where).toBe("nosniff");
-        expect(res.body, where).not.toMatch(/<script|<style|\sstyle=|\son[a-z]+=/i);
+        expect(res.body.replace('<script src="/assets/webauthn.js"></script>', ''), where).not.toMatch(/<script|<style|\sstyle=|\son[a-z]+=/i);
       }
     }
   });

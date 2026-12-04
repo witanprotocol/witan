@@ -55,6 +55,14 @@ Rulings #125 and #130 put these in the test seam for slice 2a. Each follows REQ-
 11. **Read log re-timing on a clock jump** (`src/test-seam/clock-jump.ts`, run by `POST /__test/clock`): a forward jump moves the read log entries by whole partitions, then purges expired ones, so the window can be crossed without a row update that would leave the old tuple behind (REQ-CRYPT-118 item 3, TC-CRYPT-017). A forward jump also runs the key refreshes that fall due.
 12. **Test-build notice** (`createServer` option `notice`, passed only by `src/test-seam/main.ts`): the sign-in page shows a line saying this is a test build, and the release image's page shows none (REQ-SEC-068 item 2). The admin page shows it when that page exists (slice 3).
 
+## Components slice 2b adds
+
+13. **Step faults** (`src/test-seam/faults.ts`): `POST /__test/faults` with `{"target": "transition_step", "step", "mode"}` arms a fault at a named point of the server: `step` is `after_new_wrap`, `after_state_commit`, `before_old_wrap_removal` (a version transition), `sweep_after_read` (the stale wrap sweep) or `after_factor_verified` (inside a verified factor check). `mode` is `error` (throws once), `exit` (ends the process once) or `hold` (waits at the step). Each fires once. `POST /__test/faults/release` with `{"step"}` lets a held call go on and answers 204, or 409 when nothing is held at that step. `DELETE /__test/faults` also drops these and lets held calls go on. The hooks are options of `createServer` that only the test entry point passes; release code has no fault check.
+14. **Sweep pass** (`POST /__test/sweep`): runs one pass of the stale wrap sweep with its three guards (REQ-CRYPT-032 item 4), the same function the server runs hourly. 204 whatever it found.
+15. **Declared limits** (`src/test-seam/limits.ts`): `GET /__test/limits` returns numbers only: `N` (1), `M` (the per-source failure limit), `L` (the account failure cap), `firstWaitSeconds`, `secondWaitSeconds` (after failure N + 1), `thirdWaitSeconds`, `longestWaitSeconds`, `pendingTotpSeconds`, `recoverySessionSeconds`, `freshnessSeconds`, `challengeSeconds` and `productionLongestWaitSeconds`. The second and third wait are left out when the schedule has no such entry. The test entry point runs short waits (`WITAN_TEST_WAITS_SECONDS`, `WITAN_TEST_MAX_FAILURES`, `WITAN_TEST_SOURCE_LIMIT`; defaults 2,4,6,8 / 6 / 5); the release build has no setting for them.
+16. **Account enabling** (`src/test-seam/index.ts`): `POST /__test/users/:username/enable` sets a disabled account back to active; the counterpart of the `disable` route. It touches no factor, credential or recovery code, and no seam route may.
+17. **Wrap age and wrap counts** (`src/test-seam/tamper.ts`, `src/test-seam/inspect.ts`): `POST /__test/tamper` with `{"store": "keyring", "versionId", "wrapAgeSeconds": n}` makes every wrap of the version's data key look n seconds old (the sweep's grace is measured on the keyring database clock). `GET /__test/inspect/:id` adds `stores.wraps` (wraps of the version's data key) and `stores.old_wraps` (those that do not match the version's committed state); counts only.
+
 Process control for the conformance adapter (`logs`, `restart`, the physical and logical dumps, an empty or foreign keyring) is not a seam route. It is done by the adapter and `scripts/conformance-restart.sh` with `docker` and `psql`, from outside the server.
 
 ## Names the release image must not contain
@@ -66,7 +74,7 @@ TC-AUTH-034 (a) searches the release image (outside `node_modules`) for every na
 - `WITAN_TEST_` (the prefix of every test-build setting, including `WITAN_TEST_HARNESS_HOST`, `WITAN_TEST_HARNESS_CA` and `WITAN_TEST_HOOK_TOKEN`)
 - `sign-hook`, `harness-cimd`, `x-witan-test-hook`, `test_key_log`
 - the static part of every path in the seam's route table (`src/test-seam/routes.ts`), read by the script itself, so a route added to the seam is forbidden in the image from the moment it is listed, and the table test fails if it is not listed;
-- the seam's fault and setting names (`witan_seam_fault`, `resource_search_page_size`, `item_evaluations`, `failFromCall`, `appliesTo`, `read_log_write`, `injected fault`), each one only while no non-seam source uses it.
+- the seam's fault and setting names (`witan_seam_fault`, `resource_search_page_size`, `item_evaluations`, `failFromCall`, `appliesTo`, `read_log_write`, `injected fault`, `transition_step`, `wrapAgeSeconds`, `nothing_held`, `old_wraps`), each one only while no non-seam source uses it.
 
 The release image's `package.json` carries no `scripts`, because the build script names the test build's switch.
 

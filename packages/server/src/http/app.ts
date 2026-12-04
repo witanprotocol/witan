@@ -22,6 +22,10 @@ import { Notices } from "../accounts/notices.js";
 import { trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { registerAssets } from "../web/assets.js";
+import { registerStepup } from "../web/stepup.js";
+import { registerWebauthn } from "../web/webauthn-routes.js";
+import { SigninAttempts } from "../accounts/signin.js";
+import type { AccountRecordStore } from "../accounts/store.js";
 import { registerNotices } from "../web/notices.js";
 import { registerSignin } from "../web/signin.js";
 import type { ToolDeps } from "../tools/shared.js";
@@ -43,6 +47,10 @@ export interface AppDeps {
   cimd?: CimdDeps;
   /** The three tools. Without it /mcp serves an empty tool list (the slice 1 tests of the OAuth layer). */
   tools?: ToolDeps;
+  /** The sealed person records (Task 6): present whenever the server has keys. Without it a sign-in is password only (slice 1 route tests). */
+  accounts?: AccountRecordStore;
+  /** A guard to use instead of the one built from `keys` and `throttle`; only tests pass one (to hold a verification at a named point). */
+  guard?: Guard;
   /** Sign-in throttle values. The server passes none (production configuration, `cfg.signin`); only the test entry point passes short values. */
   throttle?: ThrottleConfig;
   /** A line the sign-in page shows above the form (the test build says there that it is a test build). */
@@ -122,7 +130,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const signinThrottle = deps.keys ? { cfg: deps.throttle ?? cfg.signin, keys: deps.keys } : undefined;
       const throttle = signinThrottle
         ? {
-            guard: new Guard({ pool, clock, keys: signinThrottle.keys, throttle: signinThrottle.cfg }),
+            guard: deps.guard ?? new Guard({ pool, clock, keys: signinThrottle.keys, throttle: signinThrottle.cfg }),
             keysServing: () => signinThrottle.keys.serving(),
             isTrusted: trustedMatcher(signinThrottle.cfg.trustedProxies),
           }
@@ -130,9 +138,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const notices = new Notices(pool, clock);
       registerAssets(scope);
       registerNotices(scope, { cfg, sessions, notices });
-      registerSignin(scope, { cfg, directory, sessions, notices, ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
+      const attempts = new SigninAttempts(pool, clock);
+      if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
+      if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted });
+      registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
       registerMetadata(scope, cfg, tokens);
-      registerAuthorize(scope, { cfg, pool, clock, sessions, notices, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
+      registerAuthorize(scope, { cfg, pool, clock, sessions, notices, ...(deps.accounts ? { accounts: deps.accounts } : {}), ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       mountMcp(scope, { cfg, tokens, directory, store, ...(deps.tools ? { tools: deps.tools } : {}) });
     });

@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// brain_propose (REQ-TOOL-111, 112; REQ-WRT-035, 037; REQ-SEC-024, 036, 037). T14: the writer's own `private` version becomes `pending` with a target scope,
+// keeping its ID, content and sources. Order (REQ-TOOL-007, 111): the arguments on their own; the request context; then everything about named things,
+// each failure the one `NOT_FOUND`: the agent's `write_private` and `read` on `private` (an agent without either sees nothing, Kai PI9), the target scope
+// (a member, the `propose` grant, a group or org scope of this org), the version (the caller's own, readable by this agent); then `invalid_input` for a
+// correction proposed away from its predecessor's scope (REQ-WRT-030); then `invalid_state` for a version that is not `private`.
+//
+// The state change runs through `transitionVersion` on its own connection (REQ-CRYPT-032): the version row is locked, the version is checked again against
+// the locked row, the data key gets its `pending` wrap, the version moves and the requirement is computed, all in one transaction. The request's own
+// transaction has ended by then, so a request never holds two connections. The result is built from the version as it will be, before that.
+import { failureClass } from "../authz/context.js";
+import { checkPrivateWrite, checkTargetScope, checkVersion } from "../authz/pep.js";
+import { KeyServiceUnavailable } from "../crypto/key-service.js";
+import { openVersions } from "../items/sealing.js";
+import { openProposal, requirementScopes, storedSnapshot } from "../items/declass.js";
+import { loadSealedRows, loadVersionLinks, loadVersionMeta, insertEvents } from "../items/store.js";
+import { record } from "../items/read-log.js";
+import { transitionVersion, type TransitionSpec } from "../items/transition.js";
+import type { TokenContext } from "../oauth/tokens.js";
+import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
+import { validInput } from "./schemas.js";
+import { establish, renderItems, reporterOf, type ToolDeps } from "./shared.js";
+
+type Refusal = "invalid_state" | "invalid_input" | "hidden";
+
+export async function brainPropose(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
+  if (!validInput("brain_propose", args)) return INVALID_INPUT;
+  const { item_id: itemId, target_scope_id: targetId } = args as { item_id: string; target_scope_id: string };
+
+  // No `creates`: proposing makes no new version, so it goes on while writes are paused after a restore (a write with a target does not, Kai R2-B1).
+  const ctx = await establish(d, token, {});
+  if (ctx === "unavailable") return UNAVAILABLE;
+
+  let item: NonNullable<Awaited<ReturnType<typeof renderItems>>[number]>;
+  let targetKind: "group" | "org";
+  try {
+    if (!d.transition) return UNAVAILABLE;
+    if (!(await checkPrivateWrite(ctx))) return NOT_FOUND;
+    if (!(await checkTargetScope(ctx, targetId))) return NOT_FOUND;
+    const scope = (await ctx.scopeInfo([targetId])).get(targetId);
+    if (!scope || scope.orgId !== ctx.org || (scope.kind !== "group" && scope.kind !== "org")) return NOT_FOUND;
+    targetKind = scope.kind;
+
+    const ref = (await ctx.versionRefs([itemId]))[0];
+    if (!ref || ref.writerHandle !== ctx.person) return NOT_FOUND;
+    const permit = await checkVersion(ctx, ref);
+    if (!permit) return NOT_FOUND;
+
+    // REQ-WRT-030: a correction whose predecessor is in a group or org scope is proposed to that scope only.
+    const pred = (await ctx.client.query<{ scope_id: string; scope_kind: string }>("select scope_id, scope_kind from witan_predecessor_scope($1)", [itemId])).rows[0];
+    if (pred && (pred.scope_kind === "group" || pred.scope_kind === "org") && pred.scope_id !== targetId) return INVALID_INPUT;
+    if (ref.status !== "private") return INVALID_STATE;
+
+    const report = reporterOf(d, ctx);
+    const opened = await openVersions([permit], { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report });
+    const body = opened.opened.get(permit.id);
+    const meta = (await loadVersionMeta(ctx.client, [itemId]))[0];
+    const links = (await loadVersionLinks(ctx.client, [itemId])).get(itemId);
+    if (!body || !meta || !links) return NOT_FOUND;
+    // The version as it will be once the transition commits: the same ID and content, now `pending` with its target.
+    const [shown] = await renderItems(ctx, d, [{ meta: { ...meta, status: "pending", targetScopeId: targetId, targetScopeKind: targetKind }, body, links }]);
+    if (!shown) return NOT_FOUND;
+    item = shown;
+  } catch (e) {
+    if (e instanceof KeyServiceUnavailable) return UNAVAILABLE;
+    d.log?.(`brain_propose unavailable before the transition: ${failureClass(e)}`);
+    return UNAVAILABLE;
+  } finally {
+    // Nothing was written on the request's transaction; the connection goes back before the transition takes its own.
+    await ctx.abort().catch(() => undefined);
+  }
+
+  const why: { refusal: Refusal | null } = { refusal: null };
+  const spec: TransitionSpec = {
+    versionId: itemId,
+    // Everything is checked again against the locked row: a version that moved or changed hands since the checks above is not proposed.
+    decide: async (tx, row) => {
+      if (row.writerHandle !== ctx.person || row.scopeId !== ctx.privateScopeId) {
+        why.refusal = "hidden";
+        return null;
+      }
+      const target = (await tx.query<{ org_id: string; kind: string }>("select org_id, kind from scopes where id = $1", [targetId])).rows[0];
+      if (!target || target.org_id !== ctx.org || (target.kind !== "group" && target.kind !== "org")) {
+        why.refusal = "hidden";
+        return null;
+      }
+      const pred = (
+        await tx.query<{ scope_id: string; kind: string }>("select p.scope_id, p.scope_kind as kind from item_versions v join item_versions p on p.id = v.supersedes where v.id = $1", [itemId])
+      ).rows[0];
+      if (pred && (pred.kind === "group" || pred.kind === "org") && pred.scope_id !== targetId) {
+        why.refusal = "invalid_input";
+        return null;
+      }
+      if (row.status !== "private") {
+        why.refusal = "invalid_state";
+        return null;
+      }
+      return { status: "pending", scopeKind: "private", scopeId: row.scopeId, writerHandle: row.writerHandle, targetScopeId: targetId };
+    },
+    apply: async (tx) => {
+      const at = d.clock.now();
+      await tx.query("update item_versions set status = 'pending', target_scope_id = $2, target_scope_kind = $3 where id = $1 and status = 'private'", [itemId, targetId, targetKind]);
+      await insertEvents(tx, itemId, ["propose"], ctx.person, at);
+      // The requirement is computed from the snapshot stored with the version, never from what the caller sends now (REQ-WRT-035, 037).
+      const scopes = await requirementScopes(tx, { rows: await storedSnapshot(tx, itemId), targetScopeId: targetId, ownPrivateScopeId: ctx.privateScopeId });
+      await openProposal(tx, { versionId: itemId, writerHandle: ctx.person, targetScopeId: targetId, scopeIds: scopes, at });
+      // The caller is shown the version as it now is, so the new view is in the read log in the same transaction as the change (REQ-SEC-070 item 1).
+      await record(tx, ctx.person, [{ versionId: itemId, recordedScopeId: ctx.privateScopeId }]);
+    },
+  };
+  try {
+    const r = await transitionVersion({ keys: d.keys, ring: d.ring, ...d.transition }, spec);
+    if (r.kind === "stale") return why.refusal === "invalid_input" ? INVALID_INPUT : why.refusal === "invalid_state" ? INVALID_STATE : NOT_FOUND;
+    return success({ item });
+  } catch (e) {
+    d.log?.(`brain_propose unavailable: ${failureClass(e)}`);
+    return UNAVAILABLE;
+  }
+}

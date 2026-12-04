@@ -7,6 +7,8 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import { csrfOk, issueCsrf } from "../web/signin.js";
 import type { Notices } from "../accounts/notices.js";
+import { authorizeGate } from "../accounts/signin.js";
+import type { AccountRecordStore } from "../accounts/store.js";
 import { html, text, type Html } from "../web/html.js";
 import { forbiddenPage, page, sendHtml } from "../web/layout.js";
 import { humanRoute } from "../web/pages.js";
@@ -24,6 +26,8 @@ export interface AuthorizeDeps {
   sessions: Sessions;
   /** Unread notices are shown once before consent (Task 4). Absent in tests that build no notice page. */
   notices?: Notices;
+  /** The sealed person records: with them, a session without a verified factor is accepted only for an account with no bound factor (Kai PI6). */
+  accounts?: AccountRecordStore;
   cimd?: CimdDeps;
 }
 
@@ -107,6 +111,9 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     }
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
+    const gate = await authorizeGate(deps.accounts, session);
+    if (gate === "unavailable") return sendHtml(reply, 503, page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`));
+    if (gate === "reauth") return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
     // Unread notices are shown once before the flow continues (Task 4); Continue returns here.
     const noticePage = deps.notices ? await deps.notices.interstitialFor(session.id, session.handle, req.url) : null;
     if (noticePage) return reply.code(302).header("location", noticePage).send();
@@ -147,6 +154,8 @@ ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${h
     if (!csrfOk(req)) return forbiddenPage(reply);
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) return forbiddenPage(reply);
+    // The same check at the decision: a consent page opened before a factor was bound cannot end in a code afterwards.
+    if ((await authorizeGate(deps.accounts, session)) !== "ok") return forbiddenPage(reply);
     const body = (req.body ?? {}) as Params;
     const r = await validate(body);
     if (!r.ok) {

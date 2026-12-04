@@ -2,10 +2,12 @@
 // Copyright 2026 The Witan Authors
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { SESSION_COOKIE, type Sessions } from "../auth/sessions.js";
+import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
 import { clientAddress } from "../accounts/source.js";
 import type { Guard } from "../accounts/guard.js";
 import type { Notices } from "../accounts/notices.js";
+import { ATTEMPT_COOKIE, ATTEMPT_LIFETIME_MS, hasFactors, passwordLongEnough, type SigninAttempts } from "../accounts/signin.js";
+import type { AccountRecordStore } from "../accounts/store.js";
 import type { Config } from "../config.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { html, type Html } from "./html.js";
@@ -13,7 +15,7 @@ import { forbiddenPage, page, sendHtml } from "./layout.js";
 import { humanRoute } from "./pages.js";
 
 export const CSRF_COOKIE = "__Host-witan_csrf";
-const COOKIE_OPTS = { httpOnly: true, secure: true, sameSite: "lax", path: "/" } as const;
+export const COOKIE_OPTS = { httpOnly: true, secure: true, sameSite: "lax", path: "/" } as const;
 
 /** True when `p` is a path that a Location header cannot turn into another origin. */
 function isLocalPath(p: string, base: URL): boolean {
@@ -47,6 +49,17 @@ export function csrfOk(req: FastifyRequest): boolean {
   return sameToken(req.cookies[CSRF_COOKIE], body["csrf"]);
 }
 
+/** The anti-CSRF check of the JSON passkey routes: the same cookie, sent back in a header. */
+export function csrfHeaderOk(req: FastifyRequest): boolean {
+  return sameToken(req.cookies[CSRF_COOKIE], req.headers["x-csrf-token"]);
+}
+
+/** The control of a page that offers a passkey; `webauthn.js` finds it by the attribute and reports in the status line (as text). */
+export function passkeyControl(purpose: "signin" | "stepup"): Html {
+  return html`<p><button type="button" data-passkey="${purpose}" hidden>Use a passkey</button></p>
+<p class="error" id="passkey-status" role="alert"></p>`;
+}
+
 function form(csrf: string, returnTo: string, error?: string, notice?: string): Html {
   return html`<h1>Sign in to Witan</h1>
 ${notice ? html`<p class="notice" role="note">${notice}</p>\n` : ""}${error ? html`<p class="error" role="alert">${error}</p>` : ""}
@@ -59,10 +72,30 @@ ${notice ? html`<p class="notice" role="note">${notice}</p>\n` : ""}${error ? ht
 </form>`;
 }
 
+const unavailablePage = (): string => page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`);
+
+/** The page that asks for the code after a correct password. Every account that has a factor gets this same page. */
+function codeForm(csrf: string, error?: string): Html {
+  return html`<h1>Enter your code</h1>
+${error ? html`<p class="error" role="alert">${error}</p>` : ""}<form method="post" action="/signin/code" autocomplete="off">
+<input type="hidden" name="csrf" value="${csrf}">
+<label>Code from your authenticator app <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required autofocus></label>
+<button type="submit">Continue</button>
+</form>
+${passkeyControl("signin")}`;
+}
+
 export function issueCsrf(reply: FastifyReply): string {
   const token = randomBytes(32).toString("base64url");
   reply.setCookie(CSRF_COOKIE, token, COOKIE_OPTS);
   return token;
+}
+
+/** Sets the session cookie and returns where to go next: through the notice page first when this session has unread notices. Shared with the passkey route. */
+export async function establishSession(reply: FastifyReply, session: PageSession & { cookie: string }, returnTo: string, notices: Notices | undefined): Promise<string> {
+  reply.clearCookie(CSRF_COOKIE, { path: "/", secure: true });
+  reply.setCookie(SESSION_COOKIE, session.cookie, COOKIE_OPTS);
+  return (notices ? await notices.interstitialFor(session.id, session.handle, returnTo) : null) ?? returnTo;
 }
 
 export interface SigninDeps {
@@ -75,13 +108,24 @@ export interface SigninDeps {
    */
   /** Shows unread notices once, right after the page session exists (Task 4). */
   notices?: Notices;
+  /** Second-factor sign-in (Task 6). Both are present whenever the server has keys; absent in tests of slice 1 routes. */
+  accounts?: AccountRecordStore;
+  attempts?: SigninAttempts;
+  clock?: { now(): Date };
   throttle?: { guard: Guard; keysServing: () => boolean; isTrusted: (addr: string) => boolean };
   /** A line shown above the form. Only the test build sets it, to say that it is a test build. */
   notice?: string;
 }
 
 export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
-  const { cfg, directory, sessions, notice, throttle, notices } = deps;
+  const { cfg, directory, sessions, notice, throttle, notices, accounts, attempts } = deps;
+
+  const clock = deps.clock ?? { now: () => new Date() };
+
+  /** Sets the session cookie and goes on: through the notice page first when this session has unread notices. */
+  async function finish(reply: FastifyReply, session: PageSession & { cookie: string }, returnTo: string): Promise<FastifyReply> {
+    return reply.code(303).header("location", await establishSession(reply, session, returnTo, notices)).send();
+  }
 
   humanRoute(app, { method: "GET", path: "/signin", session: "none" }, async (req, reply) => {
     const q = req.query as Record<string, unknown>;
@@ -97,6 +141,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const password = typeof body["password"] === "string" ? body["password"] : "";
     const failed = () => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.", notice)));
     let handle: PersonHandle | null;
+    let longPassword = false;
     if (!throttle) {
       handle = username && password ? await directory.authenticate(username, password) : null;
     } else {
@@ -114,16 +159,70 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       const ok = await directory.verifyPassword(account?.passwordHash ?? null, password);
       if (!ok || !account || account.status !== "active") return failed();
       await throttle.guard.passwordSucceeded(reservation);
-      // Task 6 moves this after the second factor; until an account can bind one, the password ends the sign-in.
+      const longEnough = passwordLongEnough(password);
+      // The record is opened only after a correct password (Cass PI3). An unreadable or unavailable record is an outage, never "no factor".
+      let state: "none" | "factors" = "none";
+      if (accounts) {
+        const rec = await accounts.openRecord(account.handle);
+        if (rec.kind === "unavailable" || rec.kind === "unreadable") return sendHtml(reply, 503, unavailablePage());
+        if (rec.kind === "ok" && hasFactors(rec.record)) state = "factors";
+      }
+      if (state === "factors" && accounts && attempts) {
+        const code = typeof body["code"] === "string" ? body["code"].trim() : "";
+        if (code === "") {
+          const token = await attempts.create(account.handle, returnTo, longEnough);
+          reply.setCookie(ATTEMPT_COOKIE, token, { ...COOKIE_OPTS, maxAge: ATTEMPT_LIFETIME_MS / 1000 });
+          return sendHtml(reply, 200, page("Enter your code", codeForm(issueCsrf(reply)), { passkeyScript: true }));
+        }
+        // The code came with the password: it is checked only now, after the password was right, and counts only on the factor counter.
+        const out = await throttle.guard.attemptTotp(account.handle, code, {
+          accounts,
+          onSuccess: (tx) => sessions.createPageSession(account.handle, { secondFactorAt: clock.now(), factorKind: "totp", passwordLongEnough: longEnough }, tx),
+        });
+        if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
+        if (out.kind !== "ok") return failed();
+        await throttle.guard.signinCompleted(subject);
+        return finish(reply, out.value, returnTo);
+      }
       await throttle.guard.signinCompleted(subject);
       handle = account.handle;
+      longPassword = longEnough;
     }
     if (!handle) return failed();
-    const session = await sessions.createPageSession(handle, {});
-    reply.clearCookie(CSRF_COOKIE, { path: "/", secure: true });
-    reply.setCookie(SESSION_COOKIE, session.cookie, COOKIE_OPTS);
-    const notices_ = notices ? await notices.interstitialFor(session.id, session.handle, returnTo) : null;
-    return reply.code(303).header("location", notices_ ?? returnTo).send();
+    const session = await sessions.createPageSession(handle, { passwordLongEnough: longPassword });
+    return finish(reply, session, returnTo);
+  });
+
+  /** The second step: the attempt cookie (not a session) plus the code. */
+  humanRoute(app, { method: "POST", path: "/signin/code", session: "none" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const code = typeof body["code"] === "string" ? body["code"] : "";
+    const failedStep = () => sendHtml(reply, 401, page("Enter your code", codeForm(issueCsrf(reply), "Sign-in failed."), { passkeyScript: true }));
+    if (!throttle || !accounts || !attempts) return failedStep();
+    if (!throttle.keysServing()) return sendHtml(reply, 503, unavailablePage());
+    const attempt = await attempts.find(req.cookies[ATTEMPT_COOKIE] ?? "");
+    if (!attempt) return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), "/", "Sign-in failed.", notice)));
+    // The account's enabled state is read again here: a disabled account never gets a session from an attempt made while it was enabled (Kai PN6).
+    let facts;
+    try {
+      facts = await directory.facts(attempt.handle as PersonHandle);
+    } catch {
+      return sendHtml(reply, 503, unavailablePage());
+    }
+    if (facts.status !== "active") return failedStep();
+    const out = await throttle.guard.attemptTotp(attempt.handle, code, {
+      accounts,
+      onSuccess: async (tx) => {
+        if (!(await attempts.consume(tx, attempt.id))) return null;
+        return sessions.createPageSession(attempt.handle as PersonHandle, { secondFactorAt: clock.now(), factorKind: "totp", passwordLongEnough: attempt.passwordLongEnough }, tx);
+      },
+    });
+    if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
+    if (out.kind !== "ok") return failedStep();
+    await throttle.guard.signinCompleted(throttle.guard.subjectFor("", attempt.handle));
+    reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
+    return finish(reply, out.value, attempt.returnTo);
   });
 
   humanRoute(app, { method: "POST", path: "/signout", session: "page" }, async (req, reply) => {

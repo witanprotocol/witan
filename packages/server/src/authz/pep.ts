@@ -55,7 +55,7 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
  * timed-out query cannot overlap the next. The timeout starts when a call starts, not while it waits.
  */
 const pdpLocks = new WeakMap<object, Promise<void>>();
-function guarded<T>(c: PepContext, call: () => Promise<T>, timed = true): Promise<T> {
+export function guarded<T>(c: PepContext, call: () => Promise<T>, timed = true): Promise<T> {
   const prev = pdpLocks.get(c) ?? Promise.resolve();
   let release!: () => void;
   pdpLocks.set(c, new Promise<void>((r) => (release = r)));
@@ -119,7 +119,7 @@ async function bothPermit(c: PepContext, req: AccessEvaluationsRequest): Promise
 }
 
 /** Follows every page of one Resource Search to its end. A failed page, or more pages than the bound, is `unavailable`. */
-async function searchAll(c: PepContext, subject: { type: "user" | "agent"; id: string }): Promise<string[]> {
+export async function searchAll(c: PepContext, subject: { type: "user" | "agent"; id: string }): Promise<string[]> {
   const ids: string[] = [];
   let token: string | undefined;
   for (let page = 0; page < MAX_SEARCH_PAGES; page++) {

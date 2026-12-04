@@ -13,7 +13,7 @@ const file = (rel: string): Record<string, unknown> => JSON.parse(readFileSync(j
 
 describe("REQ-TOOL-001: the tool set, order and annotations", () => {
   it("offers the three tools of this slice in a fixed order", () => {
-    expect([...TOOL_NAMES]).toEqual(["brain_remember", "brain_search", "brain_get"]);
+    expect([...TOOL_NAMES]).toEqual(["brain_remember", "brain_search", "brain_get", "brain_propose"]);
   });
   it("carries the annotations of the table", () => {
     expect(ANNOTATIONS.brain_remember).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
@@ -70,7 +70,7 @@ describe("REQ-TOOL-003: published schemas are self-contained and equivalent to t
     id: "iv_1", org_id: "org_1", status: "private", scope: { id: "sc_1", type: "private", name: "Private" }, title: "t", content: "c",
     agent_written: true, trust_level: "unreviewed", provenance: { writer: { id: "ph_1", type: "user" }, agent: null, created_at: "2026-12-03T10:00:00.000Z", sources: [] },
   };
-  const INPUTS: Record<ToolName, unknown[]> = {
+  const INPUTS: Partial<Record<ToolName, unknown[]>> & Record<"brain_remember" | "brain_get" | "brain_search", unknown[]> = {
     brain_remember: [
       { title: "t", content: "c" }, { title: "t", content: "c", label: "Public", target_scope_id: "sc_1", sources: [{ type: "item", item_id: "iv_1" }, { type: "external", uri: "https://example.com/x" }] },
       { title: "t" }, { content: "c" }, { title: "", content: "c" }, { title: "😀".repeat(200), content: "c" }, { title: "😀".repeat(201), content: "c" },
@@ -84,17 +84,21 @@ describe("REQ-TOOL-003: published schemas are self-contained and equivalent to t
       { query: "q", cursor: "abc" }, { query: "q", cursor: "" }, { limit: 3 }, { query: "q", other: true },
     ],
   };
-  const OUTPUTS: Record<ToolName, unknown[]> = {
+  INPUTS.brain_propose = [{ item_id: "iv_1", target_scope_id: "sc_2" }, { item_id: "iv_1" }, { target_scope_id: "sc_2" }, { item_id: "", target_scope_id: "sc_2" }, { item_id: "iv_1", target_scope_id: "sc_2", extra: 1 }, { item_id: 1, target_scope_id: "sc_2" }, null, "x"];
+  const OUTPUTS: Partial<Record<ToolName, unknown[]>> & Record<"brain_remember" | "brain_get" | "brain_search", unknown[]> = {
     brain_remember: [{ item }, { item: { ...item, status: "withheld" } }, { error: { code: "not_found", message: "m" } }, { error: { code: "other", message: "m" } }, { item, extra: 1 }, {}, { item: { ...item, trust_level: "reviewed" } }],
     brain_get: [{ item }, { item: { ...item, status: "pending" } }, { error: { code: "unavailable", message: "m" } }, { item: { ...item, scope: { ...item.scope, name: "Other" } } }, { error: {} }],
     brain_search: [{ results: [item] }, { results: [] }, { results: [item], next_cursor: "c" }, { results: [item], next_cursor: "" }, { results: [], total: 3 }, { error: { code: "invalid_input", message: "m" } }, {}],
   };
+  OUTPUTS.brain_propose = [{ item: { ...item, status: "pending" } }, { error: { code: "invalid_state", message: "m" } }, { item, extra: 1 }, {}];
   for (const t of TOOL_NAMES) {
-    it(`${t}: the same verdict as the schema files on ${INPUTS[t].length} inputs and ${OUTPUTS[t].length} outputs`, () => {
+    const ins = INPUTS[t] ?? [];
+    const outs = OUTPUTS[t] ?? [];
+    it(`${t}: the same verdict as the schema files on ${ins.length} inputs and ${outs.length} outputs`, () => {
       const ino = original(t, "input");
-      for (const v of INPUTS[t]) expect(validInput(t, v), JSON.stringify(v).slice(0, 80)).toBe(ino(v) === true);
+      for (const v of ins) expect(validInput(t, v), JSON.stringify(v).slice(0, 80)).toBe(ino(v) === true);
       const outo = original(t, "output");
-      for (const v of OUTPUTS[t]) expect(validOutput(t, v), JSON.stringify(v).slice(0, 80)).toBe(outo(v) === true);
+      for (const v of outs) expect(validOutput(t, v), JSON.stringify(v).slice(0, 80)).toBe(outo(v) === true);
     });
   }
 });

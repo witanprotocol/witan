@@ -3,8 +3,11 @@
 import type { FastifyReply } from "fastify";
 import { html, type Html } from "./html.js";
 
+/** The one first-party script: only the pages that offer a passkey load it (REQ-SEC-078 item 3). */
+const PASSKEY_SCRIPT = html`<script src="/assets/webauthn.js"></script>\n`;
+
 /** A page shell. The body must be built with `html` (REQ-SEC-078); the stylesheet is a self-hosted file, never an inline style. */
-export function page(title: string, body: Html): string {
+export function page(title: string, body: Html, opts: { passkeyScript?: boolean } = {}): string {
   return html`<!doctype html>
 <html lang="en">
 <head>
@@ -12,7 +15,7 @@ export function page(title: string, body: Html): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} - Witan</title>
 <link rel="stylesheet" href="/assets/witan.css">
-</head>
+${opts.passkeyScript ? PASSKEY_SCRIPT : ""}</head>
 <body><main>
 ${body}
 </main></body>

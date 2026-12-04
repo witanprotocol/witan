@@ -2,6 +2,10 @@
 // Copyright 2026 The Witan Authors
 // Entry point of the test image only: node dist/test-seam/main.js
 import { createServer } from "../bootstrap.js";
+import { loadConfig } from "../config.js";
+import type { ThrottleConfig } from "../accounts/waits.js";
+import { guardedSweep } from "../items/wrap-sweep.js";
+import { writesPausedUntil } from "../items/read-log.js";
 import { OffsetClock } from "../clock.js";
 import pg from "pg";
 import { createPool } from "../db/pool.js";
@@ -9,9 +13,28 @@ import { createKeyringOwner } from "../keyring/store.js";
 import { operationalLog } from "../log.js";
 import { installShutdown } from "../shutdown.js";
 import { disableRuntimeTelemetry } from "../search/local-embedder.js";
-import { Faults, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
+import { Faults, type StepName, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
 import { registerTestSeam } from "./index.js";
+
+/**
+ * The throttle values of this test build: short waits, so a case can cross them with the seam clock. They come from this entry point only (the release
+ * build has no switch for them); the trusted proxies stay as configured. `WITAN_TEST_WAITS_SECONDS` (comma separated), `WITAN_TEST_MAX_FAILURES` and
+ * `WITAN_TEST_SOURCE_LIMIT` set them, the defaults are chosen so L is above N + 1 and every wait is longer than the one before it.
+ */
+function testThrottle(env: NodeJS.ProcessEnv, base: ThrottleConfig): ThrottleConfig {
+  const int = (name: string, fallback: number): number => {
+    const v = env[name];
+    const n = v === undefined || v === "" ? fallback : Number(v);
+    if (!Number.isInteger(n) || n < 1) throw new Error(`${name} must be a positive integer`);
+    return n;
+  };
+  const waits = (env["WITAN_TEST_WAITS_SECONDS"] ?? "2,4,6,8").split(",").map((x) => Number(x.trim()));
+  if (waits.length === 0 || waits.some((w, i) => !Number.isInteger(w) || w < 1 || (i > 0 && w < (waits[i - 1] as number)))) {
+    throw new Error("WITAN_TEST_WAITS_SECONDS must be non-decreasing positive integers");
+  }
+  return { ...base, waitsSeconds: waits, maxFailures: int("WITAN_TEST_MAX_FAILURES", 6), sourceFailureLimit: int("WITAN_TEST_SOURCE_LIMIT", 5) };
+}
 
 async function main(): Promise<void> {
   disableRuntimeTelemetry(); // as in src/index.ts: the embedding runtime's telemetry is off before anything can load it
@@ -23,7 +46,13 @@ async function main(): Promise<void> {
   const cimd = host && ca ? harnessCimdDeps({ host, ca }) : undefined;
   // The faults a case switches on over `/__test/faults`: each wrapper reads them on every call, so switching one on or off needs no restart.
   const faults = new Faults();
+  const production = loadConfig(env).signin;
+  const throttle = testThrottle(env, production);
+  const step = (name: StepName): Promise<void> => faults.steps.hook(name);
   const { cfg, app, sessions, signer, keys, embedder } = await createServer(env, clock, {
+    throttle,
+    transitionStep: step,
+    guardStep: step,
     ...(cimd ? { cimd } : {}),
     wrapPdp: wrapPdp(faults),
     wrapDirectory: wrapDirectory(faults),
@@ -45,7 +74,17 @@ async function main(): Promise<void> {
     await keyringPool.end().catch(() => undefined);
     await pool.end().catch(() => undefined);
   });
-  registerTestSeam(app, { pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, ...(hookToken ? { hookToken } : {}) });
+  // One pass of the stale wrap sweep with its guards, held at `sweep_after_read` when a case asks for it.
+  const sweep = (): Promise<number> =>
+    guardedSweep(
+      { ring, db: { query: (sql, params) => pool.query(sql, params) }, keys, writesPaused: async () => (await writesPausedUntil(pool, clock)) !== null, log: operationalLog },
+      { step },
+    );
+  registerTestSeam(app, {
+    pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, sweep,
+    limits: { throttle, productionThrottle: production },
+    ...(hookToken ? { hookToken } : {}),
+  });
   await app.listen({ port: cfg.port, host: "0.0.0.0" });
   installShutdown(app, { log: operationalLog });
 }

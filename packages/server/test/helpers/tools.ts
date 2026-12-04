@@ -5,12 +5,15 @@
 import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { createSessions } from "../../src/auth/sessions.js";
+import { createTransitionPool } from "../../src/db/pool.js";
+import type { TransitionStep } from "../../src/items/transition.js";
 import type { Pdp } from "../../src/authz/pdp.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { InvalidToken, type TokenContext, type TokenService } from "../../src/oauth/tokens.js";
 import { ready } from "../../src/search/projection.js";
 import { brainGet } from "../../src/tools/get.js";
+import { brainPropose } from "../../src/tools/propose.js";
 import { brainRemember } from "../../src/tools/remember.js";
 import type { ToolOutcome } from "../../src/tools/result.js";
 import { brainSearch } from "../../src/tools/search.js";
@@ -29,6 +32,7 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_remember: brainRemember,
   brain_search: brainSearch,
   brain_get: brainGet,
+  brain_propose: brainPropose,
 };
 
 export interface Who {
@@ -55,6 +59,8 @@ export interface Http {
 export interface ToolEnv extends SearchEnv {
   /** What the server logged (the content-free operator log). */
   logs: string[];
+  /** Called at the named points of a version transition (propose, approve, reject). Default: nothing. */
+  transitionStep: { current: ((name: TransitionStep) => void | Promise<void>) | undefined };
   depsFor(wrapPdp?: (pdp: Pdp) => Pdp): ToolDeps;
   token(person: string, agent?: string): TokenContext;
   call(tool: ToolName, args: unknown, who: Who): Promise<ToolOutcome>;
@@ -93,6 +99,8 @@ export async function startToolEnv(): Promise<ToolEnv> {
   for (const selector of ["groups", "org", "private"] as const) await addGrant(pool, "ag-nowrite", { selector, actions: ["read", "propose"], effect: "allow" });
   await addGrant(pool, "ag-nowrite", { selector: "private", actions: ["write_private"], effect: "deny" });
   const logs: string[] = [];
+  const transitionPool = createTransitionPool(e.k.db.cfg);
+  const transitionStep: ToolEnv["transitionStep"] = { current: undefined };
   const token = (person: string, agent = "ag-all"): TokenContext => ({ handle: person as PersonHandle, clientId: agent, sessionId: "sess-1", orgId: e.w.orgId, tokenId: `jti-${agent}` });
   const depsFor = (wrapPdp?: (pdp: Pdp) => Pdp): ToolDeps => ({
     context: {
@@ -108,6 +116,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
     ring: e.ring,
     clock: e.k.clock,
     embedder: e.embedder,
+    transition: { pool: transitionPool, bounds: e.k.db.cfg.transition, step: (n) => transitionStep.current?.(n) },
     labels: LABELS,
     alarm: (a) => e.alarms.push(a),
     log: (m) => logs.push(m),
@@ -117,6 +126,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
   const env: ToolEnv = {
     ...e,
     logs,
+    transitionStep,
     depsFor,
     token,
     call: (tool, args, who) => RUN[tool](depsFor(who.wrapPdp), token(who.person, who.agent), args),
@@ -191,6 +201,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
     },
     async stop() {
       for (const a of apps) await a.close().catch(() => undefined);
+      await transitionPool.end().catch(() => undefined);
       await e.stop();
     },
   };
