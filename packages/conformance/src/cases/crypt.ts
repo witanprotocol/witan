@@ -196,8 +196,6 @@ export function cryptCases(w: World): void {
         }
       }
     });
-    notBuilt("TC-CRYPT-006 steward parts", "the parts of (b) to (d) and (g) that read as carol or dave need stewards to read pending versions (REQ-AUTHZ-022, slice 2b)");
-    notBuilt("TC-CRYPT-006 rewrap run", "brain_propose, brain_withdraw, brain_supersede and brain_reject are not built (slice 2b); 2a versions are born with their target and need no rewrap");
     notBuilt("TC-CRYPT-006 admin alert", "the integrity alert on the admin page is not built (slice 3)");
 
     it("TC-CRYPT-007 ciphertext swap fails closed", async () => {
@@ -281,7 +279,6 @@ export function cryptCases(w: World): void {
       const whole = await w.adapter.logs("1970-01-01T00:00:00.000Z");
       expect(whole.server.length + whole.database.length, "control: the log reader returns the containers' logs").toBeGreaterThan(0);
     });
-    notBuilt("TC-CRYPT-011 other tools", "the other tools and the approval page are not built (slice 2b)");
     notBuilt("TC-CRYPT-012", "erasure, backups and the audit chain are not built (slices 4 and 5)");
     notBuilt("TC-CRYPT-013", "erasure, backups and the audit chain are not built (slices 4 and 5)");
 

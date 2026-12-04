@@ -59,6 +59,8 @@ export function factorCases(w: World): void {
   const pendingUri = (p: Pg): ReturnType<typeof parseOtpauth> => parseOtpauth(p.html.match(/otpauth:\/\/totp\/[^\s"'<>]+/)?.[0]?.replace(/&amp;/g, "&") ?? "");
 
   describe("TC-AUTH second factors", () => {
+    it.skip("TC-AUTH-040 passkey sign-in without a password", () => undefined);
+    it.skip("TC-AUTH-042 (d) passkey sign-in without a password", () => undefined);
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");

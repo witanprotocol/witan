@@ -12,6 +12,7 @@ import type { Browser } from "../pages.js";
 import { stepUpAccepted, uniq } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
 import type { World } from "./world.js";
+import { notBuilt } from "./support.js";
 
 const hex = (output: string): string => (/[0-9a-f]{20,}/i.exec(output)?.[0] ?? "").toLowerCase();
 
@@ -42,6 +43,8 @@ export function crypt033Cases(w: World): void {
   };
 
   describe("TC-CRYPT-033 authenticators are bound to their account", () => {
+    notBuilt("TC-CRYPT-033 admin alert", "the content-free integrity alert on the admin page for (a) and (c) needs the admin page (slice 3)");
+    it.skip("TC-CRYPT-033 (b) passkey sign-in", () => undefined);
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");

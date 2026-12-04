@@ -12,6 +12,7 @@ import type { Limits } from "../adapter.js";
 import { shape, uniq } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
 import type { World } from "./world.js";
+import { notBuilt } from "./support.js";
 
 let sourceCounter = 0;
 /** A client address no other part of the run has used. */
@@ -47,6 +48,13 @@ export function throttleCases(w: World): void {
   };
 
   describe("TC-AUTH-030 sign-in throttling", () => {
+    notBuilt("TC-AUTH-030 admin re-enable", "the admin's re-enable (dave's page), the (g) admin page warning and the first run of (j) need the admin page (slice 3)");
+    notBuilt("TC-AUTH-030 (g) out-of-band channel", "the out-of-band notice channel is not built (slice 3)");
+    notBuilt("TC-AUTH-030 passkey re-enable", "waits for spec follow-up SF5 (TC-AUTH-030 (g) wording) and the out-of-band channel");
+    notBuilt("TC-AUTH-030 email address", "the email address safeguards (REQ-PRIN-024, 025) are not built");
+    notBuilt("TC-AUTH-030 (i) no trusted proxy", "the first half of (i) needs a deployment with no trusted proxy; the run's deployment trusts the harness's proxy");
+    it.skip("TC-AUTH-030 (h) device token", () => undefined);
+    it.skip("TC-AUTH-030 (g) passkey path", () => undefined);
     beforeAll(async () => {
       await w.ensure();
       lim = await a.limits();

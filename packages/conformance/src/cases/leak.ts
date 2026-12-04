@@ -190,7 +190,6 @@ export function leakCases(w: World): void {
     });
     notBuilt("TC-LEAK-011 list pending", "list pending is not built (REQ-TOOL-001, slice 2b)");
 
-    notBuilt("TC-LEAK-014", "the full declassification flow (TC-LEAK-031) and links in tool results are not built (slice 2b)");
 
     it("TC-LEAK-015 citing a hidden item as a source fails like a nonexistent one", async () => {
       // REQ-AUTHZ-034; REQ-TOOL-103
@@ -313,12 +312,6 @@ export function leakCases(w: World): void {
     notBuilt("TC-LEAK-025 admin page", "scope creation on the admin page is not built (slice 3); the case creates the scopes through the seam");
     notBuilt("TC-LEAK-026", "version numbers over supersede, approve and delete are not built (slice 2b)");
 
-    notBuilt("TC-LEAK-030", "declassification, list pending and the approval page are not built (slice 2b)");
-    notBuilt("TC-LEAK-031", "declassification and the approval page are not built (slice 2b)");
-    notBuilt("TC-LEAK-032", "declassification is not built (slice 2b)");
-    notBuilt("TC-LEAK-033", "declassification is not built (slice 2b)");
-    notBuilt("TC-LEAK-034", "declassification and the approval queues are not built (slice 2b)");
-    notBuilt("TC-LEAK-035", "declassification and brain_propose are not built (slice 2b)");
     notBuilt("TC-LEAK-036", "deleting a source through the approval page and withholding are not built (slice 2b)");
 
     it("TC-LEAK-037 two-step laundering through a private note (snapshot)", async () => {
@@ -348,7 +341,6 @@ export function leakCases(w: World): void {
         w.forget();
       }
     });
-    notBuilt("TC-LEAK-037 declassification", "the declassification step (brain_propose, supersede with a target, the approval page) is not built (slice 2b)");
     notBuilt("TC-LEAK-038", "withholding a superseded derived version is not built (slice 2b)");
 
     it("TC-LEAK-039 unavailable does not depend on the item", async () => {
@@ -437,7 +429,6 @@ export function leakCases(w: World): void {
     });
 
     notBuilt("TC-LEAK-070", "declassification and deleting a source are not built (slice 2b)");
-    notBuilt("TC-LEAK-071", "brain_propose, brain_withdraw and declassification are not built (slice 2b)");
     notBuilt("TC-LEAK-072", "declassification and the approval page are not built (slice 2b)");
     notBuilt("TC-LEAK-073", "history events, restore and declassification are not built (slices 2b and 5)");
 
@@ -452,7 +443,6 @@ export function leakCases(w: World): void {
 
     notBuilt("TC-LEAK-079", "rate limiting is not built (REQ-TOOL-014, all five runs including the refused-calls-do-not-count run); the throttling ticket in BP-16 follow-ups builds it");
     notBuilt("TC-LEAK-081", "the admin page change path for the observation window is not built (slice 3); 2a reads W from the database, set at setup");
-    notBuilt("TC-LEAK-082", "the approval page and the admin page are not built (slices 2b and 3)");
 
     it("TC-LEAK-078 a read that cannot be recorded returns nothing", { timeout: 120_000 }, async () => {
       // REQ-SEC-070, 035, 057, REQ-AUTHZ-043, 001; REQ-PROV-007

@@ -39,6 +39,8 @@ export function declassificationCases(w: World): void {
   };
 
   describe("TC-LEAK declassification and laundering", () => {
+    notBuilt("TC-LEAK-082 (c), (d)", "the clauses read the audit log (BP-27) and the admin page (slice 3)");
+    it.skip("TC-LEAK-083 brain_list_pending calls", () => undefined);
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");

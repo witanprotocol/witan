@@ -12,6 +12,7 @@ import { canary } from "../fixture.js";
 import { fixtureSanity } from "./leak.js";
 import { confirmOnPage, propose, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed, cspViolations, expectConfirmSucceeds, expectFreshHolds, shape } from "./approval-support.js";
 import { expectNxEq, type World } from "./world.js";
+import { notBuilt } from "./support.js";
 
 const CSRF = /csrf/i;
 const random = (): string => randomBytes(16).toString("hex");
@@ -33,6 +34,12 @@ export function approvalCases(w: World): void {
   const finOf = (p: Proposed): Promise<string> => stateOf(w, p);
 
   describe("TC-POIS approval page", () => {
+    notBuilt("TC-POIS-013 (a), (b) withdraw", "brain_withdraw is not built in 2b (planning question Q11)");
+    notBuilt("TC-POIS-038 run 2", "the second run needs the reject reasons (OI-26, slice 3)");
+    it.skip("TC-POIS-038 run 1", () => undefined);
+    notBuilt("TC-POIS-045 (f)", "needs the TC-LEAK-072 setup (not built)");
+    notBuilt("TC-POIS-049 history", "the history feature is off in 2b (planning question Q6)");
+    notBuilt("TC-POIS-050 (c)", "the clause needs a second approval action (the list variant of brain_approve links) that is slice 3");
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");

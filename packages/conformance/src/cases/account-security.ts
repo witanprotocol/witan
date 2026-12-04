@@ -9,8 +9,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { grep } from "../grep.js";
 import { totpAt, base32Encode } from "../totp.js";
 import type { Browser, Pg } from "../pages.js";
-import { cspViolations, propose, queueLists, shape, stateOf, stepUpAccepted, uniq } from "./approval-support.js";
+import { cspViolations, propose, queueLists, shape, stateOf, stepUpAccepted, uniq, versionPage } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
+import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 const CSRF = /csrf/i;
@@ -43,6 +44,11 @@ export function accountSecurityCases(w: World): void {
   const factorsPage = (b: Browser): Promise<Pg> => b.get("/account/factors");
 
   describe("TC-AUTH second-factor account security", () => {
+    it.skip("TC-AUTH-039 (e), (f) passkey sign-in", () => undefined);
+    notBuilt("TC-AUTH-037 (a) admin page", "the admin page's own paths (dave binding a factor for carol through it) need the admin page (slice 3)");
+    notBuilt("TC-AUTH-043 (b) declassification confirm", "the refusal of a declassification confirm in a recovery session needs a steward of a declassification source in recovery, written at the re-merge");
+    notBuilt("TC-AUTH-043 (e)", "the notice to carol and the admins and the audit record of the recovery need the notice channel and BP-27's audit interface; the revocation of the other sessions is built as TC-AUTH-043 (e) sessions");
+    it.skip("TC-AUTH-044 (a) to (c)", () => undefined);
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");
@@ -194,8 +200,7 @@ export function accountSecurityCases(w: World): void {
       expect(shape(duringWait.page), "(f) a code during a wait answers like a wrong code").toBe(shape(wrongSignIn.page));
       const noCode = await acc.signIn(user, { factor: "none" });
       expect(await acc.signedIn(noCode.browser), "no page session without a code").toBe(false);
-      const oauth = await a.authorize(noCode.browser.jar.header(), w.client("claude"));
-      expect((await oauth.res.text()).includes('name="decision"'), "and no authorization code through the OAuth flow").toBe(false);
+      expect((await a.codeIssued(noCode.browser.jar.header(), w.client("claude"))).issued, "and no authorization code through the OAuth flow").toBe(false);
       const recovered = await acc.signIn(user, { factor: "recovery" });
       expect(await acc.signedIn(recovered.browser), "a recovery code starts a recovery session").toBe(true);
       await acc.enrolTotp(recovered.browser, user);
@@ -254,14 +259,38 @@ export function accountSecurityCases(w: World): void {
       const r = await acc.signIn(user, { factor: "recovery" });
       expect(await acc.signedIn(r.browser), "a recovery session starts").toBe(true);
       const p = await propose(w, "alice", "S-fin");
-      await a.addSteward(w.scope("S-fin"), user).catch(() => undefined);
-      expect((await r.browser.get("/approvals")).text, "the queue shows no version in a recovery session").not.toContain(p.marker);
-      const oauth = await a.authorize(r.browser.jar.header(), w.client("claude"));
-      expect((await oauth.res.text()).includes('name="decision"'), "the OAuth flow is refused").toBe(false);
+      await a.addSteward(w.scope("S-fin"), user).catch((e: unknown) => {
+        if (!/409|exist|already/i.test(String(e))) throw e;
+      });
+      const queue = await r.browser.get("/approvals");
+      expect(queue.text, "the queue shows no version in a recovery session").not.toContain(p.marker);
+      // A confirm and a reject of W2, posted with the recovery session's own token and the real page's fields (the session's queue offers no form).
+      const stewardPage = (await versionPage(await acc.pageSession("carol").then(async (s) => (acc.holder("carol").totp ? (await acc.stepUpTotp(s.browser, "carol"), s.browser) : s.browser)), p.marker))?.page;
+      expect(stewardPage, "carol's page for W2").toBeDefined();
+      for (const action of [/confirm/, /reject/]) {
+        const f = (stewardPage as NonNullable<typeof stewardPage>).form({ action });
+        const own = queue.csrf();
+        const fields = f.fields.map(([n, v]): [string, string] => [n, /csrf/i.test(n) && own ? own : v]);
+        await r.browser.postForm(new URL(f.action, (stewardPage as NonNullable<typeof stewardPage>).url), fields, { manual: true });
+        expect(await stateOf(w, p), `a ${String(action)} of W2 in a recovery session is refused`).toBe("pending");
+      }
+      expect((await a.codeIssued(r.browser.jar.header(), w.client("claude"))).issued, "the OAuth flow is refused").toBe(false);
+      expect(r.browser.jar.entries().map(([n]) => n).filter((n) => /device|remember|refresh/i.test(n)), "no device or refresh token is issued").toEqual([]);
       const e = await acc.enrolTotp(r.browser, user);
       expect(e.recoveryCodes, "a new set of 10 codes is shown").toHaveLength(10);
       const stale = await acc.signIn(user, { factor: "recovery", code: oldCodes[1] ?? "" });
       expect(await acc.signedIn(stale.browser), "the codes of the old set are refused").toBe(false);
+    });
+
+    it("TC-AUTH-043 (e) sessions: a recovery revokes the person's other page sessions and MCP session", async () => {
+      // REQ-SEC-077 (the notice and the audit record are declared not built above)
+      const { user, browser } = await withTotp("t43e");
+      const other = (await acc.pageSession(user)).browser;
+      expect(await acc.signedIn(other), "control: the second page session is live").toBe(true);
+      const r = await acc.signIn(user, { factor: "recovery" });
+      expect(await acc.signedIn(r.browser), "the recovery session starts").toBe(true);
+      expect(await acc.signedIn(other), "the other page session is revoked").toBe(false);
+      expect(await acc.signedIn(browser), "and the first").toBe(false);
     });
 
     it("TC-AUTH-043 (f), (g) a recovery session ends 10 minutes after it started; a new set invalidates the old", async () => {

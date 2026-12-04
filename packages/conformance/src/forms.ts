@@ -131,8 +131,8 @@ export function loadedResources(html: string): string[] {
   return out;
 }
 
-/** True when the page has an inline script or an inline event handler attribute (a page must have neither, REQ-SEC-078 item 3). */
+/** True when the page has an inline script or an inline event handler attribute (a page must have neither, REQ-SEC-078 item 3; an inline style attribute is not forbidden). */
 export function hasInlineScript(html: string): boolean {
   if ([...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].some((m) => !/\bsrc\s*=/.test(m[1] as string) || (m[2] as string).trim() !== "")) return true;
-  return /<[a-z][^>]*\son[a-z]+\s*=/i.test(html) || /<[a-z][^>]*\sstyle\s*=/i.test(html);
+  return /<[a-z][^>]*\son[a-z]+\s*=/i.test(html);
 }

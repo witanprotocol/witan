@@ -26,11 +26,11 @@ describe("forms", () => {
     expect(visibleText(PAGE)).toContain("Queue & more");
     expect(visibleText(PAGE)).not.toContain("ignored");
   });
-  it("sees an inline script, an inline handler and an inline style, and clears a page that has none", () => {
+  it("sees an inline script, an inline handler, and clears a page that has none", () => {
     expect(hasInlineScript(PAGE.replace("<script>ignored()</script>", ""))).toBe(false);
     expect(hasInlineScript(PAGE)).toBe(true);
     expect(hasInlineScript("<p>x</p><script>alert(1)</script>")).toBe(true);
     expect(hasInlineScript('<img src=x onerror="f()">')).toBe(true);
-    expect(hasInlineScript('<p style="color:red">x</p>')).toBe(true);
+    expect(hasInlineScript('<p style="color:red">x</p>'), "a style attribute is not an inline script").toBe(false);
   });
 });
