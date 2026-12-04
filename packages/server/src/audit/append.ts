@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import type { PoolClient } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
 import type { KeyringStore } from "../keyring/store.js";
@@ -37,6 +37,11 @@ export interface GateSink {
 export interface AuditDeps {
   keys: Pick<KeyService, "currentOrgId" | "auditEpoch" | "auditMacKey" | "auditSealKey">;
   ring: Pick<KeyringStore, "auditFloor" | "raiseAuditFloor">;
+  /**
+   * The dedicated head pool (`max: 1`, the serving role). Used only by the holder of the audit lock, for one autocommit statement that reads the
+   * newest record and the MAC at the floor's `seq`, so the chain is never read through the action's snapshot. Nothing else receives it.
+   */
+  headPool: Pick<Pool, "query">;
   /** Where the content-free integrity alert is written: a pool, outside the appending transaction. */
   alerts: Parameters<typeof bumpIntegrityAlert>[0];
   clock: Clock;
@@ -89,15 +94,18 @@ const retryable = (e: unknown): boolean => {
 };
 
 /**
- * The one place the append path reads the log's tail, under the audit lock: the newest row and the MAC stored at the floor's `seq`. It reads in the
- * transaction's snapshot (plan call 12), so a row committed after the snapshot is missed and the insert collides and is retried. A change to how
- * the tail is read (BP-27 review ruling on the retry bound) is local to this function.
+ * The one place the append path reads the log's tail. Called under the audit lock, after it is granted, through the dedicated head pool: one
+ * autocommit statement (so the newest row and the floor's MAC come from one snapshot) that sees every record committed before the lock was taken
+ * and never the action's stale snapshot (BP-27 call 20, REQ-AUD-022, 032). Returns no `last` for an empty log.
  */
-async function readChainTail(client: PoolClient, floorSeq: number | undefined): Promise<{ last: { seq: string; epoch: number; mac: Buffer } | undefined; atFloor: Buffer | undefined }> {
-  const newest = await client.query<{ seq: string; epoch: number; mac: Buffer }>("select seq, epoch, mac from audit_records order by seq desc limit 1");
-  let atFloor: Buffer | undefined;
-  if (floorSeq !== undefined) atFloor = (await client.query<{ mac: Buffer }>("select mac from audit_records where seq = $1", [floorSeq])).rows[0]?.mac;
-  return { last: newest.rows[0], atFloor };
+async function readChainTail(headPool: Pick<Pool, "query">, floorSeq: number | undefined): Promise<{ last: { seq: string; epoch: number; mac: Buffer } | undefined; atFloor: Buffer | undefined }> {
+  const r = await headPool.query<{ seq: string; epoch: number; mac: Buffer; floor_mac: Buffer | null }>(
+    `select n.seq, n.epoch, n.mac, (select mac from audit_records where seq = $1) as floor_mac
+       from (select seq, epoch, mac from audit_records order by seq desc limit 1) n`,
+    [floorSeq ?? null],
+  );
+  const row = r.rows[0];
+  return { last: row ? { seq: row.seq, epoch: row.epoch, mac: row.mac } : undefined, atFloor: row?.floor_mac ?? undefined };
 }
 
 export function createAudit(d: AuditDeps): Audit {
@@ -141,7 +149,7 @@ export function createAudit(d: AuditDeps): Audit {
         const orgId = d.keys.currentOrgId;
 
         await client.query("select pg_advisory_xact_lock($1)", [AUDIT_LOCK]);
-        const { last, atFloor } = await readChainTail(client, floorRead.floor?.seq);
+        const { last, atFloor } = await readChainTail(d.headPool, floorRead.floor?.seq);
 
         // The check before every append (REQ-AUD-032): the floor is present, its tag verifies and the log holds the record it names.
         const floor = floorRead.floor;

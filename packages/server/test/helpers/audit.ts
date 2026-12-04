@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import type { Pool } from "pg";
 import { createAudit, type Audit } from "../../src/audit/append.js";
 import type { AuditHooks } from "../../src/audit/hooks.js";
 import { computeMac, floorTag, GENESIS } from "../../src/audit/mac.js";
 import { formatTime, recordMacInput, type AuditRecord } from "../../src/audit/record.js";
 import { systemActor } from "../../src/audit/actor.js";
 import type { AuditEntry } from "../../src/audit/vocabulary.js";
+import { createPool } from "../../src/db/pool.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { createKeyringOwner, createKeyringStore, type KeyringOwner, type KeyringStore } from "../../src/keyring/store.js";
 import type { Keyed } from "./keys.js";
@@ -15,6 +17,8 @@ export interface AuditHarness {
   hooks: AuditHooks;
   /** The keyring as the serving role sees it. */
   appRing: KeyringStore;
+  /** The dedicated head pool (max 1, the serving role). */
+  headPool: Pool;
   /** The keyring as the owner (setup, restore and tests that damage it). */
   owner: KeyringOwner;
   logs: string[];
@@ -59,11 +63,13 @@ export async function startAuditForTest(k: Keyed, extra: { hooks?: AuditHooks } 
   const owner = await createKeyringOwner(k.db.cfg);
   await startAuditRecords(k, owner);
   const appRing = createKeyringStore(runtimeConfig(k.db.cfg));
+  const headPool = createPool(runtimeConfig(k.db.cfg), { max: 1 });
   const hooks: AuditHooks = extra.hooks ?? {};
   const logs: string[] = [];
   const audit = createAudit({
     keys: k.keys,
     ring: appRing,
+    headPool,
     alerts: k.db.app,
     clock: k.clock,
     log: (m) => logs.push(m),
@@ -73,6 +79,7 @@ export async function startAuditForTest(k: Keyed, extra: { hooks?: AuditHooks } 
     audit,
     hooks,
     appRing,
+    headPool,
     owner,
     logs,
     async alerts() {
@@ -80,6 +87,7 @@ export async function startAuditForTest(k: Keyed, extra: { hooks?: AuditHooks } 
       return r.rows;
     },
     async stop() {
+      await headPool.end().catch(() => undefined);
       await appRing.close();
       await owner.close();
     },

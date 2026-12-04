@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AuditUnavailable } from "../../src/audit/errors.js";
+import { createPool } from "../../src/db/pool.js";
+import { runtimeConfig } from "../../src/db/roles.js";
 import { withAuditedTx } from "../../src/audit/tx.js";
 import { allRows, firstBadSeq, sampleEntry, startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
@@ -23,54 +24,59 @@ describe("concurrent audited actions (TC-AUD-002 shape, REPEATABLE READ)", () =>
     await k.stop();
   });
 
-  // The design (REPEATABLE READ, the lock taken inside append, at most 3 attempts) guarantees a burst of 3: the winner commits on attempt 1, the
-  // next on attempt 2 and the last on attempt 3. The plan's 20 at once cannot succeed (reported to Cora): see the next test.
-  it("bursts of 3 concurrent actions with disjoint effect rows, every third failing after its append, thirty times over", async () => {
-    let committed = 0;
-    let n = 0;
-    for (let round = 0; round < 30; round++) {
-      const results = await Promise.allSettled(
-        Array.from({ length: 3 }, (_, i) => {
-          const id = n++;
-          return withAuditedTx(h.audit, k.db.app, async (c, tx) => {
-            await c.query("insert into audit_conc_effect (id) values ($1)", [`r${round}-${i}`]);
-            await tx.append(sampleEntry(`p${round}-${i}`));
-            if (id % 3 === 2) throw new Injected("after append");
-          });
-        }),
-      );
-      for (const r of results) if (r.status === "rejected") expect(r.reason).toBeInstanceOf(Injected);
-      committed += results.filter((r) => r.status === "fulfilled").length;
+  it("20 concurrent actions on a main pool of 4, every third failing after its append, ten times over: every work runs once, no pool timeout", async () => {
+    const small = createPool(runtimeConfig(k.db.cfg), { max: 4 });
+    try {
+      let committed = 0;
+      let runs = 0;
+      let n = 0;
+      for (let round = 0; round < 10; round++) {
+        const results = await Promise.allSettled(
+          Array.from({ length: 20 }, (_, i) => {
+            const id = n++;
+            return withAuditedTx(h.audit, small, async (c, tx) => {
+              runs++;
+              await c.query("insert into audit_conc_effect (id) values ($1)", [`r${round}-${i}`]);
+              await tx.append(sampleEntry(`p${round}-${i}`));
+              if (id % 3 === 2) throw new Injected("after append");
+            });
+          }),
+        );
+        for (const r of results) if (r.status === "rejected") expect(r.reason).toBeInstanceOf(Injected);
+        committed += results.filter((r) => r.status === "fulfilled").length;
+      }
+      expect(runs).toBe(200); // no work ran twice: a concurrent append is never a reason to retry
+      expect(committed).toBe(200 - Math.floor((200 + 0) / 3));
+      const rows = await allRows(k.db.pool);
+      expect(rows).toHaveLength(1 + committed);
+      expect(rows.map((r) => r.seq)).toEqual(Array.from({ length: rows.length }, (_, i) => i + 1));
+      expect(firstBadSeq(rows, k)).toBeNull();
+      expect(Number((await k.db.pool.query("select count(*) from audit_conc_effect")).rows[0].count)).toBe(committed);
+      expect(await h.alerts()).toEqual([]);
+    } finally {
+      await small.end();
     }
-    expect(committed).toBe(60);
-    const rows = await allRows(k.db.pool);
-    expect(rows).toHaveLength(1 + 60); // audit.start and exactly the records of the committed actions
-    expect(rows.map((r) => r.seq)).toEqual(Array.from({ length: rows.length }, (_, i) => i + 1));
-    expect(firstBadSeq(rows, k)).toBeNull();
-    expect(Number((await k.db.pool.query("select count(*) from audit_conc_effect")).rows[0].count)).toBe(60);
-    expect(await h.alerts()).toEqual([]);
-  }, 120_000);
+  }, 180_000);
 
-  it("a burst larger than the retry bound may end in unavailable, and never in a duplicate, a gap, a broken chain, an orphan effect or an alert", async () => {
+  it("a burst of 50 concurrent audited actions all commit on their first attempt", async () => {
     const before = (await allRows(k.db.pool)).length;
+    let runs = 0;
     const results = await Promise.allSettled(
-      Array.from({ length: 20 }, (_, i) =>
+      Array.from({ length: 50 }, (_, i) =>
         withAuditedTx(h.audit, k.db.app, async (c, tx) => {
+          runs++;
           await c.query("insert into audit_conc_effect (id) values ($1)", [`burst-${i}`]);
           await tx.append(sampleEntry(`burst${i}`));
         }),
       ),
     );
-    const ok = results.filter((r) => r.status === "fulfilled").length;
-    for (const r of results) if (r.status === "rejected") expect(r.reason).toBeInstanceOf(AuditUnavailable);
-    expect(ok).toBeGreaterThanOrEqual(3);
+    expect(results.filter((r) => r.status === "rejected")).toEqual([]);
+    expect(runs).toBe(50);
     const rows = await allRows(k.db.pool);
-    expect(rows).toHaveLength(before + ok);
-    expect(rows.map((r) => r.seq)).toEqual(Array.from({ length: rows.length }, (_, i) => i + 1));
+    expect(rows).toHaveLength(before + 50);
     expect(firstBadSeq(rows, k)).toBeNull();
-    expect(Number((await k.db.pool.query("select count(*) from audit_conc_effect where id like 'burst-%'")).rows[0].count)).toBe(ok);
     expect(await h.alerts()).toEqual([]);
-  }, 120_000);
+  }, 180_000);
 
   it("a transaction held after its seq is assigned makes the next one wait on the audit lock and chain to it", async () => {
     let release!: () => void;

@@ -140,7 +140,7 @@ describe("the audit append path", () => {
     expect(firstBadSeq(await allRows(k.db.pool), k)).toBeNull();
   });
 
-  it("a stale snapshot is retried from the start and gets the next seq with no alert", async () => {
+  it("a stale snapshot is no reason to retry: the append reads the head fresh, gets the next seq on its first attempt, with no alert and no below_floor", async () => {
     let attempts = 0;
     await withAuditedTx(audit, k.db.app, async (c, tx) => {
       attempts++;
@@ -148,7 +148,7 @@ describe("the audit append path", () => {
       if (attempts === 1) await withAuditedTx(audit, k.db.app, async (_c2, tx2) => void (await tx2.append(sampleEntry("t1"))));
       await tx.append(sampleEntry("t2"));
     });
-    expect(attempts).toBe(2);
+    expect(attempts).toBe(1);
     expect(await h.alerts()).toEqual([]);
     expect(firstBadSeq(await allRows(k.db.pool), k)).toBeNull();
   });
@@ -173,6 +173,7 @@ describe("the audit append path", () => {
     const dead = createAudit({
       keys: { serving: () => false, auditEpoch: gone, auditMacKey: gone, auditSealKey: gone, get currentOrgId(): string { return gone(); } } as never,
       ring: h.appRing,
+      headPool: h.headPool,
       alerts: k.db.app,
       clock: k.clock,
     });
@@ -180,11 +181,47 @@ describe("the audit append path", () => {
     const broken = createAudit({
       keys: k.keys,
       ring: { auditFloor: async () => { throw new Error("keyring down"); }, raiseAuditFloor: async () => false } as never,
+      headPool: h.headPool,
       alerts: k.db.app,
       clock: k.clock,
     });
     await expect(withAuditedTx(broken, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry())))).rejects.toBeInstanceOf(AuditUnavailable);
     expect(await count()).toBe(before);
+  });
+
+  it("a head pool that fails gives AuditUnavailable, no row, no alert, and the audit lock is released", async () => {
+    const before = await count();
+    const sick = createAudit({
+      keys: k.keys,
+      ring: h.appRing,
+      headPool: { query: async () => { throw new Error("head pool down"); } } as never,
+      alerts: k.db.app,
+      clock: k.clock,
+    });
+    await expect(withAuditedTx(sick, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry())))).rejects.toBeInstanceOf(AuditUnavailable);
+    expect(await count()).toBe(before);
+    expect(await h.alerts()).toEqual([]);
+    const locks = await k.db.pool.query("select count(*)::int as n from pg_locks where locktype = 'advisory'");
+    expect(locks.rows[0].n).toBe(0);
+    await withAuditedTx(audit, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry()))); // the next action is not blocked
+  });
+
+  it("the head pool is used only after the audit lock is granted", async () => {
+    const order: string[] = [];
+    const real = h.headPool;
+    const spied = createAudit({
+      keys: k.keys,
+      ring: h.appRing,
+      headPool: { query: ((...a: unknown[]) => { order.push("head"); return (real.query as (...x: unknown[]) => unknown)(...a); }) as never },
+      alerts: k.db.app,
+      clock: k.clock,
+    });
+    await withAuditedTx(spied, k.db.app, async (c, tx) => {
+      const q = c.query.bind(c) as (...a: unknown[]) => Promise<unknown>;
+      c.query = ((...a: unknown[]) => { if (typeof a[0] === "string" && a[0].includes("pg_advisory_xact_lock")) order.push("lock"); return q(...a); }) as never;
+      await tx.append(sampleEntry());
+    });
+    expect(order).toEqual(["lock", "head"]);
   });
 
   it("hostile input is refused before any SQL", async () => {
@@ -234,7 +271,7 @@ describe("the audit append path", () => {
   });
 
   it("whether an append fails does not depend on the number of references", async () => {
-    const noFloor = createAudit({ keys: k.keys, ring: { auditFloor: async () => null, raiseAuditFloor: async () => false } as never, alerts: k.db.app, clock: k.clock });
+    const noFloor = createAudit({ keys: k.keys, ring: { auditFloor: async () => null, raiseAuditFloor: async () => false } as never, headPool: h.headPool, alerts: k.db.app, clock: k.clock });
     const make = (n: number): AuditEntry => ({
       action: "version.rollback",
       actor: mcpActor({ person: "alice" } as never),
@@ -274,6 +311,7 @@ describe("the audit append path", () => {
     const flaky = createAudit({
       keys: k.keys,
       ring: { auditFloor: () => h.appRing.auditFloor(), raiseAuditFloor: async () => { throw new Error("keyring down"); } } as never,
+      headPool: h.headPool,
       alerts: k.db.app,
       clock: k.clock,
       log: (m) => h.logs.push(m),
