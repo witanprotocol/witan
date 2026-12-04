@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { randomBytes } from "node:crypto";
-import { chownSync, closeSync, fsyncSync, linkSync, lstatSync, openSync, unlinkSync, writeSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, statSync, fsyncSync, linkSync, lstatSync, openSync, unlinkSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
@@ -91,12 +91,37 @@ export function createKeyFileExclusive(path: string, owner: { uid?: number; gid?
   return true;
 }
 
+/**
+ * The service user can only read the key file if it can get into the folder that holds it. A folder of mode 0700 that another user owns (`mktemp -d` on
+ * a CI runner, or any folder made under umask 077) keeps it out whatever the file's own mode and owner, and the server then reports that the key file
+ * cannot be read. This adds search (x) permission for others to such a folder, which lists nothing and lets nobody read the file (0400, owned by the
+ * service user). A folder the service user owns, or that others can already enter, is left alone. Returns whether it changed the folder.
+ */
+export function makeFolderTraversable(dir: string, serviceUid: number): boolean {
+  const st = statSync(dir);
+  if (st.uid === serviceUid || (st.mode & 0o001) !== 0) return false;
+  chmodSync(dir, (st.mode & 0o7777) | 0o001);
+  return true;
+}
+
 export interface KekInitOptions {
   keyFilePath: string;
   keyringUrl: string;
   uid?: number;
   gid?: number;
   log: (msg: string) => void;
+}
+
+/** Makes the key folder enterable for the service user, when its uid is configured, and says so (no path, nothing of the key). */
+function enterable(opts: KekInitOptions): void {
+  if (opts.uid === undefined) return;
+  let changed: boolean;
+  try {
+    changed = makeFolderTraversable(dirname(opts.keyFilePath), opts.uid);
+  } catch {
+    throw new KekInitRefused("kek-init: cannot make the key folder enterable for the service user. Give the folder mode 0711 (chmod o+x) and run \"docker compose up\" again.");
+  }
+  if (changed) opts.log("kek-init: the key folder now lets the service user enter it (search permission for others). The key file stays readable by that user only.");
 }
 
 export async function runKekInit(opts: KekInitOptions): Promise<"created" | "exists"> {
@@ -112,11 +137,13 @@ export async function runKekInit(opts: KekInitOptions): Promise<"created" | "exi
         `kek-init: ${opts.keyFilePath} is a directory, not a file. Docker makes a missing secret file a directory.\nRemove the directory and run "docker compose up" again.`,
       );
     }
+    enterable(opts);
     opts.log("kek-init: a key file is already in place. Nothing to do.");
     return "exists";
   }
   if ((await orgKeyVerdict(opts.keyringUrl)) === "has_org_key") throw new KekInitRefused(restoreMessage());
   const made = createKeyFileExclusive(opts.keyFilePath, { ...(opts.uid !== undefined ? { uid: opts.uid } : {}), ...(opts.gid !== undefined ? { gid: opts.gid } : {}) });
+  enterable(opts);
   opts.log(made ? `kek-init: key file created at ${HOST_PATH}. Back it up after setup.` : "kek-init: a key file appeared meanwhile. Nothing to do.");
   return made ? "created" : "exists";
 }

@@ -104,7 +104,7 @@ ENV_ARGS=(
   -e WITAN_PUBLIC_BASE_URL=http://localhost:3000
   -e WITAN_EMBEDDER=local
 )
-docker run --rm --network "$NET" --user 0:0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE \
+docker run --rm --network "$NET" --user 0:0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
   -e WITAN_KEK_FILE=/secrets/witan-kek -e WITAN_KEYRING_DATABASE_URL=postgres://witan:check@db:5432/witan_keyring -e WITAN_KEK_OWNER_UID=1000 \
   -v "$SECRETS:/secrets" "$REL" node dist/cli/kek-init.js >/dev/null
 # Setup runs before the server starts: a server that started first would have no org key to sign with.

@@ -56,7 +56,7 @@ test("kek-init is a one-shot with the narrowest rights that can create the file 
   assert.match(init, /^\s+user: "0:0"$/m);
   assert.match(init, /^\s+read_only: true$/m);
   assert.match(init, /^\s+cap_drop: \[ALL\]$/m);
-  assert.match(init, /^\s+cap_add: \[CHOWN, DAC_OVERRIDE\]$/m);
+  assert.match(init, /^\s+cap_add: \[CHOWN, DAC_OVERRIDE, FOWNER\]$/m);
   assert.match(init, /no-new-privileges:true/);
   assert.match(init, /WITAN_KEK_OWNER_UID: \$\{WITAN_UID:-1000\}/);
   assert.match(init, /dist\/cli\/kek-init\.js/);

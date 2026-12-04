@@ -126,7 +126,7 @@ BASE_ENV=(
   -e WITAN_EMBEDDER=local
 )
 docker volume create "$SECRETS" >/dev/null
-docker run --rm --network "$NET" --user 0:0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE \
+docker run --rm --network "$NET" --user 0:0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
   -e WITAN_KEK_FILE=/secrets/witan-kek -e WITAN_KEYRING_DATABASE_URL=postgres://witan:check@"$PG":5432/witan_keyring -e WITAN_KEK_OWNER_UID=1000 \
   -v "$SECRETS:/secrets" "$IMG" node dist/cli/kek-init.js >/dev/null
 printf 'correct horse battery staple' | docker run --rm -i --network "$NET" --user node "${BASE_ENV[@]}" -v "$SECRETS:/run/secrets:ro" \
