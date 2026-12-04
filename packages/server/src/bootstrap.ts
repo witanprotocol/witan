@@ -78,6 +78,8 @@ export async function createServer(
     wrapPdp?: ToolDeps["context"]["wrapPdp"];
     /** The named points of a version transition, for the test build's fault seam (Task 16). Never set by the release entry point. */
     transitionStep?: NonNullable<ToolDeps["transition"]>["step"];
+    /** The named point inside a verified factor check, for the test build's fault seam (`after_factor_verified`). Never set by the release entry point. */
+    guardStep?: (name: "after_factor_verified") => Promise<void> | void;
     /** The test build's fault injection (Task 9): each wraps one collaborator. The release entry point passes none of them. */
     wrapDirectory?: (d: Directory) => Directory;
     wrapEmbedder?: (e: Embedder) => Embedder;
@@ -167,10 +169,12 @@ export async function createServer(
     log,
   };
   const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }) });
+  const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, ...(extra.guardStep ? { step: extra.guardStep } : {}) });
   const app = buildApp({
     cfg,
     pool,
     keys,
+    guard,
     accounts,
     signer: lazy.signer,
     clock,

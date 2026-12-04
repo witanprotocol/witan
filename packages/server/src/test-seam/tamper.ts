@@ -124,6 +124,20 @@ async function tamperKeyring(pool: Pool, keyring: Pool | undefined, versionId: s
   }
 }
 
+/**
+ * Makes every wrap of this version's data key look `seconds` old (`created_at = now() - seconds`), so a pass of the stale wrap sweep, whose grace is
+ * measured on the keyring database clock, can be crossed without waiting (TC-CRYPT-032, Cass PI4). Unlike the other keyring fields it takes every wrap of the
+ * key, not exactly one: a transition that stopped half way has two. A change that moves no wrap is `unchanged`.
+ */
+async function ageWraps(pool: Pool, keyring: Pool | undefined, versionId: string, seconds: unknown): Promise<void> {
+  if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 0 || seconds > 31_536_000) throw new Bad("wrapAgeSeconds");
+  if (!keyring) throw new Bad("store", "keyring_unavailable");
+  const dek = (await pool.query<{ dek_id: string }>("select dek_id from item_versions where id = $1", [versionId])).rows[0]?.dek_id;
+  if (dek === undefined) throw new Bad("versionId");
+  const r = await keyring.query("update item_data_keys set created_at = now() - make_interval(secs => $2) where dek_id = $1", [dek, seconds]);
+  if (r.rowCount === 0) throw new Bad("versionId", "no_wrap");
+}
+
 /** Swaps the sealed bodies, or the data key IDs, of two versions: two rows change or nothing does. */
 async function swap(pool: Pool, part: "body" | "dek", a: string, b: string): Promise<void> {
   if (a === b) throw new Bad("withVersionId");
@@ -161,6 +175,8 @@ export function registerTamper(app: FastifyInstance, deps: { pool: Pool; keyring
         await swap(deps.pool, b["swap"], versionId, b["withVersionId"]);
       } else if (store === "item") {
         await tamperItem(deps.pool, versionId, b["set"]);
+      } else if (store === "keyring" && b["wrapAgeSeconds"] !== undefined) {
+        await ageWraps(deps.pool, deps.keyring, versionId, b["wrapAgeSeconds"]);
       } else if (store === "keyring") {
         await tamperKeyring(deps.pool, deps.keyring, versionId, b["set"]);
       } else {

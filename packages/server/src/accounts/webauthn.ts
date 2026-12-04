@@ -17,12 +17,13 @@ import {
 import { decodeCredentialPublicKey } from "@simplewebauthn/server/helpers";
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
+import { CHALLENGE_SECONDS } from "./lifetimes.js";
 import type { PasskeyEntry } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
 
 /** ES256, RS256, EdDSA (COSE algorithm numbers). */
 export const ALGORITHMS = [-7, -257, -8] as const;
-export const CHALLENGE_LIFETIME_MS = 5 * 60 * 1000;
+export const CHALLENGE_LIFETIME_MS = CHALLENGE_SECONDS * 1000;
 export const CEREMONY_TIMEOUT_MS = 60_000;
 
 export interface RelyingParty {

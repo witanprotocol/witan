@@ -72,6 +72,23 @@ export function registerInspect(app: FastifyInstance, d: InspectDeps): void {
       }
     }
 
+    // How many wraps the data key has, and how many of them are old: not the wrap of the version's present state (REQ-CRYPT-032 item 4). A transition that
+    // stopped before its last step leaves two; the sweep brings it back to one. Content-free: counts only.
+    let wraps = 0;
+    let oldWraps = 0;
+    if (row && keyring) {
+      const w = await keyring.query<{ n: string; current: string }>(
+        `select count(*) as n,
+                count(*) filter (where ($2::text in ('private', 'pending') and wrap_kind = 'person' and writer_handle = $3 and status_class = $2::text
+                                         and target_scope_id is not distinct from $4::text)
+                                  or ($2::text not in ('private', 'pending') and wrap_kind = 'shared' and scope_id = $5)) as current
+           from item_data_keys where dek_id = $1`,
+        [row.dek_id, row.status, row.writer_handle, row.target_scope_id, row.scope_id],
+      );
+      wraps = Number(w.rows[0]?.n ?? 0);
+      oldWraps = wraps - Number(w.rows[0]?.current ?? 0);
+    }
+
     return {
       found: row !== undefined,
       fields: row
@@ -99,6 +116,8 @@ export function registerInspect(app: FastifyInstance, d: InspectDeps): void {
         embedding: proj?.embedding === true,
         keyword_index: proj?.keyword === true,
         read_log_entries: reads,
+        wraps,
+        old_wraps: oldWraps,
       },
       sources: {
         declared: src.filter((r) => r.kind === "declared").map(ref),
