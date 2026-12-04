@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Lifetimes of the short-lived account states, in one place so the test build can declare them (`GET /__test/limits`) from the same constants the
+// Lifetimes of the short-lived account states, in one place so the test build can declare them (the test build's limits route) from the same constants the
 // server uses. The freshness window lives with its code (`auth/sessions.ts`).
 
 /** A TOTP secret that is not confirmed by then is gone (REQ-SEC-075 item 4: RECOMMENDED 10 minutes). */

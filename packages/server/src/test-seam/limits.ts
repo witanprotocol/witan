@@ -33,6 +33,19 @@ export function limitsOf(d: LimitsDeps) {
     freshnessSeconds: FRESH_WINDOW_MS / 1000,
     challengeSeconds: CHALLENGE_SECONDS,
     productionLongestWaitSeconds: longestWait(d.productionThrottle.waitsSeconds),
+    // The factor counter's own values, only when they differ from the password counter's (it runs on the same wait schedule).
+    ...(d.throttle.factorMaxFailures !== undefined && d.throttle.factorMaxFailures !== d.throttle.maxFailures
+      ? {
+          factor: {
+            N: 1,
+            L: d.throttle.factorMaxFailures,
+            firstWaitSeconds: waits[0] ?? 0,
+            ...(at(1) !== undefined ? { secondWaitSeconds: at(1) } : {}),
+            ...(at(2) !== undefined ? { thirdWaitSeconds: at(2) } : {}),
+            longestWaitSeconds: longestWait(waits),
+          },
+        }
+      : {}),
   };
 }
 

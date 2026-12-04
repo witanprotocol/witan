@@ -19,7 +19,7 @@ import { registerTestSeam } from "./index.js";
 
 /**
  * The throttle values of this test build: short waits, so a case can cross them with the seam clock. They come from this entry point only (the release
- * build has no switch for them); the trusted proxies stay as configured. `WITAN_TEST_WAITS_SECONDS` (comma separated), `WITAN_TEST_MAX_FAILURES` and
+ * build has no switch for them); the trusted proxies stay as configured. `WITAN_TEST_WAITS_SECONDS` (comma separated), `WITAN_TEST_MAX_FAILURES`, `WITAN_TEST_FACTOR_MAX_FAILURES` (below the password cap) and
  * `WITAN_TEST_SOURCE_LIMIT` set them, the defaults are chosen so L is above N + 1 and every wait is longer than the one before it.
  */
 function testThrottle(env: NodeJS.ProcessEnv, base: ThrottleConfig): ThrottleConfig {
@@ -33,7 +33,7 @@ function testThrottle(env: NodeJS.ProcessEnv, base: ThrottleConfig): ThrottleCon
   if (waits.length === 0 || waits.some((w, i) => !Number.isInteger(w) || w < 1 || (i > 0 && w < (waits[i - 1] as number)))) {
     throw new Error("WITAN_TEST_WAITS_SECONDS must be non-decreasing positive integers");
   }
-  return { ...base, waitsSeconds: waits, maxFailures: int("WITAN_TEST_MAX_FAILURES", 6), sourceFailureLimit: int("WITAN_TEST_SOURCE_LIMIT", 5) };
+  return { ...base, waitsSeconds: waits, maxFailures: int("WITAN_TEST_MAX_FAILURES", 6), factorMaxFailures: int("WITAN_TEST_FACTOR_MAX_FAILURES", 4), sourceFailureLimit: int("WITAN_TEST_SOURCE_LIMIT", 5) };
 }
 
 async function main(): Promise<void> {
