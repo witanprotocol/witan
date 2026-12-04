@@ -36,6 +36,17 @@ export interface WebauthnDeps {
 type Subject = { owner: ChallengeOwner; handle: string; purpose: "signin" | "stepup"; attemptPasswordLong?: boolean; attemptReturnTo?: string };
 
 const failed = (reply: FastifyReply): FastifyReply => reply.code(401).header("cache-control", "no-store").send({ error: "failed" });
+/**
+ * A refused assertion at sign-in ends the attempt and sends the browser to the page of a wrong password (REQ-SEC-074 item 5). The answer is the same for
+ * every cause. At step-up there is no such page: the answer stays the plain `failed`.
+ */
+const refusal = async (deps: WebauthnDeps, reply: FastifyReply, purpose: unknown, who: Subject | null): Promise<FastifyReply> => {
+  if (purpose !== "signin") return failed(reply);
+  if (who) await deps.attempts.consume(deps.pool, who.owner.id).catch(() => false);
+  reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
+  const next = who?.attemptReturnTo && who.attemptReturnTo !== "/" ? `/signin/refused?return_to=${encodeURIComponent(who.attemptReturnTo)}` : "/signin/refused";
+  return reply.code(401).header("cache-control", "no-store").send({ error: "failed", next });
+};
 const json = (reply: FastifyReply, status: number, body: unknown): FastifyReply => reply.code(status).header("cache-control", "no-store").send(body);
 
 export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void {
@@ -73,10 +84,10 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     const body = (req.body ?? {}) as Record<string, unknown>;
     const who = await subjectOf(req, body["purpose"]);
     const response = body["response"] as AuthenticationResponseJSON | undefined;
-    if (!who || typeof response !== "object" || response === null || typeof response.id !== "string") return failed(reply);
+    if (!who || typeof response !== "object" || response === null || typeof response.id !== "string") return refusal(deps, reply, body["purpose"], who);
     // A disabled account's valid assertion gets the answer of a wrong password.
     try {
-      if (who.purpose === "signin" && (await directory.facts(who.handle as PersonHandle)).status !== "active") return failed(reply);
+      if (who.purpose === "signin" && (await directory.facts(who.handle as PersonHandle)).status !== "active") return refusal(deps, reply, who.purpose, who);
     } catch {
       return json(reply, 503, { error: "unavailable" });
     }
@@ -98,7 +109,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
       },
     });
     if (out.kind === "unavailable") return json(reply, 503, { error: "unavailable" });
-    if (out.kind !== "ok") return failed(reply);
+    if (out.kind !== "ok") return refusal(deps, reply, who.purpose, who);
     if (who.purpose === "signin" && "session" in out.value && out.value.session) {
       reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
       await guard.signinCompleted(guard.subjectFor("", who.handle));

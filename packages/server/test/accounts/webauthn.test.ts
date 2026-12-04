@@ -113,16 +113,58 @@ describe("passkeys", () => {
     ["a bad signature", (a, c) => a.assert(c, { badSignature: true })],
     ["the wrong challenge", (a) => a.assert("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")],
   ];
-  it.each(REFUSALS)("sign-in refused with %s: the answer of a wrong password, no session, and a right assertion still works after", async (_name, make) => {
-    const { h, auth, b } = await atCodePage("refuse");
+  /** The page with the anti-CSRF token taken out: two pages are the same page when only the token differs. */
+  const noToken = (html: string): string => html.replace(/(name="csrf" value=")[^"]*"/g, '$1"');
+  it.each(REFUSALS)("sign-in refused with %s: the attempt ends, and the page shown next is the page of a wrong password (REQ-SEC-074 item 5)", async (_name, make) => {
+    const { name, h, auth, b } = await atCodePage("refuse");
     const o = await options(b, "signin");
     const res = await verify(b, "signin", make(auth, o.challenge));
     expect(res.statusCode).toBe(401);
-    expect(res.json()).toEqual({ error: "failed" });
+    expect(res.json()).toEqual({ error: "failed", next: "/signin/refused" });
     expect(b.session()).toBeUndefined();
     expect(await sessionCount(h)).toBe(0);
-    const o2 = await options(b, "signin"); // a used challenge is gone; a new one works
-    expect((await verify(b, "signin", auth.assert(o2.challenge, { counter: 0 }))).statusCode).toBe(200);
+    // The page the script goes to equals the page a wrong password shows, status included.
+    const next = await b.req("GET", "/signin/refused");
+    const wrong = await w.browser().signin(name, "not-the-password");
+    expect(next.statusCode).toBe(wrong.statusCode);
+    expect(noToken(next.body)).toBe(noToken(wrong.body));
+    // The attempt is over: a right assertion after it is refused the same way, and the code page is not reachable again without the password.
+    const again = await b.json("/webauthn/options", { purpose: "signin" });
+    expect(again.statusCode).toBe(401);
+  });
+
+  it("every cause of a refused sign-in passkey gives one answer: an unknown credential, another account's credential and a disabled account's valid assertion", async () => {
+    const { name, h, auth, b } = await atCodePage("same");
+    const other = await atCodePage("other");
+    const stranger = new SoftAuthenticator();
+    const answers: unknown[] = [];
+    {
+      const o = await options(b, "signin");
+      const r = await verify(b, "signin", stranger.assert(o.challenge)); // unknown credential
+      answers.push([r.statusCode, r.json()]);
+    }
+    {
+      const c = await atCodePage("same2");
+      const o = await options(c.b, "signin");
+      const r = await verify(c.b, "signin", other.auth.assert(o.challenge)); // another account's credential
+      answers.push([r.statusCode, r.json()]);
+    }
+    {
+      const d = await atCodePage("same3");
+      const o = await options(d.b, "signin");
+      await w.k.db.pool.query("update users set status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [d.h]);
+      const r = await verify(d.b, "signin", d.auth.assert(o.challenge, { counter: 0 })); // a disabled account's valid assertion
+      answers.push([r.statusCode, r.json()]);
+    }
+    for (const a of answers) expect(a).toEqual([401, { error: "failed", next: "/signin/refused" }]);
+    void name; void h; void auth;
+  });
+
+  it("the refused page keeps the return address of the attempt, and an unsafe one is dropped", async () => {
+    const good = (await w.browser().req("GET", "/signin/refused?return_to=/approvals")).body;
+    expect(good).toContain('value="/approvals"');
+    const bad = (await w.browser().req("GET", "/signin/refused?return_to=https://evil.example/")).body;
+    expect(bad).not.toContain("evil.example");
   });
 
   it.each(REFUSALS)("step-up refused with %s: no window starts", async (_name, make) => {
@@ -178,13 +220,15 @@ describe("passkeys", () => {
     expect(JSON.stringify(oc)).not.toContain(frank.auth.id);
     // Not honoured: frank's key signs carol's challenge.
     const r1 = await verify(carol.b, "signin", frank.auth.assert(oc.challenge, { counter: 0 }));
-    expect([r1.statusCode, r1.json()]).toEqual([401, { error: "failed" }]);
-    // Frank's own challenge, frank's key, in carol's attempt.
+    expect([r1.statusCode, r1.json()]).toEqual([401, { error: "failed", next: "/signin/refused" }]);
+    // Frank's own challenge, frank's key, in carol's attempt (which the refusal above ended: the same answer).
+    // (the refusal above ended carol's attempt)
     const r2 = await verify(carol.b, "signin", frank.auth.assert(of.challenge, { counter: 0 }));
     expect(r2.statusCode).toBe(401);
     expect(await sessionCount(carol.h)).toBe(0);
     expect(await sessionCount(frank.h)).toBe(0);
-    // Frank's passkey did not sign carol in, and carol's own still works.
+    // Frank's passkey did not sign carol in, and carol's own still works after her password again.
+    expect((await carol.b.signin(carol.name, PASSWORD)).statusCode).toBe(200);
     expect((await verify(carol.b, "signin", carol.auth.assert((await options(carol.b, "signin")).challenge, { counter: 0 }))).statusCode).toBe(200);
   });
 
@@ -207,7 +251,7 @@ describe("passkeys", () => {
     const o = await options(t.b, "signin");
     await w.k.db.pool.query("update users set status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [t.h]);
     const res = await verify(t.b, "signin", t.auth.assert(o.challenge, { counter: 0 }));
-    expect([res.statusCode, res.json()]).toEqual([401, { error: "failed" }]);
+    expect([res.statusCode, res.json()]).toEqual([401, { error: "failed", next: "/signin/refused" }]);
     expect(await sessionCount(t.h)).toBe(0);
   });
 
@@ -304,28 +348,47 @@ describe("passkeys", () => {
   });
 
   describe("failures are rate limited and never disable the passkey (REQ-SEC-075 item 3, TC-AUTH-039 e)", () => {
-    it("100 failed assertions leave the passkey working", async () => {
+    it("100 failed assertions leave the passkey working (each ends its sign-in attempt, so each starts from the password)", async () => {
       await w.boot({ throttle: NO_WAIT });
-      const { auth, b, h } = await atCodePage("hundred");
+      const { name, auth, b, h } = await atCodePage("hundred");
+      let browser = b;
       for (let i = 0; i < 100; i++) {
-        const o = await options(b, "signin");
-        expect((await verify(b, "signin", auth.assert(o.challenge, { badSignature: true }))).statusCode).toBe(401);
+        if (i > 0) {
+          browser = w.browser();
+          expect((await browser.signin(name, PASSWORD)).statusCode).toBe(200);
+        }
+        const o = await options(browser, "signin");
+        expect((await verify(browser, "signin", auth.assert(o.challenge, { badSignature: true }))).statusCode).toBe(401);
       }
-      const o = await options(b, "signin");
-      expect((await verify(b, "signin", auth.assert(o.challenge, { counter: 0 }))).statusCode).toBe(200);
+      browser = w.browser();
+      expect((await browser.signin(name, PASSWORD)).statusCode).toBe(200);
+      const o = await options(browser, "signin");
+      expect((await verify(browser, "signin", auth.assert(o.challenge, { counter: 0 }))).statusCode).toBe(200);
       expect(await sessionCount(h)).toBe(1);
       expect((await w.guardRow(h))?.["totp_disabled"] ?? false).toBe(false);
     });
 
-    it("a failure puts a wait on that ceremony owner: options and verify are refused unchecked until it ends", async () => {
-      await w.boot({ throttle: BASE_THROTTLE });
-      const { auth, b } = await atCodePage("wait");
+    it("at sign-in a refusal ends the attempt: options and verify answer as for no attempt, and the next password starts a new one", async () => {
+      await w.boot({ throttle: NO_WAIT });
+      const { name, auth, b } = await atCodePage("ended");
       const o = await options(b, "signin");
       expect((await verify(b, "signin", auth.assert(o.challenge, { badSignature: true }))).statusCode).toBe(401);
-      expect((await b.json("/webauthn/options", { purpose: "signin" })).statusCode).toBe(429);
-      w.clock.advance(31);
+      expect((await b.json("/webauthn/options", { purpose: "signin" })).statusCode).toBe(401);
+      expect((await b.json("/webauthn/verify", { purpose: "signin", response: auth.assert(o.challenge, { counter: 0 }) })).statusCode).toBe(401);
+      expect((await b.signin(name, PASSWORD)).statusCode).toBe(200);
       const o2 = await options(b, "signin");
       expect((await verify(b, "signin", auth.assert(o2.challenge, { counter: 0 }))).statusCode).toBe(200);
+    });
+
+    it("a failure at step-up puts a wait on that ceremony owner: options and verify are refused unchecked until it ends", async () => {
+      await w.boot({ throttle: BASE_THROTTLE });
+      const { auth, b } = await signedIn("wait");
+      const o = await options(b, "stepup");
+      expect((await verify(b, "stepup", auth.assert(o.challenge, { badSignature: true }))).statusCode).toBe(401);
+      expect((await b.json("/webauthn/options", { purpose: "stepup" })).statusCode).toBe(429);
+      w.clock.advance(31);
+      const o2 = await options(b, "stepup");
+      expect((await verify(b, "stepup", auth.assert(o2.challenge))).statusCode).toBe(200);
       await w.boot({ throttle: NO_WAIT });
     });
 

@@ -133,6 +133,14 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     return sendHtml(reply, 200, page("Sign in", form(issueCsrf(reply), returnTo, undefined, notice)));
   });
 
+  // Where the browser goes after a refused passkey at sign-in (REQ-SEC-074 item 5, TC-AUTH-040 (f), (j)): the page of a wrong password, the same for an
+  // unknown credential, another account's credential, a disabled account and a bad signature. The attempt was ended when the refusal was answered.
+  humanRoute(app, { method: "GET", path: "/signin/refused", session: "none" }, async (req, reply) => {
+    const returnTo = safeReturnTo((req.query as Record<string, unknown>)["return_to"], cfg.publicBaseUrl);
+    reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
+    return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.", notice)));
+  });
+
   humanRoute(app, { method: "POST", path: "/signin", session: "none" }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
     const body = req.body as Record<string, unknown>;
