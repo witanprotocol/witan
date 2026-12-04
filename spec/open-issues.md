@@ -1,10 +1,56 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, and OI-18 to OI-24 on 2026-12-03.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, and OI-18 to OI-24 on 2026-12-03. OI-25 to OI-28 are open.
 
 ## Open
 
-None.
+Raised 2026-12-04 (BP-26, slice 2b). OI-25 awaits a ruling by the project owner; slice 2b does not depend on it. OI-26 and OI-27 are recorded for slice 3, where the features they concern are built; the slice 2b server offers no reject reason field and creates no account with an admin-set password, so neither blocks it. OI-28 is recorded for slice 2c, where the account name and password hash move into the sealed person record.
+
+The audit log mechanics that slice 2b relies on (the epoch key, the record fields, the chain and its verification, REQ-CRYPT-071, TC-CRYPT-013) are not an open choice and are not in the slice 2b change. They are specified in their own change with the audit log ticket (BP-27), merged before that build starts, on three conditions: (1) it states as a MUST that an action and its audit record commit together or not at all, because REQ-WRT-041 and REQ-SEC-075 to REQ-SEC-077 depend on it; (2) TC-CRYPT-013 verifies the chain through the documented interface (the inspection hook and the setup CLI) until the admin page exists; (3) the audit log is specified and built before any slice 2b task that writes an audit record.
+
+### OI-25. Removing the second factors of the only admin
+
+In built-in directory mode, an admin who loses every second factor and every recovery code has one way back, on a server that offers it: an admin reset by another admin (REQ-SEC-076 item 3). The only admin of an org, the default for a small install, has none. Because a factor is then needed at every sign-in (REQ-SEC-017 item 1), that admin cannot sign in at all, and nobody can again approve, manage, restore or erase. The local operator command of REQ-SEC-062 item 4 cannot help: it MUST NOT bind or remove an authenticator, a limit the rulings on sign-in throttling and on operator commands kept deliberately narrow (AB43).
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | No such path. Document that the only admin must keep their recovery codes safe, and recommend a second admin with a factor. | Keeps every operator command away from authenticators. A lost factor plus lost codes leaves the deployment without an admin for good. |
+| B | A local operator command that removes (never binds) every second factor and recovery code of one named account. It runs only when that account is an admin and no other enabled admin of the org has an active second factor, so it is the escape for the only admin and nothing more. Same conditions as the CLI key actions of REQ-SEC-067: a local command, never reachable through a network listener; a reason is required; recorded in the audit log as "local operator" with the OS user; the holder and every admin are notified through the channels of REQ-SEC-062 item 4; every session of the account is revoked. It issues no session, device token or access token and sets no password. In a deployment the provider operates, provider staff need the customer's written approval per event (REQ-CRYPT-110). | With the local key provider, host access already holds the key file and can read every item and account record, so the command grants nothing host access lacks; it turns database surgery into an audited and notified path. It gives host access a power over authenticators that REQ-SEC-062 item 4 withholds today, so it needs the owner's ruling. |
+
+Recommendation (security model owner): B. Requirements that would change: REQ-SEC-062 item 4 (a stated exception) and REQ-SEC-076 item 1, plus a new requirement for the command; TC-AUTH-046 is reserved for its case.
+
+### OI-26. Storing a rejection reason at rest
+
+REQ-WRT-040 lets a steward give a reason, shown only to that steward (REQ-PROV-010). No key or record type is specified for it. The version's data key is used for encryption only at version creation (REQ-CRYPT-040, REQ-CRYPT-125), and the audit log is the wrong place, because its key does not follow the version and the reason would outlive the version's erasure (REQ-CRYPT-071).
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | Seal the reason under the version's data key, with its own record type in the AAD (for example `event_reason`, the version ID and the event ID), and amend the data key row of REQ-CRYPT-040 to allow it. | Cheapest; erased with the version (REQ-CRYPT-054). Changes a stated invariant of the data key. |
+| B | A random key per reason, wrapped like the version's data key and deleted with it. | Keeps the invariant; one more keyring record per reason and more code on every delete path. |
+
+Recommendation (crypto architect): A, decided in slice 3 when a reason field is first offered.
+
+### OI-27. An account created with a password the admin chose
+
+Version 0.1 does not yet define how an admin creates a built-in account; slice 2b creates only the first admin, through the setup CLI. Once an admin creates accounts with an initial password, that admin can sign in as the new user before they do, bind a factor (REQ-SEC-076 item 2 allows the first binding with the password alone) and read the user's private items, which breaks REQ-PRIN-018 (admin is not a read override).
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | An account created with an admin-set password MUST set a password of its own at its first sign-in, before any other action, binding a factor included; the holder and every admin are notified of that change. | Small; the admin still knows the password until the first sign-in, so whoever signs in first wins, but the change is announced. |
+| B | No initial password: a one-time enrolment code, handed over outside the brain, with which the holder sets the password. | The admin never knows a password; one more single-use secret to specify, store and expire. |
+
+Recommendation (security model owner): A, with B as an alternative; decided in slice 3 with account creation on the admin page.
+
+### OI-28. Rolling back the sealed person record
+
+A database writer (CA4) can put back an earlier sealed copy of a person record, and, while the account name and password hash are kept outside the record, delete the record so that the account looks like one with no second factor (`spec/security/crypto/key-management.md` section 1.3 item 10, `spec/security/threat-model.md` R16). Version 0.1 states the limit and adds no mechanism.
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | No mechanism; the limit stays stated. | No cost. A rollback by a database writer goes undetected except through the audit log. |
+| B | A record generation floor in the keyring. The record's plaintext and AAD carry a generation number; the person key row in the keyring holds the lowest generation the server accepts. A change seals generation n+1 in the item store, commits, then raises the floor to n+1, so a failure in between leaves the floor behind, never ahead. A record below the floor fails to open (integrity alert, REQ-CRYPT-111 item 5), and a missing record while the floor is above zero fails closed, which also closes deletion. The restore procedure (REQ-CRYPT-062) lowers the floor to the restored record. | One keyring column, one keyring write per record change, one restore rule and one more TC-CRYPT-033 run. It protects against a database writer who cannot also write the keyring (a separate role), not against one who holds both. It adds nothing while the password hash is outside the record. |
+
+Recommendation (crypto architect): A in slice 2b, B decided with the slice 2c specification that seals the account name and password hash into the record.
 
 ## Resolved
 
