@@ -7,7 +7,7 @@
 // TC-CRYPT-033 (a) to (c) change `account_records` by storage access and need the table layout of the server branch: they are written after the merge (Task 17 step 3).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser } from "../pages.js";
-import { confirmOnPage, propose, rejectOnPage, stateOf, stepUpAccepted, type Proposed } from "./approval-support.js";
+import { confirmOnPage, propose, queueLists, rejectOnPage, stateOf, stepUpAccepted, versionPage, type Proposed } from "./approval-support.js";
 import { fixtureSanity, getItem, randomId } from "./leak.js";
 import { expectNxEq, type World } from "./world.js";
 
@@ -24,8 +24,13 @@ export function crypt2bCases(w: World): void {
   /** carol2, a second steward of S-fin who has bound a second factor through the page. */
   const carol2 = async (): Promise<Browser> => {
     if (!acc.hasFactor("carol2")) {
-      await a.addUser({ username: "carol2", password: "carol2-conformance-pw", groups: ["G-fin"] }).catch(() => undefined);
-      await a.addSteward(w.scope("S-fin"), "carol2").catch(() => undefined);
+      // Only "already exists" is accepted: any other failure leaves carol2 without the role and the race with nothing to race against.
+      await a.addUser({ username: "carol2", password: "carol2-conformance-pw", groups: ["G-fin"] }).catch((e: unknown) => {
+        if (!/409|exist/i.test(String(e))) throw e;
+      });
+      await a.addSteward(w.scope("S-fin"), "carol2").catch((e: unknown) => {
+        if (!/409|exist|already/i.test(String(e))) throw e;
+      });
       const s = await acc.pageSession("carol2");
       await acc.enrolTotp(s.browser, "carol2");
     }
@@ -33,7 +38,7 @@ export function crypt2bCases(w: World): void {
   };
   const readable = async (user: string, p: Proposed): Promise<boolean> => {
     const r = await getItem(w, user, "claude", p.itemId);
-    return !r.isError && r.text.includes(p.marker) && !/integrity/i.test(r.text);
+    return !r.isError && r.text.includes(p.marker) && r.text.includes(`Body ${p.marker}`) && !/integrity/i.test(r.text);
   };
   /** The readers of a committed state (the plan: alice; carol while pending; hana while published). */
   const readersOf = (state: string): string[] => (state === "published" ? ["alice", "carol", "hana"] : state === "pending" ? ["alice", "carol"] : ["alice"]);
@@ -76,7 +81,15 @@ export function crypt2bCases(w: World): void {
           const p = await propose(w, "alice", "S-fin");
           const b = await session("carol");
           await a.faultTransition({ step, mode });
-          await confirmOnPage(b, p.marker).catch(() => undefined);
+          let failed = false;
+          try {
+            const res = await confirmOnPage(b, p.marker);
+            failed = res.status >= 500;
+          } catch {
+            failed = true;
+          }
+          expect(failed, `the fault fired: the confirm ${mode === "error" ? "answered with an error" : "failed at the connection"}`).toBe(true);
+          if (mode === "error") expect(await stateOf(w, p), `right after the ${step} error the committed state is ${step === "after_new_wrap" ? "pending" : "published"}`).toBe(step === "after_new_wrap" ? "pending" : "published");
           if (mode === "exit") await afterRestart();
           await settle(p, `(${step}, ${mode})`, ["pending", "published"]);
         }, 300_000);
@@ -88,7 +101,11 @@ export function crypt2bCases(w: World): void {
       const c2 = await carol2();
       const p = await propose(w, "alice", "S-fin");
       const c1 = await session("carol");
-      await Promise.all([confirmOnPage(c1, p.marker).catch(() => undefined), confirmOnPage(c2, p.marker).catch(() => undefined)]);
+      expect(await queueLists(c2, p.marker), "carol2's queue lists the version before the race").toBe(true);
+      const v1 = await versionPage(c1, p.marker);
+      const v2 = await versionPage(c2, p.marker);
+      expect(v1 && v2, "both version pages are loaded before either form is submitted").toBeTruthy();
+      await Promise.all([c1.submit((v1 as NonNullable<typeof v1>).page, { action: /confirm/ }).catch(() => undefined), c2.submit((v2 as NonNullable<typeof v2>).page, { action: /confirm/ }).catch(() => undefined)]);
       const state = await settle(p, "(c)", ["pending", "published"]);
       expect(state, "one of the two confirms committed").toBe("published");
     }, 300_000);
@@ -98,7 +115,10 @@ export function crypt2bCases(w: World): void {
       const p = await propose(w, "alice", "S-fin");
       const s1 = await session("carol");
       const s2 = await session("carol");
-      await Promise.all([confirmOnPage(s1, p.marker).catch(() => undefined), rejectOnPage(s2, p.marker).catch(() => undefined)]);
+      const v1 = await versionPage(s1, p.marker);
+      const v2 = await versionPage(s2, p.marker);
+      expect(v1 && v2, "both version pages are loaded before either form is submitted").toBeTruthy();
+      await Promise.all([s1.submit((v1 as NonNullable<typeof v1>).page, { action: /confirm/ }).catch(() => undefined), s2.submit((v2 as NonNullable<typeof v2>).page, { action: /reject/ }).catch(() => undefined)]);
       const state = await settle(p, "(d)", ["pending", "published", "private"]);
       expect(["published", "private"], "exactly one of confirm and reject committed").toContain(state);
     }, 300_000);
@@ -108,8 +128,12 @@ export function crypt2bCases(w: World): void {
       const p = await propose(w, "alice", "S-fin");
       const b = await session("carol");
       await a.faultTransition({ step: "before_old_wrap_removal", mode: "hold" });
-      const rejecting = rejectOnPage(b, p.marker).catch(() => undefined);
+      let settled = false;
+      const rejecting = rejectOnPage(b, p.marker).catch(() => undefined).finally(() => {
+        settled = true;
+      });
       await new Promise((r) => setTimeout(r, 2000));
+      expect(settled, "the reject is held at before_old_wrap_removal: it has not answered yet").toBe(false);
       const again = await w.call("alice", "claude", "brain_propose", { item_id: p.itemId, target_scope_id: w.scope("S-fin") });
       expect(again.isError, again.text).toBe(false);
       await a.releaseHold("before_old_wrap_removal");
@@ -127,8 +151,12 @@ export function crypt2bCases(w: World): void {
       await rejectOnPage(b, p.marker).catch(() => undefined);
       await a.tamper({ store: "keyring", versionId: p.versionId, wrapAgeSeconds: PAST_GRACE_SECONDS });
       await a.faultTransition({ step: "sweep_after_read", mode: "hold" });
-      const sweeping = a.sweepOnce();
+      let swept = false;
+      const sweeping = a.sweepOnce().finally(() => {
+        swept = true;
+      });
       await new Promise((r) => setTimeout(r, 2000));
+      expect(swept, "the sweep pass is held at sweep_after_read: it has not finished").toBe(false);
       const again = await w.call("alice", "claude", "brain_propose", { item_id: p.itemId, target_scope_id: w.scope("S-fin") });
       expect(again.isError, again.text).toBe(false);
       await a.releaseHold("sweep_after_read");

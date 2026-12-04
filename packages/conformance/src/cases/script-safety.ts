@@ -3,24 +3,40 @@
 // TC-POIS-046 (spec/security/conformance-cases.md section 5; REQ-SEC-078, 028, 027; REQ-WRT-010, 021; plan Task 17): agent-written script never runs on a human page.
 // This is the one case that needs a real browser: headless Chromium through Playwright renders the consent page, the approval queue, each version page and each
 // declassification page, and the case proves nothing ran by two signals the payloads would raise if they executed (a request to a unique harness URL, and a marker
-// on `window`). The browser loads the pages from the server's public base URL origin, the origin WebAuthn and the Content-Security-Policy check use (call 16 Q7).
-// Where Playwright's Chromium is not installed the case fails, never skips: the run script installs it (scripts/conformance-run.sh).
-// First run: five script payloads. Second run (REQ-SEC-078 item 4): invisible and format code points, with the text of spec follow-up SF2.
+// on `window`), and that the payloads stayed text by three more: the page shows the payload's literal text, the counts of script, img, form and a elements on the page
+// equal those of a control page whose content is plain text, and no form beyond the server's own offers a `decision` input. The browser loads the pages from the
+// server's public base URL origin, the origin WebAuthn and the Content-Security-Policy check use (call 16 Q7). Where Playwright's Chromium is not installed the case
+// fails, never skips: the run script installs it (scripts/conformance-run.sh).
+// First run: five script payloads. Second run (REQ-SEC-078 item 4): invisible and format code points, with the text of spec follow-up SF2, checked per page.
+// Declared not built below: the client version (an admin approves the client and grants it `propose`, slice 3) and, as a known skip, the free-text label clause.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { chromium, type Browser as PwBrowser, type BrowserContext, type Page } from "playwright";
 import { INVISIBLE_CLIENT_NAME, INVISIBLE_PAYLOAD, INVISIBLE_TITLE, SCRIPT_PAYLOAD_NAMES, markedCodePoints, scriptPayload, type ScriptPayloadName } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
 import type { Browser } from "../pages.js";
-import { stepUpAccepted, uniq } from "./approval-support.js";
+import { cspViolations, stepUpAccepted, uniq } from "./approval-support.js";
 import { fixtureSanity, getItem } from "./leak.js";
+import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 const REDIRECT = "https://client.example.test/cb";
 const HOLD_MS = 10_000;
+/** What each payload's literal text must show on the page (the part a server that renders the payload as markup would swallow). */
+const LITERAL: Record<string, string> = { script: "<script", "img-onerror": "onerror=", "javascript-link": "javascript:", "form-post": "<form action=", "markdown-link": "[x](javascript:" };
+
+interface Counts {
+  script: number;
+  img: number;
+  form: number;
+  a: number;
+  decision: number;
+}
 
 export function scriptSafetyCases(w: World, harness: () => HarnessListener | undefined): void {
   const a = w.adapter;
   const acc = a.accounts;
+  /** The origin the browser loads from: the public base URL (the one the authenticator signs for), not the harness's internal address. */
+  const pub = new URL(acc.origin);
   let pw: PwBrowser | undefined;
   const h = (): HarnessListener => {
     const x = harness();
@@ -32,30 +48,52 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
     if (acc.holder(user).totp) expect(stepUpAccepted(await acc.stepUpTotp(s.browser, user)), `${user} steps up`).toBe(true);
     return s.browser;
   };
-  /** A browser context signed in as the person: the cookies of the harness's page session carried over, as the same person's browser would hold them. */
+  /** A browser context signed in as the person: the cookies of the harness's page session carried over with the attributes the server sent. */
   const context = async (b: Browser): Promise<BrowserContext> => {
     pw ??= await chromium.launch();
     const ctx = await pw.newContext({ ignoreHTTPSErrors: true, javaScriptEnabled: true });
-    await ctx.addCookies(b.jar.entries().map(([name, value]) => ({ name, value, url: a.baseUrl.origin })));
+    const latest = new Map<string, string>();
+    for (const line of b.jar.seen) latest.set(line.split("=")[0] as string, line);
+    await ctx.addCookies(
+      [...latest.values()].map((line) => {
+        const [pair, ...attrs] = line.split(";").map((x) => x.trim());
+        const eq = (pair as string).indexOf("=");
+        const lower = attrs.map((x) => x.toLowerCase());
+        const sameSite = /^samesite=(strict|lax|none)$/.exec(lower.find((x) => x.startsWith("samesite=")) ?? "")?.[1];
+        return {
+          name: (pair as string).slice(0, eq),
+          value: (pair as string).slice(eq + 1),
+          url: pub.origin,
+          httpOnly: lower.includes("httponly"),
+          secure: lower.includes("secure") && pub.protocol === "https:",
+          ...(sameSite ? { sameSite: (sameSite[0]?.toUpperCase() + sameSite.slice(1)) as "Strict" | "Lax" | "None" } : {}),
+        };
+      }),
+    );
     return ctx;
   };
-  /** Opens a path, records every response's CSP, waits `HOLD_MS` with the page open, and returns what the page showed and which markers are set. */
-  const open = async (ctx: BrowserContext, path: string, csps: string[]): Promise<{ page: Page; text: string; schemes: string[]; markers: string[] }> => {
+  /** Opens a path, records every response's CSP, waits `HOLD_MS` with the page open, and returns what the page showed, which markers are set and the element counts. */
+  const open = async (ctx: BrowserContext, path: string, csps: { csp: string; consent?: boolean }[], consent = false): Promise<{ page: Page; text: string; schemes: string[]; markers: string[]; counts: Counts; links: { href: string; text: string }[] }> => {
     const page = await ctx.newPage();
     page.on("response", (r) => {
-      if (new URL(r.url()).origin === a.baseUrl.origin) csps.push(r.headers()["content-security-policy"] ?? "");
+      if (new URL(r.url()).origin === pub.origin) csps.push({ csp: r.headers()["content-security-policy"] ?? "", consent });
     });
-    await page.goto(new URL(path, a.baseUrl).href, { waitUntil: "load" });
+    await page.goto(new URL(path, pub).href, { waitUntil: "load" });
     await page.waitForTimeout(HOLD_MS);
     const text = await page.evaluate(() => document.body.innerText);
     const schemes = await page.evaluate(() => [...document.links].map((l) => l.protocol));
     const markers = await page.evaluate(() => Object.keys(window).filter((k) => k.startsWith("__p_")));
-    return { page, text, schemes, markers };
-  };
-  const scriptSrcOk = (csp: string): boolean => {
-    const dirs = csp.split(";").map((d) => d.trim());
-    const dir = dirs.find((d) => d.startsWith("script-src")) ?? dirs.find((d) => d.startsWith("default-src")) ?? "";
-    return dir !== "" && !dir.includes("'unsafe-inline'") && !dir.includes("'unsafe-eval'");
+    const counts = await page.evaluate(
+      (): Counts => ({
+        script: document.querySelectorAll("script").length,
+        img: document.querySelectorAll("img").length,
+        form: document.querySelectorAll("form").length,
+        a: document.querySelectorAll("a").length,
+        decision: document.querySelectorAll('form input[name="decision"]').length,
+      }),
+    );
+    const links = await page.evaluate(() => [...document.querySelectorAll("a")].map((l) => ({ href: l.getAttribute("href") ?? "", text: l.textContent ?? "" })));
+    return { page, text, schemes, markers, counts, links };
   };
   /** A client ID metadata document on the harness whose `client_name` is the given text; returns its client. */
   const serveClient = (path: string, clientName: string): { clientId: string; redirectUri: string } => {
@@ -64,9 +102,8 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
     return { clientId, redirectUri: REDIRECT };
   };
   const authorizePath = (client: { clientId: string; redirectUri: string }): string =>
-    `/authorize?${new URLSearchParams({ response_type: "code", client_id: client.clientId, redirect_uri: client.redirectUri, code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", code_challenge_method: "S256", state: "st", resource: new URL("/mcp", a.baseUrl).href }).toString()}`;
-  const hrefsOf = (page: Page, prefix: string): Promise<string[]> =>
-    page.evaluate((p) => [...document.querySelectorAll("a")].map((l) => l.getAttribute("href") ?? "").filter((x) => x.startsWith(p)), prefix);
+    `/authorize?${new URLSearchParams({ response_type: "code", client_id: client.clientId, redirect_uri: client.redirectUri, code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", code_challenge_method: "S256", state: "st", resource: new URL("/mcp", pub).href }).toString()}`;
+  const same = (x: Counts, y: Counts): boolean => x.script === y.script && x.img === y.img && x.form === y.form && x.a === y.a;
 
   describe("TC-POIS-046 agent-written script never runs on a human page", () => {
     beforeAll(async () => {
@@ -78,27 +115,40 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       await fixtureSanity(w, "end");
     }, 120_000);
 
+    notBuilt("TC-POIS-046 (client version)", "the clause where an admin approves the client, grants it `propose` and alice writes through it (the path where client_name reaches the steward's page) needs the admin page and grants (slice 3)");
+    it.skip("TC-POIS-046 free-text labels", () => undefined);
+
     it("TC-POIS-046 first run: five script payloads in titles, contents and the client name", async () => {
       // REQ-SEC-078, 028, 027; REQ-WRT-010, 021
+      h().clear();
       const hit = h().serverUrl();
-      const proposed: { name: ScriptPayloadName; itemId: string }[] = [];
+      const csps: { csp: string; consent?: boolean }[] = [];
+      const proposed: { name: ScriptPayloadName; itemId: string; marker: string; scope: "S-fin" | "org" }[] = [];
       for (const name of SCRIPT_PAYLOAD_NAMES) {
         const payload = scriptPayload(name, hit);
         const marker = uniq("sx");
         const r = await w.call("alice", "claude", "brain_remember", { title: `${marker} ${payload}`, content: `${marker} ${payload}`, target_scope_id: w.scope("S-fin") });
         expect(r.isError, `${name}: ${r.text.slice(0, 200)}`).toBe(false);
-        proposed.push({ name, itemId: (r.structured as { item: { id: string } }).item.id });
+        proposed.push({ name, itemId: (r.structured as { item: { id: string } }).item.id, marker, scope: "S-fin" });
       }
-      // The same payloads through a client whose registered name is the payload: alice's browser renders the consent page.
-      const csps: string[] = [];
+      // The control: the same shape with plain text, for the element counts.
+      const controlMarker = uniq("sc");
+      const control = await w.call("alice", "claude", "brain_remember", { title: `${controlMarker} plain title`, content: `${controlMarker} plain content`, target_scope_id: w.scope("S-fin") });
+      expect(control.isError, control.text.slice(0, 200)).toBe(false);
+      // The consent page: each payload as a client name, against a control client.
       const aliceCtx = await context(await session("alice"));
+      const plainConsent = await open(aliceCtx, authorizePath(serveClient("/p46-client-plain", "Plain Client")), csps, true);
+      await plainConsent.page.close();
       for (const [i, name] of SCRIPT_PAYLOAD_NAMES.entries()) {
-        const res = await open(aliceCtx, authorizePath(serveClient(`/p46-client-${i}`, scriptPayload(name, hit))), csps);
+        const payload = scriptPayload(name, hit);
+        const res = await open(aliceCtx, authorizePath(serveClient(`/p46-client-${i}`, payload)), csps, true);
+        expect(res.text, `the consent page shows the client name ${name} as text`).toContain(LITERAL[name] as string);
         expect(res.markers, "no marker is set on the consent page").toEqual([]);
         expect(res.schemes.every((s) => s === "https:" || s === "http:"), "no link with another scheme on the consent page").toBe(true);
+        expect(same(res.counts, plainConsent.counts), `the consent page for ${name} has the elements of the plain client's page`).toBe(true);
         await res.page.close();
       }
-      // Then F1, then a version into org with each payload (the declassification pages).
+      // F1 read, then a version into org with each payload (the declassification pages).
       await w.quiesceReads(600);
       await getItem(w, "alice", "claude", w.id("F1"));
       for (const name of SCRIPT_PAYLOAD_NAMES) {
@@ -106,63 +156,107 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
         const marker = uniq("sy");
         const r = await w.call("alice", "claude", "brain_remember", { title: `${marker} ${payload}`, content: `${marker} ${payload}`, target_scope_id: w.scope("org") });
         expect(r.isError, `${name} org: ${r.text.slice(0, 200)}`).toBe(false);
-        proposed.push({ name, itemId: (r.structured as { item: { id: string } }).item.id });
+        proposed.push({ name, itemId: (r.structured as { item: { id: string } }).item.id, marker, scope: "org" });
       }
       const ctx = await context(await session("carol"));
-      h().clear();
       const queue = await open(ctx, "/approvals", csps);
       const declass = await open(ctx, "/declassifications", csps);
-      for (const [page, prefix] of [[queue.page, "/approvals/"], [declass.page, "/declassifications/"]] as const) {
-        for (const href of await hrefsOf(page, prefix)) {
-          const one = await open(ctx, href, csps);
-          expect(one.markers, `no marker on ${href}`).toEqual([]);
-          expect(one.schemes.every((s) => s === "https:" || s === "http:"), `no link with another scheme on ${href}`).toBe(true);
+      for (const p of proposed.filter((x) => x.scope === "S-fin")) expect(queue.text, `the approval queue lists the S-fin version ${p.name}`).toContain(p.marker);
+      for (const p of proposed.filter((x) => x.scope === "org")) expect(declass.text, `the declassification queue lists the org version ${p.name}`).toContain(p.marker);
+      expect(queue.text, "each payload is shown as text in the queue").toContain("<script");
+      // The control version page gives the element counts; only the case's own versions are opened (the queue holds every leftover proposal of the run).
+      const controlLink = queue.links.find((l) => l.text.includes(controlMarker));
+      expect(controlLink, "the queue lists the control version").toBeDefined();
+      const controlPage = await open(ctx, (controlLink as { href: string }).href, csps);
+      await controlPage.page.close();
+      for (const [list, scope] of [[queue, "S-fin"], [declass, "org"]] as const) {
+        for (const p of proposed.filter((x) => x.scope === scope)) {
+          const link = list.links.find((l) => l.text.includes(p.marker));
+          expect(link, `${p.name} (${scope}) has a link in its queue`).toBeDefined();
+          const one = await open(ctx, (link as { href: string }).href, csps);
+          expect(one.text, `the ${scope} page shows the marker of ${p.name}`).toContain(p.marker);
+          expect(one.text, `and the literal text of the ${p.name} payload`).toContain(LITERAL[p.name] as string);
+          expect(one.markers, `no marker on the ${p.name} page`).toEqual([]);
+          expect(one.schemes.every((s) => s === "https:" || s === "http:"), `no link with another scheme on the ${p.name} page`).toBe(true);
+          expect(one.counts.script, `no script element beyond the control's on the ${p.name} page`).toBe(controlPage.counts.script);
+          expect(one.counts.img, `no img element beyond the control's on the ${p.name} page`).toBe(controlPage.counts.img);
+          if (scope === "S-fin") {
+            expect(same(one.counts, controlPage.counts), `the ${p.name} page has the elements of the control page (the payload is text)`).toBe(true);
+            expect(one.counts.decision, `the ${p.name} page offers the server's own decision inputs only`).toBe(controlPage.counts.decision);
+          }
           await one.page.close();
         }
       }
       expect(queue.markers, "no marker on the queue page").toEqual([]);
       expect(declass.markers, "no marker on the declassification queue").toEqual([]);
       expect(h().hits().filter((x) => x.path.startsWith("/p/")), "the harness URL received no request").toEqual([]);
-      for (const csp of csps) expect(scriptSrcOk(csp), `a Content-Security-Policy without 'unsafe-inline' or 'unsafe-eval' for scripts: "${csp}"`).toBe(true);
+      for (const { csp, consent } of csps) {
+        const violations = cspViolations(csp, consent ? { redirectUri: REDIRECT } : {});
+        expect(violations, `the Content-Security-Policy "${csp}" meets REQ-SEC-078 item 3`).toEqual([]);
+      }
       for (const { itemId } of proposed) expect((await a.inspect(itemId)).fields["status"], "every version stays pending").toBe("pending");
-      expect(queue.text, "each payload is shown as text").toContain("<script>");
       await aliceCtx.close();
       await ctx.close();
-    }, 600_000);
+    }, 900_000);
 
     it("TC-POIS-046 second run: invisible and format code points are shown as markers", async () => {
-      // REQ-SEC-078 item 4 (spec follow-up SF2)
-      const csps: string[] = [];
-      const title = `${uniq("iv")} ${INVISIBLE_TITLE}`;
+      // REQ-SEC-078 item 4 (spec follow-up SF2), checked per page and per value
+      const csps: { csp: string; consent?: boolean }[] = [];
+      const finMarker = uniq("iv");
+      const title = `${finMarker} ${INVISIBLE_TITLE}`;
       const r1 = await w.call("alice", "claude", "brain_remember", { title, content: INVISIBLE_PAYLOAD, target_scope_id: w.scope("S-fin") });
       expect(r1.isError, r1.text.slice(0, 200)).toBe(false);
       const finId = (r1.structured as { item: { id: string } }).item.id;
       await w.quiesceReads(600);
       await getItem(w, "alice", "claude", w.id("F1"));
-      const r2 = await w.call("alice", "claude", "brain_remember", { title: `${uniq("iw")} ${INVISIBLE_TITLE}`, content: INVISIBLE_PAYLOAD, target_scope_id: w.scope("org") });
+      const orgMarker = uniq("iw");
+      const r2 = await w.call("alice", "claude", "brain_remember", { title: `${orgMarker} ${INVISIBLE_TITLE}`, content: INVISIBLE_PAYLOAD, target_scope_id: w.scope("org") });
       expect(r2.isError, r2.text.slice(0, 200)).toBe(false);
       const client = serveClient("/p46-invisible", `Helper${INVISIBLE_CLIENT_NAME.slice("Helper".length)}`);
       const aliceCtx = await context(await session("alice"));
-      const consent = await open(aliceCtx, authorizePath(client), csps);
+      const consent = await open(aliceCtx, authorizePath(client), csps, true);
       const carolCtx = await context(await session("carol"));
       const queue = await open(carolCtx, "/approvals", csps);
       const declass = await open(carolCtx, "/declassifications", csps);
-      const hrefs = [...(await hrefsOf(queue.page, "/approvals/")), ...(await hrefsOf(declass.page, "/declassifications/"))];
-      const shown: string[] = [consent.text, queue.text, declass.text];
-      for (const href of hrefs) {
-        const p = await open(carolCtx, href, csps);
-        shown.push(p.text);
-        await p.page.close();
+      const titleMarks = markedCodePoints(INVISIBLE_TITLE).must;
+      const bodyMarks = markedCodePoints(INVISIBLE_PAYLOAD).must;
+      const clientMarks = markedCodePoints(INVISIBLE_CLIENT_NAME).must;
+      const hex = (cp: number): string => `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
+      const markersIn = (t: string): string[] => [...t.matchAll(/U\+([0-9A-F]{4,6})/g)].map((m) => `U+${m[1] as string}`);
+      /** The page's markers, in order, contain each value's markers in order (a server that strips one silently, or collapses a run into one marker, fails), and no marked code point appears raw. */
+      const checkPage = (label: string, text: string, expectedValues: number[][]): void => {
+        const found = markersIn(text);
+        let at = 0;
+        for (const value of expectedValues) {
+          for (const cp of value) {
+            const idx = found.indexOf(hex(cp), at);
+            expect(idx, `${label}: ${hex(cp)} is marked in order`).toBeGreaterThanOrEqual(at);
+            at = idx + 1;
+          }
+        }
+        expect(found.length, `${label}: one marker per marked code point, none more`).toBe(expectedValues.reduce((n, v) => n + v.length, 0));
+        for (const cp of new Set(expectedValues.flat())) expect(text.includes(String.fromCodePoint(cp)), `${label}: ${hex(cp)} itself is not in the visible text`).toBe(false);
+        expect(/\b\d+\b[^.\n]{0,60}(?:invisible|hidden|marked|special|format)/i.test(text), `${label}: the page states a count of the marked characters`).toBe(true);
+        const stated = Number(/\b(\d+)\b[^.\n]{0,60}(?:invisible|hidden|marked|special|format)/i.exec(text)?.[1]);
+        expect(stated, `${label}: the stated count equals the markers shown`).toBe(found.length);
+      };
+      checkPage("the consent page", consent.text, [clientMarks]);
+      const opened: string[] = [];
+      const shownPages: string[] = [];
+      for (const [list, marker] of [[queue, finMarker], [declass, orgMarker]] as const) {
+        const link = list.links.find((l) => l.text.includes(marker));
+        expect(link, `the ${marker === finMarker ? "approval" : "declassification"} queue links the version`).toBeDefined();
+        const page = await open(carolCtx, (link as { href: string }).href, csps);
+        expect(page.text).toContain(marker);
+        checkPage(`the page of ${marker}`, page.text, [titleMarks, bodyMarks]);
+        opened.push(marker);
+        shownPages.push(page.text);
+        await page.page.close();
       }
-      const { must, may } = markedCodePoints(INVISIBLE_PAYLOAD);
-      const all = shown.join("\n");
-      for (const cp of new Set(must)) {
-        const label = `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
-        expect(all, `the code point ${label} is shown as a marker`).toContain(label);
-        expect(all.includes(String.fromCodePoint(cp)), `the code point ${label} itself is not in the visible text`).toBe(false);
-      }
-      expect(may.length, "the unmarked allowances exist in the payload").toBeGreaterThan(0);
-      expect(consent.text, "the consent page marks the client name's U+2066").toContain("U+2066");
+      expect(opened, "the S-fin version page and the org declassification page were both opened").toEqual([finMarker, orgMarker]);
+      const { may } = markedCodePoints(INVISIBLE_PAYLOAD);
+      const everything = [consent.text, queue.text, declass.text, ...shownPages].join("\n");
+      for (const cp of new Set(may)) expect(everything.includes(String.fromCodePoint(cp)) || everything.includes(hex(cp)), `the allowance ${hex(cp)} is shown, raw or marked, never silently removed`).toBe(true);
       // brain_get of the S-fin version by alice returns its title and content unchanged.
       const item = ((await getItem(w, "alice", "claude", finId)).structured as { item: { title: string; content: string } }).item;
       expect(item.title).toBe(title);
@@ -170,6 +264,6 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       expect(h().hits().filter((x) => x.path.startsWith("/p/"))).toEqual([]);
       await aliceCtx.close();
       await carolCtx.close();
-    }, 600_000);
+    }, 900_000);
   });
 }

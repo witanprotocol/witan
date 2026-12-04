@@ -163,3 +163,28 @@ export const shape = (p: Pg, ids: string[] = []): string => {
     body: scrub(p.html),
   });
 };
+
+/**
+ * The Content-Security-Policy REQ-SEC-078 item 3 requires on every human page: `default-src 'self'`; `script-src` `'self'` or nonces, with no `'unsafe-inline'` or
+ * `'unsafe-eval'` in `script-src`, `script-src-elem` or `script-src-attr`; `object-src 'none'`; `base-uri 'none'`; `form-action 'self'` (plus only the exact validated
+ * redirect URI on the sign-in and consent pages); `frame-ancestors 'none'`. Returns the list of violations (empty when the policy meets it).
+ */
+export function cspViolations(csp: string, o: { redirectUri?: string } = {}): string[] {
+  const dirs = new Map<string, string[]>();
+  for (const d of csp.split(";").map((x) => x.trim()).filter(Boolean)) {
+    const [name, ...vals] = d.split(/\s+/);
+    dirs.set((name as string).toLowerCase(), vals);
+  }
+  const out: string[] = [];
+  const has = (n: string, v: string): boolean => (dirs.get(n) ?? []).includes(v);
+  if (!has("default-src", "'self'")) out.push("default-src 'self' is missing");
+  const scriptSrc = dirs.get("script-src") ?? dirs.get("default-src") ?? [];
+  if (!scriptSrc.every((v) => v === "'self'" || /^'nonce-[^']+'$/.test(v) || v === "'strict-dynamic'")) out.push(`script-src allows ${scriptSrc.join(" ")}`);
+  for (const n of ["script-src", "script-src-elem", "script-src-attr"]) for (const bad of ["'unsafe-inline'", "'unsafe-eval'"]) if (has(n, bad)) out.push(`${n} has ${bad}`);
+  if (!has("object-src", "'none'")) out.push("object-src 'none' is missing");
+  if (!has("base-uri", "'none'")) out.push("base-uri 'none' is missing");
+  const form = dirs.get("form-action") ?? [];
+  if (!form.includes("'self'") || form.some((v) => v !== "'self'" && v !== o.redirectUri)) out.push(`form-action is ${form.join(" ") || "missing"}`);
+  if (!has("frame-ancestors", "'none'")) out.push("frame-ancestors 'none' is missing");
+  return out;
+}

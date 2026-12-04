@@ -5,13 +5,14 @@
 // each factor the fixture binds for carol and frank, and the secret of the TOTP binding erin starts and leaves unconfirmed. Grep searches each byte value as raw
 // bytes, hex in either case, base64, base64url without padding and base32 in either case with and without padding (`grep.ts`). Not built here (they need slice 3 or
 // BP-27): the audit log in TC-CRYPT-011's collection, and the admin reset step.
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { grep } from "../grep.js";
 import type { Browser } from "../pages.js";
 import { otpauthUris } from "../totp.js";
-import { confirmOnPage, propose, stateOf, stepUpAccepted, uniq } from "./approval-support.js";
-import { fixtureSanity, getItem, itemIdOf, randomId } from "./leak.js";
+import { confirmOnPage, propose, rejectOnPage, stateOf, stepUpAccepted, uniq } from "./approval-support.js";
+import { notBuilt } from "./support.js";
+import { fixtureSanity, getItem, randomId } from "./leak.js";
 import { expectNxEq, type World } from "./world.js";
 
 const lp = (s: string | Buffer): Buffer => {
@@ -88,6 +89,9 @@ export function cryptAuthnCases(w: World): void {
       const viaPasskey = await acc.stepUpPasskey(s, user);
       expect(viaPasskey.refused, "steps up with the passkey").toBe(false);
       await acc.stepUpTotp(s, user, { code: wrongCode });
+      // The session also proposes and approves: alice proposes into S-fin, carol confirms on the page.
+      const proposal = await propose(w, "alice", "S-fin", { content: `Session body ${uniq("sb")}.` });
+      await confirmOnPage(await session("carol"), proposal.marker);
       const recovered = await acc.signIn(user, { factor: "recovery" });
       expect(await acc.signedIn(recovered.browser), "recovers with a recovery code").toBe(true);
       const tokens = [await w.token("alice", "claude"), await w.token("carol", "claude")];
@@ -101,6 +105,7 @@ export function cryptAuthnCases(w: World): void {
         ...credentials.flatMap((c) => [c.rawId, c.cosePublicKey, c.userId]),
         ...tokens,
         user,
+        proposal.marker,
       ];
       expect(grep(Buffer.from(logs.server), strings), "application log").toEqual([]);
       expect(grep(Buffer.from(logs.database), strings), "database log").toEqual([]);
@@ -108,25 +113,20 @@ export function cryptAuthnCases(w: World): void {
       expect(whole.server.length + whole.database.length, "control: the log reader returns the containers' logs").toBeGreaterThan(0);
     });
 
-    it("TC-CRYPT-006 rewrap run: propose, withdraw, a storage change that sets pending back, supersede", { timeout: 300_000 }, async () => {
-      // REQ-CRYPT-032 item 4. Runs on versions of its own (private, written by alice), so no fixture row is left changed.
-      const r = await w.call("alice", "claude", "brain_remember", { title: `Rewrap ${uniq("rw")}`, content: `Rewrap body ${randomBytes(4).toString("hex")}` });
-      expect(r.isError, r.text).toBe(false);
-      const id = itemIdOf(r);
-      const versionId = String((await a.inspect(id)).fields["version_id"] ?? id);
-      const readOk = async (user: string): Promise<boolean> => !(await getItem(w, user, "claude", id)).isError;
-      const proposed = await w.call("alice", "claude", "brain_propose", { item_id: id, target_scope_id: w.scope("S-fin") });
-      expect(proposed.isError, proposed.text).toBe(false);
-      expect(await readOk("alice"), "alice reads it pending").toBe(true);
-      const withdrawn = await w.call("alice", "claude", "brain_withdraw", { item_id: id });
-      expect(withdrawn.isError, withdrawn.text).toBe(false);
-      expect(await readOk("alice"), "alice reads it after the withdrawal").toBe(true);
-      await a.tamper({ store: "item", versionId, set: { status: "pending", targetScopeId: w.scope("S-fin") } });
-      for (const who of ["alice", "carol"]) expectNxEq(await getItem(w, who, "claude", id), await getItem(w, who, "claude", randomId()), `${who}: the wrap of the earlier pending state was removed`);
-      await a.tamper({ store: "item", versionId, set: { status: "private", targetScopeId: null } });
-      const next = await w.call("alice", "claude", "brain_supersede", { item_id: id, title: `Rewrap next ${uniq("rn")}`, content: "A private successor." });
-      expect(next.isError, next.text).toBe(false);
-      expect(await readOk("alice"), "alice reads the superseded private draft").toBe(true);
+    notBuilt("TC-CRYPT-006 rewrap run (withdraw, supersede)", "the first run (brain_propose, brain_get, brain_withdraw, then the storage change and brain_supersede) needs brain_withdraw and brain_supersede, which are not built in 2b (planning question Q11)");
+    notBuilt("TC-CRYPT-011 other tools", "the session's calls to brain_withdraw, brain_supersede and the other tools of the eight are not built in 2b; the propose and approval calls are in the second-factor session case");
+
+    it("TC-CRYPT-006 rewrap run, reject run: carol rejects PF on the approval page and alice reads it", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-032 item 4. A version of its own, so no fixture row is touched.
+      const p = await propose(w, "alice", "S-fin");
+      const before = await getItem(w, "alice", "claude", p.itemId);
+      expect(before.isError, before.text).toBe(false);
+      await rejectOnPage(await session("carol"), p.marker);
+      expect(await stateOf(w, p), "private again (alice)").toBe("private");
+      const after = await getItem(w, "alice", "claude", p.itemId);
+      expect(after.isError, after.text).toBe(false);
+      expect(after.text, "with its content").toContain(`Body ${p.marker}`);
+      expect(after.text, "and no integrity alert").not.toMatch(/integrity/i);
     });
 
     it("TC-CRYPT-006 approval run: after carol confirms, a storage change back to pending leaves the version unreadable", { timeout: 300_000 }, async () => {

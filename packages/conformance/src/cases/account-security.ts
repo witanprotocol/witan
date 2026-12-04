@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { grep } from "../grep.js";
 import { totpAt, base32Encode } from "../totp.js";
 import type { Browser, Pg } from "../pages.js";
-import { propose, queueLists, shape, stateOf, stepUpAccepted, uniq } from "./approval-support.js";
+import { cspViolations, propose, queueLists, shape, stateOf, stepUpAccepted, uniq } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
 import type { World } from "./world.js";
 
@@ -134,7 +134,7 @@ export function accountSecurityCases(w: World): void {
       const noToken = await browser.submit(page, { action: /totp\/start/ }, token === undefined ? {} : { [token]: null });
       expect(noToken.status >= 400 || !/otpauth:/.test(noToken.html), "a POST without the anti-CSRF token starts nothing").toBe(true);
       for (const p of [page, got]) {
-        expect(p.header("content-security-policy") ?? "").toContain("frame-ancestors 'none'");
+        expect(cspViolations(p.header("content-security-policy") ?? ""), "the Content-Security-Policy meets REQ-SEC-078 item 3").toEqual([]);
         expect((p.header("x-frame-options") ?? "").toUpperCase()).toBe("DENY");
       }
       expect((await acc.signIn(user, { factor: "none" })).askedForCode).toBe(false);
