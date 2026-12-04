@@ -52,6 +52,7 @@ describe("lp, info and aad (REQ-CRYPT-121)", () => {
         item_body: { layouts: [1], fields: ["org_id", "version_id", "field", "dek_id"] },
         scope: { layouts: [1], fields: ["org_id", "scope_id", "field", "org_key_version"] },
         signing_key: { layouts: [1], fields: ["org_id", "kid", "alg", "org_key_version"] },
+        person_record: { layouts: [1], fields: ["org_id", "person_handle", "field", "person_key_version"] },
         cursor: { layouts: [1], fields: ["org_id", "person_handle", "agent_id", "query_hash", "day"] },
       }),
     );

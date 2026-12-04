@@ -95,7 +95,7 @@ const personKeyId = (orgKeyVersion: number): string => `person-kw_${orgKeyVersio
 const personKeyAad = (orgId: string, handle: string, version: number, orgKeyVersion: number): Buffer =>
   aad("person_key", { org_id: orgId, person_handle: handle, person_key_version: version, org_key_version: orgKeyVersion });
 
-function unwrapPersonKey(keys: KeyService, rec: PersonKeyRecord): KeyObject {
+export function unwrapPersonKey(keys: KeyService, rec: PersonKeyRecord): KeyObject {
   const raw = open(keys.personKeyWrappingKey(rec.orgKeyVersion), rec.wrapped, personKeyAad(keys.currentOrgId, rec.handle, rec.version, rec.orgKeyVersion), personKeyId(rec.orgKeyVersion));
   return createSecretKey(raw);
 }
@@ -155,7 +155,7 @@ export async function sealVersion(keys: KeyService, ring: KeyringStore, a: SealI
 }
 
 /** Why a permitted version could not be opened. Content-free by construction: a code and nothing else. */
-export type IntegrityReason = CryptoFailure | "missing_data_key" | "missing_person_key" | "unknown_layout" | "row_mismatch" | "bad_body" | "bad_state";
+export type IntegrityReason = CryptoFailure | "bad_person_record" | "missing_data_key" | "missing_person_key" | "unknown_layout" | "row_mismatch" | "bad_body" | "bad_state";
 
 class IntegrityFailure extends Error {
   constructor(readonly reason: IntegrityReason) {
