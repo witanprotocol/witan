@@ -217,7 +217,7 @@ export class KeyService {
   private lastOkMono: number | undefined;
   private nextAttemptMono = 0;
   private retryNotBeforeMono = 0;
-  private lastPickupMs = 0;
+  private hooksFailed = false;
   private readonly readyHooks: Array<() => Promise<void> | void> = [];
 
   constructor(private readonly d: KeyServiceDeps) {}
@@ -309,6 +309,7 @@ export class KeyService {
       await this.pickup();
       return;
     }
+    if (this.hooksFailed) await this.runReadyHooks();
     // Due on the wall clock or on the monotonic one (a wall clock stepped back or standing still must not postpone it), and at once when either age
     // has put the cached key out of its bound: a clock that went back leaves the last unwrap in its future, and a wall clock stepped far ahead leaves
     // it far in the past. After a failed try the next one waits a minute, so an expired key does not hit the provider on every tick.
@@ -316,16 +317,24 @@ export class KeyService {
     if (now >= this.nextAttemptMs || mono >= this.nextAttemptMono || (!this.serving() && mono >= this.retryNotBeforeMono)) await this.refresh();
   }
 
-  /** A request may call this while setup is pending, so a key created by setup is picked up at once. At most once per second. */
-  async maybePickup(): Promise<void> {
-    if (!this.setupPending()) return;
-    const now = this.d.clock.now().getTime();
-    if (now - this.lastPickupMs < 1000) return;
-    await this.pickup();
+  /**
+   * Runs the ready hooks (the signing key is loaded or created in one). A hook that fails is logged, by a fixed text only, and run again by the next
+   * tick, because the key is already adopted by then and nothing else would ever bring the hook back.
+   */
+  private async runReadyHooks(): Promise<void> {
+    this.hooksFailed = false;
+    for (const h of this.readyHooks) {
+      try {
+        await h();
+      } catch {
+        this.hooksFailed = true;
+        this.d.log("a start-up step after the key was unlocked failed; it is retried every 30 seconds");
+        return;
+      }
+    }
   }
 
   private async pickup(): Promise<void> {
-    this.lastPickupMs = this.d.clock.now().getTime();
     let orgId: string | null;
     let rec: OrgKeyRecord | null;
     try {
@@ -338,7 +347,7 @@ export class KeyService {
     try {
       const ev = await checkRecord({ ...this.d, trigger: "pickup" }, rec, orgId);
       this.adopt(ev, orgId);
-      if (ev.kind === "ready") for (const h of this.readyHooks) await h();
+      if (ev.kind === "ready") await this.runReadyHooks();
     } catch (e) {
       if (!(e instanceof StartupRefusal)) return;
       this.d.log(e.message.split("\n")[0] ?? "key check failed");

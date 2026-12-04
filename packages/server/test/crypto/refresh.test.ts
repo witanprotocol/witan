@@ -153,7 +153,7 @@ describe("key refresh", () => {
     expect(ks.setupPending()).toBe(true);
     expect(await health(ks)).toBe(200);
     await setup();
-    await ks.maybePickup();
+    await ks.tick();
     expect(ks.serving()).toBe(true);
     clock.advanceMinutes(15);
     await ks.tick();
@@ -161,6 +161,25 @@ describe("key refresh", () => {
     await ks.tick();
     expect(ks.serving()).toBe(true);
     expect((await events()).filter((e) => e === "unwrap_failed:periodic")).toHaveLength(0);
+  });
+
+  // Rex-4: a ready hook that fails after the pickup adopted the key must not be forgotten (the signer would stay unavailable until a restart).
+  it("a ready hook that fails at pickup is logged, and retried by each tick until it succeeds", async () => {
+    const ks = await unlockKeys(db.cfg, clock, { log });
+    let calls = 0;
+    ks.onReady(() => {
+      calls += 1;
+      if (calls === 1) throw new Error("the signing key could not be loaded");
+    });
+    await setup();
+    await ks.tick(); // the pickup adopts the key and the hook fails
+    expect(ks.serving()).toBe(true);
+    expect(calls).toBe(1);
+    expect(logs.some((l) => /start-up step/.test(l) && !l.includes("could not be loaded"))).toBe(true);
+    await ks.tick(); // retried
+    expect(calls).toBe(2);
+    await ks.tick(); // succeeded: not run again
+    expect(calls).toBe(2);
   });
 
   it("with setup interrupted between its halves no refresh computes a KCV with the keyring's org ID", async () => {
