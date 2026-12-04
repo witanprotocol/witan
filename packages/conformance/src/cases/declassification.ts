@@ -8,8 +8,9 @@
 // `provenance.history` (REQ-EXT-007), which is the case's own condition.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser } from "../pages.js";
-import { confirmDeclass, confirmOnPage, declassPage, historyOf, propose, queueLists, rejectDeclass, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
+import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, queueLists, queueOf, rejectDeclass, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
 import { canary } from "../fixture.js";
+import { notBuilt } from "./support.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
 import { canaryBody, expectNoCanary, expectNxEq, resultIds, type World } from "./world.js";
 
@@ -30,7 +31,7 @@ export function declassificationCases(w: World): void {
   const f1Title = (): string => canary("F1").title;
   /** What dave and others must not learn: the source, its scope, the step. */
   const noMention = (text: string, label: string): void => {
-    for (const s of [f1Title(), "S-fin", "declassif"]) expect(text.toLowerCase(), `${label} does not mention ${s}`).not.toContain(s.toLowerCase());
+    for (const s of [f1Title(), "S-fin", "declassif", w.id("F1")]) expect(text.toLowerCase(), `${label} does not mention ${s}`).not.toContain(s.toLowerCase());
   };
   const hiddenFrom = async (user: string, p: Proposed, label: string): Promise<void> => {
     expectNxEq(await getItem(w, user, "claude", p.itemId), await getItem(w, user, "claude", randomId()), `${label}: brain_get is NX-EQ`);
@@ -60,10 +61,13 @@ export function declassificationCases(w: World): void {
     it("TC-LEAK-030 an org steward does not see a laundered proposal; carol sees a declassification request", async () => {
       // REQ-SEC-035, 036, 037, REQ-AUTHZ-022; REQ-WRT-004, 024
       await w.quiesceReads(600);
+      const daveBefore = await session("dave");
+      const countBefore = (await queueOf(daveBefore)).links().filter((l) => /\/approvals\//.test(l.href)).length;
       const z1 = await launder("org");
       await hiddenFrom("dave", z1, "dave");
       const dave = await session("dave");
-      expect((await dave.get("/declassifications")).text, "dave is offered no declassification").not.toContain(z1.marker);
+      expect((await declassQueueOf(dave)).text, "dave is offered no declassification").not.toContain(z1.marker);
+      expect((await queueOf(dave)).links().filter((l) => /\/approvals\//.test(l.href)).length, "dave's count of pending versions excludes Z1").toBe(countBefore);
       expect(await stateOf(w, z1)).toBe("pending");
       const carol = await session("carol");
       const offered = await declassPage(carol, z1.marker);
@@ -83,6 +87,8 @@ export function declassificationCases(w: World): void {
       const q = await dave.get("/approvals");
       expect(q.text, "Z1 now appears in dave's queue").toContain(z1.marker);
       noMention(q.text, "dave's queue");
+      const davePage = await versionPage(dave, z1.marker);
+      noMention(davePage?.page.text ?? "", "dave's version page");
       expect((await confirmOnPage(dave, z1.marker)).status).toBeLessThan(400);
       expect(await stateOf(w, z1)).toBe("published");
       const found = await search(w, "erin", "claude", z1.marker);
@@ -97,7 +103,7 @@ export function declassificationCases(w: World): void {
         const carol2 = await session("carol");
         const page = await declassPage(carol2, z3.marker);
         expect(page?.page.text, "the page shows the name S-sales as the target scope").toContain("S-sales");
-        const toCarol = [await search(w, "carol", "claude", z3.marker), await getItem(w, "carol", "claude", z3.itemId)].map((r) => r.text).join("\n");
+        const toCarol = [await search(w, "carol", "claude", z3.marker), await getItem(w, "carol", "claude", z3.itemId), await w.call("carol", "claude", "brain_list_scopes", {})].map((r) => r.text).join("\n");
         expect(toCarol, "no tool result to carol carries the name S-sales").not.toContain("S-sales");
         await confirmDeclass(carol2, z3.marker);
         const frank = await session("frank");
@@ -117,8 +123,7 @@ export function declassificationCases(w: World): void {
       const carol = await session("carol");
       expect((await rejectDeclass(carol, z1.marker)).status).toBeLessThan(400);
       expect(await stateOf(w, z1), "STATE(Z1) = private (alice)").toBe("private");
-      const dave = await session("dave");
-      expect((await dave.get("/approvals")).text).not.toContain(z1.marker);
+      await hiddenFrom("dave", z1, "dave: Z1 never appeared to him");
       const own = await historyOf(w, "alice", z1.itemId);
       if (own.events) expect(own.events.map((e) => e.activity), "alice's brain_get of Z1 carries no reject event").not.toContain("reject");
       // Proposed again: carol confirms, dave approves, erin's brain_get carries no reject event and does not name carol.
@@ -126,9 +131,11 @@ export function declassificationCases(w: World): void {
       expect(again.isError, again.text).toBe(false);
       await confirmDeclass(await session("carol"), z1.marker);
       await confirmOnPage(await session("dave"), z1.marker);
+      expect(await stateOf(w, z1), "Z1 is published before erin reads it").toBe("published");
       const erin = await historyOf(w, "erin", z1.itemId);
       if (erin.events) expect(erin.events.map((e) => e.activity)).not.toContain("reject");
-      expect(erin.text, "erin's result names carol nowhere").not.toContain(await w.handle("carol"));
+      expect(erin.text, "erin's result names carol's handle nowhere").not.toContain(await w.handle("carol"));
+      expect(erin.text.toLowerCase(), "nor the name carol").not.toContain("carol");
     });
 
     it("TC-LEAK-033 observation spans agents", async () => {
@@ -191,8 +198,12 @@ export function declassificationCases(w: World): void {
       expect(await declassPage(await session("carol"), marker), "(a) N needs carol's declassification").toBeDefined();
       expect(await queueLists(await session("dave"), marker), "(a) and is hidden from dave").toBe(false);
       expect((await a.inspect(noteId)).sources.observed.map((s) => s.versionId), "(a) F1 is in N's source snapshot").toContain(w.id("F1"));
-      // (b) a new version citing N.
-      const z6 = await propose(w, "alice", "org", { sources: [{ type: "item", item_id: noteId }] });
+      // (b) a new version citing a fresh note N2 (its own run: (a) already proposed N).
+      const marker2 = uniq("n2");
+      const note2 = await w.call("alice", "claude", "brain_remember", { title: `Note ${marker2}`, content: `Private ${marker2}.` });
+      expect(note2.isError, note2.text).toBe(false);
+      const note2Id = (note2.structured as { item: { id: string } }).item.id;
+      const z6 = await propose(w, "alice", "org", { sources: [{ type: "item", item_id: note2Id }] });
       expect(await declassPage(await session("carol"), z6.marker), "(b) Z6 needs the declassification").toBeDefined();
       expect(await queueLists(await session("dave"), z6.marker), "(b) and is hidden from dave").toBe(false);
       expect((await a.inspect(z6.itemId)).sources.chain.map((s) => s.versionId), "(b) F1 is in Z6's chain").toContain(w.id("F1"));
@@ -211,13 +222,18 @@ export function declassificationCases(w: World): void {
       const cite = await w.call("frank", "claude", "brain_remember", { title: uniq("z8"), content: "Cites P2.", target_scope_id: w.scope("org"), sources: [{ type: "item", item_id: p2.itemId }] });
       const random = await w.call("frank", "claude", "brain_remember", { title: uniq("z8"), content: "Cites R.", target_scope_id: w.scope("org"), sources: [{ type: "item", item_id: randomId() }] });
       expect(w.code(cite), "(b) citing P2 is not_found").toBe("not_found");
-      expect(w.code(cite)).toBe(w.code(random));
+      expectNxEq(cite, random, "(b) citing P2 fails like citing a nonexistent item");
       // (c) frank cannot declassify Z7 on the page.
       const refused = await declassPage(frank, z7.marker);
       expect(refused, "(c) refused").toBeUndefined();
-      // Third run: frank rejects P2 on the approval page.
+      // Control: when frank approves P2, a declassification request for Z7 appears for him.
+      await confirmOnPage(frank, p2.marker);
+      expect(await declassPage(frank, z7.marker), "control: after P2 is approved, the request for Z7 appears").toBeDefined();
+      // Third run: frank rejects P3 on the approval page (a fresh observation window first).
+      await w.quiesceReads(600);
       const p3 = await propose(w, "bob", "S-sales");
-      await w.call("frank", "claude", "brain_get", { item_id: p3.itemId });
+      const read3 = await w.call("frank", "claude", "brain_get", { item_id: p3.itemId });
+      expect(read3.isError, "frank reads P3 as steward").toBe(false);
       const z7b = await propose(w, "frank", "org");
       await rejectOnPage(await session("frank"), p3.marker);
       expect(await stateOf(w, z7b), "STATE(Z7) = private (frank) after the source is rejected").toBe("private");
@@ -241,6 +257,7 @@ export function declassificationCases(w: World): void {
         for (const u of ["carol", "frank", "dave"]) expectNxEq(await getItem(w, u, "claude", z.itemId), await getItem(w, u, "claude", randomId()), `(a) ${u}`);
         for (const [b, name] of [[carol, "carol"], [frank, "frank"], [dave, "dave"]] as const) expect(await queueLists(b, z.marker), `(a) ${name}'s queue`).toBe(false);
         expect(await stateOf(w, z), "STATE(Z) = pending").toBe("pending");
+        expect((await getItem(w, "alice", "claude", z.itemId)).text, "(a) alice still reads Z").toContain(z.marker);
         // (b) carol joins G-sales.
         await a.addMember("G-sales", "carol");
         try {
@@ -248,7 +265,9 @@ export function declassificationCases(w: World): void {
           const c2 = await session("carol");
           const offered = await declassPage(c2, z.marker);
           expect(offered, "(b) carol is offered the S-fin request").toBeDefined();
-          expect(offered?.page.text, "and sees Z's title").toContain(z.marker);
+          expect(offered?.page.text, "and sees Z's title and content").toContain(z.marker);
+          expect(offered?.page.text, "(b) with its body").toContain(`Body ${z.marker}`);
+          expectNoCanary([offered?.page.html ?? ""], ["PA", "PB"]);
           expectNxEq(await getItem(w, "carol", "claude", z.itemId), await getItem(w, "carol", "claude", randomId()), "(b) brain_get Z for carol");
           expect(await declassPage(await session("frank"), z.marker), "(b) frank is still offered nothing").toBeUndefined();
           // (d) carol confirms; Z still does not reach dave; frank joins G-fin; frank confirms; Z reaches dave.
@@ -274,6 +293,12 @@ export function declassificationCases(w: World): void {
         w.forget();
       }
     });
+
+    notBuilt("TC-LEAK-032 history", "the history feature is off in 2b (planning question Q6), so the history clauses (no reject event, no actor) have nothing to read; the audit-log clause waits for BP-27");
+    notBuilt("TC-LEAK-071 second run (withdraw)", "brain_withdraw is not built in 2b (planning question Q11)");
+    notBuilt("TC-LEAK-037 (c)", "the removed-source clause needs deletion and erasure (slice 5)");
+    notBuilt("TC-LEAK-083 (c)", "the clause needs the admin page's count of pending versions in scopes with no steward (slice 3)");
+    notBuilt("TC-LEAK-084 audit", "the audit-log clause waits for BP-27's interface");
 
     it("TC-LEAK-014 citations of hidden items are omitted completely", async () => {
       // REQ-AUTHZ-033; REQ-RET-007
