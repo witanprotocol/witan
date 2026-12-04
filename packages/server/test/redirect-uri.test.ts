@@ -209,7 +209,7 @@ describe("item 11: loopback clients through /authorize and /token", () => {
     },
   );
 
-  it("a client with only a non-loopback redirect gets no A3 warning", async () => {
+  it("a pre-registered public client with only a non-loopback redirect gets no A3 warning (it is A4, and says so, Kai I-F1)", async () => {
     await registerClient(db.pool, { clientId: "web", name: "Web", redirectUris: ["https://client.example/cb"] });
     const cookie = await signIn(env.app);
     const consent = await openConsent(env.app, cookie, {
@@ -219,7 +219,8 @@ describe("item 11: loopback clients through /authorize and /token", () => {
       code_challenge_method: "S256",
     });
     expect(consent.res.statusCode).toBe(200);
-    expect(consent.res.body).not.toContain("data-warning");
+    expect(consent.res.body).not.toContain('data-warning="a3"');
+    expect(consent.res.body).toContain('data-warning="a4"');
   });
 
   it("a pre-registered localhost client is A3 too", async () => {
