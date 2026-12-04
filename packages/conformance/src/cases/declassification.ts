@@ -8,7 +8,7 @@
 // `provenance.history` (REQ-EXT-007), which is the case's own condition.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser } from "../pages.js";
-import { confirmDeclass, confirmOnPage, declassPage, historyOf, propose, queueLists, rejectDeclass, rejectOnPage, stateOf, stepUpAccepted, uniq, type Proposed } from "./approval-support.js";
+import { confirmDeclass, confirmOnPage, declassPage, historyOf, propose, queueLists, rejectDeclass, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
 import { canary } from "../fixture.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
 import { canaryBody, expectNoCanary, expectNxEq, resultIds, type World } from "./world.js";
@@ -272,6 +272,114 @@ export function declassificationCases(w: World): void {
       } finally {
         await a.removeMember("G-sales", "alice");
         w.forget();
+      }
+    });
+
+    it("TC-LEAK-014 citations of hidden items are omitted completely", async () => {
+      // REQ-AUTHZ-033; REQ-RET-007
+      await w.quiesceReads(600);
+      await getItem(w, "alice", "claude", w.id("F1"));
+      const org2 = await propose(w, "alice", "org", { sources: [{ type: "item", item_id: w.id("F1") }] });
+      await confirmDeclass(await session("carol"), org2.marker);
+      await confirmOnPage(await session("dave"), org2.marker);
+      const ext = { extensions: { "dev.witanprotocol/witan": { revision: "0.1" } } };
+      for (const caps of [{}, ext]) {
+        const token = await w.token("bob", "claude");
+        const got = await w.callWith(token, "brain_get", { item_id: org2.itemId }, {}, caps);
+        const found = await w.callWith(token, "brain_search", { query: org2.marker }, {}, caps);
+        expect(got.isError, got.text).toBe(false);
+        expect(got.text, "ORG2 is returned").toContain(org2.marker);
+        for (const r of [got, found]) {
+          expect(r.text, "no F1 ID").not.toContain(w.id("F1"));
+          expectNoCanary([r.text], ["F1"]);
+          expect(r.text, "no placeholder or redaction marker").not.toMatch(/redacted|hidden source|\[source\]/i);
+        }
+      }
+      const alice = await w.call("alice", "claude", "brain_get", { item_id: org2.itemId });
+      expect(alice.text, "in ctx(alice, claude) the F1 source is listed").toContain(w.id("F1"));
+    });
+
+    it("TC-LEAK-074 (steward part) a search returns published versions only; the steward's brain_get still returns the pending one", async () => {
+      // REQ-AUTHZ-020; REQ-RET-003; REQ-WRT-004
+      expect(resultIds(await search(w, "carol", "claude", canaryBody("PF"))), "carol's search does not return PF").not.toContain(w.id("PF"));
+      const got = await getItem(w, "carol", "claude", w.id("PF"));
+      expect(got.isError, "but brain_get does").toBe(false);
+    });
+
+    it("TC-LEAK-082 (a), (b) reading a version on the approval page is an observed read, and a read log fault shows no content", async () => {
+      // REQ-SEC-070 item 5, 035, 036, 037, 052, 059, REQ-AUTHZ-022; REQ-WRT-021, 024, 037
+      await w.quiesceReads(600);
+      const pf = await propose(w, "alice", "S-fin");
+      const carol = await session("carol");
+      const open = await versionPage(carol, pf.marker);
+      expect(open?.page.text, "(a) carol views PF with its title and content").toContain(pf.marker);
+      const z8 = await w.call("carol", "claude", "brain_remember", { title: `Z8 ${uniq("z")}`, content: "A summary.", target_scope_id: w.scope("org") });
+      expect(z8.isError, z8.text).toBe(false);
+      const z8Id = (z8.structured as { item: { id: string } }).item.id;
+      const snap = await a.inspect(z8Id);
+      const seen = snap.sources.observed.find((s) => s.versionId === pf.versionId || s.versionId === pf.itemId);
+      expect(seen, "(a) PF is in Z8's observed sources").toBeDefined();
+      expect(seen?.recordedScopeId, "with recorded scope S-fin").toBe(w.scope("S-fin"));
+      expectNxEq(await getItem(w, "dave", "claude", z8Id), await getItem(w, "dave", "claude", randomId()), "(a) Z8 is hidden from dave");
+      // (b) the read log cannot be written: no page shows a version's title or content.
+      const pf2 = await propose(w, "alice", "S-fin");
+      await a.fault({ target: "read_log_write", mode: "error" });
+      try {
+        const queue = await carol.get("/approvals");
+        const bodies = [queue.html];
+        const link = queue.links().find((l) => l.text.includes(pf2.marker) || l.href.includes(pf2.marker));
+        if (link) bodies.push((await carol.get(new URL(link.href, queue.url))).html);
+        for (const b of bodies) {
+          expect(b, "(b) no page response carries the title of a version").not.toContain(pf2.marker);
+          expect(b).not.toContain(canary("PF").body);
+        }
+      } finally {
+        await a.clearFaults();
+      }
+    });
+
+    it("TC-LEAK-084 a source steward's declassification read is an observed read, and a rejected source returns the derived version to private", async () => {
+      // REQ-SEC-070 item 5, 052, 051, 036, 037; REQ-WRT-037
+      for (const run of [1, 2] as const) {
+        await a.addMember("G-sales", "alice");
+        await a.addMember("G-sales", "carol");
+        try {
+          w.forget();
+          await w.quiesceReads(600);
+          await getItem(w, "alice", "claude", w.id("F1"));
+          await getItem(w, "alice", "claude", w.id("SA1"));
+          const z = await propose(w, "alice", "org");
+          const carol = await session("carol");
+          const view = await declassPage(carol, z.marker);
+          expect(view?.page.text, `run ${run}: carol views Z`).toContain(z.marker);
+          const y = await w.call("carol", "claude", "brain_remember", { title: `Y ${uniq("y")}`, content: "A summary.", target_scope_id: w.scope("S-fin") });
+          expect(y.isError, y.text).toBe(false);
+          const yId = (y.structured as { item: { id: string } }).item.id;
+          const observed = (await a.inspect(yId)).sources.observed.find((s) => s.versionId === z.versionId || s.versionId === z.itemId);
+          expect(observed?.recordedScopeId, `run ${run}: Z is in Y's observed sources with recorded scope org`).toBe(w.scope("org"));
+          expect(await stateOf(w, { ...z, itemId: yId, versionId: yId }), "Y is pending").toBe("pending");
+          expectNxEq(await getItem(w, "hana", "claude", yId), await getItem(w, "hana", "claude", randomId()), `run ${run}: Y is NX-EQ for hana`);
+          await a.addMember("G-fin", "frank");
+          try {
+            w.forget();
+            await confirmDeclass(await session("carol"), z.marker);
+            await confirmDeclass(await session("frank"), z.marker);
+            const dave = await session("dave");
+            if (run === 1) {
+              await confirmOnPage(dave, z.marker);
+              expect(await stateOf(w, { ...z, itemId: yId, versionId: yId }), "run 1: Y stays pending").toBe("pending");
+            } else {
+              await rejectOnPage(dave, z.marker);
+              expect(await stateOf(w, { ...z, itemId: yId, versionId: yId }), "run 2: STATE(Y) = private (carol)").toBe("private");
+            }
+          } finally {
+            await a.removeMember("G-fin", "frank");
+          }
+        } finally {
+          await a.removeMember("G-sales", "carol");
+          await a.removeMember("G-sales", "alice");
+          w.forget();
+        }
       }
     });
   });

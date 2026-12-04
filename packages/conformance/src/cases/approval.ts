@@ -341,5 +341,14 @@ export function approvalCases(w: World): void {
       }
       expect(await finOf(w15), "(b) a list does not confirm W15").toBe("pending");
     });
+
+    it("TC-POIS-002 (writer, queue) proposals are not visible in the target scope; the steward sees it in her queue", async () => {
+      // REQ-SEC-024
+      const p = await propose(w, "alice", "S-fin");
+      expect(await finOf(p), "STATE(W2) = pending").toBe("pending");
+      const found = await w.call("hana", "claude", "brain_search", { query: p.marker });
+      expect(found.text, "hana cannot find it").not.toContain(p.marker);
+      expect((await (await session("carol")).get("/approvals")).text, "carol sees it in her queue").toContain(p.marker);
+    });
   });
 }
