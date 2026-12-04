@@ -6,12 +6,16 @@
 # configuration change (TC-AUTH-033). Reads its settings from the environment set by scripts/conformance-run.sh.
 set -euo pipefail
 : "${D3_NAME:?}" "${IMG:?}" "${D3_NET:?}" "${PORT:?}" "${ALIAS_NAME:?}" "${PRIVATE_NAME:?}" "${PEER_NAME:?}" "${PEER_IP:?}"
-: "${HARNESS_HOST:?}" "${HARNESS_DIR:?}" "${HOOK_TOKEN:?}" "${PUBNET:?}"
+: "${HARNESS_HOST:?}" "${HARNESS_DIR:?}" "${HOOK_TOKEN:?}" "${PUBNET:?}" "${D3_KEY_DIR:?}" "${D3_KEYRING_URL:?}"
 docker rm -f "$D3_NAME" >/dev/null 2>&1 || true
 docker run -d --name "$D3_NAME" --network "$D3_NET" -p "$PORT:3000" \
   -e DATABASE_URL=postgres://witan:conf@db:5432/witan \
   -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" \
   -e WITAN_ENV=test \
+  -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" \
+  -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
+  -v "$D3_KEY_DIR:/run/secrets:ro" \
+  -e WITAN_KEYRING_DATABASE_URL="$D3_KEYRING_URL" \
   --add-host "host.docker.internal:host-gateway" \
   --add-host "$ALIAS_NAME:host-gateway" \
   --add-host "$PRIVATE_NAME:10.255.255.1" \

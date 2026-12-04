@@ -16,11 +16,10 @@ export function notBuiltCases(): void {
   });
   describe("TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent", () => {
     notBuilt("TC-AUTH-032", "agent reset on registration change (REQ-PRIN-022)");
+    notBuilt("TC-AUTH-032 fifth run", "the harness has no agent-registry fixture for runs 1 to 4 that run 5 builds on, and run 5 reads the admin page, which is not built (slice 3); the consent page warning for another port is covered by TC-AUTH-016 P1");
+    notBuilt("TC-AUTH-032 sixth run", "the harness listener always has a port, so claude's document cannot be served from an HTTPS URL with no port (the spec requires this run reported as skipped then, never as passed); it also builds on runs 1 to 4, which are not built");
   });
   describe("TC-AUTH-035 signing-key rotation and compromise", () => {
     notBuilt("TC-AUTH-035", "signing-key rotation and revocation actions (REQ-SEC-067)");
-  });
-  describe("REQ-SEC-068 test-only components", () => {
-    notBuilt("REQ-SEC-068 key lifecycle log", "the key lifecycle log (REQ-CRYPT-072); the hook writes to the test-only table test_key_log (decision #106)");
   });
 }

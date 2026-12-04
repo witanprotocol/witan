@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { publishedSchemas, TOOL_NAMES } from "../../src/tools/schemas.js";
+import { startToolEnv, type Http, type ToolEnv } from "../helpers/tools.js";
+
+describe("the MCP surface (REQ-TOOL-001 to 005, 013; REQ-EXT-002, 003)", () => {
+  let e: ToolEnv;
+  let h: Http;
+  beforeAll(async () => {
+    e = await startToolEnv();
+    h = await e.http();
+  });
+  afterAll(async () => {
+    await e.stop();
+  });
+  beforeEach(async () => {
+    await e.reset();
+  });
+
+  const listOf = async (bearer: string) => {
+    const r = await h.rpc("tools/list", {}, bearer);
+    expect(r.status).toBe(200);
+    return r.json().result as { tools: Array<{ name: string; description: string; inputSchema: unknown; outputSchema: unknown; annotations: Record<string, unknown> }> };
+  };
+
+  it("lists the three tools in a fixed order with the published schemas and annotations", async () => {
+    const { tools } = await listOf(h.bearer(e.w.alice));
+    expect(tools.map((t) => t.name)).toEqual([...TOOL_NAMES]);
+    for (const t of tools) {
+      const p = publishedSchemas(t.name as (typeof TOOL_NAMES)[number]);
+      // The root says `type: object` (MCP requires it); the rest is the published document.
+      expect(t.inputSchema).toEqual({ type: "object", ...p.input });
+      expect(t.outputSchema).toEqual({ type: "object", ...p.output });
+      expect(t.description.length).toBeGreaterThan(20);
+    }
+    expect(tools.find((t) => t.name === "brain_search")?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
+    expect(tools.find((t) => t.name === "brain_remember")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+  });
+
+  it("REQ-TOOL-001: the list is the same for every caller, a blocked-from-nothing agent or one with no grants at all", async () => {
+    const a = JSON.stringify(await listOf(h.bearer(e.w.alice, "ag-all")));
+    expect(JSON.stringify(await listOf(h.bearer(e.w.bob, "ag-nopriv")))).toBe(a);
+    expect(JSON.stringify(await listOf(h.bearer(e.w.carol, "ag-nowrite")))).toBe(a);
+  });
+
+  it("REQ-EXT-002: the extension is advertised on discovery with its revision", async () => {
+    const r = await h.rpc("server/discover", {}, h.bearer(e.w.alice));
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(r.json().result)).toContain("dev.witanprotocol/witan");
+    expect(r.json().result.capabilities.extensions["dev.witanprotocol/witan"]).toEqual({ revision: "0.1", features: { history: false } });
+  });
+
+  it("REQ-TOOL-004: remember then get over HTTP gives structuredContent and a text block with the same JSON; the response is never cached", async () => {
+    const bearer = h.bearer(e.w.alice);
+    const made = await h.call("brain_remember", { title: "Over HTTP", content: "through the wire" }, bearer);
+    expect(made.status).toBe(200);
+    expect(made.headers["cache-control"]).toBe("private, no-store");
+    expect(made.result.isError).toBeUndefined();
+    const id = made.result.structuredContent.item.id as string;
+    expect(JSON.parse(made.result.content[0].text)).toEqual(made.result.structuredContent);
+    const got = await h.call("brain_get", { item_id: id }, bearer);
+    expect(got.result.structuredContent.item).toMatchObject({ id, title: "Over HTTP", content: "through the wire" });
+    const found = await h.call("brain_search", { query: "wire" }, bearer);
+    expect(found.result.structuredContent.results.map((r: { id: string }) => r.id)).toEqual([id]);
+  });
+
+  it("REQ-TOOL-005, 006, 008: an error is an isError result with the fixed shape; invalid input and not found name nothing of the call", async () => {
+    const bearer = h.bearer(e.w.bob);
+    const bad = await h.call("brain_get", { item_id: "iv_1", canary_property_7: "canary_value_7" }, bearer);
+    expect(bad.status).toBe(200);
+    expect(bad.result.isError).toBe(true);
+    expect(bad.result.structuredContent).toEqual({ error: { code: "invalid_input", message: "The arguments do not match the input schema of this tool." } });
+    expect(bad.raw).not.toContain("canary");
+    const missing = await h.call("brain_get", { item_id: "iv_00000000000000000000000000" }, bearer);
+    expect(missing.result.isError).toBe(true);
+    expect(missing.result.structuredContent.error.code).toBe("not_found");
+    expect(missing.raw).not.toContain("iv_00000000000000000000000000");
+    const wrongType = await h.call("brain_search", { query: 5 }, bearer);
+    expect(wrongType.result.structuredContent.error.code).toBe("invalid_input");
+  });
+
+  it("REQ-TOOL-013: no token, a token that does not verify, and a blocked agent are HTTP 401 with a challenge, and run no tool", async () => {
+    const none = await h.rpc("tools/call", { name: "brain_remember", arguments: { title: "t", content: "c" } });
+    expect(none.status).toBe(401);
+    const unknown = await h.rpc("tools/call", { name: "brain_remember", arguments: { title: "t", content: "c" } }, "not-a-token");
+    expect(unknown.status).toBe(401);
+    const blocked = await h.call("brain_remember", { title: "t", content: "c" }, h.bearer(e.w.alice, "ag-blocked"));
+    expect(blocked.status).toBe(401);
+    expect(String((await h.rpc("tools/call", { name: "brain_remember", arguments: { title: "t", content: "c" } }, h.bearer(e.w.alice, "ag-blocked"))).headers["www-authenticate"])).toContain("Bearer");
+    expect((await e.k.db.pool.query("select 1 from item_versions")).rowCount).toBe(0);
+  });
+
+  it("a person who is blocked on the directory is turned away before any tool runs", async () => {
+    const blocked = await h.call("brain_get", { item_id: "iv_00000000000000000000000000" }, h.bearer(e.w.alice, "ag-blocked"));
+    expect(blocked.status).toBe(401);
+    expect(blocked.raw).not.toContain("not_found");
+  });
+
+  it("an unknown tool is the SDK's own protocol error, not a tool result", async () => {
+    const r = await h.rpc("tools/call", { name: "brain_delete", arguments: {} }, h.bearer(e.w.alice));
+    expect(JSON.stringify(r.json())).toMatch(/error/);
+    expect(r.json().result?.structuredContent).toBeUndefined();
+  });
+});

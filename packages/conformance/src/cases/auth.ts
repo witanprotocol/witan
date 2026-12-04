@@ -7,7 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, type ServerAdapter } from "../adapter.js";
 import { FIXTURE_DIRECTORY, type DirectoryFixture } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
-import { decode, makeEnv, MINUTES, NOW, notBuilt, type Claims } from "./support.js";
+import { decode, makeEnv, MINUTES, NOW, type Claims } from "./support.js";
 import { cimdCases } from "./cimd.js";
 import { notBuiltCases } from "./notbuilt.js";
 import { oauthCases } from "./oauth.js";
@@ -53,6 +53,26 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
     oauthCases(env, () => reseed());
     notBuiltCases();
 
+    describe("REQ-SEC-068 test-only components", () => {
+      it("REQ-SEC-068 key lifecycle log", async () => {
+        // REQ-CRYPT-072: every use of the signing hook is one content-free row {id, at, event, key_id, trigger, reason, count}.
+        type Row = { id: unknown; event: string; reason?: string; key_id?: string | null };
+        const rows = async (): Promise<Row[]> => (await get().keyLog()) as Row[];
+        const t = await get().signIn("alice", DEFAULT_CLIENT);
+        const { header, claims } = decode(t.access_token);
+        const before = await rows();
+        const signed = await get().signToken(header, claims);
+        const after = await rows();
+        expect(after.length, "one row for one use").toBe(before.length + 1);
+        const row = after.find((r) => !before.some((b) => b.id === r.id)) as Row;
+        expect(row.event).toBe("signing_hook_use");
+        expect(row.reason).toBe("signed");
+        const text = JSON.stringify(row);
+        for (const secret of [signed, t.access_token, String(claims["sub"]), String(claims["org"])]) expect(text, "the row holds no token, subject or claim value").not.toContain(secret);
+        expect((await rows()).length, "reading the log adds no row").toBe(after.length);
+      });
+    });
+
     it("TC-AUTH-001 no token", async () => {
       // REQ-SEC-001
       const res = await callMcp();
@@ -71,8 +91,6 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       expect(res.status).toBe(401);
       expect(await res.text()).not.toContain("tools");
     });
-
-    notBuilt("TC-AUTH-006", "items and brain_get (REQ-SEC-014): a slice-1 server has no item or tool whose result could show the removal");
 
     it("TC-AUTH-012 refresh token rotation and reuse detection", async () => {
       // REQ-SEC-015
@@ -147,6 +165,5 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       expect(html).not.toMatch(/<input(?![^>]*type="hidden")[^>]*name="scope"/i);
     });
 
-    notBuilt("TC-AUTH-025", "tools (REQ-TOOL-010): a slice-1 server lists zero tools, so there is no tool to call");
   });
 }

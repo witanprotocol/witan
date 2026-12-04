@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The tool test environment (Task 7): the search environment plus tool dependencies, a way to call a tool as a person through an agent, and an HTTP
+// app that serves the real /mcp endpoint with a fake token service (the OAuth layer has its own tests).
+import { randomBytes } from "node:crypto";
+import type { FastifyInstance } from "fastify";
+import { createSessions } from "../../src/auth/sessions.js";
+import type { Pdp } from "../../src/authz/pdp.js";
+import type { PersonHandle } from "../../src/directory/types.js";
+import { buildApp } from "../../src/http/app.js";
+import { InvalidToken, type TokenContext, type TokenService } from "../../src/oauth/tokens.js";
+import { ready } from "../../src/search/projection.js";
+import { brainGet } from "../../src/tools/get.js";
+import { brainRemember } from "../../src/tools/remember.js";
+import type { ToolOutcome } from "../../src/tools/result.js";
+import { brainSearch } from "../../src/tools/search.js";
+import type { ToolName } from "../../src/tools/schemas.js";
+import type { ToolDeps } from "../../src/tools/shared.js";
+import { sealScopeName } from "../../src/items/sealing.js";
+import { addAgent, addGrant } from "./authz.js";
+import { startSearchEnv, type SearchEnv } from "./search.js";
+
+export const LABELS = [
+  { name: "Public", rank: 0 },
+  { name: "Confidential", rank: 2 },
+];
+
+const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Promise<ToolOutcome>> = {
+  brain_remember: brainRemember,
+  brain_search: brainSearch,
+  brain_get: brainGet,
+};
+
+export interface Who {
+  person: string;
+  agent?: string;
+  wrapPdp?: (pdp: Pdp) => Pdp;
+}
+
+/** A parsed JSON-RPC body, read by property in tests; the shape is asserted where it matters. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Loose = any;
+
+export interface Http {
+  app: FastifyInstance;
+  /** A bearer string the fake token service maps to this person and agent. */
+  bearer(person: string, agent?: string): string;
+  /** A raw JSON-RPC call on /mcp (2026-07-28). */
+  rpc(method: string, params: Record<string, unknown>, bearer?: string): Promise<{ status: number; headers: Record<string, unknown>; body: string; json: () => Loose }>;
+  /** `tools/call` and the `result` of the response. */
+  call(name: string, args: unknown, bearer: string): Promise<{ status: number; headers: Record<string, unknown>; result: Loose; raw: string }>;
+  close(): Promise<void>;
+}
+
+export interface ToolEnv extends SearchEnv {
+  /** What the server logged (the content-free operator log). */
+  logs: string[];
+  depsFor(wrapPdp?: (pdp: Pdp) => Pdp): ToolDeps;
+  token(person: string, agent?: string): TokenContext;
+  call(tool: ToolName, args: unknown, who: Who): Promise<ToolOutcome>;
+  http(): Promise<Http>;
+  /** Declared item citations of a seeded version, at positions 0, 1, ... */
+  cite(versionId: string, cited: string[]): Promise<void>;
+  /** One `version_sources` row of a seeded version (owner pool). */
+  source(versionId: string, sourceId: string, kind: "declared" | "observed" | "chain", recordedScope: string, via?: string): Promise<void>;
+  /** Empties the item store, the projection and the read log, and marks the projection ready. */
+  reset(): Promise<void>;
+}
+
+const META = {
+  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+  "io.modelcontextprotocol/clientInfo": { name: "t", version: "0" },
+  "io.modelcontextprotocol/clientCapabilities": {},
+};
+
+export async function startToolEnv(): Promise<ToolEnv> {
+  const e = await startSearchEnv();
+  await addAgent(e.k.db.pool, e.w.orgId, "ag-blocked", "blocked");
+  const pool = e.k.db.pool;
+  // Names of the group and org scopes, sealed as setup and the admin page seal them (REQ-CRYPT-124).
+  for (const [id, name] of [[e.w.scopes.fin, "Finance"], [e.w.scopes.other, "People"], [e.w.scopes.org, "Acme"]] as const) {
+    await pool.query("update scopes set sealed_name = $2 where id = $1", [id, sealScopeName(e.k.keys, id, name)]);
+  }
+  // `ag-wonly` may write privately and propose, but may not read `private`; `ag-nopropose` may not propose to Finance; `ag-nowrite` may not write privately.
+  await addAgent(pool, e.w.orgId, "ag-wonly", "approved");
+  for (const selector of ["groups", "org", "private"] as const) await addGrant(pool, "ag-wonly", { selector, actions: ["write_private", "propose"], effect: "allow" });
+  for (const selector of ["groups", "org"] as const) await addGrant(pool, "ag-wonly", { selector, actions: ["read"], effect: "allow" });
+  await addGrant(pool, "ag-wonly", { selector: "private", actions: ["read"], effect: "deny" });
+  await addAgent(pool, e.w.orgId, "ag-nopropose", "approved");
+  for (const selector of ["groups", "org", "private"] as const) await addGrant(pool, "ag-nopropose", { selector, actions: ["read", "write_private", "propose"], effect: "allow" });
+  await addGrant(pool, "ag-nopropose", { selector: "scope", scopeId: e.w.scopes.fin, actions: ["propose"], effect: "deny" });
+  await addAgent(pool, e.w.orgId, "ag-nowrite", "approved");
+  for (const selector of ["groups", "org", "private"] as const) await addGrant(pool, "ag-nowrite", { selector, actions: ["read", "propose"], effect: "allow" });
+  await addGrant(pool, "ag-nowrite", { selector: "private", actions: ["write_private"], effect: "deny" });
+  const logs: string[] = [];
+  const token = (person: string, agent = "ag-all"): TokenContext => ({ handle: person as PersonHandle, clientId: agent, sessionId: "sess-1", orgId: e.w.orgId, tokenId: `jti-${agent}` });
+  const depsFor = (wrapPdp?: (pdp: Pdp) => Pdp): ToolDeps => ({
+    context: {
+      pool: e.k.db.app,
+      directory: e.w.directory,
+      keys: e.k.keys,
+      clock: e.k.clock,
+      // The projection check reads the readiness row only: the real `healthy()` would start a background rebuild in the middle of a test.
+      health: { embedder: () => e.embedder.healthy(), projection: () => ready(e.k.db.app, e.embedder.modelId) },
+      ...(wrapPdp ? { wrapPdp } : {}),
+    },
+    keys: e.k.keys,
+    ring: e.ring,
+    clock: e.k.clock,
+    embedder: e.embedder,
+    labels: LABELS,
+    alarm: (a) => e.alarms.push(a),
+    log: (m) => logs.push(m),
+  });
+
+  const apps: FastifyInstance[] = [];
+  const env: ToolEnv = {
+    ...e,
+    logs,
+    depsFor,
+    token,
+    call: (tool, args, who) => RUN[tool](depsFor(who.wrapPdp), token(who.person, who.agent), args),
+    async http() {
+      const table = new Map<string, TokenContext>();
+      const tokens: TokenService = {
+        warm: async () => undefined,
+        issueAccessToken: async () => "unused",
+        publicJwks: async () => ({ keys: [] }),
+        verifyAccessToken: async (t) => {
+          const c = table.get(t);
+          if (!c) throw new InvalidToken("unknown");
+          return c;
+        },
+      };
+      const app = buildApp({ cfg: e.k.db.cfg, pool: e.k.db.app, directory: e.w.directory, sessions: createSessions(e.k.db.app, e.k.clock), clock: e.k.clock, tokens, tools: depsFor(), log: (m) => logs.push(m) });
+      apps.push(app);
+      await app.ready();
+      const rpc: Http["rpc"] = async (method, params, bearer) => {
+        const res = await app.inject({
+          method: "POST",
+          url: "/mcp",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-protocol-version": "2026-07-28",
+            "mcp-method": method,
+            ...(method === "tools/call" && typeof params["name"] === "string" ? { "mcp-name": params["name"] } : {}),
+            ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+          },
+          payload: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: META } }),
+        });
+        return { status: res.statusCode, headers: res.headers as Record<string, unknown>, body: res.body, json: () => res.json() };
+      };
+      return {
+        app,
+        bearer(person, agent) {
+          const b = randomBytes(12).toString("hex");
+          table.set(b, token(person, agent));
+          return b;
+        },
+        rpc,
+        async call(name, args, bearer) {
+          const r = await rpc("tools/call", { name, arguments: args }, bearer);
+          return { status: r.status, headers: r.headers, result: r.status === 200 ? (r.json().result ?? r.json().error) : undefined, raw: r.body };
+        },
+        close: async () => undefined,
+      };
+    },
+    async cite(versionId, cited) {
+      for (const [position, c] of cited.entries()) await pool.query("insert into version_citations (version_id, position, kind, cited_version_id) values ($1, $2, 'item', $3)", [versionId, position, c]);
+    },
+    async source(versionId, sourceId, kind, recordedScope, via) {
+      await pool.query("insert into version_sources (version_id, source_version_id, recorded_scope_id, via_version_id, kind) values ($1, $2, $3, $4, $5)", [versionId, sourceId, recordedScope, via ?? null, kind]);
+    },
+    async reset() {
+      // `version_events` is append-only by trigger; a test database is emptied with the triggers off (the owner connection is a superuser).
+      const c = await pool.connect();
+      try {
+        await c.query("begin");
+        await c.query("set local session_replication_role = replica");
+        await c.query("truncate search.entries, item_versions cascade");
+        await c.query("truncate readlog.entries");
+        await c.query("truncate integrity_alerts");
+        await c.query("commit");
+      } finally {
+        c.release();
+      }
+      e.alarms.length = 0;
+      logs.length = 0;
+      await e.markReady();
+    },
+    async stop() {
+      for (const a of apps) await a.close().catch(() => undefined);
+      await e.stop();
+    },
+  };
+  return env;
+}

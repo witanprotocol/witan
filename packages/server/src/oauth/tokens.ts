@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { createHash, randomUUID } from "node:crypto";
-import { SignJWT, decodeProtectedHeader, exportJWK, generateKeyPair, importJWK, jwtVerify, type JWK, type CryptoKey } from "jose";
+import { decodeProtectedHeader, jwtVerify, type JWK } from "jose";
 import type { Pool } from "pg";
 import type { Clock } from "../clock.js";
 import { MAX_ACCESS_TOKEN_TTL_SECONDS, type Config } from "../config.js";
 import type { PersonHandle } from "../directory/types.js";
 import { getOrgId } from "../directory/org.js";
+import type { Signer } from "./signer.js";
 
 /** Milestone 1 serves one organisation. */
 export const OAUTH_SCOPE = "witan";
@@ -39,84 +40,43 @@ export interface TokenService {
 /** JOSE header parameters that carry or name a verification key. A token with any of them is refused (REQ-SEC-001). */
 const FORBIDDEN_HEADER_PARAMS = ["jwk", "jku", "x5u", "x5c"] as const;
 
-interface Keys {
-  signKid: string;
-  signKey: CryptoKey;
-  verify: Map<string, CryptoKey>;
-  /** Public EC parameters only, whitelisted so private material can never reach the published set. */
-  published: JWK[];
-}
-
 const SID = /^[A-Za-z0-9_-]{43}$/;
 const sha256 = (v: string): string => createHash("sha256").update(v).digest("hex");
 
-export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock }): TokenService {
-  const { cfg, pool, clock } = deps;
+export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock; signer: Signer }): TokenService {
+  const { cfg, pool, clock, signer } = deps;
   const issuer = issuerOf(cfg);
   const audience = resourceOf(cfg);
-  let keys: Promise<Keys> | undefined;
-
-  async function loadKeys(): Promise<Keys> {
-    const read = () =>
-      pool.query<{ kid: string; public_jwk: JWK; private_jwk: JWK }>(
-        "select kid, public_jwk, private_jwk from oauth_signing_keys order by created_at, kid",
-      );
-    let { rows } = await read();
-    if (rows.length === 0) {
-      const { publicKey, privateKey } = await generateKeyPair("ES256", { extractable: true });
-      const kid = randomUUID();
-      await pool.query(
-        "insert into oauth_signing_keys (kid, public_jwk, private_jwk) values ($1, $2, $3) on conflict do nothing",
-        [kid, await exportJWK(publicKey), await exportJWK(privateKey)],
-      );
-      rows = (await read()).rows;
-    }
-    const verify = new Map<string, CryptoKey>();
-    for (const r of rows) verify.set(r.kid, (await importJWK({ ...r.public_jwk, alg: "ES256" }, "ES256")) as CryptoKey);
-    const published = rows.map((r) => ({ kty: r.public_jwk.kty, crv: r.public_jwk.crv, x: r.public_jwk.x, y: r.public_jwk.y, kid: r.kid, alg: "ES256", use: "sig" }));
-    const last = rows[rows.length - 1];
-    if (!last) throw new Error("no signing key");
-    return {
-      signKid: last.kid,
-      signKey: (await importJWK({ ...last.private_jwk, alg: "ES256" }, "ES256")) as CryptoKey,
-      verify,
-      published,
-    };
-  }
-
-  const getKeys = (): Promise<Keys> => {
-    keys ??= loadKeys().catch((e: unknown) => {
-      keys = undefined;
-      throw e;
-    });
-    return keys;
-  };
 
   return {
     async warm() {
-      await getKeys();
+      signer.currentKid(); // throws until the keys are unlocked and the signing key exists
     },
 
     async issueAccessToken(ctx) {
-      const k = await getKeys();
       const iat = Math.floor(clock.now().getTime() / 1000);
-      return new SignJWT({ client_id: ctx.clientId, org: ctx.orgId, sid: ctx.sid, scope: OAUTH_SCOPE })
-        .setProtectedHeader({ alg: "ES256", kid: k.signKid, typ: "at+jwt" })
-        .setIssuer(issuer)
-        .setAudience(audience)
-        .setSubject(ctx.handle)
-        .setJti(randomUUID())
-        .setIssuedAt(iat)
-        .setExpirationTime(iat + cfg.accessTokenTtlSeconds)
-        .sign(k.signKey);
+      return signer.sign(
+        {},
+        {
+          client_id: ctx.clientId,
+          org: ctx.orgId,
+          sid: ctx.sid,
+          scope: OAUTH_SCOPE,
+          iss: issuer,
+          aud: audience,
+          sub: ctx.handle,
+          jti: randomUUID(),
+          iat,
+          exp: iat + cfg.accessTokenTtlSeconds,
+        },
+      );
     },
 
     async publicJwks() {
-      return { keys: (await getKeys()).published };
+      return { keys: signer.publicJwks() };
     },
 
     async verifyAccessToken(token) {
-      const k = await getKeys();
       let claims;
       try {
         // Refused before any key is chosen, even if the signature would verify; nothing the header names is fetched.
@@ -125,7 +85,7 @@ export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock
         const res = await jwtVerify(
           token,
           (header) => {
-            const key = header.kid ? k.verify.get(header.kid) : undefined;
+            const key = header.kid ? signer.verificationKey(header.kid) : undefined;
             if (!key) throw new InvalidToken("unknown key");
             return key;
           },

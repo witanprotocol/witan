@@ -49,6 +49,8 @@ export interface Verdict {
   badRecords: string[];
   missingCases: string[];
   unlistedCases: string[];
+  /** Ids that had to run exactly once (a case that runs on one deployment only) and did not. */
+  notOnce: string[];
   duplicateIds: string[];
   unlistedSkips: string[];
   staleSkips: string[];
@@ -118,12 +120,14 @@ export interface EvaluateInput {
   recordedText: string | undefined;
   /** cases.txt: the full name of every case, one per line. */
   casesText: string;
+  /** Case ids (the `TC-...-nnn` word in a full name) that must each match exactly one case, and that case must pass. */
+  exactlyOnce?: string[];
 }
 
 /** The whole gate over raw inputs. A missing or unreadable input is a failed run, never an empty pass. */
 export function evaluate(i: EvaluateInput): Verdict {
   const v: Verdict = {
-    unexpectedFailures: [], notRecorded: [], notListed: [], badRecords: [], missingCases: [], unlistedCases: [], duplicateIds: [], unlistedSkips: [], staleSkips: [], duplicates: [],
+    unexpectedFailures: [], notRecorded: [], notListed: [], badRecords: [], missingCases: [], unlistedCases: [], notOnce: [], duplicateIds: [], unlistedSkips: [], staleSkips: [], duplicates: [],
     fileErrors: [], runErrors: [], outstanding: [], total: 0, ok: false,
   };
   let parsed: Parsed | undefined;
@@ -155,6 +159,11 @@ export function evaluate(i: EvaluateInput): Verdict {
   const manifest = new Set(i.casesText.split("\n").map((l) => l.trimEnd()).filter((l) => l !== "" && !l.startsWith("#")));
   for (const n of manifest) if (!seen.has(n)) v.missingCases.push(n);
   for (const n of seen) if (!manifest.has(n)) v.unlistedCases.push(n);
+  // A case id that must run exactly once, and pass (TC-LEAK-012, 013, 076, 077 run on D5 only; no other file may run or skip them).
+  for (const id of i.exactlyOnce ?? []) {
+    const hits = results.filter((r) => r.fullName.split(" ").includes(id));
+    if (hits.length !== 1 || hits[0]?.status !== "passed") v.notOnce.push(`${id}: ${String(hits.length)} case(s), statuses ${hits.map((h) => h.status).join(",") || "none"}`);
+  }
 
   const expected = parseNotBuilt(i.expectedText);
   v.badRecords.push(...expected.bad);
@@ -212,7 +221,7 @@ export function evaluate(i: EvaluateInput): Verdict {
     const hit = i.stderrText.split("\n").find((l) => !ALLOWED_STDERR.some((a) => a.test(l)));
     if (hit !== undefined) v.runErrors.push(`vitest wrote to stderr: ${hit.trim()}`);
   }
-  v.ok = v.total > 0 && ![v.unexpectedFailures, v.notRecorded, v.notListed, v.badRecords, v.missingCases, v.unlistedCases, v.duplicateIds, v.unlistedSkips, v.staleSkips, v.duplicates, v.fileErrors, v.runErrors].some((x) => x.length);
+  v.ok = v.total > 0 && ![v.unexpectedFailures, v.notRecorded, v.notListed, v.badRecords, v.missingCases, v.unlistedCases, v.notOnce, v.duplicateIds, v.unlistedSkips, v.staleSkips, v.duplicates, v.fileErrors, v.runErrors].some((x) => x.length);
   return v;
 }
 
@@ -225,6 +234,7 @@ export function report(v: Verdict): string {
   list("malformed or misplaced not-built record (bad id, or recorded by a test other than the listed one)", v.badRecords);
   list("listed in cases.txt but not collected (a case disappeared)", v.missingCases);
   list("collected but not listed in cases.txt (add it, or it is a new case nobody reviewed)", v.unlistedCases);
+  list("must run exactly once and pass (a case that runs on one deployment only)", v.notOnce);
   list("recorded by more than one case", v.duplicateIds);
   list("SKIPPED and not in known-skips.txt (a skip needs a spec sentence or ruling)", v.unlistedSkips);
   list("listed in known-skips.txt but did not skip or was not run", v.staleSkips);
@@ -245,6 +255,8 @@ export interface RunGateOptions {
   expectedFile: string;
   skipsFile: string;
   casesFile: string;
+  /** See EvaluateInput.exactlyOnce. */
+  exactlyOnce?: string[];
   quiet?: boolean;
   timeoutMs?: number;
 }
@@ -279,7 +291,7 @@ export async function runGate(o: RunGateOptions): Promise<{ verdict: Verdict; ex
         timedOut = true;
         child.kill("SIGTERM");
         setTimeout(() => child.kill("SIGKILL"), 5000).unref();
-      }, o.timeoutMs ?? 30 * 60_000);
+      }, o.timeoutMs ?? 60 * 60_000);
       const forward = (sig: NodeJS.Signals) => () => void child.kill(sig);
       const onInt = forward("SIGINT");
       const onTerm = forward("SIGTERM");
@@ -310,6 +322,7 @@ export async function runGate(o: RunGateOptions): Promise<{ verdict: Verdict; ex
       expectedText: readFileSync(o.expectedFile, "utf8"),
       skipsText: readFileSync(o.skipsFile, "utf8"),
       casesText: readFileSync(o.casesFile, "utf8"),
+      ...(o.exactlyOnce ? { exactlyOnce: o.exactlyOnce } : {}),
     });
     let names: string[] = [];
     try {
@@ -331,6 +344,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     expectedFile: join(cwd, "expected-failures.txt"),
     skipsFile: join(cwd, "known-skips.txt"),
     casesFile: join(cwd, "cases.txt"),
+    // These four run on deployment D5 only (src/run-d5.ts); a second or missing run would mean a file touched the S-nn extension or skipped them.
+    exactlyOnce: ["TC-LEAK-012", "TC-LEAK-013", "TC-LEAK-076", "TC-LEAK-077"],
   });
   // `node src/expected.ts --write-cases` rewrites cases.txt from this run (review the diff: it is the list of cases).
   if (process.argv.includes("--write-cases")) {

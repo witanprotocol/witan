@@ -46,6 +46,39 @@ test("the counter counts lines, and answers 0 only for a log it read", () => {
   assert.equal(empty.stdout.trim(), "0");
 });
 
+// TC-AUTH-034: the forbidden names come from the seam's route table and the seam's own names, never from a list kept in the script.
+const seamDir = fileURLToPath(new URL("../packages/server/src/test-seam/", import.meta.url));
+const { SEAM_ROUTES } = await import(new URL("../packages/server/src/test-seam/routes.ts", import.meta.url));
+
+test("plain node reads the route table, and every route is under the /__test prefix", () => {
+  assert.ok(SEAM_ROUTES.length >= 15);
+  for (const [method, path] of SEAM_ROUTES) {
+    assert.match(method, /^(GET|POST|DELETE)$/);
+    assert.match(path, /^\/__test\/[a-z-]+/);
+  }
+});
+
+test("the script reads the table and keeps no list of seam routes of its own", () => {
+  assert.match(script, /test-seam\/routes\.ts/);
+  for (const [, path] of SEAM_ROUTES) {
+    const first = path.split("/")[2];
+    assert.ok(!script.includes(`/__test/${first}`), `the script names /__test/${first}`);
+  }
+});
+
+test("every fault and setting name the script forbids still exists in the seam's source", () => {
+  const names = /for name in ([^;]+); do/.exec(script)?.[1]?.match(/"[^"]+"|\S+/g)?.map((n) => n.replaceAll('"', "")) ?? [];
+  assert.ok(names.length >= 5);
+  const seam = ["faults.ts", "index.ts", "seed.ts"].map((f) => readFileSync(`${seamDir}${f}`, "utf8")).join("\n");
+  for (const n of names) assert.ok(seam.includes(n), `${n} is no longer in the seam`);
+});
+
+test("the script probes once per configuration source and checks the sign-in notice", () => {
+  assert.match(script, /boot_app environment\nprobe_seam environment/);
+  assert.match(script, /boot_app flag\nprobe_seam flag/);
+  assert.match(script, /grep -qi 'test build'/);
+});
+
 test("the script checks the counters without swallowing a failed read", () => {
   assert.match(script, /^source scripts\/lib-listener-log\.sh$/m);
   assert.doesNotMatch(script, /docker logs "\$LST" 2>&1 \| grep -c/);

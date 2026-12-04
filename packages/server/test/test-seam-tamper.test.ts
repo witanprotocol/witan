@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import Fastify, { type FastifyInstance } from "fastify";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { runtimeConfig } from "../src/db/roles.js";
+import { createKeyringStore, type KeyringStore } from "../src/keyring/store.js";
+import { registerTamper } from "../src/test-seam/tamper.js";
+import { openVersions } from "../src/items/sealing.js";
+import { makeWorld, type World } from "./helpers/authz.js";
+import { openContext, permitFor, seedVersion, type Seeded } from "./helpers/items.js";
+import { startKeyed, type Keyed } from "./helpers/keys.js";
+
+// POST /__test/tamper: 204 only when exactly one row changed and every named field maps to a stored column; otherwise 400 naming the field.
+describe("test seam: tamper", () => {
+  let k: Keyed;
+  let w: World;
+  /** The seam's own owner connection to the keyring database. */
+  let kr: pg.Pool;
+  let appRing: KeyringStore;
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    k = await startKeyed();
+    w = await makeWorld(k.db.pool);
+    kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
+    appRing = createKeyringStore(runtimeConfig(k.db.cfg));
+    app = Fastify();
+    registerTamper(app, { pool: k.db.pool, keyring: kr });
+  });
+  afterAll(async () => {
+    await app.close();
+    await kr.end().catch(() => undefined);
+    await appRing.close();
+    await k.stop();
+  });
+
+  const env = () => ({ keys: k.keys, ring: appRing, pool: k.db.pool, app: k.db.app, clock: k.clock });
+  const priv = () => seedVersion(env(), { orgId: w.orgId, scopeId: w.scopes.priv.alice, scopeKind: "private", status: "private", writer: w.alice });
+  const pending = () =>
+    seedVersion(env(), { orgId: w.orgId, scopeId: w.scopes.priv.alice, scopeKind: "private", status: "pending", writer: w.alice, targetScopeId: w.scopes.fin, targetScopeKind: "group" });
+  const post = async (payload: unknown) => {
+    const r = await app.inject({ method: "POST", url: "/__test/tamper", payload: payload as object });
+    return { code: r.statusCode, body: r.body === "" ? null : (r.json() as { error: string; field: string }) };
+  };
+  const item = async (v: Seeded) => (await k.db.pool.query("select scope_id, scope_kind, status, writer_handle, target_scope_id, target_scope_kind from item_versions where id = $1", [v.id])).rows[0];
+  const wrap = async (v: Seeded) => {
+    const w1 = (await appRing.getDataKey(v.dekId, "person")) ?? (await appRing.getDataKey(v.dekId, "shared"));
+    // The age moves with the clock; every other field is what a tamper may change.
+    return w1 === null ? null : { ...w1, ageSeconds: 0 };
+  };
+  /** Opens with a permit for the row as it stands. */
+  const opens = async (v: Seeded) => {
+    const row = await item(v);
+    return (await openVersions([permitFor({ ...v.ref, scopeId: row.scope_id, status: row.status, writerHandle: row.writer_handle }, w.alice)], openContext(env()))).opened.size === 1;
+  };
+
+  it("sets item columns, the kind next to a scope included, and the version stops opening", async () => {
+    const v = await priv();
+    expect((await post({ store: "item", versionId: v.id, set: { scopeId: w.scopes.org, writerHandle: w.bob } })).code).toBe(204);
+    expect(await item(v)).toMatchObject({ scope_id: w.scopes.org, scope_kind: "org", writer_handle: w.bob });
+    expect(await opens(v)).toBe(false);
+    expect((await post({ store: "item", versionId: v.id, set: { scopeId: w.scopes.priv.alice, writerHandle: w.alice } })).code).toBe(204);
+    expect(await opens(v)).toBe(true);
+  });
+
+  it("sets the target of a pending version and clears it again with status", async () => {
+    const v = await pending();
+    expect((await post({ store: "item", versionId: v.id, set: { targetScopeId: w.scopes.org } })).code).toBe(204);
+    expect(await item(v)).toMatchObject({ target_scope_id: w.scopes.org, target_scope_kind: "org" });
+    expect((await post({ store: "item", versionId: v.id, set: { status: "private", targetScopeId: null } })).code).toBe(204);
+    expect(await item(v)).toMatchObject({ status: "private", target_scope_id: null, target_scope_kind: null });
+  });
+
+  it("sets keyring wrap values: status class, target, layout, scope, writer and kind", async () => {
+    const v = await pending();
+    expect((await post({ store: "keyring", versionId: v.id, set: { status: "private", targetScopeId: null } })).code).toBe(204);
+    expect(await wrap(v)).toMatchObject({ values: { statusClass: "private", targetScopeId: null } });
+    expect(await opens(v)).toBe(false);
+    expect((await post({ store: "keyring", versionId: v.id, set: { status: "pending", targetScopeId: w.scopes.fin, layout: 1 } })).code).toBe(204);
+    expect(await wrap(v)).toMatchObject({ aadLayout: 1 });
+    expect((await post({ store: "keyring", versionId: v.id, set: { layout: 2, scopeId: w.scopes.priv.alice, writerHandle: w.alice, wrapKind: "person" } })).code).toBe(204);
+    expect(await opens(v)).toBe(true);
+  });
+
+  it("swaps bodies and data key IDs of two versions, and swapping back restores both", async () => {
+    const [a, b] = [await priv(), await priv()];
+    for (const part of ["body", "dek"] as const) {
+      const first = await post({ store: "item", swap: part, versionId: a.id, withVersionId: b.id });
+      expect(first.code, part).toBe(204);
+      expect(await opens(a)).toBe(false);
+      expect((await post({ store: "item", swap: part, versionId: a.id, withVersionId: b.id })).code).toBe(204);
+      expect(await opens(a)).toBe(true);
+    }
+  });
+
+  it("answers 400 naming the field, and changes nothing, for an unknown or mistyped field", async () => {
+    const v = await priv();
+    const before = await item(v);
+    const bad: Array<[unknown, string]> = [
+      [{ store: "item", versionId: v.id, set: { scope: "x" } }, "scope"],
+      [{ store: "item", versionId: v.id, set: { scopeId: w.scopes.org, layout: 2 } }, "layout"],
+      [{ store: "item", versionId: v.id, set: { status: 3 } }, "status"],
+      [{ store: "item", versionId: v.id, set: { scopeId: "sc_00000000000000000000000000" } }, "scopeId"],
+      [{ store: "item", versionId: v.id, set: {} }, "set"],
+      [{ store: "item", versionId: v.id }, "set"],
+      [{ store: "keyring", versionId: v.id, set: { targetScopeId: w.scopes.fin, scope: "x" } }, "scope"],
+      [{ store: "keyring", versionId: v.id, set: { wrapKind: "both" } }, "wrapKind"],
+      [{ store: "keyring", versionId: v.id, set: { layout: "2" } }, "layout"],
+      [{ store: "keyring", versionId: "iv_nope", set: { layout: 2 } }, "versionId"],
+      [{ store: "item", versionId: "iv_nope", set: { status: "private" } }, "versionId"],
+      [{ store: "item", swap: "body", versionId: v.id, withVersionId: "iv_nope" }, "withVersionId"],
+      [{ store: "item", swap: "body", versionId: v.id, withVersionId: v.id }, "withVersionId"],
+      [{ store: "item", swap: "key", versionId: v.id, withVersionId: v.id }, "swap"],
+      [{ store: "other", versionId: v.id, set: {} }, "store"],
+      [{ store: "item" }, "versionId"],
+    ];
+    for (const [payload, field] of bad) {
+      const r = await post(payload);
+      expect(r.code, JSON.stringify(payload)).toBe(400);
+      expect(r.body?.field, JSON.stringify(payload)).toBe(field);
+    }
+    expect(await item(v)).toEqual(before);
+    expect(await opens(v)).toBe(true);
+  });
+
+  it("answers 400 naming the constraint when the database refuses a single-column domain, and changes nothing", async () => {
+    const v = await priv();
+    const before = await item(v);
+    const r = await post({ store: "item", versionId: v.id, set: { status: "publishd" } });
+    expect(r.code).toBe(400);
+    expect(r.body).toMatchObject({ error: "refused_by_database" });
+    expect(await item(v)).toEqual(before);
+    const k2 = await post({ store: "keyring", versionId: v.id, set: { status: "published" } });
+    expect(k2.code).toBe(400);
+    expect(k2.body?.error).toBe("refused_by_database");
+  });
+
+  it("(I-9b-2) answers 400 `unchanged`, and changes nothing, when the new values are the ones the row already holds", async () => {
+    const v = await priv();
+    const before = await item(v);
+    expect(await post({ store: "item", versionId: v.id, set: { scopeId: w.scopes.priv.alice } })).toMatchObject({ code: 400, body: { error: "unchanged", field: "scopeId" } });
+    expect(await post({ store: "item", versionId: v.id, set: { status: "private", writerHandle: w.alice, targetScopeId: null } })).toMatchObject({ code: 400, body: { error: "unchanged", field: "status" } });
+    expect(await item(v)).toEqual(before);
+    const own = await wrap(v);
+    expect(await post({ store: "keyring", versionId: v.id, set: { writerHandle: w.alice } })).toMatchObject({ code: 400, body: { error: "unchanged", field: "writerHandle" } });
+    expect(await post({ store: "keyring", versionId: v.id, set: { wrapKind: "person", layout: 2, status: "private", targetScopeId: null } })).toMatchObject({ code: 400, body: { error: "unchanged" } });
+    expect(await wrap(v)).toEqual(own);
+    // One value that differs is enough.
+    expect((await post({ store: "item", versionId: v.id, set: { scopeId: w.scopes.priv.alice, writerHandle: w.bob } })).code).toBe(204);
+    expect((await post({ store: "item", versionId: v.id, set: { writerHandle: w.alice } })).code).toBe(204);
+  });
+
+  describe("(f) the item tamper is not bound by the table's cross-column checks (Cass ruling), and they are back afterwards", () => {
+    const checks = async () => (await k.db.pool.query<{ conname: string; convalidated: boolean }>("select conname, convalidated from pg_constraint where conrelid = 'item_versions'::regclass and contype = 'c' and cardinality(conkey) > 1 order by conname")).rows;
+
+    it("PA to published in its private scope, PA to the finance scope published, and a pending version moved to a group scope all give 204 and can be restored", async () => {
+      const before = await checks();
+      expect(before.length).toBeGreaterThan(0);
+      const pa = await priv();
+      const pf = await pending();
+      const run = async (v: Seeded, set: object, restore: object) => {
+        expect((await post({ store: "item", versionId: v.id, set })).code, JSON.stringify(set)).toBe(204);
+        expect((await post({ store: "item", versionId: v.id, set: restore })).code, JSON.stringify(restore)).toBe(204);
+      };
+      await run(pa, { status: "published" }, { status: "private" });
+      await run(pa, { scopeId: w.scopes.fin, status: "published" }, { scopeId: w.scopes.priv.alice, status: "private" });
+      await run(pf, { scopeId: w.scopes.fin }, { scopeId: w.scopes.priv.alice });
+      await run(pa, { status: "pending" }, { status: "private" });
+      expect(await opens(pa)).toBe(true);
+      expect(await opens(pf)).toBe(true);
+      // The checks exist again, under their own names, and are enforced for every later write.
+      const after = await checks();
+      expect(after.map((c) => c.conname)).toEqual(before.map((c) => c.conname));
+      expect(after.every((c) => c.convalidated === false || before.find((b) => b.conname === c.conname)?.convalidated)).toBe(true);
+      const bad = [
+        "update item_versions set status = 'published' where id = $1",
+        "update item_versions set status = 'pending' where id = $1",
+        "update item_versions set scope_id = $2, scope_kind = 'group' where id = $1 and status = 'pending'",
+      ];
+      for (const sql of bad.slice(0, 2)) await expect(k.db.pool.query(sql, [pa.id]), sql).rejects.toThrow(/violates check constraint/);
+      await expect(k.db.pool.query(bad[2] as string, [pf.id, w.scopes.fin])).rejects.toThrow(/violates check constraint/);
+    });
+
+    it("the states (f) and (g) reach the server's integrity check: a permit for the row as it stands does not open it, and the reason is bad_state; the base action's is missing_data_key", async () => {
+      const kinds = async (v: Seeded) => (await k.db.pool.query<{ kind: string }>("select kind from integrity_alerts where key_id = $1 order by kind", [v.dekId])).rows.map((r) => r.kind);
+      const pa = await priv();
+      const pf = await pending();
+      const base = await priv();
+      expect((await post({ store: "item", versionId: pa.id, set: { status: "published" } })).code).toBe(204); // (f)
+      expect((await post({ store: "item", versionId: pf.id, set: { scopeId: w.scopes.fin } })).code).toBe(204); // (g)
+      expect((await post({ store: "item", versionId: base.id, set: { scopeId: w.scopes.fin, status: "published" } })).code).toBe(204);
+      expect(await opens(pa)).toBe(false);
+      expect(await opens(pf)).toBe(false);
+      expect(await opens(base)).toBe(false);
+      expect(await kinds(pa)).toEqual(["bad_state"]);
+      expect(await kinds(pf)).toEqual(["bad_state"]);
+      expect(await kinds(base)).toEqual(["missing_data_key"]);
+    });
+
+    it("a refused tamper puts the checks back too: a typo leaves them in place and unchanged", async () => {
+      const before = await checks();
+      const v = await priv();
+      expect((await post({ store: "item", versionId: v.id, set: { status: "publishd" } })).code).toBe(400);
+      expect(await checks()).toEqual(before);
+    });
+
+    it("a second tamper works while the checks are NOT VALID, and the table is not left locked or half changed", async () => {
+      const v = await priv();
+      expect((await post({ store: "item", versionId: v.id, set: { status: "published" } })).code).toBe(204);
+      expect((await post({ store: "item", versionId: v.id, set: { status: "withheld" } })).code).toBe(204);
+      expect((await post({ store: "item", versionId: v.id, set: { status: "private" } })).code).toBe(204);
+      expect((await k.db.pool.query("select count(*)::int as n from pg_constraint where conrelid = 'item_versions'::regclass and contype = 'c' and cardinality(conkey) > 1")).rows[0].n).toBe((await checks()).length);
+    });
+  });
+
+  it("changes no keyring row unless exactly one wrap matches: two wraps of one data key give 400 and neither changes", async () => {
+    const v = await priv();
+    const own = await appRing.getDataKey(v.dekId, "person");
+    await appRing.insertDataKey({ ...(own as NonNullable<typeof own>), values: { ...(own as NonNullable<typeof own>).values, scopeId: w.scopes.org } }, { person: { handle: w.alice, version: 1 } });
+    const r = await post({ store: "keyring", versionId: v.id, set: { layout: 9 } });
+    expect(r).toMatchObject({ code: 400, body: { error: "more_than_one_wrap", field: "versionId" } });
+    expect(await opens(v)).toBe(true);
+  });
+});

@@ -6,8 +6,8 @@ import { newPersonHandle } from "./builtin.js";
 type Db = Pick<Pool | PoolClient, "query">;
 
 /** Creates the organisation identifier once (same entropy and encoding as a person handle); a later call keeps it. */
-export async function ensureOrgId(db: Db): Promise<string> {
-  await db.query("insert into org (singleton, org_id) values (true, $1) on conflict do nothing", [newPersonHandle()]);
+export async function ensureOrgId(db: Db, orgId: string = newPersonHandle()): Promise<string> {
+  await db.query("insert into org (singleton, org_id) values (true, $1) on conflict do nothing", [orgId]);
   return getOrgId(db);
 }
 

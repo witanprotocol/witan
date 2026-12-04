@@ -7,6 +7,7 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import { csrfOk, issueCsrf } from "../web/signin.js";
 import { esc, page, sendHtml } from "../web/layout.js";
+import { assuranceLevel } from "../agents/registry.js";
 import { resolveClient, UnknownClient, type Client } from "./clients.js";
 import type { CimdDeps } from "./cimd.js";
 import { matchRedirectUri } from "./redirect.js";
@@ -30,8 +31,6 @@ type Params = Record<string, string | undefined>;
 interface Valid {
   client: Client;
   redirectUri: string;
-  /** The redirect URI is an http loopback URI: the client is A3 (REQ-PRIN-012, 013). */
-  loopback: boolean;
   challenge: string;
   state: string | undefined;
   resource: string;
@@ -91,7 +90,7 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     if (!challenge || p["code_challenge_method"] !== "S256" || !CHALLENGE.test(challenge)) return back("invalid_request");
     const resource = str(p["resource"]) ?? resourceOf(cfg);
     if (resource !== resourceOf(cfg)) return back("invalid_target");
-    return { ok: true, v: { client, redirectUri, loopback: match.loopback, challenge, state, resource } };
+    return { ok: true, v: { client, redirectUri, challenge, state, resource } };
   }
 
   app.get("/authorize", async (req, reply) => {
@@ -116,11 +115,16 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
       value === undefined ? "" : `<input type="hidden" name="${name}" value="${esc(value)}">\n`;
     const redirectHost = new URL(redirectUri).host || new URL(redirectUri).protocol;
     const formAction = /^https?:$/.test(new URL(redirectUri).protocol) ? new URL(redirectUri).origin : new URL(redirectUri).protocol;
-    const a3Warning = r.v.loopback
-      ? `<p class="warning" role="note" data-warning="a3"><strong>This application runs on your own computer.</strong> Another program on this computer could pretend to be it and receive the access you approve. Approve only if you just started this sign-in yourself. It begins with the least access, your private notes only, until an administrator grants more.</p>\n`
-      : "";
+    // The level is computed here, from the client as it stands now (REQ-PRIN-012), so a client that matches no row of the table (A4) is warned too.
+    const level = assuranceLevel(client);
+    const warning =
+      level === "A3"
+        ? `<p class="warning" role="note" data-warning="a3"><strong>This application runs on your own computer.</strong> Another program on this computer could pretend to be it and receive the access you approve. Approve only if you just started this sign-in yourself. It begins with the least access, your private notes only, until an administrator grants more.</p>\n`
+        : level === "A4"
+          ? `<p class="warning" role="note" data-warning="a4"><strong>${esc("This application's address and its sign-in return address are on different sites.")}</strong> ${esc("Approve only if you trust it.")}</p>\n`
+          : "";
     const body = `<h1>Allow ${esc(client.name)}?</h1>
-${a3Warning}<p><strong>${esc(client.name)}</strong> ${client.host ? `(client document at <strong>${esc(client.host)}</strong>)` : "(registered with this server)"} asks to connect to your Witan brain. After approval it returns to <strong>${esc(redirectHost)}</strong>.</p>
+${warning}<p><strong>${esc(client.name)}</strong> ${client.host ? `(client document at <strong>${esc(client.host)}</strong>)` : "(registered with this server)"} asks to connect to your Witan brain. After approval it returns to <strong>${esc(redirectHost)}</strong>.</p>
 <p>This application will act as you. It gets only the access an administrator has granted it in your organisation; approving does not widen that.</p>
 <form method="post" action="/authorize">
 <input type="hidden" name="csrf" value="${esc(csrf)}">

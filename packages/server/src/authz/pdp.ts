@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The decision point (REQ-AUTHZ-002, 010, 015 to 018, 020): an in-process, AuthZEN 1.0 shaped Access Evaluations and Resource Search API. It decides
+// from its own records only (scopes, group mapping, agent registry, grants, directory facts) and never from `context`, except that `private_scope`
+// may name the one scope the agent selector `private` resolves to, and only when the PDP's own record says that scope is private and owned by the
+// user of the paired evaluation. Its answers are `unknown` to callers: the enforcement point validates them and treats anything odd as deny.
+import type { Pool, PoolClient } from "pg";
+import type { Directory, DirectoryFacts, PersonHandle } from "../directory/types.js";
+
+type Db = Pick<Pool | PoolClient, "query">;
+
+export type ActionName = "read" | "write_private" | "propose";
+
+export interface RequestContext {
+  org: string;
+  session: string;
+  freshness: string;
+  private_scope: string;
+}
+
+export interface EvaluationRequest {
+  subject: { type: "user" | "agent"; id: string };
+  action: { name: string };
+  resource: {
+    type: "item";
+    id: string;
+    properties: { scope: string; status: string; writer: string; target_scope?: string };
+  };
+  context: RequestContext;
+}
+
+export interface AccessEvaluationsRequest {
+  evaluations: EvaluationRequest[];
+  options: { evaluations_semantic: "deny_on_first_deny" };
+}
+
+export interface ResourceSearchRequest {
+  subject: { type: "user" | "agent"; id: string };
+  action: { name: string };
+  resource: { type: "scope" };
+  context: RequestContext;
+  page?: { token?: string; limit?: number };
+}
+
+/** What the enforcement point talks to. A seam in the test build can wrap it to inject faults (Task 9). */
+export interface Pdp {
+  evaluations(req: AccessEvaluationsRequest): Promise<unknown>;
+  searchResources(req: ResourceSearchRequest): Promise<unknown>;
+  /** Whether the decision point can decide at all (REQ-AUTHZ-043). */
+  health(): Promise<boolean>;
+}
+
+interface ScopeRecord {
+  id: string;
+  orgId: string;
+  kind: "private" | "group" | "org";
+  ownerHandle: string | null;
+}
+
+interface GrantRecord {
+  selector: "private" | "scope" | "groups" | "org";
+  scopeId: string | null;
+  actions: string[];
+  effect: "allow" | "deny";
+}
+
+const PAGE_SIZE = 100;
+const asRecord = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+
+export function createPdp(deps: { db: Db; directory: Directory; orgId: string }): Pdp {
+  const { db, directory, orgId } = deps;
+  const facts = new Map<string, Promise<DirectoryFacts>>();
+  const factsOf = (handle: string): Promise<DirectoryFacts> => {
+    let f = facts.get(handle);
+    if (!f) {
+      f = directory.facts(handle as PersonHandle, db);
+      facts.set(handle, f);
+    }
+    return f;
+  };
+
+  async function scopeRecord(id: string): Promise<ScopeRecord | null> {
+    const { rows } = await db.query<{ id: string; org_id: string; kind: ScopeRecord["kind"]; owner_handle: string | null }>(
+      "select id, org_id, kind, owner_handle from scopes where id = $1",
+      [id],
+    );
+    const r = rows[0];
+    return r && r.org_id === orgId ? { id: r.id, orgId: r.org_id, kind: r.kind, ownerHandle: r.owner_handle } : null;
+  }
+
+  async function memberOf(scope: ScopeRecord, f: DirectoryFacts): Promise<boolean> {
+    if (f.status !== "active") return false;
+    if (scope.kind === "org") return true;
+    if (scope.kind === "private") return false;
+    if (f.groupIds.length === 0) return false;
+    const { rows } = await db.query("select 1 from scope_groups where scope_id = $1 and group_id = any ($2::uuid[]) limit 1", [scope.id, f.groupIds]);
+    return rows.length > 0;
+  }
+
+  async function agentGrants(clientId: string): Promise<{ status: string; grants: GrantRecord[] } | null> {
+    const a = await db.query<{ status: string }>("select status from agents where client_id = $1 and org_id = $2", [clientId, orgId]);
+    const status = a.rows[0]?.status;
+    if (!status) return null;
+    const g = await db.query<{ selector: GrantRecord["selector"]; scope_id: string | null; actions: string[]; effect: GrantRecord["effect"] }>(
+      "select selector, scope_id, actions, effect from agent_grants where client_id = $1",
+      [clientId],
+    );
+    return { status, grants: g.rows.map((r) => ({ selector: r.selector, scopeId: r.scope_id, actions: r.actions, effect: r.effect })) };
+  }
+
+  /** REQ-AUTHZ-002: the user half. The scope record decides; the `writer` property and every other context key are ignored. */
+  async function decideUser(handle: string, action: string, props: EvaluationRequest["resource"]["properties"]): Promise<boolean> {
+    const f = await factsOf(handle);
+    if (f.status !== "active") return false;
+    const scope = await scopeRecord(props.scope);
+    if (!scope) return false;
+    switch (action) {
+      case "read":
+        if (props.status === "private" || props.status === "pending") return scope.kind === "private" && scope.ownerHandle === handle;
+        if (props.status === "published") return memberOf(scope, f);
+        return false; // superseded, withheld, erased: nobody in 2a
+      case "write_private":
+        return scope.kind === "private" && scope.ownerHandle === handle;
+      case "propose":
+        return scope.kind !== "private" && (await memberOf(scope, f));
+      default:
+        return false;
+    }
+  }
+
+  /** REQ-AUTHZ-010, 012, 014 to 016: the agent half. `person` is the user of the paired evaluation, used only to resolve the `private` selector. */
+  async function decideAgent(clientId: string, person: string | null, action: string, props: EvaluationRequest["resource"]["properties"], ctx: RequestContext): Promise<boolean> {
+    const agent = await agentGrants(clientId);
+    if (!agent || agent.status === "blocked") return false;
+    const scope = await scopeRecord(props.scope);
+    if (!scope) return false;
+    const isOwnPrivate = person !== null && scope.kind === "private" && scope.id === ctx.private_scope && scope.ownerHandle === person;
+    const matches = (g: GrantRecord): boolean => {
+      switch (g.selector) {
+        case "private":
+          return isOwnPrivate;
+        case "scope":
+          return g.scopeId === scope.id;
+        case "groups":
+          return scope.kind === "group";
+        case "org":
+          return scope.kind === "org";
+      }
+    };
+    // A `new` agent gets exactly the private defaults (every other allow ignored); `approved` adds its allow rows. A matching deny always wins.
+    const defaults: GrantRecord = { selector: "private", scopeId: null, actions: ["read", "write_private", "delete"], effect: "allow" };
+    const allows = agent.status === "approved" ? [defaults, ...agent.grants.filter((g) => g.effect === "allow")] : [defaults];
+    if (agent.grants.some((g) => g.effect === "deny" && g.actions.includes(action) && matches(g))) return false;
+    return allows.some((g) => g.actions.includes(action) && matches(g));
+  }
+
+  function contextOk(c: unknown): RequestContext | null {
+    const r = asRecord(c);
+    if (!r || r["org"] !== orgId) return null;
+    const keys = Object.keys(r).sort().join(",");
+    if (keys !== "freshness,org,private_scope,session") return null;
+    return { org: orgId, session: String(r["session"]), freshness: String(r["freshness"]), private_scope: String(r["private_scope"]) };
+  }
+
+  return {
+    async health() {
+      await db.query("select 1");
+      return true;
+    },
+
+    async evaluations(req) {
+      const out: { decision: boolean }[] = [];
+      const list = Array.isArray((req as { evaluations?: unknown }).evaluations) ? req.evaluations : [];
+      const person = list.find((e) => e.subject?.type === "user")?.subject.id ?? null;
+      for (const e of list) {
+        const ctx = contextOk(e.context);
+        const props = e.resource?.properties;
+        let decision = false;
+        if (ctx && props && str(props.scope) && str(e.subject?.id)) {
+          decision =
+            e.subject.type === "user"
+              ? await decideUser(e.subject.id, e.action.name, props)
+              : e.subject.type === "agent"
+                ? await decideAgent(e.subject.id, person, e.action.name, props, ctx)
+                : false;
+        }
+        out.push({ decision });
+        if (!decision && req.options?.evaluations_semantic === "deny_on_first_deny") break;
+      }
+      return { evaluations: out };
+    },
+
+    async searchResources(req) {
+      const ctx = contextOk(req.context);
+      const empty = { results: [], page: {} };
+      if (!ctx || req.action?.name !== "read" || req.resource?.type !== "scope" || !str(req.subject?.id)) return empty;
+      const ids = new Set<string>();
+      if (req.subject.type === "user") {
+        const f = await factsOf(req.subject.id);
+        if (f.status !== "active") return empty;
+        const own = await db.query<{ id: string }>("select id from scopes where org_id = $1 and kind = 'private' and owner_handle = $2", [orgId, req.subject.id]);
+        for (const r of own.rows) ids.add(r.id);
+        const org = await db.query<{ id: string }>("select id from scopes where org_id = $1 and kind = 'org'", [orgId]);
+        for (const r of org.rows) ids.add(r.id);
+        if (f.groupIds.length > 0) {
+          const groups = await db.query<{ scope_id: string }>(
+            "select distinct sg.scope_id from scope_groups sg join scopes s on s.id = sg.scope_id where s.org_id = $1 and sg.group_id = any ($2::uuid[])",
+            [orgId, f.groupIds],
+          );
+          for (const r of groups.rows) ids.add(r.scope_id);
+        }
+      } else if (req.subject.type === "agent") {
+        const agent = await agentGrants(req.subject.id);
+        if (!agent || agent.status === "blocked") return empty;
+        const kindOf = async (kind: "group" | "org"): Promise<string[]> =>
+          (await db.query<{ id: string }>("select id from scopes where org_id = $1 and kind = $2", [orgId, kind])).rows.map((r) => r.id);
+        const priv = await scopeRecord(ctx.private_scope);
+        const privateId = priv?.kind === "private" ? priv.id : null;
+        const allowed = new Set<string>();
+        if (privateId) allowed.add(privateId); // the default grant: `private` read
+        const allowRows = agent.status === "approved" ? agent.grants.filter((x) => x.effect === "allow" && x.actions.includes("read")) : [];
+        for (const g of allowRows) {
+          if (g.selector === "private" && privateId) allowed.add(privateId);
+          else if (g.selector === "scope" && g.scopeId) allowed.add(g.scopeId);
+          else if (g.selector === "groups") for (const id of await kindOf("group")) allowed.add(id);
+          else if (g.selector === "org") for (const id of await kindOf("org")) allowed.add(id);
+        }
+        for (const g of agent.grants.filter((x) => x.effect === "deny" && x.actions.includes("read"))) {
+          if (g.selector === "private" && privateId) allowed.delete(privateId);
+          else if (g.selector === "scope" && g.scopeId) allowed.delete(g.scopeId);
+          else if (g.selector === "groups") for (const id of await kindOf("group")) allowed.delete(id);
+          else if (g.selector === "org") for (const id of await kindOf("org")) allowed.delete(id);
+        }
+        for (const id of allowed) ids.add(id);
+      } else {
+        return empty;
+      }
+      const sorted = [...ids].sort();
+      const offset = req.page?.token !== undefined && /^\d{1,9}$/.test(req.page.token) ? Number(req.page.token) : 0;
+      const limit = Math.min(Math.max(req.page?.limit ?? PAGE_SIZE, 1), PAGE_SIZE);
+      const slice = sorted.slice(offset, offset + limit);
+      const next = offset + limit < sorted.length ? String(offset + limit) : undefined;
+      // Never a count or a total (REQ-AUTHZ-020).
+      return { results: slice.map((id) => ({ type: "scope", id })), page: next ? { next_token: next } : {} };
+    },
+  };
+}
