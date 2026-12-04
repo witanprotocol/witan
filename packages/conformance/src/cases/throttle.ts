@@ -54,6 +54,8 @@ export function throttleCases(w: World): void {
     notBuilt("TC-AUTH-030 email address", "the email address safeguards (REQ-PRIN-024, 025) are not built");
     notBuilt("TC-AUTH-030 (i) no trusted proxy", "the first half of (i) needs a deployment with no trusted proxy; the run's deployment trusts the harness's proxy");
     it.skip("TC-AUTH-030 (h) device token", () => undefined);
+    notBuilt("TC-AUTH-030 (c), (g) account comparison and audit", "the comparison of erin's account before and after the re-enable (authenticators, groups, no user created, no session issued), the notice and the audit entry need the account read seam of slice 3 and BP-27's audit interface");
+    notBuilt("TC-AUTH-030 (h) run 3", "the third run needs the server's declared number of device-token failures, which the limits declaration does not carry yet");
     it.skip("TC-AUTH-030 (g) passkey path", () => undefined);
     beforeAll(async () => {
       await w.ensure();
@@ -110,8 +112,9 @@ export function throttleCases(w: World): void {
       // REQ-SEC-062 item 5, REQ-SEC-048
       const a1 = await account("the");
       const e1 = await account("thf");
+      const nobody = `nobody-${uniq("u")}`;
       const wrongPw = await attempt(a1, "not-the-password-0000", source());
-      const unknown = await attempt(`nobody-${uniq("u")}`, "not-the-password-0000", source(), `nobody-${uniq("u")}`);
+      const unknown = await attempt(a1, "not-the-password-0000", source(), nobody);
       await wrong(a1, source(), lim.N);
       const during = await attempt(a1, pwOf(a1), source());
       for (let i = 0; i < lim.L; i++) {
@@ -119,18 +122,43 @@ export function throttleCases(w: World): void {
         await waitOut();
       }
       const disabled = await attempt(e1, pwOf(e1), source());
-      for (const [label, r] of [["an unknown name", unknown], ["a correct password during the throttle", during], ["a correct password while disabled", disabled]] as const)
-        expect(shape(r.page), `${label} answers like a wrong password`).toBe(shape(wrongPw.page));
+      // The account name the client typed may be echoed back in the form: that is no oracle, so each page is compared with its own typed name scrubbed.
+      for (const [label, r, typed] of [["an unknown name", unknown, nobody], ["a correct password during the throttle", during, a1], ["a correct password while disabled", disabled, e1]] as const)
+        expect(shape(r.page, [typed]), `${label} answers like a wrong password`).toBe(shape(wrongPw.page, [a1]));
       for (const r of [wrongPw, unknown, during, disabled]) expect(await acc.signedIn(r.browser), "none creates a page session").toBe(false);
     });
 
     it("TC-AUTH-030 (f) refused attempts do not count", async () => {
       // REQ-SEC-062 item 3
       const user = await account("thg");
-      await wrong(user, source(), lim.L - 1, true);
+      for (let i = 0; i < lim.L - 1; i++) {
+        await attempt(user, `wrong-${i}-${uniq("p")}`, source());
+        // no wait after the last of the L - 1 failures: a wait is then in force, and the 20 attempts below are refused by it
+        if (i < lim.L - 2) await waitOut();
+      }
+      expect(await ok(user, pwOf(user), source()), "control: a wait is in force after L - 1 failures, so the correct password is refused at once").toBe(false);
       await wrong(user, source(), 20);
       await waitOut();
       expect(await ok(user, pwOf(user), source()), "the 20 refused attempts were not counted toward L").toBe(true);
+    });
+
+    it("TC-AUTH-030 (h) run 2: failures from a browser with a device token count toward L", async () => {
+      // REQ-SEC-062 item 3 (applies to every server: without the device-token exemption the token changes nothing)
+      const user = await account("thh");
+      const b1 = acc.newBrowser();
+      const first = await acc.signIn(user, { browser: b1, factor: "none", headers: via(source()) });
+      expect(await acc.signedIn(first.browser), "alice signs in from B1, which receives a device token").toBe(true);
+      await a.signOut(b1.jar.header());
+      for (let i = 0; i < lim.L - 2; i++) {
+        await attempt(user, `wrong-${i}-${uniq("p")}`, source());
+        await waitOut();
+      }
+      for (let i = 0; i < 2; i++) {
+        await acc.signIn(user, { browser: b1, password: `wrong-b1-${i}-${uniq("p")}`, factor: "none", headers: via(source()) });
+        await waitOut();
+      }
+      const last = await acc.signIn(user, { browser: b1, factor: "none", headers: via(source()) });
+      expect(await acc.signedIn(last.browser), "after every wait has passed the correct password from B1 is refused: the failures counted toward L").toBe(false);
     });
 
     it("TC-AUTH-030 (i) with the proxy trusted the right-most untrusted entry is the source", async () => {
@@ -146,6 +174,7 @@ export function throttleCases(w: World): void {
 
     it("TC-AUTH-030 (j) after an operator re-enable the longest wait applies to the next failure", async () => {
       // REQ-SEC-062 item 3 (the operator-command run; the run ending with dave's re-enable is `TC-AUTH-030 admin re-enable`)
+      expect(lim.firstWaitSeconds, "test values: the first wait is under half of the longest wait").toBeLessThan(lim.longestWaitSeconds / 2);
       const user = await account("thj");
       for (let i = 0; i < lim.L; i++) {
         await attempt(user, `wrong-${i}-${uniq("p")}`, source());
@@ -168,13 +197,17 @@ export function throttleCases(w: World): void {
       // REQ-SEC-062 item 3
       expect(lim.L, "test values with L > N + 1").toBeGreaterThan(lim.N + 1);
       expect(lim.L, "and L <= N + 50").toBeLessThanOrEqual(lim.N + 50);
+      expect(lim.secondWaitSeconds, "the run declares the wait after N + 1 failures").toBeDefined();
+      expect(lim.secondWaitSeconds as number, "test values: it is shorter than the longest wait").toBeLessThan(lim.longestWaitSeconds);
+      if (lim.thirdWaitSeconds !== undefined) expect(lim.thirdWaitSeconds, "test values: the wait after N + 2 failures is longer").toBeGreaterThan(lim.secondWaitSeconds as number);
       const user = await account("thm");
       await wrong(user, source(), lim.N);
       await jump(lim.firstWaitSeconds + 1);
       await Promise.all(Array.from({ length: 50 }, () => attempt(user, `wrong-${uniq("p")}`, source())));
       expect(await ok(user, pwOf(user), source()), "the correct password before the next wait has passed is refused").toBe(false);
-      await waitOut();
-      expect(await ok(user, pwOf(user), source()), "after that wait it succeeds: sign-in was not disabled").toBe(true);
+      // At most one of the 50 was checked, so the wait that follows is the one after N + 1 failures (if k were checked it would be the longer wait after N + k).
+      await jump((lim.secondWaitSeconds as number) + 1);
+      expect(await ok(user, pwOf(user), source()), "after the wait following N + 1 failures it succeeds: at most one was checked").toBe(true);
     });
   });
 }
