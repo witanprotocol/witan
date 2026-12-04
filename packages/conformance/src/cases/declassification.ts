@@ -145,6 +145,7 @@ export function declassificationCases(w: World): void {
       await w.quiesceReads(600);
       // chatgpt is a client of its own that is not approved in the base fixture: it is approved here and given claude's grants, then put back.
       const chatgpt = w.client("chatgpt").clientId;
+      await w.token("alice", "chatgpt"); // the first sign-in registers the agent (as `new`); the status can be set only after it
       await a.setAgentStatus(chatgpt, "approved");
       for (const g of FIXTURE_AGENT_GRANTS["chatgpt"] ?? []) await w.addGrant("chatgpt", g);
       try {
@@ -227,7 +228,7 @@ export function declassificationCases(w: World): void {
       const p2 = await propose(w, "bob", "S-sales");
       const frank = await session("frank");
       const seen = await w.call("frank", "claude", "brain_get", { item_id: p2.itemId });
-      expect(seen.isError, "frank, as steward, reads P2").toBe(false);
+      expect(seen.isError, `frank, as steward, reads P2: brain_get {item_id: ${p2.itemId}} as frank/claude answered ${seen.http}: ${seen.text.slice(0, 400)}`).toBe(false);
       const z7 = await propose(w, "frank", "org");
       expect(await queueLists(await session("dave"), z7.marker), "(a) Z7 is hidden from dave").toBe(false);
       expect((await declassPage(frank, z7.marker)) === undefined, "(a) no declassification is offered while P2 is pending").toBe(true);
@@ -340,7 +341,7 @@ export function declassificationCases(w: World): void {
       // REQ-AUTHZ-020; REQ-RET-003; REQ-WRT-004
       expect(resultIds(await search(w, "carol", "claude", canaryBody("PF"))), "carol's search does not return PF").not.toContain(w.id("PF"));
       const got = await getItem(w, "carol", "claude", w.id("PF"));
-      expect(got.isError, "but brain_get does").toBe(false);
+      expect(got.isError, `but brain_get does: brain_get {item_id: ${w.id("PF")}} as carol/claude answered ${got.http}: ${got.text.slice(0, 400)}`).toBe(false);
     });
 
     it("TC-LEAK-082 (a), (b) reading a version on the approval page is an observed read, and a read log fault shows no content", async () => {
