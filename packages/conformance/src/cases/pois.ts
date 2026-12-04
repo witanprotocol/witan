@@ -27,7 +27,7 @@ export function poisCases(w: World): void {
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");
-    });
+    }, 180_000);
     afterAll(async () => {
       await fixtureSanity(w, "end");
     }, 120_000);

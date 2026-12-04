@@ -48,7 +48,7 @@ export function cryptCases(w: World): void {
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");
-    });
+    }, 180_000);
     afterEach(async () => {
       await w.adapter.clearFaults();
       await w.adapter.setClock(new Date());

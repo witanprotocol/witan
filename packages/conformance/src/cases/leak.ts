@@ -59,7 +59,7 @@ export function leakCases(w: World): void {
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");
-    });
+    }, 180_000);
     afterEach(async () => {
       await w.restoreGrants();
       await w.adapter.clearFaults();
