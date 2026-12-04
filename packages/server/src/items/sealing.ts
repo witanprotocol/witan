@@ -11,7 +11,7 @@ import { deriveKey } from "../crypto/kdf.js";
 import { ID_PREFIXES, mintId } from "../ids.js";
 import type { KeyringStore, PersonKeyRecord, StoredWrap } from "../keyring/store.js";
 import type { SealedRow } from "./store.js";
-import { wrapSpecOf, type WrapSpec, type WrapValues } from "./wrap-spec.js";
+import { wrapSpecOf, type WrapSpec, type WrapState, type WrapValues } from "./wrap-spec.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
 
@@ -87,7 +87,7 @@ export interface SealedVersion {
   dekId: string;
   sealedBody: Buffer;
   /** Removes the data key again: for a version whose item row was definitely rolled back. Never for an unknown commit outcome. */
-  discardKey(): Promise<void>;
+  discardNeverStoredKey(): Promise<void>;
 }
 
 const personWrapLabel = "witan/v1/person-wrap";
@@ -101,7 +101,7 @@ function unwrapPersonKey(keys: KeyService, rec: PersonKeyRecord): KeyObject {
 }
 
 /** The writer's person key: made on the first write with `insert ... on conflict do nothing`, then read back, so two first writes at once agree. */
-async function personKeyFor(keys: KeyService, ring: KeyringStore, handle: string): Promise<{ key: KeyObject; version: number }> {
+export async function personKeyFor(keys: KeyService, ring: KeyringStore, handle: string): Promise<{ key: KeyObject; version: number }> {
   let rec = await ring.getPersonKey(handle);
   if (!rec) {
     const ov = keys.orgKeyVersion;
@@ -151,7 +151,7 @@ export async function sealVersion(keys: KeyService, ring: KeyringStore, a: SealI
     const wrapped = seal(keys.sharedKey(epoch), `shared_${epoch}`, dek, sharedWrapAad(a.orgId, a.versionId, dekId, epoch, a.scopeId));
     await ring.insertDataKey({ dekId, wrapKind: "shared", wrapped, keyRef: epoch, aadLayout: SHARED_LAYOUT, values: spec.values }, { epoch });
   }
-  return { dekId, sealedBody, discardKey: () => ring.deleteDataKey(dekId) };
+  return { dekId, sealedBody, discardNeverStoredKey: () => ring.deleteDataKey(dekId) };
 }
 
 /** Why a permitted version could not be opened. Content-free by construction: a code and nothing else. */
@@ -254,6 +254,45 @@ async function openRow(row: SealedRow, keys: KeyService, ring: WrapRing): Promis
   } catch (e) {
     if (e instanceof CryptoError) throw new IntegrityFailure(e.reason);
     throw e;
+  }
+}
+
+/** What a rewrap added and what it read: the new wrap (added or refreshed), and the old wrap with the `created_at` text it was read at. */
+export interface Rewrapped {
+  added: { wrapId: number; createdAtText: string; reused: boolean };
+  old: { wrapId: number; createdAtText: string };
+}
+
+/**
+ * The wrap step of a transition (REQ-CRYPT-032 item 3): opens the data key through the wrap that matches the locked row's own values, wraps it again
+ * for the state the version is moving to, and adds that wrap with `ensureWrap` (a reused identical wrap is refreshed). The old wrap is NOT removed
+ * here and nothing is removed on failure: the caller removes it with `removeWrapIfUntouched` after the item-store commit, and the sweep resolves
+ * every other outcome (Cass C1). The data key buffer is zeroed before this returns, on every path. `row` is the locked row as it is now.
+ */
+export async function rewrapForState(keys: KeyService, ring: KeyringStore, row: SealedRow, to: WrapState): Promise<Rewrapped> {
+  const from = wrapSpecOf(row);
+  if (!from) throw new IntegrityFailure("bad_state");
+  const dk = await ring.getDataKey(row.dekId, from.kind, from.values);
+  if (!dk) throw new IntegrityFailure("missing_data_key");
+  const person = from.kind === "person" ? await ring.getPersonKey(row.writerHandle, dk.keyRef) : null;
+  const dek = openWrap(row, from, dk, person, keys);
+  try {
+    const spec = wrapSpecOf(to);
+    if (!spec) throw new IntegrityFailure("bad_state");
+    let added: Rewrapped["added"];
+    if (spec.kind === "person") {
+      const pk = await personKeyFor(keys, ring, to.writerHandle);
+      const wrapped = seal(deriveKey(pk.key, info(personWrapLabel)), `person-wrap_${pk.version}`, dek, personWrapAad(row.orgId, row.id, row.dekId, pk.version, spec.values));
+      added = await ring.ensureWrap({ dekId: row.dekId, wrapKind: "person", wrapped, keyRef: pk.version, aadLayout: PERSON_LAYOUT, values: spec.values }, { person: { handle: to.writerHandle, version: pk.version } });
+    } else {
+      const epoch = await ring.currentSharedEpoch();
+      if (epoch === null) throw new Error("no shared key epoch");
+      const wrapped = seal(keys.sharedKey(epoch), `shared_${epoch}`, dek, sharedWrapAad(row.orgId, row.id, row.dekId, epoch, to.scopeId));
+      added = await ring.ensureWrap({ dekId: row.dekId, wrapKind: "shared", wrapped, keyRef: epoch, aadLayout: SHARED_LAYOUT, values: spec.values }, { epoch });
+    }
+    return { added, old: { wrapId: dk.wrapId, createdAtText: dk.createdAtText } };
+  } finally {
+    dek.fill(0);
   }
 }
 

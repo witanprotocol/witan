@@ -207,7 +207,7 @@ export function registerSeeding(app: FastifyInstance, d: SeedDeps): void {
       await client.query("commit");
     } catch (e) {
       await client.query("rollback").catch(() => undefined);
-      await sealed.discardKey().catch(() => undefined);
+      await sealed.discardNeverStoredKey().catch(() => undefined);
       throw e;
     } finally {
       client.release();

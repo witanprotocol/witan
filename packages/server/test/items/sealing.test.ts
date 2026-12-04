@@ -78,7 +78,7 @@ describe("sealing item versions", () => {
   it("discarding the key of a version that was never stored removes its data key", async () => {
     const sealed = await sealVersion(k.keys, appRing, { versionId: "iv_never", orgId: w.orgId, scopeId: w.scopes.priv.alice, scopeKind: "private", writerHandle: w.alice, status: "private", body: bodyOf() });
     expect(await appRing.getDataKey(sealed.dekId, "person")).not.toBeNull();
-    await sealed.discardKey();
+    await sealed.discardNeverStoredKey();
     expect(await appRing.getDataKey(sealed.dekId, "person")).toBeNull();
   });
 

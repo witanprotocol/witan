@@ -52,6 +52,7 @@ describe("keyring grants", () => {
         "item_data_keys DELETE",
         "person_keys.wrap_count UPDATE",
         "shared_epochs.wrap_count UPDATE",
+        "item_data_keys.created_at UPDATE",
         "signing_keys.state UPDATE",
         "signing_keys.sealed_private UPDATE",
         "signing_keys.retired_at UPDATE",
