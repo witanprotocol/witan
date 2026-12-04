@@ -7,6 +7,7 @@ import pg, { type Pool, type PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { getOrgId } from "../directory/org.js";
+import { stewardScopesOf } from "../directory/stewards.js";
 import type { Directory } from "../directory/types.js";
 import { ensurePrivateScope } from "../items/store.js";
 import type { TokenContext } from "../oauth/tokens.js";
@@ -81,16 +82,17 @@ export interface RequestCtx extends PepContext {
 /** The row-level security settings of this request, in the current transaction only (REQ-AUTHZ-021). */
 export async function applyRlsSettings(
   client: Pick<PoolClient, "query">,
-  s: { person: string; ownScope: string; readScopes: string[]; privateReadable: boolean },
+  s: { person: string; ownScope: string; readScopes: string[]; privateReadable: boolean; stewardScopes?: string[]; declassScope?: string },
 ): Promise<void> {
   await client.query(
     `select set_config('witan.person', $1, true), set_config('witan.own_scope', $2, true),
-            set_config('witan.read_scopes', $3, true), set_config('witan.private_scope', $4, true)`,
-    [s.person, s.ownScope, s.readScopes.join(","), s.privateReadable ? s.ownScope : ""],
+            set_config('witan.read_scopes', $3, true), set_config('witan.private_scope', $4, true),
+            set_config('witan.steward_scopes', $5, true), set_config('witan.declass_scope', $6, true)`,
+    [s.person, s.ownScope, s.readScopes.join(","), s.privateReadable ? s.ownScope : "", (s.stewardScopes ?? []).join(","), s.declassScope ?? ""],
   );
 }
 
-async function privateScopeOf(pool: Pool, orgId: string, handle: string): Promise<string> {
+export async function privateScopeOf(pool: Pool, orgId: string, handle: string): Promise<string> {
   const found = await pool.query<{ id: string }>("select id from scopes where owner_handle = $1", [handle]);
   if (found.rows[0]) return found.rows[0].id;
   const c = await pool.connect();
@@ -188,7 +190,11 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
       },
     };
     const readable = await readableScopes(ctx);
-    await applyRlsSettings(client, { person: token.handle, ownScope: privateScopeId, readScopes: readable.scopeIds, privateReadable: readable.privateReadable });
+    // The scopes this person stewards now, from live facts, narrowed to what the user AND the agent may read: a steward's agent that may not read the
+    // target scope sees none of its pending versions (Kai PI9). `witan.declass_scope` is never set here (Kai PI11).
+    const readableSet = new Set(readable.scopeIds);
+    const stewardScopes = (await stewardScopesOf(client, token.handle, orgId)).filter((id) => readableSet.has(id));
+    await applyRlsSettings(client, { person: token.handle, ownScope: privateScopeId, readScopes: readable.scopeIds, privateReadable: readable.privateReadable, stewardScopes });
     return { ...ctx, client, readable, commit: () => finish("commit"), abort: () => finish("rollback"), afterRelease: (job) => void later.push(job) };
   } catch (e) {
     await finish("rollback").catch(() => undefined);

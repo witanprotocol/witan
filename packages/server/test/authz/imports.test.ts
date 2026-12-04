@@ -73,6 +73,17 @@ describe("decrypt and permit structure", () => {
     expect(casters).toEqual(["authz/permit.ts"]);
   });
 
+  it("only authz/page.ts makes a PagePermit, and no module casts to it but the one that defines it", () => {
+    expect(importersOf("authz/permit.js", "issuePagePermit")).toEqual(["authz/page.ts"]);
+    const casters = FILES.filter((f) => /\bas\s+(?:unknown\s+as\s+)?PagePermit\b|<PagePermit>/.test(f.text)).map((f) => f.path);
+    expect(casters).toEqual(["authz/permit.ts"]);
+  });
+
+  it("no tool module imports the page permit or the page read path", () => {
+    const tools = FILES.filter((f) => f.path.startsWith("tools/")).filter((f) => importsOf(f.text).some((i) => /authz\/page\.js$/.test(i.from) || i.names.includes("PagePermit")));
+    expect(tools.map((f) => f.path)).toEqual([]);
+  });
+
   it("only search/projection.ts imports openForIndex, and it never touches the read log (REQ-CRYPT-126 items 1 and 2)", () => {
     expect(importersOf("items/sealing.js", "openForIndex")).toEqual(["search/projection.ts"]);
     expect(importersOf("items/sealing.js", "IndexText")).toEqual([]);

@@ -3,7 +3,7 @@
 // The only module that decrypts item-store data. Task 3 holds the scope names; Task 5 adds `sealVersion` and `openVersions`.
 import { createSecretKey, randomBytes, type KeyObject } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import type { Permit } from "../authz/permit.js";
+import type { PagePermit, Permit } from "../authz/permit.js";
 import { CryptoError, open, seal, sealedKeyId as sealedKeyIdOf, type CryptoFailure } from "../crypto/aead.js";
 import { aad, info, UnknownLayout } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
@@ -334,7 +334,7 @@ export async function wrapsAuthenticate(rows: readonly SealedRow[], keys: KeySer
   return out;
 }
 
-async function openOne(p: Permit, row: SealedRow, ctx: OpenContext): Promise<ItemBody> {
+async function openOne(p: Permit | PagePermit, row: SealedRow, ctx: OpenContext): Promise<ItemBody> {
   // The row the access decision used must be the row being opened.
   if (row.scopeId !== p.scopeId || row.status !== p.status || row.writerHandle !== p.writerHandle) throw new IntegrityFailure("row_mismatch");
   return openRow(row, ctx.keys, ctx.ring);
@@ -373,7 +373,7 @@ export async function openForIndex(row: SealedRow, d: { keys: KeyService; ring: 
  * version is opened that the two-principal check did not permit. An integrity failure leaves the version out of `opened` and reports it; a key
  * service or keyring outage is not an integrity failure and propagates (the caller answers `unavailable`).
  */
-export async function openVersions(permitted: readonly Permit[], ctx: OpenContext): Promise<OpenResult> {
+export async function openVersions(permitted: readonly (Permit | PagePermit)[], ctx: OpenContext): Promise<OpenResult> {
   const result: OpenResult = { opened: new Map(), failed: [] };
   if (permitted.length === 0) return result;
   const rows = new Map((await ctx.loadRows(permitted.map((p) => p.id))).map((r) => [r.id, r]));

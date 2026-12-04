@@ -108,8 +108,8 @@ describe("row-level security", () => {
       );
       expect(r.rows).toHaveLength(TABLES.length);
       for (const row of r.rows) {
-        // item_versions also carries the indexer's select policy.
-        expect(row.cmds, row.rel).toBe(row.rel === "item_versions" ? "arr" : "ar");
+        // item_versions also carries the indexer's select policy and the steward and declassification select policies (Task 9); the child tables follow it.
+        expect(row.cmds, row.rel).toBe(row.rel === "item_versions" ? "arrrr" : "ar");
       }
     });
 
