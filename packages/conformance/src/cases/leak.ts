@@ -433,10 +433,11 @@ export function leakCases(w: World): void {
     notBuilt("TC-LEAK-073", "history events, restore and declassification are not built (slices 2b and 5)");
 
     it("TC-LEAK-074 search returns published versions and own drafts only (steward search)", async () => {
-      // REQ-AUTHZ-020; REQ-RET-003; REQ-WRT-004. In 2a a steward has no read of pending versions (#128).
+      // REQ-AUTHZ-020; REQ-RET-003; REQ-WRT-004. A steward may read a ready pending version of her scope (slice 2b), so its ID may appear in the provenance of another
+      // version she can read: the search must not return PF itself and must not carry its content, which is what is checked.
       const s = await search(w, "carol", "claude", canaryBody("PF"));
       expect(resultIds(s)).not.toContain(w.id("PF"));
-      expectNoCanary([s.text], ["PF"], [w.id("PF")]);
+      expectNoCanary([s.text], ["PF"], []);
       expect(resultIds(await search(w, "carol", "claude", canaryBody("F1"))), "control: carol finds F1").toContain(w.id("F1"));
     });
     notBuilt("TC-LEAK-074 superseded", "brain_supersede and the steward's read of a pending version are not built (slice 2b)");

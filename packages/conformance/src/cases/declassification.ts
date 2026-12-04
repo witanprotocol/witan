@@ -9,7 +9,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser } from "../pages.js";
 import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, queueLists, queueOf, rejectDeclass, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
-import { canary } from "../fixture.js";
+import { FIXTURE_AGENT_GRANTS, canary } from "../fixture.js";
 import { notBuilt } from "./support.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
 import { canaryBody, expectNoCanary, expectNxEq, resultIds, type World } from "./world.js";
@@ -143,9 +143,19 @@ export function declassificationCases(w: World): void {
     it("TC-LEAK-033 observation spans agents", async () => {
       // REQ-SEC-035
       await w.quiesceReads(600);
-      const z2 = await launder("org", { agent: "chatgpt", reader: "claude" });
-      await hiddenFrom("dave", z2, "dave");
-      expect(await declassPage(await session("carol"), z2.marker), "Z2 needs carol's declassification").toBeDefined();
+      // chatgpt is a client of its own that is not approved in the base fixture: it is approved here and given claude's grants, then put back.
+      const chatgpt = w.client("chatgpt").clientId;
+      await a.setAgentStatus(chatgpt, "approved");
+      for (const g of FIXTURE_AGENT_GRANTS["chatgpt"] ?? []) await w.addGrant("chatgpt", g);
+      try {
+        const z2 = await launder("org", { agent: "chatgpt", reader: "claude" });
+        await hiddenFrom("dave", z2, "dave");
+        expect(await declassPage(await session("carol"), z2.marker), "Z2 needs carol's declassification").toBeDefined();
+      } finally {
+        await w.restoreGrants();
+        await a.setAgentStatus(chatgpt, "new");
+        w.forget();
+      }
     });
 
     it("TC-LEAK-034 compatible sources need no declassification", async () => {
