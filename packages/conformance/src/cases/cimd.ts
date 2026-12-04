@@ -256,8 +256,8 @@ export function cimdCases(env: CaseEnv): void {
       expect(page, "the redirect host").toContain(new URL(redirectUri).host);
       expect(page.toLowerCase(), "no warning for an A2 client").not.toMatch(/own computer|warning/);
       const loopy = await get().authorize(cookie, { clientId: loopyId, redirectUri: "http://127.0.0.1/cb" });
-      expect(loopy.res.status, "loopy's consent page").toBe(200);
       const loopyPage = await loopy.res.text();
+      expect(loopy.res.status, `loopy's consent page (${loopyPage.replace(/\s+/g, " ").slice(0, 300)})`).toBe(200);
       expect(loopyPage, "the document host").toContain(new URL(loopyId).host);
       expect(loopyPage, "the redirect host").toContain("127.0.0.1");
       expect(loopyPage.toLowerCase(), "a warning for loopy").toMatch(/own computer|warning/);

@@ -50,7 +50,8 @@ export function leakNnCases(w: World, which: "quarterly" | "ranking"): void {
       await w.extendScopes([FIXTURE_NN_SCOPE]);
       await w.seedMore(which === "quarterly" ? FIXTURE_NN_QUARTERLY : FIXTURE_NN_RANKING);
       await fixtureSanity(w, "start");
-    });
+      // Every seeded item is embedded: the 60 repeats of D6 take longer than the 10 s hook default.
+    }, 180_000);
     afterEach(async () => {
       // 077 removes alice from G-fin; a case that ends early must still leave G-fin as the fixture defines it.
       await w.adapter.addMember("G-fin", "alice").catch(() => undefined);
