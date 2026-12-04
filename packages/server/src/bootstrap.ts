@@ -5,6 +5,7 @@ import pg from "pg";
 import type { Pool } from "pg";
 import { createAudit, type Audit } from "./audit/append.js";
 import { createGate, type AuditGate } from "./audit/gate.js";
+import { createScheduledVerifier, type ScheduledVerifier } from "./audit/scheduled-verify.js";
 import { createSessions, type Sessions } from "./auth/sessions.js";
 import type { Clock } from "./clock.js";
 import { loadConfig, type Config } from "./config.js";
@@ -39,6 +40,8 @@ export interface Server {
   /** The audit append path (the `withAuditedTx` of 2b tasks takes it) and the start gate. */
   audit: Audit;
   gate: AuditGate;
+  /** The server's own chain verification (REQ-AUD-043): at startup, at the key pickup and every 24 hours. */
+  verifier: ScheduledVerifier;
 }
 
 /**
@@ -136,9 +139,15 @@ export async function createServer(
   const headPool = createPool(runtime, { max: 1 });
   const gate = createGate({ keys, ring, pool, clock, log: log0 });
   const audit = createAudit({ keys, ring, headPool, alerts: pool, clock, log: log0, gate });
+  const verifier = createScheduledVerifier({ keys, ring, pool, clock, log: log0 });
   await gate.evaluate();
-  keys.onReady(async () => void (await gate.evaluate()));
-  const gateTimer = setInterval(() => void gate.evaluate().then(() => audit.retryFloorRaise()), 3_600_000);
+  // The verification of the whole chain runs in the background at every startup (REQ-AUD-043); it never delays listening and never throws.
+  void verifier.run();
+  keys.onReady(async () => {
+    await gate.evaluate();
+    void verifier.run();
+  });
+  const gateTimer = setInterval(() => void gate.evaluate().then(() => audit.retryFloorRaise()).then(() => verifier.maybeRun()), 3_600_000);
   gateTimer.unref();
   // The search projection is rebuilt on its own database roles (REQ-CRYPT-126). Without WITAN_INDEXER_DB_PASSWORD no rebuild can run and search stays
   // unavailable. The embedder is the configured provider (local by default); one that cannot load makes `brain_remember` and `brain_search` `unavailable`.
@@ -211,11 +220,12 @@ export async function createServer(
     clearInterval(gateTimer);
     maintenance.stop();
     await projection?.idle();
+    await verifier.idle();
     await keys.close();
     await headPool.end().catch(() => undefined);
     await ring.close();
     await indexerRing?.close();
     await indexerPool?.end().catch(() => undefined);
   });
-  return { cfg, pool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate };
+  return { cfg, pool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate, verifier };
 }

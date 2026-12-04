@@ -9,13 +9,13 @@ import { startTestDb } from "../helpers/testdb.js";
 
 describe("witan audit (the command group)", () => {
   it("accepts only finish-setup and refuses unknown commands, options and stray arguments", () => {
-    expect(parseAuditArgs(["finish-setup"])).toBe("finish-setup");
-    for (const bad of [[], ["init"], ["finish-setup", "--reason", "x"], ["finish-setup", "extra"], ["--help"]]) {
+    expect(parseAuditArgs(["finish-setup"])).toEqual({ name: "finish-setup" });
+    for (const bad of [[], ["init"], ["finish-setup", "--reason", "x"], ["finish-setup", "extra"], ["--help"], ["verify", "--reason"]]) {
       expect(() => parseAuditArgs(bad)).toThrow(AuditCliUsage);
     }
   });
 
-  it("exits 2 on a usage error, 1 with the failed condition when it refuses, and prints nothing else", async () => {
+  it("exits 64 on a usage error, 1 with the failed condition when it refuses, and prints nothing else", async () => {
     const kf = makeKeyFile();
     const db = await startTestDb({ WITAN_KEK_FILE: kf.path });
     const clock = new ManualClock();
@@ -23,7 +23,7 @@ describe("witan audit (the command group)", () => {
     const err: string[] = [];
     const deps = { cfg: db.cfg, clock, out: (m: string) => out.push(m), err: (m: string) => err.push(m) };
     try {
-      expect(await runAuditCli(["init"], deps)).toBe(2);
+      expect(await runAuditCli(["init"], deps)).toBe(64);
       expect(await runAuditCli(["finish-setup"], deps)).toBe(1); // no org key yet
       expect(err.join("\n")).toMatch(/finish-setup refused: the keyring holds no org key$/);
       await runSetup(db.pool, { admin: "admin", password: "correct horse battery" }, { cfg: db.cfg, clock, log: () => undefined });

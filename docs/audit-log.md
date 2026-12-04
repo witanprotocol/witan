@@ -30,7 +30,23 @@ The server never creates an org key, a start marker, a floor or `audit.start` wh
 | `witan setup` | creates the first admin, the org key, and starts the audit log. Run it once. |
 | `witan audit finish-setup` | finishes a setup that stopped part-way. It acts only when the keyring holds a start marker whose tag verifies and no chain floor, and the log is empty or holds `audit.start` alone. In every other case it refuses and changes nothing, and says which condition failed. |
 
-Both are run as `node dist/cli/setup.js` and `node dist/cli/audit.js` in the container. `witan audit` accepts no other command and no option.
+| `witan audit verify [--json] [--expect-head <file>]...` | reads the whole log and checks the chain (REQ-AUD-040). It only reads. It prints the number of records checked and the newest record's position and MAC, or the first record where a check fails, by `seq`, with the reason. `--json` prints a `VerifyResult` of `schemas/audit-log.schema.json`. Each `--expect-head` file is a chain head you kept earlier (see below). |
+| `witan audit head [--json]` | prints the current chain head (`org_id`, `seq`, `epoch`, `mac`, `time`; with `--json` a `ChainHead` of the schema). It prints a head only when the whole chain verifies; otherwise it prints what `verify` prints and exits with the same status, so you never keep the head of a log that was already cut. |
+
+The commands are run as `node dist/cli/setup.js` and `node dist/cli/audit.js` in the container. `witan audit` accepts no other command and no other option.
+
+Exit statuses of `witan audit`: 0 done or intact, 1 refused or failed, 2 the chain is broken, 3 verification could not run (the key service is not serving: the key file is missing or does not belong to this brain), 64 wrong arguments.
+
+## Verifying the log, and keeping heads
+
+`verify` and `head` print nothing of any record except `seq` values, reasons, counts and the head. The head holds no record content, so you may keep it anywhere: run `witan audit head --json > head-2026-12-05.json` now and then, and keep the files outside the deployment. A later `witan audit verify --expect-head head-2026-12-05.json` tells you whether the log still holds that record. This is how you notice that the newest records were removed by someone who could also move the chain floor back (REQ-AUD-045):
+
+- the head is found: the log holds that record;
+- not found, "explained by the restore at seq N": you restored a backup that is older than the head, and the log says so in a `deployment.restore` record;
+- not found with nothing to explain it: `verify` reports the chain `broken`, reason `kept_head_missing`, at the head's `seq`, even when every other check passes.
+
+The server also verifies the whole chain on its own: when it starts, when it picks up the keys that setup created, and about once a day. A broken chain raises an integrity alert that names the first broken `seq` and the reason and nothing else, and writes one log line. This is a second line behind the check before every append.
+
 
 ## If the audit log is damaged or removed
 

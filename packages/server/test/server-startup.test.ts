@@ -119,4 +119,28 @@ describe("createServer startup", () => {
     await srv.app.close();
     await srv.pool.end();
   });
+  it("verifies the audit chain in the background at every startup, and reports a broken chain with the content-free alert (REQ-AUD-043)", async () => {
+    const lines: string[] = [];
+    const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
+    await srv.verifier.idle();
+    expect(srv.verifier.last()?.result).toMatchObject({ result: "intact" });
+    expect(srv.gate.state()).toEqual({ state: "ready" });
+    await srv.app.close();
+    await srv.pool.end();
+    // Damage the chain with the owner credentials, and start again: the startup run finds it.
+    const owner = new pg.Client({ connectionString: container.getConnectionUri() });
+    await owner.connect();
+    try {
+      await owner.query("update audit_records set actor = 'tampered' where seq = 1");
+      const again = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
+      await again.verifier.idle();
+      expect(again.verifier.last()?.result).toMatchObject({ result: "broken", first_failure: { seq: 1, reason: "mac_mismatch" } });
+      const alerts = await owner.query<{ key_id: string }>("select key_id from integrity_alerts where kind = 'audit_chain' order by key_id");
+      expect(alerts.rows.map((r) => r.key_id)).toContain("mac_mismatch@1");
+      await again.app.close();
+      await again.pool.end();
+    } finally {
+      await owner.end();
+    }
+  });
 });
