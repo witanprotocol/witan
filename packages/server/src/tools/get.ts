@@ -6,7 +6,6 @@
 // which commits before the result is sent: if it cannot be recorded, nothing is returned.
 import { checkVersion } from "../authz/pep.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
-import type { KeyringStore } from "../keyring/store.js";
 import { loadSealedRows, loadVersionLinks, loadVersionMeta } from "../items/store.js";
 import { recordedScope, record } from "../items/read-log.js";
 import { openVersions } from "../items/sealing.js";
@@ -20,7 +19,7 @@ import { WIRE_STATUSES } from "./wire.js";
 class KeyringFailure extends Error {}
 
 /** The keyring store with every call turned into `KeyringFailure` when it throws, so a keyring failure can be told from an item store failure. */
-function unavailableOnFailure(ring: KeyringStore): KeyringStore {
+function unavailableOnFailure<R extends object>(ring: R): R {
   return new Proxy(ring, {
     get(target, prop, receiver) {
       const member: unknown = Reflect.get(target, prop, receiver);
