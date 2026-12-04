@@ -10,6 +10,7 @@ import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { ID_PREFIXES, mintId } from "../ids.js";
 import type { KeyringStore } from "../keyring/store.js";
+import { recordRequirements, requirementScopes } from "./declass.js";
 import { snapshotForWrite } from "./provenance.js";
 import { record, recordedScope } from "./read-log.js";
 import type { Embedder } from "../search/embedder.js";
@@ -151,7 +152,12 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     await insertCitations(ctx.client, versionId, itemCites);
     await insertSourceRows(ctx.client, versionId, snapshot);
     await insertEvents(ctx.client, versionId, status === "pending" ? ["write", "propose"] : ["write"], ctx.person, createdAt);
-    if (input.targetScopeId !== undefined) await insertProposal(ctx.client, versionId, ctx.person, input.targetScopeId);
+    if (input.targetScopeId !== undefined) {
+      // The declassification requirement of the proposal, from the snapshot just stored and the removed-source walk (REQ-WRT-037), in the same transaction.
+      const scopes = await requirementScopes(ctx.client, { rows: snapshot, targetScopeId: input.targetScopeId, ownPrivateScopeId: ctx.privateScopeId });
+      await insertProposal(ctx.client, versionId, ctx.person, input.targetScopeId, createdAt);
+      await recordRequirements(ctx.client, versionId, scopes, createdAt);
+    }
     // The new version is a version the result carries as an item: it is recorded in this transaction, before anything is sent (REQ-SEC-070 item 1).
     await record(ctx.client, ctx.person, [{ versionId, recordedScopeId: ctx.privateScopeId }]);
 

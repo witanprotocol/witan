@@ -7,6 +7,7 @@ import { establishContext, ContextRejected, failureClass, type ContextDeps, type
 import { checkVersions } from "../authz/pep.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
+import type { TransitionDeps } from "../items/transition.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, wrapsAuthenticate, type IntegrityReason, type ItemBody, type OpenContext } from "../items/sealing.js";
@@ -26,6 +27,8 @@ export interface ToolDeps {
   labels: Config["labels"];
   /** An enforcement-point deny on a version the search had already filtered in: an invariant violation, raised for the operator (never to the caller). */
   alarm: (a: SearchAlarm) => void;
+  /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`; approve and reject later). Absent: those answer `unavailable`. */
+  transition?: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs">;
   /** Starts a rebuild of the search projection (the embedder's vectors no longer match the stored ones). */
   rebuild?: () => void;
   /** Content-free operator log (a tool name and a fixed phrase, never an argument, an ID or a result). */
