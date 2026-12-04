@@ -9,17 +9,14 @@
 // and the parts that need the admin page, the out-of-band channel, passkey sign-in or the email address, which stay `notBuilt` by their exact qualifiers.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Limits } from "../adapter.js";
+import { nextSource } from "../accounts.js";
 import { shape, uniq } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
 import type { World } from "./world.js";
 import { notBuilt } from "./support.js";
 
-let sourceCounter = 0;
 /** A client address no other part of the run has used. */
-const source = (): string => {
-  sourceCounter++;
-  return `10.${200 + (Math.floor(sourceCounter / 65025) % 50)}.${Math.floor(sourceCounter / 255) % 255}.${(sourceCounter % 254) + 1}`;
-};
+const source = (): string => nextSource();
 
 export function throttleCases(w: World): void {
   const a = w.adapter;

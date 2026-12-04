@@ -37,7 +37,7 @@ afterAll(async () => {
 describe("adapter smoke (slice 1)", () => {
   beforeAll(() => adapter.seedDirectory(FIXTURE_DIRECTORY));
 
-  it("signs alice in and lists the three slice 2a tools", async () => {
+  it("signs alice in and lists the slice 2b tools", async () => {
     const t = await adapter.signIn("alice", DEFAULT_CLIENT);
     const res = await fetch(new URL("/mcp", adapter.baseUrl), {
       method: "POST",
@@ -63,7 +63,7 @@ describe("adapter smoke (slice 1)", () => {
     });
     expect(res.status).toBe(200);
     const tools = ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools;
-    expect(tools.map((t) => t.name).sort()).toEqual(["brain_get", "brain_remember", "brain_search"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["brain_get", "brain_propose", "brain_remember", "brain_search"]);
   });
 });
 

@@ -454,4 +454,4 @@ TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 (client 
 TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 first run: five script payloads in titles, contents and the client name
 TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 free-text labels
 TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 second run: invisible and format code points are shown as markers
-adapter smoke (slice 1) signs alice in and lists the three slice 2a tools
+adapter smoke (slice 1) signs alice in and lists the slice 2b tools

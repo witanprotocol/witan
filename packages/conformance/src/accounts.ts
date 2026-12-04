@@ -45,6 +45,13 @@ export interface Enrolled {
 export const RECOVERY_CODE = /\b[0-9A-HJKMNP-TV-Z]{16}\b/g;
 export const recoveryCodesIn = (text: string): string[] => [...new Set(text.toUpperCase().match(RECOVERY_CODE) ?? [])];
 
+let sourceSeq = 0;
+/** A client address no other browser of the run uses (198.18.0.0/15, the benchmarking range, outside every trusted proxy range). */
+export const nextSource = (): string => {
+  sourceSeq++;
+  return `198.${18 + (Math.floor(sourceSeq / 65025) % 2)}.${Math.floor(sourceSeq / 255) % 255}.${(sourceSeq % 254) + 1}`;
+};
+
 export class AccountDriver {
   private readonly holders = new Map<string, Holder>();
   private readonly usedRecovery = new Set<string>();
@@ -71,8 +78,12 @@ export class AccountDriver {
   forget(user: string): void {
     this.holders.delete(user);
   }
+  /**
+   * A browser with a client address of its own, named in `X-Forwarded-For` (the run's deployment trusts the harness's connection as a proxy, REQ-SEC-062 item 6): every
+   * wrong password the cases send would otherwise count against one source, and the per-source throttle would refuse every later sign-in of the run.
+   */
   newBrowser(): Browser {
-    return new Browser(this.base);
+    return new Browser(this.base, undefined, { "x-forwarded-for": nextSource() });
   }
 
   // ---- codes -----------------------------------------------------------------------------------------------------

@@ -55,7 +55,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
     const latest = new Map<string, string>();
     for (const line of b.jar.seen) latest.set(line.split("=")[0] as string, line);
     await ctx.addCookies(
-      [...latest.values()].map((line) => {
+      [...latest.values()].filter((line) => !/^[^=]*=;|max-age=0|expires=thu, 01 jan 1970/i.test(line)).map((line) => {
         const [pair, ...attrs] = line.split(";").map((x) => x.trim());
         const eq = (pair as string).indexOf("=");
         const lower = attrs.map((x) => x.toLowerCase());
@@ -65,7 +65,8 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           value: (pair as string).slice(eq + 1),
           url: pub.origin,
           httpOnly: lower.includes("httponly"),
-          secure: lower.includes("secure") && pub.protocol === "https:",
+          // A __Host- cookie is refused unless Secure: Chromium accepts a Secure cookie for http://localhost, so the flag is kept as the server sent it.
+          secure: lower.includes("secure"),
           ...(sameSite ? { sameSite: (sameSite[0]?.toUpperCase() + sameSite.slice(1)) as "Strict" | "Lax" | "None" } : {}),
         };
       }),
