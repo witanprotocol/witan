@@ -213,6 +213,30 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
     });
   });
 
+  // Remy-3, REQ-AUTHZ-043: after the permit, a failure of the item store (here the link tables) is not told apart from an absent item; only the key
+  // service, the keyring, the read log and the commit make brain_get unavailable.
+  describe("a failure after the permit that is not one of the four unavailable causes is NOT_FOUND (REQ-AUTHZ-043)", () => {
+    it("the links of the version cannot be loaded: NOT_FOUND, the same answer as an absent id, and nothing is recorded", async () => {
+      const id = await org();
+      await e.k.db.pool.query("revoke select on version_citations from witan_app");
+      try {
+        expect(await get(id)).toBe(NOT_FOUND);
+        expect(await get(RANDOM)).toBe(NOT_FOUND);
+      } finally {
+        await e.k.db.pool.query("grant select on version_citations to witan_app");
+      }
+      expect((await e.k.db.pool.query("select 1 from readlog.entries")).rowCount).toBe(0);
+    });
+
+    it("the keyring failing while the linked versions are checked is still unavailable", async () => {
+      const cited = await org("Cited", "c");
+      const id = await org("Citing", "x");
+      await e.cite(id, [cited]);
+      vi.spyOn(e.ring, "getDataKeys").mockRejectedValue(new Error("keyring unavailable"));
+      expect(await get(id)).toBe(UNAVAILABLE);
+    });
+  });
+
   describe("REQ-SEC-070: the read log", () => {
     it("records the version against the scope it is read from, in the person's own entries", async () => {
       const id = await org();
