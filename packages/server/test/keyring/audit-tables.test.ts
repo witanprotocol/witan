@@ -44,13 +44,19 @@ describe("audit keyring tables, the marker written with the org key, and the flo
 
   const floorSeq = async () => (await owner.auditFloor())?.seq ?? null;
 
-  it("first-run setup left org key 1, audit epoch 1 and a start marker whose tag verifies, and no floor", async () => {
+  it("first-run setup left org key 1, audit epoch 1 and, the log being started, a floor at seq 1 whose tag verifies and no start marker", async () => {
     expect(await owner.auditEpochs()).toEqual([{ epoch: 1, orgKeyVersion: 1 }]);
-    const marker = await owner.auditStartMarker();
-    expect(marker?.orgId).toBe(orgId);
-    expect(marker?.tag.equals(startMarkerTag(k.keys.auditMacKey(1), orgId))).toBe(true);
-    expect(await owner.auditFloor()).toBeNull();
+    // `startKeyed` ran the whole setup: the marker written with the org key was replaced by the floor when `audit.start` was appended (Task 4).
+    expect(await owner.auditStartMarker()).toBeNull();
+    const floor = await owner.auditFloor();
+    expect([floor?.orgId, floor?.epoch, floor?.seq]).toEqual([orgId, 1, 1]);
+    expect(floor?.tag.equals(floorTag(k.keys.auditMacKey(1), orgId, 1, floor!.mac))).toBe(true);
     expect(k.keys.auditEpoch()).toBe(1);
+  });
+
+  it("the marker written with the org key carries a tag under the audit MAC subkey (the step before the log starts)", () => {
+    // The marker is replaced at setup, so only its tag derivation is checked here; the transaction that writes it is covered by test/audit/setup.test.ts.
+    expect(startMarkerTag(k.keys.auditMacKey(1), orgId)).toHaveLength(32);
   });
 
   it("the app role has select on the three tables, execute on the function and nothing else on them", async () => {
@@ -100,8 +106,8 @@ describe("audit keyring tables, the marker written with the org key, and the flo
   it("the function raises a floor that exists, and never to a lower or equal seq", async () => {
     const macKey = k.keys.auditMacKey(1);
     const mac = (n: number) => Buffer.alloc(32, n);
-    // The floor is created by setup (Task 4) or a restore, never by the serving role: here the owner creates one.
-    await owner.replaceMarkerWithFloor({ orgId, epoch: 1, seq: 5, mac: mac(5), tag: floorTag(macKey, orgId, 5, mac(5)) });
+    // The floor is created by setup (Task 4) or a restore, never by the serving role: here the owner sets it, as a restore does.
+    await owner.lowerAuditFloor({ orgId, epoch: 1, seq: 5, mac: mac(5), tag: floorTag(macKey, orgId, 5, mac(5)) });
     expect(await owner.auditStartMarker()).toBeNull();
     expect(await floorSeq()).toBe(5);
     expect(await appStore.raiseAuditFloor(1, 4, mac(4), floorTag(macKey, orgId, 4, mac(4)))).toBe(false);

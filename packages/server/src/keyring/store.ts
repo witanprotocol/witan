@@ -379,11 +379,12 @@ export class KeyringStore {
   async allKeyLog(): Promise<KeyLogRow[]> {
     const { rows } = await this.pool.query<{
       id: string; at: Date; event: KeyLogRow["event"]; key_id: string | null; kek_id: string | null; org_id: string | null;
-      trigger: string | null; reason: string | null; count: number | null; detail: Record<string, string | number | boolean> | null;
+      trigger: string | null; reason: string | null; count: number | null; detail: Record<string, string | number | boolean> | null; action_id: string | null;
     }>("select * from key_log order by id");
     return rows.map((r) => ({
       id: Number(r.id), at: r.at, event: r.event, keyId: r.key_id ?? undefined, kekId: r.kek_id ?? undefined, orgId: r.org_id ?? undefined,
       trigger: r.trigger ?? undefined, reason: r.reason ?? undefined, count: r.count ?? undefined, detail: r.detail ?? undefined,
+      actionId: r.action_id ?? undefined,
     }));
   }
 

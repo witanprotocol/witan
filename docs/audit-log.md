@@ -57,3 +57,11 @@ The server checks the log when it starts, when it picks up a key that setup crea
 There is **one way back**: restore the item store and the keyring from a backup that belong together with `witan restore`, or start a new deployment. `witan audit finish-setup` does not help: it finishes an interrupted setup and refuses when a floor, a log or no marker is found, so nobody can start a new log over an old brain without it showing.
 
 The only exception is the log line that says the log "was not started completely". That means setup stopped before the floor was written, and the start marker is still there. Run `witan audit finish-setup`.
+
+## Actions that must finish, and changes outside the item store
+
+An action whose first record is committed and whose later steps must still run (a personal-data erasure, a version delete) is marked **in progress** in the same transaction as its first record. The server resumes every action in progress from its first unfinished step when it starts, before it serves a request, again when it picks up a key, and every hour while the key service is serving. Every step is idempotent, and a step that fails keeps its row for the next try. A log line names the action ID and the kind, and nothing else. No `action.failed` record is written for these actions: they are completed, not abandoned.
+
+While a personal-data erasure is in progress, the person cannot sign in and every token they hold stops working: the directory reads them as disabled, whatever their account status says. The block is kept in one place, by the directory wrapper, and never changes the account status, so re-enabling the account, a recovery code or an administrator cannot lift it. It ends when the erasure is marked complete.
+
+A change outside the item store (a signing key rotation or revocation) commits its audit record first, in its own transaction. If the change then fails and the log can still be written, the server appends an `action.failed` record with the same action ID before it reports the failure. The key lifecycle log entry of the change carries the same action ID. A record of such an action with no key lifecycle log entry and no `action.failed` record means the change did not complete, for example because the server stopped between the two.

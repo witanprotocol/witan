@@ -5,6 +5,8 @@ import pg from "pg";
 import type { Pool } from "pg";
 import { createAudit, type Audit } from "./audit/append.js";
 import { createGate, type AuditGate } from "./audit/gate.js";
+import { createInProgress, type InProgress } from "./audit/in-progress.js";
+import { createResumeLoop } from "./audit/resume-loop.js";
 import { createScheduledVerifier, type ScheduledVerifier } from "./audit/scheduled-verify.js";
 import { createSessions, type Sessions } from "./auth/sessions.js";
 import type { Clock } from "./clock.js";
@@ -18,6 +20,7 @@ import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
 import { readLogStartup, startReadLogMaintenance, writesPausedUntil, type PauseHooks } from "./items/read-log.js";
 import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
+import { withErasureBlock } from "./directory/erasure-block.js";
 import { LocalKeyProvider } from "./crypto/local-provider.js";
 import type { KeyProvider } from "./crypto/provider.js";
 import type { Directory } from "./directory/types.js";
@@ -42,6 +45,8 @@ export interface Server {
   gate: AuditGate;
   /** The server's own chain verification (REQ-AUD-043): at startup, at the key pickup and every 24 hours. */
   verifier: ScheduledVerifier;
+  /** The actions that must be completed once begun (REQ-AUD-020 item 5): slice 5 registers its resumers here. */
+  inProgress: InProgress;
 }
 
 /**
@@ -87,6 +92,8 @@ export async function createServer(
     wrapHealth?: <H extends { projection?: () => boolean | Promise<boolean> }>(h: H) => H;
     /** The sign-in page's line saying this is a test build. */
     notice?: string;
+    /** Registers the resumers of actions in progress before the startup resume runs (slice 5 passes its own; the startup test passes a synthetic one). */
+    registerResumers?: (inProgress: InProgress) => void;
   } = {},
 ): Promise<Server> {
   const cfg = loadConfig(env);
@@ -141,13 +148,24 @@ export async function createServer(
   const audit = createAudit({ keys, ring, headPool, alerts: pool, clock, log: log0, gate });
   const verifier = createScheduledVerifier({ keys, ring, pool, clock, log: log0 });
   await gate.evaluate();
+  // Actions in progress (REQ-AUD-020 item 5): every one is resumed from its first unfinished step before the first request is served, again when the
+  // key service picks up a key, and every hour while it serves. Slice 5 registers the resumers of `person.erase` and `version.delete` here, before the
+  // first call; each is idempotent, and one that fails keeps its row for the next try.
+  const inProgress = createInProgress({ pool, log: log0 });
+  extra.registerResumers?.(inProgress);
+  const resume = createResumeLoop({ inProgress, keys, clock, log: log0 });
+  await resume.startup();
   // The verification of the whole chain runs in the background at every startup (REQ-AUD-043); it never delays listening and never throws.
   void verifier.run();
   keys.onReady(async () => {
     await gate.evaluate();
     void verifier.run();
+    void resume.run();
   });
-  const gateTimer = setInterval(() => void gate.evaluate().then(() => audit.retryFloorRaise()).then(() => verifier.maybeRun()), 3_600_000);
+  const gateTimer = setInterval(
+    () => void gate.evaluate().then(() => audit.retryFloorRaise()).then(() => verifier.maybeRun()).then(() => resume.maybeRun()).catch(() => undefined),
+    3_600_000,
+  );
   gateTimer.unref();
   // The search projection is rebuilt on its own database roles (REQ-CRYPT-126). Without WITAN_INDEXER_DB_PASSWORD no rebuild can run and search stays
   // unavailable. The embedder is the configured provider (local by default); one that cannot load makes `brain_remember` and `brain_search` `unavailable`.
@@ -158,7 +176,8 @@ export async function createServer(
   const indexerPool = icfg ? createPool(icfg) : null;
   const indexerRing = icfg ? createKeyringStore(icfg) : null;
   const projection = indexerPool && indexerRing ? createProjection({ indexer: indexerPool, app: pool, keys, ring: indexerRing, embedder, clock }) : null;
-  const directory = new BuiltinDirectory(pool);
+  // Every Directory is wrapped by the erasure sign-in block (REQ-CRYPT-053): the one place that makes a person being erased read as disabled.
+  const directory = withErasureBlock(new BuiltinDirectory(pool), pool);
   const health = { embedder: async () => (embedder.healthy ? embedder.healthy() : true), projection: async () => (projection ? projection.healthy() : false) };
   const tools: ToolDeps = {
     context: {
@@ -227,5 +246,5 @@ export async function createServer(
     await indexerRing?.close();
     await indexerPool?.end().catch(() => undefined);
   });
-  return { cfg, pool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate, verifier };
+  return { cfg, pool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate, verifier, inProgress };
 }

@@ -9,6 +9,8 @@ import type { AuditEntry } from "./vocabulary.js";
 
 /** The audit calls `work` may make: bound to this transaction's client and to the floor read before its snapshot. */
 export interface TxAudit {
+  /** The transaction's client: `markInProgress` must use this one. */
+  readonly client: PoolClient;
   /** The last statement of the action's effect: no statement other than `COMMIT` or `ROLLBACK` may follow it on the client. */
   append(entries: AuditEntry | readonly AuditEntry[]): Promise<AppendedHead>;
   newActionId(): ActionId;
@@ -46,6 +48,7 @@ export async function withAuditedTx<T>(
     try {
       await (opts.begin ? opts.begin(client) : client.query("begin isolation level repeatable read").then(() => undefined));
       const tx: TxAudit = {
+        client,
         append: async (entries) => {
           const head = await audit.append(client, floorRead, entries);
           heads.push(head);

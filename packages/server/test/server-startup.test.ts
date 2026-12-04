@@ -119,6 +119,32 @@ describe("createServer startup", () => {
     await srv.app.close();
     await srv.pool.end();
   });
+  it("completes an action in progress at startup, before createServer returns for listening (REQ-AUD-020 item 5)", async () => {
+    const owner = new pg.Client({ connectionString: container.getConnectionUri() });
+    await owner.connect();
+    try {
+      await owner.query("truncate actions_in_progress");
+      const handle = (await owner.query<{ person_handle: string }>("select person_handle from persons limit 1")).rows[0]?.person_handle ?? "hndl_x";
+      await owner.query("insert into actions_in_progress (action_id, kind, subject_handle, step, state) values ('act_startup', 'person.erase', $1, 0, 'running')", [handle]);
+      const calls: string[] = [];
+      const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), {
+        log: () => undefined,
+        registerResumers: (ip) =>
+          ip.registerResumer("person.erase", async (row) => {
+            calls.push(row.actionId);
+            await owner.query("update actions_in_progress set step = 1, state = 'complete' where action_id = $1", [row.actionId]);
+          }),
+      });
+      // The resumer has already run when createServer returns: nothing was served in between.
+      expect(calls).toEqual(["act_startup"]);
+      expect((await owner.query("select state from actions_in_progress where action_id = 'act_startup'")).rows[0].state).toBe("complete");
+      await srv.app.close();
+      await srv.pool.end();
+    } finally {
+      await owner.query("truncate actions_in_progress").catch(() => undefined);
+      await owner.end();
+    }
+  });
   it("verifies the audit chain in the background at every startup, and reports a broken chain with the content-free alert (REQ-AUD-043)", async () => {
     const lines: string[] = [];
     const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
