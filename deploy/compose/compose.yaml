@@ -73,6 +73,8 @@ services:
       context: ../..
       dockerfile: packages/server/Dockerfile
     restart: unless-stopped
+    # A small init process as PID 1: it passes SIGTERM on to node and reaps children, so `docker compose stop` runs the orderly shutdown of src/shutdown.ts.
+    init: true
     depends_on:
       db:
         condition: service_healthy
