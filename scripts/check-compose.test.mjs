@@ -75,6 +75,20 @@ test("the app service waits for kek-init to complete, mounts the key folder read
   assert.equal(/memswap_limit: (\S+)/.exec(witan)?.[1], mem, "memswap_limit equals mem_limit");
 });
 
+// GitHub CI (Linux): the key file is 0400 and owned by the service uid, so the runner user cannot copy or compare it ("cp: cannot open ... for reading:
+// Permission denied"); documented backup of it needs sudo. The keys check therefore copies and compares it only inside a container, which also keeps
+// the owner and mode on restore. A host-side `cp`, `cmp` or `cat` outside a quoted container command would fail on Linux and pass on macOS.
+test("the keys check reads, copies and compares the key file only inside a container", () => {
+  const keys = readFileSync(fileURLToPath(new URL("./check-compose-keys.sh", import.meta.url)), "utf8");
+  const hostSide = keys
+    .split("\n")
+    .filter((l) => !l.trim().startsWith("#"))
+    .map((l) => l.replace(/'[^']*'/g, "''"))
+    .filter((l) => /(^|[\s;&|(])(cp|cmp|cat|sudo)\s/.test(l));
+  assert.deepEqual(hostSide, []);
+  assert.match(keys, /^in_secrets\(\) \{/m);
+});
+
 test("the database logs no statement text or row values and archives no write-ahead log", () => {
   const db = service("db");
   for (const flag of [
