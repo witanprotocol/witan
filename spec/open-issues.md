@@ -1,14 +1,16 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, and OI-18 to OI-24 on 2026-12-03. OI-25 to OI-27 are open.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, and OI-18 to OI-24 on 2026-12-03. OI-25 to OI-28 are open.
 
 ## Open
 
-Raised 2026-12-04 (BP-26, slice 2b). OI-25 awaits a ruling by the project owner; slice 2b does not depend on it. OI-26 and OI-27 are recorded for slice 3, where the features they concern are built; the slice 2b server offers no reject reason field and creates no account with an admin-set password, so neither blocks it.
+Raised 2026-12-04 (BP-26, slice 2b). OI-25 awaits a ruling by the project owner; slice 2b does not depend on it. OI-26 and OI-27 are recorded for slice 3, where the features they concern are built; the slice 2b server offers no reject reason field and creates no account with an admin-set password, so neither blocks it. OI-28 is recorded for slice 2c, where the account name and password hash move into the sealed person record.
+
+The audit log mechanics that slice 2b relies on (the epoch key, the record fields, the chain and its verification, REQ-CRYPT-071, TC-CRYPT-013) are not an open choice and are not in the slice 2b change. They are specified in their own change with the audit log ticket (BP-27), merged before that build starts, on three conditions: (1) it states as a MUST that an action and its audit record commit together or not at all, because REQ-WRT-041 and REQ-SEC-075 to REQ-SEC-077 depend on it; (2) TC-CRYPT-013 verifies the chain through the documented interface (the inspection hook and the setup CLI) until the admin page exists; (3) the audit log is specified and built before any slice 2b task that writes an audit record.
 
 ### OI-25. Removing the second factors of the only admin
 
-In built-in directory mode, an admin who loses every second factor and every recovery code has one way back: an admin reset by another admin (REQ-SEC-076 item 3). The only admin of an org, the default for a small install, has none. Because a factor is then needed at every sign-in (REQ-SEC-017 item 1), that admin cannot sign in at all, and nobody can again approve, manage, restore or erase. The local operator command of REQ-SEC-062 item 4 cannot help: it MUST NOT bind or remove an authenticator, a limit the rulings on sign-in throttling and on operator commands kept deliberately narrow (AB43).
+In built-in directory mode, an admin who loses every second factor and every recovery code has one way back, on a server that offers it: an admin reset by another admin (REQ-SEC-076 item 3). The only admin of an org, the default for a small install, has none. Because a factor is then needed at every sign-in (REQ-SEC-017 item 1), that admin cannot sign in at all, and nobody can again approve, manage, restore or erase. The local operator command of REQ-SEC-062 item 4 cannot help: it MUST NOT bind or remove an authenticator, a limit the rulings on sign-in throttling and on operator commands kept deliberately narrow (AB43).
 
 | Option | What it does | Trade-off |
 |---|---|---|
@@ -38,6 +40,17 @@ Version 0.1 does not yet define how an admin creates a built-in account; slice 2
 | B | No initial password: a one-time enrolment code, handed over outside the brain, with which the holder sets the password. | The admin never knows a password; one more single-use secret to specify, store and expire. |
 
 Recommendation (security model owner): A, with B as an alternative; decided in slice 3 with account creation on the admin page.
+
+### OI-28. Rolling back the sealed person record
+
+A database writer (CA4) can put back an earlier sealed copy of a person record, and, while the account name and password hash are kept outside the record, delete the record so that the account looks like one with no second factor (`spec/security/crypto/key-management.md` section 1.3 item 10, `spec/security/threat-model.md` R16). Version 0.1 states the limit and adds no mechanism.
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | No mechanism; the limit stays stated. | No cost. A rollback by a database writer goes undetected except through the audit log. |
+| B | A record generation floor in the keyring. The record's plaintext and AAD carry a generation number; the person key row in the keyring holds the lowest generation the server accepts. A change seals generation n+1 in the item store, commits, then raises the floor to n+1, so a failure in between leaves the floor behind, never ahead. A record below the floor fails to open (integrity alert, REQ-CRYPT-111 item 5), and a missing record while the floor is above zero fails closed, which also closes deletion. The restore procedure (REQ-CRYPT-062) lowers the floor to the restored record. | One keyring column, one keyring write per record change, one restore rule and one more TC-CRYPT-033 run. It protects against a database writer who cannot also write the keyring (a separate role), not against one who holds both. It adds nothing while the password hash is outside the record. |
+
+Recommendation (crypto architect): A in slice 2b, B decided with the slice 2c specification that seals the account name and password hash into the record.
 
 ## Resolved
 
