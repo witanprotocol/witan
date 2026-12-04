@@ -373,7 +373,7 @@ Export of a signing key revocation by the local operator, with a reason from the
 | A record changed, removed, inserted or reordered outside the server | Verification reports `broken` at the first affected `seq` with its reason (REQ-AUD-040) |
 | The newest records removed outside the server | `below_floor` (REQ-AUD-032), or `kept_head_missing` for a kept head no restore explains (REQ-AUD-045) |
 | The chain floor missing, or its tag not verifying | `floor_invalid` (REQ-AUD-032, REQ-AUD-040 item 6) |
-| No chain floor, an empty log, or no `audit.start` at `seq` 1 when the server starts | No record is appended and no floor created; integrity alert; every audited action fails until the log is restored (REQ-AUD-025) |
+| No chain floor, an empty log, or no `audit.start` at `seq` 1 when the server starts | No record is appended and no floor created; integrity alert; every audited action fails until the log is restored, or, where the keyring holds a start marker whose tag verifies, until the local operator finishes setup with the documented command (REQ-AUD-025) |
 | A sealed detail fails to open during export | `"detail_error": "open_failed"` for that record, integrity alert (REQ-AUD-050) |
 | A record names an epoch whose key the server does not hold | `unknown_epoch` at that record (REQ-AUD-040 item 3) |
 | An MCP request that tries to read audit records | No tool or method offers it (REQ-AUD-002) |
