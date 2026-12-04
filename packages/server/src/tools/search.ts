@@ -38,11 +38,20 @@ export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknow
     }
   }
 
-  const ctx = await establish(d, token, { embedder: true, projection: true });
+  // Embedded before the request takes a connection and opens its transaction: the embedder may keep it waiting behind other work for a long time.
+  let vector: number[] | undefined;
+  const ctx = await establish(d, token, {
+    embedder: true,
+    projection: true,
+    before: async () => {
+      vector = (await d.embedder.embed([a.query]))[0];
+      if (!vector) throw new Error("the embedder returned no vector");
+    },
+  });
   if (ctx === "unavailable") return UNAVAILABLE;
   try {
-    const page = await search(ctx, { embedder: d.embedder, alarm: d.alarm, ...(d.rebuild ? { stale: d.rebuild } : {}) }, { query: a.query, limit, scopeIds, after });
-    const opened = await openVersions(page.permits, { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(d) });
+    const page = await search(ctx, { embedder: d.embedder, alarm: d.alarm, ...(d.rebuild ? { stale: d.rebuild } : {}) }, { query: a.query, limit, scopeIds, after, ...(vector ? { vector } : {}) });
+    const opened = await openVersions(page.permits, { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(d, ctx) });
     // A permitted version that fails its integrity checks is left out; the page may then be short by that version (REQ-RET-002).
     const shown = page.permits.filter((p) => opened.opened.has(p.id));
     const ids = shown.map((p) => p.id);

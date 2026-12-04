@@ -45,6 +45,8 @@ export interface SearchRequest {
   scopeIds: readonly string[] | null;
   /** The position a valid cursor named, or null for the first page. */
   after: Position | null;
+  /** The query's vector, when the caller embedded it before taking a connection (a request holds none while it waits for the embedder). */
+  vector?: number[];
 }
 
 export interface SearchPage {
@@ -88,7 +90,7 @@ export async function search(ctx: RequestCtx, deps: SearchDeps, req: SearchReque
   try {
     const state = await readiness(ctx.client, deps.embedder.modelId);
     if (state === null) throw new SearchUnavailable();
-    queryVector = (await deps.embedder.embed([req.query]))[0] ?? [];
+    queryVector = req.vector ?? (await deps.embedder.embed([req.query]))[0] ?? [];
     // A provider that answers with another vector size under the same model ID cannot be compared with the stored vectors: not ready until rebuilt.
     if (queryVector.length === 0 || (state.dimension !== null && queryVector.length !== state.dimension)) {
       deps.stale?.();

@@ -9,7 +9,7 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
-import { openScopeNames, wrapAuthenticates, type ItemBody, type OpenContext } from "../items/sealing.js";
+import { openScopeNames, wrapsAuthenticate, type IntegrityReason, type ItemBody, type OpenContext } from "../items/sealing.js";
 import { loadSealedRows, type VersionLinks, type VersionMeta } from "../items/store.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import type { Embedder } from "../search/embedder.js";
@@ -32,8 +32,15 @@ export interface ToolDeps {
   log?: (m: string) => void;
 }
 
-/** The record of an integrity failure of a permitted version; shared so every tool reports the same way. */
-export const reporterOf = (d: ToolDeps) => makeIntegrityReporter({ pool: d.context.pool, ring: d.ring, clock: d.clock });
+/**
+ * The record of an integrity failure of a permitted version; shared so every tool reports the same way. The record is written on the pool, outside the
+ * request's transaction (it survives a rollback), and only after the request has given its own connection back: a request never waits for a second
+ * connection while it holds the first.
+ */
+export const reporterOf = (d: ToolDeps, ctx: Pick<RequestCtx, "afterRelease">) => {
+  const write = makeIntegrityReporter({ pool: d.context.pool, ring: d.ring, clock: d.clock });
+  return async (reason: IntegrityReason, keyId: string): Promise<void> => ctx.afterRelease(() => write(reason, keyId));
+};
 
 /**
  * The context of one call, after validation and before anything is looked up (REQ-TOOL-007, 009). `"unavailable"` means the server cannot decide
@@ -65,21 +72,19 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
   const linked = [...new Set(items.flatMap((i) => linkedVersionIds(i.meta, i.links)))];
   const refs = await ctx.versionRefs(linked);
   // A linked version is shown only if the reader may read it AND its wrap matches its row (REQ-CRYPT-122): a row a database writer changed so that it
-  // looks readable is not visible, and is left out like a version the reader may not read, with no marker (REQ-RET-007). No decrypt: the wrap's stored
-  // bound values are compared with the row's own.
+  // looks readable is not visible, and is left out like a version the reader may not read, with no marker (REQ-RET-007). The data key wrap is
+  // unwrapped with the AAD built from the row; the body is not decrypted. Comparing stored values alone is not enough (TC-CRYPT-006 matching runs).
   const permitted = (await checkVersions(ctx, refs)).map((p) => p.id);
   const rows = await loadSealedRows(ctx.client, permitted);
   // Once per version in this request (`permitted` has each ID once). A failure is reported as its class only, then the version counts as not visible.
-  const report = reporterOf(d);
-  const intact = await Promise.all(
-    rows.map(async (r) => {
-      const check = await wrapAuthenticates(r, d.keys, d.ring);
-      if (check.ok) return r.id;
-      await report(check.reason, r.dekId);
-      return null;
-    }),
-  );
-  const visible = new Set(intact.filter((id): id is string => id !== null));
+  const report = reporterOf(d, ctx);
+  const checks = await wrapsAuthenticate(rows, d.keys, d.ring);
+  const visible = new Set<string>();
+  for (const r of rows) {
+    const check = checks.get(r.id);
+    if (check?.ok) visible.add(r.id);
+    else if (check) await report(check.reason, r.dekId);
+  }
   const scopeIds = new Set<string>();
   for (const i of items) {
     if (i.meta.scopeKind !== "private") scopeIds.add(i.meta.scopeId);

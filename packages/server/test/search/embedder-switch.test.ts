@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Embedder } from "../../src/search/embedder.js";
+import { createOpenAiEmbedder } from "../../src/search/openai-embedder.js";
 import { createProjection, type Projection } from "../../src/search/projection.js";
 import { search, SearchUnavailable } from "../../src/search/query.js";
 import { startSearchEnv, vectorOf, type SearchEnv } from "../helpers/search.js";
@@ -125,6 +129,47 @@ describe("changing the embedding model", () => {
       expect((await search(ctx2, { embedder: c, alarm: () => undefined }, { query: "car", limit: 5, scopeIds: null, after: null })).permits.length).toBeGreaterThan(0);
     } finally {
       await ctx2.abort();
+    }
+  });
+
+  // Remy-2: the same scenario against the real openai-compatible embedder (a stub fetch in place of the network). Its size used to be locked at the
+  // first response, so after the endpoint changed size every call threw "changed the size" and the rebuild that was asked for could never run.
+  it("an openai-compatible embedder whose endpoint changes its vector size makes search unavailable, rebuilds, and then answers again", async () => {
+    await seed();
+    const dir = await mkdtemp(join(tmpdir(), "witan-switch-"));
+    try {
+      const apiKeyFile = join(dir, "key");
+      await writeFile(apiKeyFile, "sk-test-switch\n");
+      const upstream = new Sized("upstream", 8);
+      const stub = (async (_url: unknown, init?: { body?: unknown }) => {
+        const input = (JSON.parse(String(init?.body)) as { input: string[] }).input;
+        const vectors = await upstream.embed(input);
+        return new Response(JSON.stringify({ data: vectors.map((embedding, index) => ({ index, embedding })) }), { status: 200, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch;
+      const c = createOpenAiEmbedder({ baseUrl: "https://embed.example/v1", model: "m", apiKeyFile }, { fetch: stub });
+      const p = projectionOf(c);
+      await p.rebuild();
+      const ctx = await e.ctxFor(e.w.alice);
+      let rebuilds = 0;
+      try {
+        const ask = () => search(ctx, { embedder: c, alarm: () => undefined, stale: () => { rebuilds++; p.ensure(); } }, { query: "car", limit: 5, scopeIds: null, after: null });
+        expect((await ask()).permits.length).toBeGreaterThan(0);
+        upstream.dims = 20;
+        await expect(ask()).rejects.toBeInstanceOf(SearchUnavailable);
+        expect(rebuilds).toBe(1);
+      } finally {
+        await ctx.abort();
+      }
+      await p.idle();
+      expect(await state()).toEqual([{ model_id: c.modelId, dimension: 20, row_count: 2 }]);
+      const ctx2 = await e.ctxFor(e.w.alice);
+      try {
+        expect((await search(ctx2, { embedder: c, alarm: () => undefined }, { query: "car", limit: 5, scopeIds: null, after: null })).permits.length).toBeGreaterThan(0);
+      } finally {
+        await ctx2.abort();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

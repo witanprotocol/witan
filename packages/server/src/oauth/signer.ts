@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 // The brain token signing key (REQ-CRYPT-031, 123). The private part is sealed in the keyring under the signing-key wrapping key; this
 // module is the only code that opens it. The opened key is imported non-extractable, so it can sign and nothing can read it back.
-import { randomUUID } from "node:crypto";
+import { createPrivateKey, createPublicKey, randomUUID } from "node:crypto";
 import { CompactSign, exportJWK, exportPKCS8, generateKeyPair, importJWK, importPKCS8, type CryptoKey, type JWK } from "jose";
 import type { Clock } from "../clock.js";
 import { aad } from "../crypto/encoding.js";
@@ -67,21 +67,52 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
   const current = live.filter((r) => r.state === "current").at(-1);
   if (!current?.sealedPrivate) throw new Error("no current signing key");
   const orgId = keys.currentOrgId;
-  const plain = open(
-    keys.signingKeyWrappingKey(current.orgKeyVersion),
-    current.sealedPrivate,
-    aadFor(orgId, current.kid, current.orgKeyVersion),
-    sealedKeyIdOf(current.orgKeyVersion),
-  );
-  const signKey = (await importPKCS8(plain.toString("utf8"), ALG, { extractable: false })) as CryptoKey;
-  plain.fill(0);
+  const refuse = async (kid: string, reason: string): Promise<void> => {
+    // Content-free: the key ID and a fixed reason, never a key or any part of one.
+    await ring.log({ event: "unwrap_failed", at: clock.now(), keyId: kid, reason, trigger: "startup" }).catch(() => undefined);
+    d.log(`signing key ${kid} refused: ${reason}`);
+  };
+
+  // REQ-CRYPT-123 item 5: a public key is trusted, published and used to verify a token only if it is derived from a private part that opens under
+  // the AAD (org, kid, algorithm, org key version) and equals the stored public part. Anyone who can write the keyring can add a row, but cannot
+  // make a private part that opens. In slice 2a a row with no private part that opens is ignored: the tag for a retired key comes with rotation.
+  const trusted = new Map<string, JWK>();
+  let signKey: CryptoKey | undefined;
+  for (const r of live) {
+    if (!r.sealedPrivate) {
+      await refuse(r.kid, "signing_key_untrusted");
+      continue;
+    }
+    let plain: Buffer;
+    try {
+      plain = open(keys.signingKeyWrappingKey(r.orgKeyVersion), r.sealedPrivate, aadFor(orgId, r.kid, r.orgKeyVersion), sealedKeyIdOf(r.orgKeyVersion));
+    } catch (e) {
+      if (r === current) throw e;
+      await refuse(r.kid, "signing_key_untrusted");
+      continue;
+    }
+    try {
+      const pem = plain.toString("utf8");
+      const derived = createPublicKey(createPrivateKey(pem)).export({ format: "jwk" });
+      const stored = r.publicJwk as JWK;
+      if (derived.crv !== stored.crv || derived.x !== stored.x || derived.y !== stored.y) {
+        await refuse(r.kid, "signing_public_mismatch");
+        if (r === current) throw new Error("the signing key's public part does not match its sealed private part");
+        continue;
+      }
+      trusted.set(r.kid, { kty: derived.kty, crv: derived.crv, x: derived.x, y: derived.y, kid: r.kid, alg: ALG, use: "sig" });
+      if (r === current) signKey = (await importPKCS8(pem, ALG, { extractable: false })) as CryptoKey;
+    } finally {
+      plain.fill(0);
+    }
+  }
+  if (!signKey) throw new Error("no current signing key");
 
   const verify = new Map<string, CryptoKey>();
   const published: JWK[] = [];
-  for (const r of live) {
-    verify.set(r.kid, (await importJWK({ ...r.publicJwk, alg: ALG } as JWK, ALG)) as CryptoKey);
-    const j = r.publicJwk as JWK;
-    published.push({ kty: j.kty, crv: j.crv, x: j.x, y: j.y, kid: r.kid, alg: ALG, use: "sig" });
+  for (const [kid, j] of trusted) {
+    verify.set(kid, (await importJWK(j, ALG)) as CryptoKey);
+    published.push({ kty: j.kty, crv: j.crv, x: j.x, y: j.y, kid, alg: ALG, use: "sig" });
   }
 
   return {

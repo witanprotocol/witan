@@ -112,6 +112,8 @@ export interface GuardedSweepDeps {
   /** The app role's item-store connection. */
   db: { query: (sql: string, params: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> };
   keys: { serving(): boolean; readonly currentOrgId: string };
+  /** Whether a write pause of REQ-SEC-071 is in force now. Required: a pass must never run without asking (REQ-CRYPT-032 item 4). */
+  writesPaused: () => Promise<boolean>;
   log: (m: string) => void;
 }
 
@@ -133,6 +135,12 @@ export async function guardedSweep(d: GuardedSweepDeps, opts: SweepOptions = {})
     }
     if (itemOrg === null || itemOrg !== d.keys.currentOrgId) {
       d.log("keyring: the stale wrap sweep was skipped (the item store is not the organisation of the verified org key)");
+      return 0;
+    }
+    // While writes are paused after a restore, wraps of versions that the restored item store lacks are the operator's way back (REQ-SEC-071,
+    // REQ-CRYPT-062): the sweep must not remove them. A pause that cannot be read counts as in force (the catch below skips the pass).
+    if (await d.writesPaused()) {
+      d.log("keyring: the stale wrap sweep was skipped (writes are paused after a restore)");
       return 0;
     }
     const n = await sweepStaleWraps(d.ring, resolveStatesFrom(d.db), {

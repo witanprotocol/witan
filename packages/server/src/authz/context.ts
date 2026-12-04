@@ -3,7 +3,7 @@
 // The request context (REQ-AUTHZ-043, REQ-TOOL-009, 013). Built once per MCP request after the token verified and before any argument is resolved:
 // who is calling (token `sub` and `client_id`, never `clientInfo`), whether this server can decide for them right now, and the readable scope set
 // (user AND agent). It then holds one REPEATABLE READ transaction that the tool's own queries run in, with the row-level security settings applied.
-import type { Pool, PoolClient } from "pg";
+import pg, { type Pool, type PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { getOrgId } from "../directory/org.js";
@@ -55,6 +55,12 @@ export interface Needs {
   projection?: boolean;
   /** A call that creates a version: refused while writes are paused after a restore (REQ-SEC-071), decided here, before any named ID is looked up. */
   creates?: boolean;
+  /**
+   * Work that must finish before the request takes its connection and opens its transaction, and after the checks above, so a rejected or unavailable
+   * context is decided first: the embedding of the query or the new note, which may wait behind other embeddings for a long time. A failure here is
+   * `unavailable` like any other.
+   */
+  before?: () => Promise<void>;
 }
 
 export interface RequestCtx extends PepContext {
@@ -65,6 +71,11 @@ export interface RequestCtx extends PepContext {
   commit(): Promise<void>;
   /** Rolls back and releases. Safe to call after `commit`. */
   abort(): Promise<void>;
+  /**
+   * Work that needs the pool but must not hold a second connection while the request holds its own, and that must survive a rollback (the
+   * integrity record): it runs once the request's connection is back in the pool, inside `commit` or `abort`, and never throws.
+   */
+  afterRelease(job: () => Promise<void>): void;
 }
 
 /** The row-level security settings of this request, in the current transaction only (REQ-AUTHZ-021). */
@@ -83,6 +94,9 @@ async function privateScopeOf(pool: Pool, orgId: string, handle: string): Promis
   const found = await pool.query<{ id: string }>("select id from scopes where owner_handle = $1", [handle]);
   if (found.rows[0]) return found.rows[0].id;
   const c = await pool.connect();
+  // A connection that failed on the client side (a query timeout, a dropped socket) may still have a transaction open on the server: it is destroyed,
+  // not handed to the next request. A refusal by the server itself leaves it sound.
+  let unsound: Error | undefined;
   try {
     await c.query("begin");
     await c.query("select set_config('witan.person', $1, true)", [handle]);
@@ -90,10 +104,13 @@ async function privateScopeOf(pool: Pool, orgId: string, handle: string): Promis
     await c.query("commit");
     return id;
   } catch (e) {
-    await c.query("rollback").catch(() => undefined);
+    if (!(e instanceof pg.DatabaseError)) unsound = e instanceof Error ? e : new Error("query failed");
+    await c.query("rollback").catch((r: unknown) => {
+      unsound ??= r instanceof Error ? r : new Error("rollback failed");
+    });
     throw e;
   } finally {
-    c.release();
+    c.release(unsound);
   }
 }
 
@@ -112,6 +129,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     if (needs.projection && deps.health?.projection && !(await deps.health.projection())) throw new ContextUnavailable("projection");
     if (needs.creates && (await writesPausedUntil(pool, clock)) !== null) throw new ContextUnavailable("write_pause");
     privateScopeId = await privateScopeOf(pool, orgId, token.handle);
+    await needs.before?.();
   } catch (e) {
     if (e instanceof ContextRejected) throw e;
     throw e instanceof ContextUnavailable ? e : new ContextUnavailable(failureClass(e));
@@ -124,13 +142,20 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     throw new ContextUnavailable(failureClass(e));
   }
   let open = true;
+  const later: Array<() => Promise<void>> = [];
   const finish = async (sql: "commit" | "rollback"): Promise<void> => {
     if (!open) return;
     open = false;
+    let unsound: Error | undefined;
     try {
       await client.query(sql);
+    } catch (e) {
+      // The commit or rollback did not finish: the connection may still be inside the transaction, so it is destroyed instead of returned.
+      unsound = e instanceof Error ? e : new Error("query failed");
+      throw e;
     } finally {
-      client.release();
+      client.release(unsound);
+      for (const job of later.splice(0)) await job().catch(() => undefined);
     }
   };
   try {
@@ -164,7 +189,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
     };
     const readable = await readableScopes(ctx);
     await applyRlsSettings(client, { person: token.handle, ownScope: privateScopeId, readScopes: readable.scopeIds, privateReadable: readable.privateReadable });
-    return { ...ctx, client, readable, commit: () => finish("commit"), abort: () => finish("rollback") };
+    return { ...ctx, client, readable, commit: () => finish("commit"), abort: () => finish("rollback"), afterRelease: (job) => void later.push(job) };
   } catch (e) {
     await finish("rollback").catch(() => undefined);
     throw e instanceof ContextRejected || e instanceof ContextUnavailable ? e : new ContextUnavailable(failureClass(e));

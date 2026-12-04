@@ -147,6 +147,7 @@ describe("the stale-wrap sweep", () => {
         ring,
         db: over.org === null ? { query: (sql, params) => (sql.includes("from org") ? Promise.resolve({ rows: [] }) : k.db.app.query(sql, params)) } : appDb(),
         keys: { serving: () => over.serving ?? true, currentOrgId: over.org ?? "" },
+        writesPaused: async () => false,
         log: (m) => log.push(m),
       });
 
@@ -200,7 +201,7 @@ describe("the stale-wrap sweep", () => {
 
     it("never throws: a failing item store is a logged retry", async () => {
       const log: string[] = [];
-      const r = await guardedSweep({ ring, db: { query: () => Promise.reject(new Error("down")) }, keys: { serving: () => true, currentOrgId: "x" }, log: (m) => log.push(m) });
+      const r = await guardedSweep({ ring, db: { query: () => Promise.reject(new Error("down")) }, keys: { serving: () => true, currentOrgId: "x" }, writesPaused: async () => false, log: (m) => log.push(m) });
       expect(r).toBe(0);
       expect(log.join("\n")).toMatch(/skipped|failed; will retry/);
     });

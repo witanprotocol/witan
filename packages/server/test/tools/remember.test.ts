@@ -55,6 +55,17 @@ describe("brain_remember (REQ-TOOL-101 to 104)", () => {
       expect((got.structured as { item: WireItem }).item.content).toBe(content);
     });
 
+    it("a note with U+0000 is remembered, found by brain_search on a word beside it, and read back unchanged (Remy-1)", async () => {
+      const content = "alpha\u0000zebrafish beta";
+      const w = item(await remember({ title: "nul\u0000title", content }));
+      expect(w.content).toBe(content);
+      const found = await e.call("brain_search", { query: "zebrafish" }, { person: e.w.alice });
+      expect(found.isError, JSON.stringify(found.structured)).toBe(false);
+      expect((found.structured as { results: WireItem[] }).results.map((r) => r.id)).toContain(w.id);
+      const got = await e.call("brain_get", { item_id: w.id }, { person: e.w.alice });
+      expect((got.structured as { item: WireItem }).item).toMatchObject({ title: "nul\u0000title", content });
+    });
+
     it("the largest title and content the schema allows are accepted, one more code point is invalid_input and stores nothing", async () => {
       item(await remember({ title: "😀".repeat(200), content: "😀".repeat(16384) }));
       const before = await versions();

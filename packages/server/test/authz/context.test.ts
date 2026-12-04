@@ -173,4 +173,71 @@ describe("request context", () => {
     expect(db.app.idleCount).toBe(db.app.totalCount);
     expect(db.app.totalCount).toBeGreaterThanOrEqual(before);
   });
+
+  // Final review round 1 (Rex-1): a connection whose last query timed out on the client side may still have a transaction open on the server. It is
+  // destroyed (`release(error)`), never handed to the next request.
+  describe("a connection that failed on its last query is destroyed, not returned to the pool", () => {
+    /** The app pool, where the connections handed out reject the queries `fails` names, and record how they were released. */
+    const stalling = (fails: (sql: string) => boolean) => {
+      const releases: unknown[] = [];
+      const pool = {
+        query: (...a: unknown[]) => (db.app.query as (...x: unknown[]) => unknown)(...a),
+        connect: async () => {
+          const c = await db.app.connect();
+          const query = c.query.bind(c) as (...x: unknown[]) => unknown;
+          const release = c.release.bind(c);
+          (c as unknown as { query: unknown }).query = (sql: unknown, ...rest: unknown[]) =>
+            typeof sql === "string" && fails(sql) ? Promise.reject(new Error("Query read timeout")) : query(sql, ...rest);
+          (c as unknown as { release: unknown }).release = (err?: Error | boolean) => {
+            releases.push(err);
+            Object.assign(c, { query, release }); // the patched methods must not outlive this checkout when the pool keeps the connection
+            release(err);
+          };
+          return c;
+        },
+      } as unknown as ContextDeps["pool"];
+      return { pool, releases };
+    };
+
+    it("when the commit fails", async () => {
+      const { pool, releases } = stalling((sql) => sql === "commit");
+      const ctx = await establishContext(deps({ pool }), token(w.alice, "ag-org"));
+      await expect(ctx.commit()).rejects.toThrow("Query read timeout");
+      expect(releases).toHaveLength(1);
+      expect(releases[0]).toBeTruthy();
+    });
+
+    it("when the rollback fails", async () => {
+      const { pool, releases } = stalling((sql) => sql === "rollback");
+      const ctx = await establishContext(deps({ pool }), token(w.alice, "ag-org"));
+      await expect(ctx.abort()).rejects.toThrow("Query read timeout");
+      expect(releases).toHaveLength(1);
+      expect(releases[0]).toBeTruthy();
+    });
+
+    it("when the context fails to build and the rollback after it fails too", async () => {
+      const { pool, releases } = stalling((sql) => sql === "rollback");
+      const failing = (pdp: Pdp): Pdp => ({ ...pdp, health: async () => false });
+      await expect(establishContext(deps({ pool, wrapPdp: failing }), token(w.alice, "ag-org"))).rejects.toBeInstanceOf(ContextUnavailable);
+      expect(releases).toHaveLength(1);
+      expect(releases[0]).toBeTruthy();
+    });
+
+    it("when the private scope cannot be created and the rollback fails", async () => {
+      const handle = "ph_stalled_00000000000000000";
+      const p = await db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [handle]);
+      await db.pool.query("insert into users (person_id, username, password_hash) values ($1, 'stalled', 'x')", [p.rows[0]?.id]);
+      const { pool, releases } = stalling((sql) => sql === "rollback" || sql === "commit");
+      await expect(establishContext(deps({ pool }), token(handle, "ag-new"))).rejects.toBeInstanceOf(ContextUnavailable);
+      expect(releases).toHaveLength(1);
+      expect(releases[0]).toBeTruthy();
+    });
+
+    it("a connection that finished cleanly is returned as it was", async () => {
+      const { pool, releases } = stalling(() => false);
+      const ctx = await establishContext(deps({ pool }), token(w.alice, "ag-org"));
+      await ctx.commit();
+      expect(releases).toEqual([undefined]);
+    });
+  });
 });

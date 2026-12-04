@@ -28,7 +28,14 @@ export function vectorLiteral(v: readonly number[]): string {
  * it changes nothing; it holds if that limit is raised. The embedder always gets the whole text.
  */
 export const KEYWORD_TEXT_CAP = 100_000;
-export const keywordText = (text: string): string => (text.length <= KEYWORD_TEXT_CAP ? text : Array.from(text).slice(0, KEYWORD_TEXT_CAP).join(""));
+/**
+ * PostgreSQL text cannot hold U+0000, and a note may carry one (the schema allows any code point), so the keyword index sees a space in its place.
+ * Every path that feeds the keyword index goes through here: the write and the rebuild. The stored text is not touched.
+ */
+export const keywordText = (text: string): string => {
+  const capped = text.length <= KEYWORD_TEXT_CAP ? text : Array.from(text).slice(0, KEYWORD_TEXT_CAP).join("");
+  return capped.replaceAll("\u0000", " ");
+};
 
 /** Adds the projection row of one version: on the request's transaction at write time, so the item and its row commit or roll back together. */
 export async function index(db: Db, versionId: string, text: string, vector: readonly number[]): Promise<void> {

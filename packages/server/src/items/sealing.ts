@@ -9,9 +9,9 @@ import { aad, info, UnknownLayout } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { deriveKey } from "../crypto/kdf.js";
 import { ID_PREFIXES, mintId } from "../ids.js";
-import type { KeyringStore, PersonKeyRecord } from "../keyring/store.js";
+import type { KeyringStore, PersonKeyRecord, StoredWrap } from "../keyring/store.js";
 import type { SealedRow } from "./store.js";
-import { wrapSpecOf, type WrapValues } from "./wrap-spec.js";
+import { wrapSpecOf, type WrapSpec, type WrapValues } from "./wrap-spec.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
 
@@ -209,21 +209,22 @@ function parseBody(plain: Buffer): ItemBody {
 type WrapRing = Pick<KeyringStore, "getDataKey" | "getPersonKey">;
 
 /**
- * Selects and unwraps the data key of one sealed row. The wrapping kind and every AAD value come from the row, never from the keyring record
- * (REQ-CRYPT-122); a wrap whose stored values do not match, or that was sealed with other values, does not authenticate.
+ * Opens the data key wrap `dk` of one sealed row. The wrapping kind and every AAD value come from the row, never from the keyring record
+ * (REQ-CRYPT-122); a wrap whose stored values do not match, or that was sealed with other values, does not authenticate. `subkeys` caches the person
+ * wrapping subkeys of one request, so a person key is unwrapped once however many of their versions are checked.
  */
-async function unwrapDek(row: SealedRow, keys: KeyService, ring: WrapRing): Promise<Buffer> {
-  // A status and scope type that no wrap fits is an integrity failure.
-  const spec = wrapSpecOf(row);
-  if (!spec) throw new IntegrityFailure("bad_state");
-  const dk = await ring.getDataKey(row.dekId, spec.kind, spec.values);
-  if (!dk) throw new IntegrityFailure("missing_data_key");
+function openWrap(row: SealedRow, spec: WrapSpec, dk: StoredWrap, person: PersonKeyRecord | null, keys: KeyService, subkeys?: Map<string, KeyObject>): Buffer {
   try {
     if (spec.kind === "person") {
-      const pkRec = await ring.getPersonKey(row.writerHandle, dk.keyRef);
-      if (!pkRec) throw new IntegrityFailure("missing_person_key");
+      if (!person) throw new IntegrityFailure("missing_person_key");
       const wrapAad = personWrapAad(row.orgId, row.id, row.dekId, dk.keyRef, spec.values, dk.aadLayout);
-      return open(deriveKey(unwrapPersonKey(keys, pkRec), info(personWrapLabel)), dk.wrapped, wrapAad, `person-wrap_${dk.keyRef}`);
+      const id = `${person.handle}:${person.version}`;
+      let subkey = subkeys?.get(id);
+      if (!subkey) {
+        subkey = deriveKey(unwrapPersonKey(keys, person), info(personWrapLabel));
+        subkeys?.set(id, subkey);
+      }
+      return open(subkey, dk.wrapped, wrapAad, `person-wrap_${dk.keyRef}`);
     }
     const wrapAad = sharedWrapAad(row.orgId, row.id, row.dekId, dk.keyRef, row.scopeId, dk.aadLayout);
     return open(keys.sharedKey(dk.keyRef), dk.wrapped, wrapAad, `shared_${dk.keyRef}`);
@@ -232,6 +233,17 @@ async function unwrapDek(row: SealedRow, keys: KeyService, ring: WrapRing): Prom
     if (e instanceof UnknownLayout) throw new IntegrityFailure("unknown_layout");
     throw e;
   }
+}
+
+/** Selects and unwraps the data key of one sealed row (see `openWrap`). */
+async function unwrapDek(row: SealedRow, keys: KeyService, ring: WrapRing): Promise<Buffer> {
+  // A status and scope type that no wrap fits is an integrity failure.
+  const spec = wrapSpecOf(row);
+  if (!spec) throw new IntegrityFailure("bad_state");
+  const dk = await ring.getDataKey(row.dekId, spec.kind, spec.values);
+  if (!dk) throw new IntegrityFailure("missing_data_key");
+  const person = spec.kind === "person" ? await ring.getPersonKey(row.writerHandle, dk.keyRef) : null;
+  return openWrap(row, spec, dk, person, keys);
 }
 
 /** Unwraps the data key and opens the body of one sealed row. */
@@ -248,18 +260,39 @@ async function openRow(row: SealedRow, keys: KeyService, ring: WrapRing): Promis
 export type WrapCheck = { ok: true } | { ok: false; reason: IntegrityReason };
 
 /**
- * Whether the data key wrap of this row authenticates against the row's own values (REQ-CRYPT-122): the data key is unwrapped, the body is not
- * opened. A row a database writer changed to look readable fails here even when the wrap's stored values were changed to match, because the AAD the
- * wrap was sealed with still holds the old ones. The caller treats a failure as "not visible". A keyring or key service outage propagates.
+ * Whether the data key wrap of each of these rows authenticates against the row's own values (REQ-CRYPT-122): the data key is unwrapped, the body is
+ * not opened. A row a database writer changed to look readable fails here even when the wrap's stored values were changed to match, because the AAD
+ * the wrap was sealed with still holds the old ones. The caller treats a failure as "not visible". A keyring or key service outage propagates.
+ *
+ * The keyring is asked in two queries however many rows there are (the wraps, and the keys of the persons whose private versions these are), the
+ * person wrapping subkey is derived once per person key, and the rows are checked one after the other: a note with thousands of observed sources
+ * must not take thousands of keyring connections from the pool the whole server shares.
  */
-export async function wrapAuthenticates(row: SealedRow, keys: KeyService, ring: WrapRing): Promise<WrapCheck> {
-  try {
-    await unwrapDek(row, keys, ring);
-    return { ok: true };
-  } catch (e) {
-    if (e instanceof IntegrityFailure) return { ok: false, reason: e.reason };
-    throw e;
+export async function wrapsAuthenticate(rows: readonly SealedRow[], keys: KeyService, ring: Pick<KeyringStore, "getDataKeys" | "personKeysOf">): Promise<Map<string, WrapCheck>> {
+  const out = new Map<string, WrapCheck>();
+  const todo: Array<{ row: SealedRow; spec: WrapSpec }> = [];
+  for (const row of rows) {
+    const spec = wrapSpecOf(row);
+    if (spec) todo.push({ row, spec });
+    else out.set(row.id, { ok: false, reason: "bad_state" });
   }
+  const wraps = await ring.getDataKeys(todo.map(({ row, spec }) => ({ dekId: row.dekId, wrapKind: spec.kind, values: spec.values })));
+  const handles = [...new Set(todo.filter((t) => t.spec.kind === "person").map((t) => t.row.writerHandle))];
+  const persons = new Map((await ring.personKeysOf(handles)).map((p) => [`${p.handle}:${p.version}`, p]));
+  const subkeys = new Map<string, KeyObject>();
+  todo.forEach(({ row, spec }, i) => {
+    const dk = wraps[i];
+    try {
+      if (!dk) throw new IntegrityFailure("missing_data_key");
+      const person = spec.kind === "person" ? (persons.get(`${row.writerHandle}:${dk.keyRef}`) ?? null) : null;
+      openWrap(row, spec, dk, person, keys, subkeys).fill(0);
+      out.set(row.id, { ok: true });
+    } catch (e) {
+      if (!(e instanceof IntegrityFailure)) throw e;
+      out.set(row.id, { ok: false, reason: e.reason });
+    }
+  });
+  return out;
 }
 
 async function openOne(p: Permit, row: SealedRow, ctx: OpenContext): Promise<ItemBody> {

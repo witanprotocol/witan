@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { randomBytes } from "node:crypto";
 import { Algorithm, hash, verify } from "@node-rs/argon2";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { Directory, DirectoryFacts, PersonHandle } from "./types.js";
 
 const B32 = "abcdefghijklmnopqrstuvwxyz234567";
@@ -65,8 +65,8 @@ export class BuiltinDirectory implements Directory {
     return row.person_handle as PersonHandle;
   }
 
-  async facts(handle: PersonHandle): Promise<DirectoryFacts> {
-    const { rows } = await this.pool.query<{ status: string; group_ids: string[] | null }>(
+  async facts(handle: PersonHandle, within?: Pick<PoolClient, "query">): Promise<DirectoryFacts> {
+    const { rows } = await (within ?? this.pool).query<{ status: string; group_ids: string[] | null }>(
       `select u.status,
               coalesce((select array_agg(gm.group_id::text order by gm.group_id)
                           from group_members gm where gm.person_id = p.id), '{}') as group_ids

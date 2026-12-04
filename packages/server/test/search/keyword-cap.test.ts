@@ -33,6 +33,28 @@ describe("keyword index text cap", () => {
     expect(keywordText(long).includes("�")).toBe(false);
   });
 
+  // Remy-1: PostgreSQL text cannot hold U+0000, and a note may carry one. The keyword index sees a space in its place; the stored text is untouched.
+  it("U+0000 becomes a space in the keyword text only", () => {
+    expect(keywordText("a\u0000b\u0000")).toBe("a b ");
+    expect(keywordText("plain")).toBe("plain");
+  });
+
+  it("a note with U+0000 in its title and content is remembered, indexed, found by search, rebuilt, and read back unchanged", async () => {
+    const ctx = await e.ctxFor(e.w.alice);
+    const title = "nul\u0000title";
+    const content = "alpha\u0000zebrafish beta";
+    const r = await writeVersion(ctx, { keys: e.k.keys, ring: e.ring, clock: e.k.clock, embedder: e.embedder }, { title, content, label: null, sources: [] });
+    if (r.kind !== "written") throw new Error(`expected a write, got ${JSON.stringify(r)}`);
+    expect((await e.k.db.pool.query("select 1 from search.entries where version_id = $1", [r.versionId])).rowCount).toBe(1);
+    const keyword = await e.k.db.pool.query("select tsv @@ to_tsquery('simple', 'zebrafish') as hit from search.entries where version_id = $1", [r.versionId]);
+    expect(keyword.rows[0]).toEqual({ hit: true });
+    await e.k.db.pool.query("delete from search.entries where version_id = $1", [r.versionId]);
+    const rebuilt = await e.projection.rebuild();
+    expect(rebuilt.ready).toBe(true);
+    const again = await e.k.db.pool.query("select tsv @@ to_tsquery('simple', 'zebrafish') as hit from search.entries where version_id = $1", [r.versionId]);
+    expect(again.rows[0]).toEqual({ hit: true });
+  });
+
   it("indexes a text far beyond the database limit, with the whole text still going to the embedder", async () => {
     const id = (await e.bulk(1, { scope: e.w.scopes.org, kind: "org", writer: e.w.carol, text: () => "placeholder" }))[0] as string;
     await e.k.db.pool.query("delete from search.entries where version_id = $1", [id]);

@@ -7,6 +7,7 @@ import pg from "pg";
 import { createPool } from "../db/pool.js";
 import { createKeyringOwner } from "../keyring/store.js";
 import { operationalLog } from "../log.js";
+import { installShutdown } from "../shutdown.js";
 import { disableRuntimeTelemetry } from "../search/local-embedder.js";
 import { Faults, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
@@ -46,6 +47,7 @@ async function main(): Promise<void> {
   });
   registerTestSeam(app, { pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, ...(hookToken ? { hookToken } : {}) });
   await app.listen({ port: cfg.port, host: "0.0.0.0" });
+  installShutdown(app, { log: operationalLog });
 }
 
 main().catch((err: unknown) => {

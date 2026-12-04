@@ -262,6 +262,48 @@ export class KeyringStore {
     return rows[0] ? toWrap(rows[0]) : null;
   }
 
+  /**
+   * `getDataKey` for many versions in a few queries (final review, Cass I-F3): for each request, in order, the wrap of that kind whose stored values
+   * equal the request's, newest first, or null. The same equality as `getDataKey`, evaluated by the database, so the AAD of an open still comes from
+   * the item row alone.
+   */
+  async getDataKeys(requests: ReadonlyArray<{ dekId: string; wrapKind: DataKeyRecord["wrapKind"]; values: WrapValues }>): Promise<Array<StoredWrap | null>> {
+    const out: Array<StoredWrap | null> = requests.map(() => null);
+    const CHUNK = 500;
+    for (let from = 0; from < requests.length; from += CHUNK) {
+      const part = requests.slice(from, from + CHUNK);
+      const { rows } = await this.pool.query<WrapDbRow & { idx: string }>(
+        `select distinct on (r.idx) r.idx, k.wrap_id, k.dek_id, k.wrap_kind, k.wrapped, k.key_ref, k.aad_layout, k.writer_handle, k.scope_id, k.status_class,
+                k.target_scope_id, extract(epoch from now() - k.created_at) as age
+           from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) with ordinality as r(dek_id, wrap_kind, scope_id, writer_handle, status_class, target_scope_id, idx)
+           join item_data_keys k on k.dek_id = r.dek_id and k.wrap_kind = r.wrap_kind and k.scope_id is not distinct from r.scope_id
+            and k.writer_handle is not distinct from r.writer_handle and k.status_class is not distinct from r.status_class
+            and k.target_scope_id is not distinct from r.target_scope_id
+          order by r.idx, k.wrap_id desc`,
+        [
+          part.map((r) => r.dekId),
+          part.map((r) => r.wrapKind),
+          part.map((r) => r.values.scopeId),
+          part.map((r) => r.values.writerHandle),
+          part.map((r) => r.values.statusClass),
+          part.map((r) => r.values.targetScopeId),
+        ],
+      );
+      for (const row of rows) out[from + Number(row.idx) - 1] = toWrap(row);
+    }
+    return out;
+  }
+
+  /** Every key record (any version) of these persons in one query, for the wrap check of many versions. */
+  async personKeysOf(handles: readonly string[]): Promise<PersonKeyRecord[]> {
+    if (handles.length === 0) return [];
+    const { rows } = await this.pool.query<{ person_handle: string; version: number; wrapped: Buffer; org_key_version: number; wrap_count: string }>(
+      "select person_handle, version, wrapped, org_key_version, wrap_count from person_keys where person_handle = any($1::text[])",
+      [[...handles]],
+    );
+    return rows.map((r) => ({ handle: r.person_handle, version: r.version, wrapped: r.wrapped, orgKeyVersion: r.org_key_version, wrapCount: Number(r.wrap_count) }));
+  }
+
   /** Stores a data key wrap and counts it on its wrapping key in one transaction. The same wrap twice is a unique violation. */
   async insertDataKey(rec: DataKeyRecord, counter: WrapCounter): Promise<void> {
     const c = await this.pool.connect();
