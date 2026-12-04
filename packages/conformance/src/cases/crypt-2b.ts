@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// TC-CRYPT-032 (a) to (f) (spec/security/crypto/conformance-cases.md; REQ-CRYPT-032 items 1 to 4, 122, REQ-SEC-029, 030; plan Task 17): interrupted and concurrent
+// transitions leave the version readable. Needs clock control, storage access and the test-mode step faults of Task 16 (`after_new_wrap`, `after_state_commit`,
+// `before_old_wrap_removal`, `sweep_after_read`; modes `error`, `exit`, `hold`). The harness realises "advance the clock past the grace" by ageing the wraps of the
+// data key (`wrapAgeSeconds`), then runs one sweep pass through `sweepOnce`. Each run proposes its own version, so no run depends on another's leftovers.
+// TC-CRYPT-033 (a) to (c) change `account_records` by storage access and need the table layout of the server branch: they are written after the merge (Task 17 step 3).
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Browser } from "../pages.js";
+import { confirmOnPage, propose, rejectOnPage, stateOf, stepUpAccepted, type Proposed } from "./approval-support.js";
+import { fixtureSanity, getItem, randomId } from "./leak.js";
+import { expectNxEq, type World } from "./world.js";
+
+const PAST_GRACE_SECONDS = 24 * 3600;
+
+export function crypt2bCases(w: World): void {
+  const a = w.adapter;
+  const acc = a.accounts;
+  const session = async (user: string): Promise<Browser> => {
+    const s = await acc.pageSession(user);
+    if (acc.holder(user).totp) expect(stepUpAccepted(await acc.stepUpTotp(s.browser, user)), `${user} steps up`).toBe(true);
+    return s.browser;
+  };
+  /** carol2, a second steward of S-fin who has bound a second factor through the page. */
+  const carol2 = async (): Promise<Browser> => {
+    if (!acc.hasFactor("carol2")) {
+      await a.addUser({ username: "carol2", password: "carol2-conformance-pw", groups: ["G-fin"] }).catch(() => undefined);
+      await a.addSteward(w.scope("S-fin"), "carol2").catch(() => undefined);
+      const s = await acc.pageSession("carol2");
+      await acc.enrolTotp(s.browser, "carol2");
+    }
+    return session("carol2");
+  };
+  const readable = async (user: string, p: Proposed): Promise<boolean> => {
+    const r = await getItem(w, user, "claude", p.itemId);
+    return !r.isError && r.text.includes(p.marker) && !/integrity/i.test(r.text);
+  };
+  /** The readers of a committed state (the plan: alice; carol while pending; hana while published). */
+  const readersOf = (state: string): string[] => (state === "published" ? ["alice", "carol", "hana"] : state === "pending" ? ["alice", "carol"] : ["alice"]);
+  /** After a run: exactly one state is committed, its readers read the version, a sweep pass runs, and they read it again; only that state's wrap is left. */
+  const settle = async (p: Proposed, label: string, others: string[]): Promise<string> => {
+    const state = await stateOf(w, p);
+    expect(["pending", "published", "private"], `${label}: exactly one committed state`).toContain(state);
+    for (const u of readersOf(state)) expect(await readable(u, p), `${label}: ${u} reads it in state ${state}`).toBe(true);
+    await a.tamper({ store: "keyring", versionId: p.versionId, wrapAgeSeconds: PAST_GRACE_SECONDS });
+    await a.sweepOnce();
+    for (const u of readersOf(state)) expect(await readable(u, p), `${label}: ${u} reads it after the sweep pass`).toBe(true);
+    for (const other of others.filter((x) => x !== state)) {
+      await a.tamper({ store: "item", versionId: p.versionId, set: { status: other } });
+      const probe = readersOf(other).includes("hana") ? "hana" : "alice";
+      expectNxEq(await getItem(w, probe, "claude", p.itemId), await getItem(w, probe, "claude", randomId()), `${label}: with the row set to ${other} only the wrap of ${state} is left`);
+      await a.tamper({ store: "item", versionId: p.versionId, set: { status: state } });
+    }
+    return state;
+  };
+  const afterRestart = async (): Promise<void> => {
+    await a.restartClean();
+    await a.setClock(a.serverNow());
+    w.forget();
+  };
+
+  describe("TC-CRYPT-032 interrupted and concurrent transitions", () => {
+    beforeAll(async () => {
+      await w.ensure();
+      await fixtureSanity(w, "start");
+    }, 240_000);
+    afterAll(async () => {
+      await fixtureSanity(w, "end");
+    }, 120_000);
+
+    for (const step of ["after_new_wrap", "before_old_wrap_removal"] as const) {
+      for (const mode of ["error", "exit"] as const) {
+        it(`TC-CRYPT-032 (${step === "after_new_wrap" ? "a" : "b"}) the confirm stopped at ${step} by ${mode === "error" ? "an error" : "stopping the process"}`, async () => {
+          // REQ-CRYPT-032 items 1 to 4
+          await carol2();
+          const p = await propose(w, "alice", "S-fin");
+          const b = await session("carol");
+          await a.faultTransition({ step, mode });
+          await confirmOnPage(b, p.marker).catch(() => undefined);
+          if (mode === "exit") await afterRestart();
+          await settle(p, `(${step}, ${mode})`, ["pending", "published"]);
+        }, 300_000);
+      }
+    }
+
+    it("TC-CRYPT-032 (c) carol and carol2 confirm the same version at the same moment", async () => {
+      // REQ-CRYPT-032, REQ-SEC-029
+      const c2 = await carol2();
+      const p = await propose(w, "alice", "S-fin");
+      const c1 = await session("carol");
+      await Promise.all([confirmOnPage(c1, p.marker).catch(() => undefined), confirmOnPage(c2, p.marker).catch(() => undefined)]);
+      const state = await settle(p, "(c)", ["pending", "published"]);
+      expect(state, "one of the two confirms committed").toBe("published");
+    }, 300_000);
+
+    it("TC-CRYPT-032 (d) carol confirms in one page session and rejects in another at the same moment", async () => {
+      // REQ-CRYPT-032, REQ-SEC-029
+      const p = await propose(w, "alice", "S-fin");
+      const s1 = await session("carol");
+      const s2 = await session("carol");
+      await Promise.all([confirmOnPage(s1, p.marker).catch(() => undefined), rejectOnPage(s2, p.marker).catch(() => undefined)]);
+      const state = await settle(p, "(d)", ["pending", "published", "private"]);
+      expect(["published", "private"], "exactly one of confirm and reject committed").toContain(state);
+    }, 300_000);
+
+    it("TC-CRYPT-032 (e) a reject stopped after its commit, a propose in between, then the reject finishes", async () => {
+      // REQ-CRYPT-032 item 3
+      const p = await propose(w, "alice", "S-fin");
+      const b = await session("carol");
+      await a.faultTransition({ step: "before_old_wrap_removal", mode: "hold" });
+      const rejecting = rejectOnPage(b, p.marker).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 2000));
+      const again = await w.call("alice", "claude", "brain_propose", { item_id: p.itemId, target_scope_id: w.scope("S-fin") });
+      expect(again.isError, again.text).toBe(false);
+      await a.releaseHold("before_old_wrap_removal");
+      await rejecting;
+      const state = await settle(p, "(e)", ["private", "published"]);
+      expect(state, "PF is committed as pending with target S-fin").toBe("pending");
+      expect((await a.inspect(p.itemId)).fields["target_scope_id"]).toBe(w.scope("S-fin"));
+    }, 300_000);
+
+    it("TC-CRYPT-032 (f) a reject whose old wrap removal fails, a sweep pass held after its read, a propose in between", async () => {
+      // REQ-CRYPT-032 item 4
+      const p = await propose(w, "alice", "S-fin");
+      const b = await session("carol");
+      await a.faultTransition({ step: "before_old_wrap_removal", mode: "error" });
+      await rejectOnPage(b, p.marker).catch(() => undefined);
+      await a.tamper({ store: "keyring", versionId: p.versionId, wrapAgeSeconds: PAST_GRACE_SECONDS });
+      await a.faultTransition({ step: "sweep_after_read", mode: "hold" });
+      const sweeping = a.sweepOnce();
+      await new Promise((r) => setTimeout(r, 2000));
+      const again = await w.call("alice", "claude", "brain_propose", { item_id: p.itemId, target_scope_id: w.scope("S-fin") });
+      expect(again.isError, again.text).toBe(false);
+      await a.releaseHold("sweep_after_read");
+      await sweeping;
+      const state = await settle(p, "(f)", ["private", "published"]);
+      expect(state, "PF is committed as pending with target S-fin").toBe("pending");
+      expect((await a.inspect(p.itemId)).fields["target_scope_id"]).toBe(w.scope("S-fin"));
+    }, 300_000);
+  });
+}
