@@ -4,6 +4,7 @@
 // request's row-level security; the two-principal check; and only then the decrypt. An ID that is absent, hidden or denied, a version that cannot
 // be shown, and a version whose sealed data fails its integrity checks all give the one `NOT_FOUND`. The read is recorded in the same transaction,
 // which commits before the result is sent: if it cannot be recorded, nothing is returned.
+import { failureClass } from "../authz/context.js";
 import { checkVersion } from "../authz/pep.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
 import { loadSealedRows, loadVersionLinks, loadVersionMeta } from "../items/store.js";
@@ -16,7 +17,11 @@ import { establish, renderItems, reporterOf, type ToolDeps } from "./shared.js";
 import { WIRE_STATUSES } from "./wire.js";
 
 /** A keyring call that failed. Only the class matters: `brainGet` answers `unavailable` for it, and for nothing else after the permit. */
-class KeyringFailure extends Error {}
+class KeyringFailure extends Error {
+  constructor(readonly why: unknown) {
+    super("");
+  }
+}
 
 /** The keyring store with every call turned into `KeyringFailure` when it throws, so a keyring failure can be told from an item store failure. */
 function unavailableOnFailure<R extends object>(ring: R): R {
@@ -27,12 +32,21 @@ function unavailableOnFailure<R extends object>(ring: R): R {
       return async (...args: unknown[]) => {
         try {
           return await (member as (...a: unknown[]) => unknown).apply(target, args);
-        } catch {
-          throw new KeyringFailure();
+        } catch (e) {
+          throw new KeyringFailure(e);
         }
       };
     },
   });
+}
+
+/**
+ * The `unavailable` answer, with one line for the operator: the stage and the class of the failure (a decision of the server, a database error code,
+ * a pool that gave no connection), never a name, an ID or content. The caller sees nothing but `unavailable`.
+ */
+function unavailable(d: ToolDeps, stage: "before_permit" | "key_service" | "keyring" | "read_log" | "commit", e: unknown): ToolOutcome {
+  d.log?.(`brain_get unavailable: ${stage}: ${failureClass(e)}`);
+  return UNAVAILABLE;
 }
 
 export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
@@ -65,13 +79,20 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
 
     try {
       await record(ctx.client, ctx.person, [{ versionId: id, recordedScopeId: recordedScope(ref, ctx.person) }]);
+    } catch (e) {
+      return unavailable(d, "read_log", e);
+    }
+    try {
       await ctx.commit();
-    } catch {
-      return UNAVAILABLE;
+    } catch (e) {
+      return unavailable(d, "commit", e);
     }
     return success({ item });
   } catch (e) {
-    return !permitted || e instanceof KeyServiceUnavailable || e instanceof KeyringFailure ? UNAVAILABLE : NOT_FOUND;
+    if (!permitted) return unavailable(d, "before_permit", e);
+    if (e instanceof KeyServiceUnavailable) return unavailable(d, "key_service", e);
+    if (e instanceof KeyringFailure) return unavailable(d, "keyring", e.why);
+    return NOT_FOUND;
   } finally {
     await ctx.abort().catch(() => undefined);
   }
