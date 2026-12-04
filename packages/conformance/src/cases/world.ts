@@ -6,7 +6,7 @@
 import { expect } from "vitest";
 import { capture, nxEq, type Captured } from "../assertions.js";
 import type { ScopeIds, SeededItem, ServerAdapter, TestClient } from "../adapter.js";
-import { FIXTURE_AGENT_GRANTS, FIXTURE_DIRECTORY, FIXTURE_REMEMBERED, FIXTURE_SCOPES, FIXTURE_SEAM_ITEMS, canary, type DirectoryFixture, type FixtureScope, type SeamItem } from "../fixture.js";
+import { FIXTURE_AGENT_GRANTS, FIXTURE_DIRECTORY, FIXTURE_FACTORS, FIXTURE_PENDING_TOTP, FIXTURE_REMEMBERED, FIXTURE_SCOPES, FIXTURE_SEAM_ITEMS, canary, type DirectoryFixture, type FixtureScope, type SeamItem } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
 
 export type AgentName = "claude" | "newbie" | "chatgpt" | "loopy";
@@ -80,6 +80,7 @@ export class World {
   private async build(): Promise<void> {
     const a = this.adapter;
     await a.seedDirectory(this.directory);
+    await this.bindFactors();
     // Real sign-ins create the agents rows (status `new`); only then can the seam approve and grant.
     for (const agent of ["claude", "newbie"] as const) await a.signIn("alice", this.client(agent));
     const privates = this.directory.users.map((u) => ({ label: `private:${u.username}`, kind: "private" as const, groups: [], stewards: [], owner: u.username }));
@@ -98,6 +99,31 @@ export class World {
       this.items[r.key] = { itemId: item.id, versionId: typeof version === "string" ? version : item.id };
     }
     this.items = { ...this.items, ...(await a.seedItems(FIXTURE_SEAM_ITEMS, this.scopeIds, this.items)) };
+  }
+
+  /**
+   * The second-factor fixture (section 1): carol, frank and dave bind TOTP through the real enrolment page, frank also a passkey, each keeps the
+   * recovery codes the page shows; erin starts a binding and leaves it pending. The harness reads each secret from the otpauth URI. No seam seeds a factor.
+   */
+  async bindFactors(): Promise<void> {
+    const acc = this.adapter.accounts;
+    for (const [user, f] of Object.entries(FIXTURE_FACTORS)) {
+      const s = await acc.pageSession(user); // no factor yet: the password alone signs in, and the page prompts to bind one (REQ-SEC-017 item 3)
+      if (f.totp) {
+        const e = await acc.enrolTotp(s.browser, user);
+        expect(e.recoveryCodes, `fixture: ${user} was shown ten recovery codes`).toHaveLength(10);
+      }
+      if (f.passkey) {
+        await acc.stepUpTotp(s.browser, user);
+        const r = await acc.enrolPasskey(s.browser, user);
+        expect(r.status, `fixture: ${user} bound a passkey (${r.text.slice(0, 200)})`).toBe(200);
+      }
+    }
+    for (const user of FIXTURE_PENDING_TOTP) {
+      const s = await acc.pageSession(user);
+      const start = await s.browser.submit(await s.browser.get("/account/factors"), { action: /totp\/start/ });
+      expect(start.status, `fixture: ${user} started a TOTP binding`).toBe(200);
+    }
   }
 
   resolveGrant(g: { selector: "private" | "scope" | "groups" | "org"; scope?: string; actions: string[]; effect: "allow" | "deny" }): {

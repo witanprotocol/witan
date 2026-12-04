@@ -82,7 +82,9 @@ export class AccountDriver {
     const t = this.holder(user).totp;
     if (!t) throw new Error(`${user} has no TOTP secret to compute a code from`);
     if (o.reuse !== true) {
-      while (stepOf(this.serverNow()) + (o.k ?? 0) <= t.lastStep) await this.advance(STEP_SECONDS);
+      // One jump, to the start of the first step the server has not accepted yet (a clock set back to real time can be hours behind).
+      const behind = t.lastStep + 1 - (stepOf(this.serverNow()) + (o.k ?? 0));
+      if (behind > 0) await this.advance(behind * STEP_SECONDS);
     }
     const step = stepOf(this.serverNow()) + (o.k ?? 0);
     t.lastStep = Math.max(t.lastStep, step);

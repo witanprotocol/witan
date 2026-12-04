@@ -298,6 +298,10 @@ export interface ServerAdapter {
   faultTransition(f: TransitionFault): Promise<void>;
   /** `POST /__test/faults/release` `{step}` (204): lets a held step go on. */
   releaseHold(step: TransitionStep): Promise<void>;
+  /** `POST /__test/stewards` `{scope_id, username}` (204), as `seedScopes` uses it: adds a steward to an existing scope (carol2, TC-POIS-045). */
+  addSteward(scopeId: string, username: string): Promise<void>;
+  /** `DELETE /__test/stewards/:scope/:username` (204): the steward role removed (TC-POIS-012 (a), TC-LEAK-083 (c)). */
+  removeSteward(scopeId: string, username: string): Promise<void>;
 }
 
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
@@ -723,6 +727,12 @@ export class HttpAdapter implements ServerAdapter {
   }
   faultTransition(f: TransitionFault): Promise<void> {
     return this.json("/__test/faults", "POST", { target: "transition_step", step: f.step, mode: f.mode }, 204);
+  }
+  addSteward(scopeId: string, username: string): Promise<void> {
+    return this.json("/__test/stewards", "POST", { scope_id: scopeId, username }, 204);
+  }
+  removeSteward(scopeId: string, username: string): Promise<void> {
+    return this.json(`/__test/stewards/${encodeURIComponent(scopeId)}/${encodeURIComponent(username)}`, "DELETE", undefined, 204);
   }
   releaseHold(step: TransitionStep): Promise<void> {
     return this.json("/__test/faults/release", "POST", { step }, 204);
