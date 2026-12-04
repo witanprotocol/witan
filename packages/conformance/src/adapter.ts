@@ -204,6 +204,12 @@ export interface ServerAdapter {
     overrides?: Record<string, string | null>,
   ): Promise<{ res: Response; verifier: string; cookie: string }>;
   approve(cookie: string, consent: Response, decision?: "approve" | "deny"): Promise<Response>;
+  /**
+   * Whether the OAuth flow issues an authorization code for the browser holding `cookie`: GET /authorize without following redirects, approve the consent page when one is
+   * shown, and report a redirect to the client's redirect URI carrying `code`. With `exchange` the code is exchanged at /token and the token status is returned.
+   * A consent page alone is not "no code": the consent is part of the flow that issues it (TC-AUTH-042).
+   */
+  codeIssued(cookie: string, client: TestClient, o?: { exchange?: boolean }): Promise<{ issued: boolean; tokenStatus?: number }>;
   tokenRequest(params: Record<string, string>): Promise<Response>;
   request(path: string, init?: RequestInit): Promise<Response>;
   /**
@@ -537,6 +543,24 @@ export class HttpAdapter implements ServerAdapter {
       headers: { ...FORM, cookie },
       body: new URLSearchParams({ ...hidden(await consent.text()), decision }),
     });
+  }
+
+  async codeIssued(cookie: string, client: TestClient, o: { exchange?: boolean } = {}): Promise<{ issued: boolean; tokenStatus?: number }> {
+    const { res, verifier, cookie: c2 } = await this.authorize(cookie, client);
+    let decided = res;
+    if (res.status === 200 && (await res.clone().text()).includes('name="decision"')) decided = await this.approve(c2, res);
+    const loc = decided.headers.get("location");
+    let code: string | null = null;
+    try {
+      const u = loc ? new URL(loc, this.baseUrl) : undefined;
+      if (u && u.href.startsWith(client.redirectUri)) code = u.searchParams.get("code");
+    } catch {
+      code = null;
+    }
+    if (!code) return { issued: false };
+    if (!o.exchange) return { issued: true };
+    const tok = await this.tokenRequest({ grant_type: "authorization_code", code, redirect_uri: client.redirectUri, client_id: client.clientId, code_verifier: verifier });
+    return { issued: true, tokenStatus: tok.status };
   }
 
   /** Raw POST /token, so a case can send any grant and read the answer as it is. */

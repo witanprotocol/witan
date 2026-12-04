@@ -34,7 +34,11 @@ export async function stateOf(w: World, p: Proposed): Promise<string> {
 }
 
 /** The steward's queue page. */
-export const queueOf = (b: Browser): Promise<Pg> => b.get("/approvals");
+export const queueOf = async (b: Browser): Promise<Pg> => {
+  const q = await b.get("/approvals");
+  expectLive(q, /^\/approvals\/?$/, "the approval queue");
+  return q;
+};
 
 /** The page of the version whose title carries `marker`, found through the queue; undefined when the queue does not list it. */
 export async function versionPage(b: Browser, marker: string): Promise<{ queue: Pg; page: Pg } | undefined> {
@@ -56,26 +60,55 @@ export async function rejectOnPage(b: Browser, marker: string): Promise<Pg> {
   return b.submit(v.page, { action: /reject/ });
 }
 
+/** Asserts the page is the live page asked for: status 200, the final path, and no sign-in form (a sign-in or error page is not "the queue lists nothing"). */
+export function expectLive(p: Pg, path: RegExp, label: string): void {
+  if (p.status !== 200) throw new Error(`${label}: expected a live page at ${String(path)}, got status ${p.status} at ${p.url.pathname}`);
+  if (!path.test(p.url.pathname)) throw new Error(`${label}: expected the final path ${String(path)}, got ${p.url.pathname}`);
+  if (p.hasForm({ field: "password" })) throw new Error(`${label}: the page is a sign-in page, not the live page`);
+}
+
+/** The scope a person stewards and the person who proposes into it, for the FRESH probes: carol in S-fin by alice, frank in S-sales by bob, dave in org by erin. */
+const STEWARDED: Record<string, { target: string; writer: string }> = { carol: { target: "S-fin", writer: "alice" }, carol2: { target: "S-fin", writer: "alice" }, frank: { target: "S-sales", writer: "bob" }, dave: { target: "org", writer: "erin" } };
+
 /**
- * FRESH probe: a throwaway proposal by alice into S-fin, confirmed by the browser's person. Returns whether the version is published after the
- * attempt (the inspection hook decides, not the page's wording). The version is left published or pending; the marker is returned for cleanup.
+ * FRESH probe (REQ-SEC-027, 048): a throwaway proposal into the scope the person stewards, then the confirm as the browser's person. The queue must be live and list
+ * the version (otherwise this throws, so a dead session can never read as "FRESH holds"). Returns the state after the attempt (`pending` or `published`, read through the
+ * inspection hook, not from the page's wording) and whether the response asked for the second factor again.
  */
-export async function confirmsNow(w: World, b: Browser): Promise<{ published: boolean; proposed: Proposed; page: Pg | undefined }> {
-  const p = await propose(w, "alice", "S-fin");
-  let page: Pg | undefined;
-  try {
-    page = await confirmOnPage(b, p.marker);
-  } catch {
-    page = undefined;
-  }
-  return { published: (await stateOf(w, p)) === "published", proposed: p, page };
+export async function confirmAttempt(w: World, b: Browser, user: string): Promise<{ state: string; askedForFactor: boolean; proposed: Proposed; page: Pg }> {
+  const s = STEWARDED[user];
+  if (!s) throw new Error(`no scope is known that ${user} stewards`);
+  const p = await propose(w, s.writer, s.target);
+  const queue = await queueOf(b);
+  expectLive(queue, /^\/approvals\/?$/, `${user}'s queue`);
+  const link = queue.links().find((l) => l.text.includes(p.marker) || l.href.includes(p.marker));
+  if (!link) throw new Error(`${user}'s live queue does not list ${p.marker}`);
+  const version = await b.get(new URL(link.href, queue.url));
+  expectLive(version, /\/approvals\//, `${user}'s version page`);
+  const page = await b.submit(version, { action: /confirm/ });
+  return { state: await stateOf(w, p), askedForFactor: page.hasForm({ field: "code" }) || /stepup/.test(page.url.pathname), proposed: p, page };
+}
+/** FRESH holds in full: the confirm did not publish, the version is still pending, and the response asked for a second factor. */
+export async function expectFreshHolds(w: World, b: Browser, user: string, label: string): Promise<void> {
+  const r = await confirmAttempt(w, b, user);
+  if (r.state !== "pending") throw new Error(`${label}: FRESH should hold, but the version is ${r.state}`);
+  if (!r.askedForFactor) throw new Error(`${label}: FRESH holds but the response did not ask for a second factor (status ${r.page.status} at ${r.page.url.pathname})`);
+}
+/** Positive control: the confirm publishes. */
+export async function expectConfirmSucceeds(w: World, b: Browser, user: string, label: string): Promise<void> {
+  const r = await confirmAttempt(w, b, user);
+  if (r.state !== "published") throw new Error(`${label}: the confirm should publish, but the version is ${r.state} (${r.page.status} ${r.page.text.slice(0, 120)})`);
 }
 
 /** Whether a step-up page answer means the factor was accepted: no error status and the page no longer asks for a code. */
 export const stepUpAccepted = (pg: Pg): boolean => pg.status < 400 && !pg.hasForm({ field: "code" });
 
 /** The declassification queue of the browser's steward (REQ-SEC-037). */
-export const declassQueueOf = (b: Browser): Promise<Pg> => b.get("/declassifications");
+export const declassQueueOf = async (b: Browser): Promise<Pg> => {
+  const q = await b.get("/declassifications");
+  expectLive(q, /^\/declassifications\/?$/, "the declassification queue");
+  return q;
+};
 
 /** The declassification page of the version whose title carries `marker`; undefined when the steward's queue does not offer it. */
 export async function declassPage(b: Browser, marker: string): Promise<{ queue: Pg; page: Pg } | undefined> {
@@ -104,14 +137,29 @@ export async function historyOf(w: World, user: string, itemId: string): Promise
   return { events, text: r.text };
 }
 
+/** The headers that differ between two otherwise identical responses (as in `assertions.ts`), plus the per-request script nonce. */
+const VOLATILE = new Set(["date", "x-request-id", "request-id", "x-correlation-id", "server-timing", "content-length"]);
 /**
- * A response with the per-request parts removed (hidden field values, long hex values, dates, whitespace), plus the status and the names of the cookies set:
- * "equal as compared in TC-AUTH-030 (e)" (same status, body, headers and cookies set, as for NX-EQ).
+ * A response with the per-request parts removed, for "equal as compared in TC-AUTH-030 (e)" (same status, body, headers and cookies set, as for NX-EQ): every response
+ * on the way (first status and Location included), every header but the volatile ones, each Set-Cookie with its value removed and its attributes kept, and the body with
+ * only the anti-CSRF token, script nonces, dates and the given references (`ids`) replaced. A hidden field with a different value is a difference.
  */
-export const shape = (p: Pg): string =>
-  JSON.stringify({
-    status: p.status,
-    cookies: p.headers.getSetCookie().map((c) => c.split("=")[0]),
-    location: p.headers.get("location"),
-    body: p.html.replace(/value="[^"]*"/g, 'value=""').replace(/[0-9a-f]{16,}/gi, "#").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z?/g, "T").replace(/\s+/g, " "),
+export const shape = (p: Pg, ids: string[] = []): string => {
+  const csrf = p.csrf();
+  const scrub = (t: string): string => {
+    let x = t;
+    for (const id of [...ids, ...(csrf ? [csrf] : [])]) if (id !== "") x = x.split(id).join("<scrubbed>");
+    return x.replace(/nonce-[A-Za-z0-9+/_=-]+/g, "nonce-#").replace(/nonce="[^"]*"/g, 'nonce="#"').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z?/g, "T").replace(/\s+/g, " ");
+  };
+  return JSON.stringify({
+    trail: p.trail.map((h) => ({
+      status: h.status,
+      location: h.location === null ? null : scrub(h.location),
+      headers: h.headers
+        .filter(([k]) => !VOLATILE.has(k.toLowerCase()))
+        .map(([k, v]) => [k.toLowerCase(), k.toLowerCase() === "set-cookie" ? v.replace(/^([^=]*)=[^;]*/, "$1=#") : scrub(v)])
+        .sort(),
+    })),
+    body: scrub(p.html),
   });
+};

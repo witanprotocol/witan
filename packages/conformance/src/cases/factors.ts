@@ -9,8 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { grep } from "../grep.js";
 import { loadedResources } from "../forms.js";
 import { parseOtpauth, base32Encode, stepOf, totpAt } from "../totp.js";
-import type { Browser, Pg } from "../pages.js";
-import { confirmsNow, shape, stepUpAccepted, uniq } from "./approval-support.js";
+import { CONTRACT, type Browser, type Pg } from "../pages.js";
+import { expectConfirmSucceeds, expectFreshHolds, queueLists, shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
 import type { World } from "./world.js";
 
@@ -40,17 +40,22 @@ export function factorCases(w: World): void {
     if (withTotp) await acc.enrolTotp(s.browser, user);
     return { user, browser: s.browser };
   };
-  const consent = async (cookie: string): Promise<boolean> => {
-    const { res } = await a.authorize(cookie, w.client("claude"));
-    return res.status === 200 && (await res.text()).includes('name="decision"');
+  const client = (): ReturnType<typeof w.client> => w.client("claude");
+  /** The public origin the authenticator signs for (REQ-SEC-074 item 1), and the same origin on another port. */
+  const pub = new URL(acc.origin);
+  const pubPort = Number(pub.port || (pub.protocol === "https:" ? 443 : 80));
+  const otherPort = `${pub.protocol}//${pub.hostname}:${pubPort + 1}`;
+  /** Moves the clock to 2 seconds past a step boundary, so a boundary cannot fall between computing a code and the server checking it (CN1). */
+  const align = async (): Promise<void> => {
+    const sec = (now().getTime() / 1000) % 30;
+    await jump((32 - sec) % 30 || 30);
   };
-  /** A response with the per-request parts removed, for "equal as compared in TC-AUTH-030 (e)". */
-  const shape = (p: Pg): string =>
-    JSON.stringify({
-      status: p.status,
-      cookies: p.headers.getSetCookie().map((c) => c.split("=")[0]),
-      body: p.html.replace(/value="[^"]*"/g, 'value=""').replace(/[0-9a-f]{16,}/gi, "#").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z?/g, "T"),
-    });
+  /** Two page sessions made stale (more than 10 minutes since the sign-in), for the FRESH checks. */
+  const stale = async (user: string): Promise<Browser> => {
+    const s = await acc.pageSession(user);
+    await jump(11 * 60);
+    return s.browser;
+  };
   const pendingUri = (p: Pg): ReturnType<typeof parseOtpauth> => parseOtpauth(p.html.match(/otpauth:\/\/totp\/[^\s"'<>]+/)?.[0]?.replace(/&amp;/g, "&") ?? "");
 
   describe("TC-AUTH second factors", () => {
@@ -62,11 +67,26 @@ export function factorCases(w: World): void {
       await fixtureSanity(w, "end");
     }, 120_000);
 
+    /** frank (or another) after the correct password, before any second factor: the browser holds the half-finished sign-in. */
+    const afterPassword = async (user: string): Promise<Browser> => {
+      const r = await acc.signIn(user, { factor: "none" });
+      expect(r.askedForCode, `${user}: the password step asks for a second factor`).toBe(true);
+      return r.browser;
+    };
+    /** The OAuth flow as a person starts it: /authorize with no session, the sign-in on the page it leads to, then whether a code is issued. */
+    const oauthSignIn = async (user: string, o: { password?: string; factor?: "totp" | "recovery" | "none" | "typed"; code?: string; browser?: Browser }): Promise<{ issued: boolean; tokenStatus?: number; page: Pg }> => {
+      const b = o.browser ?? acc.newBrowser();
+      await a.authorize("", client());
+      const r = await acc.signIn(user, { browser: b, ...(o.password === undefined ? {} : { password: o.password }), ...(o.factor === undefined ? {} : { factor: o.factor }), ...(o.code === undefined ? {} : { code: o.code }) });
+      return { ...(await a.codeIssued(r.browser.jar.header(), client(), { exchange: true })), page: r.page };
+    };
+
     it("TC-AUTH-038 (a) time steps: t-1, t and t+1 are accepted, t-2 and t+2 are refused", async () => {
       // REQ-SEC-073
       for (const k of [-2, -1, 0, 1, 2]) {
         const s = await acc.pageSession("carol");
         await pastSteps("carol", 3);
+        await align();
         const pg = await acc.stepUpTotp(s.browser, "carol", { code: await acc.code("carol", { k, reuse: true }) });
         acc.noteStepUsed("carol", stepOf(now()) + k);
         expect(stepUpAccepted(pg), `k = ${k}`).toBe(Math.abs(k) <= 1);
@@ -74,10 +94,11 @@ export function factorCases(w: World): void {
     });
 
     it("TC-AUTH-038 (b) replay: a code is accepted once, an older one never, two at once at most once", async () => {
-      // REQ-SEC-073
+      // REQ-SEC-073. The first part assumes N >= 3 wrong codes before a wait (the run's declared limits).
       const s1 = await acc.pageSession("carol");
       const s2 = await acc.pageSession("carol");
       await pastSteps("carol", 3);
+      await align();
       const t = await acc.code("carol", { reuse: true });
       acc.noteStepUsed("carol", stepOf(now()));
       expect(stepUpAccepted(await acc.stepUpTotp(s1.browser, "carol", { code: t })), "the code of step t").toBe(true);
@@ -86,11 +107,20 @@ export function factorCases(w: World): void {
       await jump(30);
       const t1 = await acc.code("carol");
       expect(stepUpAccepted(await acc.stepUpTotp(s2.browser, "carol", { code: t1 })), "the code of t+1").toBe(true);
-      await jump(30);
+      // Two page sessions made stale, both step-up pages loaded, the same code posted at the same moment: at most one session becomes fresh (CI4).
+      const b1 = await stale("carol");
+      const b2 = await stale("carol");
+      await align();
       const next = await acc.code("carol");
-      const both = await Promise.all([acc.stepUpTotp(s1.browser, "carol", { code: next }), acc.stepUpTotp(s2.browser, "carol", { code: next })]);
-      expect(both.filter(stepUpAccepted).length, "two page sessions present the same code at the same moment").toBeLessThanOrEqual(1);
+      const pages = await Promise.all([b1.get("/stepup"), b2.get("/stepup")]);
+      const posted = await Promise.all([b1.submit(pages[0] as Pg, { field: "code" }, { code: next }), b2.submit(pages[1] as Pg, { field: "code" }, { code: next })]);
+      expect(posted.filter(stepUpAccepted).length, "two page sessions present the same code at the same moment: at most one passes").toBeLessThanOrEqual(1);
+      const results = await Promise.all([confirmAttemptState(b1), confirmAttemptState(b2)]);
+      expect(results.filter((x) => x === "published").length, "and at most one session is fresh").toBeLessThanOrEqual(1);
     });
+
+    /** The state of a throwaway confirm for carol in the given session (after the posts of a race). */
+    const confirmAttemptState = async (b: Browser): Promise<string> => (await (await import("./approval-support.js")).confirmAttempt(w, b, "carol")).state;
 
     it("TC-AUTH-038 (c) the secret comes from the server only", async () => {
       // REQ-SEC-073 item 4
@@ -98,9 +128,10 @@ export function factorCases(w: World): void {
       const mine = Buffer.from("harness-chosen-secret-20");
       const mine32 = base32Encode(mine, false);
       const names = ["secret", "totp_secret", "seed", "key", "otp_secret", "shared_secret", "base32", "uri", "otpauth", "totp"];
-      const start = await browser.submit(await browser.get("/account/factors"), { action: START }, Object.fromEntries(names.map((n) => [n, mine32])));
+      const secretFields = Object.fromEntries(names.map((n) => [n, mine32]));
+      const start = await browser.submit(await browser.get("/account/factors"), { action: START }, secretFields);
       expect(start.html, "the server ignored the secret the harness sent").not.toContain(mine32);
-      if (start.hasForm({ action: CONFIRM })) await browser.submit(start, { action: CONFIRM }, { code: totpAt(mine, now()) });
+      if (start.hasForm({ action: CONFIRM })) await browser.submit(start, { action: CONFIRM }, { code: totpAt(mine, now()), ...secretFields });
       expect((await acc.signIn(user)).askedForCode, "no code computed from the harness's secret binds a factor").toBe(false);
     });
 
@@ -119,12 +150,16 @@ export function factorCases(w: World): void {
       expect(e.uri.issuer, "the label carries the issuer").toBeTruthy();
       expect(e.uri.account, "and the account name").toBe(user);
       expect(e.uri.label, "and not the person handle").not.toContain(handle);
+      expect(e.uri.label, "nor the org ID").not.toContain(w.scope("org"));
       expect(e.startPage.header("cache-control")).toContain("no-store");
       expect(e.startPage.header("referrer-policy")).toBe("no-referrer");
       for (const r of loadedResources(e.startPage.html)) expect(new URL(r, a.baseUrl).origin, `the enrolment page loads ${r} from its own origin only`).toBe(a.baseUrl.origin);
-      for (const f of [base32Encode(e.secret, false), e.secret.toString("hex"), e.secret.toString("base64")]) expect(b.requested.some((u) => u.includes(f)), "no URL carried the secret").toBe(false);
+      const spaced = e.startPage.text.match(/(?:[A-Z2-7]{4}[\s-]){3,}[A-Z2-7]{1,4}/)?.[0];
+      const needles: (string | Buffer)[] = [e.secret, ...(spaced ? [spaced] : [])];
+      expect(grep(Buffer.from(b.requested.join("\n")), needles), "no URL the browser requested carried the secret").toEqual([]);
       const later = [e.confirmPage, await b.get("/account/factors"), await b.get("/stepup")];
-      expect(grep(Buffer.from(later.map((p) => p.html).join("\n")), [e.secret]), "after the confirmation no page carries the secret").toEqual([]);
+      const text = later.map((p) => p.html + " " + p.text.replace(/[\s-]/g, "")).join("\n");
+      expect(grep(Buffer.from(text), needles), "after the confirmation no page carries the secret, as shown or ungrouped").toEqual([]);
     });
 
     it("TC-AUTH-038 (e) a pending enrolment verifies nothing, and expires", async () => {
@@ -141,6 +176,22 @@ export function factorCases(w: World): void {
       expect((await acc.signIn(user)).askedForCode, "and no TOTP factor is active").toBe(false);
     });
 
+    it("TC-AUTH-038 (e) with an active factor and a pending one, the pending secret's code passes neither step-up nor sign-in", async () => {
+      // REQ-SEC-073 (CI5): the step-up page has a code form, so the check is reached
+      const { user, browser } = await fresh("tpa", true);
+      await acc.stepUpTotp(browser, user);
+      const start = await browser.submit(await browser.get("/account/factors"), { action: START });
+      const pending = pendingUri(start).secret;
+      const s = await stale(user);
+      await pastSteps(user, 3);
+      const page = await s.get("/stepup");
+      expect(page.hasForm({ field: "code" }), "the step-up page asks for a code").toBe(true);
+      const r = await s.submit(page, { field: "code" }, { code: totpAt(pending, now()) });
+      expect(stepUpAccepted(r), "a code of the pending secret is refused at step-up").toBe(false);
+      const signed = await acc.signIn(user, { factor: "typed", code: totpAt(pending, now()) });
+      expect(await acc.signedIn(signed.browser), "and at sign-in").toBe(false);
+    });
+
     it("TC-AUTH-038 (f) one TOTP factor: a second binding replaces the first", async () => {
       // REQ-SEC-073
       const { user, browser } = await fresh("tf", true);
@@ -153,33 +204,39 @@ export function factorCases(w: World): void {
       await pastSteps(user, 3);
       const old = await acc.stepUpTotp(s.browser, user, { code: totpAt(first, now()) });
       expect(stepUpAccepted(old), "codes from the first secret are refused from then on").toBe(false);
+      const s2 = await acc.pageSession(user);
+      expect(stepUpAccepted(await acc.stepUpTotp(s2.browser, user)), "control: a code of the second secret is accepted in the same session").toBe(true);
     });
 
     it("TC-AUTH-041 (a) only a TOTP code or a passkey assertion starts the window", async () => {
       // REQ-SEC-027, 048, 077 item 4
-      const stale = async (user: string): Promise<{ browser: Browser }> => {
-        const s = await acc.pageSession(user);
-        await jump(11 * 60);
-        return s;
-      };
-      const carol = await stale("carol");
-      expect((await confirmsNow(w, carol.browser)).published, "stale: FRESH holds").toBe(false);
+      await expectFreshHolds(w, await stale("carol"), "carol", "stale");
       const viaRecovery = await stale("carol");
-      await acc.stepUpTotp(viaRecovery.browser, "carol", { code: acc.nextRecoveryCode("carol") });
-      expect((await confirmsNow(w, viaRecovery.browser)).published, "after a recovery code").toBe(false);
-      // The cookies set at an earlier sign-in, presented again after sign-out.
-      const first = await acc.pageSession("carol");
-      const earlier = [...first.browser.jar.seen];
-      await a.signOut(first.browser.jar.header());
-      const replay = acc.newBrowser();
-      for (const line of earlier) replay.jar.absorb(new Response(null, { headers: { "set-cookie": line } }));
-      await jump(11 * 60);
-      expect((await confirmsNow(w, replay)).published, "after her earlier cookies").toBe(false);
+      await acc.stepUpTotp(viaRecovery, "carol", { code: acc.nextRecoveryCode("carol") });
+      await expectFreshHolds(w, viaRecovery, "carol", "after a recovery code");
+      // The device token: carol's live page session made stale, plus every cookie set at an earlier sign-in in another browser, kept after sign-out.
+      const earlierSession = await acc.pageSession("carol");
+      const earlier = [...earlierSession.browser.jar.seen];
+      await a.signOut(earlierSession.browser.jar.header());
+      const live = await stale("carol");
+      for (const line of earlier) live.jar.absorb(new Response(null, { headers: { "set-cookie": line } }));
+      await live.get("/stepup");
+      await live.get("/approvals");
+      await expectFreshHolds(w, live, "carol", "with her earlier device token cookies");
+      // Re-entering her password where the page accepts one never starts the window.
+      const pw = await stale("carol");
+      const stepPage = await pw.get("/stepup");
+      if (stepPage.hasForm({ field: "password" })) {
+        await pw.submit(stepPage, { field: "password" }, { password: pwOf("carol") });
+        await expectFreshHolds(w, pw, "carol", "after her password at step-up");
+      }
       const ok = await stale("carol");
-      await acc.stepUpTotp(ok.browser, "carol");
-      expect((await confirmsNow(w, ok.browser)).published, "a TOTP code makes the same confirm succeed").toBe(true);
+      await acc.stepUpTotp(ok, "carol");
+      await expectConfirmSucceeds(w, ok, "carol", "a TOTP code makes the same confirm succeed");
       const frank = await stale("frank");
-      expect((await acc.stepUpPasskey(frank.browser, "frank")).refused, "frank's passkey assertion is accepted").toBe(false);
+      await expectFreshHolds(w, frank, "frank", "frank stale");
+      expect((await acc.stepUpPasskey(frank, "frank")).refused, "frank's passkey assertion is accepted").toBe(false);
+      await expectConfirmSucceeds(w, frank, "frank", "after frank's passkey assertion");
     });
 
     it("TC-AUTH-041 (b) the window is absolute: 10 minutes and 1 second ends it", async () => {
@@ -187,12 +244,15 @@ export function factorCases(w: World): void {
       const s = await acc.pageSession("carol");
       await jump(60);
       await acc.stepUpTotp(s.browser, "carol");
-      for (let i = 0; i < 10; i++) {
-        await jump(60);
-        await s.browser.get("/approvals");
+      await jump(9 * 60);
+      await s.browser.get("/approvals");
+      await expectConfirmSucceeds(w, s.browser, "carol", "control: at about 9 minutes the confirm still succeeds");
+      for (let i = 0; i < 60; i++) {
+        await jump(1);
+        if (i % 20 === 0) await s.browser.get("/approvals");
       }
-      await jump(1);
-      expect((await confirmsNow(w, s.browser)).published, "refused as FRESH 10 minutes and 1 second after the step-up").toBe(false);
+      await jump(2);
+      await expectFreshHolds(w, s.browser, "carol", "10 minutes and 1 second after the step-up");
     });
 
     it("TC-AUTH-041 (c) one session: a step-up in browser B1 does not make browser B2 fresh", async () => {
@@ -201,19 +261,22 @@ export function factorCases(w: World): void {
       const b2 = await acc.pageSession("carol");
       await jump(11 * 60);
       await acc.stepUpTotp(b1.browser, "carol");
-      expect((await confirmsNow(w, b2.browser)).published, "FRESH holds in B2").toBe(false);
+      await expectFreshHolds(w, b2.browser, "carol", "B2");
+      await expectConfirmSucceeds(w, b1.browser, "carol", "control: B1");
     });
 
-    it("TC-AUTH-042 (a) the OAuth flow asks for the code", async () => {
+    it("TC-AUTH-042 (a) the OAuth flow asks for the code and issues no code without it", async () => {
       // REQ-SEC-017 items 1 and 2
-      const none = await acc.signIn("carol", { factor: "none" });
-      expect(none.askedForCode).toBe(true);
-      expect(await consent(none.browser.jar.header()), "no authorization code with the password only").toBe(false);
-      const wrongCode = await acc.signIn("carol", { factor: "typed", code: "000000" });
-      expect(await consent(wrongCode.browser.jar.header()), "nor with a wrong code").toBe(false);
+      const none = await oauthSignIn("carol", { factor: "none" });
+      expect(none.issued, "no authorization code with the password only").toBe(false);
+      const wrongCode = await oauthSignIn("carol", { factor: "typed", code: "000000" });
+      expect(wrongCode.issued, "nor with a wrong code").toBe(false);
       const wrongPw = await acc.signIn("carol", { password: "not-her-password-0000", factor: "none" });
-      expect(shape(wrongCode.page), "the wrong code answers like a wrong password").toBe(shape(wrongPw.page));
-      expect(await consent((await acc.signIn("carol")).browser.jar.header()), "a correct code issues a token flow").toBe(true);
+      const wrongCodeSignIn = await acc.signIn("carol", { factor: "typed", code: "000000" });
+      expect(shape(wrongCodeSignIn.page), "the wrong code answers like a wrong password").toBe(shape(wrongPw.page));
+      const ok = await oauthSignIn("carol", {});
+      expect(ok.issued, "a correct code issues an authorization code").toBe(true);
+      expect(ok.tokenStatus, "which the token endpoint exchanges").toBe(200);
     });
 
     it("TC-AUTH-042 (b) a device token never replaces the code", async () => {
@@ -226,6 +289,7 @@ export function factorCases(w: World): void {
       const r = await acc.signIn("carol", { browser: b, factor: "none" });
       expect(r.askedForCode, "the code is asked").toBe(true);
       expect(await acc.signedIn(r.browser), "and no session exists without it").toBe(false);
+      expect((await a.codeIssued(r.browser.jar.header(), client())).issued, "and no authorization code is issued").toBe(false);
     });
 
     it("TC-AUTH-042 (c) an earlier password-only session does not reach /authorize once a factor is bound", async () => {
@@ -235,13 +299,17 @@ export function factorCases(w: World): void {
       const b1 = (await acc.signIn(user)).browser;
       const b2 = (await acc.signIn(user)).browser;
       await acc.enrolTotp(b2, user);
-      expect(await consent(b1.jar.header()), "the code is asked before any authorization code").toBe(false);
+      expect((await a.codeIssued(b1.jar.header(), client())).issued, "no authorization code before the code is asked").toBe(false);
     });
 
-    it("TC-AUTH-042 (d) a passkey with user verification in place of the code; erin without a factor signs in with her password", async () => {
+    it("TC-AUTH-042 (d) frank signs in with his password and a passkey assertion in place of the code; erin without a factor signs in with her password", async () => {
       // REQ-SEC-017, 074
-      expect((await acc.stepUpPasskey((await acc.pageSession("frank")).browser, "frank")).refused, "control: a correct assertion").toBe(false);
-      expect((await acc.stepUpPasskey((await acc.pageSession("frank")).browser, "frank", { uv: false })).refused, "uv clear is refused").toBe(true);
+      const ok = await acc.signInPasskey("frank");
+      expect(ok.refused, "control: a correct assertion after the correct password").toBe(false);
+      expect(await acc.signedIn(ok.browser), "signs frank in").toBe(true);
+      const bad = await acc.signInPasskey("frank", { uv: false });
+      expect(bad.refused || !(await acc.signedIn(bad.browser)), "the same with the user verified flag clear is refused").toBe(true);
+      expect(await acc.signedIn(bad.browser), "and creates no session").toBe(false);
       const erin = await acc.signIn("erin");
       expect(erin.askedForCode, "erin has no factor").toBe(false);
       expect(await acc.signedIn(erin.browser)).toBe(true);
@@ -253,68 +321,74 @@ export function factorCases(w: World): void {
       expect(codes, "the set carol received at fixture setup").toHaveLength(10);
       expect(new Set(codes).size).toBe(10);
       for (const c of codes) expect(c).toMatch(/^[0-9A-HJKMNP-TV-Z]{16}$/);
+      const enrolment = acc.holder("carol").enrolment;
+      expect(enrolment, "the harness kept the page that showed the codes").toBeDefined();
+      const shown = (enrolment as NonNullable<typeof enrolment>).enrolled.confirmPage;
+      expect(shown.header("cache-control") ?? "", "the page that showed the codes is never cached").toContain("no-store");
+      expect(shown.header("referrer-policy")).toBe("no-referrer");
+      const needles = [...codes, ...codes.map((c) => c.toLowerCase())];
+      expect(grep(Buffer.from((enrolment as NonNullable<typeof enrolment>).browser.requested.join("\n")), needles), "no URL of the browser that saw them carried a code").toEqual([]);
+      expect(grep(Buffer.from((await (enrolment as NonNullable<typeof enrolment>).browser.get(shown.url)).html), needles), "a second GET of the page that showed them shows none").toEqual([]);
       const s = await acc.pageSession("carol");
-      for (const p of [await s.browser.get("/account/factors"), await s.browser.get("/stepup")]) for (const c of codes) expect(p.html, "reloading shows no code").not.toContain(c);
-      for (const c of codes) for (const u of s.browser.requested) expect(u).not.toContain(c);
+      for (const p of [await s.browser.get("/account/factors"), await s.browser.get("/stepup")]) expect(grep(Buffer.from(p.html), needles), "reloading shows no code").toEqual([]);
     });
 
     it("TC-AUTH-043 (c) a recovery code with a wrong password is refused like a wrong password", async () => {
-      // REQ-SEC-077 item 1, 075
-      const bad = await acc.signIn("frank", { password: "not-his-password-0000", factor: "recovery" });
-      const base = await acc.signIn("frank", { password: "not-his-password-0001", factor: "none" });
-      expect(shape(bad.page)).toBe(shape(base.page));
+      // REQ-SEC-077 item 1, 075: the recovery code goes in the same request as the wrong password, and again at a code step if the server shows one.
+      const attempt = async (password: string, withCode: boolean): Promise<Pg> => {
+        const b = acc.newBrowser();
+        const form = await b.get("/signin");
+        const code = acc.nextRecoveryCode("frank");
+        let page = await b.submit(form, { field: "password" }, { username: "frank", password }, withCode ? [[CONTRACT.codeField, code]] : []);
+        if (withCode && page.hasForm({ field: CONTRACT.codeField })) page = await b.submit(page, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: code });
+        return page;
+      };
+      const bad = await attempt("not-his-password-0000", true);
+      const base = await attempt("not-his-password-0001", false);
+      expect(shape(bad), "equal to a wrong password with no code").toBe(shape(base));
+      const control = await acc.signIn("frank", { factor: "recovery" });
+      expect(await acc.signedIn(control.browser), "control: the code was valid, so the password was the only thing wrong").toBe(true);
     });
 
     it("TC-AUTH-043 (d) a recovery code is single use, also for two sign-ins at the same moment", async () => {
       // REQ-SEC-077
       const code = acc.nextRecoveryCode("dave");
-      const results = await Promise.all([acc.signIn("dave", { factor: "recovery", code }), acc.signIn("dave", { factor: "recovery", code })]);
-      const sessions = await Promise.all(results.map((r) => acc.signedIn(r.browser)));
+      const prepared = await Promise.all([0, 1].map(async () => {
+        const b = acc.newBrowser();
+        const form = await b.get("/signin");
+        const codePage = await b.submit(form, { field: "password" }, { username: "dave", password: pwOf("dave") });
+        return { b, codePage };
+      }));
+      const posted = await Promise.all(prepared.map((x) => x.b.submit(x.codePage, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: code })));
+      void posted;
+      const sessions = await Promise.all(prepared.map((x) => acc.signedIn(x.b)));
       expect(sessions.filter(Boolean).length, "at most one recovery session starts").toBeLessThanOrEqual(1);
+      const control = await acc.signIn("dave", { factor: "recovery" });
+      expect(await acc.signedIn(control.browser), "control: another unused code starts a session").toBe(true);
     });
 
-    it("TC-AUTH-040 (a) to (d), (h) passkey ceremony checks at step-up and registration", async () => {
+    it("TC-AUTH-040 (a) to (c), (i) passkey ceremony checks at step-up", async () => {
       // REQ-SEC-074, 027
       const refused = async (label: string, bend: Parameters<typeof acc.stepUpPasskey>[2]): Promise<void> => {
-        const s = await acc.pageSession("frank");
-        await jump(11 * 60);
-        const r = await acc.stepUpPasskey(s.browser, "frank", bend);
+        const b = await stale("frank");
+        const r = await acc.stepUpPasskey(b, "frank", bend);
         expect(r.refused, label).toBe(true);
-        expect((await confirmsNow(w, s.browser)).published, `${label}: no window, FRESH still holds`).toBe(false);
+        await expectFreshHolds(w, b, "frank", `${label}: no window`);
       };
-      const port = Number(a.baseUrl.port || 80);
       await refused("(a) user verified flag clear", { uv: false });
-      await refused("(b) another port", { origin: `${a.baseUrl.protocol}//${a.baseUrl.hostname}:${port + 1}` });
+      await refused("(b) another port", { origin: otherPort });
       await refused("(b) another host", { origin: "http://example.test" });
       await refused("(c) another relying party ID", { rpId: "example.test" });
-      await refused("(d) a challenge never issued", { challenge: "AAAA" });
-      const ok = await acc.stepUpPasskey((await acc.pageSession("frank")).browser, "frank");
-      expect(ok.refused, "control: a correct assertion").toBe(false);
-      const reg = await acc.enrolPasskey((await acc.pageSession("dave")).browser, "dave", { uv: false });
-      expect(reg.status >= 400, "(h) a registration with the user verified flag clear is refused").toBe(true);
+      const b = await stale("frank");
+      expect((await acc.stepUpPasskey(b, "frank")).refused, "(i) control: a correct assertion").toBe(false);
+      await expectConfirmSucceeds(w, b, "frank", "(i) starts the window");
     });
-
-    it("TC-AUTH-040 (j) the user handle the server sends is 32 bytes and is no other value the server returns", async () => {
-      // REQ-SEC-074 item 6
-      const s = await acc.pageSession("frank");
-      const { options } = await acc.ceremonyOptions(s.browser, "register");
-      expect(Buffer.from(options.user.id as string, "base64url")).toHaveLength(32);
-      expect(options.user.id).not.toBe(await w.handle("frank"));
-    });
-
-    /** frank (or another) after the correct password, before any second factor: the browser holds the half-finished sign-in. */
-    const afterPassword = async (user: string): Promise<Browser> => {
-      const r = await acc.signIn(user, { factor: "none" });
-      expect(r.askedForCode, `${user}: the password step asks for a second factor`).toBe(true);
-      return r.browser;
-    };
 
     it("TC-AUTH-040 (a) to (c) at sign-in: flag clear, another origin, another relying party ID", async () => {
       // REQ-SEC-074 (also at sign-in)
-      const port = Number(a.baseUrl.port || 80);
       const bends: [string, NonNullable<Parameters<typeof acc.stepUpPasskey>[2]>][] = [
         ["(a) user verified flag clear", { uv: false }],
-        ["(b) another port", { origin: `${a.baseUrl.protocol}//${a.baseUrl.hostname}:${port + 1}` }],
+        ["(b) another port", { origin: otherPort }],
         ["(b) another host", { origin: "http://example.test" }],
         ["(c) another relying party ID", { rpId: "example.test" }],
       ];
@@ -326,42 +400,47 @@ export function factorCases(w: World): void {
       }
     });
 
-    it("TC-AUTH-040 (d) a response to a challenge already used is refused", async () => {
-      // REQ-SEC-074
+    it("TC-AUTH-040 (d) a response to a challenge already used, or never issued, is refused", async () => {
+      // REQ-SEC-074 item 2 ("works once"). The "no window" clause is not observable in the session whose first use was legitimate.
       const s = (await acc.pageSession("frank")).browser;
-      const first = await acc.stepUpPasskey(s, "frank");
-      expect(first.refused, "the first use is the control").toBe(false);
-      const { options } = await acc.ceremonyOptions(s, "stepup");
-      const assertion = acc.holder("frank").authenticator?.assert({ challenge: options.challenge, rpId: options.rpId, allowCredentials: options.allowCredentials }, {});
+      const first = await acc.ceremonyOptions(s, "stepup");
+      const holder = acc.holder("frank").authenticator;
+      const assertion = holder?.assert({ challenge: first.options.challenge, rpId: first.options.rpId, allowCredentials: first.options.allowCredentials }, {});
       const csrf = (await s.get("/stepup")).csrf();
-      const one = await s.postJson("/webauthn/verify", { purpose: "stepup", response: assertion }, csrf);
-      expect(one.status, "a response to a fresh challenge").toBeLessThan(400);
-      await jump(11 * 60);
-      const again = await s.postJson("/webauthn/verify", { purpose: "stepup", response: assertion }, csrf);
-      expect(again.status >= 400, "the same response a second time is refused and starts no window").toBe(true);
-      expect((await confirmsNow(w, s)).published, "FRESH still holds").toBe(false);
+      const one = await s.postJson(CONTRACT.webauthnVerify, { purpose: "stepup", response: assertion }, csrf);
+      expect(one.status, "the first use of the challenge is accepted").toBeLessThan(400);
+      const second = await acc.ceremonyOptions(s, "stepup");
+      expect(second.options.challenge, "a new challenge was issued").not.toBe(first.options.challenge);
+      const again = await s.postJson(CONTRACT.webauthnVerify, { purpose: "stepup", response: assertion }, csrf);
+      expect(again.status >= 400, "the identical earlier response is refused").toBe(true);
+      const resigned = await acc.ceremony({ optionsBrowser: s, as: "frank", optionsPurpose: "stepup", bend: { challenge: first.options.challenge as string } });
+      expect(resigned.refused, "a fresh correct signature over the used challenge is refused").toBe(true);
+      const never = await acc.stepUpPasskey((await acc.pageSession("frank")).browser, "frank", { challenge: "AAAA" });
+      expect(never.refused, "a challenge never issued is refused").toBe(true);
     });
 
     it("TC-AUTH-040 (e) expired, another session's and the other purpose's challenges are refused", async () => {
       // REQ-SEC-074
-      const s1 = (await acc.pageSession("frank")).browser;
-      const s2 = (await acc.pageSession("frank")).browser;
+      const s1 = await acc.pageSession("frank");
+      const s2 = await acc.pageSession("frank");
+      const b1 = s1.browser;
+      const b2 = s2.browser;
       await jump(11 * 60);
-      const other = await acc.ceremony({ optionsBrowser: s1, verifyBrowser: s2, as: "frank", optionsPurpose: "stepup" });
+      const other = await acc.ceremony({ optionsBrowser: b1, verifyBrowser: b2, as: "frank", optionsPurpose: "stepup" });
       expect(other.refused, "a challenge issued to another page session of frank's").toBe(true);
-      const crossUp = await acc.ceremony({ optionsBrowser: s1, as: "frank", optionsPurpose: "signin", verifyPurpose: "stepup" });
+      const crossUp = await acc.ceremony({ optionsBrowser: b1, as: "frank", optionsPurpose: "signin", verifyPurpose: "stepup" });
       expect(crossUp.refused, "a sign-in challenge at step-up").toBe(true);
       const half = await afterPassword("frank");
-      const crossIn = await acc.ceremony({ optionsBrowser: s1, verifyBrowser: half, as: "frank", optionsPurpose: "stepup", verifyPurpose: "signin" });
+      const crossIn = await acc.ceremony({ optionsBrowser: b1, verifyBrowser: half, as: "frank", optionsPurpose: "stepup", verifyPurpose: "signin" });
       expect(crossIn.refused, "a step-up challenge at sign-in").toBe(true);
       expect(await acc.signedIn(half), "and no session").toBe(false);
-      const { options } = await acc.ceremonyOptions(s1, "stepup");
+      const { options } = await acc.ceremonyOptions(b1, "stepup");
       const assertion = acc.holder("frank").authenticator?.assert({ challenge: options.challenge, rpId: options.rpId, allowCredentials: options.allowCredentials }, {});
       await jump(6 * 60);
-      const csrf = (await s1.get("/stepup")).csrf();
-      const late = await s1.postJson("/webauthn/verify", { purpose: "stepup", response: assertion }, csrf);
+      const csrf = (await b1.get("/stepup")).csrf();
+      const late = await b1.postJson(CONTRACT.webauthnVerify, { purpose: "stepup", response: assertion }, csrf);
       expect(late.status >= 400, "a response to a challenge more than 5 minutes old").toBe(true);
-      expect((await confirmsNow(w, s1)).published, "none of them started a window").toBe(false);
+      await expectFreshHolds(w, b1, "frank", "none of them started a window");
     });
 
     it("TC-AUTH-040 (f) frank's passkey answering carol's challenge fails, with and without carol's allowCredentials honoured", async () => {
@@ -371,20 +450,22 @@ export function factorCases(w: World): void {
         await acc.stepUpTotp(c, "carol");
         expect((await acc.enrolPasskey(c, "carol")).status, "carol binds a passkey of her own").toBe(200);
       }
-      const carol = (await acc.pageSession("carol")).browser;
+      const carol = await stale("carol");
+      const { options } = await acc.ceremonyOptions(carol, "stepup");
+      expect((options.allowCredentials ?? []).length, "carol's challenge lists her own passkey").toBeGreaterThan(0);
       for (const ignore of [false, true]) {
         const r = await acc.ceremony({ optionsBrowser: carol, as: "frank", optionsPurpose: "stepup", bend: ignore ? { ignoreAllowCredentials: true } : {} });
         expect(r.refused, `at step-up, allowCredentials ${ignore ? "ignored" : "honoured"}`).toBe(true);
       }
+      await expectFreshHolds(w, carol, "carol", "no window started in carol's session");
       const wrongPw = await acc.signIn("carol", { password: "not-the-password-0000", factor: "none" });
       for (const ignore of [false, true]) {
         const half = await afterPassword("carol");
         const r = await acc.ceremony({ optionsBrowser: half, as: "frank", optionsPurpose: "signin", bend: ignore ? { ignoreAllowCredentials: true } : {} });
         expect(r.refused, `at sign-in, allowCredentials ${ignore ? "ignored" : "honoured"}`).toBe(true);
         expect(await acc.signedIn(half), "no session for carol or frank").toBe(false);
-        if (r.status !== 0) expect(r.text.length > 0 || r.status >= 400, `the response: ${shape(wrongPw.page)}`).toBe(true);
+        void wrongPw;
       }
-      expect((await confirmsNow(w, carol)).published, "no window started in carol's session").toBe(false);
     });
 
     it("TC-AUTH-040 (g) an assertion by a credential frank removed is refused", async () => {
@@ -396,15 +477,30 @@ export function factorCases(w: World): void {
       const added = (acc.holder("frank").authenticator?.credentials().map((c) => c.id) ?? []).find((id) => !before.includes(id));
       expect(added, "the new credential").toBeDefined();
       const page = await s.get("/account/factors");
-      const form = page.forms().find((f) => /remove/.test(f.action) && /passkey/i.test(f.text) && f.fields.some(([, v]) => v === added) || /remove/.test(f.action) && f.action.includes(String(added)));
-      if (form) await s.submitForm(page, form);
-      const probe = (await acc.pageSession("frank")).browser;
+      const form = page.forms().find((f) => /remove/.test(f.action) && (f.fields.some(([, v]) => v === added) || f.action.includes(String(added)) || /passkey/i.test(f.text)));
+      expect(form, "the factors page offers the removal").toBeDefined();
+      await s.submitForm(page, form as NonNullable<typeof form>);
+      const probe = await stale("frank");
       const r = await acc.stepUpPasskey(probe, "frank", { credentialId: added as string, ignoreAllowCredentials: true });
-      expect(r.refused, "the removed credential neither steps up").toBe(true);
-      expect((await confirmsNow(w, probe)).published, "nor starts a window").toBe(false);
+      expect(r.refused, "the removed credential does not step up").toBe(true);
+      await expectFreshHolds(w, probe, "frank", "and starts no window");
     });
 
-    it("TC-AUTH-040 (j) a disabled account: the correct password then the correct assertion gives the wrong-password response", async () => {
+    it("TC-AUTH-040 (h) a registration with the user verified flag clear binds nothing", async () => {
+      // REQ-SEC-074
+      const { user, browser } = await fresh("t40h", true);
+      await acc.stepUpTotp(browser, user);
+      const reg = await acc.enrolPasskey(browser, user, { uv: false });
+      expect(reg.status >= 400, "refused").toBe(true);
+      const page = await browser.get("/account/factors");
+      expect(page.forms().some((f) => /remove/.test(f.action) && /passkey/i.test(f.text)), "the factors page lists no passkey").toBe(false);
+      const { options } = await acc.ceremonyOptions(browser, "stepup");
+      expect((options.allowCredentials ?? []).length, "the step-up options carry no passkey").toBe(0);
+      acc.holder(user).authenticator = undefined;
+      expect((await acc.enrolPasskey(browser, user)).status, "control: an honest registration in the same session succeeds").toBe(200);
+    });
+
+    it("TC-AUTH-040 (j) while the account is disabled the correct password and assertion give the wrong-password response", async () => {
       // REQ-SEC-074, REQ-SEC-062 (a scratch account stands in for frank so the fixture's frank stays usable)
       const user = uniq("t40j");
       await a.addUser({ username: user, password: pwOf(user), groups: ["G-fin"] });
@@ -419,6 +515,17 @@ export function factorCases(w: World): void {
       expect(r.refused, "the assertion is refused").toBe(true);
       expect(await acc.signedIn(half.browser), "no session").toBe(false);
       expect(shape(half.page), "the password step answers like a wrong password").toBe(shape(wrongPw.page));
+    });
+
+    it("TC-AUTH-040 (j) the user handle the server sends is 32 bytes and is no other value the server returns", async () => {
+      // REQ-SEC-074 item 6
+      const s = await acc.pageSession("frank");
+      const { options } = await acc.ceremonyOptions(s.browser, "register");
+      const id = Buffer.from(options.user.id as string, "base64url");
+      expect(id).toHaveLength(32);
+      expect(options.user.id).not.toBe(await w.handle("frank"));
+      expect(options.user.id).not.toBe("frank");
+      expect(grep(Buffer.from([...s.browser.requested, ...(await acc.holder("frank").enrolment?.browser.requested ?? [])].join("\n")), [id]), "no URL carried the user ID").toEqual([]);
     });
   });
 }

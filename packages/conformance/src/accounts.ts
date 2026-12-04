@@ -17,6 +17,8 @@ export interface Holder {
   authenticator?: SoftwareAuthenticator;
   /** The secret of a TOTP binding started and left unconfirmed. */
   pendingTotp?: Buffer;
+  /** The browser that bound the TOTP factor and the page results it saw (the recovery codes were shown there once). */
+  enrolment?: { browser: Browser; enrolled: Enrolled };
 }
 
 export interface SignInResult {
@@ -159,7 +161,9 @@ export class AccountDriver {
     const confirmPage = await b.submit(startPage, { action: /totp\/confirm/ }, { [CONTRACT.codeField]: await this.code(user) });
     const recoveryCodes = recoveryCodesIn(confirmPage.html);
     if (recoveryCodes.length === 10) this.holder(user).recoveryCodes = recoveryCodes;
-    return { secret: uri.secret, uri, startPage, confirmPage, recoveryCodes: recoveryCodes.length === 10 ? recoveryCodes : undefined };
+    const enrolled: Enrolled = { secret: uri.secret, uri, startPage, confirmPage, recoveryCodes: recoveryCodes.length === 10 ? recoveryCodes : undefined };
+    this.holder(user).enrolment = { browser: b, enrolled };
+    return enrolled;
   }
 
   /** Starts a TOTP binding and leaves it unconfirmed; remembers the pending secret (TC-CRYPT-001 greps for it). */
@@ -223,6 +227,19 @@ export class AccountDriver {
     const csrf = await this.csrfOf(target, purpose === "stepup" ? "/stepup" : "/signin");
     const r = await target.postJson(CONTRACT.webauthnVerify, { purpose, response: assertion }, csrf);
     return { status: r.status, text: r.text, refused: r.status >= 400 };
+  }
+
+  /**
+   * Signs in with the correct password and then a passkey assertion in place of the code (TC-AUTH-042 (d), TC-AUTH-040 at sign-in): POST /signin, then on the second step
+   * POST /webauthn/options and /webauthn/verify with purpose `signin`. The browser holds a session afterwards only if the server accepted it.
+   */
+  async signInPasskey(user: string, bend: Bend = {}, o: { browser?: Browser; password?: string } = {}): Promise<{ browser: Browser; refused: boolean; status: number; text: string }> {
+    const b = o.browser ?? this.newBrowser();
+    const form = await b.get("/signin");
+    const page = await b.submit(form, { field: "password" }, { username: user, password: o.password ?? this.passwordOf(user) });
+    if (!page.hasForm({ field: CONTRACT.codeField }) && !/webauthn|passkey/i.test(page.html)) return { browser: b, refused: true, status: page.status, text: "the password step did not reach a second step" };
+    const r = await this.ceremony({ optionsBrowser: b, as: user, optionsPurpose: "signin", bend });
+    return { browser: b, ...r };
   }
 
   /** A step-up with a passkey assertion. `bend` makes the malformed variants of TC-AUTH-040. */

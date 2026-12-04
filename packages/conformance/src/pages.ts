@@ -92,6 +92,8 @@ export class Pg {
     readonly url: URL,
     /** URLs passed on the way (redirect chain), the final one last. */
     readonly chain: URL[],
+    /** Every response on the way, the first included: status, Location and the headers as the server sent them (the redirects the browser followed are not lost). */
+    readonly trail: { status: number; location: string | null; headers: [string, string][] }[] = [],
   ) {}
   get text(): string {
     return visibleText(this.html);
@@ -185,12 +187,21 @@ export class Browser {
     let url = typeof path === "string" ? new URL(path, this.base) : path;
     const chain = [url];
     let res = await this.once(method, url, { ...init, headers: { ...init.headers, ...opts.headers } });
+    const trail: Pg["trail"] = [];
+    const note = (r: Response): void => {
+      const h: [string, string][] = [];
+      r.headers.forEach((v, k) => h.push([k, v]));
+      for (const c of r.headers.getSetCookie()) h.push(["set-cookie", c]);
+      trail.push({ status: r.status, location: r.headers.get("location"), headers: h });
+    };
+    note(res);
     for (let hops = 0; !opts.manual && hops < 8 && [301, 302, 303, 307, 308].includes(res.status) && res.headers.get("location"); hops++) {
       url = new URL(res.headers.get("location") as string, url);
       chain.push(url);
       res = await this.once("GET", url, { headers: opts.headers ?? {} });
+      note(res);
     }
-    return new Pg(res.status, res.headers, await res.text(), url, chain);
+    return new Pg(res.status, res.headers, await res.text(), url, chain, trail);
   }
 
   get(path: string | URL, opts: RequestOpts = {}): Promise<Pg> {
