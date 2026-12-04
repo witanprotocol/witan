@@ -212,3 +212,55 @@ describe("a factor without the attempts store fails closed", () => {
     await app.close();
   });
 });
+
+// Cass N5 (fix round 1 nits): the revocation can join the transaction of the change that needs it.
+describe("revokeOtherSessions on the caller's transaction", () => {
+  let w: FactorWorld;
+  beforeAll(async () => {
+    w = await startFactorWorld();
+    await w.boot({ throttle: NO_WAIT });
+  });
+  afterAll(async () => {
+    await w.stop();
+  });
+
+  async function twoSessions() {
+    const name = uniq("revoke");
+    const h = await w.mkUser(name);
+    const a = w.browser();
+    const b = w.browser();
+    await a.signin(name, PASSWORD);
+    await b.signin(name, PASSWORD);
+    const keep = await w.sessions.getPageSession(a.session() ?? "");
+    return { h, keep };
+  }
+
+  it("rolls back with the caller's transaction, and commits with it", async () => {
+    const { h, keep } = await twoSessions();
+    expect(await w.liveSessions(h)).toBe(2);
+    const c = await w.k.db.app.connect();
+    try {
+      await c.query("begin");
+      await w.sessions.revokeOtherSessions(h, keep?.id ?? "", c);
+      await c.query("rollback");
+    } finally {
+      c.release();
+    }
+    expect(await w.liveSessions(h)).toBe(2);
+    const d = await w.k.db.app.connect();
+    try {
+      await d.query("begin");
+      await w.sessions.revokeOtherSessions(h, keep?.id ?? "", d);
+      await d.query("commit");
+    } finally {
+      d.release();
+    }
+    expect(await w.liveSessions(h)).toBe(1);
+  });
+
+  it("still works on its own", async () => {
+    const { h, keep } = await twoSessions();
+    await w.sessions.revokeOtherSessions(h, keep?.id ?? "");
+    expect(await w.liveSessions(h)).toBe(1);
+  });
+});

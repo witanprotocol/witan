@@ -12,6 +12,7 @@
 // account row and then the source row, in short transactions of its own, before any record is touched.
 //
 // No password path writes a `factor_*` or `totp_*` column, and nothing deletes the guard row of a real account (the app role has no delete grant).
+import { rollbackAndRelease } from "../db/release.js";
 import type { PersonHandle } from "../directory/types.js";
 import { createHmac, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
@@ -96,12 +97,11 @@ export class Guard {
       await c.query("select set_config('witan.guard', '1', true)");
       const r = await fn(c);
       await c.query("commit");
+      await rollbackAndRelease(c, true);
       return r;
     } catch (e) {
-      await c.query("rollback").catch(() => undefined);
+      await rollbackAndRelease(c);
       throw e;
-    } finally {
-      c.release();
     }
   }
 
@@ -258,8 +258,7 @@ export class Guard {
       committed = true;
       return { kind: "wrong" };
     } finally {
-      if (!committed) await c.query("rollback").catch(() => undefined);
-      c.release();
+      await rollbackAndRelease(c, committed);
     }
   }
 
@@ -356,8 +355,7 @@ export class Guard {
       committed = true;
       return outcome;
     } finally {
-      if (!committed) await c.query("rollback").catch(() => undefined);
-      c.release();
+      await rollbackAndRelease(c, committed);
     }
   }
 }

@@ -15,6 +15,7 @@
 // No rollback or deletion detection in 2b: a database writer who puts back an earlier sealed copy of the record, or deletes the row, is not detected
 // (residual risk R16, section 1.3 item 10, OI-28 option B). The `generation` that the plaintext and the row both carry is what the 2c floor will
 // compare in the keyring; until then it only detects a half-copied record.
+import { rollbackAndRelease } from "../db/release.js";
 import type { PersonHandle } from "../directory/types.js";
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
@@ -125,7 +126,8 @@ export class AccountRecordStore {
   async openRecord(handle: PersonHandle, opts: { tx?: PoolClient; lock?: "none" | "share" | "update" } = {}): Promise<OpenOutcome> {
     const lock = opts.lock ?? "none";
     const own = opts.tx === undefined ? await this.d.pool.connect() : null;
-    const tx = (opts.tx ?? own) as PoolClient;
+    const tx = opts.tx ?? own;
+    if (!tx) throw new Error("no connection");
     try {
       if (own) await own.query("begin");
       const row = await this.lockedRow(tx, handle, lock);
@@ -138,10 +140,7 @@ export class AccountRecordStore {
       if (e instanceof Away) return { kind: "unavailable" };
       throw e;
     } finally {
-      if (own) {
-        await own.query("rollback").catch(() => undefined);
-        own.release();
-      }
+      if (own) await rollbackAndRelease(own);
     }
   }
 
@@ -162,6 +161,7 @@ export class AccountRecordStore {
       throw o;
     }
     const tx = await this.d.pool.connect();
+    let done = false;
     try {
       await tx.query("begin");
       // Lock order: persons, then account_records.
@@ -173,6 +173,7 @@ export class AccountRecordStore {
         const res = await this.openRow(handle, row);
         if (!("record" in res)) {
           await tx.query("rollback");
+          done = true;
           await this.alert(handle, res.reason);
           return { kind: "unreadable" };
         }
@@ -185,20 +186,28 @@ export class AccountRecordStore {
       const value = await mutate(record, tx);
       const next = row ? Number(row.generation) + 1 : 1;
       record.generation = next;
-      const sealed = seal(personRecordKey(pk.key), recordKeyId(pk.version), encodeRecord(record), recordAad(this.d.keys.currentOrgId, handle, pk.version));
+      // The encoded record holds every secret of the record in plaintext: it is cleared as soon as it is sealed (Cass N1). The strings of the opened
+      // record cannot be cleared; see `record.ts`.
+      const plain = encodeRecord(record);
+      let sealed: Buffer;
+      try {
+        sealed = seal(personRecordKey(pk.key), recordKeyId(pk.version), plain, recordAad(this.d.keys.currentOrgId, handle, pk.version));
+      } finally {
+        plain.fill(0);
+      }
       if (row) {
         await tx.query("update account_records set person_key_version = $2, generation = $3, sealed = $4, updated_at = now() where person_handle = $1", [handle, pk.version, next, sealed]);
       } else {
         await tx.query("insert into account_records (person_handle, person_key_version, generation, sealed) values ($1, $2, $3, $4)", [handle, pk.version, next, sealed]);
       }
       await tx.query("commit");
+      done = true;
       return { kind: "ok", record, value };
     } catch (e) {
-      await tx.query("rollback").catch(() => undefined);
       if (e instanceof Away) return { kind: "unavailable" };
       throw e;
     } finally {
-      tx.release();
+      await rollbackAndRelease(tx, done);
     }
   }
 }

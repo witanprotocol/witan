@@ -35,14 +35,14 @@ export interface WebauthnDeps {
 }
 
 /** Who the ceremony is for: the sign-in attempt after a correct password, or the signed-in page session. */
-type Subject = { owner: ChallengeOwner; handle: PersonHandle; purpose: "signin" | "stepup"; attemptPasswordLong?: boolean; attemptReturnTo?: string };
+type CeremonySubject = { owner: ChallengeOwner; handle: PersonHandle; purpose: "signin" | "stepup"; attemptPasswordLong?: boolean; attemptReturnTo?: string };
 
 const failed = (reply: FastifyReply): FastifyReply => reply.code(401).header("cache-control", "no-store").send({ error: "failed" });
 /**
  * A refused assertion at sign-in ends the attempt and sends the browser to the page of a wrong password (REQ-SEC-074 item 5). The answer is the same for
  * every cause. At step-up there is no such page: the answer stays the plain `failed`.
  */
-const refusal = async (deps: WebauthnDeps, reply: FastifyReply, purpose: unknown, who: Subject | null): Promise<FastifyReply> => {
+const refusal = async (deps: WebauthnDeps, reply: FastifyReply, purpose: unknown, who: CeremonySubject | null): Promise<FastifyReply> => {
   if (purpose !== "signin") return failed(reply);
   if (who) await deps.attempts.consume(deps.pool, who.owner.id).catch(() => false);
   reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
@@ -55,7 +55,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
   const { cfg, directory, sessions, guard, accounts, attempts, clock } = deps;
   const rp = relyingParty(cfg.publicBaseUrl);
 
-  async function subjectOf(req: FastifyRequest, purpose: unknown): Promise<Subject | null> {
+  async function subjectOf(req: FastifyRequest, purpose: unknown): Promise<CeremonySubject | null> {
     if (purpose === "signin") {
       const a = await attempts.find(req.cookies[ATTEMPT_COOKIE] ?? "");
       return a ? { owner: { kind: "attempt", id: a.id }, handle: a.handle, purpose, attemptPasswordLong: a.passwordLongEnough, attemptReturnTo: a.returnTo } : null;

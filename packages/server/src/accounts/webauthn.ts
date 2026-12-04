@@ -110,12 +110,11 @@ export async function verifyAssertion(rp: RelyingParty, response: Authentication
 
 /** The WebAuthn user ID: 32 random bytes made once per account and held only in its record (REQ-SEC-074 item 6). Never the handle, name or a directory ID. */
 export async function ensureUserId(store: AccountRecordStore, handle: PersonHandle): Promise<string | null> {
-  let id: string | null = null;
   const r = await store.changeRecord(handle, (rec) => {
-    if (rec.webauthnUserId === null) rec.webauthnUserId = randomBytes(32).toString("base64url");
-    id = rec.webauthnUserId;
+    rec.webauthnUserId ??= randomBytes(32).toString("base64url");
+    return rec.webauthnUserId;
   });
-  return r.kind === "ok" ? id : null;
+  return r.kind === "ok" ? r.value : null;
 }
 
 /** Options for registering a passkey: attestation none, user verification required, the record's user ID passed explicitly. */

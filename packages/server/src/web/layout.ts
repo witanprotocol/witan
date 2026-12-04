@@ -30,6 +30,8 @@ export const CSP_BASE = "default-src 'self'; script-src 'self'; object-src 'none
 
 /** Sends a server-rendered page with the script policy, the no-framing headers and no caching. */
 export function sendHtml(reply: FastifyReply, status: number, body: string, opts: { formAction?: string } = {}): FastifyReply {
+  // The value goes into a header with other directives: one that could end its own directive (`;`) or start another source list (`,`) is refused.
+  if (opts.formAction !== undefined && /[;,\s]/.test(opts.formAction)) throw new Error("form-action value is not a single source");
   const formAction = opts.formAction ? `'self' ${opts.formAction}` : "'self'";
   return reply
     .code(status)
