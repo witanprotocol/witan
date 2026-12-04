@@ -4,6 +4,7 @@
 // and a way to bind a TOTP factor from test code only (never through a route).
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import type { Pool } from "pg";
 import { Guard } from "../../src/accounts/guard.js";
 import type { PersonRecord } from "../../src/accounts/record.js";
 import { AccountRecordStore } from "../../src/accounts/store.js";
@@ -95,7 +96,7 @@ export interface FactorWorld {
   sessions: Sessions;
   app: FastifyInstance;
   guard: Guard;
-  boot(over?: { throttle?: ThrottleConfig; step?: (name: "after_factor_verified") => Promise<void> | void }): Promise<void>;
+  boot(over?: { throttle?: ThrottleConfig; guardPool?: Pool; step?: (name: "after_factor_verified") => Promise<void> | void }): Promise<void>;
   mkUser(name: string, opts?: { admin?: boolean; status?: string }): Promise<string>;
   bindTotp(handle: string): Promise<string>;
   bindPasskey(handle: string, auth: SoftAuthenticator, name?: string): Promise<void>;
@@ -119,7 +120,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
     sessions: createSessions(k.db.app, clock),
     app: undefined as unknown as FastifyInstance,
     guard: undefined as unknown as Guard,
-    async boot(over: { throttle?: ThrottleConfig; step?: (name: "after_factor_verified") => Promise<void> | void } = {}) {
+    async boot(over: { throttle?: ThrottleConfig; guardPool?: Pool; step?: (name: "after_factor_verified") => Promise<void> | void } = {}) {
       await w.app?.close();
       const throttle = over.throttle ?? BASE_THROTTLE;
       const inner = new BuiltinDirectory(k.db.app, { verify: async (h, p) => h === `h:${p}` });
@@ -129,7 +130,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
         verifyPassword: (h, p) => inner.verifyPassword(h, p),
         facts: (h, within) => inner.facts(h, within),
       };
-      w.guard = new Guard({ pool: k.db.app, clock, keys: k.keys, throttle, ...(over.step ? { step: over.step } : {}) });
+      w.guard = new Guard({ pool: over.guardPool ?? k.db.app, clock, keys: k.keys, throttle, ...(over.step ? { step: over.step } : {}) });
       w.sessions = createSessions(k.db.app, clock);
       w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle });
       await w.app.ready();

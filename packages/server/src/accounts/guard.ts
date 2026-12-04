@@ -8,8 +8,8 @@
 // its own reservation in a second short statement. So attempts sent in parallel when a wait ends find the next wait already in force: at most one
 // attempt per wait is ever checked, and the lock is held for microseconds, not for an Argon2 run.
 //
-// Lock order for the whole server (plan global constraints): persons, account_records, account_guard, ..., source_guard after the account row.
-// This module takes the account row and then the source row, in short transactions of its own, before any record is touched.
+// Lock order for the whole server: see `src/db/lock-order.ts` (the full order, its rules, and the rule for Task 14). The password counter here takes the
+// account row and then the source row, in short transactions of its own, before any record is touched.
 //
 // No password path writes a `factor_*` or `totp_*` column, and nothing deletes the guard row of a real account (the app role has no delete grant).
 import { createHmac, randomUUID } from "node:crypto";
@@ -192,7 +192,8 @@ export class Guard {
    * the thing it guards is gone (a used attempt, a revoked session): nothing is committed and the attempt is answered like a wrong code.
    *
    * Seam for Task 14: at the factor cap the disable, its audit record, notice and session revocation are applied here. Until then the factor counter
-   * only grows waits; `totp_disabled` is read, never written, by this task.
+   * only grows waits; `totp_disabled` is read, never written, by this task. The disable may write only the guard row held here and rows later in the lock
+   * order (`src/db/lock-order.ts`, rule 4): never a record change, never the persons row `for update`.
    */
   async attemptTotp<T>(
     handle: string,
