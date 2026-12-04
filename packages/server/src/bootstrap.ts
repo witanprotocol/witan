@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { failureClass } from "./authz/context.js";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import type { Pool } from "pg";
@@ -170,7 +171,7 @@ export async function createServer(
     alarm: (a) => log(`search: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,
   };
-  const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }) });
+  const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.log ? { log: extra.log } : {}) });
   const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, ...(extra.guardStep ? { step: extra.guardStep } : {}) });
   const app = buildApp({
     cfg,
@@ -207,7 +208,7 @@ export async function createServer(
   await sweep();
   const sweepTimer = setInterval(() => {
     void sweep();
-    void guardExpiry.expire().catch(() => 0);
+    void guardExpiry.expire().catch((e: unknown) => extra.log?.(`guard expiry failed: ${failureClass(e)}`));
   }, SWEEP_INTERVAL_MS);
   sweepTimer.unref();
   const maintenance = startReadLogMaintenance(pool, extra.log ?? (() => undefined));

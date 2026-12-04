@@ -134,3 +134,32 @@ describe("sign-in is bounded", () => {
     expect(Number(row?.["failures"] ?? 0)).toBe(0);
   });
 });
+
+// BP-26 fix round 1, item 9 (Rex I5): a directory failure on the second step still answers 503, and now leaves one content-free line with its class.
+describe("a directory failure at the second step is logged by class", () => {
+  let w: FactorWorld;
+  beforeAll(async () => {
+    w = await startFactorWorld();
+    await w.boot({ throttle: NO_WAIT });
+  });
+  afterAll(async () => {
+    await w.stop();
+  });
+
+  it("the code step", async () => {
+    const name = uniq("facts");
+    const h = await w.mkUser(name);
+    await w.bindTotp(h);
+    const b = w.browser();
+    expect((await b.signin(name, PASSWORD)).statusCode).toBe(200);
+    w.logs.length = 0;
+    w.factsFail.current = Object.assign(new Error("secret text of the failure"), { code: "57P01" });
+    try {
+      expect((await b.req("POST", "/signin/code", { code: "000000" })).statusCode).toBe(503);
+    } finally {
+      w.factsFail.current = undefined;
+    }
+    expect(w.logs).toContain("sign-in code step: directory unavailable: db_57P01");
+    expect(w.logs.join("\n")).not.toContain("secret text");
+  });
+});

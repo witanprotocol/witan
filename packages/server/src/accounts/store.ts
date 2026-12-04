@@ -19,7 +19,9 @@ import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import { CryptoError, open, seal } from "../crypto/aead.js";
 import { aad } from "../crypto/encoding.js";
-import { personRecordKey, type KeyService } from "../crypto/key-service.js";
+import { failureClass } from "../authz/context.js";
+import { KeyServiceUnavailable, personRecordKey, type KeyService } from "../crypto/key-service.js";
+import { isDbUnavailable } from "../db/unavailable.js";
 import type { IntegrityReason } from "../items/sealing.js";
 import { personKeyFor, unwrapPersonKey } from "../items/sealing.js";
 import type { KeyringStore } from "../keyring/store.js";
@@ -36,6 +38,8 @@ export interface AccountRecordDeps {
   clock: Clock;
   /** Records an integrity failure content-free (`makeIntegrityReporter`). Never throws. */
   report: (reason: IntegrityReason, keyId: string) => Promise<void>;
+  /** The operator log: one content-free line (a fixed phrase and a failure class) when an open fails for a reason that is not the record. */
+  log?: (message: string) => void;
 }
 
 const recordKeyId = (v: number): string => `person-record_${v}`;
@@ -76,8 +80,7 @@ export class AccountRecordStore {
       if (!rec) return { reason: "missing_person_key" };
       personKey = rec;
     } catch (e) {
-      if (e instanceof Away) throw e;
-      throw new Away();
+      throw this.outage(e);
     }
     try {
       const subkey = personRecordKey(unwrapPersonKey(this.d.keys, personKey));
@@ -88,9 +91,23 @@ export class AccountRecordStore {
       return { record: rec };
     } catch (e) {
       if (e instanceof CryptoError) return { reason: e.reason };
-      // The key service went away between the check and the derivation: an outage, not a bad record.
-      throw new Away();
+      // The key service may have gone away between the check and the derivation: an outage, not a bad record. Anything else is a defect.
+      throw this.outage(e);
     }
+  }
+
+  /**
+   * What a failure of an open is: `Away` (the answer is "unavailable") for an outage of the key service or of a database, and the error itself for
+   * anything else, so a defect is not mistaken for an outage that never ends (Rex I3, Cass N2). Both are logged by class, never by message.
+   */
+  private outage(e: unknown): unknown {
+    if (e instanceof Away) return e;
+    if (e instanceof KeyServiceUnavailable || isDbUnavailable(e)) {
+      this.d.log?.(`account record unavailable: ${failureClass(e)}`);
+      return new Away();
+    }
+    this.d.log?.(`account record failed: ${failureClass(e)}`);
+    return e;
   }
 
   private async lockedRow(tx: PoolClient, handle: string, lock: "none" | "share" | "update"): Promise<RecordRow | null> {
@@ -138,8 +155,10 @@ export class AccountRecordStore {
     try {
       if (!this.d.keys.serving()) return { kind: "unavailable" };
       pk = await personKeyFor(this.d.keys, this.d.ring, handle);
-    } catch {
-      return { kind: "unavailable" };
+    } catch (e) {
+      const o = this.outage(e);
+      if (o instanceof Away) return { kind: "unavailable" };
+      throw o;
     }
     const tx = await this.d.pool.connect();
     try {

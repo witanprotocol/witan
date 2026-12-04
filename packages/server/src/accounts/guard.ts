@@ -263,7 +263,7 @@ export class Guard {
    * One passkey assertion for an account, in one transaction with the locks in the server's order (person share, record share, then the owner row and the
    * source row for update). The challenge is used up first, whether or not the assertion then verifies; the credential must be one of this account's own
    * whatever the client sent. A failure is counted on the owner (the page session or sign-in attempt that holds the challenge) and on the source as a
-   * wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises the content-free alert after the commit.
+   * wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises the content-free alert in the same transaction.
    */
   async attemptAssertion<T>(handle: string, a: AssertionAttempt<T>): Promise<FactorOutcome<T>> {
     const now = this.d.clock.now();
@@ -317,9 +317,11 @@ export class Guard {
         await c.query(`update ${o.table} set assertion_failures = $2, assertion_wait_until = $3 where id = $1`, [a.owner.id, n, new Date(now.getTime() + wait * 1000)]);
         await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [a.source, srcFailures + 1, srcExpired, now]);
       }
+      // The alert of a regression is content-free and is written on this transaction: it commits with the bookkeeping of the failure, or neither does, so it
+      // cannot be lost on its own (a failed write ends the request in an error and the attempt is not kept; fix round 1, item 9, Rex I4).
+      if (alert) await bumpIntegrityAlert(c, "passkey_counter", "", now);
       await c.query("commit");
       committed = true;
-      if (alert) await bumpIntegrityAlert(this.d.pool, "passkey_counter", "", now).catch(() => undefined);
       return outcome;
     } finally {
       if (!committed) await c.query("rollback").catch(() => undefined);

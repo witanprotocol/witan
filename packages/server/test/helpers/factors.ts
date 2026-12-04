@@ -99,6 +99,10 @@ export interface FactorWorld {
   guard: Guard;
   /** The length of every password the directory was asked to verify (the dummy hash of an unknown name included). */
   verified: number[];
+  /** An error that `directory.facts` rejects with while set. */
+  factsFail: { current: Error | undefined };
+  /** The operator log lines of the app. */
+  logs: string[];
   /** Runs inside each password verification, to hold it. */
   verifyHook: { current: ((password: string) => Promise<void>) | undefined };
   boot(over?: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void }): Promise<void>;
@@ -126,6 +130,8 @@ export async function startFactorWorld(): Promise<FactorWorld> {
     app: undefined as unknown as FastifyInstance,
     guard: undefined as unknown as Guard,
     verified: [] as number[],
+    factsFail: { current: undefined as Error | undefined },
+    logs: [] as string[],
     verifyHook: { current: undefined as ((password: string) => Promise<void>) | undefined },
     async boot(over: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void } = {}) {
       await w.app?.close();
@@ -141,11 +147,14 @@ export async function startFactorWorld(): Promise<FactorWorld> {
         authenticate: (u, p) => inner.authenticate(u, p),
         lookupAccount: (u) => inner.lookupAccount(u),
         verifyPassword: (h, p) => inner.verifyPassword(h, p),
-        facts: (h, within) => inner.facts(h, within),
+        facts: (h, within) => {
+          if (w.factsFail.current) return Promise.reject(w.factsFail.current);
+          return inner.facts(h, within);
+        },
       };
       w.guard = new Guard({ pool: over.guardPool ?? k.db.app, clock, keys: k.keys, throttle, ...(over.step ? { step: over.step } : {}) });
       w.sessions = createSessions(k.db.app, clock);
-      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, ...(over.hashGate ? { hashGate: over.hashGate } : {}) });
+      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
       await w.app.ready();
     },
     async mkUser(name: string, opts: { admin?: boolean; status?: string } = {}) {

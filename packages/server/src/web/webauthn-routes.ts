@@ -16,6 +16,7 @@ import { SESSION_COOKIE, type Sessions } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
+import { failureClass } from "../authz/context.js";
 import { csrfHeaderOk, establishSession, safeReturnTo } from "./signin.js";
 import { openWindow } from "./stepup.js";
 
@@ -30,6 +31,8 @@ export interface WebauthnDeps {
   notices?: Notices;
   clock: Clock;
   isTrusted: (addr: string) => boolean;
+  /** The operator log: a fixed phrase and a failure class. */
+  log?: (message: string) => void;
 }
 
 /** Who the ceremony is for: the sign-in attempt after a correct password, or the signed-in page session. */
@@ -88,7 +91,8 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     // A disabled account's valid assertion gets the answer of a wrong password.
     try {
       if (who.purpose === "signin" && (await directory.facts(who.handle as PersonHandle)).status !== "active") return refusal(deps, reply, who.purpose, who);
-    } catch {
+    } catch (e) {
+      deps.log?.(`passkey sign-in: directory unavailable: ${failureClass(e)}`);
       return json(reply, 503, { error: "unavailable" });
     }
     const challenge = challengeOf(response);

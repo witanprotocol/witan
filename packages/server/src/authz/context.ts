@@ -5,7 +5,7 @@
 // (user AND agent). It then holds one REPEATABLE READ transaction that the tool's own queries run in, with the row-level security settings applied.
 import pg, { type Pool, type PoolClient } from "pg";
 import type { Clock } from "../clock.js";
-import type { KeyService } from "../crypto/key-service.js";
+import { KeyServiceUnavailable, type KeyService } from "../crypto/key-service.js";
 import { getOrgId } from "../directory/org.js";
 import { stewardScopesOf } from "../directory/stewards.js";
 import type { Directory } from "../directory/types.js";
@@ -29,6 +29,7 @@ export class ContextUnavailable extends Error {
 /** The class of a failure for the operator's log: a decision of this module, a database error code, a pool that gave no connection, or `error`. */
 export function failureClass(e: unknown): string {
   if (e instanceof ContextUnavailable) return e.reason;
+  if (e instanceof KeyServiceUnavailable) return "key_service_unavailable";
   if (e instanceof Error) {
     const code = (e as { code?: unknown }).code;
     if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return `db_${code}`;

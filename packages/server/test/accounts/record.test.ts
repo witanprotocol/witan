@@ -7,7 +7,7 @@ import { AccountRecordStore } from "../../src/accounts/store.js";
 import type { PersonRecord } from "../../src/accounts/record.js";
 import { seal } from "../../src/crypto/aead.js";
 import { aad } from "../../src/crypto/encoding.js";
-import { personRecordKey } from "../../src/crypto/key-service.js";
+import { KeyServiceUnavailable, personRecordKey } from "../../src/crypto/key-service.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { newPersonHandle } from "../../src/directory/builtin.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
@@ -213,6 +213,39 @@ describe("the sealed person record", () => {
     expect(k.keys.serving()).toBe(true);
     expect(await refs(h)).toEqual(["p0"]);
     expect(await alerts()).toBe(before);
+  });
+
+  // BP-26 fix round 1, item 9 (Rex I3, Cass N2): only an outage is "unavailable"; a defect propagates, and both leave a content-free line.
+  describe("what an open that fails maps to", () => {
+    const logs: string[] = [];
+    const storeWith = (over: Partial<KeyringStore>) => new AccountRecordStore({ pool: k.db.app, keys: k.keys, ring: { ...ring, ...over } as KeyringStore, clock: k.clock, report: async () => undefined, log: (m) => logs.push(m) });
+
+    it("a key service outage is unavailable, and is logged by class", async () => {
+      const h = await newPerson();
+      await add(h, "p0");
+      logs.length = 0;
+      const s = storeWith({ getPersonKey: async () => { throw new KeyServiceUnavailable(); } });
+      expect(await s.openRecord(h)).toEqual({ kind: "unavailable" });
+      expect(logs).toEqual(["account record unavailable: key_service_unavailable"]);
+    });
+
+    it("a keyring connection failure is unavailable", async () => {
+      const h = await newPerson();
+      await add(h, "p0");
+      const s = storeWith({ getPersonKey: async () => { throw Object.assign(new Error("Connection terminated"), { code: "ECONNRESET" }); } });
+      expect(await s.openRecord(h)).toEqual({ kind: "unavailable" });
+    });
+
+    it("a programming error is logged by class and propagates, instead of looking like an outage", async () => {
+      const h = await newPerson();
+      await add(h, "p0");
+      logs.length = 0;
+      const s = storeWith({ getPersonKey: async () => { throw new TypeError("secret detail that must not be logged"); } });
+      await expect(s.openRecord(h)).rejects.toThrow(TypeError);
+      expect(logs).toEqual(["account record failed: error"]);
+      expect(logs.join(" ")).not.toContain("secret detail");
+      await expect(s.changeRecord(h, () => undefined)).rejects.toThrow(TypeError);
+    });
   });
 
   it("takes the persons row before the record row (the lock order)", async () => {

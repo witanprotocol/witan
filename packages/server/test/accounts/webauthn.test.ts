@@ -311,6 +311,28 @@ describe("passkeys", () => {
     });
   });
 
+  describe("the counter regression alert is part of the verification (fix round 1, item 9, Rex I4)", () => {
+    it("if the alert cannot be written the attempt is not kept: nothing is counted and the request errors instead of a quiet generic failure", async () => {
+      const { h, auth, b } = await signedIn("alertfail");
+      expect((await verify(b, "stepup", auth.assert((await options(b, "stepup")).challenge, { counter: 5 }))).statusCode).toBe(200);
+      w.clock.advance(11 * 60);
+      await w.k.db.pool.query("create function witan_test_no_alert() returns trigger language plpgsql as $$ begin raise exception 'alert write refused'; end $$");
+      await w.k.db.pool.query("create trigger witan_test_no_alert before insert or update on integrity_alerts for each row execute function witan_test_no_alert()");
+      try {
+        const o = await options(b, "stepup");
+        const res = await verify(b, "stepup", auth.assert(o.challenge, { counter: 3 }));
+        expect(res.statusCode).toBeGreaterThanOrEqual(500);
+        const owner = await w.k.db.pool.query("select assertion_failures from page_sessions where person_id = (select id from persons where person_handle = $1) order by created_at desc limit 1", [h]);
+        expect(Number(owner.rows[0]?.assertion_failures)).toBe(0); // the failure was not counted: the attempt rolled back
+        const st = await w.k.db.pool.query("select sign_count from passkey_state where person_handle = $1", [h]);
+        expect(Number(st.rows[0]?.sign_count)).toBe(5);
+      } finally {
+        await w.k.db.pool.query("drop trigger witan_test_no_alert on integrity_alerts");
+        await w.k.db.pool.query("drop function witan_test_no_alert()");
+      }
+    });
+  });
+
   describe("registration verification (called as a function; the route is Task 12)", () => {
     it("accepts the right ceremony, records an allowed algorithm, and refuses UV clear, another origin and rpId, another challenge and a create type", async () => {
       const ok = await verifyRegistration(rp(), new SoftAuthenticator().register("chal-1"), "chal-1");

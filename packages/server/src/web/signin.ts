@@ -4,6 +4,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { availableParallelism } from "node:os";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
+import { failureClass } from "../authz/context.js";
 import { clientAddress } from "../accounts/source.js";
 import type { Guard } from "../accounts/guard.js";
 import type { Notices } from "../accounts/notices.js";
@@ -134,6 +135,8 @@ export interface SigninDeps {
   notice?: string;
   /** Bounds the password checks (item 7). */
   hashGate?: Gate;
+  /** The operator log: a fixed phrase and a failure class. */
+  log?: (message: string) => void;
 }
 
 export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
@@ -250,7 +253,8 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     let facts;
     try {
       facts = await directory.facts(attempt.handle as PersonHandle);
-    } catch {
+    } catch (e) {
+      deps.log?.(`sign-in code step: directory unavailable: ${failureClass(e)}`);
       return sendHtml(reply, 503, unavailablePage());
     }
     if (facts.status !== "active") return failedStep();
