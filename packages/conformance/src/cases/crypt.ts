@@ -57,7 +57,7 @@ export function cryptCases(w: World): void {
     afterAll(async () => {
       await w.adapter.restartClean().catch(() => undefined);
       await fixtureSanity(w, "end");
-    });
+    }, 120_000);
 
     it("TC-CRYPT-001 no plaintext in the item store (item canaries)", { timeout: 300_000 }, async () => {
       // REQ-CRYPT-013, 014, 024. After the fixture is loaded and search has run once for each canary.

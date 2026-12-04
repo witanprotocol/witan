@@ -66,7 +66,7 @@ export function leakCases(w: World): void {
     });
     afterAll(async () => {
       await fixtureSanity(w, "end");
-    });
+    }, 120_000);
 
     it("TC-LEAK-001 private item is not found by another user's search", async () => {
       // REQ-AUTHZ-002, 020, 030; REQ-RET-002

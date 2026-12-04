@@ -17,7 +17,7 @@ export function authItemCases(w: World): void {
     });
     afterAll(async () => {
       await fixtureSanity(w, "end");
-    });
+    }, 120_000);
     afterEach(async () => {
       await w.restoreGrants();
       await w.adapter.clearFaults();

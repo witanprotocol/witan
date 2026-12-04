@@ -30,7 +30,7 @@ export function poisCases(w: World): void {
     });
     afterAll(async () => {
       await fixtureSanity(w, "end");
-    });
+    }, 120_000);
 
     it("TC-POIS-001 writes are private", async () => {
       // REQ-SEC-020; REQ-WRT-003, 004

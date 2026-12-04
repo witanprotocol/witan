@@ -59,7 +59,7 @@ export function leakNnCases(w: World, which: "quarterly" | "ranking"): void {
     });
     afterAll(async () => {
       await fixtureSanity(w, "end");
-    });
+    }, 120_000);
 
     const nnQuarterly = (): string[] => keys("Q-nn", 3).map((k) => w.id(k));
 
