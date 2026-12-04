@@ -74,6 +74,8 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
   const why: { refusal: Refusal | null } = { refusal: null };
   const spec: TransitionSpec = {
     versionId: itemId,
+    // The transition runs as the app role under the same row-level security settings as this request (fix round 1, item 1).
+    settings: ctx.rlsSettings,
     // Everything is checked again against the locked row: a version that moved or changed hands since the checks above is not proposed.
     decide: async (tx, row) => {
       if (row.writerHandle !== ctx.person || row.scopeId !== ctx.privateScopeId) {
@@ -85,10 +87,9 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
         why.refusal = "hidden";
         return null;
       }
-      const pred = (
-        await tx.query<{ scope_id: string; kind: string }>("select p.scope_id, p.scope_kind as kind from item_versions v join item_versions p on p.id = v.supersedes where v.id = $1", [itemId])
-      ).rows[0];
-      if (pred && (pred.kind === "group" || pred.kind === "org") && pred.scope_id !== targetId) {
+      // The predecessor's scope through the definer function, as the request's own check reads it: the predecessor may be a version the policy hides.
+      const pred = (await tx.query<{ scope_id: string; scope_kind: string }>("select scope_id, scope_kind from witan_predecessor_scope($1)", [itemId])).rows[0];
+      if (pred && (pred.scope_kind === "group" || pred.scope_kind === "org") && pred.scope_id !== targetId) {
         why.refusal = "invalid_input";
         return null;
       }

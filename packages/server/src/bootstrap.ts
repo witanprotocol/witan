@@ -32,6 +32,8 @@ import type { ToolDeps } from "./tools/shared.js";
 export interface Server {
   cfg: Config;
   pool: Pool;
+  /** The pool of version transitions: the app role, like `pool`. Exposed so a test can check the role it runs as. */
+  transitionPool: Pool;
   app: FastifyInstance;
   sessions: Sessions;
   keys: KeyService;
@@ -146,8 +148,8 @@ export async function createServer(
   const projection = indexerPool && indexerRing ? createProjection({ indexer: indexerPool, app: pool, keys, ring: indexerRing, embedder, clock }) : null;
   const directory = new BuiltinDirectory(pool);
   const health = { embedder: async () => (embedder.healthy ? embedder.healthy() : true), projection: async () => (projection ? projection.healthy() : false) };
-  // The transition connection is the owner's, on its own short-lived pool (REQ-CRYPT-032): a version changes state only through it.
-  const transitionPool = createTransitionPool(cfg);
+  // The transition connection is the app role's, on its own pool (REQ-CRYPT-032): a version changes state only through it, under row-level security.
+  const transitionPool = createTransitionPool(runtime);
   const tools: ToolDeps = {
     transition: { pool: transitionPool, bounds: cfg.transition, ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
     context: {
@@ -224,5 +226,5 @@ export async function createServer(
     await indexerPool?.end().catch(() => undefined);
     await transitionPool.end().catch(() => undefined);
   });
-  return { cfg, pool, app, sessions, keys, signer: lazy.signer, projection, embedder };
+  return { cfg, pool, transitionPool, app, sessions, keys, signer: lazy.signer, projection, embedder };
 }

@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { createSessions } from "../../src/auth/sessions.js";
 import { createTransitionPool } from "../../src/db/pool.js";
+import { runtimeConfig } from "../../src/db/roles.js";
 import type { TransitionStep } from "../../src/items/transition.js";
 import type { Pdp } from "../../src/authz/pdp.js";
 import type { PersonHandle } from "../../src/directory/types.js";
@@ -99,7 +100,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
   for (const selector of ["groups", "org", "private"] as const) await addGrant(pool, "ag-nowrite", { selector, actions: ["read", "propose"], effect: "allow" });
   await addGrant(pool, "ag-nowrite", { selector: "private", actions: ["write_private"], effect: "deny" });
   const logs: string[] = [];
-  const transitionPool = createTransitionPool(e.k.db.cfg);
+  const transitionPool = createTransitionPool(runtimeConfig(e.k.db.cfg));
   const transitionStep: ToolEnv["transitionStep"] = { current: undefined };
   const token = (person: string, agent = "ag-all"): TokenContext => ({ handle: person as PersonHandle, clientId: agent, sessionId: "sess-1", orgId: e.w.orgId, tokenId: `jti-${agent}` });
   const depsFor = (wrapPdp?: (pdp: Pdp) => Pdp): ToolDeps => ({
