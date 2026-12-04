@@ -11,6 +11,19 @@ export const PGVECTOR_IMAGE = (() => {
   return image;
 })();
 
-export async function startPostgres(): Promise<StartedPostgreSqlContainer> {
-  return new PostgreSqlContainer(PGVECTOR_IMAGE).start();
+/** The same logging and archiving settings as deploy/compose/compose.yaml (REQ-CRYPT-070): no statement text, no parameters, no row values. */
+export const POSTGRES_SAFE_FLAGS = [
+  "log_statement=none",
+  "log_parameter_max_length=0",
+  "log_parameter_max_length_on_error=0",
+  "log_min_duration_statement=-1",
+  "log_min_error_statement=panic",
+  "log_error_verbosity=terse",
+  "archive_mode=off",
+];
+
+export async function startPostgres(hostPort?: number): Promise<StartedPostgreSqlContainer> {
+  const c = new PostgreSqlContainer(PGVECTOR_IMAGE).withCommand(["postgres", ...POSTGRES_SAFE_FLAGS.flatMap((f) => ["-c", f])]);
+  // A fixed host port survives `docker kill` and `docker start`, so a crash test can reconnect to the same address.
+  return (hostPort === undefined ? c : c.withExposedPorts({ container: 5432, host: hostPort })).start();
 }

@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The agent registry (REQ-PRIN-010 to 012, 022). An entry is created only when an authorization code is redeemed, never from an MCP request.
+import type { Pool, PoolClient } from "pg";
+import type { Client } from "../oauth/clients.js";
+
+type Db = Pick<Pool | PoolClient, "query">;
+
+export type AssuranceLevel = "A1" | "A2" | "A3" | "A4";
+export type AgentStatus = "new" | "approved" | "blocked";
+
+export interface AgentRow {
+  clientId: string;
+  orgId: string;
+  registration: "pre_registered" | "client_id_metadata" | "dynamic";
+  authMethod: "none" | "private_key_jwt";
+  redirectHosts: string[];
+  level: AssuranceLevel;
+  status: AgentStatus;
+}
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * A host taken with its scheme and port; a URI without a port counts with its scheme's default port (the URL parser drops it), and a redirect URI with
+ * no host (a private-use scheme) counts as its scheme (REQ-PRIN-022). A redirect that moves to another port of the same host is another host.
+ */
+export function redirectHost(uri: string): string {
+  try {
+    const u = new URL(uri);
+    return u.hostname === "" ? u.protocol : `${u.protocol}//${u.host}`;
+  } catch {
+    return uri;
+  }
+}
+
+/** The origin of a URI, port included: the client's metadata host (`url.host`) has its port, so a redirect on that host is compared the same way. */
+const originOf = (uri: string): string | null => {
+  try {
+    return new URL(uri).origin;
+  } catch {
+    return null;
+  }
+};
+
+const isLoopbackUri = (uri: string): boolean => {
+  try {
+    const u = new URL(uri);
+    return u.protocol === "http:" && LOOPBACK_HOSTS.has(u.hostname);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * REQ-PRIN-012. A1: proves possession of a key. A3: every redirect URI is loopback. A2: a metadata document, public client, only https
+ * redirects on the document's own host. Anything else (including a pre-registered public client with remote redirects, which the table
+ * does not list) gets the weakest level, A4: a case the table does not name never earns more trust than the table gives.
+ * Dynamic registration is not built, so A4 is reached only through that fallback.
+ */
+export function assuranceLevel(c: Pick<Client, "source" | "tokenEndpointAuthMethod" | "redirectUris" | "host">): AssuranceLevel {
+  if (c.tokenEndpointAuthMethod === "private_key_jwt") return "A1";
+  if (c.redirectUris.length > 0 && c.redirectUris.every(isLoopbackUri)) return "A3";
+  if (c.source === "cimd" && c.host !== null && c.redirectUris.length > 0 && c.redirectUris.every((u) => originOf(u) === `https://${c.host}`)) return "A2";
+  return "A4";
+}
+
+const hostsOf = (uris: string[]): string[] => [...new Set(uris.map(redirectHost))].sort();
+
+/**
+ * Called at every authorization code redemption. Creates the entry (status `new`) if absent and leaves an existing entry alone. If the
+ * client's authentication method or redirect hosts differ from the entry's, records the new ones, recomputes the level, sets the status to
+ * `new` (a `blocked` entry stays blocked) and removes the entry's grants, which approving again does not restore (REQ-PRIN-022).
+ */
+export async function recordRedemption(pool: Pool, orgId: string, client: Client): Promise<void> {
+  const registration = client.source === "cimd" ? "client_id_metadata" : "pre_registered";
+  const hosts = hostsOf(client.redirectUris);
+  const level = assuranceLevel(client);
+  // One transaction (Rex-5): the grants go first and the entry's update follows, so a failure part-way leaves the entry, its status and its grants
+  // as they were, and never an entry reset to `new` that still holds the grants it earned before. The row lock serialises two redemptions.
+  const db = await pool.connect();
+  let unsound = false;
+  try {
+    await db.query("begin");
+    await db.query(
+      `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level)
+       values ($1, $2, $3, $4, $5, $6) on conflict (client_id) do nothing`,
+      [client.clientId, orgId, registration, client.tokenEndpointAuthMethod, hosts, level],
+    );
+    const { rows } = await db.query<{ auth_method: string; redirect_hosts: string[] }>(
+      "select auth_method, redirect_hosts from agents where client_id = $1 for update",
+      [client.clientId],
+    );
+    const cur = rows[0];
+    const same =
+      !cur || (cur.auth_method === client.tokenEndpointAuthMethod && JSON.stringify([...cur.redirect_hosts].sort()) === JSON.stringify(hosts));
+    if (!same) {
+      await db.query("delete from agent_grants where client_id = $1", [client.clientId]);
+      await db.query(
+        `update agents set auth_method = $2, redirect_hosts = $3, level = $4, status = case when status = 'blocked' then 'blocked' else 'new' end
+          where client_id = $1`,
+        [client.clientId, client.tokenEndpointAuthMethod, hosts, level],
+      );
+    }
+    await db.query("commit");
+  } catch (e) {
+    await db.query("rollback").catch(() => {
+      unsound = true;
+    });
+    throw e;
+  } finally {
+    db.release(unsound);
+  }
+}
+
+export async function getAgent(db: Db, clientId: string): Promise<AgentRow | null> {
+  const { rows } = await db.query<{
+    client_id: string; org_id: string; registration: AgentRow["registration"]; auth_method: AgentRow["authMethod"];
+    redirect_hosts: string[]; level: AssuranceLevel; status: AgentStatus;
+  }>("select client_id, org_id, registration, auth_method, redirect_hosts, level, status from agents where client_id = $1", [clientId]);
+  const r = rows[0];
+  return r
+    ? { clientId: r.client_id, orgId: r.org_id, registration: r.registration, authMethod: r.auth_method, redirectHosts: r.redirect_hosts, level: r.level, status: r.status }
+    : null;
+}
+
+/** Sets the status. Blocking also ends every session of the client, so the block takes effect on the next request (REQ-PRIN-011). */
+export async function setAgentStatus(db: Db, clientId: string, status: AgentStatus, at: Date): Promise<boolean> {
+  const done = await db.query("update agents set status = $2 where client_id = $1", [clientId, status]);
+  if (done.rowCount !== 1) return false;
+  if (status === "blocked") {
+    await db.query("update oauth_sessions set revoked_at = $2 where client_id = $1 and revoked_at is null", [clientId, at]);
+  }
+  return true;
+}

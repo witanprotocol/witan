@@ -19,6 +19,7 @@ describe("health", () => {
     cfg = loadConfig({
       WITAN_PUBLIC_BASE_URL: "http://localhost:3000",
       DATABASE_URL: pg.getConnectionUri(),
+      WITAN_KEYRING_DATABASE_URL: pg.getConnectionUri().replace(/\/[^/]*$/, "/witan_keyring"),
     });
     pool = createPool(cfg);
   });
@@ -51,7 +52,7 @@ describe("health", () => {
 });
 
 describe("loadConfig", () => {
-  const base = { WITAN_PUBLIC_BASE_URL: "http://localhost:3000", DATABASE_URL: "postgres://x/y" };
+  const base = { WITAN_PUBLIC_BASE_URL: "http://localhost:3000", DATABASE_URL: "postgres://x/y", WITAN_KEYRING_DATABASE_URL: "postgres://x/z" };
 
   it("rejects accessTokenTtlSeconds 901", () => {
     expect(() => loadConfig({ ...base, WITAN_ACCESS_TOKEN_TTL_SECONDS: "901" })).toThrow(/900/);
@@ -62,6 +63,38 @@ describe("loadConfig", () => {
     expect(cfg.accessTokenTtlSeconds).toBe(900);
     expect(cfg.port).toBe(3000);
     expect(cfg.publicBaseUrl.href).toBe("http://localhost:3000/");
+  });
+
+  // Sol-2: the compose file's fallback passwords are for a local try-out. A server that is reachable under another name must not run on them.
+  describe("a database password still at its compose default (Sol-2)", () => {
+    const remote = { WITAN_PUBLIC_BASE_URL: "https://brain.example.com" };
+    const withPassword = (url: string, password: string) => url.replace("//x/", `//witan:${password}@x/`);
+    const cases: Array<[string, Record<string, string>]> = [
+      ["POSTGRES_PASSWORD", { DATABASE_URL: withPassword("postgres://x/y", "witan-local-dev") }],
+      ["POSTGRES_PASSWORD", { WITAN_KEYRING_DATABASE_URL: withPassword("postgres://x/z", "witan-local-dev") }],
+      ["WITAN_APP_DB_PASSWORD", { WITAN_APP_DB_PASSWORD: "witan-app-local-dev" }],
+      ["WITAN_INDEXER_DB_PASSWORD", { WITAN_INDEXER_DB_PASSWORD: "witan-indexer-local-dev" }],
+    ];
+    it.each(cases)("refuses to start on a non-localhost address and names %s, never its value", (name, env) => {
+      let message = "";
+      try {
+        loadConfig({ ...base, ...remote, ...env });
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).toContain(name);
+      expect(message).not.toMatch(/local-dev/);
+    });
+
+    it.each(["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000"])("starts on %s with the defaults", (url) => {
+      const env = { ...base, WITAN_PUBLIC_BASE_URL: url, DATABASE_URL: withPassword("postgres://x/y", "witan-local-dev"), WITAN_APP_DB_PASSWORD: "witan-app-local-dev", WITAN_INDEXER_DB_PASSWORD: "witan-indexer-local-dev" };
+      expect(() => loadConfig(env)).not.toThrow();
+    });
+
+    it("starts on another address when the passwords are not the defaults", () => {
+      const env = { ...base, ...remote, DATABASE_URL: withPassword("postgres://x/y", "a-real-secret-1"), WITAN_APP_DB_PASSWORD: "another-secret-2" };
+      expect(() => loadConfig(env)).not.toThrow();
+    });
   });
 
   it("requires a public base URL and a database URL", () => {

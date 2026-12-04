@@ -60,6 +60,28 @@ describe("sign-in page and sessions", () => {
     expect(res.headers["cache-control"]).toBe("no-store");
   });
 
+  it("shows no notice on a normal build, and the notice it is given on the page and again after a failed sign-in (test build, REQ-SEC-068 item 2)", async () => {
+    expect((await app.inject({ method: "GET", url: "/signin" })).body).not.toContain("Test build");
+    const notice = "Test build: not for production. It has test-only routes.";
+    const testApp = buildApp({ cfg: db.cfg, pool: db.pool, directory: new BuiltinDirectory(db.pool), sessions, notice });
+    try {
+      const res = await testApp.inject({ method: "GET", url: "/signin" });
+      expect(res.body).toContain(`role="note">${notice}</p>`);
+      const token = /name="csrf" value="([^"]+)"/.exec(res.body)?.[1] ?? "";
+      const cookie = `__Host-witan_csrf=${res.cookies.find((c) => c.name === "__Host-witan_csrf")?.value ?? ""}`;
+      const failed = await testApp.inject({
+        method: "POST",
+        url: "/signin",
+        headers: { "content-type": "application/x-www-form-urlencoded", cookie },
+        payload: new URLSearchParams({ username: "ana", password: "wrong password here", csrf: token }).toString(),
+      });
+      expect(failed.statusCode).toBe(401);
+      expect(failed.body).toContain(notice);
+    } finally {
+      await testApp.close();
+    }
+  });
+
   it("POST /signin with right password sets cookie and redirects to return_to only if same-origin", async () => {
     const a = await csrf();
     const ok = await post(

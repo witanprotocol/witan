@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The read log's housekeeping (REQ-CRYPT-118). Task 5 adds `record`. Expiry drops whole 30-minute partitions through `readlog.purge()`,
+// which takes no argument: W comes from `read_log_state` (the item store) and "now" from the database clock.
+import { randomBytes } from "node:crypto";
+import pg from "pg";
+import type { Pool, PoolClient } from "pg";
+import type { Clock } from "../clock.js";
+import { readLogStoreExists, recreateReadLogStore } from "./read-log-store.js";
+import type { Config } from "../config.js";
+
+type Db = Pick<Pool | PoolClient, "query">;
+
+export interface ReadEntry {
+  versionId: string;
+  recordedScopeId: string;
+}
+
+/**
+ * The scope a read is recorded against (REQ-SEC-070 item 1, REQ-SEC-052): the version's own scope at that time, or for a `pending` version of
+ * another writer its target scope, because that is where its content will be visible if it is published.
+ */
+export function recordedScope(v: { scopeId: string; status: string; writerHandle: string; targetScopeId: string | null }, reader: string): string {
+  return v.status === "pending" && v.writerHandle !== reader && v.targetScopeId !== null ? v.targetScopeId : v.scopeId;
+}
+
+/**
+ * Records what a result carries, in the request's own transaction, under the request's person handle (the row-level security insert policy
+ * allows no other). The caller commits before it sends the result, and sends nothing if this throws (REQ-SEC-070 items 1 and 2).
+ */
+export async function record(db: Db, person: string, entries: readonly ReadEntry[]): Promise<void> {
+  if (entries.length === 0) return;
+  await db.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) select $1, v, s from unnest($2::text[], $3::text[]) as t(v, s)", [
+    person,
+    entries.map((e) => e.versionId),
+    entries.map((e) => e.recordedScopeId),
+  ]);
+}
+
+/**
+ * The versions returned to this person within W (the database clock and the setting row, never an argument), each with the scope it was recorded
+ * against the last time. Through any agent: the log is keyed by the person (REQ-SEC-035).
+ */
+export async function recentReads(db: Db, person: string): Promise<Map<string, string>> {
+  const { rows } = await db.query<{ version_id: string; recorded_scope_id: string }>(
+    `select distinct on (e.version_id) e.version_id, e.recorded_scope_id
+       from readlog.entries e, read_log_state s
+      where e.person_handle = $1 and e.read_at > now() - make_interval(secs => s.window_seconds)
+      order by e.version_id, e.read_at desc`,
+    [person],
+  );
+  return new Map(rows.map((r) => [r.version_id, r.recorded_scope_id]));
+}
+
+/** The server runs both every 15 minutes: an entry then leaves the storage files at most 45 minutes after it passes W. */
+export const MAINTENANCE_INTERVAL_MS = 15 * 60_000;
+
+export async function ensurePartitions(db: Db): Promise<number> {
+  const { rows } = await db.query<{ n: number }>("select readlog.ensure_partitions() as n");
+  return rows[0]?.n ?? 0;
+}
+
+export async function purge(db: Db): Promise<number> {
+  const { rows } = await db.query<{ n: number }>("select readlog.purge() as n");
+  return rows[0]?.n ?? 0;
+}
+
+/** Test hooks of the pause start: the crash order of REQ-SEC-071 item 6 is tested by failing between its two halves. */
+export interface PauseHooks {
+  /** Runs after the resume time and the item store marker are stored, before the read log store's marker is replaced. */
+  afterResumeStored?: () => void | Promise<void>;
+}
+
+/** Whether calls that create a version are paused now: the stored resume time is after the server clock (REQ-SEC-071 item 5). */
+export async function writesPausedUntil(db: Db, clock: Clock): Promise<Date | null> {
+  const { rows } = await db.query<{ resume_at: Date | null }>("select resume_at from read_log_state");
+  const at = rows[0]?.resume_at ?? null;
+  return at !== null && at.getTime() > clock.now().getTime() ? at : null;
+}
+
+const newMarker = (): Buffer => randomBytes(16);
+
+async function readLogMarker(c: pg.Client): Promise<Buffer | null> {
+  const there = await c.query<{ r: string | null }>("select to_regclass('readlog.marker')::text as r");
+  if (there.rows[0]?.r == null) return null;
+  const { rows } = await c.query<{ marker: Buffer }>("select marker from readlog.marker");
+  return rows[0]?.marker ?? null;
+}
+
+async function setReadLogMarker(c: pg.Client, marker: Buffer): Promise<void> {
+  // Part of a pause start or of the first initialisation only (REQ-SEC-071 item 4).
+  await c.query("create schema if not exists readlog");
+  await c.query("create table if not exists readlog.marker (singleton boolean primary key default true check (singleton), marker bytea not null check (length(marker) >= 16))");
+  await c.query("insert into readlog.marker (singleton, marker) values (true, $1) on conflict (singleton) do update set marker = excluded.marker", [marker]);
+}
+
+/**
+ * Starts the write pause (REQ-SEC-071 items 5, 6). The resume time is the longer of the stored one and now plus the window in the item store, so a
+ * pause that starts while another is in force never shortens it. Order: resume time and the item store's new marker in one transaction, then the
+ * read log store's marker. A failure between them leaves the stored resume time in force and the markers unequal, so the next start pauses again.
+ */
+async function startPause(c: pg.Client, clock: Clock, log: (m: string) => void, hooks: PauseHooks): Promise<Date> {
+  const marker = newMarker();
+  await c.query("begin");
+  let resume: Date;
+  try {
+    const { rows } = await c.query<{ window_seconds: number; resume_at: Date | null }>("select window_seconds, resume_at from read_log_state for update");
+    const row = rows[0];
+    if (!row) throw new Error("read_log_state has no row");
+    const fresh = new Date(clock.now().getTime() + row.window_seconds * 1000);
+    resume = row.resume_at !== null && row.resume_at.getTime() > fresh.getTime() ? row.resume_at : fresh;
+    await c.query("update read_log_state set resume_at = $1, marker = $2", [resume, marker]);
+    await c.query("commit");
+  } catch (e) {
+    await c.query("rollback").catch(() => undefined);
+    throw e;
+  }
+  await hooks.afterResumeStored?.();
+  await setReadLogMarker(c, marker);
+  log(`witan: writes are paused until ${resume.toISOString()}. A restore of the item store, or a missing or replaced read log store, was detected.`);
+  return resume;
+}
+
+/**
+ * REQ-SEC-071 item 4, at every startup before a tool call is served: with versions in the item store, the two markers must both be present and equal,
+ * otherwise the pause starts. With no version there is nothing to launder from, so both markers are (re)initialised and nothing pauses.
+ */
+async function checkMarkers(c: pg.Client, clock: Clock, log: (m: string) => void, hooks: PauseHooks): Promise<void> {
+  const versions = (await c.query<{ any: boolean }>("select exists (select 1 from item_versions) as any")).rows[0]?.any === true;
+  const own = (await c.query<{ marker: Buffer | null }>("select marker from read_log_state")).rows[0]?.marker ?? null;
+  const other = await readLogMarker(c);
+  const equal = own !== null && other !== null && own.equals(other);
+  if (equal) return;
+  if (!versions) {
+    const marker = newMarker();
+    await c.query("update read_log_state set marker = $1", [marker]);
+    await setReadLogMarker(c, marker);
+    return;
+  }
+  await startPause(c, clock, log, hooks);
+}
+
+/**
+ * At startup, on the owner connection and before any key check: make sure the partitions exist, drop the expired ones, say when a configured window
+ * is ignored (REQ-SEC-072 item 2), and check the markers (REQ-SEC-071). A server that then refuses to start has still removed what expired
+ * (REQ-CRYPT-118 item 3). W is never written here: after setup the stored setting is the only source.
+ */
+export async function readLogStartup(cfg: Config, clock: Clock, log: (m: string) => void = () => undefined, hooks: PauseHooks = {}): Promise<void> {
+  const c = new pg.Client({ connectionString: cfg.databaseUrl, connectionTimeoutMillis: 5000 });
+  await c.connect();
+  try {
+    // REQ-SEC-071 item 4: the markers are checked first, so a missing read log store starts the pause before anything creates a new, empty one.
+    await checkMarkers(c, clock, log, hooks);
+    if (!(await readLogStoreExists(c))) {
+      await recreateReadLogStore(c);
+      log("witan: the read log store was missing and has been created again, empty.");
+    }
+    await ensurePartitions(c);
+    await purge(c);
+    const stored = (await c.query<{ window_seconds: number }>("select window_seconds from read_log_state")).rows[0]?.window_seconds;
+    if (cfg.readLogWindowSeconds !== undefined && stored !== undefined && cfg.readLogWindowSeconds !== stored) {
+      log("witan: WITAN_READ_LOG_WINDOW_SECONDS differs from the stored observation window and is ignored. Only an admin changes the window after setup.");
+    }
+  } finally {
+    await c.end().catch(() => undefined);
+  }
+}
+
+/** Calls `ensure_partitions` and `purge` on a timer. A failure is logged without detail and retried at the next tick. */
+export function startReadLogMaintenance(db: Db, log: (m: string) => void, intervalMs = MAINTENANCE_INTERVAL_MS): { stop(): void } {
+  const timer = setInterval(() => {
+    void (async () => {
+      try {
+        await ensurePartitions(db);
+        await purge(db);
+      } catch {
+        log("read log maintenance failed; will retry");
+      }
+    })();
+  }, intervalMs);
+  timer.unref();
+  return { stop: () => clearInterval(timer) };
+}

@@ -70,7 +70,7 @@ describe("fix round 3, Group 1: /token", () => {
       directory: new BuiltinDirectory(pool),
       sessions: createSessions(pool, clock),
       clock,
-      tokens: createTokenService({ cfg: db.cfg, pool, clock }),
+      tokens: createTokenService({ cfg: db.cfg, pool, clock, signer: env.signer }),
     });
   }
 

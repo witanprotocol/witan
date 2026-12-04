@@ -12,37 +12,48 @@ import { compactVerify, decodeProtectedHeader, importJWK, type JWK } from "jose"
 import { createSessions } from "../src/auth/sessions.js";
 import { OffsetClock } from "../src/clock.js";
 import { fetchClientMetadata } from "../src/oauth/cimd.js";
-import { createTokenService } from "../src/oauth/tokens.js";
+import { createSigner } from "../src/oauth/signer.js";
+import { createKeyringOwner } from "../src/keyring/store.js";
+import pg from "pg";
 import { harnessCimdDeps } from "../src/test-seam/harness-cimd.js";
 import { registerTestSeam } from "../src/test-seam/index.js";
-import { startTestDb, type TestDb } from "./helpers/testdb.js";
+import { startKeyed, type Keyed } from "./helpers/keys.js";
 
 // REQ-SEC-068: the test-only components, each off unless the test build wires it.
 describe("signing hook", () => {
-  let db: TestDb;
+  let k: Keyed;
   beforeAll(async () => {
-    db = await startTestDb();
+    k = await startKeyed();
   });
   afterAll(async () => {
-    await db.stop();
+    await k.stop();
   });
 
   async function build(hookToken?: string) {
     const app = Fastify();
     const clock = new OffsetClock();
-    await createTokenService({ cfg: db.cfg, pool: db.pool, clock }).warm(); // the server has created its key by the time a hook is used
+    const signer = await createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined });
     registerTestSeam(app, {
-      pool: db.pool,
+      pool: k.db.pool,
       clock,
       env: "test",
-      sessions: createSessions(db.pool, clock),
+      sessions: createSessions(k.db.pool, clock),
+      signer,
+      ring: k.ring,
       ...(hookToken ? { hookToken } : {}),
     });
-    await db.pool.query("truncate test_key_log").catch(() => undefined);
+    const c = new pg.Client({ connectionString: k.db.cfg.keyringDatabaseUrl });
+    await c.connect();
+    await c.query("truncate key_log");
+    await c.end();
     return app;
   }
   const sign = (app: Awaited<ReturnType<typeof build>>, remoteAddress: string, headers: Record<string, string> = {}, body: unknown = { claims: { sub: "x" } }) =>
     app.inject({ method: "POST", url: "/__test/sign", remoteAddress, headers, payload: body as object });
+  const useLog = async (app: Awaited<ReturnType<typeof build>>) =>
+    (await app.inject({ method: "GET", url: "/__test/key-log", remoteAddress: "127.0.0.1" }))
+      .json<{ event: string; reason: string | null; key_id: string | null }[]>()
+      .filter((r) => r.event === "signing_hook_use");
 
   it("signs from loopback with the current key, and the signature verifies against the published public key", async () => {
     const app = await build();
@@ -52,10 +63,12 @@ describe("signing hook", () => {
     const hdr = decodeProtectedHeader(token);
     expect(hdr.alg).toBe("ES256");
     expect(hdr).toHaveProperty("jwk"); // the caller's header parameter is carried through
-    const { rows } = await db.pool.query<{ kid: string; public_jwk: JWK }>("select kid, public_jwk from oauth_signing_keys");
+    const owner = await createKeyringOwner(k.db.cfg);
+    const rows = await owner.signingKeyRows();
+    await owner.close();
     const key = rows.find((r) => r.kid === hdr.kid);
     expect(key).toBeDefined();
-    await expect(compactVerify(token, await importJWK({ ...(key as { public_jwk: JWK }).public_jwk, alg: "ES256" }, "ES256"))).resolves.toBeDefined();
+    await expect(compactVerify(token, await importJWK({ ...(key as { publicJwk: JWK }).publicJwk, alg: "ES256" }, "ES256"))).resolves.toBeDefined();
   });
 
   it("refuses a non-loopback caller without the credential, accepts it with the credential, and logs every use", async () => {
@@ -66,10 +79,12 @@ describe("signing hook", () => {
     expect((await sign(app, "::1")).statusCode).toBe(200);
     const log = (await sign(app, "127.0.0.1", {}, { claims: {} })).statusCode; // a fifth use
     expect(log).toBe(200);
-    const res = await app.inject({ method: "GET", url: "/__test/key-log", remoteAddress: "127.0.0.1" });
-    const rows = res.json<{ outcome: string; remote: string }[]>();
-    expect(rows.map((r) => r.outcome)).toEqual(["refused", "refused", "signed", "signed", "signed"]);
-    expect(rows[0]?.remote).toBe("10.1.2.3");
+    const rows = await useLog(app);
+    expect(rows.map((r) => r.reason)).toEqual(["refused", "refused", "signed", "signed", "signed"]);
+    // One key lifecycle log row per use (REQ-SEC-068 item 4): the key ID of a signature, nothing of the caller or the claims.
+    expect(rows.filter((r) => r.reason === "signed").every((r) => r.key_id !== null)).toBe(true);
+    expect(rows.filter((r) => r.reason === "refused").every((r) => r.key_id === null)).toBe(true);
+    expect(JSON.stringify(rows)).not.toMatch(/10\.1\.2\.3|per-run-credential/);
   });
 
   it("without a configured credential, a non-loopback caller can never use it, and the key log is guarded the same way", async () => {
@@ -83,9 +98,9 @@ describe("signing hook", () => {
     // An HMAC algorithm cannot sign with the brain's EC key, so signing throws.
     const res = await sign(app, "127.0.0.1", {}, { claims: { sub: "x" }, header: { alg: "HS256" } });
     expect(res.statusCode).toBe(400);
-    const rows = (await app.inject({ method: "GET", url: "/__test/key-log", remoteAddress: "127.0.0.1" })).json<{ outcome: string }[]>();
-    expect(rows.map((r) => r.outcome)).not.toContain("signed");
-    expect(rows.map((r) => r.outcome)).toEqual(["sign_failed"]);
+    const rows = await useLog(app);
+    expect(rows.map((r) => r.reason)).not.toContain("signed");
+    expect(rows.map((r) => r.reason)).toEqual(["sign_failed"]);
   });
 
   it("rejects a malformed body", async () => {

@@ -167,6 +167,17 @@ describe("cases.txt manifest", () => {
   }, T);
 });
 
+describe("cases that must run exactly once", () => {
+  const ran = (names: string[]): string => JSON.stringify({ numTotalTests: names.length, testResults: [{ name: "f.ts", status: "passed", assertionResults: names.map((n) => ({ fullName: n, status: "passed", title: n })) }] });
+  const verdict = (names: string[]): Verdict => evaluate({ resultsText: ran(names), vitestExit: 0, expectedText: "", skipsText: "", errorsText: "[]", stderrText: "", casesText: names.join("\n"), recordedText: "", exactlyOnce: ["TC-LEAK-012"] });
+  it("passes one run, fails none and fails two", () => {
+    expect(verdict(["D5 TC-LEAK-012 counts"]).notOnce).toEqual([]);
+    expect(verdict(["D1 other"]).notOnce).toHaveLength(1);
+    expect(verdict(["D5 TC-LEAK-012 counts", "D1 TC-LEAK-012 again"]).notOnce).toHaveLength(1);
+    expect(verdict(["D5 TC-LEAK-012 counts", "D1 TC-LEAK-012 again"]).ok).toBe(false);
+  });
+});
+
 describe("late and shutdown errors fail without any message parsing", () => {
   it("a late crash from a Node exit handler (exit 1) with only listed not-built cases", async () => {
     const { v, exit } = await gateRun({ suite: listed, expected: "TC-T-001\tS TC-T-001 [not built yet: x]\tx\n", extra: cfg(`export default function setup() { process.on("exit", () => { process.exitCode = 1; }); }`) });
