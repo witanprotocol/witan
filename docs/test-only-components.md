@@ -64,6 +64,8 @@ Rulings #125 and #130 put these in the test seam for slice 2a. Each follows REQ-
 16. **Account enabling** (`src/test-seam/index.ts`): `POST /__test/users/:username/enable` sets a disabled account back to active; the counterpart of the `disable` route. It touches no factor, credential or recovery code, and no seam route may.
 17. **Wrap age and wrap counts** (`src/test-seam/tamper.ts`, `src/test-seam/inspect.ts`): `POST /__test/tamper` with `{"store": "keyring", "versionId", "wrapAgeSeconds": n}` makes every wrap of the version's data key look n seconds old (the sweep's grace is measured on the keyring database clock). `GET /__test/inspect/:id` adds `stores.wraps` (wraps of the version's data key) and `stores.old_wraps` (those that do not match the version's committed state); counts only.
 
+The 24 hour hold on a new factor and on a password change after a recovery (REQ-SEC-077 item 4, REQ-SEC-080) is not shortened by any seam setting. The harness moves the seam clock with `POST /__test/clock` past the end of the hold and signs in again, because a page session lives 24 hours and a verification made while a factor was held does not authorise a change after the hold (REQ-SEC-080 item 4). The requests that carry a password field are the two listed in `PASSWORD_REQUESTS` (`src/web/enrol.ts`), and the harness uses no other.
+
 Process control for the conformance adapter (`logs`, `restart`, the physical and logical dumps, an empty or foreign keyring) is not a seam route. It is done by the adapter and `scripts/conformance-restart.sh` with `docker` and `psql`, from outside the server.
 
 ## Names the release image must not contain
