@@ -45,7 +45,7 @@ export { mcpActor, pageActor, systemActor } from "./actor.js";
 export type { AuditActor, AuditPageSession, FullPageSession, RecoveryPageSession } from "./actor.js";
 export { factorRefFromStore, newFactorRef } from "./factor-ref.js";
 export type { FactorRef } from "./factor-ref.js";
-export { auditFirst } from "./keyring-first.js";
+export { auditFirst, AuditSecondRecordMissing } from "./keyring-first.js";
 export type { AuditFirstInput } from "./keyring-first.js";
 export { markInProgress } from "./in-progress.js";
 export type { InProgress, InProgressKind, ResumeRow, Resumer } from "./in-progress.js";

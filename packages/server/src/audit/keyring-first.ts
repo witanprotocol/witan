@@ -20,6 +20,25 @@ export interface AuditFirstInput<T> {
   appendSecond?: (result: T) => AuditEntry;
   /** `token.issue` style: a failed `sign` needs no `action.failed` record (REQ-AUD-021). */
   signCall?: boolean;
+  /**
+   * A retry after `AuditSecondRecordMissing` (fix round 1 item 13): the action ID and the result it carried. The first record is not written again and
+   * the change does not run again; only the missing second record is appended, under the same action ID.
+   */
+  resume?: { actionId: ActionId; result: T };
+}
+
+/**
+ * The change happened and its first record exists, but the second record could not be appended (REQ-AUD-021 item 4). It carries what a retry needs:
+ * pass `{ actionId, result }` as `resume` and only the missing record is appended. Retrying without it would repeat the change (a second key).
+ */
+export class AuditSecondRecordMissing<T> extends Error {
+  constructor(
+    readonly actionId: ActionId,
+    readonly result: T,
+    override readonly cause: unknown,
+  ) {
+    super("the change was made and its second audit record could not be written; retry with the action ID and the result");
+  }
 }
 
 /**
@@ -30,11 +49,17 @@ export interface AuditFirstInput<T> {
  * `action.failed`, which is what the requirement says points at an incomplete change.
  */
 export async function auditFirst<T>(i: AuditFirstInput<T>): Promise<{ actionId: ActionId; result: T }> {
-  const actionId = i.entry.actionId ?? i.audit.newActionId();
+  const actionId = i.resume?.actionId ?? i.entry.actionId ?? i.audit.newActionId();
   const appendOwn = (entry: AuditEntry): Promise<void> =>
     withAuditedTx(i.audit, i.pool, async (_client, tx) => {
       await tx.append({ ...entry, actionId });
     });
+
+  if (i.resume) {
+    if (!i.appendSecond) throw new TypeError("auditFirst: resume needs appendSecond");
+    await appendOwn(i.appendSecond(i.resume.result));
+    return { actionId, result: i.resume.result };
+  }
 
   await appendOwn(i.entry);
 
@@ -48,6 +73,12 @@ export async function auditFirst<T>(i: AuditFirstInput<T>): Promise<{ actionId: 
     throw err;
   }
 
-  if (i.appendSecond) await appendOwn(i.appendSecond(result));
+  if (i.appendSecond) {
+    try {
+      await appendOwn(i.appendSecond(result));
+    } catch (e) {
+      throw new AuditSecondRecordMissing(actionId, result, e);
+    }
+  }
   return { actionId, result };
 }

@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createActors } from "../../src/audit/actor.js";
 import { AuditUnavailable } from "../../src/audit/errors.js";
-import { auditFirst } from "../../src/audit/keyring-first.js";
+import { auditFirst, AuditSecondRecordMissing } from "../../src/audit/keyring-first.js";
 import type { AuditEntry } from "../../src/audit/vocabulary.js";
 import { allRows, sampleEntry, startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
@@ -168,6 +168,53 @@ describe("auditFirst: the record is committed before the change outside the item
     expect(rows).toHaveLength(2);
     expect(JSON.stringify(rows[1]?.refs)).toContain("kid-new");
     expect(Number(rows[1]!.seq) - Number(rows[0]!.seq)).toBeGreaterThan(1);
+  });
+
+  it("a failure of the second record after the change reports the action and the result, and the retry appends only the missing record: the change is not repeated (fix round 1 item 13)", async () => {
+    let changes = 0;
+    const input = (extra: object = {}) => ({
+      pool: k.db.app,
+      audit: h.audit,
+      entry: rotate(),
+      change: async () => {
+        changes += 1;
+        return "kid-new";
+      },
+      appendSecond: (kid: string): AuditEntry => ({
+        action: "signing_key.rotate",
+        actor: operator(),
+        refs: [
+          { type: "signing_key", id: "kid-old", role: "retired" },
+          { type: "signing_key", id: kid, role: "new" },
+        ],
+        attrs: { reason: "precaution" },
+      }),
+      ...extra,
+    });
+    // The second append fails: the first record is committed and the change happened.
+    let calls = 0;
+    h.hooks.afterAppend = () => {
+      calls += 1;
+      if (calls === 2) throw new Injected();
+    };
+    let partial: unknown;
+    try {
+      await auditFirst(input());
+    } catch (e) {
+      partial = e;
+    }
+    delete h.hooks.afterAppend;
+    expect(partial).toBeInstanceOf(AuditSecondRecordMissing);
+    const { actionId, result } = partial as AuditSecondRecordMissing<string>;
+    expect(result).toBe("kid-new");
+    expect(changes).toBe(1);
+    expect((await recordsOf(actionId)).map((r) => r.action)).toEqual(["signing_key.rotate"]);
+    // The retry carries the identifier and the result: the first record is not written again, the change does not run again.
+    const retried = await auditFirst(input({ resume: { actionId, result } }));
+    expect(retried).toEqual({ actionId, result: "kid-new" });
+    expect(changes).toBe(1);
+    expect(await recordsOf(actionId)).toHaveLength(2);
+    expect(JSON.stringify((await recordsOf(actionId))[1]?.refs)).toContain("kid-new");
   });
 
   it("a failed sign style action (signCall) writes no action.failed", async () => {
