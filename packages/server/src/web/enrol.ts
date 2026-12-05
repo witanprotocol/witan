@@ -46,10 +46,27 @@ const REFUSALS: Partial<Record<Why, string>> = {
   no_pending: "There is no enrolment waiting, or it expired. Start again.",
   wrong_code: "That code did not match. Enter the current code from your authenticator app, or start again.",
   password_needed: "Removing your last second factor needs a new password of at least 15 characters. Nothing was changed.",
+  recovery_password: "A recovery page cannot change your password, and it cannot remove your last second factor while your password is shorter than 15 characters. Add a new second factor here, sign in with it, and change your password in a normal session. Nothing was changed.",
+  password_session: "Your password can be changed only in a session that you started with a second factor. Sign in again with your second factor. Nothing was changed.",
+  password_held: "Your password cannot be changed yet, because this account was recovered with a recovery code. Nothing was changed.",
   no_factor: "Recovery codes need a second factor. Add one first.",
   duplicate: "That passkey is already added.",
 };
-const refusalText = (why: Why): string => REFUSALS[why] ?? "Nothing was changed.";
+const refusalText = (why: Why, until?: Date): string => {
+  const text = REFUSALS[why] ?? "Nothing was changed.";
+  // REQ-SEC-080 item 4: while a change is refused for the hold, the page says when the hold ends.
+  return until ? `${text} It can be changed from ${until.toISOString()}, or in a session that you started with a second factor you had added before the recovery.` : text;
+};
+
+/**
+ * Every request this server offers that sets or changes a password (REQ-SEC-080 item 1), for the conformance suite. A recovery session is refused on each, with
+ * the field filled, and changes nothing. The full-session route pairs the removal of the last second factor with a new password (REQ-SEC-076 item 3); the
+ * recovery page offers the same form path and refuses it. There is no other: the setup command and the admin pages of slice 3 are not requests of a session.
+ */
+export const PASSWORD_REQUESTS: readonly { method: "POST"; path: string; field: string }[] = [
+  { method: "POST", path: "/account/factors/:ref/remove", field: "new_password" },
+  { method: "POST", path: "/recover/:ref/remove", field: "new_password" },
+];
 
 /** Where a set of factor routes is mounted: the account's own page, or the limited recovery session's page (Task 13, `web/recover.ts`). */
 export interface FactorMount {
@@ -75,11 +92,11 @@ export function mountFactorRoutes(app: FastifyInstance, deps: EnrolPageDeps, m: 
   const toStepup = (reply: FastifyReply): FastifyReply => reply.code(303).header("location", `/stepup?return_to=${encodeURIComponent(base)}`).send();
 
   /** A refusal of an action: a step-up, an error page, or the factors page with a message. Nothing was changed in any of them. */
-  async function refused(reply: FastifyReply, session: PageSession, why: Why): Promise<FastifyReply> {
+  async function refused(reply: FastifyReply, session: PageSession, why: Why, until?: Date): Promise<FastifyReply> {
     if (why === "not_fresh") return toStepup(reply);
     if (why === "not_found") return notFoundPage(reply);
     if (why === "session_gone") return forbiddenPage(reply);
-    return factorsPage(reply, session, { status: why === "wrong_code" ? 401 : 400, message: refusalText(why) });
+    return factorsPage(reply, session, { status: why === "wrong_code" ? 401 : 400, message: refusalText(why, until) });
   }
 
   /** The factors page, rendered from the record as it is now. It never shows a secret, a URI or a code. */
@@ -100,8 +117,7 @@ export function mountFactorRoutes(app: FastifyInstance, deps: EnrolPageDeps, m: 
     const removeForm = (ref: string): Html =>
       html`<form method="post" action="${`${base}/${encodeURIComponent(ref)}/remove`}">
 <input type="hidden" name="csrf" value="${csrf}">
-${needsPassword ? html`<label>New password, at least 15 characters (needed because this is your last second factor) <input type="password" name="new_password" autocomplete="new-password" required></label>\n` : ""}<button type="submit">Remove</button>
-</form>`;
+${needsPassword && !recovery ? html`<label>New password, at least 15 characters (needed because this is your last second factor) <input type="password" name="new_password" autocomplete="new-password" required></label>\n` : ""}${needsPassword && recovery ? html`<p class="muted">Your last second factor stays while your password is shorter than 15 characters. Add a new one instead.</p>\n` : html`<button type="submit">Remove</button>\n`}</form>`;
     const rows: Html[] = [];
     if (record?.totp) rows.push(html`<li>Authenticator app ${removeForm(record.totp.ref ?? "totp")}</li>`);
     for (const p of record?.passkeys ?? []) rows.push(html`<li>Passkey: ${show(p.name)} ${removeForm(p.ref)}</li>`);
@@ -225,6 +241,8 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(factor)) return notFoundPage(reply);
     // A new password, when one came: at least 15 characters, within the length the sign-in takes, hashed before the transaction (the hash is slow).
     const typed = oneValue(req.body, "new_password");
+    // A recovery session sets no password (REQ-SEC-080 item 1): a request that carries one is refused before anything is hashed or read.
+    if (recovery && typed !== null && typed !== "") return refused(reply, session, "recovery_password");
     let newPasswordHash: string | undefined;
     if (typed !== null && typed !== "") {
       if (typed.length > MAX_PASSWORD_LENGTH || !newPasswordAcceptable(typed)) return factorsPage(reply, session, { status: 400, message: refusalText("password_needed") });
@@ -232,7 +250,7 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
     }
     const out = await removeFactor(deps.enrol, session, { factor, ...(newPasswordHash ? { newPasswordHash } : {}) });
     if (out.kind === "unavailable") return unavailablePage(reply);
-    if (out.kind === "refused") return refused(reply, session, out.why);
+    if (out.kind === "refused") return refused(reply, session, out.why, out.until);
     return reply.code(303).header("location", base).send();
   });
 

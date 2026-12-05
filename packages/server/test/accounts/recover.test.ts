@@ -307,21 +307,19 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
       expect((await rec(a.h))?.passkeys).toHaveLength(1);
     });
 
-    it("removing the only factor after a short password needs a new password of at least 15 code points, and the old one stops working (Kai PI13)", async () => {
+    it("removing the only factor of a short password is refused in a recovery session, with or without a new password: a recovery session never changes the password (REQ-SEC-080 items 1 and 2)", async () => {
       const a = await account({ password: "short-pw" });
       const b = w.browser();
       expect((await b.signin(a.name, "short-pw", { code: a.codes[0] as string })).statusCode).toBe(200);
       await b.req("GET", "/recover");
       expect((await w.sessions.getRecoverySession(b.session() as string))?.passwordLongEnough).toBe(false);
-      const refused = await b.req("POST", "/recover/totp/remove", {});
-      expect(refused.statusCode).toBe(400);
-      expect((await rec(a.h))?.totp).not.toBeNull();
-      expect((await b.req("POST", "/recover/totp/remove", { new_password: "fourteen chars" })).statusCode).toBe(400);
-      expect((await rec(a.h))?.totp).not.toBeNull();
-      expect((await b.req("POST", "/recover/totp/remove", { new_password: "a long new passphrase" })).statusCode).toBe(303);
-      expect((await rec(a.h))?.totp ?? null).toBeNull();
-      expect((await w.browser().signin(a.name, "short-pw")).statusCode).toBe(401);
-      expect((await w.browser().signin(a.name, "a long new passphrase")).statusCode).toBe(303);
+      for (const body of [{}, { new_password: "fourteen chars" }, { new_password: "a long new passphrase" }] as Record<string, string>[]) {
+        expect((await b.req("POST", "/recover/totp/remove", body)).statusCode, JSON.stringify(body)).toBe(400);
+        expect((await rec(a.h))?.totp).not.toBeNull();
+      }
+      // The password is unchanged: the old one still gets to the code page (the factor is still bound), the new one is a wrong password.
+      expect((await w.browser().signin(a.name, "a long new passphrase")).statusCode).toBe(401);
+      expect((await w.browser().signin(a.name, "short-pw")).statusCode).toBe(200);
     });
   });
 

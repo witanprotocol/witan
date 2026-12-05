@@ -22,6 +22,8 @@ export interface PageSession {
   factorKind: FactorKind | null;
   /** Whether the verified password had at least 15 code points; recorded at sign-in, server side. */
   passwordLongEnough: boolean;
+  /** Whether the sign-in, or a later step-up, verified a second factor that was not held at that time (REQ-SEC-080 item 4). Only ever goes to true. */
+  factorUnheld: boolean;
 }
 
 /** The freshness window is absolute: 10 minutes from `second_factor_at`, never extended by activity (REQ-SEC-027 item 1). */
@@ -37,6 +39,8 @@ export interface NewSessionOpts {
   secondFactorAt?: Date;
   factorKind?: FactorKind;
   passwordLongEnough?: boolean;
+  /** The sign-in verified a factor that was not held (REQ-SEC-080 item 4). */
+  factorUnheld?: boolean;
   kind?: "full" | "recovery";
   expiresAt?: Date;
 }
@@ -75,9 +79,10 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
       second_factor_at: Date | null;
       factor_kind: FactorKind | null;
       password_long_enough: boolean;
+      factor_unheld: boolean;
       expires_at: Date | null;
     }>(
-      `select s.id, p.person_handle, s.created_at, s.second_factor_at, s.factor_kind, s.password_long_enough, s.expires_at
+      `select s.id, p.person_handle, s.created_at, s.second_factor_at, s.factor_kind, s.password_long_enough, s.factor_unheld, s.expires_at
          from page_sessions s join persons p on p.id = s.person_id
         where s.token_hash = $1 and s.revoked_at is null and s.session_kind = $2`,
       [hashToken(cookie), kind],
@@ -95,6 +100,7 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
       kind,
       factorKind: row.factor_kind,
       passwordLongEnough: row.password_long_enough,
+      factorUnheld: row.factor_unheld,
     };
   }
   return {
@@ -103,14 +109,14 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
       const now = clock.now();
       const kind = opts.kind ?? "full";
       const { rows } = await (db ?? pool).query<{ id: string }>(
-        `insert into page_sessions (token_hash, person_id, created_at, second_factor_at, session_kind, factor_kind, expires_at, password_long_enough)
-         select $1, p.id, $3, $4, $5, $6, $7, $8 from persons p where p.person_handle = $2
+        `insert into page_sessions (token_hash, person_id, created_at, second_factor_at, session_kind, factor_kind, expires_at, password_long_enough, factor_unheld)
+         select $1, p.id, $3, $4, $5, $6, $7, $8, $9 from persons p where p.person_handle = $2
          returning id`,
-        [hashToken(cookie), handle, now, opts.secondFactorAt ?? null, kind, opts.factorKind ?? null, opts.expiresAt ?? null, opts.passwordLongEnough ?? false],
+        [hashToken(cookie), handle, now, opts.secondFactorAt ?? null, kind, opts.factorKind ?? null, opts.expiresAt ?? null, opts.passwordLongEnough ?? false, opts.factorUnheld ?? false],
       );
       const row = rows[0];
       if (!row) throw new Error("unknown person");
-      return { id: row.id, handle, createdAt: now, secondFactorAt: opts.secondFactorAt ?? null, kind, factorKind: opts.factorKind ?? null, passwordLongEnough: opts.passwordLongEnough ?? false, cookie };
+      return { id: row.id, handle, createdAt: now, secondFactorAt: opts.secondFactorAt ?? null, kind, factorKind: opts.factorKind ?? null, passwordLongEnough: opts.passwordLongEnough ?? false, factorUnheld: opts.factorUnheld ?? false, cookie };
     },
 
     async getPageSession(cookie) {

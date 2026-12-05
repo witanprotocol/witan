@@ -49,13 +49,20 @@ export type Why =
   | "wrong_code"
   | "not_found" // no such factor
   | "password_needed" // removing the last factor with a short password needs a new one of at least 15 code points
+  | "recovery_password" // a recovery session never sets or changes the password, and may not remove the last factor of a short password (REQ-SEC-080 items 1 and 2)
+  | "password_session" // a password change needs a session whose sign-in verified a factor (REQ-SEC-080 item 3)
+  | "password_held" // the hold after a recovery refuses every password change but one authorised by a factor that was not held (REQ-SEC-080 item 4)
   | "no_factor" // a new set of recovery codes for an account with no bound factor
   | "duplicate"; // the credential is already bound
 
-export type Outcome<T> = { kind: "ok"; value: T } | { kind: "refused"; why: Why } | { kind: "unavailable" };
+/** `until` is the time the hold of a refused password change ends (REQ-SEC-080 item 4: the page SHOULD say when). */
+export type Outcome<T> = { kind: "ok"; value: T } | { kind: "refused"; why: Why; until?: Date } | { kind: "unavailable" };
 
 class Refused extends Error {
-  constructor(readonly why: Why) {
+  constructor(
+    readonly why: Why,
+    readonly until?: Date,
+  ) {
     super(`refused: ${why}`);
   }
 }
@@ -66,30 +73,40 @@ interface Done<T> {
   audit: AuditEntry[];
 }
 
+interface LiveSession {
+  createdAt: Date;
+  secondFactorAt: Date | null;
+  /** The factor the sign-in verified; null for a password-only session. */
+  factorKind: string | null;
+  /** The sign-in or a later step-up verified a factor that was not held (REQ-SEC-080 item 4). */
+  factorUnheld: boolean;
+}
+
 /** The live row of this session, read inside the lock: a revoked, expired or limited session has none. */
-async function liveSession(tx: Pick<PoolClient, "query">, id: string, now: Date, kind: "full" | "recovery"): Promise<{ createdAt: Date; secondFactorAt: Date | null } | null> {
-  const { rows } = await tx.query<{ created_at: Date; second_factor_at: Date | null }>(
-    `select created_at, second_factor_at from page_sessions
+async function liveSession(tx: Pick<PoolClient, "query">, id: string, now: Date, kind: "full" | "recovery"): Promise<LiveSession | null> {
+  const { rows } = await tx.query<{ created_at: Date; second_factor_at: Date | null; factor_kind: string | null; factor_unheld: boolean }>(
+    `select created_at, second_factor_at, factor_kind, factor_unheld from page_sessions
       where id = $1 and revoked_at is null and session_kind = $4 and created_at > $2 and (expires_at is null or expires_at > $3)`,
     [id, new Date(now.getTime() - SESSION_LIFETIME_MS), now, kind],
   );
   const r = rows[0];
-  return r ? { createdAt: r.created_at, secondFactorAt: r.second_factor_at } : null;
+  return r ? { createdAt: r.created_at, secondFactorAt: r.second_factor_at, factorKind: r.factor_kind, factorUnheld: r.factor_unheld } : null;
 }
 
 /** REQ-SEC-076 item 2, from the session row and the record, both read under the lock. Throws `Refused`. */
-async function requireGate(tx: Pick<PoolClient, "query">, session: PageSession, record: PersonRecord, now: Date): Promise<void> {
+async function requireGate(tx: Pick<PoolClient, "query">, session: PageSession, record: PersonRecord, now: Date): Promise<LiveSession> {
   const row = await liveSession(tx, session.id, now, session.kind);
   if (!row) throw new Refused("session_gone");
   // A recovery session binds and removes factors without a window or a first-binding rule, for as long as it lives (REQ-SEC-077 item 4).
-  if (session.kind === "recovery") return;
+  if (session.kind === "recovery") return row;
   if (!hasFactors(record)) {
     const age = now.getTime() - row.createdAt.getTime();
     if (age < 0 || age > FIRST_BINDING_WINDOW_MS) throw new Refused("first_window");
-    return;
+    return row;
   }
   const age = row.secondFactorAt ? now.getTime() - row.secondFactorAt.getTime() : null;
   if (age === null || age < 0 || age > FRESH_WINDOW_MS) throw new Refused("not_fresh");
+  return row;
 }
 
 /**
@@ -126,7 +143,7 @@ async function run<T>(d: EnrolDeps, session: PageSession, mutate: (record: Perso
     const r = await d.store.changeRecord(session.handle, (record, tx) => mutate(record, tx, d.clock.now()), { audit: d.audit, entries: (v) => v.audit });
     return r.kind === "ok" ? { kind: "ok", value: r.value.out } : { kind: "unavailable" };
   } catch (e) {
-    if (e instanceof Refused) return { kind: "refused", why: e.why };
+    if (e instanceof Refused) return { kind: "refused", why: e.why, ...(e.until ? { until: e.until } : {}) };
     throw e;
   }
 }
@@ -256,7 +273,7 @@ export interface RemoveInput {
 export async function removeFactor(d: EnrolDeps, session: PageSession, input: RemoveInput): Promise<Outcome<{ removed: "totp" | "passkey"; passwordChanged: boolean }>> {
   const handle = session.handle;
   return run(d, session, async (record, tx, now) => {
-    await requireGate(tx, session, record, now);
+    const live = await requireGate(tx, session, record, now);
     let kind: "totp" | "passkey";
     let ref: string | undefined;
     const pk = record.passkeys.find((p) => p.ref === input.factor);
@@ -273,7 +290,18 @@ export async function removeFactor(d: EnrolDeps, session: PageSession, input: Re
     const last = remaining === 0;
     // REQ-SEC-063: the last factor goes only with a password of at least 15 code points, when this sign-in's password was shorter.
     const needsPassword = last && !session.passwordLongEnough;
-    if (needsPassword && !input.newPasswordHash) throw new Refused("password_needed");
+    // REQ-SEC-080 item 1: a recovery session sets or changes no password, so a request that carries one is refused whole; item 2: and the last factor of a
+    // short password is not removed in it at all, because REQ-SEC-076 item 3 would pair the removal with a new password. Counted and removed in this one
+    // transaction, under the record's lock (REQ-SEC-076 item 3), so removals sent together cannot together take the last factor.
+    if (session.kind === "recovery" && (needsPassword || input.newPasswordHash !== undefined)) throw new Refused("recovery_password");
+    if (needsPassword) {
+      // Item 3: only a session whose sign-in verified a factor of the account (a password-only session is one made before the account bound its first).
+      if (live.factorKind !== "totp" && live.factorKind !== "passkey") throw new Refused("password_session");
+      // Item 4: during the hold after a recovery, whatever the role, only a session that verified a factor that was not held at the time.
+      const holdEnd = holdEndForNewFactor(record, now, d.holdMs);
+      if (holdEnd !== undefined && !live.factorUnheld) throw new Refused("password_held", new Date(holdEnd));
+      if (!input.newPasswordHash) throw new Refused("password_needed");
+    }
     if (kind === "totp") {
       record.totp = null;
       record.pendingTotp = null;

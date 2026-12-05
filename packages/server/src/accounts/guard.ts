@@ -30,7 +30,7 @@ import { actions, AuditUnavailable, factorRefFromStore, newFactorRef, withAudite
 import type { Sessions } from "../auth/sessions.js";
 import { failureClass } from "../authz/context.js";
 import { bumpIntegrityAlert } from "../items/store.js";
-import { heldUntil } from "./hold.js";
+import { factorHeldNow, heldUntil } from "./hold.js";
 import { notify } from "./notices.js";
 import type { PasskeyEntry, PersonRecord } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
@@ -87,6 +87,8 @@ export interface AssertionAttempt<T> {
 /** What a verification tells the code that starts a session or a window: whether the factor it used is held, and until when. */
 export interface VerifiedContext {
   heldUntil: Date | null;
+  /** The factor is held, whatever the role (REQ-SEC-080 item 4): the session or step-up it starts must not authorise a password change. */
+  factorHeld: boolean;
 }
 
 // Owner tables: the row an assertion's failures are counted on, and the condition for it to still be usable. Fixed text, never built from input.
@@ -432,7 +434,7 @@ export class Guard {
       if (step !== null && (await advanceStep(c, handle, step))) {
         await this.d.step?.("after_factor_verified");
         const held = opened.record.totp ? await heldUntil(c, handle, opened.record, { kind: "totp" }, now) : null;
-        const value = await deps.onSuccess(c, { heldUntil: held });
+        const value = await deps.onSuccess(c, { heldUntil: held, factorHeld: opened.record.totp ? factorHeldNow(opened.record, { kind: "totp" }, now) : false });
         if (value !== null) {
           await c.query("update account_guard set factor_failures = 0, factor_wait_until = null, updated_at = $2 where subject = $1", [handle, now]);
           await c.query("commit");
@@ -525,7 +527,7 @@ export class Guard {
         if (verdict.kind === "ok") {
           await c.query("update passkey_state set sign_count = $2, flags = $3, last_used = $4 where credential_ref = $1", [entry.ref, verdict.counter, verdict.flags, now]);
           await this.d.step?.("after_factor_verified");
-          const value = await a.onSuccess(c, { heldUntil: await heldUntil(c, handle, opened.record, { kind: "passkey", entry }, now) });
+          const value = await a.onSuccess(c, { heldUntil: await heldUntil(c, handle, opened.record, { kind: "passkey", entry }, now), factorHeld: factorHeldNow(opened.record, { kind: "passkey", entry }, now) });
           if (value === null) return { kind: "wrong" };
           if (onAccount) await c.query("update account_guard set assertion_failures = 0, assertion_wait_until = null where subject = $1", [handle]);
           else await c.query(`update ${o.table} set assertion_failures = 0, assertion_wait_until = null where id = $1`, [a.owner.id]);

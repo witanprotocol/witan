@@ -165,10 +165,10 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
         // A held passkey (bound after a recovery, REQ-SEC-077 item 4) verifies but leaves the freshness window closed; at step-up the page then says until when.
         if (who.purpose === "stepup") {
           if (v.heldUntil) return { next: `/stepup/held?until=${encodeURIComponent(v.heldUntil.toISOString())}` };
-          return (await openWindow(tx, who.owner.id, now)) ? { next: safeReturnTo(body["return_to"], cfg.publicBaseUrl) } : null;
+          return (await openWindow(tx, who.owner.id, now, !v.factorHeld)) ? { next: safeReturnTo(body["return_to"], cfg.publicBaseUrl) } : null;
         }
         if (!(await attempts.consume(tx, who.owner.id))) return null;
-        const session = await sessions.createPageSession(who.handle, { ...(v.heldUntil ? {} : { secondFactorAt: now }), factorKind: "passkey", passwordLongEnough: who.attemptPasswordLong === true }, tx);
+        const session = await sessions.createPageSession(who.handle, { ...(v.heldUntil ? {} : { secondFactorAt: now }), factorKind: "passkey", factorUnheld: !v.factorHeld, passwordLongEnough: who.attemptPasswordLong === true }, tx);
         return { session, next: who.attemptReturnTo ?? "/" };
       },
     });

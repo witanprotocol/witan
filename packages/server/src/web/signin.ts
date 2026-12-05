@@ -271,7 +271,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
           accounts,
           sessions,
           // A held factor (bound after a recovery, REQ-SEC-077 item 4) signs in but leaves the freshness window closed.
-          onSuccess: (tx, v) => sessions.createPageSession(account.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", passwordLongEnough: longEnough }, tx),
+          onSuccess: (tx, v) => sessions.createPageSession(account.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", factorUnheld: !v.factorHeld, passwordLongEnough: longEnough }, tx),
         });
         if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
         if (out.kind !== "ok") return failed();
@@ -321,7 +321,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       sessions,
       onSuccess: async (tx, v) => {
         if (!(await attempts.consume(tx, attempt.id))) return null;
-        return sessions.createPageSession(attempt.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", passwordLongEnough: attempt.passwordLongEnough }, tx);
+        return sessions.createPageSession(attempt.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", factorUnheld: !v.factorHeld, passwordLongEnough: attempt.passwordLongEnough }, tx);
       },
     });
     if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());

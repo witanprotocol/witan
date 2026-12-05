@@ -22,6 +22,12 @@ export function holdEndForNewFactor(record: Pick<PersonRecord, "holdEventAt">, n
 
 export type VerifiedFactor = { kind: "totp" } | { kind: "passkey"; entry: PasskeyEntry };
 
+/** True while the hold of REQ-SEC-077 item 4 records an end for this factor that has not passed, whatever the account's role (REQ-SEC-080 item 4). */
+export function factorHeldNow(record: PersonRecord, factor: VerifiedFactor, now: Date): boolean {
+  const raw = factor.kind === "totp" ? record.totp?.holdEndsAt : factor.entry.holdEndsAt;
+  return raw !== undefined && new Date(raw).getTime() > now.getTime();
+}
+
 /** True when the account is an admin or a steward of any scope, read on the caller's transaction. */
 export async function isPrivilegedAccount(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<boolean> {
   const { rows } = await tx.query<{ privileged: boolean }>(
