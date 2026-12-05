@@ -281,7 +281,7 @@ export interface ServerAdapter {
    * use, and moving it forward makes every timer that falls due run on the next request (or within seconds), not after real time
    * has passed. Cases jump the clock and then call a tool once; a refresh driven by a real-time timer would fail them.
    */
-  setClock(at: Date): Promise<void>;
+  setClock(at: Date, o?: { force?: boolean }): Promise<void>;
   /** Single changes (the seam routes): each touches one thing and leaves the rest of the directory alone. */
   addUser(u: FixtureUser): Promise<void>;
   deleteUser(username: string): Promise<void>;
@@ -405,6 +405,10 @@ export interface ServerAdapter {
   performAuditedAction(username: string): Promise<{ status: number; body: unknown }>;
   /** Plain SQL with the deployment's administrative credentials in the item store or the keyring (storage tampering, with the server stopped). */
   sql(db: "item" | "keyring", text: string): Promise<string>;
+  /** The server's guard rows (waits, failures) and the harness clock, as text: diagnostics for a refused sign-in. */
+  guardState(): Promise<string>;
+  /** Sets the seam clock to real time and clears every person's last accepted TOTP step, so a group of cases starts without the hours the earlier ones moved the clock forward. */
+  resetTime(): Promise<void>;
   /** Plain SQL with the serving credentials the documentation names (TC-AUD-003): the item store as `witan_app`. Never throws on a refusal: it returns it. */
   sqlAsServing(text: string): Promise<{ ok: boolean; output: string }>;
   /** Stops the server container, or starts it again (recreated, waited for), or kills it and starts it again. */
@@ -479,6 +483,20 @@ export class HttpAdapter implements ServerAdapter {
       (u) => this.passwords.get(u) ?? "",
       (opts.publicOrigin ?? baseUrl).origin,
     );
+    this.accounts.diagnose = () => this.guardState();
+    this.accounts.guardOf = async (user) => {
+      const lit = user.replace(/'/g, "''");
+      let out: string;
+      try {
+        out = await this.sql("item", `select coalesce(extract(epoch from greatest(g.pw_wait_until, g.factor_wait_until, g.assertion_wait_until)) * 1000, 0)::bigint w, coalesce(g.totp_last_step, -1) s from account_guard g join persons p on p.person_handle = g.subject join users u on u.person_id = p.id where lower(u.username) = lower('${lit}')`);
+      } catch {
+        return { waitUntil: null, lastStep: null };
+      }
+      const row = out.split("\n").map((l) => l.trim()).filter((l) => /^\d+\|-?\d+$/.test(l))[0];
+      if (!row) return { waitUntil: null, lastStep: null };
+      const [w, st] = row.split("|").map(Number) as [number, number];
+      return { waitUntil: w > 0 ? w : null, lastStep: st >= 0 ? st : null };
+    };
   }
 
   serverNow(): Date {
@@ -568,7 +586,11 @@ export class HttpAdapter implements ServerAdapter {
     if (res.status !== 204) throw new Error(`seed-directory failed: ${res.status}`);
   }
 
-  async setClock(at: Date): Promise<void> {
+  async setClock(requested: Date, o: { force?: boolean } = {}): Promise<void> {
+    // Never below the floor of the factors this harness holds (see AccountDriver.clockFloor): a clock set back would refuse every later code. The cases that
+    // work on real time (token lifetimes, the session lifetime) force the clock; the next sign-in with a factor then moves it forward again before it starts.
+    const floor = this.accounts.clockFloor();
+    const at = requested < floor && o.force !== true ? floor : requested;
     const res = await this.send("/__test/clock", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -583,10 +605,28 @@ export class HttpAdapter implements ServerAdapter {
   }
 
   /** Signs the user in at the server's own page and returns the page-session cookie header. */
+  async resetTime(): Promise<void> {
+    await this.sql("item", "update account_guard set totp_last_step = null, factor_wait_until = null, pw_wait_until = null, assertion_wait_until = null");
+    this.accounts.forgetSteps();
+    await this.setClock(new Date(), { force: true });
+  }
+
+  /** The server's guard rows for the people last touched and the harness clock: diagnostic text for a refused sign-in. */
+  async guardState(): Promise<string> {
+    try {
+      const g = await this.sql("item", "select (select u.username from users u join persons p on p.id = u.person_id where p.person_handle = g.subject limit 1) who, factor_failures f, factor_wait_until fw, totp_disabled td, totp_last_step ls, pw_failures p, pw_wait_until pw, pw_disabled pd, now() n from account_guard g where factor_failures > 0 or pw_failures > 0 or totp_disabled or pw_disabled order by updated_at desc limit 4");
+      const src = await this.sql("item", "select source, failures, wait_until from source_guard where failures > 0 order by window_started desc limit 3");
+      return `guard rows (who, factor failures, factor wait until, totp disabled, last step, pw failures, pw wait until, pw disabled, now): ${g.replace(/\n/g, " ; ")}; source rows: ${src.replace(/\n/g, " ; ")}; harness clock ${this.serverNow().toISOString()}`;
+    } catch (e) {
+      return `no guard state (${String(e).slice(0, 80)})`;
+    }
+  }
+
   async login(user: string): Promise<string> {
     const password = this.passwords.get(user);
     if (password === undefined) throw new Error(`unknown user ${user}; seedDirectory first`);
     const jar = new Jar();
+    await this.accounts.settle(user); // before the first request: a clock jump between the two steps would age the sign-in
     const page = await this.send("/signin", { jar });
     const login = await this.send("/signin", {
       method: "POST",
@@ -594,7 +634,16 @@ export class HttpAdapter implements ServerAdapter {
       jar,
       body: new URLSearchParams({ ...hidden(await page.text()), username: user, password }),
     });
-    if (login.status >= 400) throw new Error(`sign-in failed: ${login.status}`);
+    if (login.status >= 400) {
+      const body = (await login.text()).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").slice(0, 120);
+      const state = await this.guardState();
+      // Diagnostic: the same attempt again 12 s later (past the longest wait of the test build), to tell a wait from a refusal.
+      await this.setClock(new Date(this.serverNow().getTime() + 12_000));
+      const jar2 = new Jar();
+      const again = await this.send("/signin", { jar: jar2 });
+      const retry = await this.send("/signin", { method: "POST", headers: FORM, jar: jar2, body: new URLSearchParams({ ...hidden(await again.text()), username: user, password }) });
+      throw new Error(`sign-in failed: ${login.status} (${user}; response: ${body}; ${state}; the same attempt 12 s later answered ${retry.status})`);
+    }
     // An account with a bound factor is asked for it at every sign-in (REQ-SEC-017): answer the code page as the person would.
     const next = await login.text();
     const codeForm = parseForms(next).find((f) => f.fields.some(([n]) => n === "code"));
@@ -605,7 +654,10 @@ export class HttpAdapter implements ServerAdapter {
         jar,
         body: new URLSearchParams({ ...hidden(next), code: await this.accounts.code(user) }),
       });
-      if (second.status >= 400) throw new Error(`second step of sign-in failed: ${second.status}`);
+      if (second.status >= 400) {
+        const t = this.accounts.holder(user).totp;
+        throw new Error(`second step of sign-in failed: ${second.status} (${user}: server clock as the harness knows it ${this.serverNow().toISOString()}, offset ${this.clockOffsetMs} ms, last step used ${t?.lastStep})`);
+      }
     }
     // A notice (a factor bound or removed) is shown once before the flow goes on: the person looks at it, so authorize is not interrupted.
     await this.send("/notices", { jar });
@@ -869,6 +921,7 @@ export class HttpAdapter implements ServerAdapter {
     const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
     if (!root) throw new Error("restart needs WITAN_CONFORMANCE_REPO_ROOT (the conformance run script sets it)");
     const args = "kill" in o ? ["kill"] : "stop" in o ? ["stop"] : ["start", o.keyFile ?? "correct", o.keyring ?? "correct"];
+    this.clockOffsetMs = 0; // a restarted server clock is real time again (assumption 8)
     try {
       const { stdout } = await run("bash", [`${root}/scripts/conformance-restart.sh`, ...args], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...(this.opts.deployment ? { WITAN_RESTART_TARGET: this.opts.deployment } : {}) } });
       return JSON.parse(stdout) as RestartResult;
@@ -906,8 +959,11 @@ export class HttpAdapter implements ServerAdapter {
   addSteward(scopeId: string, username: string): Promise<void> {
     return this.json("/__test/stewards", "POST", { scope_id: scopeId, username }, 204);
   }
-  removeSteward(scopeId: string, username: string): Promise<void> {
-    return this.json(`/__test/stewards/${encodeURIComponent(scopeId)}/${encodeURIComponent(username)}`, "DELETE", undefined, 204);
+  async removeSteward(scopeId: string, username: string): Promise<void> {
+    // The seam has no route that removes a steward (a seam gap, reported to the server owner): the row is removed with the administrative credentials, as the
+    // seam's own POST /__test/stewards inserts it. The server reads the steward list on every request, so nothing needs a restart.
+    const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
+    await this.sql("item", `delete from scope_stewards where scope_id = ${lit(scopeId)} and person_id = (select p.id from users u join persons p on p.id = u.person_id where lower(u.username) = lower(${lit(username)}))`);
   }
   releaseHold(step: TransitionStep): Promise<void> {
     return this.json("/__test/faults/release", "POST", { step }, 204);
@@ -941,6 +997,7 @@ export class HttpAdapter implements ServerAdapter {
     const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
     if (!root) throw new Error("this needs WITAN_CONFORMANCE_REPO_ROOT (the conformance run script sets it)");
     const r = await this.exec("bash", [`${root}/scripts/conformance-restart.sh`, ...args], undefined, { ...process.env, ...(this.opts.deployment ? { WITAN_RESTART_TARGET: this.opts.deployment } : {}) });
+    this.clockOffsetMs = 0; // a restarted server clock is real time again (assumption 8)
     return JSON.parse(r.stdout) as RestartResult;
   }
   private async verifyCommand(args: string[], expectHeads: AuditHead[]): Promise<AuditVerify> {

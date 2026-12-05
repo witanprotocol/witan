@@ -82,7 +82,7 @@ export async function confirmAttempt(w: World, b: Browser, user: string): Promis
   const queue = await queueOf(b);
   expectLive(queue, /^\/approvals\/?$/, `${user}'s queue`);
   const link = queue.links().find((l) => l.text.includes(p.marker) || l.href.includes(p.marker));
-  if (!link) throw new Error(`${user}'s live queue does not list ${p.marker}`);
+  if (!link) throw new Error(`${user}'s live queue does not list ${p.marker} (the page: ${queue.text.slice(0, 300).replace(/\s+/g, " ")}; the version as the server holds it: ${JSON.stringify((await w.adapter.inspect(p.itemId)).fields).slice(0, 400)})`);
   const version = await b.get(new URL(link.href, queue.url));
   expectLive(version, /\/approvals\//, `${user}'s version page`);
   const page = await b.submit(version, { action: /confirm/ });
@@ -121,9 +121,12 @@ export const declassQueueOf = async (b: Browser): Promise<Pg> => {
 /** The declassification page of the version whose title carries `marker`; undefined when the steward's queue does not offer it. */
 export async function declassPage(b: Browser, marker: string): Promise<{ queue: Pg; page: Pg } | undefined> {
   const queue = await declassQueueOf(b);
-  const link = queue.links().find((l) => l.text.includes(marker) || l.href.includes(marker));
-  if (!link) return undefined;
-  return { queue, page: await b.get(new URL(link.href, queue.url)) };
+  // The list names no title and no source (REQ-SEC-037): the request is found by opening each one and looking for the marker in the proposal it shows.
+  for (const link of queue.links().filter((l) => /\/declassifications\/[^/]+$/.test(l.href))) {
+    const page = await b.get(new URL(link.href, queue.url));
+    if (page.text.includes(marker)) return { queue, page };
+  }
+  return undefined;
 }
 export async function confirmDeclass(b: Browser, marker: string): Promise<Pg> {
   const v = await declassPage(b, marker);
@@ -194,7 +197,9 @@ export function cspViolations(csp: string, o: { redirectUri?: string } = {}): st
   if (!has("object-src", "'none'")) out.push("object-src 'none' is missing");
   if (!has("base-uri", "'none'")) out.push("base-uri 'none' is missing");
   const form = dirs.get("form-action") ?? [];
-  if (!form.includes("'self'") || form.some((v) => v !== "'self'" && v !== o.redirectUri)) out.push(`form-action is ${form.join(" ") || "missing"}`);
+  // The consent page may name the client's redirect URI in form-action so that the redirect after the POST is allowed: as the URI or as its origin (a CSP source).
+  const redirects = o.redirectUri === undefined ? [] : [o.redirectUri, new URL(o.redirectUri).origin];
+  if (!form.includes("'self'") || form.some((v) => v !== "'self'" && !redirects.includes(v))) out.push(`form-action is ${form.join(" ") || "missing"}`);
   if (!has("frame-ancestors", "'none'")) out.push("frame-ancestors 'none' is missing");
   return out;
 }

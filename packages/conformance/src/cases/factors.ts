@@ -42,6 +42,12 @@ export function factorCases(w: World): void {
   };
   const client = (): ReturnType<typeof w.client> => w.client("claude");
   /** The public origin the authenticator signs for (REQ-SEC-074 item 1), and the same origin on another port. */
+  /** Where two shapes first differ, with the text around it: the message of a comparison that fails. */
+  const differ = (x: string, y: string): string => {
+    let i = 0;
+    while (i < x.length && i < y.length && x[i] === y[i]) i++;
+    return `first difference at ${i}: "${x.slice(Math.max(0, i - 60), i + 140)}" against "${y.slice(Math.max(0, i - 60), i + 140)}"`;
+  };
   const pub = new URL(acc.origin);
   const pubPort = Number(pub.port || (pub.protocol === "https:" ? 443 : 80));
   const otherPort = `${pub.protocol}//${pub.hostname}:${pubPort + 1}`;
@@ -63,6 +69,8 @@ export function factorCases(w: World): void {
     it.skip("TC-AUTH-042 (d) passkey sign-in without a password", () => undefined);
     beforeAll(async () => {
       await w.ensure();
+      await a.resetTime(); // the earlier cases moved the clock forward for TOTP steps and waits: start from real time
+      w.forget();
       await fixtureSanity(w, "start");
     }, 240_000);
     afterAll(async () => {
@@ -81,6 +89,7 @@ export function factorCases(w: World): void {
      * to the client's redirect URI carries a code, and with `exchange` the token endpoint's status for it (REQ-SEC-017 items 1 and 2).
      */
     const oauthSignIn = async (user: string, o: { password?: string; factor?: "totp" | "recovery" | "none" | "typed"; code?: string; browser?: Browser; exchange?: boolean }): Promise<{ issued: boolean; tokenStatus?: number; page: Pg }> => {
+      await acc.settle(user); // a wait the server holds against the person (an earlier wrong password or code) is waited out before the flow starts
       const b = o.browser ?? acc.newBrowser();
       const cl = client();
       const { path, verifier } = a.authorizeUrl(cl);
@@ -113,7 +122,10 @@ export function factorCases(w: World): void {
     it("TC-AUTH-038 (a) time steps: t-1, t and t+1 are accepted, t-2 and t+2 are refused", async () => {
       // REQ-SEC-073
       for (const k of [-2, -1, 0, 1, 2]) {
-        const s = await acc.pageSession("carol");
+        const s = await acc.pageSession("carol").catch(async (e: unknown) => {
+          const g = await a.sql("item", "select kind, factor_failures, factor_wait_until, totp_disabled, totp_last_step, pw_failures, pw_wait_until, updated_at, now() from account_guard order by updated_at desc limit 4");
+          throw new Error(`${String(e)} // account_guard: ${g.replace(/\n/g, " ; ")} // limits ${JSON.stringify(await a.limits())}`);
+        });
         await pastSteps("carol", 3);
         await align();
         const pg = await acc.stepUpTotp(s.browser, "carol", { code: await acc.code("carol", { k, reuse: true }) });
@@ -309,7 +321,7 @@ export function factorCases(w: World): void {
       expect(wrongCode.issued, "nor with a wrong code").toBe(false);
       const wrongPw = await acc.signIn("carol", { password: "not-her-password-0000", factor: "none" });
       const wrongCodeSignIn = await acc.signIn("carol", { factor: "typed", code: "000000" });
-      expect(shape(wrongCodeSignIn.page), "the wrong code answers like a wrong password").toBe(shape(wrongPw.page));
+      expect(shape(wrongCodeSignIn.page), `the wrong code answers like a wrong password (${differ(shape(wrongCodeSignIn.page), shape(wrongPw.page))})`).toBe(shape(wrongPw.page));
       const wrongPwOauth = await oauthSignIn("carol", { password: "not-her-password-0000", factor: "none" });
       expect(wrongPwOauth.issued, "a wrong password through the flow issues no code").toBe(false);
       const ok = await oauthSignIn("carol", { exchange: true });
@@ -358,7 +370,7 @@ export function factorCases(w: World): void {
       const codes = acc.holder("carol").recoveryCodes ?? [];
       expect(codes, "the set carol received at fixture setup").toHaveLength(10);
       expect(new Set(codes).size).toBe(10);
-      for (const c of codes) expect(c).toMatch(/^[0-9A-HJKMNP-TV-Z]{16}$/);
+      for (const c of codes) expect(c, "four groups of four Crockford characters").toMatch(/^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$/);
       const enrolment = acc.holder("carol").enrolment;
       expect(enrolment, "the harness kept the page that showed the codes").toBeDefined();
       const shown = (enrolment as NonNullable<typeof enrolment>).enrolled.confirmPage;
@@ -387,24 +399,26 @@ export function factorCases(w: World): void {
       expect(shape(bad), "equal to a wrong password with no code").toBe(shape(base));
       // The control reuses the code the wrong-password attempt carried: it shows that attempt did not consume it.
       const control = await acc.signIn("frank", { factor: "recovery", code: usedCode });
-      expect(await acc.signedIn(control.browser), "control: the code was valid, so the password was the only thing wrong").toBe(true);
+      expect(await acc.recoveryLive(control.browser), `control: the code was valid, so the password was the only thing wrong (the answer: ${control.page.status} ${control.page.url.pathname}: ${control.page.text.replace(/\s+/g, " ").slice(0, 300)})`).toBe(true);
     });
 
     it("TC-AUTH-043 (d) a recovery code is single use, also for two sign-ins at the same moment", async () => {
       // REQ-SEC-077
       const code = acc.nextRecoveryCode("dave");
-      const prepared = await Promise.all([0, 1].map(async () => {
+      // The two password steps one after the other (the server holds an account off while another attempt on it is in flight); the two codes are posted together.
+      await acc.settle("dave");
+      const prepared: { b: Browser; codePage: Pg }[] = [];
+      for (let i = 0; i < 2; i++) {
         const b = acc.newBrowser();
         const form = await b.get("/signin");
-        const codePage = await b.submit(form, { field: "password" }, { username: "dave", password: pwOf("dave") });
-        return { b, codePage };
-      }));
+        prepared.push({ b, codePage: await b.submit(form, { field: "password" }, { username: "dave", password: pwOf("dave") }) });
+      }
       const posted = await Promise.all(prepared.map((x) => x.b.submit(x.codePage, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: code })));
-      void posted;
-      const sessions = await Promise.all(prepared.map((x) => acc.signedIn(x.b)));
+      for (const page of posted) acc.absorbRecoverySet("dave", page); // the one that won shows dave's new set; the old one is gone
+      const sessions = await Promise.all(prepared.map((x) => acc.recoveryLive(x.b)));
       expect(sessions.filter(Boolean).length, "at most one recovery session starts").toBeLessThanOrEqual(1);
       const control = await acc.signIn("dave", { factor: "recovery" });
-      expect(await acc.signedIn(control.browser), "control: another unused code starts a session").toBe(true);
+      expect(await acc.recoveryLive(control.browser), "control: another unused code starts a session").toBe(true);
     });
 
     it("TC-AUTH-040 (a) to (c), (i) passkey ceremony checks at step-up", async () => {
@@ -471,14 +485,18 @@ export function factorCases(w: World): void {
       expect(other.refused, "a challenge issued to another page session of frank's").toBe(true);
       // A sign-in challenge at step-up: the options come from frank's half-finished sign-in, which is then finished with a TOTP code in the same browser; the assertion
       // over the sign-in challenge is then posted there as a step-up. (The reverse, a step-up challenge at sign-in, can only be made across sessions: see below.)
+      await acc.settle("frank");
       const halfIn = acc.newBrowser();
       const signinPage = await halfIn.submit(await halfIn.get("/signin"), { field: "password" }, { username: "frank", password: pwOf("frank") });
       expect(signinPage.hasForm({ field: CONTRACT.codeField }), "frank's password step asks for a second factor").toBe(true);
       const signinOptions = await acc.ceremonyOptions(halfIn, "signin");
       expect(signinOptions.status, "the sign-in options are issued").toBe(200);
       const signinAssertion = acc.holder("frank").authenticator?.assert({ challenge: signinOptions.options.challenge, rpId: signinOptions.options.rpId, allowCredentials: signinOptions.options.allowCredentials }, {});
-      await halfIn.submit(signinPage, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: await acc.code("frank") });
-      expect(await acc.signedIn(halfIn), "frank's sign-in was finished with his code").toBe(true);
+      // Asking for the sign-in options issued a new anti-CSRF token; the code form is posted with the browser's current one.
+      const csrfName = Object.keys(signinPage.hidden()).find((n) => /csrf|token/i.test(n));
+      const currentCsrf = await acc.csrfOf(halfIn, "/signin");
+      const finished = await halfIn.submit(signinPage, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: await acc.code("frank"), ...(csrfName && currentCsrf ? { [csrfName]: currentCsrf } : {}) });
+      expect(await acc.signedIn(halfIn), `frank's sign-in was finished with his code (${finished.status} ${finished.url.pathname}: ${finished.text.replace(/\s+/g, " ").slice(0, 160)}; ${await a.guardState()})`).toBe(true);
       const crossUp = await halfIn.postJson(CONTRACT.webauthnVerify, { purpose: "stepup", response: signinAssertion }, (await halfIn.get("/stepup")).csrf());
       expect(crossUp.status >= 400, "a sign-in challenge at step-up").toBe(true);
       const half = await afterPassword("frank");
@@ -514,7 +532,7 @@ export function factorCases(w: World): void {
       const unknownHalf = await afterPassword("carol");
       const unknown = await acc.ceremony({ optionsBrowser: unknownHalf, as: "frank", optionsPurpose: "signin", bend: { unknownCredential: true, ignoreAllowCredentials: true } });
       expect(unknown.refused, "control: an unknown credential is refused").toBe(true);
-      const unknownNext = await unknownHalf.get("/signin");
+      const unknownNext = await unknownHalf.get("/signin/refused"); // where the server sends the browser after a refused passkey at sign-in
       for (const ignore of [false, true]) {
         const half = await afterPassword("carol");
         const r = await acc.ceremony({ optionsBrowser: half, as: "frank", optionsPurpose: "signin", bend: ignore ? { ignoreAllowCredentials: true } : {} });
@@ -522,12 +540,12 @@ export function factorCases(w: World): void {
         expect(await acc.signedIn(half), "no session for carol or frank").toBe(false);
         // An authenticator that declines to answer (the honoured list) sends nothing to compare: the response comparison applies where a verify was posted.
         if (r.status !== 0) {
-          expect(r.status, "the verify status equals the unknown credential's").toBe(unknown.status);
+          expect(r.status, `the verify status equals the unknown credential's (${r.text.slice(0, 80)}; ${await a.guardState()})`).toBe(unknown.status);
           expect(r.text.replace(/\s+/g, ""), "the verify response equals the unknown credential's").toBe(unknown.text.replace(/\s+/g, ""));
         }
-        const next = await half.get("/signin");
+        const next = await half.get("/signin/refused");
         expect(shape(next), "the page shown next equals the one after an unknown credential").toBe(shape(unknownNext));
-        expect(shape(next), "and the wrong-password page").toBe(shape(wrongPw.page));
+        expect(shape(next), `and the wrong-password page (${differ(shape(next), shape(wrongPw.page))})`).toBe(shape(wrongPw.page));
       }
     });
 
@@ -537,14 +555,15 @@ export function factorCases(w: World): void {
       await acc.stepUpTotp(s, "frank");
       const before = acc.holder("frank").authenticator?.credentials().map((c) => c.id) ?? [];
       // A conformant factors page carries no credential ID (TC-AUTH-045): the new passkey's removal form is the one that was not there before it was bound.
-      const key = (f: { action: string; fields: [string, string][] }): string => JSON.stringify([f.action, f.fields]);
-      const removals = async (): Promise<Map<string, ReturnType<Pg["forms"]>[number]>> => new Map((await s.get("/account/factors")).forms().filter((f) => /remove/.test(f.action) && /passkey/i.test(f.text)).map((f) => [key(f), f]));
+      const key = (f: { action: string }): string => f.action; // the action carries the factor's reference; the fields hold a token that changes with every page load
+      const removals = async (): Promise<Map<string, ReturnType<Pg["forms"]>[number]>> => new Map(acc.removalForms(await s.get("/account/factors"), "passkey").map((f) => [key(f), f]));
       const known = await removals();
-      expect((await acc.enrolPasskey(s, "frank")).status, "frank binds a second passkey").toBe(200);
+      // The authenticator refuses a registration that lists its own credential as excluded; a second passkey of his is a second credential made without that refusal.
+      expect((await acc.enrolPasskey(s, "frank", { ignoreExclude: true })).status, "frank binds a second passkey").toBe(200);
       const added = (acc.holder("frank").authenticator?.credentials().map((c) => c.id) ?? []).find((id) => !before.includes(id));
       expect(added, "the new credential").toBeDefined();
       const page = await s.get("/account/factors");
-      const fresh = page.forms().filter((f) => /remove/.test(f.action) && /passkey/i.test(f.text) && !known.has(key(f)));
+      const fresh = acc.removalForms(page, "passkey").filter((f) => !known.has(key(f)));
       expect(fresh.length, "exactly one removal form is new after the binding").toBe(1);
       await s.submitForm(page, fresh[0] as NonNullable<(typeof fresh)[0]>);
       // Control: his other passkey still steps up.

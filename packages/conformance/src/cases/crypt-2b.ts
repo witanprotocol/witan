@@ -5,7 +5,7 @@
 // `before_old_wrap_removal`, `sweep_after_read`; modes `error`, `exit`, `hold`). The harness realises "advance the clock past the grace" by ageing the wraps of the
 // data key (`wrapAgeSeconds`), then runs one sweep pass through `sweepOnce`. Each run proposes its own version, so no run depends on another's leftovers.
 // TC-CRYPT-033 (a) to (c) change `account_records` by storage access and need the table layout of the server branch: they are written after the merge (Task 17 step 3).
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser } from "../pages.js";
 import { confirmOnPage, propose, queueLists, rejectOnPage, stateOf, stepUpAccepted, versionPage, type Proposed } from "./approval-support.js";
 import { fixtureSanity, getItem, randomId } from "./leak.js";
@@ -65,6 +65,10 @@ export function crypt2bCases(w: World): void {
   };
 
   describe("TC-CRYPT-032 interrupted and concurrent transitions", () => {
+    // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
+    beforeEach(async () => {
+      await w.quiesceReads(600);
+    }, 120_000);
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");

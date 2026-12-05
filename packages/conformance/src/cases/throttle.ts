@@ -7,7 +7,7 @@
 // requests reach the server through a proxy the test deployment trusts and name the address in `X-Forwarded-For` (REQ-SEC-062 item 6; the right-most untrusted
 // entry is the source). Left for the merge with the server branch: (i) first half (no trusted proxy; it needs a deployment without one), (h) which is a known skip,
 // and the parts that need the admin page, the out-of-band channel, passkey sign-in or the email address, which stay `notBuilt` by their exact qualifiers.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Limits } from "../adapter.js";
 import { nextSource } from "../accounts.js";
 import { shape, uniq } from "./approval-support.js";
@@ -54,8 +54,17 @@ export function throttleCases(w: World): void {
     notBuilt("TC-AUTH-030 (c), (g) account comparison and audit", "the comparison of erin's account before and after the re-enable (authenticators, groups, no user created, no session issued), the notice and the audit entry need the account read seam of slice 3 and BP-27's audit interface");
     notBuilt("TC-AUTH-030 (h) run 3", "the third run needs the server's declared number of device-token failures, which the limits declaration does not carry yet");
     it.skip("TC-AUTH-030 (g) passkey path", () => undefined);
+    // These cases test the waits themselves: the driver must not wait them out between attempts.
+    beforeEach(() => {
+      w.adapter.accounts.waitsOut = false;
+    });
+    afterEach(() => {
+      w.adapter.accounts.waitsOut = true;
+    });
     beforeAll(async () => {
       await w.ensure();
+      await a.resetTime(); // the earlier cases moved the clock forward for TOTP steps and waits: start from real time
+      w.forget();
       lim = await a.limits();
       await fixtureSanity(w, "start");
     }, 240_000);

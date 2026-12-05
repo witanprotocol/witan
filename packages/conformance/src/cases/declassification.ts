@@ -213,13 +213,20 @@ export function declassificationCases(w: World): void {
       expect((await a.inspect(noteId)).sources.observed.map((s) => s.versionId), "(a) F1 is in N's source snapshot").toContain(w.id("F1"));
       // (b) a new version citing a fresh note N2 (its own run: (a) already proposed N).
       const marker2 = uniq("n2");
+      // alice reads F1 again, so that N2 is written within the window with F1 among its observed sources (the first read is older than W by now).
+      expect((await getItem(w, "alice", "claude", w.id("F1"))).isError, "(b) alice reads F1 again").toBe(false);
       const note2 = await w.call("alice", "claude", "brain_remember", { title: `Note ${marker2}`, content: `Private ${marker2}.` });
       expect(note2.isError, note2.text).toBe(false);
       const note2Id = (note2.structured as { item: { id: string } }).item.id;
+      expect((await a.inspect(note2Id)).sources.observed.map((s) => s.versionId), "(b) F1 is in N2's observed sources").toContain(w.id("F1"));
       const z6 = await propose(w, "alice", "org", { sources: [{ type: "item", item_id: note2Id }] });
       expect(await declassPage(await session("carol"), z6.marker), "(b) Z6 needs the declassification").toBeDefined();
       expect(await queueLists(await session("dave"), z6.marker), "(b) and is hidden from dave").toBe(false);
-      expect((await a.inspect(z6.itemId)).sources.chain.map((s) => s.versionId), "(b) F1 is in Z6's chain").toContain(w.id("F1"));
+      const z6Sources = (await a.inspect(z6.itemId)).sources;
+      const n2Sources = (await a.inspect(note2Id)).sources;
+      // The server's ruling of 2026-12-03: a writer's own private notes are expanded into observed sources of the new version, so F1 reaches Z6 through N2 as an observed source (its chain keeps shared ancestry only).
+      const reached = [...z6Sources.observed, ...z6Sources.chain].map((s) => s.versionId);
+      expect(reached, `(b) F1 is among Z6's sources (Z6's sources ${JSON.stringify(z6Sources)}; N2's sources ${JSON.stringify(n2Sources)}; F1 is ${w.id("F1")})`).toContain(w.id("F1"));
     });
 
     it("TC-LEAK-071 another writer's pending version as a source, and the reject run", async () => {
@@ -327,8 +334,16 @@ export function declassificationCases(w: World): void {
         const found = await w.callWith(token, "brain_search", { query: org2.marker }, {}, caps);
         expect(got.isError, got.text).toBe(false);
         expect(got.text, "ORG2 is returned").toContain(org2.marker);
-        for (const r of [got, found]) {
+        const pathOf = (v: unknown, needle: string, path = "$"): string | undefined => {
+          if (typeof v === "string") return v.includes(needle) ? path : undefined;
+          if (Array.isArray(v)) return v.map((x, i) => pathOf(x, needle, `${path}[${i}]`)).find((x) => x !== undefined);
+          if (v && typeof v === "object") return Object.entries(v).map(([k, x]) => pathOf(x, needle, `${path}.${k}`)).find((x) => x !== undefined);
+          return undefined;
+        };
+        for (const [name, r] of [["brain_get", got], ["brain_search", found]] as const) {
           expect(r.text, "no F1 ID").not.toContain(w.id("F1"));
+          const at = r.text.indexOf("CANARY-F1-");
+          expect(at, `${name} (negotiated extension: ${caps === ext}) holds no canary of F1: it is at ${pathOf(r.structured, "CANARY-F1-") ?? "(not in the structured result)"}; the text around it: ${at < 0 ? "" : r.text.slice(Math.max(0, at - 300), at + 120)}`).toBe(-1);
           expectNoCanary([r.text], ["F1"]);
           expect(r.text, "no placeholder or redaction marker").not.toMatch(/redacted|hidden source|\[source\]/i);
         }

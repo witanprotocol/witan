@@ -340,7 +340,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const cwd = fileURLToPath(new URL("..", import.meta.url));
   const { verdict, names } = await runGate({
     cwd,
-    vitestArgs: ["run", "--config", "vitest.run.config.ts", "--reporter=verbose"],
+    vitestArgs: ["run", "--config", "vitest.run.config.ts", "--reporter=verbose", ...(process.env["WITAN_CONFORMANCE_TESTS"] ? ["-t", process.env["WITAN_CONFORMANCE_TESTS"]] : [])], // WITAN_CONFORMANCE_TESTS narrows a diagnostic run to the cases whose name matches; the gate verdict is then meaningless
     expectedFile: join(cwd, "expected-failures.txt"),
     skipsFile: join(cwd, "known-skips.txt"),
     casesFile: join(cwd, "cases.txt"),

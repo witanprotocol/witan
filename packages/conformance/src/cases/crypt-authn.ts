@@ -6,7 +6,7 @@
 // bytes, hex in either case, base64, base64url without padding and base32 in either case with and without padding (`grep.ts`). Not built here (they need slice 3 or
 // BP-27): the audit log in TC-CRYPT-011's collection, and the admin reset step.
 import { createHash } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import { grep } from "../grep.js";
 import type { Browser } from "../pages.js";
 import { otpauthUris } from "../totp.js";
@@ -56,8 +56,14 @@ export function cryptAuthnCases(w: World): void {
   };
 
   describe("TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs", () => {
+    // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
+    beforeEach(async () => {
+      await w.quiesceReads(600);
+    }, 120_000);
     beforeAll(async () => {
       await w.ensure();
+      await a.resetTime(); // the earlier cases moved the clock forward for TOTP steps and waits: start from real time
+      w.forget();
       await fixtureSanity(w, "start");
     }, 240_000);
     afterEach(async () => {
@@ -100,7 +106,7 @@ export function cryptAuthnCases(w: World): void {
       const proposal = await propose(w, "alice", "S-fin", { content: `Session body ${uniq("sb")}.` });
       await confirmOnPage(await session("carol"), proposal.marker);
       const recovered = await acc.signIn(user, { factor: "recovery" });
-      expect(await acc.signedIn(recovered.browser), "recovers with a recovery code").toBe(true);
+      expect(await acc.recoveryLive(recovered.browser), "recovers with a recovery code").toBe(true);
       const tokens = [await w.token("alice", "claude"), await w.token("carol", "claude")];
       const logs = await a.logs(mark);
       const credentials = acc.holder(user).authenticator?.credentials() ?? [];
@@ -118,11 +124,14 @@ export function cryptAuthnCases(w: World): void {
       ];
       expect(grep(Buffer.from(logs.server), strings), "application log").toEqual([]);
       expect(grep(Buffer.from(logs.database), strings), "database log").toEqual([]);
+      // The audit log is part of the collection (REQ-CRYPT-070, 071): every record of the item store, as the export prints it.
+      const audit = await a.sql("item", "select coalesce(string_agg(row_to_json(t)::text, E'\\n' order by seq), '') from audit_records t");
+      expect(audit.length, "control: the audit log holds records").toBeGreaterThan(100);
+      expect(grep(Buffer.from(audit), strings), "audit log").toEqual([]);
       const whole = await a.logs("1970-01-01T00:00:00.000Z");
       expect(whole.server.length + whole.database.length, "control: the log reader returns the containers' logs").toBeGreaterThan(0);
     });
 
-    notBuilt("TC-CRYPT-011 audit log", "the audit log is part of TC-CRYPT-011's collection and needs BP-27's audit interface");
     notBuilt("TC-CRYPT-006 rewrap run (withdraw, supersede)", "the first run (brain_propose, brain_get, brain_withdraw, then the storage change and brain_supersede) needs brain_withdraw and brain_supersede, which are not built in 2b (planning question Q11)");
     notBuilt("TC-CRYPT-011 other tools", "the session's calls to brain_withdraw, brain_supersede and the other tools of the eight are not built in 2b; the propose and approval calls are in the second-factor session case");
 

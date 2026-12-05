@@ -6,7 +6,7 @@
 // REQ-SEC-027). Every case makes its own proposals under a unique title marker, so no case depends on another's leftovers, and restores what it
 // changes (a removed steward, a removed member, a disabled account, a blocked agent) in a `finally`.
 import { randomBytes } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser, Pg } from "../pages.js";
 import { canary } from "../fixture.js";
 import { fixtureSanity } from "./leak.js";
@@ -40,6 +40,10 @@ export function approvalCases(w: World): void {
     notBuilt("TC-POIS-045 (f)", "needs the TC-LEAK-072 setup (not built)");
     notBuilt("TC-POIS-049 history", "the history feature is off in 2b (planning question Q6)");
     notBuilt("TC-POIS-050 (c)", "the clause needs a second approval action (the list variant of brain_approve links) that is slice 3");
+    // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
+    beforeEach(async () => {
+      await w.quiesceReads(600);
+    }, 120_000);
     beforeAll(async () => {
       await w.ensure();
       await fixtureSanity(w, "start");
@@ -219,7 +223,8 @@ export function approvalCases(w: World): void {
         const tokens = [new URL(page.url).pathname.split("/").filter(Boolean).pop() as string, ...new URL(page.url).searchParams.values()].filter((t) => t.length >= 8);
         expect(tokens.length, "the page URL carries a reference").toBeGreaterThanOrEqual(1);
         const mine = (r: string): boolean => tokens.some((t) => r.includes(t));
-        const urls = [...new Set([page.url.pathname + page.url.search, ...[...queue.references(), ...page.references()].filter((r) => r.startsWith("/") && mine(r))])];
+        // Links only: the references include the forms' actions, which answer a POST and not a GET.
+        const urls = [...new Set([page.url.pathname + page.url.search, ...[...queue.references(), ...page.references()].filter((r) => r.startsWith("/") && mine(r) && !/\/(confirm|reject)(\?|$)/.test(r))])];
         expect(urls.length, "at least the page's own URL is tested").toBeGreaterThanOrEqual(1);
         const forms = page.forms().filter((x) => /confirm|reject/.test(x.action));
         expect(forms.some((f) => /confirm/.test(f.action)) && forms.some((f) => /reject/.test(f.action)), "both the confirm and the reject forms are found").toBe(true);
@@ -232,7 +237,8 @@ export function approvalCases(w: World): void {
             const control = await b.get(swapTokens(u, fakes));
             expect(shape(real, [...tokens, ...fakes]), `(a) ${person} opening ${u} sees what a random reference shows`).toBe(shape(control, [...tokens, ...fakes]));
             expect(real.html, `(a) ${person} sees no content of ${p.marker}`).not.toContain(p.marker);
-            expect(real.html).not.toContain(p.itemId);
+            // The version ID is the reference in the URL: the answer may echo the requested path (the framework's own not-found does), which tells nothing; the scrubbed shape above covers it.
+            if (!tokens.includes(p.itemId)) expect(real.html).not.toContain(p.itemId);
           }
           // (b) and (c): post the confirm and reject forms with carol's values, from the person's own page session and token.
           const own2 = await b.get("/approvals");
@@ -359,7 +365,7 @@ export function approvalCases(w: World): void {
         expect(item["title"], `${user}: reads the title`).toBe(p.title);
         expect(String(item["content"] ?? ""), `${user}: reads the content`).toContain(`Body ${p.marker}`);
         expect(item["status"], `${user}: published`).toBe("published");
-        expect(item["scope"], `${user}: in S-fin`).toBe(w.scope("S-fin"));
+        expect((item["scope"] as { id?: string }).id, `${user}: in S-fin`).toBe(w.scope("S-fin"));
         expect(item["version"] ?? item["version_number"], `${user}: version 1`).toBe(1);
         expect(item["trust_level"], `${user}: reviewed`).toBe("reviewed");
         expect(item, `${user}: no target scope`).not.toHaveProperty("target_scope");

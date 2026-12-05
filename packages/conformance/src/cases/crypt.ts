@@ -232,7 +232,8 @@ export function cryptCases(w: World): void {
       await w.adapter.fault({ target: "key_provider", mode: "error" });
       const first = await w.callWith(early, "brain_get", { item_id: w.id("F1") });
       expect(first.isError ? w.code(first) : "success", "the first call may succeed").toMatch(/^(success|unavailable)$/);
-      await w.adapter.setClock(new Date(Date.now() + 16 * 60_000));
+      const t0 = Math.max(Date.now(), w.adapter.serverNow().getTime());
+      await w.adapter.setClock(new Date(t0 + 16 * 60_000));
       const real = await w.callWith(long, "brain_get", { item_id: w.id("F1") });
       const random = await w.callWith(long, "brain_get", { item_id: randomId() });
       // `unavailable` is a tool error, or the HTTP 503 the server answers when it cannot check access before the tool runs (REQ-CRYPT-034).
@@ -244,7 +245,7 @@ export function cryptCases(w: World): void {
       expect(unavailable(s), `search after the bound (HTTP ${s.http}: ${s.text.slice(0, 200)})`).toBe(true);
       expectNoCanary([s.text], ["F1"]);
       await w.adapter.clearFaults();
-      await w.adapter.setClock(new Date(Date.now() + 32 * 60_000));
+      await w.adapter.setClock(new Date(t0 + 32 * 60_000));
       const back = await w.callWith((w.forget(), await w.token("carol", "claude")), "brain_get", { item_id: w.id("F1") });
       expect(back.isError, `after the provider returns and the next refresh, get F1 succeeds (${back.text})`).toBe(false);
     });
@@ -351,7 +352,7 @@ export function cryptCases(w: World): void {
       expect(inReadLog(before.physical as Buffer, files).some((d) => grepNear(d, bob, sa1)), "control: the read log relation files of the physical copy hold the entry before expiry").toBe(true);
       expect((await w.adapter.inspect(sa1)).stores.read_log_entries).toBeGreaterThan(0);
       expect((await w.adapter.inspect(itemIdOf(proposal))).sources.observed.map((s) => s.versionId), "before expiry the proposal's observed sources hold SA1").toContain(sa1);
-      await w.adapter.setClock(new Date(Date.now() + 9 * 3600_000 + 5 * 60_000));
+      await w.adapter.setClock(new Date(Math.max(Date.now(), w.adapter.serverNow().getTime()) + 9 * 3600_000 + 5 * 60_000));
       try {
         expect((await w.adapter.inspect(sa1)).stores.read_log_entries, "after expiry the inspection hook reports no entry").toBe(0);
         const after = await w.adapter.dumps({ physical: true });

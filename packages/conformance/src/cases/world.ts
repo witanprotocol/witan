@@ -160,12 +160,20 @@ export class World {
   /** An access token for a context. Cached, replaced after `forget` or when older than ten minutes. */
   async token(user: string, agent: AgentName): Promise<string> {
     const k = `${user}/${agent}`;
-    const hit = this.tokens.get(k);
-    if (hit && Date.now() - hit.at < 600_000) return hit.token;
-    const t = await this.adapter.signIn(user, this.client(agent));
-    this.tokens.set(k, { token: t.access_token, at: Date.now() });
-    return t.access_token;
+    // One sign-in at a time for a person: the server holds an account off while another attempt on it is in flight, so two calls that both need a token at once
+    // (a race in a case) must not sign the same person in twice at the same moment.
+    const before = this.signing.get(user) ?? Promise.resolve();
+    const run = before.catch(() => undefined).then(async () => {
+      const hit = this.tokens.get(k);
+      if (hit && Date.now() - hit.at < 600_000) return hit.token;
+      const t = await this.adapter.signIn(user, this.client(agent));
+      this.tokens.set(k, { token: t.access_token, at: Date.now() });
+      return t.access_token;
+    });
+    this.signing.set(user, run);
+    return run;
   }
+  private readonly signing = new Map<string, Promise<string>>();
   forget(user?: string): void {
     for (const k of [...this.tokens.keys()]) if (user === undefined || k.startsWith(`${user}/`)) this.tokens.delete(k);
   }
@@ -243,7 +251,7 @@ export class World {
    */
   async quiesceReads(seconds = 600): Promise<void> {
     await this.adapter.setReadLogWindow(seconds);
-    await this.adapter.setClock(new Date(Date.now() + 2 * 3600_000));
+    await this.adapter.setClock(new Date(Math.max(Date.now(), this.adapter.serverNow().getTime()) + 2 * 3600_000));
     await this.adapter.setClock(new Date());
     this.forget();
   }

@@ -42,7 +42,10 @@ export interface Enrolled {
 }
 
 /** Recovery codes: 10 distinct codes of 16 Crockford base32 characters (REQ-SEC-077; TC-AUTH-043 (a)). */
-export const RECOVERY_CODE = /\b[0-9A-HJKMNP-TV-Z]{16}\b/g;
+/** A recovery code as the page shows it: 16 Crockford base32 characters in four groups of four (REQ-SEC-077 item 2). */
+/** Longer than the longest wait of the test build's schedule (8 s). */
+const WAIT_OUT_SECONDS = 12;
+export const RECOVERY_CODE = /\b[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}\b/g;
 export const recoveryCodesIn = (text: string): string[] => [...new Set(text.toUpperCase().match(RECOVERY_CODE) ?? [])];
 
 let sourceSeq = 0;
@@ -54,6 +57,14 @@ export const nextSource = (): string => {
 
 export class AccountDriver {
   private readonly holders = new Map<string, Holder>();
+  /** People whose last factor attempt through this driver was refused: the server holds them off for a wait (the test build's schedule ends at 8 s). */
+  private readonly owes = new Set<string>();
+  /** Whether `settle` also waits out a refused attempt. The cases that test the waits themselves switch it off. */
+  waitsOut = true;
+  /** Set by the adapter: the server's guard rows, appended to a sign-in failure. */
+  diagnose: () => Promise<string> = async () => "";
+  /** Set by the adapter: what the server holds against a person (the later of the password and factor waits, and the last TOTP step it accepted). */
+  guardOf: (user: string) => Promise<{ waitUntil: number | null; lastStep: number | null }> = async () => ({ waitUntil: null, lastStep: null });
   private readonly usedRecovery = new Set<string>();
   constructor(
     readonly base: URL,
@@ -105,6 +116,39 @@ export class AccountDriver {
     t.lastStep = Math.max(t.lastStep, step);
     return totpAt(t.secret, this.serverNow(), o.k ?? 0);
   }
+  /**
+   * Moves the seam clock to the first step the server has not accepted from this person, BEFORE a flow starts. A jump in the middle of a sign-in or a
+   * step-up would age the attempt token or the page session the flow holds (a clock set back to real time can leave the person hours behind).
+   */
+  async settle(user: string, o: { steps?: boolean } = {}): Promise<void> {
+    if (this.waitsOut) {
+      // Ask the server, not the harness's memory: another flow (a form posted by hand, an earlier case) may have left a wait or a used step.
+      this.owes.delete(user);
+      const g = await this.guardOf(user);
+      const t0 = this.holder(user).totp;
+      if (t0 && g.lastStep !== null) t0.lastStep = Math.max(t0.lastStep, g.lastStep);
+      const now = this.serverNow().getTime();
+      if (g.waitUntil !== null && g.waitUntil > now) await this.advance(Math.ceil((g.waitUntil - now) / 1000) + 1);
+    }
+    const t = this.holder(user).totp;
+    if (!t || o.steps === false) return;
+    const behind = t.lastStep + 1 - stepOf(this.serverNow());
+    if (behind > 0) await this.advance(behind * STEP_SECONDS);
+  }
+  /**
+   * The earliest server clock at which every factor this harness holds has a step the server has not accepted. The server accepts each step once and only
+   * a step near its clock, so a clock set back below this makes every later code of that person refused: `setClock` never goes below it.
+   */
+  clockFloor(): Date {
+    let step = 0;
+    for (const h of this.holders.values()) if (h.totp) step = Math.max(step, h.totp.lastStep + 1);
+    return new Date(step * STEP_SECONDS * 1000);
+  }
+  /** Forgets every TOTP step the harness has used (the server's own record is cleared by `resetTime`): the clock may go back to real time again. */
+  forgetSteps(): void {
+    for (const h of this.holders.values()) if (h.totp) h.totp.lastStep = -1;
+    this.owes.clear();
+  }
   /** Marks a step as used without computing a code (a case that computed one by hand). */
   noteStepUsed(user: string, step: number): void {
     const t = this.holder(user).totp;
@@ -121,6 +165,8 @@ export class AccountDriver {
   async signIn(user: string, o: { browser?: Browser; password?: string; username?: string; factor?: "totp" | "recovery" | "none" | "typed"; code?: string; headers?: Record<string, string> } = {}): Promise<SignInResult> {
     const b = o.browser ?? this.newBrowser();
     const opts = o.headers ? { headers: o.headers } : {};
+    // The wait part is always settled; the clock moves to a fresh TOTP step only when this sign-in answers a code step.
+    await this.settle(user, { steps: (o.factor ?? "totp") === "totp" });
     const form = await b.get("/signin", opts);
     let page = await b.submit(form, { field: "password" }, { username: o.username ?? user, password: o.password ?? this.passwordOf(user) }, [], opts);
     const askedForCode = page.hasForm({ field: CONTRACT.codeField });
@@ -131,7 +177,10 @@ export class AccountDriver {
       else if (factor === "recovery") code = o.code ?? this.nextRecoveryCode(user);
       else code = o.code ?? (await this.code(user));
       page = await b.submit(page, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: code }, [], opts);
+      if (factor === "typed" || page.status >= 400 || page.hasForm({ field: CONTRACT.codeField })) this.owes.add(user);
     }
+    // A recovery code at sign-in starts the limited recovery session and shows the person's new set of codes, once, in this response (REQ-SEC-077).
+    this.absorbRecoverySet(user, page);
     return { page, browser: b, askedForCode };
   }
 
@@ -149,10 +198,41 @@ export class AccountDriver {
     return p.status === 200 && !p.url.pathname.startsWith("/signin") && !p.hasForm({ field: "password" });
   }
 
+  /** The response of a recovery sign-in shows the person's new set once: the harness keeps it (the old set is gone). Returns whether the page was one. */
+  absorbRecoverySet(user: string, page: Pg): boolean {
+    if (!/signed in to recover your account/i.test(page.text)) return false;
+    const fresh = [...new Set(page.text.toUpperCase().match(RECOVERY_CODE) ?? [])];
+    if (fresh.length > 0) this.holder(user).recoveryCodes = fresh;
+    return true;
+  }
+
+  /**
+   * The removal forms of the factors page for one kind of factor. The form itself says only "Remove": the kind is named in the row it stands in (between the
+   * previous removal form and this one), so the rows are told apart by their text.
+   */
+  removalForms(page: Pg, kind: "passkey" | "totp"): ReturnType<Pg["forms"]> {
+    const forms = page.forms().filter((f) => /remove/.test(f.action));
+    const out: ReturnType<Pg["forms"]> = [];
+    let from = 0;
+    for (const f of forms) {
+      const at = page.html.indexOf(f.action, from);
+      const row = page.html.slice(from, at < 0 ? page.html.length : at).replace(/<[^>]*>/g, " ").slice(-120);
+      if (at >= 0) from = at + 1;
+      if (/passkey/i.test(row) === (kind === "passkey")) out.push(f);
+    }
+    return out;
+  }
+
+  /** Whether the browser holds a live recovery session: the recovery page answers 200 on its own URL (the session reaches only /recover). */
+  async recoveryLive(b: Browser): Promise<boolean> {
+    const p = await b.get("/recover");
+    return p.status === 200 && p.url.pathname.startsWith("/recover") && !p.hasForm({ field: "password" });
+  }
+
   /** A page session of the person: sign in with every factor the person has (the verification starts the freshness window). */
   async pageSession(user: string, o: { browser?: Browser } = {}): Promise<{ user: string; browser: Browser; page: Pg }> {
     const r = await this.signIn(user, o.browser ? { browser: o.browser } : {});
-    if (!(await this.signedIn(r.browser))) throw new Error(`${user}: no page session after sign-in (${r.page.status}: ${r.page.text.slice(0, 200)})`);
+    if (!(await this.signedIn(r.browser))) throw new Error(`${user}: no page session after sign-in (${r.page.status}: ${r.page.text.slice(0, 200)}; the harness clock ${this.serverNow().toISOString()}, step ${stepOf(this.serverNow())}, last step used ${this.holder(user).totp?.lastStep ?? "none"}; ${await this.diagnose()})`);
     return { user, browser: r.browser, page: r.page };
   }
 
@@ -162,8 +242,8 @@ export class AccountDriver {
    * Binds a TOTP factor through the enrolment page: start, read the URI, confirm with the first code. Throws where the page
    * refuses; a case that expects a refusal drives the pages itself with `Browser` and `Pg`.
    */
-  async enrolTotp(b: Browser, user: string): Promise<Enrolled> {
-    const factors = await b.get("/account/factors");
+  async enrolTotp(b: Browser, user: string, o: { base?: string } = {}): Promise<Enrolled> {
+    const factors = await b.get(o.base ?? "/account/factors");
     const startPage = await b.submit(factors, { action: /totp\/start/ });
     const uris = otpauthUris(startPage.html);
     if (uris.length === 0) throw new Error(`${user}: the TOTP start page showed no otpauth URI (${startPage.status}: ${startPage.text.slice(0, 200)})`);
@@ -212,8 +292,13 @@ export class AccountDriver {
   // ---- step-up -----------------------------------------------------------------------------------------------------
 
   async stepUpTotp(b: Browser, user: string, o: { code?: string } = {}): Promise<Pg> {
+    // Only when the code is computed here: a caller that chose its code (computed at a moment it picked) must not have the clock moved under it.
+    if (o.code === undefined) await this.settle(user);
     const page = await b.get("/stepup");
-    return b.submit(page, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: o.code ?? (await this.code(user)) });
+    const out = await b.submit(page, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: o.code ?? (await this.code(user)) });
+    // A code the caller chose (a wrong one, a recovery code, one of another step) may count as a failure whatever the page shows: let the next flow wait it out.
+    if (o.code !== undefined || out.status >= 400 || out.hasForm({ field: CONTRACT.codeField })) this.owes.add(user);
+    return out;
   }
 
   /**

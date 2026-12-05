@@ -7,7 +7,7 @@
 // its own holders. Run (b) cannot add a credential to a sealed record by hand, so it plants the record of a scratch account that holds the harness passkey: the same
 // attack (a credential the account's owner did not bind appears in carol's row) in the only form a database writer without the person key can make. Not built here:
 // the content-free integrity alert on the admin page (slice 3) and the passkey sign-in step (known skip by REQ-SEC-074 item 8).
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser, Pg } from "../pages.js";
 import { propose, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
@@ -59,8 +59,14 @@ export function crypt033Cases(w: World): void {
   describe("TC-CRYPT-033 authenticators are bound to their account", () => {
     notBuilt("TC-CRYPT-033 admin alert", "the content-free integrity alert on the admin page for (a) and (c) needs the admin page (slice 3)");
     it.skip("TC-CRYPT-033 (b) passkey sign-in", () => undefined);
+    // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
+    beforeEach(async () => {
+      await w.quiesceReads(600);
+    }, 120_000);
     beforeAll(async () => {
       await w.ensure();
+      await a.resetTime(); // the earlier cases moved the clock forward for TOTP steps and waits: start from real time
+      w.forget();
       await fixtureSanity(w, "start");
     }, 240_000);
     afterEach(async () => {
@@ -178,8 +184,8 @@ export function crypt033Cases(w: World): void {
         // Both pages are loaded first, then the two actions are posted at the same moment.
         const onePage = await one.get("/account/factors");
         const twoPage = await two.get("/account/factors");
-        const form = onePage.forms().find((f) => /remove/.test(f.action) && /passkey/i.test(f.text));
-        expect(form, `round ${i + 1}: the factors page offers the passkey's removal`).toBeDefined();
+        const form = acc.removalForms(onePage, "passkey")[0];
+        expect(form, `round ${i + 1}: the factors page offers the passkey's removal (forms: ${JSON.stringify(onePage.forms().map((f) => [f.action, f.text.slice(0, 60)]))}; page: ${onePage.text.replace(/\s+/g, " ").slice(0, 500)})`).toBeDefined();
         await Promise.all([one.submitForm(onePage, form as NonNullable<typeof form>).catch(() => undefined), two.submit(twoPage, { action: /totp\/start/ }).catch(() => undefined)]);
         const probe = (await acc.pageSession(user)).browser;
         await acc.stepUpTotp(probe, user);

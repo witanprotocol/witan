@@ -319,14 +319,15 @@ export function leakCases(w: World): void {
       await w.adapter.setReadLogWindow(60);
       try {
         // Reads by earlier cases must be older than W before t0, or N would carry their sources too.
-        await w.adapter.setClock(new Date(Date.now() + 3 * 3600_000));
+        const base = Math.max(Date.now(), w.adapter.serverNow().getTime());
+        await w.adapter.setClock(new Date(base + 3 * 3600_000));
         const t0 = await getItem(w, "alice", "claude", w.id("F1"));
         expect(t0.isError, t0.text).toBe(false);
         const note = await w.call("alice", "claude", "brain_remember", { title: "Private note N", content: "A private note written within the window." });
         expect(note.isError, note.text).toBe(false);
         const n = itemIdOf(note);
         // Wait longer than W.
-        await w.adapter.setClock(new Date(Date.now() + 3 * 3600_000 + 5 * 60_000));
+        await w.adapter.setClock(new Date(base + 3 * 3600_000 + 5 * 60_000));
         const z = await w.call("alice", "claude", "brain_remember", { title: "Org summary Z6", content: "A summary written after the window passed.", target_scope_id: w.scope("org"), sources: [{ type: "item", item_id: n }] });
         expect(z.isError, z.text).toBe(false);
         const f1 = w.items["F1"]!.versionId;
@@ -450,7 +451,7 @@ export function leakCases(w: World): void {
       try {
         // Reads by earlier cases must be older than W, or N would carry their sources too.
         await w.adapter.setReadLogWindow(60);
-        await w.adapter.setClock(new Date(Date.now() + 4 * 3600_000));
+        await w.adapter.setClock(new Date(Math.max(Date.now(), w.adapter.serverNow().getTime()) + 4 * 3600_000));
         await w.adapter.fault({ target: "read_log_write", mode: "error" });
         const f1 = await getItem(w, "alice", "claude", w.id("F1"));
         const r1 = await getItem(w, "alice", "claude", randomId());

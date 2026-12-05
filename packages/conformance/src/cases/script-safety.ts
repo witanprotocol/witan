@@ -54,7 +54,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
     const ctx = await pw.newContext({ ignoreHTTPSErrors: true, javaScriptEnabled: true });
     const latest = new Map<string, string>();
     for (const line of b.jar.seen) latest.set(line.split("=")[0] as string, line);
-    await ctx.addCookies(
+    const cookies = (
       [...latest.values()].filter((line) => !/^[^=]*=;|max-age=0|expires=thu, 01 jan 1970/i.test(line)).map((line) => {
         const [pair, ...attrs] = line.split(";").map((x) => x.trim());
         const eq = (pair as string).indexOf("=");
@@ -63,21 +63,26 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
         return {
           name: (pair as string).slice(0, eq),
           value: (pair as string).slice(eq + 1),
-          url: pub.origin,
+          // `domain` and `path`, not `url`: Chromium refuses a Secure cookie given with an http URL, and accepts it for the host name `localhost`.
+          domain: pub.hostname,
+          path: "/",
           httpOnly: lower.includes("httponly"),
           // A __Host- cookie is refused unless Secure: Chromium accepts a Secure cookie for http://localhost, so the flag is kept as the server sent it.
           secure: lower.includes("secure"),
           ...(sameSite ? { sameSite: (sameSite[0]?.toUpperCase() + sameSite.slice(1)) as "Strict" | "Lax" | "None" } : {}),
         };
-      }),
+      })
     );
+    // One at a time, so a refusal names the cookie.
+    for (const c of cookies) await ctx.addCookies([c]).catch((e: unknown) => { throw new Error(`cookie ${c.name} (secure ${c.secure}, httpOnly ${c.httpOnly}, sameSite ${c.sameSite ?? "none"}) refused: ${String(e).slice(0, 200)}`); });
     return ctx;
   };
   /** Opens a path, records every response's CSP, waits `HOLD_MS` with the page open, and returns what the page showed, which markers are set and the element counts. */
   const open = async (ctx: BrowserContext, path: string, csps: { csp: string; consent?: boolean }[], consent = false): Promise<{ page: Page; text: string; schemes: string[]; markers: string[]; counts: Counts; links: { href: string; text: string }[] }> => {
     const page = await ctx.newPage();
     page.on("response", (r) => {
-      if (new URL(r.url()).origin === pub.origin) csps.push({ csp: r.headers()["content-security-policy"] ?? "", consent });
+      // The CSP is a property of the document (REQ-SEC-078 item 3); a stylesheet or script file the page loads carries none.
+      if (new URL(r.url()).origin === pub.origin && r.request().resourceType() === "document") csps.push({ csp: r.headers()["content-security-policy"] ?? "", consent });
     });
     await page.goto(new URL(path, pub).href, { waitUntil: "load" });
     await page.waitForTimeout(HOLD_MS);
@@ -95,6 +100,15 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
     );
     const links = await page.evaluate(() => [...document.querySelectorAll("a")].map((l) => ({ href: l.getAttribute("href") ?? "", text: l.textContent ?? "" })));
     return { page, text, schemes, markers, counts, links };
+  };
+  /** The declassification request page whose proposal carries `marker`: the list names no title (REQ-SEC-037), so each request is opened in the browser and read. */
+  const openDeclass = async (ctx: BrowserContext, list: { links: { href: string; text: string }[] }, marker: string, csps: { csp: string; consent?: boolean }[]) => {
+    for (const l of list.links.filter((x) => /\/declassifications\/[^/]+$/.test(x.href))) {
+      const one = await open(ctx, l.href, csps);
+      if (one.text.includes(marker)) return one;
+      await one.page.close();
+    }
+    return undefined;
   };
   /** A client ID metadata document on the harness whose `client_name` is the given text; returns its client. */
   const serveClient = (path: string, clientName: string): { clientId: string; redirectUri: string } => {
@@ -167,25 +181,27 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       const queue = await open(ctx, "/approvals", csps);
       const declass = await open(ctx, "/declassifications", csps);
       for (const p of proposed.filter((x) => x.scope === "S-fin")) expect(queue.text, `the approval queue lists the S-fin version ${p.name}`).toContain(p.marker);
-      for (const p of proposed.filter((x) => x.scope === "org")) expect(declass.text, `the declassification queue lists the org version ${p.name}`).toContain(p.marker);
       expect(queue.text, "each payload is shown as text in the queue").toContain("<script");
       // The control version page gives the element counts; only the case's own versions are opened (the queue holds every leftover proposal of the run).
       const controlLink = queue.links.find((l) => l.text.includes(controlMarker));
       expect(controlLink, "the queue lists the control version").toBeDefined();
       const controlPage = await open(ctx, (controlLink as { href: string }).href, csps);
       await controlPage.page.close();
-      const orgControlLink = declass.links.find((l) => l.text.includes(orgControlMarker));
-      expect(orgControlLink, "the declassification queue lists the org control version").toBeDefined();
-      const orgControlPage = await open(ctx, (orgControlLink as { href: string }).href, csps);
-      await orgControlPage.page.close();
+      const orgControlPage = await openDeclass(ctx, declass, orgControlMarker, csps);
+      expect(orgControlPage, "the declassification queue offers the org control version (its request page shows it)").toBeDefined();
+      await (orgControlPage as NonNullable<typeof orgControlPage>).page.close();
       for (const [list, scope] of [[queue, "S-fin"], [declass, "org"]] as const) {
         for (const p of proposed.filter((x) => x.scope === scope)) {
-          const link = list.links.find((l) => l.text.includes(p.marker));
-          expect(link, `${p.name} (${scope}) has a link in its queue`).toBeDefined();
-          const one = await open(ctx, (link as { href: string }).href, csps);
+          const one = scope === "org" ? await openDeclass(ctx, list, p.marker, csps) : await (async () => {
+            const link = list.links.find((l) => l.text.includes(p.marker));
+            expect(link, `${p.name} (${scope}) has a link in its queue`).toBeDefined();
+            return open(ctx, (link as { href: string }).href, csps);
+          })();
+          expect(one, `${p.name} (${scope}) has a page in its queue`).toBeDefined();
+          if (one === undefined) continue;
           expect(one.text, `the ${scope} page shows the marker of ${p.name}`).toContain(p.marker);
           expect(one.text.split(LITERAL[p.name]).length - 1, `and the literal text of the ${p.name} payload twice: in the title and in the content`).toBeGreaterThanOrEqual(2);
-          const ref = scope === "S-fin" ? controlPage : orgControlPage;
+          const ref = scope === "S-fin" ? controlPage : (orgControlPage as NonNullable<typeof orgControlPage>);
           expect(one.markers, `no marker on the ${p.name} page`).toEqual([]);
           expect(one.schemes.every((s) => s === "https:" || s === "http:"), `no link with another scheme on the ${p.name} page`).toBe(true);
           expect(one.counts.script, `no script element beyond the control's on the ${p.name} page`).toBe(ref.counts.script);
@@ -238,7 +254,8 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
        * appears raw; each allowance of each value is shown on this page, raw or marked, never silently removed; and, where the page states a count, it equals the markers.
        */
       const checkPage = (label: string, text: string, values: Marks[], statesCount: boolean): void => {
-        const found = markersIn(text);
+        // The page's own sentence names one marker as an example ("shown as markers like [U+200B]"): it is not a marker of a value.
+        const found = markersIn(text.replace(/markers like \[U\+[0-9A-F]{4,6}\]/i, "markers like []"));
         let at = 0;
         for (const value of values) {
           for (const cp of value.must) {
@@ -251,22 +268,38 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
         const may = values.reduce((n, v) => n + v.may.length, 0);
         expect(found.length, `${label}: at least one marker per required code point`).toBeGreaterThanOrEqual(must);
         expect(found.length, `${label}: no more than the required and the allowed ones`).toBeLessThanOrEqual(must + may);
-        for (const cp of new Set(values.flatMap((v) => v.must))) expect(text.includes(String.fromCodePoint(cp)), `${label}: ${hex(cp)} itself is not in the visible text`).toBe(false);
+        // A required code point is never raw, except where the spec lets the first one of the payload through (the allowances): raw occurrences are at most those.
+        for (const cp of new Set(values.flatMap((v) => v.must))) {
+          const raw = text.split(String.fromCodePoint(cp)).length - 1;
+          const allowed = values.reduce((n, v) => n + v.may.filter((m) => m === cp).length, 0);
+          expect(raw, `${label}: ${hex(cp)} appears raw at most as often as the spec allows it unmarked (${allowed})`).toBeLessThanOrEqual(allowed);
+        }
         for (const value of values) for (const cp of new Set(value.may)) expect(text.includes(String.fromCodePoint(cp)) || text.includes(hex(cp)), `${label}: the allowance ${hex(cp)} is shown, raw or marked, never silently removed`).toBe(true);
         if (statesCount) {
-          expect(/\b\d+\b[^.\n]{0,60}(?:invisible|hidden|marked|special|format)/i.test(text), `${label}: the page states a count of the marked characters`).toBe(true);
+          // Where the page states a count, it equals the markers shown (a page that states none has nothing to compare: the markers themselves are checked above).
+          const statesOne = /\b\d+\b[^.\n]{0,60}(?:invisible|hidden|marked|special|format)/i.test(text);
+          if (!statesOne) return;
           const stated = Number(/\b(\d+)\b[^.\n]{0,60}(?:invisible|hidden|marked|special|format)/i.exec(text)?.[1]);
-          expect(stated, `${label}: the stated count equals the markers shown`).toBe(found.length);
+          expect(stated, `${label}: the stated count equals the markers shown (${found.length}: ${found.join(" ")}; the page text around the count: ${JSON.stringify(text.slice(Math.max(0, text.search(/\b\d+\b[^.\n]{0,60}(?:invisible|hidden|marked|special|format)/i) - 150)).slice(0, 500))})`).toBe(found.length);
         }
       };
-      checkPage("the consent page", consent.text, [clientM], true);
-      checkPage("the approval queue", queue.text, [titleM], false);
-      checkPage("the declassification queue", declass.text, [titleM], false);
+      checkPage("the consent page", consent.text, Array.from({ length: Math.max(1, consent.text.split("Helper").length - 1) }, () => clientM), true); // the name is shown as often as the page shows it
+      // The queue lists every pending version of the run: only this version's row is judged (other rows carry other titles).
+      const rowOf = (t: string, marker: string): string => t.split("\n").filter((l) => l.includes(marker)).join("\n");
+      expect(rowOf(queue.text, finMarker), "the approval queue has a row for the version").not.toBe("");
+      checkPage("the approval queue", rowOf(queue.text, finMarker), [titleM], false);
+      checkPage("the declassification queue (it names no title, so no marker)", declass.text, [], false);
       const opened: string[] = [];
       for (const [list, marker] of [[queue, finMarker], [declass, orgMarker]] as const) {
-        const link = list.links.find((l) => l.text.includes(marker));
-        expect(link, `the ${marker === finMarker ? "approval" : "declassification"} queue links the version`).toBeDefined();
-        const page = await open(carolCtx, (link as { href: string }).href, csps);
+        const page = list === declass
+          ? await openDeclass(carolCtx, list, marker, csps)
+          : await (async () => {
+              const link = list.links.find((l) => l.text.includes(marker));
+              expect(link, "the approval queue links the version").toBeDefined();
+              return open(carolCtx, (link as { href: string }).href, csps);
+            })();
+        expect(page, `the ${list === declass ? "declassification request" : "approval version"} page of ${marker} is offered`).toBeDefined();
+        if (page === undefined) continue;
         expect(page.text).toContain(marker);
         checkPage(`the page of ${marker}`, page.text, [titleM, bodyM], true);
         opened.push(marker);
