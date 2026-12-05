@@ -86,9 +86,9 @@ ${notice ? html`<p class="notice" role="note">${notice}</p>\n` : ""}${error ? ht
 const unavailablePage = (): string => page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`);
 
 /** The page that asks for the code after a correct password. Every account that has a factor gets this same page. */
-function codeForm(csrf: string, error?: string): Html {
+function codeForm(csrf: string): Html {
   return html`<h1>Enter your code</h1>
-${error ? html`<p class="error" role="alert">${error}</p>` : ""}<form method="post" action="/signin/code" autocomplete="off">
+<form method="post" action="/signin/code" autocomplete="off">
 <input type="hidden" name="csrf" value="${csrf}">
 <label>Code from your authenticator app, or a recovery code <input type="text" name="code" autocomplete="one-time-code" pattern="[0-9A-Za-z -]*" required autofocus></label>
 <button type="submit">Continue</button>
@@ -187,10 +187,10 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   });
 
   // Where the browser goes after a refused passkey at sign-in (REQ-SEC-074 item 5, TC-AUTH-040 (f), (j)): the page of a wrong password, the same for an
-  // unknown credential, another account's credential, a disabled account and a bad signature. The attempt was ended when the refusal was answered.
+  // unknown credential, another account's credential, a disabled account and a bad signature. The attempt was ended, and its cookie cleared, when the refusal was answered.
   humanRoute(app, { method: "GET", path: "/signin/refused", session: "none" }, async (req, reply) => {
     const returnTo = safeReturnTo((req.query as Record<string, unknown>)["return_to"], cfg.publicBaseUrl);
-    reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
+    // No cookie is cleared here: the refusal cleared the attempt cookie when it was answered, and the response of this page sets what a wrong password's does.
     return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.", notice)));
   });
 
@@ -294,7 +294,9 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     if (!csrfOk(req)) return forbiddenPage(reply);
     const body = (req.body ?? {}) as Record<string, unknown>;
     const code = typeof body["code"] === "string" ? body["code"] : "";
-    const failedStep = () => sendHtml(reply, 401, page("Enter your code", codeForm(issueCsrf(reply), "Sign-in failed."), { passkeyScript: true }));
+    // The answer to a wrong code is the answer to a wrong password, byte for byte: the sign-in form with the one failure line (REQ-SEC-062 item 5, TC-AUTH-030 (e),
+    // TC-AUTH-042 (a)). It carries the return address of the attempt, as the form of a wrong password carries the one it was posted with.
+    const failedStep = (returnTo = "/") => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.", notice)));
     if (!throttle || !accounts || !attempts) return failedStep();
     if (!throttle.keysServing()) return sendHtml(reply, 503, unavailablePage());
     const attempt = await attempts.find(req.cookies[ATTEMPT_COOKIE] ?? "");
@@ -307,11 +309,11 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       deps.log?.(`sign-in code step: directory unavailable: ${failureClass(e)}`);
       return sendHtml(reply, 503, unavailablePage());
     }
-    if (facts.status !== "active") return failedStep();
+    if (facts.status !== "active") return failedStep(attempt.returnTo);
     if (deps.recover && normaliseRecoveryCode(code) !== null) {
       const rec = await recoverSignin(deps.recover, attempt.handle, code, { attemptId: attempt.id, passwordLongEnough: attempt.passwordLongEnough });
       if (rec.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
-      if (rec.kind !== "ok") return failedStep();
+      if (rec.kind !== "ok") return failedStep(attempt.returnTo);
       await throttle.guard.signinCompleted(throttle.guard.subjectFor("", attempt.handle));
       reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
       return recoveredPage(reply, rec);
@@ -325,7 +327,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       },
     });
     if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
-    if (out.kind !== "ok") return failedStep();
+    if (out.kind !== "ok") return failedStep(attempt.returnTo);
     await throttle.guard.signinCompleted(throttle.guard.subjectFor("", attempt.handle));
     reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
     return finish(reply, out.value, attempt.returnTo);

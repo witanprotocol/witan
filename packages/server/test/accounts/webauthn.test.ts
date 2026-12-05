@@ -128,6 +128,9 @@ describe("passkeys", () => {
     const wrong = await w.browser().signin(name, "not-the-password");
     expect(next.statusCode).toBe(wrong.statusCode);
     expect(noToken(next.body)).toBe(noToken(wrong.body));
+    // And the cookies it sets: the same as a wrong password's, no more (the attempt cookie was cleared by the refusal itself, not again here).
+    expect(next.cookies.map((c) => c.name)).toEqual(wrong.cookies.map((c) => c.name));
+    expect({ ...next.headers, "set-cookie": 0, date: 0, "content-length": 0 }).toEqual({ ...wrong.headers, "set-cookie": 0, date: 0, "content-length": 0 });
     // The attempt is over: a right assertion after it is refused the same way, and the code page is not reachable again without the password.
     const again = await b.json("/webauthn/options", { purpose: "signin" });
     expect(again.statusCode).toBe(401);

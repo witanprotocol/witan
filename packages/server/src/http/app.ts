@@ -25,6 +25,7 @@ import { Notices } from "../accounts/notices.js";
 import { trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { registerAssets } from "../web/assets.js";
+import { notFoundPage } from "../web/layout.js";
 import { registerApprovals } from "../web/approval.js";
 import { registerDeclassifications } from "../web/declassify.js";
 import { isPrivilegedAccount } from "../accounts/hold.js";
@@ -94,6 +95,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       log(`request ${req.method} ${route ?? "unmatched"} ${String(reply.statusCode)} ${String(ms)}ms`);
     });
   }
+  // A request that matches no route: the page of every other 404, with the same security headers, and nothing of the request (the framework's own answer
+  // names the path it was asked for).
+  app.setNotFoundHandler((_req, reply) => notFoundPage(reply));
   app.setErrorHandler((err, _req, reply) => {
     // The class of failure only: never the error's message, which can carry a statement, a value or a path.
     deps.log?.(`request failed: ${isDbUnavailable(err) ? "database unavailable" : err instanceof KeyServiceUnavailable ? "key service unavailable" : "unexpected error"}`);

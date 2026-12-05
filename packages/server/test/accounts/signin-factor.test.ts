@@ -95,6 +95,29 @@ describe("sign-in with a TOTP factor", () => {
     expect(shape(wrongPw)).toEqual(shape(wrongCode));
   });
 
+  // TC-AUTH-042 (a), TC-AUTH-030 (e): status, body, headers and cookies set are the same, whichever step was refused.
+  const wire = (r: { statusCode: number; body: string; headers: Record<string, unknown>; cookies: Array<{ name: string; value: string }> }) => ({
+    status: r.statusCode,
+    body: r.body.replace(/value="[^"]+"/g, 'value="X"'),
+    cookies: r.cookies.map((c) => `${c.name}=${c.value === "" ? "" : "#"}`),
+    headers: Object.fromEntries(Object.entries(r.headers).filter(([k]) => !["date", "set-cookie", "content-length"].includes(k))),
+  });
+
+  it("a wrong code at the second step answers exactly like a wrong password: status, body, headers and cookies set (TC-AUTH-042 a)", async () => {
+    const name = uniq("same");
+    const h = await w.mkUser(name);
+    await w.bindTotp(h);
+    await w.boot({ throttle: NO_WAIT });
+    const wrongPw = await w.browser().signin(name, "not the password", { return_to: "/somewhere" });
+    const b = w.browser();
+    await b.signin(name, PASSWORD, { return_to: "/somewhere" });
+    const wrongCode = await b.req("POST", "/signin/code", { code: "000000" });
+    expect(wire(wrongCode)).toEqual(wire(wrongPw));
+    // Nor does the answer say that the password was right: the page is the form for the name and the password.
+    expect(wrongCode.body).toContain('action="/signin"');
+    expect(wrongCode.body).not.toContain('name="code"');
+  });
+
   it("a wrong code puts a wait on the factor counter: the right code during the wait is refused unchecked, and works after it", async () => {
     const name = uniq("wait");
     const h = await w.mkUser(name);
