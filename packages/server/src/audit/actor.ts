@@ -17,7 +17,7 @@ export type SessionKind = "mcp" | "page" | "recovery" | "none";
 export interface AuditActor {
   readonly [auditActorBrand]: true;
   readonly kind: ActorKind;
-  /** The person handle, the operating system user (per OI-34), an opaque staff ID, or empty for `system`. */
+  /** The person handle, an opaque staff ID, or empty for `system` and, under the OI-34 ruling B, for a local operator. */
   readonly actor: string;
   /** The client ID when the action came through an MCP access token. */
   readonly agent: string;
@@ -54,12 +54,12 @@ export function systemActor(): AuditActor {
   return make({ kind: "system", actor: "", agent: "", session: "none", localShape: "nonempty" });
 }
 
-// ---- OI-34: the `actor` of a local operator (spec/open-issues.md). Open: planned so either answer is a one-line change. ----
+// ---- OI-34: the `actor` of a local operator (spec/open-issues.md). Ruled B by the owner: the actor is empty. A and C stay so a change of ruling is one line. ----
 
 /** A: the operating system user name (the text as it stands). B: empty. C: the fixed text `host`. */
 export type Oi34Mode = "A" | "B" | "C";
 /** The ruling in force. Set from here in the release entry point and from the test configuration in tests; no setter, no NODE_ENV switch. */
-export const OI34: Oi34Mode = "A";
+export const OI34: Oi34Mode = "B";
 
 export class LocalOperatorUnavailable extends Error {
   constructor() {

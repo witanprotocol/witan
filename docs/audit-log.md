@@ -45,7 +45,7 @@ The commands are run as `node dist/cli/setup.js`, `node dist/cli/audit.js` and `
 
 All of them run with the owner credentials (`DATABASE_URL`, `WITAN_KEYRING_DATABASE_URL`) and the key file. They need no running server and never connect as the serving role, so they still work after you revoke its login during an incident.
 
-**The actor of a command run on the host.** A record of `witan restore` (and of any later command that writes a record) names its actor as `local_operator` and, in this build, the operating system user that ran it (open item OI-34, value A). It is read from the system's user database, never from an environment variable such as `USER` or `SUDO_USER`, so it says who the operating system says ran the command, which is not proof of a person. If the system cannot name the user the command refuses and writes nothing. When OI-34 is ruled the value changes in one place and this paragraph with it.
+**The actor of a command run on the host.** A record of `witan restore`, of first-run setup's `account.create` (and of any later command that writes a record) has the actor kind `local_operator` and an empty `actor` (open item OI-34, ruled B by the owner). It names no operating system user: the system's user name is not proof of a person, and the command never reads it. Who ran the command is found outside the log (the host's own login and shell records). If the ruling changes, the value changes in one place (`OI34` in `src/audit/actor.ts`) and this paragraph with it.
 
 Exit statuses of `witan audit`: 0 done or intact, 1 refused or failed, 2 the chain is broken, 3 verification could not run (the key service is not serving: the key file is missing or does not belong to this brain), 64 wrong arguments.
 

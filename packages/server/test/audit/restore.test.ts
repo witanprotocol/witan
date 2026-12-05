@@ -123,6 +123,7 @@ describe("witan restore (REQ-AUD-063, 062, 032, 043; REQ-CRYPT-062; REQ-SEC-071 
       const [rec] = await restoreRecords();
       expect(rec?.seq).toBe(4);
       expect(rec?.actor_kind).toBe("local_operator");
+      expect(rec?.actor, "OI-34 B: the record names no operating system user").toBe("");
       expect(rec?.attrs).toEqual({ backup_time: BACKUP });
       expect(rec?.counts).toEqual({ restored_head_seq: 3, floor_seq_before: 4 });
       expect(await floorSeq()).toBe(4);
@@ -406,25 +407,6 @@ describe("witan restore (REQ-AUD-063, 062, 032, 043; REQ-CRYPT-062; REQ-SEC-071 
       expect(r.code).toBeLessThanOrEqual(EXIT.broken);
       expect(second?.code).toBe(EXIT.failed);
       expect(second?.err).toMatch(/server is running|serving lock/i);
-    });
-
-    it("an operating system user the system cannot name refuses before anything changes (Kai N2)", async () => {
-      const before = await nothingChanged();
-      const out: string[] = [];
-      const err: string[] = [];
-      const code = await runRestoreCli(["--backup-time", BACKUP], {
-        cfg: k.db.cfg,
-        clock: k.clock,
-        out: (m) => out.push(m),
-        err: (m) => err.push(m),
-        userInfo: () => {
-          throw new Error("no passwd entry");
-        },
-        hooks: { servingSessions: async () => 0 },
-      });
-      expect(code).toBe(EXIT.failed);
-      expect(err.join("\n")).toMatch(/cannot be named/);
-      expect(await nothingChanged()).toEqual(before);
     });
 
     it("a restored log written under a later epoch than the keyring holds refuses before the pause starts", async () => {

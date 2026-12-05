@@ -79,7 +79,7 @@ describe("first-run setup of the audit log (REQ-AUD-025)", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ action: "audit.start", actor_kind: "system", actor: "", agent: "", refs: [], attrs: {}, counts: {}, epoch: 1 });
     expect(Number(rows[0]?.seq)).toBe(1);
-    expect(rows[1]).toMatchObject({ action: "account.create", actor_kind: "local_operator", agent: "", refs: [["person", handle, "subject"]], attrs: { role: "admin" }, counts: {}, epoch: 1 });
+    expect(rows[1]).toMatchObject({ action: "account.create", actor_kind: "local_operator", actor: "", agent: "", refs: [["person", handle, "subject"]], attrs: { role: "admin" }, counts: {}, epoch: 1 });
     expect(Number(rows[1]?.seq)).toBe(2);
     const keys = (await ownerAuditKeys(r.db.cfg, r.clock, { log: quiet }))!;
     expect(rowMacValid(keys.macKey, rows[0] as AuditRow, GENESIS)).toBe(true);
