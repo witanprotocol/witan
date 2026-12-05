@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The audit log cases (spec/audit-log.md TC-AUD-001 to 007; spec/security/crypto/conformance-cases.md TC-CRYPT-013), written from the spec through the
+// server's command line (`witan audit ...`, `witan restore`), the test build's routes and the raw store, on deployment D8 (src/run-d8.ts). Each run that
+// changes storage starts from the same snapshot of the intact log ("a copy of the intact log"), changes it with the server stopped, starts the server
+// and verifies. The one audited action this build has (`setting.observation_window`, a window raise of one second by an admin) is made through the
+// test build's route; every case for an action the build does not have is declared with `notBuilt` and the slice that builds it.
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { DEFAULT_CLIENT, type AuditHead, type AuditRecordOut, type AuditVerify, type ServerAdapter } from "../adapter.js";
+import { canary, FIXTURE_DIRECTORY } from "../fixture.js";
+import { grep } from "../grep.js";
+import { notBuilt } from "./support.js";
+import type { World } from "./world.js";
+
+const ADMIN = "dave";
+const K = 6; // the record changed in the middle of the log
+
+/** The columns of a record, so a copy of one record can be written under another `seq`. */
+const COLS = "org_id, epoch, time_text, action_id, actor_kind, actor, agent, action, refs, attrs, counts, trace_id, detail, mac";
+
+const flipped = (mac: string): string => `${mac[0] === "0" ? "1" : "0"}${mac.slice(1)}`;
+
+export function auditCases(a: ServerAdapter, w: World): void {
+  let H: AuditHead;
+
+  const sqlItem = (t: string): Promise<string> => a.sql("item", t);
+  const sqlKeyring = (t: string): Promise<string> => a.sql("keyring", t);
+  const count = async (): Promise<number> => Number((await sqlItem("select count(*) from audit_records")).trim());
+  const floorSeq = async (): Promise<string> => (await sqlKeyring("select coalesce(max(seq)::text, 'none') from audit_chain_floor")).trim();
+  const windowNow = async (): Promise<string> => (await sqlItem("select window_seconds from read_log_state")).trim();
+  const actionsDone = async (n: number): Promise<void> => {
+    for (let i = 0; i < n; i++) {
+      const r = await a.performAuditedAction(ADMIN);
+      expect(r.status, `an audited action by ${ADMIN}: ${JSON.stringify(r.body)}`).toBe(200);
+    }
+  };
+  const asHead = (h: AuditHead | AuditVerify): AuditHead => {
+    expect("result" in h, `the log is intact (${JSON.stringify(h)})`).toBe(false);
+    return h as AuditHead;
+  };
+  const verifyIntact = async (heads: AuditHead[] = []): Promise<AuditVerify> => {
+    const v = await a.auditVerify({ expectHeads: heads });
+    expect(v.result, JSON.stringify(v)).toBe("intact");
+    expect(v.exitCode).toBe(0);
+    return v;
+  };
+  const expectBroken = (v: AuditVerify, reason: string, seq: number): void => {
+    expect(v.result, JSON.stringify(v)).toBe("broken");
+    expect(v.first_failure, JSON.stringify(v)).toEqual({ seq, reason });
+    expect(v.exitCode).not.toBe(0);
+  };
+  const started = async (r: ReturnType<ServerAdapter["startServer"]>): Promise<void> => {
+    const res = await r;
+    expect(res.listening, `the server started: ${res.output.slice(-400)}`).toBe(true);
+  };
+  /** Starts from a copy of the intact log, changes storage with the server stopped, starts the server. */
+  const tampered = async (changes: ["item" | "keyring", string][]): Promise<void> => {
+    await a.resetTo("intact");
+    for (const [db, text] of changes) await a.sql(db, text);
+    await started(a.startServer());
+  };
+  const unavailable = async (): Promise<void> => {
+    const r = await a.performAuditedAction(ADMIN);
+    expect(r.status, `an audited action fails: ${JSON.stringify(r.body)}`).toBe(503);
+    expect(r.body).toEqual({ error: "unavailable" });
+  };
+  const records = async (): Promise<AuditRecordOut[]> => (await a.auditExport()).records;
+
+  describe("TC-AUD and TC-CRYPT-013: the audit log (D8)", () => {
+    beforeAll(async () => {
+      await a.seedDirectory(FIXTURE_DIRECTORY);
+      // The setup of TC-CRYPT-013: at least 10 audited actions, then the chain head H. The window moves one second each, so D8 stays isolated.
+      // One version in the item store: with none, a changed read log marker is not a restore to guard against (REQ-SEC-071 item 4), and TC-AUD-005 (d) needs the pause.
+      const t = await a.signIn("alice", DEFAULT_CLIENT);
+      const note = await w.callWith(t.access_token, "brain_remember", { title: "First note", content: "The first note of the audit deployment." });
+      expect(note.isError, note.text.slice(0, 200)).toBe(false);
+      await actionsDone(10);
+      H = asHead(await a.auditHead());
+      await a.snapshot("intact");
+    }, 300_000);
+    afterEach(async () => {
+      await a.clearFaults().catch(() => undefined);
+      await a.releaseAudit().catch(() => undefined);
+    });
+
+    describe("TC-CRYPT-013 audit chain detects tampering", () => {
+      it("TC-CRYPT-013 control: verify gives intact with head H, through the command line and through the test build's route", { timeout: 300_000 }, async () => {
+        await a.rollbackTo("intact");
+        const v = await verifyIntact();
+        expect(v.head).toEqual(H);
+        expect(H.seq).toBeGreaterThan(10);
+        const viaSeam = await a.auditVerifyViaSeam();
+        expect(viaSeam.result).toBe("intact");
+        expect(viaSeam.head).toEqual(H);
+      });
+
+      it("TC-CRYPT-013 (a) one class M field of record k is changed: mac_mismatch at k (the actor)", { timeout: 300_000 }, async () => {
+        await tampered([["item", `update audit_records set actor = 'someone-else' where seq = ${K}`]]);
+        expectBroken(await a.auditVerify(), "mac_mismatch", K);
+      });
+      it("TC-CRYPT-013 (a) one class M field of record k is changed: mac_mismatch at k (an attribute)", { timeout: 300_000 }, async () => {
+        // The records of this build's one action name no reference, so an attribute stands for a reference ID.
+        await tampered([["item", `update audit_records set attrs = jsonb_set(attrs, '{new}', '"99999"') where seq = ${K}`]]);
+        expectBroken(await a.auditVerify(), "mac_mismatch", K);
+      });
+      it("TC-CRYPT-013 (a) one class M field of record k is changed: mac_mismatch at k (the action_id)", { timeout: 300_000 }, async () => {
+        await tampered([["item", `update audit_records set action_id = 'act_0000000000000000000000000' where seq = ${K}`]]);
+        expectBroken(await a.auditVerify(), "mac_mismatch", K);
+      });
+      // The self-hosted v0.1 reference server writes no sealed detail: the spec says a harness reports (b) and (l) as not applicable, never as passed.
+      it.skip("TC-CRYPT-013 (b) one byte of a sealed detail is changed", () => undefined);
+      it("TC-CRYPT-013 (c) the stored MAC of record k is changed: mac_mismatch at k", { timeout: 300_000 }, async () => {
+        await tampered([["item", `update audit_records set mac = decode(repeat('ab', 32), 'hex') where seq = ${K}`]]);
+        expectBroken(await a.auditVerify(), "mac_mismatch", K);
+      });
+      it("TC-CRYPT-013 (d) record k is deleted: sequence_gap at k", { timeout: 300_000 }, async () => {
+        await tampered([["item", `delete from audit_records where seq = ${K}`]]);
+        expectBroken(await a.auditVerify(), "sequence_gap", K);
+      });
+      it("TC-CRYPT-013 (e) a record is inserted after record k, every later record renumbered: mac_mismatch at k + 1", { timeout: 300_000 }, async () => {
+        await tampered([
+          [
+            "item",
+            `update audit_records set seq = seq + 1000 where seq > ${K};
+             update audit_records set seq = seq - 999 where seq > 1000;
+             insert into audit_records (seq, ${COLS}) select ${K + 1}, ${COLS} from audit_records where seq = ${K}`,
+          ],
+        ]);
+        expectBroken(await a.auditVerify(), "mac_mismatch", K + 1);
+      });
+      it("TC-CRYPT-013 (f) the seq values of records k and k + 1 are swapped: mac_mismatch at k", { timeout: 300_000 }, async () => {
+        await tampered([
+          [
+            "item",
+            `update audit_records set seq = 1000 where seq = ${K};
+             update audit_records set seq = ${K} where seq = ${K + 1};
+             update audit_records set seq = ${K + 1} where seq = 1000`,
+          ],
+        ]);
+        expectBroken(await a.auditVerify(), "mac_mismatch", K);
+      });
+      it("TC-CRYPT-013 (g) the record with seq 1 is deleted: missing_start at 1", { timeout: 300_000 }, async () => {
+        await tampered([["item", "delete from audit_records where seq = 1"]]);
+        expectBroken(await a.auditVerify(), "missing_start", 1);
+      });
+      it("TC-CRYPT-013 (h) every record is deleted, and the chain head kept apart: missing_start at 1", { timeout: 300_000 }, async () => {
+        await tampered([
+          ["item", "delete from audit_records"],
+          ["keyring", "delete from audit_chain_floor"],
+        ]);
+        expectBroken(await a.auditVerify(), "missing_start", 1);
+      });
+      it("TC-CRYPT-013 (i) the epoch of record k is the current epoch plus one: unknown_epoch at k", { timeout: 300_000 }, async () => {
+        await tampered([["item", `update audit_records set epoch = epoch + 1 where seq = ${K}`]]);
+        expectBroken(await a.auditVerify(), "unknown_epoch", K);
+      });
+      it("TC-CRYPT-013 (j) the whole log of another deployment (org O2) stands in place of this one's: mac_mismatch at 1", { timeout: 300_000 }, async () => {
+        await a.resetTo("intact");
+        await sqlItem("delete from audit_records");
+        await a.copyAuditLogFromSecondDeployment();
+        expect(await count(), "the other deployment's log was copied").toBeGreaterThan(0);
+        await started(a.startServer());
+        expectBroken(await a.auditVerify(), "mac_mismatch", 1);
+      });
+      it("TC-CRYPT-013 (k) the newest record is deleted: below_floor at H's seq; audited actions fail and the floor does not move", { timeout: 300_000 }, async () => {
+        await tampered([["item", `delete from audit_records where seq = ${H.seq}`]]);
+        const first = await a.auditVerify();
+        expectBroken(first, "below_floor", H.seq);
+        // Verifying with H as a kept head: broken, below_floor at H's seq, and H not found.
+        const withH = await a.auditVerify({ expectHeads: [H] });
+        expectBroken(withH, "below_floor", H.seq);
+        expect(withH.expected_heads?.map((h) => [h.seq, h.found])).toEqual([[H.seq, false]]);
+        // After verifying: two audited actions, both unavailable, no record appended, the floor unmoved, and the same result again.
+        const before = { n: await count(), floor: await floorSeq() };
+        await unavailable();
+        await unavailable();
+        expect({ n: await count(), floor: await floorSeq() }).toEqual(before);
+        expect(before.floor).toBe(String(H.seq));
+        const second = await a.auditVerify();
+        expect(second.first_failure).toEqual(first.first_failure);
+        expect(second.result).toBe(first.result);
+      });
+      it.skip("TC-CRYPT-013 (l) a sealed detail is copied from record x into record y", () => undefined);
+      it("TC-CRYPT-013 (m) the chain floor is set to the seq and MAC of an earlier record, with any tag: floor_invalid at the floor's seq", { timeout: 300_000 }, async () => {
+        const mac = (await sqlItem("select encode(mac, 'hex') from audit_records where seq = 5")).trim();
+        await tampered([["keyring", `update audit_chain_floor set seq = 5, mac = decode('${mac}', 'hex')`]]);
+        expectBroken(await a.auditVerify(), "floor_invalid", 5);
+      });
+
+      describe("TC-CRYPT-013 (n) the log is emptied with the administrative storage credentials", () => {
+        const state = async (): Promise<unknown> => ({ n: await count(), floor: await floorSeq(), marker: (await sqlKeyring("select count(*) from audit_start_marker")).trim() });
+        /** After the first verification: audited actions fail, and the setup command refuses and changes nothing. */
+        const refused = async (o: { records: number; floor: string }): Promise<void> => {
+          expect(await count()).toBe(o.records);
+          expect(await floorSeq()).toBe(o.floor);
+          await unavailable();
+          const before = await state();
+          const finish = await a.finishSetup();
+          expect(finish.exitCode, `finish-setup refuses: ${finish.output}`).not.toBe(0);
+          expect(await state()).toEqual(before);
+          expect(await count()).toBe(o.records);
+          expect(await floorSeq()).toBe(o.floor);
+        };
+        const alertAndRestoreHint = async (since: string): Promise<void> => {
+          const alerts = Number((await sqlItem("select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
+          expect(alerts, "the integrity alert is raised").toBeGreaterThan(0);
+          const logs = (await a.logs(since)).server;
+          expect(logs, "the log line names a restore as the way back").toMatch(/restore/i);
+          expect(logs, "and names no command that starts a log").not.toMatch(/finish-setup|witan setup|witan audit start/i);
+        };
+
+        it("run 1: every record except seq 1, any chain head kept apart, and the chain floor are deleted: floor_invalid at 1", { timeout: 300_000 }, async () => {
+          await a.resetTo("intact");
+          await sqlItem("delete from audit_records where seq > 1");
+          await sqlKeyring("delete from audit_chain_floor");
+          const since = await a.markLogs();
+          await started(a.startServer());
+          expectBroken(await a.auditVerify(), "floor_invalid", 1);
+          await refused({ records: 1, floor: "none" });
+          expectBroken(await a.auditVerify(), "floor_invalid", 1);
+          await alertAndRestoreHint(since);
+        });
+        it("run 2: every record is deleted as well: missing_start at 1", { timeout: 300_000 }, async () => {
+          await a.resetTo("intact");
+          await sqlItem("delete from audit_records");
+          await sqlKeyring("delete from audit_chain_floor");
+          const since = await a.markLogs();
+          await started(a.startServer());
+          expectBroken(await a.auditVerify(), "missing_start", 1);
+          await refused({ records: 0, floor: "none" });
+          expectBroken(await a.auditVerify(), "missing_start", 1);
+          await alertAndRestoreHint(since);
+        });
+        it("run 3: every record except seq 1 and any chain head kept apart is deleted, the chain floor kept: below_floor at H's seq", { timeout: 300_000 }, async () => {
+          await tampered([["item", "delete from audit_records where seq > 1"]]);
+          expectBroken(await a.auditVerify(), "below_floor", H.seq);
+          await refused({ records: 1, floor: String(H.seq) });
+          expectBroken(await a.auditVerify(), "below_floor", H.seq);
+        });
+        it("run 4: every record and the chain floor are deleted, then first-run setup and the upgrade step run: both refuse, changing nothing; missing_start at 1", { timeout: 300_000 }, async () => {
+          await tampered([
+            ["item", "delete from audit_records"],
+            ["keyring", "delete from audit_chain_floor"],
+          ]);
+          const setup = await a.rerunSetup();
+          expect(setup.exitCode, `first-run setup refuses: ${setup.output}`).not.toBe(0);
+          const finish = await a.finishSetup();
+          expect(finish.exitCode, `the upgrade step refuses: ${finish.output}`).not.toBe(0);
+          expect(await count()).toBe(0);
+          expect(await floorSeq()).toBe("none");
+          expectBroken(await a.auditVerify(), "missing_start", 1);
+        });
+      });
+
+      it("TC-CRYPT-013 no verification output carries a field of a record other than seq values, reasons and the head", { timeout: 300_000 }, async () => {
+        await tampered([["item", `update audit_records set actor = 'someone-else' where seq = ${K}`]]);
+        const text = JSON.stringify(await a.auditVerify());
+        for (const f of ["someone-else", "actor", "action_id", "refs", "attrs", "trace_id"]) expect(text, f).not.toContain(f);
+      });
+
+      notBuilt("TC-CRYPT-013 admin page", "the admin page is not built (slice 3): the runs repeat there and must give the same result");
+    });
+
+    describe("TC-AUD-001 an action and its record commit together", () => {
+      it("TC-AUD-001 without a fault the action takes effect and the export shows exactly its record", { timeout: 300_000 }, async () => {
+        await a.rollbackTo("intact");
+        const before = { n: await count(), w: Number(await windowNow()) };
+        await actionsDone(1);
+        expect(Number(await windowNow())).toBe(before.w + 1);
+        const exported = await records();
+        expect(exported).toHaveLength(before.n + 1);
+        const last = exported.at(-1) as AuditRecordOut;
+        expect(last["action"]).toBe("setting.observation_window");
+        expect(last["actor_kind"]).toBe("person");
+        expect(last["attrs"]).toEqual({ old: String(before.w), new: String(before.w + 1) });
+        await verifyIntact();
+      });
+
+      const noEffect = async (): Promise<void> => {
+        const before = { n: await count(), w: await windowNow() };
+        const r = await a.performAuditedAction(ADMIN);
+        expect(r.status, JSON.stringify(r.body)).toBe(503);
+        expect(r.body).toEqual({ error: "unavailable" });
+        expect({ n: await count(), w: await windowNow() }).toEqual(before);
+        expect((await a.auditExport()).records).toHaveLength(before.n);
+        await verifyIntact();
+      };
+      it("TC-AUD-001 (a) the audit append fails: no effect, no record, unavailable", { timeout: 300_000 }, async () => {
+        await a.rollbackTo("intact");
+        await a.setAuditFault("audit_append", "error");
+        await noEffect();
+        await a.clearFaults();
+        await actionsDone(1);
+      });
+      it("TC-AUD-001 (b) the action's own write fails after the record is appended in the same transaction: no effect, no record, unavailable", { timeout: 300_000 }, async () => {
+        await a.rollbackTo("intact");
+        await a.setAuditFault("action_write", "error");
+        await noEffect();
+        await a.clearFaults();
+        await actionsDone(1);
+      });
+      it("TC-AUD-001 (c) the process stops after the record is appended and before the transaction commits: after the start, no effect and no record", { timeout: 300_000 }, async () => {
+        await a.rollbackTo("intact");
+        const before = { n: await count(), w: await windowNow() };
+        await a.exitAudit("afterAppend");
+        const outcome = await a.performAuditedAction(ADMIN).then(
+          (r) => r.status,
+          () => "connection lost",
+        );
+        expect(outcome === "connection lost" || (outcome as number) >= 500, `the call did not succeed (${String(outcome)})`).toBe(true);
+        await started(a.startServer());
+        expect({ n: await count(), w: await windowNow() }).toEqual(before);
+        expect((await a.auditExport()).records).toHaveLength(before.n);
+        await verifyIntact();
+        await actionsDone(1);
+      });
+      notBuilt("TC-AUD-001 (d)", "person erase and version delete are not built (slice 5): the keyring step that fails after the first item-store transaction");
+      notBuilt("TC-AUD-001 version delete", "brain_delete and version.delete are not built (slice 5)");
+      notBuilt("TC-AUD-001 version system reject", "version.system_reject is not built (rollback and source removal, slices 4 and 5)");
+      notBuilt("TC-AUD-001 factor bind", "factor.bind and the second factor pages are not built (slice 2b)");
+      notBuilt("TC-AUD-001 recovery codes issue", "recovery_codes.issue is not built (slice 2b)");
+      notBuilt("TC-AUD-001 account recovery", "account.recovery is not built (slice 2b)");
+      notBuilt("TC-AUD-001 person erase", "person.erase is not built (slice 5)");
+    });
+
+    notBuilt("TC-AUD-002 independent actions", "the only audited action locks one shared row before it appends, so it cannot show a missing audit lock; slice 2b Task 17 builds it with factor.bind by carol2 and frank");
+
+    describe("TC-AUD-003 the serving credentials cannot change the log", () => {
+      it("TC-AUD-003 update, delete, empty and definition changes are refused and leave the log unchanged; an appended record with a random MAC fails verification", { timeout: 300_000 }, async () => {
+        await a.rollbackTo("intact");
+        const n = await count();
+        const refusals = [
+          `update audit_records set actor = 'x' where seq = ${K}`,
+          `delete from audit_records where seq = ${K}`,
+          "delete from audit_records",
+          "truncate audit_records",
+          "alter table audit_records add column extra int",
+          "alter table audit_records drop column detail",
+          "drop table audit_records",
+          "alter table audit_records rename to audit_records2",
+        ];
+        for (const text of refusals) {
+          const r = await a.sqlAsServing(text);
+          expect(r.ok, `${text} is refused (${r.output})`).toBe(false);
+          expect(r.output).toMatch(/permission denied|must be owner/i);
+        }
+        expect(await count()).toBe(n);
+        await verifyIntact();
+        // Appending the next seq with a random MAC: accepted or refused; if accepted, verify reports mac_mismatch at that seq.
+        const org = (await sqlItem(`select org_id from audit_records where seq = ${H.seq}`)).trim();
+        const append = await a.sqlAsServing(
+          `insert into audit_records (seq, org_id, epoch, time_text, action_id, actor_kind, actor, agent, action, refs, attrs, counts, trace_id, detail, mac) ` +
+            `values (${H.seq + 1}, '${org}', ${H.epoch}, '${H.time}', 'act_0000000000000000000000000', 'system', '', '', 'audit.start', '[]', '{}', '{}', '', null, decode(md5(random()::text) || md5(random()::text), 'hex'))`,
+        );
+        if (append.ok) expectBroken(await a.auditVerify(), "mac_mismatch", H.seq + 1);
+        else await verifyIntact();
+      });
+      it("TC-AUD-003 while the server serves the fixture session, every storage session uses the serving credentials the documentation names", { timeout: 300_000 }, async () => {
+        await a.rollbackTo("intact");
+        const token = (await a.signIn("alice", DEFAULT_CLIENT)).access_token;
+        const r = await w.callWith(token, "brain_search", { query: "plan" });
+        expect(r.http).toBe(200);
+        const names = await a.storageSessions();
+        expect(names.length, "the server holds storage sessions").toBeGreaterThan(0);
+        for (const n of names) expect(["witan_app", "witan_indexer", "witan_keyring_indexer"], `session user ${n}`).toContain(n);
+        expect(names).toContain("witan_app");
+      });
+    });
+
+    describe("TC-AUD-004 each audited action writes its record and nothing more", () => {
+      it("TC-AUD-004 the export and the stored log hold the action's fields and no canary, identity string, token or account name; no MCP response carries an action_id or MAC", { timeout: 300_000 }, async () => {
+        await a.rollbackTo("intact");
+        const tokens: string[] = [];
+        const responses: string[] = [];
+        for (const user of ["alice", "dave"]) {
+          const t = await a.signIn(user, DEFAULT_CLIENT);
+          tokens.push(t.access_token, t.refresh_token);
+          responses.push((await w.callWith(t.access_token, "brain_remember", { title: `${canary("PA").title} ${user}`, content: canary("PA").body })).text);
+          responses.push((await w.callWith(t.access_token, "brain_search", { query: "plan" })).text);
+        }
+        await actionsDone(2);
+        const exported = await a.auditExport();
+        expect(exported.exitCode).toBe(0);
+        // The record has the action name, actor kind, actor, references and required attributes of REQ-AUD-070, and no key the table does not list.
+        const allowed = new Set(["org_id", "seq", "epoch", "time", "action_id", "actor_kind", "actor", "agent", "action", "refs", "attrs", "counts", "trace_id", "detail_sealed", "detail", "detail_error", "mac"]);
+        const own = exported.records.filter((r) => r["action"] === "setting.observation_window");
+        expect(own.length).toBeGreaterThanOrEqual(12);
+        for (const r of exported.records) for (const k of Object.keys(r)) expect(allowed.has(k), `export key ${k}`).toBe(true);
+        for (const r of own) {
+          expect(r["actor_kind"]).toBe("person");
+          expect(Object.keys(r["attrs"] as object).sort()).toEqual(["new", "old"]);
+        }
+        // Grep (crypto conformance cases section 1) over the export and the stored log.
+        const stored = Buffer.from(await sqlItem("copy (select * from audit_records) to stdout"));
+        const strings = [
+          ...["PA", "PB", "F1", "SA1", "ORG1", "PF"].flatMap((k) => [canary(k).title, canary(k).body]),
+          ...FIXTURE_DIRECTORY.users.flatMap((u) => [u.username, u.password]),
+          "conformance-setup-admin",
+          "conformance-setup-password",
+          ...tokens,
+        ];
+        expect(grep(Buffer.from(exported.text), strings), "the export").toEqual([]);
+        expect(grep(stored, strings), "the stored log").toEqual([]);
+        // Every MCP response of the session: no exported action_id or MAC.
+        const ids = exported.records.flatMap((r) => [String(r["action_id"]), String(r["mac"])]);
+        expect(grep(Buffer.from(responses.join("\n")), ids), "the MCP responses").toEqual([]);
+      });
+      notBuilt("TC-AUD-004 other actions", "TC-LEAK-052, TC-AUTH-030, 035, 037, 039, 043 and 044 and their actions are not built (slices 2b, 4 and 5); only the observation window change and the restore are audited here");
+    });
+
+    describe("TC-AUD-005 a restore is marked and the restored chain verifies", () => {
+      let h: { h1: AuditHead; h2: AuditHead; h3: AuditHead };
+      it("TC-AUD-005 (a) the restore reports its verification; heads H1 and H2 are found, H3 is explained by the restore; the export shows the restore record; no below_floor", { timeout: 300_000 }, async () => {
+        await a.rollbackTo("intact");
+        const h1 = asHead(await a.auditHead());
+        await actionsDone(2);
+        const h2 = asHead(await a.auditHead());
+        const backupTime = new Date();
+        await a.snapshot("backup");
+        await actionsDone(2);
+        const h3 = asHead(await a.auditHead());
+        h = { h1, h2, h3 };
+        const restore = await a.restoreBackup("backup", backupTime);
+        expect(restore.exitCode, `witan restore: ${restore.output}`).toBe(0);
+        expect(restore.output, "the restore reports the result of its verification").toMatch(/intact|verif/i);
+        await started(a.startServer());
+        const v = await a.auditVerify({ expectHeads: [h1, h2, h3] });
+        expect(v.result, JSON.stringify(v)).toBe("intact");
+        const exported = await a.auditExport();
+        const restoreAt = exported.records.findIndex((r) => r["action"] === "deployment.restore");
+        expect(restoreAt, "the export holds a deployment.restore record").toBeGreaterThan(-1);
+        const rec = exported.records[restoreAt] as AuditRecordOut;
+        expect(exported.records.slice(0, restoreAt).at(-1)?.["seq"]).toBe(h2.seq);
+        expect(rec["seq"]).toBe(h2.seq + 1);
+        expect(rec["actor_kind"]).toBe("local_operator");
+        const counts = rec["counts"] as Record<string, number>;
+        expect(counts["restored_head_seq"]).toBe(h2.seq);
+        expect(counts["floor_seq_before"]).toBeLessThanOrEqual(h3.seq);
+        expect(v.expected_heads?.map((e) => [e.seq, e.found])).toEqual([
+          [h1.seq, true],
+          [h2.seq, true],
+          [h3.seq, false],
+        ]);
+        expect(v.expected_heads?.find((e) => e.seq === h3.seq)?.explained_by_restore).toBe(rec["seq"]);
+        expect(JSON.stringify(v)).not.toContain("below_floor");
+      });
+      notBuilt("TC-AUD-005 admin notice", "every admin of the org has a notice of the restore: the notice is wired in slice 2b Task 4 and the notifier wiring, not here");
+      it("TC-AUD-005 (b) a head H2 with one MAC byte changed: broken, kept_head_missing at H2's seq", { timeout: 300_000 }, async () => {
+        const v = await a.auditVerify({ expectHeads: [{ ...h.h2, mac: flipped(h.h2.mac) }] });
+        expectBroken(v, "kept_head_missing", h.h2.seq);
+      });
+      it("TC-AUD-005 (c) after the restore one audited action, then its record deleted with the server stopped: broken, kept_head_missing or below_floor at H4's seq", { timeout: 300_000 }, async () => {
+        await actionsDone(1);
+        const h4 = asHead(await a.auditHead());
+        await a.stopServer();
+        await sqlItem(`delete from audit_records where seq = ${h4.seq}`);
+        await started(a.startServer());
+        const v = await a.auditVerify({ expectHeads: [h4] });
+        expect(v.result).toBe("broken");
+        expect(v.first_failure?.seq).toBe(h4.seq);
+        expect(["kept_head_missing", "below_floor"]).toContain(v.first_failure?.reason);
+      });
+      it("TC-AUD-005 (d) only the item store's read log marker changed and the newest record deleted: the write pause starts, no deployment.restore record, below_floor", { timeout: 300_000 }, async () => {
+        await a.resetTo("intact");
+        await sqlItem("update read_log_state set marker = decode(repeat('42', 16), 'hex')");
+        await sqlItem(`delete from audit_records where seq = ${H.seq}`);
+        await started(a.startServer());
+        expect((await sqlItem("select count(*) from audit_records where action = 'deployment.restore'")).trim()).toBe("0");
+        expectBroken(await a.auditVerify(), "below_floor", H.seq);
+        expect((await sqlItem("select (resume_at is not null)::text from read_log_state")).trim(), "the write pause started").toBe("true");
+        const token = (await a.signIn("alice", DEFAULT_CLIENT)).access_token;
+        const write = await w.callWith(token, "brain_remember", { title: "paused", content: "a note during the pause" });
+        expect(write.isError, write.text.slice(0, 200)).toBe(true);
+        expect(write.text).toMatch(/unavailable/);
+      });
+    });
+
+    notBuilt("TC-AUD-006 admin page", "the admin page is not built (slice 3); test/audit/view.test.ts covers the same expectations at the data layer");
+    notBuilt("TC-AUD-006 pseudonymised", "the pseudonymised marking of an erased person waits for the erasure log (slice 5)");
+    notBuilt("TC-AUD-007 signing key revoke", "signing-key rotate and revoke are not built (REQ-SEC-067, call 17)");
+  });
+}

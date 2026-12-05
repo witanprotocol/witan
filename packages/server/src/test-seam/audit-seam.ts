@@ -28,8 +28,17 @@ export type HookPoint = (typeof HOOK_POINTS)[number];
 export const HOOK_MODES = ["hold", "exit", "off"] as const;
 type HookMode = (typeof HOOK_MODES)[number];
 
+/**
+ * A crash, as far as the process can make one: SIGKILL, and where it is ignored (the server is PID 1 in its container, and Linux drops a signal a PID 1
+ * sends itself) an exit that runs no JavaScript, so no handler commits or rolls back anything.
+ */
 const killSelf = (): void => {
-  process.kill(process.pid, "SIGKILL");
+  try {
+    process.kill(process.pid, "SIGKILL");
+  } catch {
+    /* fall through to the hard exit */
+  }
+  (process as unknown as { reallyExit(code: number): never }).reallyExit(137);
 };
 
 /**

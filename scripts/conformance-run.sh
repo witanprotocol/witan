@@ -40,6 +40,12 @@ PG7="$P-db7"
 APP7="$P-app7"
 NET7="$P-net7"
 PORT7="$((PORT + 50))"
+# D8: the audit log deployment. The audit and chain tampering cases (TC-AUD, TC-CRYPT-013) stop it, change its storage, restore it from snapshots and
+# kill it; nothing but src/run-d8.ts touches it.
+PG8="$P-db8"
+APP8="$P-app8"
+NET8="$P-net8"
+PORT8="$((PORT + 60))"
 
 # The harness host: a name the server container resolves to this machine. The harness listener (started by the
 # run) is the one host the test build exempts from the SSRF guard; its CA is per run and trusted only for it.
@@ -75,12 +81,12 @@ cleanup() {
   # Keep the tail of each server's log before the containers go: a failure class (for example a pool timeout) is read from it afterwards.
   if [ -n "${HARNESS_DIR:-}" ]; then
     mkdir -p "${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}"
-    for c in "$APP" "$APP2" "$APP5" "$APP6" "$APP7"; do
+    for c in "$APP" "$APP2" "$APP5" "$APP6" "$APP7" "$APP8"; do
       docker logs --tail 200 "$c" >"${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}/$c.log" 2>&1 || true
     done
   fi
-  docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$PEER" >/dev/null 2>&1 || true
-  docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$NET7" "$PUBNET" >/dev/null 2>&1 || true
+  docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$APP8" "$PG8" "$PEER" >/dev/null 2>&1 || true
+  docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$NET7" "$NET8" "$PUBNET" >/dev/null 2>&1 || true
   [ -z "$HARNESS_DIR" ] || rm -rf "$HARNESS_DIR"
 }
 on_exit() {
@@ -97,6 +103,7 @@ mkkey "$KEY_DIR/d2.key"
 mkkey "$KEY_DIR/d5.key"
 mkkey "$KEY_DIR/d6.key"
 mkkey "$KEY_DIR/d7.key"
+mkkey "$KEY_DIR/d8.key"
 cp "$KEY_DIR/own.key" "$KEY_DIR/live/witan_kek"
 chmod a+rx "$KEY_DIR" "$KEY_DIR/live"
 # The harness leaf also names the peer: the peer serves TLS with it, a certificate signed by the harness CA for a host
@@ -174,6 +181,18 @@ setup_deployment "$NET7" "$KEY_DIR/d7.key" "http://localhost:$PORT7"
 NAME="$APP7" DEP_NET="$NET7" HOST_PORT="$PORT7" PUBLIC_URL="http://localhost:$PORT7" KEY_FILE_HOST="$KEY_DIR/d7.key" bash scripts/conformance-deployment.sh \
   --add-host "$HARNESS_HOST:host-gateway" -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")"
 
+# D8: its own network, database, port and key file; only src/run-d8.ts touches it. No harness listener is needed.
+docker network create "$NET8" >/dev/null
+docker run -d --name "$PG8" --network "$NET8" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
+  "$PG_IMAGE" "${PG_LOG_FLAGS[@]}" >/dev/null
+for _ in $(seq 1 30); do
+  if docker exec "$PG8" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$PG8" createdb -U witan witan_keyring
+setup_deployment "$NET8" "$KEY_DIR/d8.key" "http://localhost:$PORT8"
+NAME="$APP8" DEP_NET="$NET8" HOST_PORT="$PORT8" PUBLIC_URL="http://localhost:$PORT8" KEY_FILE_HOST="$KEY_DIR/d8.key" bash scripts/conformance-deployment.sh
+
 docker run -d --name "$PEER" --network "$PUBNET" --ip "$PEER_IP" -p "127.0.0.1:$PEER_STATS_PORT:8445" \
   -v "$PWD/scripts/conformance-peer.mjs:/peer.mjs:ro" -v "$HARNESS_DIR/leaf.pem:/peer-cert.pem:ro" -v "$HARNESS_DIR/leaf.key:/peer-key.pem:ro" \
   -e "PEER_PORT=$PEER_PORT" -e PEER_CERT=/peer-cert.pem -e PEER_KEY=/peer-key.pem --entrypoint node "$IMG" /peer.mjs >/dev/null
@@ -226,6 +245,16 @@ if [ "$up7" != 1 ]; then
   echo "the D7 deployment did not become healthy" >&2
   exit 1
 fi
+up8=0
+for _ in $(seq 1 40); do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT8/healthz")" = "200" ]; then up8=1; break; fi
+  sleep 2
+done
+if [ "$up8" != 1 ]; then
+  docker logs "$APP8" >&2
+  echo "the D8 deployment did not become healthy" >&2
+  exit 1
+fi
 up5=0
 for _ in $(seq 1 40); do
   if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT5/healthz")" = "200" ]; then up5=1; break; fi
@@ -248,6 +277,10 @@ WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_URL_D7="http://localhost:$PORT7" \
   WITAN_CONFORMANCE_D7_DB_CONTAINER="$PG7" \
   WITAN_CONFORMANCE_D7_APP_CONTAINER="$APP7" \
+  WITAN_CONFORMANCE_URL_D8="http://localhost:$PORT8" \
+  WITAN_CONFORMANCE_D8_DB_CONTAINER="$PG8" \
+  WITAN_CONFORMANCE_D8_APP_CONTAINER="$APP8" \
+  D8_NAME="$APP8" D8_NET="$NET8" D8_PORT="$PORT8" D8_KEY_FILE="$KEY_DIR/d8.key" \
   D7_NAME="$APP7" D7_NET="$NET7" D7_PORT="$PORT7" D7_KEY_FILE="$KEY_DIR/d7.key" \
   WITAN_CONFORMANCE_KEK_FILE="$KEY_DIR/own.key" \
   WITAN_CONFORMANCE_KEK_FILE_FOREIGN="$KEY_DIR/d2.key" \

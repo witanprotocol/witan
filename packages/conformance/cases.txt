@@ -1,6 +1,52 @@
 # Every conformance case, by full test name (the names the vitest JSON report prints). The gate fails when a listed
 # case was not collected or a collected case is not listed, so a case cannot disappear or appear unreviewed.
 # Regenerate after adding or removing a case, from a full run: node src/expected.ts --write-cases (then review the diff).
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 (a) the audit append fails: no effect, no record, unavailable
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 (b) the action's own write fails after the record is appended in the same transaction: no effect, no record, unavailable
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 (c) the process stops after the record is appended and before the transaction commits: after the start, no effect and no record
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 (d) [not built yet: person erase and version delete are not built (slice 5): the keyring step that fails after the first item-store transaction]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 account recovery [not built yet: account.recovery is not built (slice 2b)]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 factor bind [not built yet: factor.bind and the second factor pages are not built (slice 2b)]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 person erase [not built yet: person.erase is not built (slice 5)]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 recovery codes issue [not built yet: recovery_codes.issue is not built (slice 2b)]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 version delete [not built yet: brain_delete and version.delete are not built (slice 5)]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 version system reject [not built yet: version.system_reject is not built (rollback and source removal, slices 4 and 5)]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record commit together TC-AUD-001 without a fault the action takes effect and the export shows exactly its record
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-002 independent actions [not built yet: the only audited action locks one shared row before it appends, so it cannot show a missing audit lock; slice 2b Task 17 builds it with factor.bind by carol2 and frank]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-003 the serving credentials cannot change the log TC-AUD-003 update, delete, empty and definition changes are refused and leave the log unchanged; an appended record with a random MAC fails verification
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-003 the serving credentials cannot change the log TC-AUD-003 while the server serves the fixture session, every storage session uses the serving credentials the documentation names
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-004 each audited action writes its record and nothing more TC-AUD-004 other actions [not built yet: TC-LEAK-052, TC-AUTH-030, 035, 037, 039, 043 and 044 and their actions are not built (slices 2b, 4 and 5); only the observation window change and the restore are audited here]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-004 each audited action writes its record and nothing more TC-AUD-004 the export and the stored log hold the action's fields and no canary, identity string, token or account name; no MCP response carries an action_id or MAC
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and the restored chain verifies TC-AUD-005 (a) the restore reports its verification; heads H1 and H2 are found, H3 is explained by the restore; the export shows the restore record; no below_floor
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and the restored chain verifies TC-AUD-005 (b) a head H2 with one MAC byte changed: broken, kept_head_missing at H2's seq
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and the restored chain verifies TC-AUD-005 (c) after the restore one audited action, then its record deleted with the server stopped: broken, kept_head_missing or below_floor at H4's seq
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and the restored chain verifies TC-AUD-005 (d) only the item store's read log marker changed and the newest record deleted: the write pause starts, no deployment.restore record, below_floor
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and the restored chain verifies TC-AUD-005 admin notice [not built yet: every admin of the org has a notice of the restore: the notice is wired in slice 2b Task 4 and the notifier wiring, not here]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-006 admin page [not built yet: the admin page is not built (slice 3); test/audit/view.test.ts covers the same expectations at the data layer]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-006 pseudonymised [not built yet: the pseudonymised marking of an erased person waits for the erasure log (slice 5)]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-007 signing key revoke [not built yet: signing-key rotate and revoke are not built (REQ-SEC-067, call 17)]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (a) one class M field of record k is changed: mac_mismatch at k (an attribute)
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (a) one class M field of record k is changed: mac_mismatch at k (the action_id)
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (a) one class M field of record k is changed: mac_mismatch at k (the actor)
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (b) one byte of a sealed detail is changed
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (c) the stored MAC of record k is changed: mac_mismatch at k
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (d) record k is deleted: sequence_gap at k
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (e) a record is inserted after record k, every later record renumbered: mac_mismatch at k + 1
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (f) the seq values of records k and k + 1 are swapped: mac_mismatch at k
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (g) the record with seq 1 is deleted: missing_start at 1
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (h) every record is deleted, and the chain head kept apart: missing_start at 1
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (i) the epoch of record k is the current epoch plus one: unknown_epoch at k
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (j) the whole log of another deployment (org O2) stands in place of this one's: mac_mismatch at 1
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (k) the newest record is deleted: below_floor at H's seq; audited actions fail and the floor does not move
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (l) a sealed detail is copied from record x into record y
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (m) the chain floor is set to the seq and MAC of an earlier record, with any tag: floor_invalid at the floor's seq
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (n) the log is emptied with the administrative storage credentials run 1: every record except seq 1, any chain head kept apart, and the chain floor are deleted: floor_invalid at 1
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (n) the log is emptied with the administrative storage credentials run 2: every record is deleted as well: missing_start at 1
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (n) the log is emptied with the administrative storage credentials run 3: every record except seq 1 and any chain head kept apart is deleted, the chain floor kept: below_floor at H's seq
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 (n) the log is emptied with the administrative storage credentials run 4: every record and the chain floor are deleted, then first-run setup and the upgrade step run: both refuse, changing nothing; missing_start at 1
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 admin page [not built yet: the admin page is not built (slice 3): the runs repeat there and must give the same result]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 control: verify gives intact with head H, through the command line and through the test build's route
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-CRYPT-013 audit chain detects tampering TC-CRYPT-013 no verification output carries a field of a record other than seq values, reasons and the head
 TC-AUTH REQ-SEC-068 test-only components REQ-SEC-068 key lifecycle log
 TC-AUTH TC-AUTH-001 no token
 TC-AUTH TC-AUTH-002 wrong audience, issuer, type, algorithm or key TC-AUTH-002 (a) the genuine token is accepted (positive control)
@@ -67,6 +113,8 @@ TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (e) control: a client_id on the 
 TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (f) a same-origin 302 is refused and never followed
 TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 control: a valid document on the harness host proceeds to sign-in, then to consent
 TC-AUTH TC-AUTH-015 dynamic registration is off by default
+TC-AUTH TC-AUTH-016 humans see the real client host TC-AUTH-016 P1 a redirect on another port of the document's host is A4
+TC-AUTH TC-AUTH-016 humans see the real client host TC-AUTH-016 P2 the default port written out is A2
 TC-AUTH TC-AUTH-016 humans see the real client host TC-AUTH-016 admin page [not built yet: the admin page is not built (slice 3); the consent page part is built]
 TC-AUTH TC-AUTH-016 humans see the real client host TC-AUTH-016 consent page: the document host and redirect host next to the name, a warning for loopy
 TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 /authorize refuses a request with no PKCE, plain, or no method
@@ -109,6 +157,8 @@ TC-AUTH TC-AUTH-030 sign-in throttling TC-AUTH-030 [not built yet: sign-in throt
 TC-AUTH TC-AUTH-031 minimum password length (the first-admin setup path) TC-AUTH-031 (a) 14 ASCII characters and (b) 14 code points (15 UTF-16 units) are refused; (c) 15 ASCII characters is accepted
 TC-AUTH TC-AUTH-031 minimum password length and blocklist TC-AUTH-031 [not built yet: every path other than the setup CLI that sets a password (admin create, self change, reset), the blocklist (REQ-SEC-064), the second-factor requirement and the email local part (REQ-PRIN-023); TC-AUTH-031 (a) to (c) on the setup path run in oauth.ts]
 TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 [not built yet: agent reset on registration change (REQ-PRIN-022)]
+TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 fifth run [not built yet: the harness has no agent-registry fixture for runs 1 to 4 that run 5 builds on, and run 5 reads the admin page, which is not built (slice 3); the consent page warning for another port is covered by TC-AUTH-016 P1]
+TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 sixth run [not built yet: the harness listener always has a port, so claude's document cannot be served from an HTTPS URL with no port (the spec requires this run reported as skipped then, never as passed); it also builds on runs 1 to 4, which are not built]
 TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 the org claim is a stable random value, not a name or a constant
 TC-AUTH TC-AUTH-033 organisation identifiers are random per deployment TC-AUTH-033 two fresh deployments D3 and D4 with the same public origin differ; the value survives a restart and a configuration change
 TC-AUTH TC-AUTH-034 the release image carries no test-only component TC-AUTH-034 scripts/check-release-image.sh passes on the release image
@@ -156,13 +206,13 @@ TC-CRYPT TC-CRYPT-006 status, target and layout variants TC-CRYPT-006 (g) PF sco
 TC-CRYPT TC-CRYPT-006 steward parts [not built yet: the parts of (b) to (d) and (g) that read as carol or dave need stewards to read pending versions (REQ-AUTHZ-022, slice 2b)]
 TC-CRYPT TC-CRYPT-007 ciphertext swap fails closed
 TC-CRYPT TC-CRYPT-008 admin page [not built yet: the provider status on the admin page is not built (slice 3)]
+TC-CRYPT TC-CRYPT-008 clock step run [not built yet: needs control of the server host's real-time clock with the monotonic clock left running (libfaketime with FAKETIME_DONT_FAKE_MONOTONIC=1, or a virtual machine); the test seam moves only the server's own clock and a container cannot set the real-time clock; the key bound's monotonic age is covered by a server test (f72d2ef)]
 TC-CRYPT TC-CRYPT-008 key provider outage denies after the bound (with NX-EQ)
 TC-CRYPT TC-CRYPT-009 [not built yet: KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)]
 TC-CRYPT TC-CRYPT-010 [not built yet: KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)]
 TC-CRYPT TC-CRYPT-011 content-free logs (remember, get, search)
 TC-CRYPT TC-CRYPT-011 other tools [not built yet: the other tools and the approval page are not built (slice 2b)]
 TC-CRYPT TC-CRYPT-012 [not built yet: erasure, backups and the audit chain are not built (slices 4 and 5)]
-TC-CRYPT TC-CRYPT-013 [not built yet: erasure, backups and the audit chain are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-014 confirmation links [not built yet: confirmation links and the approval page are not built (slice 2b)]
 TC-CRYPT TC-CRYPT-014 opaque values are sealed (cursors)
 TC-CRYPT TC-CRYPT-015 [not built yet: the HTTPS route and HSTS are not built; declared so it is not forgotten]
@@ -196,6 +246,9 @@ TC-CRYPT TC-CRYPT-029 [not built yet: backups and the documented restore are not
 TC-CRYPT TC-CRYPT-030 (a) [not built yet: the harness cannot point the server at a new empty item store while keeping this deployment's keyring and key file (restart supports key file and keyring states only); the sweep itself is covered by server tests]
 TC-CRYPT TC-CRYPT-030 (b) [not built yet: needs a seam or storage route that deletes and restores item rows (with a copy) and the server's documented per-pass bound N; not built in 2a]
 TC-CRYPT TC-CRYPT-030 (c) [not built yet: needs a seam or storage route that deletes one item row and puts it back, and a way to run one sweep pass on the moved clock; not built in 2a]
+TC-CRYPT TC-CRYPT-030 (e) [not built yet: needs storage access that deletes and restores an item row (with a copy) during a write pause, and a way to trigger one sweep pass; not built in 2a]
+TC-CRYPT TC-CRYPT-030 (f) [not built yet: needs a server restart with the read log store removed and an item row deleted with storage access, and a way to trigger one sweep pass; not built in 2a]
+TC-CRYPT TC-CRYPT-031 [not built yet: needs harness-generated signing key pairs, tokens signed by them with the claim set of a real access token, and storage access that adds or changes keyring records (restart supports key file and keyring states only); runs (c) to (e) also need signing-key rotation (REQ-SEC-067) and org key rotation, which are not built; not built in 2a]
 TC-LEAK S-nn extension (D5) TC-LEAK-012 counts and totals exclude hidden items
 TC-LEAK S-nn extension (D5) TC-LEAK-013 pagination tokens are sealed and bound to the context
 TC-LEAK S-nn extension (D5) TC-LEAK-077 every page re-evaluates access
@@ -327,12 +380,4 @@ TC-POIS TC-POIS-040 [not built yet: the approval page, rollback, restore or the 
 TC-POIS TC-POIS-041 [not built yet: the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)]
 TC-POIS TC-POIS-042 [not built yet: the approval page, brain_propose and the declassification flow are not built (slice 2b); the chain bound itself is covered by server tests]
 TC-POIS TC-POIS-043 [not built yet: the approval page, brain_propose and the declassification flow are not built (slice 2b)]
-TC-AUTH TC-AUTH-016 humans see the real client host TC-AUTH-016 P1 a redirect on another port of the document's host is A4
-TC-AUTH TC-AUTH-016 humans see the real client host TC-AUTH-016 P2 the default port written out is A2
-TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 fifth run [not built yet: the harness has no agent-registry fixture for runs 1 to 4 that run 5 builds on, and run 5 reads the admin page, which is not built (slice 3); the consent page warning for another port is covered by TC-AUTH-016 P1]
-TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 sixth run [not built yet: the harness listener always has a port, so claude's document cannot be served from an HTTPS URL with no port (the spec requires this run reported as skipped then, never as passed); it also builds on runs 1 to 4, which are not built]
-TC-CRYPT TC-CRYPT-008 clock step run [not built yet: needs control of the server host's real-time clock with the monotonic clock left running (libfaketime with FAKETIME_DONT_FAKE_MONOTONIC=1, or a virtual machine); the test seam moves only the server's own clock and a container cannot set the real-time clock; the key bound's monotonic age is covered by a server test (f72d2ef)]
-TC-CRYPT TC-CRYPT-030 (e) [not built yet: needs storage access that deletes and restores an item row (with a copy) during a write pause, and a way to trigger one sweep pass; not built in 2a]
-TC-CRYPT TC-CRYPT-030 (f) [not built yet: needs a server restart with the read log store removed and an item row deleted with storage access, and a way to trigger one sweep pass; not built in 2a]
-TC-CRYPT TC-CRYPT-031 [not built yet: needs harness-generated signing key pairs, tokens signed by them with the claim set of a real access token, and storage access that adds or changes keyring records (restart supports key file and keyring states only); runs (c) to (e) also need signing-key rotation (REQ-SEC-067) and org key rotation, which are not built; not built in 2a]
 adapter smoke (slice 1) signs alice in and lists the three slice 2a tools
