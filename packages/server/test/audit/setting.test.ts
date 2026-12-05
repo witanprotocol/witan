@@ -12,7 +12,7 @@ import { AuditInputRefused } from "../../src/audit/vocabulary.js";
 import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { testSeamFreshAdmin } from "../../src/test-seam/fresh-admin.js";
-import { allRows, startAuditForTest, type AuditHarness } from "../helpers/audit.js";
+import { allRows, sampleEntry, startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
 
 const SRC = join(__dirname, "..", "..", "src");
@@ -146,14 +146,59 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
   });
 
   describe("the definer function and the grants (a hostile caller)", () => {
+    it("the function called without its record commits nothing: the raise is rolled back at commit (fix round 1 item 10)", async () => {
+      const c = await k.db.app.connect();
+      try {
+        await c.query("begin");
+        await c.query(`select ${FN}(14400)`);
+        await expect(c.query("commit")).rejects.toThrow(/observation_window/);
+      } finally {
+        await c.query("rollback").catch(() => undefined);
+        c.release();
+      }
+      expect((await state()).window_seconds).toBe(7200);
+    });
+
+    it("a record of another action, or one that names other values, does not satisfy the check; the record of this raise does", async () => {
+      const raise = async (entry: ReturnType<typeof sampleEntry>) => {
+        const c = await k.db.app.connect();
+        try {
+          await c.query("begin isolation level repeatable read");
+          await c.query(`select ${FN}(14400)`);
+          await h.audit.append(c, await h.audit.beginFloor(), entry);
+          await c.query("commit");
+          return "committed";
+        } catch (e) {
+          await c.query("rollback").catch(() => undefined);
+          return (e as Error).message;
+        } finally {
+          c.release();
+        }
+      };
+      const other = sampleEntry("another-action");
+      expect(await raise(other)).toMatch(/observation_window/);
+      expect(await raise({ action: "setting.observation_window", actor: pageActor(admin.session), attrs: { old: "7200", new: "21600" } })).toMatch(/observation_window/);
+      expect((await state()).window_seconds).toBe(7200);
+      expect(await raise({ action: "setting.observation_window", actor: pageActor(admin.session), attrs: { old: "7200", new: "14400" } })).toBe("committed");
+      expect((await state()).window_seconds).toBe(14400);
+    });
+
     it("the app role cannot update read_log_state directly, and can call the function", async () => {
       await expect(k.db.app.query("update read_log_state set window_seconds = 14400")).rejects.toMatchObject({ code: "42501" });
       await expect(k.db.app.query("update read_log_state set resume_at = null")).rejects.toMatchObject({ code: "42501" });
       const priv = await q("select has_column_privilege('witan_app', 'read_log_state', 'window_seconds', 'update') as w, has_table_privilege('witan_app', 'read_log_state', 'update') as t");
       expect(priv.rows[0]).toEqual({ w: false, t: false });
-      const r = await k.db.app.query<{ old: number }>(`select ${FN}(14400) as old`);
-      expect(r.rows[0]?.old).toBe(7200);
-      expect((await state()).window_seconds).toBe(14400);
+      // It can call the function; without its record the raise does not commit (item 10), so the call runs in a transaction that is rolled back.
+      const c = await k.db.app.connect();
+      try {
+        await c.query("begin");
+        expect((await c.query<{ old: number }>(`select ${FN}(14400) as old`)).rows[0]?.old).toBe(7200);
+        expect((await c.query<{ w: number }>("select window_seconds as w from read_log_state")).rows[0]?.w).toBe(14400);
+        await c.query("rollback");
+      } finally {
+        c.release();
+      }
+      expect((await state()).window_seconds).toBe(7200);
     });
 
     it("PUBLIC has no execute on the function", async () => {
@@ -174,14 +219,17 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
       try {
         await c.query("create temp table read_log_state (singleton boolean, window_seconds int, marker bytea, resume_at timestamptz)");
         await c.query("insert into pg_temp.read_log_state (singleton, window_seconds) values (true, 60)");
+        await c.query("begin");
         const r = await c.query<{ old: number }>(`select ${FN}(14400) as old`);
         expect(r.rows[0]?.old).toBe(7200);
         expect((await c.query<{ w: number }>("select window_seconds as w from pg_temp.read_log_state")).rows[0]?.w).toBe(60);
+        await c.query("rollback");
       } finally {
+        await c.query("rollback").catch(() => undefined);
         await c.query("drop table if exists pg_temp.read_log_state").catch(() => undefined);
         c.release();
       }
-      expect((await state()).window_seconds).toBe(14400);
+      expect((await state()).window_seconds).toBe(7200);
     });
   });
 
