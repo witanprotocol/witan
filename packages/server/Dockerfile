@@ -47,6 +47,9 @@ COPY --from=model /models /opt/witan/models
 COPY deploy/third-party/tokenizers/LICENSE /opt/witan/models/all-MiniLM-L6-v2/LICENSE
 COPY deploy/third-party /opt/witan/licenses
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /opt/witan/licenses/
+# The `witan` command (BP-32): the operator commands of the docs run as written, `docker compose exec witan witan audit verify`. A one-line wrapper on PATH,
+# made here as root; the image's package.json keeps its `bin` entry but nothing links it, because the files are copied and not installed.
+RUN printf '#!/bin/sh\nexec node /app/dist/cli/witan.js "$@"\n' > /usr/local/bin/witan && chmod 755 /usr/local/bin/witan
 USER node
 EXPOSE 3000
 CMD ["node", "dist/index.js"]
