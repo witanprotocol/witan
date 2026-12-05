@@ -111,7 +111,7 @@ export const actions = {
   /** The server disables password sign-in after too many failures (actor `system`). */
   accountPasswordDisable: (i: { actionId?: ActionId; subject: PersonHandle }): AuditEntry =>
     built({ ...idOf(i), action: "account.password_disable", actor: actors.systemActor(), refs: [subjectRef(i.subject)] }),
-  /** `witan reenable-signin` and the admin page; it has no attribute and no free-text reason (REQ-SEC-062 item 4). */
+  /** `witan reenable` and the admin page; it has no attribute and no free-text reason (REQ-SEC-062 item 4). */
   accountPasswordReenable: (i: Acting & { subject: PersonHandle }): AuditEntry => built({ ...idOf(i), action: "account.password_reenable", actor: i.actor, refs: [subjectRef(i.subject)] }),
   /** First-run setup creates the first admin (OI-35); the actor is the local operator. */
   accountCreateFirstAdmin: (i: Acting & { subject: PersonHandle }): AuditEntry =>

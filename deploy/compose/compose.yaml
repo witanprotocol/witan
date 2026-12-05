@@ -97,6 +97,10 @@ services:
       WITAN_APP_DB_PASSWORD: ${WITAN_APP_DB_PASSWORD:-witan-app-local-dev}
       WITAN_INDEXER_DB_PASSWORD: ${WITAN_INDEXER_DB_PASSWORD:-witan-indexer-local-dev}
       WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-http://localhost:3000}
+      # The one address of the Caddy service on the network below, never a whole range: only that address may say who the client is (X-Forwarded-For). Without
+      # it every sign-in would come from the proxy's address and share one source limit (REQ-SEC-062). The tunnel profile connects from another address and is
+      # not trusted, so behind it all clients share one source; put the rate limit at the tunnel provider.
+      WITAN_TRUSTED_PROXIES: 172.31.77.10
     ports:
       - "127.0.0.1:${WITAN_PORT:-3000}:3000"
     # The image has no curl or wget, so the check runs node. `up --wait` returns only when this passes (migrations done, listening).
@@ -114,6 +118,9 @@ services:
       - witan
     environment:
       WITAN_HOSTNAME: ${WITAN_HOSTNAME:-localhost}
+    networks:
+      default:
+        ipv4_address: 172.31.77.10
     ports:
       - "80:80"
       - "443:443"
@@ -133,6 +140,13 @@ services:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
     depends_on:
       - witan
+
+# A fixed subnet, so that Caddy has a fixed address that WITAN_TRUSTED_PROXIES can name. If it clashes with a network on your host, change both together.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.31.77.0/24
 
 volumes:
   witan-db:

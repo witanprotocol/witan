@@ -12,9 +12,9 @@ import { startKeyed, type Keyed } from "../helpers/keys.js";
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const WAITS = [30, 60, 3600];
 
-// `witan reenable-signin --user <name>` (BP-26 Task 14): REQ-SEC-062 items 3 and 4, REQ-SEC-016, REQ-SEC-067, REQ-AUD-013. TC-AUTH-030 (c) tail, (g) operator
+// `witan reenable --user <name>` (BP-26 Task 14): REQ-SEC-062 items 3 and 4, REQ-SEC-016, REQ-SEC-067, REQ-AUD-013. TC-AUTH-030 (c) tail, (g) operator
 // parts and (j) run through this command.
-describe("witan reenable-signin (BP-26 Task 14)", () => {
+describe("witan reenable (BP-26 Task 14)", () => {
   let k: Keyed;
   let h: AuditHarness;
 

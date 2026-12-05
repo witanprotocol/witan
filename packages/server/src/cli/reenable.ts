@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// `witan reenable-signin --user <name>` (BP-26 Task 14; REQ-SEC-062 items 3 and 4, REQ-SEC-016, REQ-SEC-067, REQ-AUD-013, REQ-AUD-020): the local operator
+// `witan reenable --user <name>` (BP-26 Task 14; REQ-SEC-062 items 3 and 4, REQ-SEC-016, REQ-SEC-067, REQ-AUD-013, REQ-AUD-020): the local operator
 // command that turns password sign-in back on for one account whose password sign-in was disabled at the failure cap. It runs on the host with the owner's
 // database login and the key file, it works without signing in to the brain, and it does exactly one thing: it clears the password disable of the named
 // account and everything that belongs to that disable (the count, the wait, a cap reservation) and sets the flag that keeps every wait of that account at the
@@ -28,7 +28,7 @@ import type { PersonHandle } from "../directory/types.js";
 import { EXIT } from "./audit.js";
 import { NO_CHANNEL_WARNING } from "./setup.js";
 
-const USAGE = "usage: witan reenable-signin --user <name>";
+const USAGE = "usage: witan reenable --user <name>";
 
 export class ReenableUsage extends Error {}
 
@@ -73,7 +73,7 @@ export async function runReenable(argv: readonly string[], deps: ReenableDeps): 
     throw e;
   }
   const refuse = (why: string): number => {
-    deps.err(`reenable-signin refused: ${why}`);
+    deps.err(`reenable refused: ${why}`);
     return EXIT.failed;
   };
   let pool: ReturnType<typeof createPool> | undefined;

@@ -125,7 +125,7 @@ describe("sign-in throttling", () => {
     expect(out).toMatch(/longest wait: 3600 seconds/);
     expect(out).toMatch(/device token failures: not applicable, no device token is issued/);
     expect(out).toMatch(/wrong second-factor codes after which the account's TOTP factor is disabled: 100/);
-    expect(out).toMatch(/witan reenable-signin --user <name>/);
+    expect(out).toMatch(/witan reenable --user <name>/);
   });
 
   it("an attempt during a wait is refused without calling verify and does not count", async () => {
