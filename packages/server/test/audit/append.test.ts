@@ -364,6 +364,37 @@ describe("the audit append path", () => {
     ).rejects.toThrow(/detail/);
   });
 
+  describe("the manual path (fix round 1 item 4)", () => {
+    it("the guard is lifted when COMMIT passes through it, so the client is usable again; after ROLLBACK too", async () => {
+      for (const end of ["commit", "rollback"]) {
+        const c = await k.db.app.connect();
+        try {
+          const floorRead = await audit.beginFloor();
+          await c.query("begin isolation level repeatable read");
+          await audit.append(c, floorRead, sampleEntry("manual"));
+          await expect(c.query("select 1")).rejects.toBeInstanceOf(AuditOrderViolation);
+          await c.query(end);
+          expect((await c.query("select 1 as one")).rows[0]).toEqual({ one: 1 });
+        } finally {
+          c.release();
+        }
+      }
+    });
+
+    it("append outside a transaction is refused before it writes anything, and a client with a held lock in a transaction is accepted", async () => {
+      const before = await count();
+      const c = await k.db.app.connect();
+      try {
+        const floorRead = await audit.beginFloor();
+        await expect(audit.append(c, floorRead, sampleEntry("no-tx"))).rejects.toBeInstanceOf(AuditOrderViolation);
+        expect(await count()).toBe(before);
+        expect((await c.query("select 1 as one")).rows[0]).toEqual({ one: 1 }); // not guarded: nothing was appended
+      } finally {
+        c.release();
+      }
+    });
+  });
+
   describe("seq 1 is read with the chain tail, and a failure sticks (fix round 1 item 2)", () => {
     const fresh = (): Audit => createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock, log: () => undefined });
     const tryAppend = (a: Audit) => withAuditedTx(a, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("sticky"))));

@@ -13,8 +13,10 @@
  *  2. Inside `work`, `tx.append(entry)` is the LAST statement on the client. A statement after it throws `AuditOrderViolation`. Lock order of the
  *     whole server: row-level security settings, re-check, keyring step, state change, read log, notices, session revocation, audit append.
  *  3. A caller that owns its transaction shape (the transition pool, a guard row transaction) does the same by hand: `audit.beginFloor()`, then
- *     `audit.append(client, floorRead, entry)` as the last statement, then its own `commit`, then `audit.afterCommit(head)`. `audit.append` takes a
- *     transaction client, never a pool.
+ *     `audit.append(client, floorRead, entry)` as the last statement, then its own `commit` (or `rollback`), then `audit.afterCommit(head)`. `audit.append`
+ *     takes a client inside a transaction, never a pool: it refuses (`AuditOrderViolation`) with nothing written when the audit lock is not held by the
+ *     client's transaction. After `append` the client is guarded (any statement but `commit` or `rollback` is refused); the guard is lifted by the
+ *     `commit` or `rollback` itself, so a client the caller keeps is usable again.
  *  4. `AuditUnavailable` means the action failed with no effect: `unavailable` on MCP, an error page on a page.
  *
  * The entries come from `actions`, builders over the vocabulary (`vocabulary.ts`): every reference, attribute and count of an action is a typed field,

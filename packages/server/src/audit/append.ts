@@ -177,6 +177,12 @@ export function createAudit(d: AuditDeps): Audit {
         if (stuck) return await failClosed(stuck.reason, stuck.seq);
 
         await client.query("select pg_advisory_xact_lock($1)", [AUDIT_LOCK]);
+        // The lock is a transaction lock: outside a transaction it was released with its own statement, and the chain would be appended to unserialised.
+        const lockRow = await client.query<{ held: boolean }>(
+          "select exists (select 1 from pg_locks where locktype = 'advisory' and pid = pg_backend_pid() and mode = 'ExclusiveLock' and granted and ((classid::bigint << 32) | objid::bigint) = $1) as held",
+          [AUDIT_LOCK],
+        );
+        if (lockRow.rows[0]?.held !== true) throw new AuditOrderViolation("the audit append must run inside a transaction that holds the audit lock");
         const { last, atFloor, first } = await readChainTail(d.headPool, floorRead.floor?.seq);
 
         // The check before every append (REQ-AUD-032): the floor is present, its tag verifies and the log holds the record it names.

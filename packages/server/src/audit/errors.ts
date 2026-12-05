@@ -23,7 +23,7 @@ export class UnknownAuditEpoch extends Error {
  * error in the caller, never a runtime condition: it is not mapped to `unavailable`.
  */
 export class AuditOrderViolation extends Error {
-  constructor() {
-    super("a statement ran after the audit append; the append must be the last statement before commit");
+  constructor(message = "a statement ran after the audit append; the append must be the last statement before commit") {
+    super(message);
   }
 }

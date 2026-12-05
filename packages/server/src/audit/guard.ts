@@ -18,7 +18,11 @@ export function guardAfterAppend(client: PoolClient): void {
     const first = args[0];
     const text = typeof first === "string" ? first : (first as { text?: unknown } | null)?.text;
     if (typeof text !== "string" || !ENDS_TRANSACTION.test(text)) return Promise.reject(new AuditOrderViolation());
-    return (original as (...a: unknown[]) => unknown).apply(this, args);
+    const result = (original as (...a: unknown[]) => unknown).apply(this, args);
+    // The transaction is over once COMMIT or ROLLBACK has run: a client the caller keeps (the manual path) is usable again, not guarded for good.
+    if (result instanceof Promise) return result.finally(() => unguard(client));
+    unguard(client);
+    return result;
   };
   client.query = guarded as unknown as PoolClient["query"];
   restore.set(client, () => {
