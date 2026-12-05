@@ -6,8 +6,7 @@
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { changeObservationWindow, MAX_WINDOW_SECONDS, ObservationWindowRefused } from "../audit/actions/setting.js";
-import type { Audit } from "../audit/append.js";
-import { AuditUnavailable } from "../audit/errors.js";
+import { AuditUnavailable, type Audit } from "../audit/index.js";
 import type { AuditGate } from "../audit/gate.js";
 import type { AuditHooks } from "../audit/hooks.js";
 import { KeptHeadInvalid, parseKeptHead } from "../audit/kept-heads.js";
