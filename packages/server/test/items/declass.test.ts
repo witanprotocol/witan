@@ -219,7 +219,7 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
     });
   });
 
-  describe("migration 0022: existing pending versions get their requirements from the stored snapshot", () => {
+  describe("migration 0040: existing pending versions get their requirements from the stored snapshot", () => {
     it("the data step creates a requirement for each incompatible recorded scope, counts the removed walk, and marks the proposal computed", async () => {
       const id = await pending(e.w.scopes.org, "org");
       await db().query("insert into proposals (version_id, writer_handle, target_scope_id, state) values ($1, $2, $3, 'open')", [id, e.w.alice, e.w.scopes.org]);
@@ -228,7 +228,7 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
       await src("iv_direct", e.w.scopes.fin, "observed", null);
       await src("iv_gone", e.w.scopes.org, "declared", null);
       await src("iv_behind", e.w.scopes.other, "chain", "iv_gone");
-      const sql = readFileSync(new URL("../../migrations/0022_declassification.sql", import.meta.url), "utf8");
+      const sql = readFileSync(new URL("../../migrations/0040_declassification.sql", import.meta.url), "utf8");
       const start = sql.indexOf("insert into declassifications (proposal_version_id, recorded_scope_id)");
       const end = sql.indexOf("-- Down Migration");
       await db().query("delete from declassifications");

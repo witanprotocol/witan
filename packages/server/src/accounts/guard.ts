@@ -131,7 +131,7 @@ export class Guard {
    */
   async sourceBlocked(source: string): Promise<boolean> {
     const now = this.d.clock.now().getTime();
-    // Through `tx`: the guard tables are readable only with the guard setting (migration 0019), which `tx` applies.
+    // Through `tx`: the guard tables are readable only with the guard setting (migration 0037), which `tx` applies.
     const row = await this.tx(async (c) => (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0]);
     return !!row && row.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 > now && row.failures >= this.d.throttle.sourceFailureLimit;
   }

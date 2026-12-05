@@ -102,7 +102,7 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
     apply: async (tx) => {
       const at = d.clock.now();
       // The proposal and its requirements are written while the version is still private: once it is pending, the writer's connection cannot change
-      // either (migration 0029). The requirement is computed from the snapshot stored with the version, never from what the caller sends now (REQ-WRT-035, 037).
+      // either (migration 0047). The requirement is computed from the snapshot stored with the version, never from what the caller sends now (REQ-WRT-035, 037).
       const scopes = await requirementScopes(tx, { rows: await storedSnapshot(tx, itemId), targetScopeId: targetId, ownPrivateScopeId: ctx.privateScopeId });
       await openProposal(tx, { versionId: itemId, writerHandle: ctx.person, targetScopeId: targetId, scopeIds: scopes, at });
       await tx.query("update item_versions set status = 'pending', target_scope_id = $2, target_scope_kind = $3 where id = $1 and status = 'private'", [itemId, targetId, targetKind]);

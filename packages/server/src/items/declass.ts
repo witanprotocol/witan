@@ -109,7 +109,7 @@ export async function openProposal(db: Db, a: { versionId: string; writerHandle:
  * other recorded scope that has a requirement of the same proposal, because the proposal's content may carry any of them. Admins are the stewards of
  * the org scope, and every active person is a member of it. Evaluated when the page is shown and again at confirm. It runs as a database function that
  * reads every requirement of the proposal whatever the caller's connection can see, so it cannot fail open on one that cannot see the proposal
- * (fix round 1, item 2). Readiness has one definition too: `witan_proposal_ready` (migration 0023).
+ * (fix round 1, item 2). Readiness has one definition too: `witan_proposal_ready` (migration 0041).
  */
 export async function qualifyingStewards(db: Db, versionId: string, recordedScopeId: string): Promise<string[]> {
   const { rows } = await db.query<{ h: string }>("select witan_declass_qualifying as h from witan_declass_qualifying($1, $2)", [versionId, recordedScopeId]);
