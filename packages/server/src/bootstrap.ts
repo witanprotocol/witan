@@ -150,7 +150,11 @@ export async function createServer(
   const gate = createGate({ keys, ring, pool, clock, log: log0 });
   const audit = createAudit({ keys, ring, headPool, alerts: pool, clock, log: log0, gate, ...(extra.auditHooks ? { hooks: extra.auditHooks } : {}) });
   const verifier = createScheduledVerifier({ keys, ring, pool, clock, log: log0 });
-  await gate.evaluate();
+  // The gate's check is the only thing that clears a sticking integrity failure of the append path (fix round 1 item 2).
+  const recheck = async (): Promise<void> => {
+    if ((await gate.evaluate()).state === "ready") audit.markWhole();
+  };
+  await recheck();
   // Actions in progress (REQ-AUD-020 item 5): every one is resumed from its first unfinished step before the first request is served, again when the
   // key service picks up a key, and every hour while it serves. Slice 5 registers the resumers of `person.erase` and `version.delete` here, before the
   // first call; each is idempotent, and one that fails keeps its row for the next try.
@@ -161,12 +165,12 @@ export async function createServer(
   // The verification of the whole chain runs in the background at every startup (REQ-AUD-043); it never delays listening and never throws.
   void verifier.run();
   keys.onReady(async () => {
-    await gate.evaluate();
+    await recheck();
     void verifier.run();
     void resume.run();
   });
   const gateTimer = setInterval(
-    () => void gate.evaluate().then(() => audit.retryFloorRaise()).then(() => verifier.maybeRun()).then(() => resume.maybeRun()).catch(() => undefined),
+    () => void recheck().then(() => audit.retryFloorRaise()).then(() => verifier.maybeRun()).then(() => resume.maybeRun()).catch(() => undefined),
     3_600_000,
   );
   gateTimer.unref();

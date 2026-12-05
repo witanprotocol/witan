@@ -12,6 +12,7 @@ import { raiseFloor, readFloor, type FloorRead } from "./floor.js";
 import { guardAfterAppend } from "./guard.js";
 import type { AuditHooks } from "./hooks.js";
 import { computeMac, GENESIS, macEquals } from "./mac.js";
+import { rowMacValid, type AuditRow } from "./rows.js";
 import { formatTime, recordMacInput, type AuditRecord, type AuditRef } from "./record.js";
 import { ACTIONS, AuditInputRefused, validateEntry, type AuditEntry } from "./vocabulary.js";
 
@@ -63,8 +64,13 @@ export interface Audit {
   newActionId(): ActionId;
   /** After the caller's own `commit`: raises the floor to the head this process holds. Never throws; a failure is logged and retried by the next raise. */
   afterCommit(head: AppendedHead): Promise<void>;
-  /** Raises the floor again to the head this process holds (the hourly tick of Task 7 calls it). */
+  /** Raises the floor again to the head this process holds (the hourly tick of Task 7 calls it). Does nothing while an integrity failure sticks. */
   retryFloorRaise(): Promise<boolean>;
+  /**
+   * An integrity failure sticks in the process (fix round 1 item 2): after the append path has refused for a reason of the log, every append and floor
+   * raise is refused until the start gate has checked the log again and found it whole. The hourly tick (and the start) calls this then, and only then.
+   */
+  markWhole(): void;
 }
 
 interface Planned {
@@ -98,22 +104,43 @@ const retryable = (e: unknown): boolean => {
  * autocommit statement (so the newest row and the floor's MAC come from one snapshot) that sees every record committed before the lock was taken
  * and never the action's stale snapshot (BP-27 call 20, REQ-AUD-022, 032). Returns no `last` for an empty log.
  */
-async function readChainTail(headPool: Pick<Pool, "query">, floorSeq: number | undefined): Promise<{ last: { seq: string; epoch: number; mac: Buffer } | undefined; atFloor: Buffer | undefined }> {
-  const r = await headPool.query<{ seq: string; epoch: number; mac: Buffer; floor_mac: Buffer | null }>(
-    `select n.seq, n.epoch, n.mac, (select mac from audit_records where seq = $1) as floor_mac
-       from (select seq, epoch, mac from audit_records order by seq desc limit 1) n`,
+async function readChainTail(
+  headPool: Pick<Pool, "query">,
+  floorSeq: number | undefined,
+): Promise<{ last: { seq: string; epoch: number; mac: Buffer } | undefined; atFloor: Buffer | undefined; first: AuditRow | undefined }> {
+  const r = await headPool.query<Record<string, unknown>>(
+    `select n.seq, n.epoch, n.mac, (select mac from audit_records where seq = $1) as floor_mac,
+            f.seq as f_seq, f.org_id as f_org_id, f.epoch as f_epoch, f.time_text as f_time_text, f.action_id as f_action_id, f.actor_kind as f_actor_kind,
+            f.actor as f_actor, f.agent as f_agent, f.action as f_action, f.refs as f_refs, f.attrs as f_attrs, f.counts as f_counts,
+            f.trace_id as f_trace_id, f.detail as f_detail, f.mac as f_mac
+       from (select seq, epoch, mac from audit_records order by seq desc limit 1) n
+       left join audit_records f on f.seq = 1`,
     [floorSeq ?? null],
   );
-  const row = r.rows[0];
-  return { last: row ? { seq: row.seq, epoch: row.epoch, mac: row.mac } : undefined, atFloor: row?.floor_mac ?? undefined };
+  const row = r.rows[0] as (Record<string, unknown> & { seq: string; epoch: number; mac: Buffer; floor_mac: Buffer | null }) | undefined;
+  const first = row && row["f_seq"] != null ? (Object.fromEntries(Object.entries(row).filter(([k]) => k.startsWith("f_") && k !== "floor_mac").map(([k, v]) => [k.slice(2), v])) as unknown as AuditRow) : undefined;
+  return { last: row ? { seq: row.seq, epoch: row.epoch, mac: row.mac } : undefined, atFloor: row?.floor_mac ?? undefined, first };
+}
+
+/** Whether record 1 (read with the tail) is `audit.start` of this deployment with a valid MAC from the genesis value. */
+function startRecordValid(first: AuditRow | undefined, orgId: string, keys: Pick<KeyService, "auditMacKey">): boolean {
+  if (!first || first.action !== "audit.start" || first.org_id !== orgId) return false;
+  try {
+    return rowMacValid(keys.auditMacKey(first.epoch), first, GENESIS);
+  } catch {
+    return false;
+  }
 }
 
 export function createAudit(d: AuditDeps): Audit {
   const log = d.log ?? (() => undefined);
   /** The highest head this process appended and committed. The floor is only ever raised to it, never to "the newest row in the table". */
   let held: AppendedHead | null = null;
+  /** The reason and position of the integrity failure that stops this process's appends; cleared only by `markWhole`. */
+  let stuck: { reason: string; seq: number } | undefined;
 
   async function failClosed(reason: string, seq: number): Promise<never> {
+    stuck = { reason, seq };
     d.gate?.failClosed(reason, seq);
     try {
       const first = await bumpIntegrityAlert(d.alerts, "audit_chain", `${reason}@${seq}`, d.clock.now());
@@ -147,13 +174,16 @@ export function createAudit(d: AuditDeps): Audit {
         const epoch = d.keys.auditEpoch();
         const macKey = d.keys.auditMacKey(epoch);
         const orgId = d.keys.currentOrgId;
+        if (stuck) return await failClosed(stuck.reason, stuck.seq);
 
         await client.query("select pg_advisory_xact_lock($1)", [AUDIT_LOCK]);
-        const { last, atFloor } = await readChainTail(d.headPool, floorRead.floor?.seq);
+        const { last, atFloor, first } = await readChainTail(d.headPool, floorRead.floor?.seq);
 
         // The check before every append (REQ-AUD-032): the floor is present, its tag verifies and the log holds the record it names.
         const floor = floorRead.floor;
         if (!last) return await failClosed("missing_start", 1);
+        // Record 1 is read with the tail: the log must start with a valid `audit.start` of this deployment (REQ-AUD-040 item 1), whatever the floor says.
+        if (!startRecordValid(first, orgId, d.keys)) return await failClosed("missing_start", 1);
         if (!floor) return await failClosed("floor_invalid", 1);
         if (!floorRead.tagOk) return await failClosed("floor_invalid", floor.seq);
         if (!atFloor || !macEquals(atFloor, floor.mac)) return await failClosed("below_floor", floor.seq);
@@ -214,9 +244,13 @@ export function createAudit(d: AuditDeps): Audit {
       await audit.retryFloorRaise();
     },
 
+    markWhole() {
+      stuck = undefined;
+    },
+
     async retryFloorRaise() {
       const target = held;
-      if (!target) return false;
+      if (!target || stuck) return false;
       try {
         return await raiseFloor(d, target);
       } catch {

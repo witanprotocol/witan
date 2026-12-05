@@ -47,6 +47,7 @@ describe("the audit start gate (REQ-AUD-025, 032)", () => {
     await ringSql(k, "delete from audit_start_marker");
     await startAuditRecords(k, h.owner);
     await k.db.pool.query("delete from integrity_alerts where kind = 'audit_chain'");
+    h.audit.markWhole(); // the log was rebuilt: the start gate would have found it whole
     logs = [];
     gate = createGate({ keys: k.keys, ring: h.appRing, pool: k.db.app, clock: k.clock, log: (m) => logs.push(m) });
   });
@@ -126,7 +127,8 @@ describe("the audit start gate (REQ-AUD-025, 032)", () => {
     const audit = createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock, gate });
     await k.db.pool.query("update audit_records set mac = decode(repeat('00', 32), 'hex') where seq = 1");
     await expect(withAuditedTx(audit, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry())))).rejects.toBeInstanceOf(AuditUnavailable);
-    expect(gate.state()).toMatchObject({ state: "failed_closed", reason: "below_floor" });
+    // Record 1 is not a valid audit.start (REQ-AUD-040 item 1 comes before the floor, item 6): fix round 1 item 2.
+    expect(gate.state()).toMatchObject({ state: "failed_closed", reason: "missing_start" });
   });
 
   it("recovers by itself when the log is put back (re-evaluation)", async () => {

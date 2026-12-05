@@ -296,6 +296,7 @@ describe("the audit append path", () => {
     expect(await count()).toBe(before);
     expect((await h.alerts()).map((a) => a.key_id)).toEqual([`floor_invalid@${f.seq}`]);
     await h.owner.lowerAuditFloor({ orgId: f.orgId, epoch: f.epoch, seq: f.seq, mac: f.mac, tag: f.tag });
+    audit.markWhole(); // the failure sticks in the process until the gate has checked the log again
   });
 
   it("afterCommit raises the floor to the head this process holds, never lowers it, and a failed raise leaves the action committed", async () => {
@@ -344,6 +345,59 @@ describe("the audit append path", () => {
          values (99999, 'o', 1, 't', 'a', 'system', '', '', 'audit.start', '[]', '{}', '{}', '', '\\x', decode(repeat('00', 32), 'hex'))`,
       ),
     ).rejects.toThrow(/detail/);
+  });
+
+  describe("seq 1 is read with the chain tail, and a failure sticks (fix round 1 item 2)", () => {
+    const fresh = (): Audit => createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock, log: () => undefined });
+    const tryAppend = (a: Audit) => withAuditedTx(a, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("sticky"))));
+    const keepFirst = async () => (await k.db.pool.query("select * from audit_records where seq = 1")).rows[0] as Record<string, unknown>;
+    const putBack = async (row: Record<string, unknown>) => {
+      await k.db.pool.query(
+        `insert into audit_records (seq, org_id, epoch, time_text, action_id, actor_kind, actor, agent, action, refs, attrs, counts, trace_id, detail, mac)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::jsonb,$13,$14,$15)`,
+        [row.seq, row.org_id, row.epoch, row.time_text, row.action_id, row.actor_kind, row.actor, row.agent, row.action, JSON.stringify(row.refs), JSON.stringify(row.attrs), JSON.stringify(row.counts), row.trace_id, row.detail, row.mac],
+      );
+    };
+
+    it("seq 1 deleted, the floor still named by a later record: the append is refused as missing_start at 1, nothing is added", async () => {
+      await withAuditedTx(audit, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("one"))));
+      const first = await keepFirst();
+      const before = await count();
+      await k.db.pool.query("delete from audit_records where seq = 1");
+      await expect(tryAppend(fresh())).rejects.toBeInstanceOf(AuditUnavailable);
+      expect(await count()).toBe(before - 1);
+      expect((await h.alerts()).map((x) => x.key_id)).toEqual(["missing_start@1"]);
+      await putBack(first);
+    });
+
+    it("seq 1 replaced by a record that is not a valid audit.start: refused the same way", async () => {
+      const first = await keepFirst();
+      await k.db.pool.query("update audit_records set action = 'account.password_disable' where seq = 1");
+      await expect(tryAppend(fresh())).rejects.toBeInstanceOf(AuditUnavailable);
+      expect((await h.alerts()).map((x) => x.key_id)).toEqual(["missing_start@1"]);
+      await k.db.pool.query("update audit_records set action = $1 where seq = 1", [first.action]);
+      await k.db.pool.query("update audit_records set mac = decode(repeat('ab', 32), 'hex') where seq = 1");
+      await expect(tryAppend(fresh())).rejects.toBeInstanceOf(AuditUnavailable);
+      await k.db.pool.query("update audit_records set mac = $1 where seq = 1", [first.mac]);
+      await tryAppend(fresh());
+    });
+
+    it("after a failure the process keeps refusing, and raises no floor, even when the log is whole again, until markWhole", async () => {
+      const a = fresh();
+      const first = await keepFirst();
+      await k.db.pool.query("delete from audit_records where seq = 1");
+      await expect(tryAppend(a)).rejects.toBeInstanceOf(AuditUnavailable);
+      await putBack(first);
+      const floorBefore = (await h.owner.auditFloor())?.seq;
+      const n = await count();
+      await expect(tryAppend(a)).rejects.toBeInstanceOf(AuditUnavailable);
+      expect(await count()).toBe(n);
+      expect(await a.retryFloorRaise()).toBe(false);
+      expect((await h.owner.auditFloor())?.seq).toBe(floorBefore);
+      a.markWhole();
+      await tryAppend(a);
+      expect(await count()).toBe(n + 1);
+    });
   });
 
   // Last: it cuts the log below the floor and rebuilds it.
