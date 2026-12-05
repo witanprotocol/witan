@@ -225,6 +225,7 @@ export async function createServer(
     keys,
     guard,
     accounts,
+    audit,
     signer: lazy.signer,
     clock,
     directory,

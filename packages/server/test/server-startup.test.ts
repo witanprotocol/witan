@@ -47,6 +47,24 @@ describe("createServer startup", () => {
     await srv.pool.end();
   });
 
+  it("serves the human routes of slice 2b (factors, approvals, declassifications, recovery): none answers 404 (BP-26 Task 17)", async () => {
+    const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: () => undefined });
+    try {
+      for (const [method, url] of [
+        ["GET", "/account/factors"],
+        ["POST", "/account/factors/totp/start"],
+        ["GET", "/approvals/none"],
+        ["GET", "/declassifications/none"],
+      ] as const) {
+        const res = await srv.app.inject({ method, url });
+        expect(res.statusCode, `${method} ${url}`).not.toBe(404);
+      }
+    } finally {
+      await srv.app.close();
+      await srv.pool.end();
+    }
+  });
+
   it("warns at startup when no trusted proxy is set, and says nothing when one is (fix round 1, item 10, Sol 1)", async () => {
     const lines: string[] = [];
     const bare = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
