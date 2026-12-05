@@ -14,6 +14,7 @@ Two database roles serve requests, and both are named here so you can check them
 | `witan_app` | the item store (`audit_records`) | `SELECT` and `INSERT`, nothing else: no `UPDATE`, `DELETE`, `TRUNCATE`, `ALTER`, `DROP` or ownership. The server appends records and reads the log for the check before each append, the start gate and the admin view. A row inserted with a wrong MAC is found when the log is checked; the insert does not refuse it. |
 | `witan_app` | the keyring (`audit_epochs`, `audit_start_marker`, `audit_chain_floor`) | `SELECT` on the three tables, and `EXECUTE` on one function that can only raise the chain floor. It cannot insert, update or delete in them, so it cannot create or lower the floor or write the start marker. |
 | `witan_indexer` | the item store | nothing on the audit log. |
+| `witan_keyring_indexer` | the keyring | nothing on the audit log. |
 
 The owner credentials (the database role that runs migrations) write the start marker, start the log and restore it. They are used by `witan setup`, `witan audit finish-setup` and `witan restore` only, never by the server while it serves.
 
@@ -29,17 +30,20 @@ The server never creates an org key, a start marker, a floor or `audit.start` wh
 |---|---|
 | `witan setup` | creates the first admin, the org key, and starts the audit log. Run it once. |
 | `witan audit finish-setup` | finishes a setup that stopped part-way. It acts only when the keyring holds a start marker whose tag verifies and no chain floor, and the log is empty or holds `audit.start` alone. In every other case it refuses and changes nothing, and says which condition failed. |
-
 | `witan audit verify [--json] [--expect-head <file>]...` | reads the whole log and checks the chain (REQ-AUD-040). It only reads. It prints the number of records checked and the newest record's position and MAC, or the first record where a check fails, by `seq`, with the reason. `--json` prints a `VerifyResult` of `schemas/audit-log.schema.json`. Each `--expect-head` file is a chain head you kept earlier (see below). |
 | `witan audit head [--json]` | prints the current chain head (`org_id`, `seq`, `epoch`, `mac`, `time`; with `--json` a `ChainHead` of the schema). It prints a head only when the whole chain verifies; otherwise it prints what `verify` prints and exits with the same status, so you never keep the head of a log that was already cut. |
-
+| `witan restore --backup-time <RFC 3339>` | the documented restore procedure, below. It runs with the owner credentials, with the server stopped. |
 | `witan audit export [--from <seq>] [--to <seq>] [--open-details]` | writes the records of the log, or of a `seq` range, as JSON Lines on standard output: one `AuditRecord` of `schemas/audit-log.schema.json` per line, in `seq` order. It checks the whole chain first, whatever the range, and writes the `VerifyResult` as the last line of standard error. It still writes every record it can read, and exits with a failure status unless the chain is intact. A sealed detail is written sealed (`detail_sealed`, the stored bytes in base64url) unless you ask for `--open-details`; a detail that cannot be opened is written as `"detail_error": "open_failed"` and raises an integrity alert, and the status is 1 even when the chain is intact. The records hold no content, only handles, IDs and counts. |
 
-The commands are run as `node dist/cli/setup.js` and `node dist/cli/audit.js` in the container. `witan audit` accepts no other command and no other option.
+The commands are run as `node dist/cli/setup.js`, `node dist/cli/audit.js` and `node dist/cli/restore.js` in the container. `witan audit` accepts no other command and no other option.
+
+**The actor of a command run on the host.** A record of `witan restore` (and of any later command that writes a record) names its actor as `local_operator` and, in this build, the operating system user that ran it (open item OI-34, value A). It is read from the system's user database, never from an environment variable such as `USER` or `SUDO_USER`, so it says who the operating system says ran the command, which is not proof of a person. If the system cannot name the user the command refuses and writes nothing. When OI-34 is ruled the value changes in one place and this paragraph with it.
 
 Exit statuses of `witan audit`: 0 done or intact, 1 refused or failed, 2 the chain is broken, 3 verification could not run (the key service is not serving: the key file is missing or does not belong to this brain), 64 wrong arguments.
 
 ## Verifying the log, and keeping heads
+
+Right after setup, run `witan audit head --json`, save the output outside the deployment (another machine, a password manager, a ticket), and do it again now and then. It is the one check that does not depend on anything stored in the deployment.
 
 `verify` and `head` print nothing of any record except `seq` values, reasons, counts and the head. The head holds no record content, so you may keep it anywhere: run `witan audit head --json > head-2026-12-05.json` now and then, and keep the files outside the deployment. A later `witan audit verify --expect-head head-2026-12-05.json` tells you whether the log still holds that record. This is how you notice that the newest records were removed by someone who could also move the chain floor back (REQ-AUD-045):
 
@@ -69,7 +73,7 @@ The only exception is the log line that says the log "was not started completely
 
 If the command stops between 2 and 3, the record still marks the restore. When the restored keyring is newer than the restored log, the floor names a record the log does not hold and the server fails closed; run `witan restore` again, which appends a further record and sets the floor to it. When the keyring is as old as the item store, the server serves and the next append raises the floor past the record. A server that starts over a restored item store without this command (a pause it started because a restore cannot be ruled out) never writes `deployment.restore` and never lowers the floor; the chain check at that start reports `below_floor`.
 
-Exit statuses: 0 done, 1 refused, 2 done but the restored chain is broken, 64 wrong arguments.
+Exit statuses: 0 done, 1 refused, 2 done but the restored chain is broken, 3 done but the restored chain could not be verified (the key service is not serving), 64 wrong arguments.
 
 **This command does not complete a restore.** It does not replay the erasure log (REQ-SEC-042), does not apply REQ-CRYPT-115 to the brain token signing keys, does not rebuild the search projection, and does not read the observation window in force before the item store was overwritten (REQ-SEC-071 item 5). It prints these as not done and never says the restore is complete. It also cannot yet announce the restore to every admin: no notice channel exists in this build, the command says so, and until it does an admin must be told by other means.
 
