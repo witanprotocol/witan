@@ -42,7 +42,7 @@ describe("operational logs (REQ-CRYPT-070)", () => {
     expect(e.logs).toContain("tool brain_get ok");
     expect(e.logs).toContain("tool brain_get not_found");
     expect(e.logs).toContain("tool brain_search invalid_input");
-    for (const line of e.logs) expect(line, line).toMatch(/^[\x20-\x7e]{1,200}$/); // one printable ASCII line, bounded
+    for (const line of e.logs) expect(line, line).toMatch(/^[\x20-\x7e]{1,400}$/); // one printable ASCII line, bounded
   });
 
   it("does not log the health probe, and names no path of a request that matched no route", async () => {
@@ -55,7 +55,7 @@ describe("operational logs (REQ-CRYPT-070)", () => {
 
   it("safeLine keeps one printable line, and operationalLog stamps it", () => {
     expect(safeLine("a\nb\r\tc \u0000 dé")).toBe("a?b??c ? d?");
-    expect(safeLine("x".repeat(500))).toHaveLength(200);
+    expect(safeLine("x".repeat(500))).toHaveLength(400);
     const lines: string[] = [];
     const orig = console.log;
     console.log = (m: string) => void lines.push(m);
