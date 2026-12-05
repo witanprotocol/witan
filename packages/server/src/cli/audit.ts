@@ -9,7 +9,7 @@ import { runtimeConfig } from "../db/roles.js";
 import { bumpIntegrityAlert } from "../items/store.js";
 import { createKeyringStore } from "../keyring/store.js";
 import { UnknownAuditEpoch } from "../audit/errors.js";
-import { exportRecords } from "../audit/export.js";
+import { exportRecords, verifyAndExport } from "../audit/export.js";
 import { KeptHeadInvalid, readKeptHeads } from "../audit/kept-heads.js";
 import type { ChainHead, VerifyResult } from "../audit/schema-types.js";
 import { AuditSetupRefused, finishSetup } from "../audit/setup.js";
@@ -165,30 +165,32 @@ export async function runAuditCli(argv: readonly string[], deps: AuditCliDeps): 
 
   const keys = await loadKeys(deps);
   return withStores(deps, async ({ pool, ring }) => {
-    const result: VerifyResult = keys ? await verifyChain({ keys: verifyKeysFromOwner(keys), ring, pool }, { keptHeads: kept }) : errorResult();
-
     if (c.name === "export") {
-      // REQ-AUD-050: the whole chain is verified whatever the range, the result goes to standard error (as its last line), and every record that can
-      // be read is still written. Details stay sealed unless the operator asks for them opened.
-      deps.err(JSON.stringify(result));
+      // One snapshot for the verification and the lines (fix round 1 item 7): the result describes exactly what is written.
       const sealKey = keys
         ? (epoch: number) => {
             if (epoch !== keys.epoch) throw new UnknownAuditEpoch();
             return keys.sealKey;
           }
         : undefined;
-      const { openFailures } = await exportRecords(
-        {
-          pool,
-          ...(sealKey ? { sealKey } : {}),
-          onOpenFailed: async (seq) => void (await bumpIntegrityAlert(pool, "audit_chain", `open_failed@${seq}`, deps.clock.now()).catch(() => false)),
-        },
-        { ...(c.from !== undefined ? { from: c.from } : {}), ...(c.to !== undefined ? { to: c.to } : {}) },
-        c.openDetails,
+      const range = { ...(c.from !== undefined ? { from: c.from } : {}), ...(c.to !== undefined ? { to: c.to } : {}) };
+      const onOpenFailed = async (seq: number): Promise<void> => void (await bumpIntegrityAlert(pool, "audit_chain", `open_failed@${seq}`, deps.clock.now()).catch(() => false));
+      if (!keys) {
+        // REQ-AUD-050: without keys nothing can be verified; every record that can be read is still written, as stored.
+        deps.err(JSON.stringify(errorResult()));
+        await exportRecords({ pool, onOpenFailed }, range, c.openDetails, deps.out);
+        return EXIT.error;
+      }
+      const run = await verifyAndExport(
+        { pool, ring, keys: verifyKeysFromOwner(keys), ...(sealKey ? { sealKey } : {}), onOpenFailed },
+        { keptHeads: [], range, openDetails: c.openDetails },
         deps.out,
+        (r) => deps.err(JSON.stringify(r)),
       );
-      return result.result === "intact" && openFailures > 0 ? EXIT.failed : statusOf(result);
+      return run.result.result === "intact" && run.openFailures > 0 ? EXIT.failed : statusOf(run.result);
     }
+
+    const result: VerifyResult = keys ? await verifyChain({ keys: verifyKeysFromOwner(keys), ring, pool }, { keptHeads: kept }) : errorResult();
 
     if (c.name === "head" && result.result === "intact") {
       deps.out(c.json ? JSON.stringify(result.head) : `org_id=${result.head.org_id} seq=${result.head.seq} epoch=${result.head.epoch} mac=${result.head.mac} time=${result.head.time}`);

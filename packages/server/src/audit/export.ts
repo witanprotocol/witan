@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import type { KeyObject } from "node:crypto";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { openDetail } from "./detail.js";
+import type { KeyringStore } from "../keyring/store.js";
 import { safeAttrs, safeCounts, safeRefs, type AuditRow } from "./rows.js";
+import type { ChainHead, VerifyResult } from "./schema-types.js";
+import { snapshotSource, verifyRows, type VerifyKeys } from "./verify.js";
 
 /** How a sealed detail is written: as its stored bytes (the default), or opened with the audit seal subkey of the record's epoch. */
 export type DetailMode = { open: false } | { open: true; sealKey?: (epoch: number) => KeyObject };
@@ -61,12 +64,10 @@ export interface ExportDeps {
   batchSize?: number;
 }
 
-/**
- * Writes the records of the range, in `seq` order, one JSON line each, from one `REPEATABLE READ READ ONLY` snapshot in bounded batches. The caller
- * has verified the whole chain; a record that fails verification is still written, as stored. Returns how many details failed to open.
- */
-export async function exportRecords(
-  d: ExportDeps,
+/** Writes the records of the range from a snapshot a client already holds, in bounded batches. Returns how many details failed to open. */
+async function writeRange(
+  client: Pick<PoolClient, "query">,
+  d: Pick<ExportDeps, "sealKey" | "onOpenFailed" | "batchSize">,
   range: { from?: number; to?: number },
   openDetails: boolean,
   write: (line: string) => void,
@@ -77,25 +78,31 @@ export async function exportRecords(
   let cursor = (range.from ?? 1) - 1;
   let written = 0;
   let openFailures = 0;
-  const client = await d.pool.connect();
+  for (;;) {
+    const { rows } = await client.query<AuditRow>("select * from audit_records where seq > $1 and seq <= $2 order by seq limit $3", [cursor, to, size]);
+    for (const r of rows) {
+      const { line, failed } = exportLine(r, mode);
+      write(line);
+      written += 1;
+      cursor = Number(r.seq);
+      if (failed) {
+        openFailures += 1;
+        await d.onOpenFailed(Number(r.seq));
+      }
+    }
+    if (rows.length < size) break;
+  }
+  return { written, openFailures };
+}
+
+/** Runs `fn` on a client inside one `REPEATABLE READ READ ONLY` transaction; the client is released broken when it cannot be rolled back. */
+async function inSnapshot<T>(pool: Pick<Pool, "connect">, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
   let broken = false;
   try {
     await client.query("begin transaction isolation level repeatable read read only");
     try {
-      for (;;) {
-        const { rows } = await client.query<AuditRow>("select * from audit_records where seq > $1 and seq <= $2 order by seq limit $3", [cursor, to, size]);
-        for (const r of rows) {
-          const { line, failed } = exportLine(r, mode);
-          write(line);
-          written += 1;
-          cursor = Number(r.seq);
-          if (failed) {
-            openFailures += 1;
-            await d.onOpenFailed(Number(r.seq));
-          }
-        }
-        if (rows.length < size) break;
-      }
+      return await fn(client);
     } finally {
       await client.query("rollback").catch(() => {
         broken = true;
@@ -107,5 +114,50 @@ export async function exportRecords(
   } finally {
     client.release(broken);
   }
-  return { written, openFailures };
+}
+
+/**
+ * Writes the records of the range, in `seq` order, one JSON line each, from one `REPEATABLE READ READ ONLY` snapshot in bounded batches. The caller
+ * has verified the whole chain; a record that fails verification is still written, as stored. Returns how many details failed to open.
+ */
+export async function exportRecords(
+  d: ExportDeps,
+  range: { from?: number; to?: number },
+  openDetails: boolean,
+  write: (line: string) => void,
+): Promise<{ written: number; openFailures: number }> {
+  return inSnapshot(d.pool, (client) => writeRange(client, d, range, openDetails, write));
+}
+
+export interface VerifyAndExportDeps {
+  pool: Pick<Pool, "connect">;
+  /** The keyring as a role that may read the chain floor. */
+  ring: Pick<KeyringStore, "auditFloor">;
+  keys: VerifyKeys;
+  sealKey?: (epoch: number) => KeyObject;
+  onOpenFailed?: (seq: number) => Promise<void>;
+  batchSize?: number;
+  /** Test only: runs between the verification and the export, on another connection's time. */
+  afterVerify?: () => Promise<void>;
+}
+
+/**
+ * `witan audit export` (REQ-AUD-050, fix round 1 item 7): the chain is verified and the records are written from the SAME snapshot, one `REPEATABLE
+ * READ READ ONLY` transaction on one client, with the floor read before it, so the result on standard error describes exactly the lines on standard
+ * output (a record that commits between the two is in neither). `onResult` gets the result before the first line is written.
+ */
+export async function verifyAndExport(
+  d: VerifyAndExportDeps,
+  o: { keptHeads: readonly ChainHead[]; range: { from?: number; to?: number }; openDetails: boolean },
+  write: (line: string) => void,
+  onResult?: (r: VerifyResult) => void,
+): Promise<{ result: VerifyResult; written: number; openFailures: number }> {
+  const floor = await d.ring.auditFloor();
+  return inSnapshot(d.pool, async (client) => {
+    const result = await verifyRows(snapshotSource(client), { keys: d.keys, floor, keptHeads: o.keptHeads, ...(d.batchSize ? { batchSize: d.batchSize } : {}) });
+    onResult?.(result);
+    await d.afterVerify?.();
+    const { written, openFailures } = await writeRange(client, { ...(d.sealKey ? { sealKey: d.sealKey } : {}), onOpenFailed: d.onOpenFailed ?? (async () => undefined), ...(d.batchSize ? { batchSize: d.batchSize } : {}) }, o.range, o.openDetails, write);
+    return { result, written, openFailures };
+  });
 }

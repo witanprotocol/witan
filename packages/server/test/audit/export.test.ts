@@ -4,7 +4,9 @@ import { createSecretKey, randomBytes, type KeyObject } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { sealDetail } from "../../src/audit/detail.js";
 import { UnknownAuditEpoch } from "../../src/audit/errors.js";
-import { exportLine } from "../../src/audit/export.js";
+import { exportLine, verifyAndExport } from "../../src/audit/export.js";
+import { verifyKeysFromOwner } from "../../src/audit/verify.js";
+import { ownerAuditKeys } from "../../src/crypto/key-service.js";
 import { computeMac } from "../../src/audit/mac.js";
 import { recordMacInput, type AuditRecord } from "../../src/audit/record.js";
 import type { AuditRow } from "../../src/audit/rows.js";
@@ -186,6 +188,40 @@ describe("witan audit export (REQ-AUD-050)", () => {
     await k.db.pool.query("truncate audit_records");
     await k.db.pool.query("insert into audit_records select * from audit_copy");
     await k.db.pool.query("delete from integrity_alerts where kind = 'audit_chain'");
+  });
+
+  it("verification and export read one snapshot: a record committed between the two is in neither, and the result says what the lines show (fix round 1 item 7)", async () => {
+    const keys = await ownerAuditKeys(k.db.cfg, k.clock, { log: () => undefined });
+    const lines: string[] = [];
+    const floor0 = (await h.owner.auditFloor())!;
+    const run = await verifyAndExport(
+      {
+        pool: k.db.app,
+        ring: h.appRing,
+        keys: verifyKeysFromOwner(keys as NonNullable<typeof keys>),
+        // Between verification and export, another connection appends one more record and the floor moves with it.
+        afterVerify: async () => void (await withAuditedTx(h.audit, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("between"))))),
+      },
+      { keptHeads: [], range: {}, openDetails: false },
+      (l) => lines.push(l),
+    );
+    expect(run.result.result).toBe("intact");
+    expect(run.result.records_checked).toBe(12);
+    expect(lines).toHaveLength(12);
+    expect((await allRows(k.db.pool)).length).toBe(13);
+    await h.owner.lowerAuditFloor(floor0); // the other tests start from the 12 records and the floor they had
+  });
+
+  it("the floor is read before the snapshot: a floor raised by an append that committed after the snapshot was taken is not compared with records the snapshot lacks", async () => {
+    const keys = await ownerAuditKeys(k.db.cfg, k.clock, { log: () => undefined });
+    const seen: string[] = [];
+    const run = await verifyAndExport(
+      { pool: k.db.app, ring: h.appRing, keys: verifyKeysFromOwner(keys as NonNullable<typeof keys>) },
+      { keptHeads: [], range: {}, openDetails: false },
+      (l) => seen.push(l),
+    );
+    expect(run.result.result).toBe("intact");
+    expect(seen).toHaveLength(12);
   });
 
   it("a valid log: every record on its own line in seq order, the stored values, no detail field by default; the intact VerifyResult on stderr; exit 0; nothing changed", async () => {

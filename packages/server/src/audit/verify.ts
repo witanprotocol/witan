@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import type { KeyObject } from "node:crypto";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { KeyServiceUnavailable, type KeyService, type OwnerAuditKeys } from "../crypto/key-service.js";
 import type { AuditFloorRow, KeyringStore } from "../keyring/store.js";
 import { UnknownAuditEpoch } from "./errors.js";
@@ -202,6 +202,19 @@ export interface VerifyDeps {
  * Verifies the whole chain (REQ-AUD-040): reads the floor from the keyring first, then every record in one `REPEATABLE READ READ ONLY` transaction,
  * so a floor read first never names a record the snapshot lacks. Not serving gives `error` (REQ-AUD-042). Creates and changes nothing.
  */
+/** The records as one open snapshot (a client inside a `REPEATABLE READ READ ONLY` transaction) gives them. */
+export function snapshotSource(client: Pick<PoolClient, "query">): RowSource {
+  return {
+    after: async (after, limit) => (await client.query<AuditRow>("select * from audit_records where seq > $1 order by seq limit $2", [after, limit])).rows,
+    at: async (seqs) =>
+      (await client.query<{ seq: string; epoch: number; mac: Buffer }>("select seq, epoch, mac from audit_records where seq = any($1::bigint[])", [seqs])).rows.map((x) => ({
+        seq: Number(x.seq),
+        epoch: x.epoch,
+        mac: x.mac,
+      })),
+  };
+}
+
 export async function verifyChain(d: VerifyDeps, opts: { keptHeads?: readonly ChainHead[]; floorTagOnly?: boolean } = {}): Promise<VerifyResult> {
   if (!d.keys.serving()) return unavailable();
   const floor = await d.ring.auditFloor();
@@ -209,15 +222,7 @@ export async function verifyChain(d: VerifyDeps, opts: { keptHeads?: readonly Ch
   let broken = false;
   try {
     await client.query("begin transaction isolation level repeatable read read only");
-    const source: RowSource = {
-      after: async (after, limit) => (await client.query<AuditRow>("select * from audit_records where seq > $1 order by seq limit $2", [after, limit])).rows,
-      at: async (seqs) =>
-        (await client.query<{ seq: string; epoch: number; mac: Buffer }>("select seq, epoch, mac from audit_records where seq = any($1::bigint[])", [seqs])).rows.map((x) => ({
-          seq: Number(x.seq),
-          epoch: x.epoch,
-          mac: x.mac,
-        })),
-    };
+    const source = snapshotSource(client);
     try {
       return await verifyRows(source, { keys: d.keys, floor, keptHeads: opts.keptHeads ?? [], ...(opts.floorTagOnly ? { floorTagOnly: true } : {}), ...(d.batchSize ? { batchSize: d.batchSize } : {}) });
     } finally {
