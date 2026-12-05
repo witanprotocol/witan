@@ -2,6 +2,8 @@
 // Copyright 2026 The Witan Authors
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import type { DirectoryFixture, FixtureGrant, FixtureScope, FixtureUser, SeamItem } from "./fixture.js";
 
@@ -155,6 +157,17 @@ export interface CommandResult {
   exitCode: number;
   output: string;
 }
+/** What the harness kept while D8's first-run setup ran in two steps (see `ServerAdapter.setupRecord`). */
+export interface SetupRecord {
+  /** First-run setup run with the audit log's first write refused: it stopped after the keyring write. */
+  stopped: CommandResult;
+  /** The start marker the keyring held at that point (org ID and the tag, hex). */
+  marker: { orgId: string; tagHex: string };
+  /** The setup CLI command of REQ-AUD-025 run on that state. */
+  finish: CommandResult;
+  /** `witan audit verify --json` after it. */
+  verify: AuditVerify;
+}
 /** The pause points of the audit append the test build documents (REQ-SEC-068): after `seq` is assigned, and after the record is appended and before the commit. */
 export type AuditPausePoint = "afterSeqAssigned" | "afterAppend";
 
@@ -305,6 +318,12 @@ export interface ServerAdapter {
   rerunSetup(): Promise<CommandResult>;
   /** `witan audit finish-setup`. */
   finishSetup(): Promise<CommandResult>;
+  /**
+   * What the run script saw when it set D8 up (TC-CRYPT-013 setup, REQ-AUD-025): first-run setup stopped right after the keyring write that creates the org key,
+   * the start marker it kept a copy of, the setup CLI command run on that state, and verify after it. The script then ran first-run setup again, which created
+   * the first admin. Each CLI call that follows runs in the server container, or in a one-off container of the same image when the server is stopped.
+   */
+  setupRecord(): Promise<SetupRecord>;
   /** `POST /__test/audit/action {username}`: one real audited action by that admin (the observation window raised by one second). Answers the HTTP status and body. */
   performAuditedAction(username: string): Promise<{ status: number; body: unknown }>;
   /** Plain SQL with the deployment's administrative credentials in the item store or the keyring (storage tampering, with the server stopped). */
@@ -736,8 +755,14 @@ export class HttpAdapter implements ServerAdapter {
       child.stdin.end(input ?? "");
     });
   }
-  private inServer(args: string[], input?: string): Promise<{ code: number; stdout: string; stderr: string }> {
-    return this.exec("docker", ["exec", "-i", this.container("WITAN_CONFORMANCE_APP_CONTAINER"), ...args], input);
+  /** A command of the image against the deployment's storage: in the server container, or, when that is stopped (a server that refused to start), in a one-off container. */
+  private async inServer(args: string[], input?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+    const name = this.container("WITAN_CONFORMANCE_APP_CONTAINER");
+    const running = (await this.exec("docker", ["inspect", "-f", "{{.State.Running}}", name])).stdout.trim() === "true";
+    if (running) return this.exec("docker", ["exec", "-i", name, ...args], input);
+    const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
+    if (!root || this.opts.deployment !== "d8") throw new Error(`the server container ${name} is not running, and a one-off command is only offered for D8`);
+    return this.exec("bash", [`${root}/scripts/conformance-restart.sh`, "oneshot", ...args], input, { ...process.env, WITAN_RESTART_TARGET: "d8" });
   }
   private async control(...args: string[]): Promise<RestartResult> {
     const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
@@ -789,6 +814,20 @@ export class HttpAdapter implements ServerAdapter {
   async finishSetup(): Promise<CommandResult> {
     const r = await this.inServer(["node", "dist/cli/audit.js", "finish-setup"]);
     return { exitCode: r.code, output: `${r.stdout}${r.stderr}` };
+  }
+  async setupRecord(): Promise<SetupRecord> {
+    const dir = process.env["WITAN_CONFORMANCE_D8_SETUP_DIR"];
+    if (!dir) throw new Error("WITAN_CONFORMANCE_D8_SETUP_DIR is not set (the conformance run script sets it)");
+    const text = (f: string): string => readFileSync(join(dir, f), "utf8");
+    const [orgId, tagHex] = text("marker.txt").trim().split(" ");
+    if (!orgId || !tagHex) throw new Error("the start marker the run script kept is malformed");
+    const stopped = text("stopped.txt");
+    return {
+      stopped: { exitCode: 1, output: stopped },
+      marker: { orgId, tagHex },
+      finish: { exitCode: Number(text("finish.code").trim()), output: text("finish.txt") },
+      verify: { ...(JSON.parse(text("verify.json").trim().split("\n").at(-1) ?? "") as Omit<AuditVerify, "exitCode">), exitCode: 0 },
+    };
   }
   async performAuditedAction(username: string): Promise<{ status: number; body: unknown }> {
     const res = await this.seam("/__test/audit/action", "POST", { username }, this.hookHeaders());

@@ -65,6 +65,22 @@ export function auditCases(a: ServerAdapter, w: World): void {
     expect(r.body).toEqual({ error: "unavailable" });
   };
   const records = async (): Promise<AuditRecordOut[]> => (await a.auditExport()).records;
+  /** Everything first-run setup could change, in one comparable value: "changes nothing" is `toEqual` of two of these. */
+  const storeState = async (): Promise<Record<string, string>> => ({
+    records: (await sqlItem("select coalesce(md5(string_agg(encode(mac, 'hex'), ',' order by seq)), 'none') from audit_records")).trim(),
+    floor: await floorSeq(),
+    marker: (await sqlKeyring("select count(*) from audit_start_marker")).trim(),
+    orgKeys: (await sqlKeyring("select coalesce(md5(string_agg(t::text, ',' order by t::text)), 'none') from org_keys t")).trim(),
+    keyLog: (await sqlKeyring("select count(*) from key_log")).trim(),
+    users: (await sqlItem("select count(*) from users")).trim(),
+    agents: (await sqlItem("select count(*) from agents")).trim(),
+    orgRow: (await sqlItem("select count(*) from org")).trim(),
+  });
+  const refusesAndNamesRestore = (r: { exitCode: number; output: string }, what: string): void => {
+    expect(r.exitCode, `${what} refuses: ${r.output}`).not.toBe(0);
+    expect(r.output, `${what} names a restore`).toMatch(/witan restore/i);
+    expect(r.output, `${what} names no command that starts a log`).not.toMatch(/witan setup|run witan audit finish-setup|run finish-setup/i);
+  };
 
   describe("TC-AUD and TC-CRYPT-013: the audit log (D8)", () => {
     beforeAll(async () => {
@@ -92,6 +108,20 @@ export function auditCases(a: ServerAdapter, w: World): void {
         const viaSeam = await a.auditVerifyViaSeam();
         expect(viaSeam.result).toBe("intact");
         expect(viaSeam.head).toEqual(H);
+      });
+
+      it("TC-CRYPT-013 setup: first-run setup stopped after the keyring write: the setup CLI command acts and verify reports intact with the head at seq 1", { timeout: 300_000 }, async () => {
+        const rec = await a.setupRecord();
+        expect(rec.stopped.output, "first-run setup stopped (it did not finish)").toMatch(/refused|unavailable|cannot|failed/i);
+        expect(rec.marker.orgId, "a start marker was in the keyring when it stopped").not.toBe("");
+        expect(rec.marker.tagHex).toMatch(/^[0-9a-f]{64}$/);
+        expect(rec.finish.exitCode, `the setup CLI command acts: ${rec.finish.output}`).toBe(0);
+        expect(rec.verify.result, JSON.stringify(rec.verify)).toBe("intact");
+        expect(rec.verify.head?.seq).toBe(1);
+        // First-run setup run again then created the first admin: the log of the deployment starts with audit.start and account.create.
+        await a.rollbackTo("intact");
+        const first = (await records()).slice(0, 2);
+        expect(first.map((r) => r["action"])).toEqual(["audit.start", "account.create"]);
       });
 
       it("TC-CRYPT-013 (a) one class M field of record k is changed: mac_mismatch at k (the actor)", { timeout: 300_000 }, async () => {
@@ -142,6 +172,12 @@ export function auditCases(a: ServerAdapter, w: World): void {
       it("TC-CRYPT-013 (g) the record with seq 1 is deleted: missing_start at 1", { timeout: 300_000 }, async () => {
         await tampered([["item", "delete from audit_records where seq = 1"]]);
         expectBroken(await a.auditVerify(), "missing_start", 1);
+        // After verifying, one audited action: it fails, the server appends no record and does not move the floor.
+        const n = await count();
+        const floor = await floorSeq();
+        await unavailable();
+        expect(await count(), "the server appends no record").toBe(n);
+        expect(await floorSeq(), "and does not move the floor").toBe(floor);
       });
       it("TC-CRYPT-013 (h) every record is deleted, and the chain head kept apart: missing_start at 1", { timeout: 300_000 }, async () => {
         await tampered([
@@ -250,6 +286,51 @@ export function auditCases(a: ServerAdapter, w: World): void {
           expect(await floorSeq()).toBe("none");
           expectBroken(await a.auditVerify(), "missing_start", 1);
         });
+        it("run 5: the keyring's org key and every other key, the chain floor and every record are deleted, users kept: the server refuses as for a lost keyring, setup refuses and creates nothing", { timeout: 300_000 }, async () => {
+          await a.resetTo("intact");
+          await sqlKeyring("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
+          await sqlItem("delete from audit_records");
+          expect(Number((await sqlItem("select count(*) from users")).trim()), "the users are kept").toBeGreaterThan(0);
+          const start = await a.startServer();
+          expect(start.listening, `the server refuses to serve: ${start.output.slice(-400)}`).toBe(false);
+          expect(start.output, "it names a restore").toMatch(/witan restore/i);
+          expect(start.output, "it does not report setup pending").not.toMatch(/setup pending|finish-setup|witan setup/i);
+          const before = await storeState();
+          const setup = await a.rerunSetup();
+          expect(setup.exitCode, `first-run setup refuses: ${setup.output}`).not.toBe(0);
+          expect(setup.output).toMatch(/witan restore|already complete/i);
+          expect(await storeState(), "first-run setup changed nothing").toEqual(before);
+          expect(Number((await sqlKeyring("select count(*) from org_keys")).trim()), "it created no org key").toBe(0);
+          expect((await sqlKeyring("select count(*) from audit_start_marker")).trim(), "no marker").toBe("0");
+          expect(await floorSeq(), "no floor").toBe("none");
+          expect(await count(), "no record").toBe(0);
+          const v = await a.auditVerify().catch(() => undefined);
+          expect(v?.result, "verify does not report intact").not.toBe("intact");
+        });
+        const sixth = async (usersKept: boolean): Promise<void> => {
+          await a.resetTo("intact");
+          await sqlItem("delete from audit_records");
+          await sqlKeyring("delete from audit_chain_floor");
+          const { marker } = await a.setupRecord();
+          await sqlKeyring(`insert into audit_start_marker (org_id, tag) values ('${marker.orgId}', decode('${marker.tagHex}', 'hex'))`);
+          if (!usersKept) await sqlItem("set session_replication_role = replica; delete from users; delete from persons");
+          expect(Number((await sqlItem("select count(*) from item_versions")).trim()), "the items are kept").toBeGreaterThan(0);
+          const since = await a.markLogs();
+          const before = await storeState();
+          await started(a.startServer());
+          expectBroken(await a.auditVerify(), "missing_start", 1);
+          expect(await count(), "the server appended no record").toBe(0);
+          expect(await floorSeq(), "and created no floor").toBe("none");
+          if (usersKept) await unavailable();
+          else expect((await a.performAuditedAction(ADMIN)).status, "no audited action succeeds").not.toBe(200);
+          refusesAndNamesRestore(await a.finishSetup(), "the setup CLI command");
+          refusesAndNamesRestore(await a.rerunSetup(), "first-run setup");
+          expect(await storeState(), "nothing changed").toEqual(before);
+          expectBroken(await a.auditVerify(), "missing_start", 1);
+          await alertAndRestoreHint(since);
+        };
+        it("run 6: every record and the chain floor are deleted, the start marker kept at Setup is put back, users and items kept: both commands refuse and name a restore; missing_start at 1", { timeout: 300_000 }, () => sixth(true));
+        it("run 6, users deleted as well: both commands refuse and name a restore; missing_start at 1", { timeout: 300_000 }, () => sixth(false));
       });
 
       it("TC-CRYPT-013 no verification output carries a field of a record other than seq values, reasons and the head", { timeout: 300_000 }, async () => {
@@ -477,6 +558,67 @@ export function auditCases(a: ServerAdapter, w: World): void {
 
     notBuilt("TC-AUD-006 admin page", "the admin page is not built (slice 3); test/audit/view.test.ts covers the same expectations at the data layer");
     notBuilt("TC-AUD-006 pseudonymised", "the pseudonymised marking of an erased person waits for the erasure log (slice 5)");
+    describe("TC-AUD-008 first-run setup resumes only before any account exists", () => {
+      /** Every run starts from the deployment as first-run setup left it when stopped after replacing the marker with the floor and before creating the first admin. */
+      const stopped = async (): Promise<void> => {
+        await a.resetTo("stopped-after-floor");
+        expect(await count(), "the log holds audit.start alone").toBe(1);
+        expect(await floorSeq()).toBe("1");
+        expect((await sqlItem("select count(*) from users")).trim(), "no account").toBe("0");
+      };
+
+      it("TC-AUD-008 (a) first-run setup run again creates one admin: audit.start then account.create, intact, the floor at account.create, no marker, no new org key", { timeout: 300_000 }, async () => {
+        await stopped();
+        const keys = (await storeState())["orgKeys"];
+        const setup = await a.rerunSetup();
+        expect(setup.exitCode, `first-run setup run again: ${setup.output}`).toBe(0);
+        await started(a.startServer());
+        expect((await sqlItem("select count(*) from users where is_admin")).trim(), "one admin is created").toBe("1");
+        const exported = await records();
+        expect(exported.map((r) => r["action"])).toEqual(["audit.start", "account.create"]);
+        const v = await verifyIntact();
+        expect(v.head?.seq).toBe(2);
+        expect(await floorSeq(), "the floor is at the seq of account.create, and verify checked its tag").toBe("2");
+        expect((await sqlKeyring("select count(*) from audit_start_marker")).trim(), "no start marker").toBe("0");
+        expect((await storeState())["orgKeys"], "no new org key").toBe(keys);
+        await a.snapshot("after-first-admin");
+      });
+      it("TC-AUD-008 (b) from (a), first-run setup run again refuses, changes nothing, and says setup is complete", { timeout: 300_000 }, async () => {
+        await a.resetTo("after-first-admin");
+        const before = await storeState();
+        const setup = await a.rerunSetup();
+        expect(setup.exitCode, `first-run setup refuses: ${setup.output}`).not.toBe(0);
+        expect(setup.output).toMatch(/already complete/i);
+        expect(await storeState()).toEqual(before);
+      });
+      it("TC-AUD-008 (c) from (a), every account deleted with the administrative credentials, first-run setup refuses, changes nothing and names only a restore", { timeout: 300_000 }, async () => {
+        await a.resetTo("after-first-admin");
+        await sqlItem("set session_replication_role = replica; delete from users; delete from persons");
+        const before = await storeState();
+        refusesAndNamesRestore(await a.rerunSetup(), "first-run setup");
+        expect(await storeState()).toEqual(before);
+      });
+      it("TC-AUD-008 (d) one agent row and no user: first-run setup refuses and changes nothing", { timeout: 300_000 }, async () => {
+        await stopped();
+        await sqlItem("insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level) values ('tc-aud-008-d', 'o', 'pre_registered', 'none', '{}', 'A1')");
+        const before = await storeState();
+        const setup = await a.rerunSetup();
+        expect(setup.exitCode, `first-run setup refuses: ${setup.output}`).not.toBe(0);
+        expect(await storeState()).toEqual(before);
+      });
+      it("TC-AUD-008 (e) one user row and no other, hidden from the serving role by row-level security: first-run setup still refuses (whole-store check)", { timeout: 300_000 }, async () => {
+        await stopped();
+        await sqlItem(
+          "with p as (insert into persons (person_handle) values ('hndl_tc_aud_008_e') returning id) insert into users (person_id, username, password_hash, status, is_admin) select id, 'ghost', 'x', 'active', false from p",
+        );
+        await sqlItem("alter table users enable row level security; create policy tc_aud_008_hide on users for select to witan_app using (false)");
+        const before = await storeState();
+        const setup = await a.rerunSetup();
+        expect(setup.exitCode, `first-run setup refuses: ${setup.output}`).not.toBe(0);
+        expect(await storeState()).toEqual(before);
+      });
+    });
+
     notBuilt("TC-AUD-007 signing key revoke", "signing-key rotate and revoke are not built (REQ-SEC-067, call 17)");
   });
 }

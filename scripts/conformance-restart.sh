@@ -33,6 +33,7 @@ fi
 #   snapshot <name>              dump the item store and the keyring (the "copy of the intact log", and the backup of TC-AUD-005)
 #   rollback <name>              stop the server, put the snapshot back into both databases, start the server
 #   reset <name>                 the same, and leave the server stopped
+#   oneshot <command...>         run a command of the image against the storage and key file (raw output and exit code), for a stopped server
 #   restore <name> <backup-time> stop the server, put the snapshot back, run `restore.js --backup-time <time>` on it (the server stays stopped), print its
 #                                exit code and output; the caller starts the server
 if [ "${WITAN_RESTART_TARGET:-}" = d8 ]; then
@@ -90,7 +91,15 @@ if [ "${WITAN_RESTART_TARGET:-}" = d8 ]; then
       "$IMG" node dist/cli/restore.js --backup-time "$3" 2>&1)"
     code=$?
     emit8 false "$code" "$out" ;;
-  *) emit8 false 2 "usage (d8): stop | start | kill | snapshot <name> | rollback <name> | reset <name> | restore <name> <backup-time>" ;;
+  oneshot) # a command of the image run once against the deployment's storage and key file, for when the server container is stopped; raw output, its exit code
+    shift
+    docker run --rm -i --network "$D8_NET" --user node \
+      -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring \
+      -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
+      -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" -e WITAN_ENV=test -v "$D8_KEY_FILE:/run/secrets/witan_kek:ro" \
+      "$IMG" "$@"
+    exit $? ;;
+  *) emit8 false 2 "usage (d8): stop | start | kill | snapshot <name> | rollback <name> | reset <name> | restore <name> <backup-time> | oneshot <command...>" ;;
   esac
   exit 0
 fi
