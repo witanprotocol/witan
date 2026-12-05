@@ -16,6 +16,7 @@ import { createKeyringStore } from "../../src/keyring/store.js";
 import { allRows, sampleEntry, startAuditForTest, startAuditRecords, type AuditHarness } from "../helpers/audit.js";
 import { makeKeyFile, ManualClock, startKeyed, type Keyed } from "../helpers/keys.js";
 import { startTestDb } from "../helpers/testdb.js";
+import { safeLine } from "../../src/log.js";
 
 async function ringSql(k: Keyed, sql: string): Promise<void> {
   const c = new pg.Client({ connectionString: k.db.cfg.keyringDatabaseUrl });
@@ -97,6 +98,8 @@ describe("the audit start gate (REQ-AUD-025, 032)", () => {
     const text = logs.join("\n");
     expect(text).toMatch(/witan restore/);
     expect(text).toMatch(/docs\/audit-log\.md/);
+    // What the operator reads is the line as the operational log prints it: the path to the docs is still in it after the length cap (Quinn B3).
+    expect(safeLine(logs[0] as string)).toMatch(/docs\/audit-log\.md$/);
     expect(text).not.toMatch(/finish-setup|witan setup|audit init/);
   });
 
