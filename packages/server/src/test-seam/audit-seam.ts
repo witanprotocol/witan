@@ -20,6 +20,7 @@ import type { KeyService } from "../crypto/key-service.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
 import type { KeyringStore } from "../keyring/store.js";
 import { misbehave, type Faults } from "./faults.js";
+import { FreshAdminRefused } from "../audit/fresh-admin.js";
 import { testSeamFreshAdmin } from "./fresh-admin.js";
 import { personOf } from "./lookup.js";
 
@@ -176,10 +177,11 @@ export function registerAuditSeam(app: FastifyInstance, d: AuditSeamDeps & { poo
     const current = Number((await d.appPool.query<{ w: number }>("select window_seconds as w from read_log_state")).rows[0]?.w);
     if (current + 1 > MAX_WINDOW_SECONDS) return reply.code(409).send({ error: "window_at_cap" });
     try {
-      return await changeObservationWindow({ audit: d.audit, pool: d.appPool }, admin, current + 1);
+      return await changeObservationWindow({ audit: d.audit, pool: d.appPool, directory: d.directory, clock: d.clock }, admin, current + 1);
     } catch (e) {
       if (e instanceof AuditUnavailable) return reply.code(503).send({ error: "unavailable" });
       if (e instanceof ObservationWindowRefused) return reply.code(409).send({ error: e.reason });
+      if (e instanceof FreshAdminRefused) return reply.code(409).send({ error: "not_an_admin" });
       if (e instanceof AuditInputRefused) return reply.code(409).send({ error: "not_recordable" });
       throw e;
     }

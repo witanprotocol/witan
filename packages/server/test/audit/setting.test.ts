@@ -27,10 +27,11 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
   let k: Keyed;
   let h: AuditHarness;
   let admin: FreshAdmin;
+  let bossHandle: PersonHandle;
   const q = (sql: string, params: unknown[] = []) => k.db.pool.query(sql, params);
   const state = async () => (await q("select window_seconds, resume_at from read_log_state")).rows[0] as { window_seconds: number; resume_at: Date | null };
   const records = async () => (await allRows(k.db.pool)).filter((r) => r.action === "setting.observation_window");
-  const deps = () => ({ audit: h.audit, pool: k.db.app });
+  const deps = () => ({ audit: h.audit, pool: k.db.app, directory: new BuiltinDirectory(k.db.app), clock: k.clock });
 
   async function person(username: string, o: { admin?: boolean; status?: string } = {}): Promise<PersonHandle> {
     const handle = newPersonHandle();
@@ -42,7 +43,7 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
   beforeAll(async () => {
     k = await startKeyed();
     h = await startAuditForTest(k);
-    admin = await testSeamFreshAdmin({ pool: k.db.app, directory: new BuiltinDirectory(k.db.app), clock: k.clock }, await person("boss", { admin: true }));
+    bossHandle = await person("boss", { admin: true });
   });
   afterAll(async () => {
     await h.stop();
@@ -50,6 +51,8 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
   });
   beforeEach(async () => {
     h.hooks.afterAppend = undefined;
+    // A FreshAdmin is only as fresh as the clock says (item 11), and tests advance the clock: each test starts with one minted now.
+    admin = await testSeamFreshAdmin({ pool: k.db.app, directory: new BuiltinDirectory(k.db.app), clock: k.clock }, bossHandle);
     await q("update read_log_state set window_seconds = 7200, resume_at = null");
   });
 
@@ -80,6 +83,24 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
       await expect(changeObservationWindow(deps(), admin, 3600)).rejects.toBeInstanceOf(ObservationWindowRefused);
       expect((await state()).window_seconds).toBe(7200);
       expect(await records()).toHaveLength(before);
+    });
+
+    it("the admin is checked again at use, in the action's own transaction: 11 minutes after the second factor, or after a demotion or a disabling, the action is refused and writes nothing (fix round 1 item 11)", async () => {
+      const n = (await records()).length;
+      k.clock.advanceMinutes(11);
+      await expect(changeObservationWindow(deps(), admin, 14400)).rejects.toMatchObject({ reason: "expired" });
+      const fresh = await testSeamFreshAdmin({ pool: k.db.app, directory: new BuiltinDirectory(k.db.app), clock: k.clock }, bossHandle);
+      for (const [set, undo] of [
+        ["is_admin = false", "is_admin = true"],
+        ["status = 'disabled'", "status = 'active'"],
+      ] as const) {
+        await q(`update users set ${set} where person_id = (select id from persons where person_handle = $1)`, [bossHandle]);
+        await expect(changeObservationWindow(deps(), fresh, 14400)).rejects.toMatchObject({ reason: "not_admin" });
+        await q(`update users set ${undo} where person_id = (select id from persons where person_handle = $1)`, [bossHandle]);
+      }
+      expect((await state()).window_seconds).toBe(7200);
+      expect((await records()).length).toBe(n);
+      expect(await changeObservationWindow(deps(), fresh, 14400)).toEqual({ old: 7200, new: 14400 });
     });
 
     it("a value above 86400, a fraction, NaN or a non-number is refused and writes nothing", async () => {
