@@ -217,7 +217,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       const ref = (await rec(a.h))?.passkeys[0]?.ref as string;
       const held = await s.req("POST", `/account/factors/${ref}/remove`, { new_password: P1 });
       expect(held.statusCode).toBe(400);
-      expect(held.body).toContain("cannot be changed yet");
+      expect(held.body).toContain("cannot be changed in this session");
       expect(await passwordHash(a.h)).toBe(`h:${P0}`);
       // A step-up with the passkey, which was bound before the recovery, is a verification of a factor that is not held.
       await s.req("GET", "/stepup");
@@ -225,6 +225,31 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       expect((await s.json("/webauthn/verify", { purpose: "stepup", response: auth.assert(ch.challenge) })).statusCode).toBe(200);
       await s.req("GET", "/account/factors");
       expect((await s.req("POST", `/account/factors/${ref}/remove`, { new_password: P1 })).statusCode).toBe(303);
+      expect(await passwordHash(a.h)).toBe(`h:${P1}`);
+    });
+
+    it("a verification made while the factor was held does not authorise a change after the hold ends; signing in or stepping up again does (item 4, last sentence)", async () => {
+      const a = await account();
+      const r = w.clock.now();
+      const b = await recovered(a);
+      const secret = await bindNewTotp(b, a.h);
+      // Sign in 60 seconds before the hold ends (the factor is held), then let the hold end while the freshness window of that sign-in is still open.
+      w.clock.advance(24 * HOUR - Math.floor((w.clock.now().getTime() - r.getTime()) / 1000) - 90);
+      const { b: s, res } = await signinTotp(a, secret);
+      expect(res.statusCode).toBe(303);
+      w.clock.advance(120);
+      expect(w.clock.now().getTime()).toBeGreaterThan(r.getTime() + 24 * HOUR * 1000);
+      const stale = await s.req("POST", "/account/factors/totp/remove", { new_password: P1 });
+      expect(stale.statusCode).toBe(400);
+      expect(stale.body).toContain("cannot be changed in this session");
+      expect(stale.body).not.toContain("The hold ends at"); // it has ended: the page asks for a new verification instead
+      expect(await passwordHash(a.h)).toBe(`h:${P0}`);
+      // A step-up after the end verifies a factor that is no longer held: the same removal is then accepted.
+      await s.req("GET", "/stepup");
+      w.clock.advance(30);
+      expect((await s.req("POST", "/stepup", { code: w.code(secret) })).statusCode).toBe(303);
+      await s.req("GET", "/account/factors");
+      expect((await s.req("POST", "/account/factors/totp/remove", { new_password: P1 })).statusCode).toBe(303);
       expect(await passwordHash(a.h)).toBe(`h:${P1}`);
     });
 

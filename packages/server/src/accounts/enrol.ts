@@ -297,9 +297,13 @@ export async function removeFactor(d: EnrolDeps, session: PageSession, input: Re
     if (needsPassword) {
       // Item 3: only a session whose sign-in verified a factor of the account (a password-only session is one made before the account bound its first).
       if (live.factorKind !== "totp" && live.factorKind !== "passkey") throw new Refused("password_session");
-      // Item 4: during the hold after a recovery, whatever the role, only a session that verified a factor that was not held at the time.
-      const holdEnd = holdEndForNewFactor(record, now, d.holdMs);
-      if (holdEnd !== undefined && !live.factorUnheld) throw new Refused("password_held", new Date(holdEnd));
+      // Item 4: once the account has had a hold after a recovery, whatever the role, only a session whose sign-in or step-up verified a factor that was
+      // not held at that time. Read literally, a verification made while its factor was held does not authorise a change after the hold ends either: the
+      // person signs in or steps up again after r + H (the flag is per verification, so that new verification sets it).
+      if (record.holdEventAt && !live.factorUnheld) {
+        const holdEnd = holdEndForNewFactor(record, now, d.holdMs);
+        throw new Refused("password_held", holdEnd === undefined ? undefined : new Date(holdEnd));
+      }
       if (!input.newPasswordHash) throw new Refused("password_needed");
     }
     if (kind === "totp") {
