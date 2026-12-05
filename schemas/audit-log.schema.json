@@ -102,7 +102,7 @@
           ]
         },
         "actor": {
-          "description": "The person handle, the operating system user (REQ-SEC-067 item 1), or an opaque identifier of the provider staff member, never an email address or name; absent for actor_kind system (REQ-AUD-010).",
+          "description": "The person handle, or an opaque identifier of the provider staff member, never an email address or name; absent for actor_kind local_operator and system (REQ-AUD-010).",
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
@@ -182,11 +182,14 @@
       "additionalProperties": false,
       "allOf": [
         {
-          "description": "REQ-AUD-010: a system record has no actor; every other record has one.",
+          "description": "REQ-AUD-010: a local_operator or system record has no actor; every other record has one.",
           "if": {
             "properties": {
               "actor_kind": {
-                "const": "system"
+                "enum": [
+                  "local_operator",
+                  "system"
+                ]
               }
             }
           },
