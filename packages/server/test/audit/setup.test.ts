@@ -115,6 +115,9 @@ describe("first-run setup of the audit log (REQ-AUD-025)", () => {
     expect(err).toBeInstanceOf(SetupRefused);
     expect(err?.message).toMatch(/WITAN_APP_DB_PASSWORD/);
     expect(await r.db.pool.query("select 1 from users")).toHaveProperty("rowCount", 0);
+    expect(await r.owner.getOrgKey(), "no org key was written").toBeNull();
+    expect(await r.owner.auditStartMarker()).toBeNull();
+    expect(await r.owner.auditFloor()).toBeNull();
   });
 
   it("runSetup run twice refuses the second time and changes nothing", async () => {

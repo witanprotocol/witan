@@ -612,12 +612,20 @@ export function auditCases(a: ServerAdapter, w: World): void {
         await sqlItem(
           "with p as (insert into persons (person_handle) values ('hndl_tc_aud_008_e') returning id) insert into users (person_id, username, password_hash, status, is_admin) select id, 'ghost', 'x', 'active', false from p",
         );
-        await sqlItem("alter table users enable row level security; create policy tc_aud_008_hide on users for select to witan_app using (false)");
+        // Every table the check reads is hidden from the serving role with restrictive policies (a permissive policy added later cannot reopen them), so a
+        // setup that moved its check to the serving role would see nothing and go on: the case would then fail.
+        for (const t of ["users", "persons", "agents", "org"]) {
+          await sqlItem(`alter table ${t} enable row level security; create policy tc_aud_008_hide on ${t} as restrictive for select to witan_app using (false)`);
+        }
         const before = await storeState();
         const setup = await a.rerunSetup();
         expect(setup.exitCode, `first-run setup refuses: ${setup.output}`).not.toBe(0);
         // Every command of the release image runs the migrations first, and the upgrade step of those gives a database that has a user and no org row its
         // org row (`backfillOrgId`): that one row is the migrations', not setup's, so it is left out of "changes nothing" here.
+        expect(
+          (await sqlItem("set role witan_app; select (select count(*) from users) + (select count(*) from persons) + (select count(*) from org)")).trim(),
+          "the serving role sees no account and no org row",
+        ).toBe("0");
         const { orgRow: _migrated, ...after } = await storeState();
         const { orgRow: _before, ...kept } = before;
         expect(after).toEqual(kept);

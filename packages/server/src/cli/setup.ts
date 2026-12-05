@@ -125,6 +125,8 @@ export async function runSetup(
   // The first admin's record is written through the serving role (as the server writes every record), and setup runs before the server has ever started, so
   // the role has no login yet: setup gives it one, from the same password the server uses. Checked before anything is written (D8 finding, fix round 3).
   if (keys && keys.cfg.appDbPassword === undefined) throw new SetupRefused("WITAN_APP_DB_PASSWORD is required: the first admin's record is written through the serving role");
+  // Right after that check and before any keyring write, so a role the owner cannot alter refuses with nothing left behind (Kai and Cass, final set item 4).
+  if (keys) await provisionAppRole(keys.cfg);
   if (opts.orgName !== undefined) {
     // Checked on the plaintext before anything is written; a refused name leaves no org, no scope and no key behind (REQ-ITEM-014).
     if (!keys) throw new SetupRefused("an organisation name needs the key settings: it is stored sealed");
@@ -173,7 +175,6 @@ export async function runSetup(
     }
   }
   // The first admin and its record in one transaction (OI-35, REQ-AUD-020): the append is the last statement, the floor is raised after the commit.
-  if (keys && auditKeys) await provisionAppRole(keys.cfg);
   const setupAudit = keys && auditKeys ? openSetupAudit({ cfg: keys.cfg, clock: keys.clock, log: keys.log, pool }, auditKeys) : undefined;
   const floorRead = setupAudit ? await setupAudit.audit.beginFloor() : undefined;
   const client = await pool.connect();

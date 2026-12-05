@@ -5,7 +5,7 @@ import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
 import { ownerAuditKeys, StartupRefusal, type OwnerAuditKeys } from "../crypto/key-service.js";
 import { createPool } from "../db/pool.js";
-import { runtimeConfig } from "../db/roles.js";
+import { ownerUrls, refuseOrdinaryOwner } from "../db/owner-role.js";
 import { bumpIntegrityAlert } from "../items/store.js";
 import { createKeyringStore } from "../keyring/store.js";
 import { AuditUnavailable, UnknownAuditEpoch } from "../audit/errors.js";
@@ -116,11 +116,15 @@ async function loadKeys(deps: AuditCliDeps): Promise<OwnerAuditKeys | null> {
   }
 }
 
-/** The item store and the keyring as the serving role (witan_app): the commands that only read use no other credentials. */
+/**
+ * The item store and the keyring as the owner, like finish-setup and restore: the operator runs these with the owner credentials, they work before any server
+ * has started and with the serving role's login revoked (the serving credentials are what a forger holds), and no row-level policy hides a record from them.
+ * A refused owner role (neither superuser nor BYPASSRLS) is a `StartupRefusal` the caller prints.
+ */
 async function withStores<T>(deps: AuditCliDeps, fn: (s: { pool: ReturnType<typeof createPool>; ring: ReturnType<typeof createKeyringStore> }) => Promise<T>): Promise<T> {
-  const rt = runtimeConfig(deps.cfg);
-  const pool = createPool(rt);
-  const ring = createKeyringStore(rt);
+  await refuseOrdinaryOwner(ownerUrls(deps.cfg));
+  const pool = createPool(deps.cfg);
+  const ring = createKeyringStore(deps.cfg);
   try {
     return await fn({ pool, ring });
   } finally {

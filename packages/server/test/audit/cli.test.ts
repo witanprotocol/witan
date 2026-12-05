@@ -41,6 +41,30 @@ describe("witan audit (the command group)", () => {
     }
   });
 
+  it("verify, head and export read as the owner: they work with the serving role's login revoked, before any server has started (final set item 2)", async () => {
+    const kf = makeKeyFile();
+    const db = await startTestDb({ WITAN_KEK_FILE: kf.path });
+    const clock = new ManualClock();
+    const out: string[] = [];
+    const err: string[] = [];
+    const deps = { cfg: db.cfg, clock, out: (m: string) => out.push(m), err: (m: string) => err.push(m) };
+    try {
+      await runSetup(db.pool, { admin: "admin", password: "correct horse battery" }, { cfg: db.cfg, clock, log: () => undefined });
+      await db.pool.query("alter role witan_app nologin password null"); // revoked, as during an incident
+      out.length = 0;
+      expect(await runAuditCli(["verify", "--json"], deps), err.join("\n")).toBe(0);
+      expect(JSON.parse(out.at(-1) ?? "{}")).toMatchObject({ result: "intact" });
+      out.length = 0;
+      expect(await runAuditCli(["head", "--json"], deps), err.join("\n")).toBe(0);
+      out.length = 0;
+      expect(await runAuditCli(["export"], deps), err.join("\n")).toBe(0);
+      expect(out.filter((l) => l.startsWith("{")).length).toBeGreaterThanOrEqual(2);
+    } finally {
+      await db.stop();
+      kf.cleanup();
+    }
+  });
+
   it("on a volume with an org key but no audit key epoch (a deployment of an earlier build), every command names witan restore and uses the documented exit codes (Quinn O1)", async () => {
     const kf = makeKeyFile();
     const db = await startTestDb({ WITAN_KEK_FILE: kf.path });
