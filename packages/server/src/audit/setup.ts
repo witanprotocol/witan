@@ -10,7 +10,7 @@ import { runtimeConfig } from "../db/roles.js";
 import { createKeyringOwner, createKeyringStore, type AuditFloorRow, type KeyringOwner } from "../keyring/store.js";
 import { newActionId } from "./action-id.js";
 import { AUDIT_LOCK, createAudit, type Audit } from "./append.js";
-import { UnknownAuditEpoch } from "./errors.js";
+import { AuditUnavailable, UnknownAuditEpoch } from "./errors.js";
 import { computeMac, floorTag, GENESIS, macEquals, startMarkerTag } from "./mac.js";
 import { formatTime, recordMacInput, type AuditRecord } from "./record.js";
 import { rowMacValid, type AuditRow } from "./rows.js";
@@ -118,7 +118,11 @@ async function assertResumable(d: AuditSetupDeps, keys: OwnerAuditKeys, owner: K
 }
 
 async function complete(d: AuditSetupDeps, onFloor: "refuse" | "resume"): Promise<{ outcome: AuditSetupOutcome; keys: OwnerAuditKeys }> {
-  const keys = await ownerAuditKeys(d.cfg, d.clock, { log: d.log, ...(d.provider ? { provider: d.provider } : {}) });
+  const keys = await ownerAuditKeys(d.cfg, d.clock, { log: d.log, ...(d.provider ? { provider: d.provider } : {}) }).catch((e: unknown) => {
+    // An org key with no audit key epoch: a deployment that never had the audit log. Setup cannot make one over it.
+    if (e instanceof AuditUnavailable) throw needsRestore("the keyring holds an org key but no audit key epoch");
+    throw e;
+  });
   if (!keys) throw new AuditSetupRefused("the keyring holds no org key");
   const owner = await createKeyringOwner(d.cfg);
   try {

@@ -8,11 +8,11 @@ import { createPool } from "../db/pool.js";
 import { runtimeConfig } from "../db/roles.js";
 import { bumpIntegrityAlert } from "../items/store.js";
 import { createKeyringStore } from "../keyring/store.js";
-import { UnknownAuditEpoch } from "../audit/errors.js";
+import { AuditUnavailable, UnknownAuditEpoch } from "../audit/errors.js";
 import { exportRecords, verifyAndExport } from "../audit/export.js";
 import { KeptHeadInvalid, readKeptHeads } from "../audit/kept-heads.js";
 import type { ChainHead, VerifyResult } from "../audit/schema-types.js";
-import { AuditSetupRefused, finishSetup } from "../audit/setup.js";
+import { AuditSetupRefused, finishSetup, RESTORE_HINT } from "../audit/setup.js";
 import { verifyChain, verifyKeysFromOwner } from "../audit/verify.js";
 
 const USAGE = [
@@ -107,6 +107,11 @@ async function loadKeys(deps: AuditCliDeps): Promise<OwnerAuditKeys | null> {
     return await ownerAuditKeys(deps.cfg, deps.clock, { log: deps.err });
   } catch (e) {
     if (e instanceof StartupRefusal) return null;
+    // An org key with no audit key epoch is a deployment that never had the audit log (an earlier build): nothing can be derived or verified.
+    if (e instanceof AuditUnavailable) {
+      deps.err(`the keyring holds no audit key for this brain; ${RESTORE_HINT}`);
+      return null;
+    }
     throw e;
   }
 }
