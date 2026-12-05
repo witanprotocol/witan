@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { sweepChallenges } from "./accounts/webauthn.js";
+import { failureClass } from "./authz/context.js";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import type { Pool } from "pg";
@@ -8,7 +10,7 @@ import type { Clock } from "./clock.js";
 import { loadConfig, type Config } from "./config.js";
 import { StartupRefusal, refuseDebugOptions, unlockKeys, type KeyService } from "./crypto/key-service.js";
 import { runItemMigrations, runKeyringMigrations } from "./db/migrate.js";
-import { createPool, createTransitionPool } from "./db/pool.js";
+import { createPool, createTransitionPool, serverSupportsTransactionTimeout } from "./db/pool.js";
 import { indexerConfig, provisionAppRole, provisionIndexerRoles, runtimeConfig } from "./db/roles.js";
 import { createKeyringStore } from "./keyring/store.js";
 import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
@@ -32,6 +34,8 @@ import type { ToolDeps } from "./tools/shared.js";
 export interface Server {
   cfg: Config;
   pool: Pool;
+  /** The pool of version transitions: the app role, like `pool`. Exposed so a test can check the role it runs as. */
+  transitionPool: Pool;
   app: FastifyInstance;
   sessions: Sessions;
   keys: KeyService;
@@ -138,6 +142,11 @@ export async function createServer(
   // The search projection is rebuilt on its own database roles (REQ-CRYPT-126). Without WITAN_INDEXER_DB_PASSWORD no rebuild can run and search stays
   // unavailable. The embedder is the configured provider (local by default); one that cannot load makes `brain_remember` and `brain_search` `unavailable`.
   const log = extra.log ?? (() => undefined);
+  // Behind a reverse proxy every client looks like one address unless the proxy is trusted: the per-source limit then counts all users together, and one
+  // person's failures lock everyone out. With no proxy in front, an empty list is right. The setup text and the compose file say more (Task 18).
+  if (cfg.signin.trustedProxies.length === 0) {
+    log("sign-in: WITAN_TRUSTED_PROXIES is empty, so the client address is the connection's own and X-Forwarded-For is ignored. Behind a reverse proxy every client then shares one address and one source limit; set it to the proxy's address or range");
+  }
   const baseEmbedder = extra.embedder ?? createEmbedder(cfg.embedder, log);
   const embedder = extra.wrapEmbedder ? extra.wrapEmbedder(baseEmbedder) : baseEmbedder;
   const icfg = indexerConfig(cfg);
@@ -146,8 +155,12 @@ export async function createServer(
   const projection = indexerPool && indexerRing ? createProjection({ indexer: indexerPool, app: pool, keys, ring: indexerRing, embedder, clock }) : null;
   const directory = new BuiltinDirectory(pool);
   const health = { embedder: async () => (embedder.healthy ? embedder.healthy() : true), projection: async () => (projection ? projection.healthy() : false) };
-  // The transition connection is the owner's, on its own short-lived pool (REQ-CRYPT-032): a version changes state only through it.
-  const transitionPool = createTransitionPool(cfg);
+  // The transition connection is the app role's, on its own pool (REQ-CRYPT-032): a version changes state only through it, under row-level security.
+  const serverTimeout = await serverSupportsTransactionTimeout(cfg.databaseUrl);
+  if (!serverTimeout) {
+    extra.log?.("transitions: this PostgreSQL is older than 17 and has no transaction_timeout; only the elapsed-time check bounds a version transition, so a stalled one holds its row lock until the statement and idle limits end it");
+  }
+  const transitionPool = createTransitionPool(runtime, { serverTimeout });
   const tools: ToolDeps = {
     transition: { pool: transitionPool, bounds: cfg.transition, ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
     context: {
@@ -168,7 +181,7 @@ export async function createServer(
     alarm: (a) => log(`search: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,
   };
-  const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }) });
+  const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.log ? { log: extra.log } : {}) });
   const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, ...(extra.guardStep ? { step: extra.guardStep } : {}) });
   const app = buildApp({
     cfg,
@@ -205,7 +218,8 @@ export async function createServer(
   await sweep();
   const sweepTimer = setInterval(() => {
     void sweep();
-    void guardExpiry.expire().catch(() => 0);
+    void guardExpiry.expire().catch((e: unknown) => extra.log?.(`guard expiry failed: ${failureClass(e)}`));
+    void sweepChallenges(pool, clock).catch((e: unknown) => extra.log?.(`challenge sweep failed: ${failureClass(e)}`));
   }, SWEEP_INTERVAL_MS);
   sweepTimer.unref();
   const maintenance = startReadLogMaintenance(pool, extra.log ?? (() => undefined));
@@ -224,5 +238,5 @@ export async function createServer(
     await indexerPool?.end().catch(() => undefined);
     await transitionPool.end().catch(() => undefined);
   });
-  return { cfg, pool, app, sessions, keys, signer: lazy.signer, projection, embedder };
+  return { cfg, pool, transitionPool, app, sessions, keys, signer: lazy.signer, projection, embedder };
 }

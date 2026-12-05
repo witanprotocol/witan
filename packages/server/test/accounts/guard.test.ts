@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PersonHandle } from "../../src/directory/types.js";
 import { Guard } from "../../src/accounts/guard.js";
 import { clientAddress, trustedMatcher } from "../../src/accounts/source.js";
 import { waitAfter, type ThrottleConfig } from "../../src/accounts/waits.js";
@@ -12,6 +13,7 @@ import { loadConfig } from "../../src/config.js";
 import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.js";
 import type { Directory } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
+import { Gate } from "../../src/util/gate.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
 
 class SecClock implements Clock {
@@ -33,7 +35,7 @@ describe("sign-in throttling", () => {
   let app: FastifyInstance;
   let realVerifies: string[];
   let guard: Guard;
-  let alice = "";
+  let alice = "" as PersonHandle;
   let bob = "";
 
   beforeAll(async () => {
@@ -44,7 +46,7 @@ describe("sign-in throttling", () => {
     await k.stop();
   });
 
-  async function mkUser(name: string, pw: string, status = "active"): Promise<string> {
+  async function mkUser(name: string, pw: string, status = "active"): Promise<PersonHandle> {
     const h = newPersonHandle();
     const p = await k.db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [h]);
     await k.db.pool.query("insert into users (person_id, username, password_hash, status) values ($1, $2, $3, $4)", [p.rows[0]?.id, name, `h:${pw}`, status]);
@@ -66,7 +68,8 @@ describe("sign-in throttling", () => {
       facts: (h, w) => inner.facts(h, w),
     };
     const sessions = createSessions(k.db.app, clock);
-    app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, directory, sessions, clock, throttle });
+    // The gate is wide here: the tests send up to 50 sign-ins at once and look at the guard, not at the gate (`signin-bounds.test.ts` has the gate).
+    app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, directory, sessions, clock, throttle, hashGate: new Gate(8, 200) });
     guard = new Guard({ pool: k.db.app, clock, keys: k.keys, throttle });
     await app.ready();
     csrfPair = undefined;

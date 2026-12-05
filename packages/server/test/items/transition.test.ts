@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MAX_TRANSITION_BOUND_SECONDS, loadConfig } from "../../src/config.js";
-import { createTransitionPool } from "../../src/db/pool.js";
+import { createTransitionPool, serverSupportsTransactionTimeout, transactionTimeoutSupported } from "../../src/db/pool.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { openVersions } from "../../src/items/sealing.js";
 import { loadSealedRows } from "../../src/items/store.js";
@@ -257,6 +257,17 @@ describe("version transitions are safe against wrap loss", () => {
       await expect(app.query("update item_data_keys set scope_id = 'x' where dek_id = $1", [v.dekId])).rejects.toThrow(/permission denied/);
     } finally {
       await app.end();
+    }
+  });
+
+  it("without server support for transaction_timeout (before Postgres 17) the pool leaves it out instead of failing every connection, and the server says so (item 15, Cass N4)", async () => {
+    expect([160_004, 170_000, 180_001].map(transactionTimeoutSupported)).toEqual([false, true, true]);
+    expect(await serverSupportsTransactionTimeout(k.db.cfg.databaseUrl)).toBe(true); // the test database is Postgres 18
+    const p = createTransitionPool(k.db.cfg, { serverTimeout: false });
+    try {
+      expect((await p.query<{ transaction_timeout: string }>("show transaction_timeout")).rows[0]?.transaction_timeout).toBe("0");
+    } finally {
+      await p.end();
     }
   });
 

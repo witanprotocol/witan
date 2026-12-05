@@ -3,6 +3,7 @@
 // Next-sign-in notices (REQ-SEC-062 item 4, REQ-SEC-075 item 2, REQ-SEC-076 item 5, REQ-SEC-077 item 5). There is no out-of-band channel in 2b, so
 // every notice waits for its recipient's next sign-in and stays until the recipient dismisses it. A row holds handles, an enum kind, an enum actor role
 // and a time; never a name, an address, a factor name or a secret.
+import { rollbackAndRelease } from "../db/release.js";
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 
@@ -63,12 +64,11 @@ export class Notices {
       await c.query("select set_config('witan.account', $1, true)", [handle]);
       const r = await fn(c);
       await c.query("commit");
+      await rollbackAndRelease(c, true);
       return r;
     } catch (e) {
-      await c.query("rollback").catch(() => undefined);
+      await rollbackAndRelease(c);
       throw e;
-    } finally {
-      c.release();
     }
   }
 

@@ -17,6 +17,8 @@ export interface ThrottleConfig {
   sourceFailureLimit: number;
   /** How long the counters of unknown names and of a source live (REQ-CRYPT-111 item 3). */
   counterWindowSeconds: number;
+  /** The most rows of unknown names the guard keeps; past it new unknown names share one row. Absent: `DEFAULT_UNKNOWN_ROW_CAP`. */
+  unknownRowCap?: number;
   /** Peers whose `X-Forwarded-For` is believed: exact addresses or CIDR ranges. Default none. */
   trustedProxies: readonly string[];
 }
@@ -25,6 +27,7 @@ export interface ThrottleConfig {
 export const MIN_LONGEST_WAIT_SECONDS = 3600;
 export const DEFAULT_WAITS_SECONDS: readonly number[] = [30, 60, 120, 240, 480, 960, 1920, 3600];
 export const MAX_FAILURES_LIMIT = 100;
+export const DEFAULT_UNKNOWN_ROW_CAP = 100_000;
 
 export const longestWait = (waits: readonly number[]): number => waits[waits.length - 1] ?? 0;
 

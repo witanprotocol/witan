@@ -68,4 +68,8 @@ export function parseRecord(plain: Buffer): PersonRecord | null {
   return v as unknown as PersonRecord;
 }
 
+/**
+ * The bytes that are sealed. The store clears them after sealing. The strings of an opened `PersonRecord` (the TOTP secret, credential IDs, recovery code
+ * hashes) are JavaScript strings and cannot be cleared: they stay in memory until the garbage collector reuses them, so nobody should rely on clearing.
+ */
 export const encodeRecord = (r: PersonRecord): Buffer => Buffer.from(JSON.stringify(r), "utf8");

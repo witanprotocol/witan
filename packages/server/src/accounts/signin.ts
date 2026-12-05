@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 // Sign-in orchestration pieces shared by the pages (Task 6): the short-lived step between a correct password and the second factor, what "has a
 // factor" means, and the check `/authorize` makes of an existing session.
+import type { PersonHandle } from "../directory/types.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
@@ -23,7 +24,7 @@ export const hasFactors = (r: PersonRecord): boolean => r.totp !== null || r.pas
 
 export interface Attempt {
   id: string;
-  handle: string;
+  handle: PersonHandle;
   returnTo: string;
   passwordLongEnough: boolean;
 }
@@ -35,7 +36,7 @@ export class SigninAttempts {
     private readonly clock: Clock,
   ) {}
 
-  async create(handle: string, returnTo: string, longEnough: boolean): Promise<string> {
+  async create(handle: PersonHandle, returnTo: string, longEnough: boolean): Promise<string> {
     const token = randomBytes(32).toString("base64url");
     const now = this.clock.now();
     await this.pool.query("delete from signin_attempts where expires_at <= $1", [now]);
@@ -53,7 +54,7 @@ export class SigninAttempts {
       [hash(token), this.clock.now()],
     );
     const r = rows[0];
-    return r ? { id: r.id, handle: r.person_handle, returnTo: r.return_to, passwordLongEnough: r.password_long_enough } : null;
+    return r ? { id: r.id, handle: r.person_handle as PersonHandle, returnTo: r.return_to, passwordLongEnough: r.password_long_enough } : null;
   }
 
   /** Uses the attempt up on the caller's transaction, so using it and creating the session commit together. False when it was used or expired meanwhile. */
@@ -66,7 +67,7 @@ export class SigninAttempts {
 export type FactorState = "none" | "factors" | "unavailable";
 
 /** Reads the record now. `unreadable` and `unavailable` are both "unavailable" and never "none" (R16, REQ-CRYPT-034). */
-export async function factorState(accounts: AccountRecordStore, handle: string): Promise<FactorState> {
+export async function factorState(accounts: AccountRecordStore, handle: PersonHandle): Promise<FactorState> {
   const r = await accounts.openRecord(handle);
   if (r.kind === "none") return "none";
   if (r.kind === "ok") return hasFactors(r.record) ? "factors" : "none";

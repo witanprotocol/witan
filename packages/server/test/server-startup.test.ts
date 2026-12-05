@@ -46,6 +46,22 @@ describe("createServer startup", () => {
     await srv.pool.end();
   });
 
+  it("warns at startup when no trusted proxy is set, and says nothing when one is (fix round 1, item 10, Sol 1)", async () => {
+    const lines: string[] = [];
+    const bare = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
+    await bare.app.close();
+    await bare.pool.end();
+    expect(lines.filter((l) => l.includes("transaction_timeout"))).toEqual([]); // Postgres 18: nothing to say
+    const warning = lines.filter((l) => l.includes("WITAN_TRUSTED_PROXIES"));
+    expect(warning).toHaveLength(1);
+    expect(warning[0]).toMatch(/every client|one address|X-Forwarded-For/);
+    lines.length = 0;
+    const proxied = await createServer({ ...env(container.getConnectionUri()), WITAN_TRUSTED_PROXIES: "10.0.0.0/8" }, new OffsetClock(), { log: (m) => lines.push(m) });
+    await proxied.app.close();
+    await proxied.pool.end();
+    expect(lines.filter((l) => l.includes("WITAN_TRUSTED_PROXIES"))).toEqual([]);
+  });
+
   it("refuses to start without an app role password: the server never runs as the owner role", async () => {
     const { WITAN_APP_DB_PASSWORD: _unset, ...noPassword } = env(container.getConnectionUri());
     const err = await createServer(noPassword, new OffsetClock(), { log: () => undefined }).then(
@@ -61,6 +77,8 @@ describe("createServer startup", () => {
     // Exercise the pool, the key service and the signer once so every connection the server will use is open.
     await srv.pool.query("select 1");
     await srv.keys.tick();
+    // The transition pool is lazy too: open a connection on it, so the check below covers it (a transition runs as the app role, fix round 1 item 1).
+    expect((await srv.transitionPool.query<{ u: string }>("select current_user as u")).rows[0]?.u).toBe("witan_app");
     const admin = new pg.Client({ connectionString: container.getConnectionUri(), application_name: "test-admin" });
     await admin.connect();
     try {

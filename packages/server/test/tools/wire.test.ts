@@ -71,10 +71,13 @@ describe("toWireItem: the one WireItem producer", () => {
     expect("superseded_by" in hidden).toBe(false);
   });
 
-  it("REQ-ITEM-013: a pending version names its target scope to its writer only", () => {
+  it("REQ-ITEM-012, 013: a pending version names its target scope to everyone who can see it, its writer and the stewards who may read it, and to no one else", () => {
     const pending = meta({ status: "pending", targetScopeId: "sc_fin", targetScopeKind: "group" });
     expect(wire({ meta: pending }).target_scope).toEqual({ id: "sc_fin", type: "group", name: "Finance" });
-    expect(toWireItem(input({ meta: pending, viewer: "ph_bob" }))?.target_scope).toBeUndefined();
+    // Another viewer of a pending version is a steward of its target (row-level security shows it to no one else), and the schema requires the target.
+    expect(toWireItem(input({ meta: pending, viewer: "ph_bob" }))?.target_scope).toEqual({ id: "sc_fin", type: "group", name: "Finance" });
+    // Once it leaves `pending` the target is omitted.
+    expect(toWireItem(input({ meta: meta({ status: "published", targetScopeId: "sc_fin", targetScopeKind: "group" }) }))?.target_scope).toBeUndefined();
   });
 
   it("REQ-ITEM-031: a label carries its rank from the configured set, and just its name when it is no longer configured", () => {

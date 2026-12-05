@@ -11,6 +11,7 @@ import { openProposal } from "../../src/items/declass.js";
 import { openVersions } from "../../src/items/sealing.js";
 import { loadSealedRows } from "../../src/items/store.js";
 import { NOT_FOUND, type ToolOutcome } from "../../src/tools/result.js";
+import { validOutput } from "../../src/tools/schemas.js";
 import type { WireItem } from "../../src/tools/wire.js";
 import { addAgent, addGrant, contextFor } from "../helpers/authz.js";
 import { startToolEnv, type ToolEnv } from "../helpers/tools.js";
@@ -58,6 +59,9 @@ describe("a steward reads a ready pending version", () => {
   const get = (id: string, person: string, agent = "ag-all") => e.call("brain_get", { item_id: id }, { person, agent });
   const item = (o: ToolOutcome): WireItem => {
     expect(o.isError, JSON.stringify(o.structured)).toBe(false);
+    // The tool refuses to send what its output schema does not accept, so a steward's view must validate (TC-LEAK-071, 074: the answer was `unavailable`).
+    expect(validOutput("brain_get", o.structured), JSON.stringify(o.structured)).toBe(true);
+    expect((o.structured as { item: WireItem }).item).toHaveProperty("target_scope");
     return (o.structured as { item: WireItem }).item;
   };
   /** A pending version of `writer` for `target`, with its proposal opened and requirements computed for `scopeIds`. */
@@ -101,6 +105,7 @@ describe("a steward reads a ready pending version", () => {
       const itemId = (made.structured as { item: { id: string } }).item.id;
       const got = await get(itemId, e.w.carol);
       expect(got.isError, JSON.stringify(got.structured)).toBe(false);
+      expect(validOutput("brain_get", got.structured), JSON.stringify(got.structured)).toBe(true);
       expect(item(got)).toMatchObject({ status: "pending", title: "Direct proposal" });
     });
 

@@ -17,6 +17,8 @@ import { createOAuthStore } from "../oauth/refresh.js";
 import { registerToken } from "../oauth/token.js";
 import { createTokenService, type TokenService } from "../oauth/tokens.js";
 import { lazySigner, type Signer } from "../oauth/signer.js";
+import { isDbUnavailable } from "../db/unavailable.js";
+import type { Gate } from "../util/gate.js";
 import { Guard } from "../accounts/guard.js";
 import { Notices } from "../accounts/notices.js";
 import { trustedMatcher } from "../accounts/source.js";
@@ -57,26 +59,11 @@ export interface AppDeps {
   notice?: string;
   /** The operational log (REQ-CRYPT-070): one content-free line per request. Absent in most tests. */
   log?: (msg: string) => void;
+  /** Bounds the password hashing of the sign-in page (item 7). Default: `defaultHashGate()`; tests pass a small one. */
+  hashGate?: Gate;
 }
 
-/** Postgres connection-level failures: the request cannot be answered, so 503 and no body content. */
-export function isDbUnavailable(err: unknown): boolean {
-  if (typeof err !== "object" || err === null) return false;
-  const e = err as { code?: unknown; message?: unknown };
-  const code = typeof e.code === "string" ? e.code : "";
-  return (
-    code.startsWith("08") ||
-    code === "57P01" ||
-    code === "57P02" ||
-    code === "57P03" ||
-    code === "57014" || // statement_timeout: the server cancelled a stalled statement
-    ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EPIPE"].includes(code) ||
-    (typeof e.message === "string" &&
-      /Query read timeout|Connection terminated|timeout exceeded when trying to connect|Client has encountered a connection error/.test(
-        e.message,
-      ))
-  );
-}
+export { isDbUnavailable };
 
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({ logger: false, trustProxy: false });
@@ -140,8 +127,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       registerNotices(scope, { cfg, sessions, notices });
       const attempts = new SigninAttempts(pool, clock);
       if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
-      if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted });
-      registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
+      if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted, ...(deps.log ? { log: deps.log } : {}) });
+      registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(deps.log ? { log: deps.log } : {}), ...(deps.hashGate ? { hashGate: deps.hashGate } : {}), ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, notices, ...(deps.accounts ? { accounts: deps.accounts } : {}), ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });

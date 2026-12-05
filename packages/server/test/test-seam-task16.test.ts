@@ -227,13 +227,13 @@ describe("what the seam must not do (REQ-SEC-068 item 7)", () => {
     const offenders = SEAM_ROUTES.map(([m, p]) => `${m} ${p}`).filter((r) => FORBIDDEN.test(r));
     expect(offenders).toEqual([]);
   });
-  it("no seam module imports the account or crypto code (the limits route reads constants only), and none reads or writes the account tables", () => {
+  it("no seam module imports the account or crypto code (the limits route reads constants only), and none reads or writes the account, sign-in, notice or step-up state (Kai N2)", () => {
     for (const f of ["tamper.ts", "inspect.ts", "limits.ts"]) {
       const text = readFileSync(new URL(`../src/test-seam/${f}`, import.meta.url), "utf8");
       const imports = [...text.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1] as string);
       const bad = imports.filter((i) => /\/crypto\//.test(i) || (/\/accounts\//.test(i) && !(f === "limits.ts" && /accounts\/(waits|lifetimes)\.js$/.test(i))));
       expect(bad, f).toEqual([]);
-      expect(/account_records|account_guard|passkey_state/.test(text), f).toBe(false);
+      expect(/account_records|account_guard|passkey_state|signin_attempts|webauthn_challenges|source_guard|notices|second_factor_at|factor_kind|session_kind/.test(text), f).toBe(false);
     }
   });
 });

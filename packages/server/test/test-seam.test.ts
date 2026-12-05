@@ -143,6 +143,23 @@ describe("test seam", () => {
       expect((await del(app, "/__test/users/alice")).statusCode).toBe(404);
     });
 
+    it("deletes a user who has factor, notice, attempt and guard rows, and takes them with it (Kai N3)", async () => {
+      const { app } = await seeded();
+      const { rows } = await db.pool.query<{ person_handle: string }>("select p.person_handle from users u join persons p on p.id = u.person_id where u.username = 'alice'");
+      const h = rows[0]?.person_handle ?? "";
+      await db.pool.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at) values ($1, $1, 'factor_bound', 'holder', now())", [h]);
+      await db.pool.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at) values ($2, $1, 'factor_bound', 'admin', now())", [h, (await db.pool.query<{ person_handle: string }>("select person_handle from persons where person_handle <> $1 limit 1", [h])).rows[0]?.person_handle]);
+      await db.pool.query("insert into passkey_state (credential_ref, person_handle) values ('ref-1', $1)", [h]);
+      await db.pool.query("insert into signin_attempts (token_hash, person_handle, return_to, password_long_enough, created_at, expires_at) values ('th', $1, '/', true, now(), now() + interval '5 minutes')", [h]);
+      await db.pool.query("insert into account_guard (subject, kind) values ($1, 'person')", [h]);
+      await db.pool.query("insert into account_records (person_handle, person_key_version, generation, sealed) values ($1, 1, 1, '\\x00')", [h]);
+      expect((await del(app, "/__test/users/alice")).statusCode).toBe(204);
+      for (const [table, col] of [["notices", "person_handle"], ["notices", "subject_handle"], ["passkey_state", "person_handle"], ["signin_attempts", "person_handle"], ["account_guard", "subject"], ["account_records", "person_handle"]] as const) {
+        expect((await db.pool.query(`select 1 from ${table} where ${col} = $1`, [h])).rowCount, `${table}.${col}`).toBe(0);
+      }
+      expect((await facts("dave"))?.status).toBe("active");
+    });
+
     it("disables a user", async () => {
       const { app } = await seeded();
       expect((await post(app, "/__test/users/alice/disable")).statusCode).toBe(204);

@@ -8,10 +8,12 @@
 // its own reservation in a second short statement. So attempts sent in parallel when a wait ends find the next wait already in force: at most one
 // attempt per wait is ever checked, and the lock is held for microseconds, not for an Argon2 run.
 //
-// Lock order for the whole server (plan global constraints): persons, account_records, account_guard, ..., source_guard after the account row.
-// This module takes the account row and then the source row, in short transactions of its own, before any record is touched.
+// Lock order for the whole server: see `src/db/lock-order.ts` (the full order, its rules, and the rule for Task 14). The password counter here takes the
+// account row and then the source row, in short transactions of its own, before any record is touched.
 //
 // No password path writes a `factor_*` or `totp_*` column, and nothing deletes the guard row of a real account (the app role has no delete grant).
+import { rollbackAndRelease } from "../db/release.js";
+import type { PersonHandle } from "../directory/types.js";
 import { createHmac, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
@@ -22,7 +24,11 @@ import type { PasskeyEntry } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
 import { advanceStep, matchTotp } from "./totp.js";
 import type { ChallengeOwner, ChallengePurpose, Verdict } from "./webauthn.js";
-import { waitAfter, type ThrottleConfig } from "./waits.js";
+import { ipv6Prefix } from "./source.js";
+import { DEFAULT_UNKNOWN_ROW_CAP, waitAfter, type ThrottleConfig } from "./waits.js";
+
+/** The one row that unknown names share once there are too many of them. */
+const OVERFLOW_SUBJECT = "unknown-overflow";
 
 export type Subject = { kind: "person" | "unknown"; key: string };
 
@@ -74,14 +80,14 @@ export class Guard {
   constructor(private readonly d: GuardDeps) {}
 
   /** A real account's subject is its person handle; a name that matches no account is keyed by an HMAC under the lookup key, never by the name. */
-  subjectFor(name: string, handle: string | null): Subject {
+  subjectFor(name: string, handle: PersonHandle | null): Subject {
     if (handle !== null) return { kind: "person", key: handle };
     const mac = createHmac("sha256", this.d.keys.lookupKey()).update(lp("witan/v1/builtin-name")).update(lp(normaliseName(name))).digest("hex");
     return { kind: "unknown", key: mac };
   }
 
   sourceKey(address: string): string {
-    return createHmac("sha256", this.d.keys.lookupKey()).update(lp("witan/v1/signin-source")).update(lp(address)).digest("hex");
+    return createHmac("sha256", this.d.keys.lookupKey()).update(lp("witan/v1/signin-source")).update(lp(ipv6Prefix(address))).digest("hex");
   }
 
   private async tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
@@ -91,12 +97,11 @@ export class Guard {
       await c.query("select set_config('witan.guard', '1', true)");
       const r = await fn(c);
       await c.query("commit");
+      await rollbackAndRelease(c, true);
       return r;
     } catch (e) {
-      await c.query("rollback").catch(() => undefined);
+      await rollbackAndRelease(c);
       throw e;
-    } finally {
-      c.release();
     }
   }
 
@@ -108,11 +113,24 @@ export class Guard {
     const now = this.d.clock.now();
     const windowEnd = (started: Date): number => started.getTime() + this.d.throttle.counterWindowSeconds * 1000;
     return this.tx(async (c) => {
-      await c.query("insert into account_guard (subject, kind, window_started) values ($1, $2, $3) on conflict do nothing", [subject.key, subject.kind, now]);
+      let key = subject.key;
+      if (subject.kind === "unknown") {
+        // An unknown name makes a row only if its source is not already over its limit (a peek without a lock: the attempt would be refused anyway), and
+        // only while there are fewer than the cap of such rows; past it, new names share one row (fix round 1, item 11, Sol 3).
+        const peek = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
+        if (peek && windowEnd(peek.window_started) > now.getTime() && peek.failures >= this.d.throttle.sourceFailureLimit) return { ok: false } as const;
+        const have = await c.query("select 1 from account_guard where subject = $1", [key]);
+        if (have.rowCount === 0) {
+          const cap = this.d.throttle.unknownRowCap ?? DEFAULT_UNKNOWN_ROW_CAP;
+          const full = await c.query("select 1 from (select 1 from account_guard where kind = 'unknown' limit $1) t offset $2", [cap, cap - 1]);
+          if ((full.rowCount ?? 0) > 0) key = OVERFLOW_SUBJECT;
+        }
+      }
+      await c.query("insert into account_guard (subject, kind, window_started) values ($1, $2, $3) on conflict do nothing", [key, subject.kind, now]);
       const acc = (
         await c.query<{ pw_failures: number; pw_wait_until: Date | null; pw_disabled: boolean; pw_longest_wait: boolean; window_started: Date }>(
           "select pw_failures, pw_wait_until, pw_disabled, pw_longest_wait, window_started from account_guard where subject = $1 for update",
-          [subject.key],
+          [key],
         )
       ).rows[0];
       if (!acc) throw new Error("guard row missing");
@@ -139,7 +157,7 @@ export class Guard {
         `update account_guard set pw_failures = $2, pw_wait_until = $3, pw_disabled = pw_disabled or $4, pw_reservation = $5, updated_at = $6,
                 window_started = case when $7 then $6 else window_started end
           where subject = $1`,
-        [subject.key, n, new Date(now.getTime() + wait * 1000), disable, id, now, subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime()],
+        [key, n, new Date(now.getTime() + wait * 1000), disable, id, now, subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime()],
       );
       await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [source, srcFailures + 1, srcExpired, now]);
       return { ok: true, id, subject, source } as const;
@@ -176,7 +194,7 @@ export class Guard {
   }
 
   /** Whether TOTP is disabled for the account (written by Task 14, read here and by the freshness guard). */
-  async totpDisabled(handle: string): Promise<boolean> {
+  async totpDisabled(handle: PersonHandle): Promise<boolean> {
     return this.tx(async (c) => {
       const { rows } = await c.query<{ totp_disabled: boolean }>("select totp_disabled from account_guard where subject = $1", [handle]);
       return rows[0]?.totp_disabled ?? false;
@@ -192,10 +210,11 @@ export class Guard {
    * the thing it guards is gone (a used attempt, a revoked session): nothing is committed and the attempt is answered like a wrong code.
    *
    * Seam for Task 14: at the factor cap the disable, its audit record, notice and session revocation are applied here. Until then the factor counter
-   * only grows waits; `totp_disabled` is read, never written, by this task.
+   * only grows waits; `totp_disabled` is read, never written, by this task. The disable may write only the guard row held here and rows later in the lock
+   * order (`src/db/lock-order.ts`, rule 4): never a record change, never the persons row `for update`.
    */
   async attemptTotp<T>(
-    handle: string,
+    handle: PersonHandle,
     code: string,
     deps: { accounts: AccountRecordStore; onSuccess: (tx: PoolClient) => Promise<T | null> },
   ): Promise<FactorOutcome<T>> {
@@ -239,19 +258,21 @@ export class Guard {
       committed = true;
       return { kind: "wrong" };
     } finally {
-      if (!committed) await c.query("rollback").catch(() => undefined);
-      c.release();
+      await rollbackAndRelease(c, committed);
     }
   }
 
   /** Whether an assertion ceremony may start now for this owner and source (no wait in force, the source under its limit). Counts nothing. */
-  async assertionAllowed(owner: ChallengeOwner, source: string): Promise<boolean> {
+  async assertionAllowed(owner: ChallengeOwner, source: string, handle: PersonHandle): Promise<boolean> {
     const now = this.d.clock.now();
     const o = OWNER_SQL[owner.kind];
     return this.tx(async (c) => {
       const { rows } = await c.query<{ assertion_wait_until: Date | null }>(`select assertion_wait_until from ${o.table} where id = $1 and ${o.live}`, [owner.id, now]);
       const row = rows[0];
-      if (!row || (row.assertion_wait_until !== null && row.assertion_wait_until.getTime() > now.getTime())) return false;
+      if (!row) return false;
+      // At sign-in the count and the wait are the account's (they outlast the attempt); at step-up they are the page session's.
+      const waitUntil = owner.kind === "attempt" ? ((await c.query<{ w: Date | null }>("select assertion_wait_until as w from account_guard where subject = $1", [handle])).rows[0]?.w ?? null) : row.assertion_wait_until;
+      if (waitUntil !== null && waitUntil.getTime() > now.getTime()) return false;
       const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
       const expired = !src || src.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 <= now.getTime();
       return expired || (src?.failures ?? 0) < this.d.throttle.sourceFailureLimit;
@@ -262,9 +283,9 @@ export class Guard {
    * One passkey assertion for an account, in one transaction with the locks in the server's order (person share, record share, then the owner row and the
    * source row for update). The challenge is used up first, whether or not the assertion then verifies; the credential must be one of this account's own
    * whatever the client sent. A failure is counted on the owner (the page session or sign-in attempt that holds the challenge) and on the source as a
-   * wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises the content-free alert after the commit.
+   * wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises the content-free alert in the same transaction.
    */
-  async attemptAssertion<T>(handle: string, a: AssertionAttempt<T>): Promise<FactorOutcome<T>> {
+  async attemptAssertion<T>(handle: PersonHandle, a: AssertionAttempt<T>): Promise<FactorOutcome<T>> {
     const now = this.d.clock.now();
     const o = OWNER_SQL[a.owner.kind];
     const windowMs = this.d.throttle.counterWindowSeconds * 1000;
@@ -279,8 +300,17 @@ export class Guard {
       const opened = await a.accounts.openRecord(handle, { tx: c, lock: "share" });
       if (opened.kind === "none") return { kind: "nofactor" };
       if (opened.kind !== "ok") return { kind: "unavailable" };
-      const owner = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>(`select assertion_failures, assertion_wait_until from ${o.table} where id = $1 and ${o.live} for update`, [a.owner.id, now])).rows[0];
-      if (!owner) return { kind: "refused" };
+      // At sign-in the failures are counted on the account's guard row, locked here (the order is persons, record, guard, owner, source), so that a new
+      // attempt goes on from them (Sol I6). At step-up they are counted on the page session, as before.
+      const onAccount = a.owner.kind === "attempt";
+      let account: { assertion_failures: number; assertion_wait_until: Date | null } | undefined;
+      if (onAccount) {
+        await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'person', $2) on conflict do nothing", [handle, now]);
+        account = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>("select assertion_failures, assertion_wait_until from account_guard where subject = $1 for update", [handle])).rows[0];
+      }
+      const ownerRow = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>(`select assertion_failures, assertion_wait_until from ${o.table} where id = $1 and ${o.live} for update`, [a.owner.id, now])).rows[0];
+      if (!ownerRow) return { kind: "refused" };
+      const owner = account ?? ownerRow;
       await c.query("insert into source_guard (source, window_started) values ($1, $2) on conflict do nothing", [a.source, now]);
       const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1 for update", [a.source])).rows[0];
       if (!src) throw new Error("guard row missing");
@@ -305,7 +335,8 @@ export class Guard {
           await this.d.step?.("after_factor_verified");
           const value = await a.onSuccess(c);
           if (value === null) return { kind: "wrong" };
-          await c.query(`update ${o.table} set assertion_failures = 0, assertion_wait_until = null where id = $1`, [a.owner.id]);
+          if (onAccount) await c.query("update account_guard set assertion_failures = 0, assertion_wait_until = null where subject = $1", [handle]);
+          else await c.query(`update ${o.table} set assertion_failures = 0, assertion_wait_until = null where id = $1`, [a.owner.id]);
           verified = true;
           outcome = { kind: "ok", value };
         }
@@ -313,16 +344,18 @@ export class Guard {
       if (!verified) {
         const n = owner.assertion_failures + 1;
         const wait = waitAfter(n, this.d.throttle.waitsSeconds, false);
-        await c.query(`update ${o.table} set assertion_failures = $2, assertion_wait_until = $3 where id = $1`, [a.owner.id, n, new Date(now.getTime() + wait * 1000)]);
+        if (onAccount) await c.query("update account_guard set assertion_failures = $2, assertion_wait_until = $3 where subject = $1", [handle, n, new Date(now.getTime() + wait * 1000)]);
+        else await c.query(`update ${o.table} set assertion_failures = $2, assertion_wait_until = $3 where id = $1`, [a.owner.id, n, new Date(now.getTime() + wait * 1000)]);
         await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [a.source, srcFailures + 1, srcExpired, now]);
       }
+      // The alert of a regression is content-free and is written on this transaction: it commits with the bookkeeping of the failure, or neither does, so it
+      // cannot be lost on its own (a failed write ends the request in an error and the attempt is not kept; fix round 1, item 9, Rex I4).
+      if (alert) await bumpIntegrityAlert(c, "passkey_counter", "", now);
       await c.query("commit");
       committed = true;
-      if (alert) await bumpIntegrityAlert(this.d.pool, "passkey_counter", "", now).catch(() => undefined);
       return outcome;
     } finally {
-      if (!committed) await c.query("rollback").catch(() => undefined);
-      c.release();
+      await rollbackAndRelease(c, committed);
     }
   }
 }

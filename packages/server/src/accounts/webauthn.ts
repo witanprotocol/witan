@@ -3,7 +3,9 @@
 // Passkeys as a second factor (BP-26 Task 7; REQ-SEC-074, REQ-CRYPT-111 item 7). The library is trusted for CBOR, COSE and signature checks; every policy
 // check around it is ours: the origin is compared exactly, the relying party ID is the host of the public base URL, user verification is required,
 // attestation is "none", only ES256, RS256 and EdDSA are accepted, the signature counter rule is applied here, and a failure of any kind is one answer.
+import type { PersonHandle } from "../directory/types.js";
 import { createHash, randomBytes } from "node:crypto";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import {
   generateAuthenticationOptions,
   generateRegistrationOptions,
@@ -49,13 +51,21 @@ export async function issueChallenge(db: Pick<Pool | PoolClient, "query">, clock
   const bytes = new Uint8Array(randomBytes(32));
   const challenge = Buffer.from(bytes).toString("base64url");
   const now = clock.now();
-  await db.query("delete from webauthn_challenges where expires_at <= $1", [now]);
+  // One live challenge per owner: asking again replaces the one before (so options requests cannot pile up rows). The rows of everyone else are not
+  // touched here; `sweepChallenges` removes what has expired.
+  await db.query(`delete from webauthn_challenges where ${owner.kind === "session" ? "session_id" : "attempt_id"} = $1 and used_at is null`, [owner.id]);
   await db.query(
     `insert into webauthn_challenges (challenge_hash, purpose, session_id, attempt_id, created_at, expires_at)
      values ($1, $2, $3, $4, $5, $6)`,
     [challengeHash(challenge), purpose, owner.kind === "session" ? owner.id : null, owner.kind === "attempt" ? owner.id : null, now, new Date(now.getTime() + CHALLENGE_LIFETIME_MS)],
   );
   return { bytes, challenge };
+}
+
+/** Removes the challenges that have expired, for every owner. Run by the timer; returns how many went. */
+export async function sweepChallenges(db: Pick<Pool | PoolClient, "query">, clock: Clock): Promise<number> {
+  const r = await db.query("delete from webauthn_challenges where expires_at <= $1", [clock.now()]);
+  return r.rowCount ?? 0;
 }
 
 /** Options for a sign-in or step-up assertion. `allowCredentials` lists only the credentials of the account's record; the server does not rely on it. */
@@ -99,13 +109,12 @@ export async function verifyAssertion(rp: RelyingParty, response: Authentication
 }
 
 /** The WebAuthn user ID: 32 random bytes made once per account and held only in its record (REQ-SEC-074 item 6). Never the handle, name or a directory ID. */
-export async function ensureUserId(store: AccountRecordStore, handle: string): Promise<string | null> {
-  let id: string | null = null;
+export async function ensureUserId(store: AccountRecordStore, handle: PersonHandle): Promise<string | null> {
   const r = await store.changeRecord(handle, (rec) => {
-    if (rec.webauthnUserId === null) rec.webauthnUserId = randomBytes(32).toString("base64url");
-    id = rec.webauthnUserId;
+    rec.webauthnUserId ??= randomBytes(32).toString("base64url");
+    return rec.webauthnUserId;
   });
-  return r.kind === "ok" ? id : null;
+  return r.kind === "ok" ? r.value : null;
 }
 
 /** Options for registering a passkey: attestation none, user verification required, the record's user ID passed explicitly. */
@@ -160,6 +169,42 @@ export async function verifyRegistration(rp: RelyingParty, response: Registratio
   } catch {
     return { ok: false };
   }
+}
+
+/**
+ * The shape of the assertion the browser posts (`AuthenticationResponseJSON`), with a length on every string: a body that does not fit it never reaches the
+ * guard's transaction, so it takes no lock and counts no failure (fix round 1, item 13, Rex I7). The signature itself is checked later, by the library.
+ */
+const b64 = (max: number) => ({ type: "string", maxLength: max, pattern: "^[A-Za-z0-9_-]*$" });
+const assertionSchema = {
+  type: "object",
+  required: ["id", "rawId", "type", "response", "clientExtensionResults"],
+  additionalProperties: true,
+  properties: {
+    id: b64(1400),
+    rawId: b64(1400),
+    type: { const: "public-key" },
+    authenticatorAttachment: { type: "string", maxLength: 32 },
+    clientExtensionResults: { type: "object" },
+    response: {
+      type: "object",
+      required: ["clientDataJSON", "authenticatorData", "signature"],
+      additionalProperties: true,
+      properties: {
+        clientDataJSON: b64(8192),
+        authenticatorData: b64(8192),
+        signature: b64(4096),
+        userHandle: b64(256),
+      },
+    },
+  },
+} as const;
+const ajv = new Ajv2020({ strict: true, allErrors: false });
+const assertionValid = ajv.compile<AuthenticationResponseJSON>(assertionSchema);
+
+/** True when `value` has the shape of an assertion response, so the library and the guard may be given it. */
+export function assertionShapeOk(value: unknown): value is AuthenticationResponseJSON {
+  return assertionValid(value);
 }
 
 /** The challenge string inside a response's signed client data, or "" when the client data cannot be read. Only used to find the stored hash. */

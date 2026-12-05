@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { createHash, randomBytes } from "node:crypto";
-import type { Pool, QueryResult, QueryResultRow } from "pg";
+import type { Pool, PoolClient, QueryResult, QueryResultRow } from "pg";
 import type { Clock } from "../clock.js";
 import type { PersonHandle } from "../directory/types.js";
 
@@ -56,7 +56,7 @@ export interface Sessions {
   getPageSession(cookie: string): Promise<PageSession | null>;
   getRecoverySession(cookie: string): Promise<PageSession | null>;
   /** Revokes the person's page sessions other than `exceptSessionId`, and runs the OAuth family revokers (REQ-SEC-016). */
-  revokeOtherSessions(handle: PersonHandle, exceptSessionId: string): Promise<void>;
+  revokeOtherSessions(handle: PersonHandle, exceptSessionId: string, db?: Pick<PoolClient, "query">): Promise<void>;
   /** Revokes every page session of the person and runs every registered revoker (OAuth families, REQ-SEC-016). */
   revokeSessionsFor(handle: PersonHandle): Promise<void>;
   addRevoker(fn: Revoker): void;
@@ -121,17 +121,22 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
       return load(cookie, "recovery");
     },
 
-    async revokeOtherSessions(handle, exceptSessionId) {
-      const db = await pool.connect();
-      let failed = false;
-      try {
-        await db.query("begin");
+    async revokeOtherSessions(handle, exceptSessionId, within) {
+      const revoke = async (db: Pick<PoolClient, "query">): Promise<void> => {
         await db.query(
           `update page_sessions set revoked_at = $3
             where revoked_at is null and id <> $2 and person_id = (select id from persons where person_handle = $1)`,
           [handle, exceptSessionId, clock.now()],
         );
         for (const fn of revokers) await fn(handle, db);
+      };
+      // On the caller's transaction (a factor removal, Task 12: the record row first, then the sessions), the revocation commits or rolls back with the change.
+      if (within) return revoke(within);
+      const db = await pool.connect();
+      let failed = false;
+      try {
+        await db.query("begin");
+        await revoke(db);
         await db.query("commit");
       } catch (e) {
         failed = true;

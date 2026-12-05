@@ -4,7 +4,9 @@
 // and a way to bind a TOTP factor from test code only (never through a route).
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import type { Pool } from "pg";
 import { Guard } from "../../src/accounts/guard.js";
+import type { Gate } from "../../src/util/gate.js";
 import type { PersonRecord } from "../../src/accounts/record.js";
 import { AccountRecordStore } from "../../src/accounts/store.js";
 import { codeFor, newSecret, stepAt } from "../../src/accounts/totp.js";
@@ -13,7 +15,7 @@ import { createSessions, type Sessions } from "../../src/auth/sessions.js";
 import type { Clock } from "../../src/clock.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.js";
-import type { Directory } from "../../src/directory/types.js";
+import type { Directory, PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
@@ -95,10 +97,18 @@ export interface FactorWorld {
   sessions: Sessions;
   app: FastifyInstance;
   guard: Guard;
-  boot(over?: { throttle?: ThrottleConfig; step?: (name: "after_factor_verified") => Promise<void> | void }): Promise<void>;
-  mkUser(name: string, opts?: { admin?: boolean; status?: string }): Promise<string>;
-  bindTotp(handle: string): Promise<string>;
-  bindPasskey(handle: string, auth: SoftAuthenticator, name?: string): Promise<void>;
+  /** The length of every password the directory was asked to verify (the dummy hash of an unknown name included). */
+  verified: number[];
+  /** An error that `directory.facts` rejects with while set. */
+  factsFail: { current: Error | undefined };
+  /** The operator log lines of the app. */
+  logs: string[];
+  /** Runs inside each password verification, to hold it. */
+  verifyHook: { current: ((password: string) => Promise<void>) | undefined };
+  boot(over?: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void }): Promise<void>;
+  mkUser(name: string, opts?: { admin?: boolean; status?: string }): Promise<PersonHandle>;
+  bindTotp(handle: PersonHandle): Promise<string>;
+  bindPasskey(handle: PersonHandle, auth: SoftAuthenticator, name?: string): Promise<void>;
   code(secret: string, offsetSteps?: number): string;
   browser(address?: string): Browser;
   guardRow(handle: string): Promise<Record<string, unknown> | undefined>;
@@ -119,19 +129,32 @@ export async function startFactorWorld(): Promise<FactorWorld> {
     sessions: createSessions(k.db.app, clock),
     app: undefined as unknown as FastifyInstance,
     guard: undefined as unknown as Guard,
-    async boot(over: { throttle?: ThrottleConfig; step?: (name: "after_factor_verified") => Promise<void> | void } = {}) {
+    verified: [] as number[],
+    factsFail: { current: undefined as Error | undefined },
+    logs: [] as string[],
+    verifyHook: { current: undefined as ((password: string) => Promise<void>) | undefined },
+    async boot(over: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void } = {}) {
       await w.app?.close();
       const throttle = over.throttle ?? BASE_THROTTLE;
-      const inner = new BuiltinDirectory(k.db.app, { verify: async (h, p) => h === `h:${p}` });
+      const inner = new BuiltinDirectory(k.db.app, {
+        verify: async (h, p) => {
+          w.verified.push(p.length);
+          await w.verifyHook.current?.(p);
+          return h === `h:${p}`;
+        },
+      });
       const directory: Directory = {
         authenticate: (u, p) => inner.authenticate(u, p),
         lookupAccount: (u) => inner.lookupAccount(u),
         verifyPassword: (h, p) => inner.verifyPassword(h, p),
-        facts: (h, within) => inner.facts(h, within),
+        facts: (h, within) => {
+          if (w.factsFail.current) return Promise.reject(w.factsFail.current);
+          return inner.facts(h, within);
+        },
       };
-      w.guard = new Guard({ pool: k.db.app, clock, keys: k.keys, throttle, ...(over.step ? { step: over.step } : {}) });
+      w.guard = new Guard({ pool: over.guardPool ?? k.db.app, clock, keys: k.keys, throttle, ...(over.step ? { step: over.step } : {}) });
       w.sessions = createSessions(k.db.app, clock);
-      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle });
+      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
       await w.app.ready();
     },
     async mkUser(name: string, opts: { admin?: boolean; status?: string } = {}) {
@@ -146,13 +169,13 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       ]);
       return h;
     },
-    async bindTotp(handle: string) {
+    async bindTotp(handle: PersonHandle) {
       const secret = newSecret();
       const r = await store.changeRecord(handle, (rec: PersonRecord) => void (rec.totp = { secret }));
       if (r.kind !== "ok") throw new Error(`could not bind: ${r.kind}`);
       return secret;
     },
-    async bindPasskey(handle: string, auth: SoftAuthenticator, name = "key") {
+    async bindPasskey(handle: PersonHandle, auth: SoftAuthenticator, name = "key") {
       const userId = await ensureUserId(store, handle);
       if (!userId) throw new Error("no user id");
       const challenge = "bind-" + randomUUID();
