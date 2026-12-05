@@ -5,6 +5,7 @@ import { Guard } from "../../src/accounts/guard.js";
 import { ipv6Prefix, normaliseAddress } from "../../src/accounts/source.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import type { ThrottleConfig } from "../../src/accounts/waits.js";
+import { startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
 
 const BASE: ThrottleConfig = { waitsSeconds: [0], maxFailures: 100, sourceFailureLimit: 1000, counterWindowSeconds: 86_400, trustedProxies: [] };
@@ -27,17 +28,20 @@ describe("the source of a request (BP-26 fix round 1, item 11, Sol 3)", () => {
 
 describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () => {
   let k: Keyed;
+  let audit: AuditHarness;
   beforeAll(async () => {
     k = await startKeyed();
+    audit = await startAuditForTest(k);
   });
   afterAll(async () => {
+    await audit.stop();
     await k.stop();
   });
   beforeEach(async () => {
     await k.db.pool.query("truncate account_guard, source_guard cascade");
   });
 
-  const guardWith = (over: Partial<ThrottleConfig>) => new Guard({ pool: k.db.app, clock: k.clock, keys: k.keys, throttle: { ...BASE, ...over } });
+  const guardWith = (over: Partial<ThrottleConfig>) => new Guard({ pool: k.db.app, clock: k.clock, keys: k.keys, throttle: { ...BASE, ...over }, audit: audit.audit });
   const unknownRows = async () => Number((await k.db.pool.query<{ n: string }>("select count(*) as n from account_guard where kind = 'unknown'")).rows[0]?.n);
 
   it("addresses in one IPv6 /64 share one source row", async () => {

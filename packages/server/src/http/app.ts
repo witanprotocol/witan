@@ -19,6 +19,7 @@ import { createTokenService, type TokenService } from "../oauth/tokens.js";
 import { lazySigner, type Signer } from "../oauth/signer.js";
 import { isDbUnavailable } from "../db/unavailable.js";
 import type { Gate } from "../util/gate.js";
+import type { Audit } from "../audit/append.js";
 import { Guard } from "../accounts/guard.js";
 import { Notices } from "../accounts/notices.js";
 import { trustedMatcher } from "../accounts/source.js";
@@ -53,6 +54,8 @@ export interface AppDeps {
   accounts?: AccountRecordStore;
   /** A guard to use instead of the one built from `keys` and `throttle`; only tests pass one (to hold a verification at a named point). */
   guard?: Guard;
+  /** The audit append path, for the guard built here when none is given (the cap disable writes its record, Task 3R). Without a guard and without it, sign-in is not throttled. */
+  audit?: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
   /** Sign-in throttle values. The server passes none (production configuration, `cfg.signin`); only the test entry point passes short values. */
   throttle?: ThrottleConfig;
   /** A line the sign-in page shows above the form (the test build says there that it is a test build). */
@@ -115,9 +118,10 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     });
     void app.register(async (scope) => {
       const signinThrottle = deps.keys ? { cfg: deps.throttle ?? cfg.signin, keys: deps.keys } : undefined;
-      const throttle = signinThrottle
+      const guard = deps.guard ?? (signinThrottle && deps.audit ? new Guard({ pool, clock, keys: signinThrottle.keys, throttle: signinThrottle.cfg, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) }) : undefined);
+      const throttle = signinThrottle && guard
         ? {
-            guard: deps.guard ?? new Guard({ pool, clock, keys: signinThrottle.keys, throttle: signinThrottle.cfg }),
+            guard,
             keysServing: () => signinThrottle.keys.serving(),
             isTrusted: trustedMatcher(signinThrottle.cfg.trustedProxies),
           }

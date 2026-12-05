@@ -11,6 +11,13 @@
 // Lock order for the whole server: see `src/db/lock-order.ts` (the full order, its rules, and the rule for Task 14). The password counter here takes the
 // account row and then the source row, in short transactions of its own, before any record is touched.
 //
+// The cap (Task 3R, REQ-SEC-062 item 3, REQ-AUD-023): the reservation that reaches the cap does not disable. It sets `pw_cap_reservation` and `pw_cap_at`,
+// leaves `pw_failures` at L minus 1 and commits before the check. Every attempt on that account is then refused unchecked until the check ends: a correct
+// password clears the cap reservation; a wrong one runs the DISABLE TRANSACTION, which sets the disable and appends `account.password_disable` as its last
+// statement, in one transaction. If that does not commit, the attempt is answered as failed and the cap reservation stays, so every later attempt is refused
+// unchecked, and the next attempt or the hourly tick after 60 seconds runs the disable again. No attempt is checked between the cap and a committed disable
+// with its record, and `pw_disabled` is never set without its record. Only the re-enable paths of Task 14 ever set it back to false.
+//
 // No password path writes a `factor_*` or `totp_*` column, and nothing deletes the guard row of a real account (the app role has no delete grant).
 import { rollbackAndRelease } from "../db/release.js";
 import type { PersonHandle } from "../directory/types.js";
@@ -19,6 +26,8 @@ import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import { lp } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
+import { actions, withAuditedTx, type Audit } from "../audit/index.js";
+import { failureClass } from "../authz/context.js";
 import { bumpIntegrityAlert } from "../items/store.js";
 import type { PasskeyEntry } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
@@ -37,6 +46,10 @@ export interface GuardDeps {
   clock: Clock;
   keys: Pick<KeyService, "lookupKey" | "serving">;
   throttle: ThrottleConfig;
+  /** The audit log's append path: the cap disable writes its record through it (Task 3R). */
+  audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
+  /** One content-free line (a fixed phrase and a failure class) when the cap disable does not commit. */
+  log?: (message: string) => void;
   /** Test hook, called at named points inside a verification transaction (`after_factor_verified`). Absent in the release entry point. */
   step?: (name: "after_factor_verified") => Promise<void> | void;
 }
@@ -71,7 +84,13 @@ const OWNER_SQL = {
   session: { table: "page_sessions", live: "revoked_at is null and session_kind = 'full' and created_at > $2::timestamptz - interval '24 hours' and (expires_at is null or expires_at > $2)" },
 } as const;
 
-export type Reservation = { ok: true; id: string; subject: Subject; source: string } | { ok: false };
+/** `cap`: this reservation reached the cap, so a wrong password must run the disable transaction (`passwordFailed`). */
+export type Reservation = { ok: true; id: string; subject: Subject; source: string; cap: boolean } | { ok: false };
+
+/** How long a cap reservation may stand before a later attempt or the hourly tick runs its disable again: the check it belongs to has long ended. */
+export const CAP_RETRY_AFTER_MS = 60_000;
+
+type Reserved = Reservation | { ok: false; staleCap: { id: string } };
 
 /** The name as the built-in lookup normalises it (the directory compares `lower()`). */
 export const normaliseName = (name: string): string => name.normalize("NFC").trim().toLowerCase();
@@ -122,6 +141,17 @@ export class Guard {
    * checking the password and without counting (a wait in force, a disabled account, a source over its limit).
    */
   async reservePassword(subject: Subject, source: string): Promise<Reservation> {
+    const r = await this.reserve(subject, source);
+    if ("staleCap" in r) {
+      // A cap reservation older than 60 seconds belongs to an attempt whose disable never committed: this attempt is refused as a failed check, and the
+      // disable is tried again (an unreachable audit log leaves everything as it was and the next attempt tries once more).
+      await this.disableAtCap(subject, r.staleCap.id);
+      return { ok: false };
+    }
+    return r;
+  }
+
+  private async reserve(subject: Subject, source: string): Promise<Reserved> {
     const now = this.d.clock.now();
     const windowEnd = (started: Date): number => started.getTime() + this.d.throttle.counterWindowSeconds * 1000;
     return this.tx(async (c) => {
@@ -140,8 +170,8 @@ export class Guard {
       }
       await c.query("insert into account_guard (subject, kind, window_started) values ($1, $2, $3) on conflict do nothing", [key, subject.kind, now]);
       const acc = (
-        await c.query<{ pw_failures: number; pw_wait_until: Date | null; pw_disabled: boolean; pw_longest_wait: boolean; window_started: Date }>(
-          "select pw_failures, pw_wait_until, pw_disabled, pw_longest_wait, window_started from account_guard where subject = $1 for update",
+        await c.query<{ pw_failures: number; pw_wait_until: Date | null; pw_disabled: boolean; pw_longest_wait: boolean; window_started: Date; pw_cap_reservation: string | null; pw_cap_at: Date | null }>(
+          "select pw_failures, pw_wait_until, pw_disabled, pw_longest_wait, window_started, pw_cap_reservation, pw_cap_at from account_guard where subject = $1 for update",
           [key],
         )
       ).rows[0];
@@ -149,9 +179,11 @@ export class Guard {
       // A row of an unknown name lives for the counting window and then starts again.
       let failures = acc.pw_failures;
       let waitUntil = acc.pw_wait_until;
+      let capReservation = acc.pw_cap_reservation;
       if (subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime()) {
         failures = 0;
         waitUntil = null;
+        capReservation = null;
       }
       await c.query("insert into source_guard (source, window_started) values ($1, $2) on conflict do nothing", [source, now]);
       const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1 for update", [source])).rows[0];
@@ -160,35 +192,101 @@ export class Guard {
       const srcFailures = srcExpired ? 0 : src.failures;
       const refused =
         (subject.kind === "person" && acc.pw_disabled) || (waitUntil !== null && waitUntil.getTime() > now.getTime()) || srcFailures >= this.d.throttle.sourceFailureLimit;
-      if (refused) return { ok: false } as const;
+      // While a cap reservation stands, every attempt on the account is refused without checking and without counting.
+      if (capReservation !== null && acc.pw_cap_at !== null && now.getTime() - acc.pw_cap_at.getTime() >= CAP_RETRY_AFTER_MS) return { ok: false, staleCap: { id: capReservation } } as const;
+      if (refused || capReservation !== null) return { ok: false } as const;
       const n = failures + 1;
       const id = randomUUID();
-      const disable = subject.kind === "person" && n >= this.d.throttle.maxFailures;
+      const cap = n >= this.d.throttle.maxFailures;
       const wait = waitAfter(n, this.d.throttle.waitsSeconds, acc.pw_longest_wait);
+      // At the cap the count stays at L minus 1 and the cap reservation is set instead of the disable: the disable and its record commit together
+      // after the check (`passwordFailed`), never alone.
       await c.query(
-        `update account_guard set pw_failures = $2, pw_wait_until = $3, pw_disabled = pw_disabled or $4, pw_reservation = $5, updated_at = $6,
-                window_started = case when $7 then $6 else window_started end
+        `update account_guard set pw_failures = $2, pw_wait_until = $3, pw_reservation = $4, updated_at = $5,
+                pw_cap_reservation = $7, pw_cap_at = $8, window_started = case when $6 then $5 else window_started end
           where subject = $1`,
-        [key, n, new Date(now.getTime() + wait * 1000), disable, id, now, subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime()],
+        [key, cap ? failures : n, new Date(now.getTime() + wait * 1000), id, now, subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime(), cap ? id : null, cap ? now : null],
       );
       await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [source, srcFailures + 1, srcExpired, now]);
-      return { ok: true, id, subject, source } as const;
+      return { ok: true, id, subject: { kind: subject.kind, key }, source, cap } as const;
     });
   }
 
   /**
-   * A correct password: resets only the password columns of this reservation's own count (it never touches a `factor_*` or `totp_*` column and never
-   * deletes the row), clears the disable only if this reservation set it, and gives back this attempt's count at its source.
+   * A correct password: resets only the password columns of this reservation's own count and clears its cap reservation, if it holds one (it never
+   * touches a `factor_*` or `totp_*` column, never deletes the row and never sets or clears `pw_disabled`), and gives back this attempt's count at its source.
    */
   async passwordSucceeded(r: Extract<Reservation, { ok: true }>): Promise<void> {
     await this.tx(async (c) => {
       await c.query(
-        `update account_guard set pw_failures = 0, pw_wait_until = null, pw_disabled = false, updated_at = $3
+        `update account_guard set pw_failures = 0, pw_wait_until = null, pw_cap_reservation = null, pw_cap_at = null, updated_at = $3
           where subject = $1 and pw_reservation = $2`,
         [r.subject.key, r.id, this.d.clock.now()],
       );
       await c.query("update source_guard set failures = greatest(failures - 1, 0) where source = $1", [r.source]);
     });
+  }
+
+  /**
+   * A reservation whose password turned out wrong. At the cap this runs the disable transaction; elsewhere there is nothing to do (the failure was
+   * counted when the reservation was made). A disable that does not commit leaves the cap reservation in place and the attempt is answered as failed:
+   * it never throws to the caller (REQ-SEC-062 item 3).
+   */
+  async passwordFailed(r: Extract<Reservation, { ok: true }>): Promise<void> {
+    if (r.cap) await this.disableAtCap(r.subject, r.id);
+  }
+
+  /**
+   * The disable transaction (Task 3R): conditional on the cap reservation `id`, sets the count to L and the disable and clears the reservation, and for a
+   * real account appends `account.password_disable` as the last statement; the floor is raised after the commit. A row of an unknown name runs the same
+   * transaction without a record. A reservation that is no longer there (a correct password cleared it, another caller disabled first) changes nothing.
+   * Any failure is logged by class and swallowed: the cap reservation stays and a later attempt or the hourly tick tries again.
+   */
+  private async disableAtCap(subject: Subject, id: string): Promise<boolean> {
+    try {
+      return await withAuditedTx(
+        this.d.audit as Audit,
+        this.d.pool,
+        async (c, tx) => {
+          const now = this.d.clock.now();
+          const r = await c.query(
+            `update account_guard set pw_failures = $3, pw_disabled = true, pw_cap_reservation = null, pw_cap_at = null, updated_at = $4
+              where subject = $1 and pw_cap_reservation = $2`,
+            [subject.key, id, this.d.throttle.maxFailures, now],
+          );
+          if ((r.rowCount ?? 0) === 0) return false;
+          if (subject.kind === "person") await tx.append(actions.accountPasswordDisable({ subject: subject.key as PersonHandle }));
+          return true;
+        },
+        {
+          begin: async (c) => {
+            await c.query("begin isolation level repeatable read");
+            await c.query("select set_config('witan.guard', '1', true)");
+          },
+        },
+      );
+    } catch (e) {
+      this.d.log?.(`password cap disable did not commit: ${failureClass(e)}`);
+      return false;
+    }
+  }
+
+  /**
+   * The hourly tick: runs the disable again for every cap reservation older than 60 seconds (a process that stopped between the reservation and the
+   * check, or an append that was unavailable). Returns how many disables committed.
+   */
+  async retryStaleCaps(): Promise<number> {
+    const cutoff = new Date(this.d.clock.now().getTime() - CAP_RETRY_AFTER_MS);
+    const rows = await this.tx(
+      async (c) =>
+        (await c.query<{ subject: string; kind: "person" | "unknown"; pw_cap_reservation: string }>(
+          "select subject, kind, pw_cap_reservation from account_guard where pw_cap_reservation is not null and pw_cap_at <= $1 order by pw_cap_at limit 100",
+          [cutoff],
+        )).rows,
+    );
+    let n = 0;
+    for (const row of rows) if (await this.disableAtCap({ kind: row.kind, key: row.subject }, row.pw_cap_reservation)) n++;
+    return n;
   }
 
   /** The whole sign-in completed (password and, where one is bound, the factor): the longest-wait flag of a re-enable ends (REQ-SEC-062 item 3). */

@@ -215,7 +215,7 @@ export async function createServer(
     log,
   };
   const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.log ? { log: extra.log } : {}) });
-  const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, ...(extra.guardStep ? { step: extra.guardStep } : {}) });
+  const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, audit, ...(extra.log ? { log: extra.log } : {}), ...(extra.guardStep ? { step: extra.guardStep } : {}) });
   const app = buildApp({
     cfg,
     pool,
@@ -233,8 +233,7 @@ export async function createServer(
     ...(extra.log ? { log: extra.log } : {}),
   });
   // Counters of unknown names and of sources leave with their counting window (REQ-CRYPT-111 item 3).
-  const guardExpiry = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin });
-  // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.
+    // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.
   const timer = setInterval(() => void keys.tick().catch(() => undefined), 30_000);
   timer.unref();
   // REQ-CRYPT-032 item 4: wraps that match no committed state are resolved at startup and then every hour, only against a verified item store (Cass B-9b-1).
@@ -251,7 +250,9 @@ export async function createServer(
   await sweep();
   const sweepTimer = setInterval(() => {
     void sweep();
-    void guardExpiry.expire().catch((e: unknown) => extra.log?.(`guard expiry failed: ${failureClass(e)}`));
+    void guard.expire().catch((e: unknown) => extra.log?.(`guard expiry failed: ${failureClass(e)}`));
+    // A cap reservation whose disable never committed is tried again (Task 3R): the hourly tick of the account guard.
+    void guard.retryStaleCaps().catch((e: unknown) => extra.log?.(`password cap retry failed: ${failureClass(e)}`));
     void sweepChallenges(pool, clock).catch((e: unknown) => extra.log?.(`challenge sweep failed: ${failureClass(e)}`));
   }, SWEEP_INTERVAL_MS);
   sweepTimer.unref();

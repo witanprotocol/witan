@@ -207,7 +207,11 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       } finally {
         slot();
       }
-      if (!ok || !account || account.status !== "active") return failed();
+      if (!ok || !account || account.status !== "active") {
+        // At the cap this commits the disable with its record; if it cannot, the attempt is answered as failed all the same (Task 3R).
+        await throttle.guard.passwordFailed(reservation);
+        return failed();
+      }
       await throttle.guard.passwordSucceeded(reservation);
       const longEnough = passwordLongEnough(password);
       // The record is opened only after a correct password (Cass PI3). An unreadable or unavailable record is an outage, never "no factor".

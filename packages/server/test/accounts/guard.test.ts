@@ -14,6 +14,7 @@ import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.j
 import type { Directory } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { Gate } from "../../src/util/gate.js";
+import { startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
 
 class SecClock implements Clock {
@@ -31,6 +32,7 @@ const BASE: ThrottleConfig = { waitsSeconds: [30, 60, 3600], maxFailures: 5, sou
 // Password sign-in throttling (BP-26 Task 3; REQ-SEC-062).
 describe("sign-in throttling", () => {
   let k: Keyed;
+  let audit: AuditHarness;
   let clock: SecClock;
   let app: FastifyInstance;
   let realVerifies: string[];
@@ -40,9 +42,11 @@ describe("sign-in throttling", () => {
 
   beforeAll(async () => {
     k = await startKeyed();
+    audit = await startAuditForTest(k);
   });
   afterAll(async () => {
     await app?.close();
+    await audit.stop();
     await k.stop();
   });
 
@@ -69,8 +73,8 @@ describe("sign-in throttling", () => {
     };
     const sessions = createSessions(k.db.app, clock);
     // The gate is wide here: the tests send up to 50 sign-ins at once and look at the guard, not at the gate (`signin-bounds.test.ts` has the gate).
-    app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, directory, sessions, clock, throttle, hashGate: new Gate(8, 200) });
-    guard = new Guard({ pool: k.db.app, clock, keys: k.keys, throttle });
+    guard = new Guard({ pool: k.db.app, clock, keys: k.keys, throttle, audit: audit.audit });
+    app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, directory, sessions, clock, throttle, guard, hashGate: new Gate(8, 200) });
     await app.ready();
     csrfPair = undefined;
   }

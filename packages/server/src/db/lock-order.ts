@@ -14,6 +14,7 @@
 //     `for update`. It may write only the guard row it already holds and rows later in this order (the disabling audit entry, the notice, the revocation of
 //     page sessions), and never changes the record or takes the persons row `for update`.
 //  5. The password counter (Task 3) locks only the guard row, then the source row, in short transactions of its own, before any record is touched.
+//     The cap disable (Task 3R) is one more such transaction: the guard row, then the audit append as its last statement (the audit lock comes last of all).
 //  6. The key lifecycle log and the keyring are other stores on other connections; no item-store lock is held while one of them is waited for.
 
 /** Tables in the order their rows are locked. Version rows are locked in ascending version ID when a path locks several. */
