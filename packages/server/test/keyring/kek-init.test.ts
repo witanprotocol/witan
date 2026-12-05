@@ -122,6 +122,7 @@ describe("kek-init", () => {
       DATABASE_URL: container.getConnectionUri(),
       WITAN_KEYRING_DATABASE_URL: keyringUrl(),
       WITAN_KEK_FILE: key.path,
+      WITAN_APP_DB_PASSWORD: "app-pw-123456", // setup gives the serving role its login before it writes the first admin's record
     });
     await runItemMigrations(cfg);
     await runKeyringMigrations(cfg);
