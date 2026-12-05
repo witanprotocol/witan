@@ -146,6 +146,15 @@ if [ "$unknown" != 64 ]; then
   echo "FAIL: an unknown witan command exited $unknown, not 64" >&2
   exit 1
 fi
+# A module's own non-zero exit status passes through the dispatcher: a wrong audit argument is the module's usage status 64.
+set +e
+docker run --rm --network "$NET" --user node "${BASE_ENV[@]}" -v "$SECRETS:/run/secrets:ro" "$IMG" witan audit bogus >/dev/null 2>&1
+passthrough=$?
+set -e
+if [ "$passthrough" != 64 ]; then
+  echo "FAIL: witan audit bogus exited $passthrough, not the audit module's 64" >&2
+  exit 1
+fi
 if ! verify_out="$(docker run --rm --network "$NET" --user node "${BASE_ENV[@]}" -v "$SECRETS:/run/secrets:ro" "$IMG" witan audit verify --json 2>&1)" \
   || ! grep -q '"result":"intact"' <<<"$verify_out"; then
   echo "FAIL: witan audit verify did not report an intact log in the release image: $verify_out" >&2

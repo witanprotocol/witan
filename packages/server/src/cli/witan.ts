@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
@@ -71,7 +72,17 @@ async function runModule(module: string, args: string[]): Promise<void> {
   await import(url.href);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/** True when this file is the process's main file, also when it was reached through a symlink (the `bin` link of npm or pnpm). */
+function isMain(): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
   runWitan(process.argv.slice(2), { out: (m) => console.log(m), err: (m) => console.error(m), run: runModule })
     .then((code) => {
       if (code !== undefined) process.exit(code);
