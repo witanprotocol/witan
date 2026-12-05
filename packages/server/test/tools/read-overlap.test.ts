@@ -3,6 +3,7 @@
 import Fastify from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pdp } from "../../src/authz/pdp.js";
+import { NOT_FOUND } from "../../src/tools/result.js";
 import type { ToolDeps } from "../../src/tools/shared.js";
 import { registerTamper } from "../../src/test-seam/tamper.js";
 import { startToolEnv, type ToolEnv } from "../helpers/tools.js";
@@ -51,8 +52,34 @@ describe("a read that overlaps a transition raises no false integrity alert", ()
     const proposed = await e.call("brain_propose", { item_id: id, target_scope_id: e.w.scopes.fin }, { person: e.w.alice });
     expect(proposed.isError, JSON.stringify(proposed.structured)).toBe(false);
     g.release();
-    // The version is not served (the wrap it was read under is gone), and no alert is filed.
-    expect((await reading).isError).toBe(true);
+    // The version is not served (the wrap it was read under is gone), and no alert is filed. It is exactly what a version that does not exist gives.
+    expect(await reading).toEqual(NOT_FOUND);
+    expect(await alerts()).toEqual([]);
+  });
+
+  // Cass R3-1: the change check asks on its own pool, so a request that holds a connection of the main pool never waits for a second one of it.
+  it("the change check runs on its own pool, and while the main pool has no free connection it still gets its answer", async () => {
+    const id = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status: "private", writer: e.w.alice, title: "Pool", content: "c" });
+    e.changeQueries.length = 0;
+    const g = gated();
+    const reading = e.call("brain_get", { item_id: id }, { person: e.w.alice, wrapPdp: g.wrapPdp });
+    await g.at;
+    expect((await e.call("brain_propose", { item_id: id, target_scope_id: e.w.scopes.fin }, { person: e.w.alice })).isError).toBe(false);
+    // Every other connection of the main pool is taken while the reader is held: a second connection of it would wait for the pool's 2 s timeout.
+    const taken: Array<{ release: () => void }> = [];
+    const free = e.k.db.app.options.max ?? 10;
+    for (let i = 0; i < free; i++) {
+      if (e.k.db.app.idleCount === 0 && e.k.db.app.totalCount >= free) break;
+      taken.push(await e.k.db.app.connect());
+    }
+    const started = Date.now();
+    g.release();
+    const out = await reading;
+    const took = Date.now() - started;
+    for (const c of taken) c.release();
+    expect(out).toEqual(NOT_FOUND);
+    expect(took).toBeLessThan(1500);
+    expect(e.changeQueries.filter((q) => q.includes("witan_version_unchanged"))).toHaveLength(1);
     expect(await alerts()).toEqual([]);
   });
 
@@ -71,6 +98,31 @@ describe("a read that overlaps a transition raises no false integrity alert", ()
     const got = await e.call("brain_get", { item_id: id }, { person: e.w.alice, wrapRing: missOnce });
     expect(got.isError, JSON.stringify(got.structured)).toBe(false);
     expect(misses).toBe(-1); // the second lookup happened
+    expect(await alerts()).toEqual([]);
+  });
+
+  // Cass nit 2 of round 3: `renderItems` (the versions a result links to) does the same second lookup.
+  it("a linked version whose wrap was gone at the first lookup and is back at the second is still shown, and no alert", async () => {
+    const linked = await e.put({ scope: e.w.scopes.org, kind: "org", status: "published", writer: e.w.alice, title: "Linked", content: "l" });
+    const id = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status: "private", writer: e.w.alice, title: "Linking", content: "c" });
+    await e.cite(id, [linked]);
+    await e.source(id, linked, "declared", e.w.scopes.org);
+    let batches = 0;
+    const missFirstBatch = (ring: ToolDeps["ring"]): ToolDeps["ring"] =>
+      new Proxy(ring, {
+        get(target, prop, receiver) {
+          const member: unknown = Reflect.get(target, prop, receiver);
+          if (prop !== "getDataKeys" || typeof member !== "function") return member;
+          return async (reqs: unknown[]) => {
+            batches++;
+            return batches === 1 ? reqs.map(() => null) : (member as (...a: unknown[]) => Promise<unknown>).apply(target, [reqs]);
+          };
+        },
+      });
+    const got = await e.call("brain_get", { item_id: id }, { person: e.w.alice, wrapRing: missFirstBatch });
+    expect(got.isError, JSON.stringify(got.structured)).toBe(false);
+    expect(batches).toBeGreaterThanOrEqual(2); // the second lookup happened
+    expect(JSON.stringify(got.structured)).toContain(linked);
     expect(await alerts()).toEqual([]);
   });
 

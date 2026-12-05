@@ -5,7 +5,8 @@
 import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { createSessions } from "../../src/auth/sessions.js";
-import { createTransitionPool } from "../../src/db/pool.js";
+import type { Pool } from "pg";
+import { createPool, createTransitionPool } from "../../src/db/pool.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import type { TransitionStep } from "../../src/items/transition.js";
 import type { Pdp } from "../../src/authz/pdp.js";
@@ -62,6 +63,8 @@ export interface Http {
 export interface ToolEnv extends SearchEnv {
   /** What the server logged (the content-free operator log). */
   logs: string[];
+  /** The statements the change check ran on its own pool (`ToolDeps.changePool`), so a test can see that the main pool was not used for it. */
+  changeQueries: string[];
   /** Called at the named points of a version transition (propose, approve, reject). Default: nothing. */
   transitionStep: { current: ((name: TransitionStep) => void | Promise<void>) | undefined };
   depsFor(wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps;
@@ -103,9 +106,13 @@ export async function startToolEnv(): Promise<ToolEnv> {
   await addGrant(pool, "ag-nowrite", { selector: "private", actions: ["write_private"], effect: "deny" });
   const logs: string[] = [];
   const transitionPool = createTransitionPool(runtimeConfig(e.k.db.cfg));
+  const changePool = createPool(runtimeConfig(e.k.db.cfg), { max: 2, connectionTimeoutMs: 1000 });
+  const changeQueries: string[] = [];
+  const spiedChangePool: Pick<Pool, "query"> = { query: ((sql: string, params?: unknown[]) => (changeQueries.push(sql), changePool.query(sql, params))) as Pool["query"] };
   const transitionStep: ToolEnv["transitionStep"] = { current: undefined };
   const token = (person: string, agent = "ag-all"): TokenContext => ({ handle: person as PersonHandle, clientId: agent, sessionId: "sess-1", orgId: e.w.orgId, tokenId: `jti-${agent}` });
   const depsFor = (wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps => ({
+    changePool: spiedChangePool,
     context: {
       pool: e.k.db.app,
       directory: e.w.directory,
@@ -129,6 +136,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
   const env: ToolEnv = {
     ...e,
     logs,
+    changeQueries,
     transitionStep,
     depsFor,
     token,
@@ -205,6 +213,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
     async stop() {
       for (const a of apps) await a.close().catch(() => undefined);
       await transitionPool.end().catch(() => undefined);
+      await changePool.end().catch(() => undefined);
       await e.stop();
     },
   };

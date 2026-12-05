@@ -194,7 +194,10 @@ export async function createServer(
     extra.log?.("transitions: this PostgreSQL is older than 17 and has no transaction_timeout; only the elapsed-time check bounds a version transition, so a stalled one holds its row lock until the statement and idle limits end it");
   }
   const transitionPool = createTransitionPool(runtime, { serverTimeout });
+  // The change check of a read (REQ-CRYPT-032 item 3) has two connections of its own: a read never waits on the pool it already holds a connection of (Cass R3-1).
+  const changePool = createPool(runtime, { max: 2, connectionTimeoutMs: 1000, statementTimeoutMs: 2000 });
   const tools: ToolDeps = {
+    changePool,
     transition: { pool: transitionPool, bounds: cfg.transition, ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
     context: {
       pool,
@@ -276,6 +279,7 @@ export async function createServer(
     await indexerRing?.close();
     await indexerPool?.end().catch(() => undefined);
     await transitionPool.end().catch(() => undefined);
+    await changePool.end().catch(() => undefined);
   });
   return { cfg, pool, transitionPool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate, verifier, inProgress };
 }
