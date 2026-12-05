@@ -118,10 +118,10 @@ const valid: Record<string, AuditEntry> = {
   "account.display_name": { action: "account.display_name", actor: person, refs: [ref("person", "usr_alice", "subject")], attrs: { change: "changed" } },
   "account.password_disable": { action: "account.password_disable", actor: system, refs: [ref("person", "usr_alice", "subject")] },
   "account.password_reenable": { action: "account.password_reenable", actor: local, refs: [ref("person", "usr_alice", "subject")] },
-  "factor.bind": { action: "factor.bind", actor: person, refs: [ref("person", "usr_alice", "subject"), ref("factor", "fct_1")], attrs: { kind: "totp" } },
-  "factor.remove": { action: "factor.remove", actor: person, refs: [ref("person", "usr_alice", "subject"), ref("factor", "fct_1")], attrs: { kind: "passkey" } },
+  "factor.bind": { action: "factor.bind", actor: person, refs: [ref("person", "usr_alice", "subject"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")], attrs: { kind: "totp" } },
+  "factor.remove": { action: "factor.remove", actor: person, refs: [ref("person", "usr_alice", "subject"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")], attrs: { kind: "passkey" } },
   "factor.reset": { action: "factor.reset", actor: local, refs: [ref("person", "usr_alice", "subject")], counts: { factors_removed: 2 } },
-  "factor.disable": { action: "factor.disable", actor: system, refs: [ref("person", "usr_alice", "subject"), ref("factor", "fct_1")], attrs: { kind: "totp" } },
+  "factor.disable": { action: "factor.disable", actor: system, refs: [ref("person", "usr_alice", "subject"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")], attrs: { kind: "totp" } },
   "recovery_codes.issue": { action: "recovery_codes.issue", actor: person, refs: [ref("person", "usr_alice", "subject")], attrs: { cause: "requested" } },
   "account.recovery": { action: "account.recovery", actor: recovery, refs: [ref("person", "usr_alice", "subject")] },
   "signing_key.rotate": { action: "signing_key.rotate", actor: local, refs: [ref("signing_key", "sk_a", "retired"), ref("signing_key", "sk_b", "new")], attrs: { reason: "precaution" } },
@@ -175,8 +175,8 @@ describe("validateEntry", () => {
     refused({ action: "factor.hack", actor: person });
     refused({ ...valid["factor.bind"]!, attrs: { kind: "totp", extra: "x" } }, "attr_key");
     refused({ ...valid["version.delete"]!, counts: { withheld: 1, other: 2 } }, "count_key");
-    refused({ ...valid["factor.bind"]!, refs: [ref("person", "usr_alice", "owner"), ref("factor", "fct_1")] }, "ref_role");
-    refused({ ...valid["factor.bind"]!, refs: [ref("version", "iv_1", "subject"), ref("factor", "fct_1")] }, "ref_role");
+    refused({ ...valid["factor.bind"]!, refs: [ref("person", "usr_alice", "owner"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")] }, "ref_role");
+    refused({ ...valid["factor.bind"]!, refs: [ref("version", "iv_1", "subject"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")] }, "ref_role");
   });
 
   it("refuses a free-text attribute value, one of 129 characters and one outside the character class, without echoing the value", () => {
@@ -219,7 +219,7 @@ describe("validateEntry", () => {
 
   it("refuses a role that is not listed or a cardinality the row does not allow", () => {
     refused({ ...valid["factor.bind"]!, refs: [ref("person", "usr_alice", "subject")] }, "ref_missing");
-    refused({ ...valid["factor.bind"]!, refs: [ref("person", "usr_alice", "subject"), ref("person", "usr_bob", "subject"), ref("factor", "fct_1")] }, "ref_count");
+    refused({ ...valid["factor.bind"]!, refs: [ref("person", "usr_alice", "subject"), ref("person", "usr_bob", "subject"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")] }, "ref_count");
     refused({ ...valid["version.delete"]!, refs: [ref("scope", "sc_1")] }, "ref_missing");
     refused({ ...valid["version.rollback"]!, refs: [ref("scope", "sc_1"), ref("version", "iv_1", "withheld")] }, "ref_missing");
     refused({ ...valid["version.rollback"]!, refs: [ref("agent", "c", "selector"), ref("person", "usr_a", "selector"), ref("scope", "sc_1")] }, "ref_count");
@@ -285,9 +285,14 @@ describe("validateEntry", () => {
   });
 
   it("refuses an empty or over-long reference ID and a control character", () => {
-    refused({ ...valid["factor.bind"]!, refs: [ref("person", "", "subject"), ref("factor", "fct_1")] });
-    refused({ ...valid["factor.bind"]!, refs: [ref("person", "x".repeat(2049), "subject"), ref("factor", "fct_1")] });
-    refused({ ...valid["factor.bind"]!, refs: [ref("person", "usr\nx", "subject"), ref("factor", "fct_1")] });
+    // A factor reference has the shape newFactorRef makes (fix round 1 item 12): a credential ID, a nickname or a wrong length is refused whatever the type said.
+    for (const bad of ["fct_1", "AAAAAAAAAAAAAAAAAAAAAA", "fac_short", "fac_" + "A".repeat(23), "fac_AAAAAAAAAAAAAAAAAAAAA!", "my phone", "fac_AAAAAAAAAAAAAAAAAAAAAA\n"]) {
+      refused({ ...valid["factor.bind"]!, refs: [ref("person", "usr_alice", "subject"), ref("factor", bad)] }, "ref_id");
+    }
+    refused({ ...valid["factor.disable"]!, refs: [ref("person", "usr_alice", "subject"), ref("factor", "dGhpcyBpcyBhIGNyZWRlbnRpYWwgSUQ")] }, "ref_id");
+    refused({ ...valid["factor.bind"]!, refs: [ref("person", "", "subject"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")] });
+    refused({ ...valid["factor.bind"]!, refs: [ref("person", "x".repeat(2049), "subject"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")] });
+    refused({ ...valid["factor.bind"]!, refs: [ref("person", "usr\nx", "subject"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")] });
   });
 
   it("every attribute and count key of the vocabulary is plain ASCII, so byte order and code unit order agree", () => {

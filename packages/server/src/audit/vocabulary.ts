@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { FACTOR_REF_SHAPE } from "./factor-ref.js";
 import type { ActionId } from "./action-id.js";
 import type { AuditActor, SessionKind } from "./actor.js";
 import type { ActorKind, AuditRef, RefType } from "./record.js";
@@ -310,6 +311,7 @@ export function validateEntry(e: AuditEntry): void {
   const counted = new Map<string, number>();
   for (const r of refs) {
     if (typeof r.id !== "string" || r.id.length < 1 || r.id.length > MAX_ID || hasControl(r.id)) throw new AuditInputRefused("ref_id");
+    if (r.type === "factor" && !FACTOR_REF_SHAPE.test(r.id)) throw new AuditInputRefused("ref_id");
     const k = refKey(r);
     if (!def.refs.some((d) => refKey(d) === k)) throw new AuditInputRefused(`ref_role:${k}`);
     counted.set(k, (counted.get(k) ?? 0) + 1);
