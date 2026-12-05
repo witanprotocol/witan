@@ -826,7 +826,7 @@ export class HttpAdapter implements ServerAdapter {
       stopped: { exitCode: 1, output: stopped },
       marker: { orgId, tagHex },
       finish: { exitCode: Number(text("finish.code").trim()), output: text("finish.txt") },
-      verify: { ...(JSON.parse(text("verify.json").trim().split("\n").at(-1) ?? "") as Omit<AuditVerify, "exitCode">), exitCode: 0 },
+      verify: { ...(JSON.parse(text("verify.json").trim().split("\n").filter((l) => l.startsWith("{")).at(-1) ?? "") as Omit<AuditVerify, "exitCode">), exitCode: 0 },
     };
   }
   async performAuditedAction(username: string): Promise<{ status: number; body: unknown }> {

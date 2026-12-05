@@ -100,6 +100,23 @@ describe("first-run setup of the audit log (REQ-AUD-025)", () => {
     }
   });
 
+  it("first-run setup runs before the server has ever started, when the serving role cannot log in yet: it provisions the role and creates the first admin (D8 finding)", async () => {
+    const r = await rig();
+    await r.db.pool.query("alter role witan_app nologin password null");
+    await expect(runSetup(r.db.pool, { admin: "admin", password: PW }, setupKeys(r))).resolves.toBeDefined();
+    expect((await records(r)).map((x) => x.action)).toEqual(["audit.start", "account.create"]);
+    expect((await r.db.app.query("select 1")).rowCount).toBe(1); // the serving role now logs in with the configured password
+  });
+
+  it("without the serving role's password setup refuses before it writes the first admin", async () => {
+    const r = await rig();
+    const noPw = { ...setupKeys(r), cfg: { ...r.db.cfg, appDbPassword: undefined } };
+    const err = await runSetup(r.db.pool, { admin: "admin", password: PW }, noPw).then(() => undefined, (e: unknown) => e as Error);
+    expect(err).toBeInstanceOf(SetupRefused);
+    expect(err?.message).toMatch(/WITAN_APP_DB_PASSWORD/);
+    expect(await r.db.pool.query("select 1 from users")).toHaveProperty("rowCount", 0);
+  });
+
   it("runSetup run twice refuses the second time and changes nothing", async () => {
     const r = await rig();
     await full(r);

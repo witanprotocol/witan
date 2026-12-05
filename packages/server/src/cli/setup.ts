@@ -13,6 +13,7 @@ import { assertScopeNameAllowed, ReservedScopeName } from "../items/scope-names.
 import { ensureOrgScope, ensurePrivateScope, setOrgScopeName } from "../items/store.js";
 import { createKeyringOwner } from "../keyring/store.js";
 import { createPool } from "../db/pool.js";
+import { provisionAppRole } from "../db/roles.js";
 import { ownerUrls, refuseOrdinaryOwner } from "../db/owner-role.js";
 import { runMigrations } from "../db/migrate.js";
 import { hashPassword, newPersonHandle } from "../directory/builtin.js";
@@ -121,6 +122,9 @@ export async function runSetup(
   if (opts.admin.trim() === "") throw new SetupRefused("admin username is required");
   // The whole-store checks below see every row only through an owner that row-level security does not filter (fix round 3, Kai R2-2).
   if (keys) await refuseOrdinaryOwner(ownerUrls(keys.cfg));
+  // The first admin's record is written through the serving role (as the server writes every record), and setup runs before the server has ever started, so
+  // the role has no login yet: setup gives it one, from the same password the server uses. Checked before anything is written (D8 finding, fix round 3).
+  if (keys && keys.cfg.appDbPassword === undefined) throw new SetupRefused("WITAN_APP_DB_PASSWORD is required: the first admin's record is written through the serving role");
   if (opts.orgName !== undefined) {
     // Checked on the plaintext before anything is written; a refused name leaves no org, no scope and no key behind (REQ-ITEM-014).
     if (!keys) throw new SetupRefused("an organisation name needs the key settings: it is stored sealed");
@@ -169,6 +173,7 @@ export async function runSetup(
     }
   }
   // The first admin and its record in one transaction (OI-35, REQ-AUD-020): the append is the last statement, the floor is raised after the commit.
+  if (keys && auditKeys) await provisionAppRole(keys.cfg);
   const setupAudit = keys && auditKeys ? openSetupAudit({ cfg: keys.cfg, clock: keys.clock, log: keys.log, pool }, auditKeys) : undefined;
   const floorRead = setupAudit ? await setupAudit.audit.beginFloor() : undefined;
   const client = await pool.connect();

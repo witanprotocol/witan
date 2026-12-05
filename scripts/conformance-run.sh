@@ -93,8 +93,9 @@ d8_cli() { # $1 stdin text, then the command
 d8_setup() {
   D8_SETUP_DIR="$HARNESS_DIR/d8-setup"
   mkdir -p "$D8_SETUP_DIR"
-  # Migrations only (the setup CLI runs them first too; running them twice is a no-op).
-  d8_cli "" node --input-type=module -e "import {loadConfig} from './dist/config.js'; import {runMigrations} from './dist/db/migrate.js'; await runMigrations(loadConfig(process.env));" >/dev/null
+  # Migrations only (the setup CLI runs them first too; running them twice is a no-op), and the serving role's login, so `witan audit verify` (which reads as the
+  # serving role) can run before any server has started. First-run setup itself gives the role its login before it writes the first admin's record.
+  d8_cli "" node --input-type=module -e "import {loadConfig} from './dist/config.js'; import {runMigrations} from './dist/db/migrate.js'; import {provisionAppRole} from './dist/db/roles.js'; const cfg = loadConfig(process.env); await runMigrations(cfg); await provisionAppRole(cfg);" >/dev/null
   docker exec "$PG8" psql -U witan -d witan -v ON_ERROR_STOP=1 -q -c \
     "create function conf_block_audit() returns trigger language plpgsql as \$\$ begin raise exception 'conformance: audit insert refused'; end \$\$; create trigger conf_block_audit before insert on audit_records for each row execute function conf_block_audit();" >/dev/null
   if d8_cli 'conformance-setup-password' node dist/cli/setup.js --admin conformance-setup-admin >"$D8_SETUP_DIR/stopped.txt" 2>&1; then
