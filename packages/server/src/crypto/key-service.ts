@@ -96,8 +96,8 @@ const keyringLostRefusal = () =>
   new StartupRefusal(
     "keyring_lost",
     [
-      "witan: cannot start. The keyring has no org key, but this brain already holds sealed data or other keys.",
-      "The keyring is lost, or the server points at the wrong one. Restore your keyring from its backup.",
+      "witan: cannot start. The keyring has no org key, but this brain already holds data (sealed data, audit records, accounts or an organisation record) or other keys.",
+      "The keyring is lost, or the server points at the wrong one. The way back is a restore from backup: witan restore (see docs/audit-log.md).",
       "The server never creates a new org key over existing data.",
     ].join("\n"),
   );
@@ -457,6 +457,40 @@ export async function sealedRowsExist(item: { query(text: string): Promise<{ row
 }
 
 
+type Q = { query(text: string): Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }> };
+
+/** Whether the table exists and holds a row. Runs on the owner connection, so row-level security cannot hide rows (REQ-CRYPT-120 item 4: the whole store). */
+async function tableHoldsRow(db: Q, table: string): Promise<boolean> {
+  const { rows } = await db.query(`select to_regclass('public.${table}')::text as t`);
+  if (!rows[0]?.["t"]) return false;
+  return ((await db.query(`select 1 from ${table} limit 1`)).rowCount ?? 0) > 0;
+}
+
+/** The content-free integrity alert of a lost keyring, counted per hour like every integrity alert (kind `keyring`, key `org_key_lost`). */
+async function alertKeyringLost(db: pg.Client, at: Date): Promise<void> {
+  const hour = new Date(Math.floor(at.getTime() / 3_600_000) * 3_600_000);
+  await db.query(
+    `insert into integrity_alerts (kind, key_id, hour) values ('keyring', 'org_key_lost', $1)
+     on conflict (kind, key_id, hour) do update set occurrences = integrity_alerts.occurrences + 1`,
+    [hour],
+  );
+}
+
+/**
+ * The item store holds data a lost keyring would orphan (REQ-CRYPT-120 item 4, fix round 1 item 6): any sealed version, any audit record, any user and
+ * any organisation record. With no org key in the keyring, the server and setup refuse, and name a restore; neither creates a key.
+ */
+export async function itemStoreHoldsData(db: Q): Promise<boolean> {
+  for (const t of ["item_versions", "audit_records", "users", "org"]) if (await tableHoldsRow(db, t)) return true;
+  return false;
+}
+
+/** Any account of any kind (user, agent or a person row nobody can sign in as), in the whole store: first-run setup may resume only with none (OI-35). */
+export async function accountExists(db: Q): Promise<boolean> {
+  for (const t of ["users", "agents", "persons"]) if (await tableHoldsRow(db, t)) return true;
+  return false;
+}
+
 /** What the setup, restore and verify commands need of the keys without a running server: the audit keys of the current epoch. */
 export interface OwnerAuditKeys {
   orgId: string;
@@ -505,9 +539,12 @@ export async function unlockKeys(cfg: Config, clock: Clock, opts: UnlockOptions 
     const record = await ownerRing.getOrgKey();
     const common = { provider, ring: ownerRing, clock, kekFile: cfg.kekFile };
     if (record === null) {
-      if ((await sealedRowsExist(item)) || (await ownerRing.otherKeysExist())) throw keyringLostRefusal();
-      // No org key and nothing sealed: setup has not run. The server never creates an org key (REQ-AUD-025, call 10); `witan setup` does, and the
-      // pickup path adopts it. An org row without an org key (a slice 1 database) waits the same way.
+      if ((await itemStoreHoldsData(item)) || (await ownerRing.otherKeysExist())) {
+        await alertKeyringLost(item, clock.now()).catch(() => undefined);
+        throw keyringLostRefusal();
+      }
+      // No org key and no data at all: setup has not run. The server never creates an org key (REQ-AUD-025, call 10); `witan setup` does, and the
+      // pickup path adopts it.
       return makeService(runtimeConfig(cfg), clock, provider, log, { kind: "pending" }, orgId);
     }
     const ev = await checkRecord({ ...common, trigger: "startup" }, record, orgId);

@@ -59,7 +59,8 @@ export class ManualClock implements Clock {
 
 import { runSetup } from "../../src/cli/setup.js";
 import { unlockKeys, type KeyService } from "../../src/crypto/key-service.js";
-import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
+import { floorTag } from "../../src/audit/mac.js";
+import { createKeyringOwner, createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
 import { startTestDb, type TestDb } from "./testdb.js";
 
 export interface Keyed {
@@ -71,6 +72,23 @@ export interface Keyed {
   stop(): Promise<void>;
 }
 
+/**
+ * The log fixture most tests were written against: `audit.start` alone, the floor at seq 1. Setup now also writes the first admin's `account.create`
+ * record (OI-35), so the helper takes that one record back as the owner would, with the floor, to keep those tests about what they test. The real
+ * setup is covered by `test/audit/setup.test.ts`, which does not use this helper.
+ */
+async function rewindToAuditStart(db: TestDb, keys: KeyService): Promise<void> {
+  const start = (await db.pool.query<{ org_id: string; epoch: number; mac: Buffer }>("select org_id, epoch, mac from audit_records where seq = 1")).rows[0];
+  if (!start) return;
+  await db.pool.query("delete from audit_records where seq > 1");
+  const owner = await createKeyringOwner(db.cfg);
+  try {
+    await owner.lowerAuditFloor({ orgId: start.org_id, epoch: start.epoch, seq: 1, mac: start.mac, tag: floorTag(keys.auditMacKey(start.epoch), start.org_id, 1, start.mac) });
+  } finally {
+    await owner.close();
+  }
+}
+
 /** A migrated database with setup done and the keys unlocked: the starting point for every test that needs the real key hierarchy. */
 export async function startKeyed(extraEnv: Record<string, string> = {}, setup: { orgName?: string } = {}, dbOpts: { hostPort?: number } = {}): Promise<Keyed> {
   const kf = makeKeyFile();
@@ -78,6 +96,7 @@ export async function startKeyed(extraEnv: Record<string, string> = {}, setup: {
   const clock = new ManualClock();
   await runSetup(db.pool, { admin: "admin", password: "correct horse battery", ...setup }, { cfg: db.cfg, clock, log: () => undefined });
   const keys = await unlockKeys(db.cfg, clock, { log: () => undefined });
+  await rewindToAuditStart(db, keys);
   const ring = createKeyringStore(db.cfg);
   return {
     db,

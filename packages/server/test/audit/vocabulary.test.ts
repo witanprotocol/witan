@@ -37,6 +37,7 @@ const SPEC: Record<string, { actors: ActorKind[]; required: string[]; optional: 
   "version.system_reject": { actors: ["system"], required: ["cause"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.restore_return": { actors: ["system"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   "person.erase": { actors: ["person"], required: [], optional: [], counts: ["versions_to_delete", "withheld"], requiredCounts: [], detail: [] },
+  "account.create": { actors: ["local_operator"], required: ["role"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "account.email": { actors: ["person", "local_operator", "provider_staff", "system"], required: ["change"], optional: [], counts: [], requiredCounts: [], detail: ["request_ref"] },
   "account.display_name": { actors: ["person"], required: ["change"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "account.password_disable": { actors: ["system"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
@@ -114,6 +115,7 @@ const valid: Record<string, AuditEntry> = {
   "version.system_reject": { action: "version.system_reject", actor: system, refs: [ref("version", "iv_1", "returned"), ref("scope", "sc_1", "target")], attrs: { cause: "rollback" } },
   "version.restore_return": { action: "version.restore_return", actor: system, refs: [ref("version", "iv_1", "returned")] },
   "person.erase": { action: "person.erase", actor: person, refs: [ref("person", "usr_bob", "subject")], counts: { versions_to_delete: 3 } },
+  "account.create": { action: "account.create", actor: local, refs: [ref("person", "usr_alice", "subject")], attrs: { role: "admin" } },
   "account.email": { action: "account.email", actor: person, refs: [ref("person", "usr_alice", "subject")], attrs: { change: "set" } },
   "account.display_name": { action: "account.display_name", actor: person, refs: [ref("person", "usr_alice", "subject")], attrs: { change: "changed" } },
   "account.password_disable": { action: "account.password_disable", actor: system, refs: [ref("person", "usr_alice", "subject")] },
@@ -285,6 +287,11 @@ describe("validateEntry", () => {
   });
 
   it("refuses an empty or over-long reference ID and a control character", () => {
+    // account.create (OI-35): the first admin only, by the local operator, with role admin.
+    refused({ ...valid["account.create"]!, attrs: { role: "member" } }, "attr_value");
+    refused({ ...valid["account.create"]!, attrs: {} }, "attr_missing");
+    refused({ ...valid["account.create"]!, actor: person }, "actor");
+    refused({ ...valid["account.create"]!, refs: [] }, "ref_missing");
     // A factor reference has the shape newFactorRef makes (fix round 1 item 12): a credential ID, a nickname or a wrong length is refused whatever the type said.
     for (const bad of ["fct_1", "AAAAAAAAAAAAAAAAAAAAAA", "fac_short", "fac_" + "A".repeat(23), "fac_AAAAAAAAAAAAAAAAAAAAA!", "my phone", "fac_AAAAAAAAAAAAAAAAAAAAAA\n"]) {
       refused({ ...valid["factor.bind"]!, refs: [ref("person", "usr_alice", "subject"), ref("factor", bad)] }, "ref_id");

@@ -9,7 +9,6 @@ import { startMarkerTag } from "../../src/audit/mac.js";
 import { withAuditedTx } from "../../src/audit/tx.js";
 import { runSetup } from "../../src/cli/setup.js";
 import { unlockKeys } from "../../src/crypto/key-service.js";
-import { ensureOrgId } from "../../src/directory/org.js";
 import { createPool } from "../../src/db/pool.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { createKeyringStore } from "../../src/keyring/store.js";
@@ -170,10 +169,10 @@ describe("the start gate before and after setup", () => {
     const kf = makeKeyFile();
     const db = await startTestDb({ WITAN_KEK_FILE: kf.path });
     try {
-      await ensureOrgId(db.pool);
       const keys = await unlockKeys(db.cfg, new ManualClock(), { log: () => undefined });
       expect(keys.setupPending()).toBe(true);
       expect((await db.pool.query("select count(*)::int as n from audit_records")).rows[0].n).toBe(0);
+      expect((await db.pool.query("select count(*)::int as n from org")).rows[0].n).toBe(0);
       await keys.close();
     } finally {
       await db.stop();

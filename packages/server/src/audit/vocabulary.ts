@@ -83,6 +83,8 @@ const rd = (type: RefType, role: string, card: Card = "1"): RefDef => ({ type, r
 
 export const ACTIONS: Readonly<Record<string, ActionDef>> = {
   "audit.start": { actors: ["system"], sessions: [], refs: [], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  // The first admin, by first-run setup, in the transaction that creates the account (REQ-PRIN-017, REQ-AUD-025, OI-35). Slice 3 widens the actor.
+  "account.create": { actors: ["local_operator"], sessions: [], refs: [subject], attrs: { role: all(["admin"]) }, counts: {}, detail: [], enabledInThisBuild: true },
   "deployment.restore": {
     actors: ["local_operator"],
     sessions: [],

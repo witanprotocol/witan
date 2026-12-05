@@ -31,7 +31,7 @@ describe("witan audit (the command group)", () => {
       expect(await runAuditCli(["finish-setup"], deps)).toBe(1); // already complete
       expect(err.join("\n")).toMatch(/chain floor already exists/);
       const owner = await createKeyringOwner(db.cfg);
-      expect((await owner.auditFloor())?.seq).toBe(1);
+      expect((await owner.auditFloor())?.seq).toBe(2); // audit.start, then the first admin's account.create
       await owner.close();
       expect(out).toEqual([]);
     } finally {

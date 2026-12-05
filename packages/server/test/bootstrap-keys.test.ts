@@ -149,7 +149,7 @@ describe("startup key state", () => {
     await refuses(/no org key/);
     expect(await orgKeyCount()).toBe(0);
     // A setup re-run against the lost keyring refuses the same way and creates nothing.
-    await expect(setup()).rejects.toThrow(/restore your keyring/i);
+    await expect(setup()).rejects.toThrow(/witan restore/);
     expect(await orgKeyCount()).toBe(0);
   });
 
@@ -172,21 +172,67 @@ describe("startup key state", () => {
     expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap"]);
   });
 
-  it("a slice 1 install (org row, no sealed rows, no org key) is setup pending: the server never creates an org key", async () => {
+  const ringSql = async (sql: string) => {
+    const ring = new pg.Client({ connectionString: db.cfg.keyringDatabaseUrl });
+    await ring.connect();
+    try {
+      await ring.query(sql);
+    } finally {
+      await ring.end();
+    }
+  };
+  const alerts = async () => (await db.pool.query<{ kind: string; key_id: string }>("select kind, key_id from integrity_alerts where kind = 'keyring'")).rows;
+
+  it("an org row with no org key is existing data: the server refuses as for a lost keyring and names a restore, and creates nothing (fix round 1 item 6)", async () => {
     await ensureOrgId(db.pool);
-    const ks = await unlockKeys(db.cfg, clock, { log });
-    expect(ks.setupPending()).toBe(true);
-    expect(ks.serving()).toBe(false);
+    const msg = await refuses(/no org key/);
+    expect(msg).toMatch(/witan restore/);
     expect(await orgKeyCount()).toBe(0);
     expect(await keyLog()).toEqual([]);
-    expect(logs.join("\n")).not.toMatch(/A key file was created/);
+    expect(await alerts()).toEqual([{ kind: "keyring", key_id: "org_key_lost" }]);
+    // Setup refuses the same way, before it creates an org key, and does not reuse the org row's ID.
+    await expect(setup()).rejects.toThrow(/witan restore/);
+    expect(await orgKeyCount()).toBe(0);
+    expect(await keyLog()).toEqual([]);
   });
 
-  it("with no key file, an org row and no org key is still pending and creates nothing", async () => {
+  it("with no key file, an org row and no org key still refuses and creates nothing", async () => {
     await ensureOrgId(db.pool);
     kf.remove();
-    const ks = await unlockKeys(db.cfg, clock, { log });
-    expect(ks.setupPending()).toBe(true);
+    await refuses(/no org key/);
+    expect(await orgKeyCount()).toBe(0);
+  });
+
+  it("TC-CRYPT-013 (n), fifth run: the keyring's keys, floor and every audit record deleted, users kept: the server refuses, setup refuses, nothing is created", async () => {
+    await setup();
+    await ringSql("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
+    await db.pool.query("truncate audit_records");
+    const users = Number((await db.pool.query("select count(*) as n from users")).rows[0]?.n);
+    expect(users).toBe(1);
+    const msg = await refuses(/no org key/);
+    expect(msg).toMatch(/witan restore/);
+    expect(msg).not.toMatch(/setup pending|finish-setup|witan setup/);
+    expect(await alerts()).toEqual([{ kind: "keyring", key_id: "org_key_lost" }]);
+    await expect(setup()).rejects.toThrow(/witan restore|already complete/);
+    expect(await orgKeyCount()).toBe(0);
+    expect(await keyLog()).toEqual([]);
+    expect(Number((await db.pool.query("select count(*) as n from audit_records")).rows[0]?.n)).toBe(0);
+    const owner = await createKeyringOwner(db.cfg);
+    try {
+      expect(await owner.auditStartMarker()).toBeNull();
+      expect(await owner.auditFloor()).toBeNull();
+    } finally {
+      await owner.close();
+    }
+  });
+
+  it("an audit record alone (no org row, no user, no sealed data) is existing data too", async () => {
+    await setup();
+    await ringSql("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
+    await db.pool.query("truncate org, users, persons cascade"); // leaves audit.start and the account.create record
+    expect(Number((await db.pool.query("select count(*) as n from audit_records")).rows[0]?.n)).toBeGreaterThan(0);
+    await refuses(/no org key/);
+    await expect(setup()).rejects.toThrow(/witan restore/);
     expect(await orgKeyCount()).toBe(0);
   });
 

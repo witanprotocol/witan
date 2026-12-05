@@ -6,7 +6,6 @@ import { floorTag, startMarkerTag } from "../../src/audit/mac.js";
 import { runSetup } from "../../src/cli/setup.js";
 import { unlockKeys } from "../../src/crypto/key-service.js";
 import { runtimeConfig } from "../../src/db/roles.js";
-import { ensureOrgId } from "../../src/directory/org.js";
 import { createKeyringOwner, createKeyringStore, type KeyringOwner, type KeyringStore } from "../../src/keyring/store.js";
 import { startKeyed, makeKeyFile, ManualClock, type Keyed } from "../helpers/keys.js";
 import { startTestDb } from "../helpers/testdb.js";
@@ -183,12 +182,11 @@ describe("creating the org key writes the marker in the same transaction; the se
     }
   });
 
-  it("unlockKeys on a server path never creates an org key: an org row and no org key stays without one", async () => {
+  it("unlockKeys on a server path never creates an org key: with nothing in either store it stays setup pending and creates nothing", async () => {
     const kf = makeKeyFile();
     const db = await startTestDb({ WITAN_KEK_FILE: kf.path });
     const owner = await createKeyringOwner(db.cfg);
     try {
-      await ensureOrgId(db.pool);
       const keys = await unlockKeys(db.cfg, new ManualClock(), { log: () => undefined });
       expect(keys.setupPending()).toBe(true);
       expect(await owner.getOrgKey()).toBeNull();

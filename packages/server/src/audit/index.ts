@@ -109,6 +109,9 @@ export const actions = {
     built({ ...idOf(i), action: "account.password_disable", actor: actors.systemActor(), refs: [subjectRef(i.subject)] }),
   /** `witan reenable-signin` and the admin page; it has no attribute and no free-text reason (REQ-SEC-062 item 4). */
   accountPasswordReenable: (i: Acting & { subject: PersonHandle }): AuditEntry => built({ ...idOf(i), action: "account.password_reenable", actor: i.actor, refs: [subjectRef(i.subject)] }),
+  /** First-run setup creates the first admin (OI-35); the actor is the local operator. */
+  accountCreateFirstAdmin: (i: Acting & { subject: PersonHandle }): AuditEntry =>
+    built({ ...idOf(i), action: "account.create", actor: i.actor, refs: [subjectRef(i.subject)], attrs: { role: "admin" } }),
   accountEmail: (i: Acting & { subject: PersonHandle; change: "set" | "changed" | "removed" | "confirmed" }): AuditEntry =>
     built({ ...idOf(i), action: "account.email", actor: i.actor, refs: [subjectRef(i.subject)], attrs: { change: i.change } }),
   accountDisplayName: (i: Acting & { subject: PersonHandle; change: "set" | "changed" | "removed" }): AuditEntry =>

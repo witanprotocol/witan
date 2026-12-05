@@ -5,8 +5,10 @@ import type { Pool } from "pg";
 import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
 import { KeyFileError, LocalKeyProvider } from "../crypto/local-provider.js";
-import { AuditSetupRefused, startAuditAtSetup } from "../audit/setup.js";
-import { createOrgKey, sealedRowsExist, unlockKeys } from "../crypto/key-service.js";
+import { actions, AuditUnavailable, localOperatorActor } from "../audit/index.js";
+import { LocalOperatorUnavailable } from "../audit/actor.js";
+import { AuditSetupRefused, openSetupAudit, RESTORE_HINT, startAuditAtSetup } from "../audit/setup.js";
+import { createOrgKey, itemStoreHoldsData, unlockKeys, type OwnerAuditKeys } from "../crypto/key-service.js";
 import { assertScopeNameAllowed, ReservedScopeName } from "../items/scope-names.js";
 import { ensureOrgScope, ensurePrivateScope, setOrgScopeName } from "../items/store.js";
 import { createKeyringOwner } from "../keyring/store.js";
@@ -21,6 +23,7 @@ import { isPlainLoopbackUri } from "../oauth/redirect.js";
 /** Minimum length when the password is the only factor, counted in Unicode code points (not UTF-16 units). */
 export const MIN_PASSWORD_LENGTH = 15;
 const SETUP_LOCK = 7_340_001;
+const USER_EXISTS = `setup refused: a user already exists, so setup is already complete. If the keyring or the audit log was lost, ${RESTORE_HINT}`;
 
 export class SetupRefused extends Error {}
 
@@ -74,12 +77,12 @@ async function setupKeyringHalf(pool: Pool, keys: SetupKeys): Promise<string> {
       }
       orgId = record.orgId;
     } else {
-      if ((await sealedRowsExist(pool)) || (await ring.otherKeysExist())) {
-        throw new SetupRefused(
-          "setup refused: this brain already holds sealed data or other keys but the keyring has no org key.\nRestore your keyring from its backup. No new org key was created.",
-        );
+      // Sealed data, an audit record, a user or an organisation record all count (fix round 1 item 6): an org row with no org key is data a lost keyring
+      // orphaned, and its ID is not reused for a new key.
+      if ((await itemStoreHoldsData(pool)) || (await ring.otherKeysExist())) {
+        throw new SetupRefused(`setup refused: this brain already holds data or other keys but the keyring has no org key.\n${RESTORE_HINT}. No new org key was created.`);
       }
-      orgId = existingRow ?? newPersonHandle();
+      orgId = newPersonHandle();
       const provider = new LocalKeyProvider(keys.cfg.kekFile, keys.log);
       try {
         provider.currentKekId();
@@ -130,30 +133,47 @@ export async function runSetup(
     throw new SetupRefused(`password must be at least ${MIN_PASSWORD_LENGTH} characters`);
   }
   const passwordHash = await hashPassword(opts.password);
+  let actor: ReturnType<typeof localOperatorActor> | undefined;
+  if (keys) {
+    // Before anything is written to the keyring or the log (fix round 1 item 6): a user means setup is complete, or that the keyring or the log was lost.
+    if ((await pool.query("select 1 from users limit 1")).rowCount !== 0) throw new SetupRefused(USER_EXISTS);
+    // The first admin's record names the host user: resolved now, so a host the system cannot name refuses before any write.
+    try {
+      actor = localOperatorActor();
+    } catch (e) {
+      if (e instanceof LocalOperatorUnavailable) throw new SetupRefused("setup refused: the operating system user running this command cannot be named");
+      throw e;
+    }
+  }
   const orgId = keys ? await setupKeyringHalf(pool, keys) : undefined;
+  let auditKeys: OwnerAuditKeys | undefined;
   if (keys) {
     // REQ-AUD-025: after the org key, epoch 1 and the start marker, append audit.start and replace the marker by the chain floor. With neither a
-    // marker nor a floor this refuses and changes nothing (a log is never started over an org key that has no marker).
+    // marker nor a floor this refuses and changes nothing (a log is never started over an org key that has no marker). A floor already at seq 1 is a
+    // setup that stopped before the first admin: it goes on only under the conditions of OI-35, which `startAuditAtSetup` checks.
     try {
-      await startAuditAtSetup({
+      ({ keys: auditKeys } = await startAuditAtSetup({
         cfg: keys.cfg,
         clock: keys.clock,
         log: keys.log,
         pool,
         ...(keys.afterAuditStart ? { afterStart: keys.afterAuditStart } : {}),
         ...(keys.afterAuditFloor ? { afterFloor: keys.afterAuditFloor } : {}),
-      });
+      }));
     } catch (e) {
       if (e instanceof AuditSetupRefused) throw new SetupRefused(`setup refused: the audit log cannot be started (${e.message})`);
       throw e;
     }
   }
+  // The first admin and its record in one transaction (OI-35, REQ-AUD-020): the append is the last statement, the floor is raised after the commit.
+  const setupAudit = keys && auditKeys ? openSetupAudit({ cfg: keys.cfg, clock: keys.clock, log: keys.log, pool }, auditKeys) : undefined;
+  const floorRead = setupAudit ? await setupAudit.audit.beginFloor() : undefined;
   const client = await pool.connect();
   try {
     await client.query("begin");
     await client.query("select pg_advisory_xact_lock($1)", [SETUP_LOCK]);
     const existing = await client.query("select 1 from users limit 1");
-    if (existing.rowCount !== 0) throw new SetupRefused("setup refused: a user already exists");
+    if (existing.rowCount !== 0) throw new SetupRefused(USER_EXISTS);
     const org = await ensureOrgId(client, orgId);
     await ensureOrgScope(client, org);
     // The observation window is set at setup, before the item store holds any version, and after that only from the stored setting (REQ-SEC-072
@@ -172,14 +192,21 @@ export async function runSetup(
       [person.rows[0]?.id, opts.admin, passwordHash],
     );
     await ensurePrivateScope(client, org, handle);
+    let head;
+    if (setupAudit && floorRead && actor) {
+      head = await setupAudit.audit.append(client, floorRead, actions.accountCreateFirstAdmin({ actor, subject: handle }));
+    }
     await client.query("commit");
+    if (head) await setupAudit?.audit.afterCommit(head);
     if (opts.orgName !== undefined && keys) await sealOrgName(pool, keys, org, opts.orgName);
     return handle;
   } catch (err) {
     await client.query("rollback").catch(() => undefined);
+    if (err instanceof AuditUnavailable) throw new SetupRefused("setup refused: the first admin's audit record could not be written, so no admin was created. Run setup again.");
     throw err;
   } finally {
     client.release();
+    await setupAudit?.close();
   }
 }
 
