@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AuditUnavailable } from "../../src/audit/errors.js";
 import { floorTag } from "../../src/audit/mac.js";
 import { countServingSessions } from "../../src/audit/restore.js";
+import { startServingLock } from "../../src/audit/serving-lock.js";
 import type { RestoreNotifier } from "../../src/audit/restore-notice.js";
 import type { ChainHead, VerifyResult } from "../../src/audit/schema-types.js";
 import { withAuditedTx } from "../../src/audit/tx.js";
@@ -376,6 +377,85 @@ describe("witan restore (REQ-AUD-063, 062, 032, 043; REQ-CRYPT-062; REQ-SEC-071 
       expect(r.code).toBe(EXIT.failed);
       expect(r.err).toMatch(/connected/i);
       expect(await nothingChanged()).toEqual(before);
+    });
+
+    it("an idle running server (it holds the serving lock, nothing else connected, no session counted) refuses the restore and changes nothing (call 26)", async () => {
+      const before = await nothingChanged();
+      const server = await startServingLock({ connectionString: runtimeConfig(k.db.cfg).databaseUrl, log: () => undefined });
+      try {
+        const r = await run(); // the real lock, the session count replaced by 0 as everywhere in this file
+        expect(r.code).toBe(EXIT.failed);
+        expect(r.err).toMatch(/server is running/i);
+        expect(await nothingChanged()).toEqual(before);
+      } finally {
+        await server.close();
+      }
+      const again = await run();
+      expect(again.code).not.toBe(EXIT.failed);
+    });
+
+    it("the restore holds the serving lock for its whole run: a second restore is refused while the first is stopped between steps", async () => {
+      let second: { code: number; err: string } | undefined;
+      const r = await run({
+        hooks: {
+          afterVerify: async () => {
+            second = await run();
+          },
+        },
+      });
+      expect(r.code).toBeLessThanOrEqual(EXIT.broken);
+      expect(second?.code).toBe(EXIT.failed);
+      expect(second?.err).toMatch(/server is running|serving lock/i);
+    });
+
+    it("an operating system user the system cannot name refuses before anything changes (Kai N2)", async () => {
+      const before = await nothingChanged();
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runRestoreCli(["--backup-time", BACKUP], {
+        cfg: k.db.cfg,
+        clock: k.clock,
+        out: (m) => out.push(m),
+        err: (m) => err.push(m),
+        userInfo: () => {
+          throw new Error("no passwd entry");
+        },
+        hooks: { servingSessions: async () => 0 },
+      });
+      expect(code).toBe(EXIT.failed);
+      expect(err.join("\n")).toMatch(/cannot be named/);
+      expect(await nothingChanged()).toEqual(before);
+    });
+
+    it("a restored log written under a later epoch than the keyring holds refuses before the pause starts", async () => {
+      await q("update audit_records set epoch = 2 where seq = (select max(seq) from audit_records)");
+      try {
+        const before = await nothingChanged();
+        const r = await run();
+        expect(r.code).toBe(EXIT.failed);
+        expect(r.err).toMatch(/later audit epoch/);
+        expect(await nothingChanged()).toEqual(before);
+      } finally {
+        await q("update audit_records set epoch = 1 where epoch = 2");
+      }
+    });
+
+    it("the read log is emptied before its marker is written: the marker survives the emptying, and the two markers end equal", async () => {
+      await q("select readlog.ensure_partitions()");
+      await q("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ('alice', 'v1', 's1')");
+      let entriesAtAfterPause = -1;
+      const r = await run({
+        hooks: {
+          afterPause: async () => {
+            entriesAtAfterPause = Number((await q("select count(*) as n from readlog.entries")).rows[0]?.n);
+          },
+        },
+      });
+      expect(r.code).toBeLessThanOrEqual(EXIT.broken);
+      expect(entriesAtAfterPause).toBe(1); // the hook runs after the resume time is stored, before the emptying and before the read log marker
+      const state = await rl();
+      expect(Number((await q("select count(*) as n from readlog.entries")).rows[0]?.n)).toBe(0);
+      expect(state.marker).toBe(state.state.marker);
     });
 
     it("the session count sees a connected witan_app session on the item store and the keyring, and no other role", async () => {

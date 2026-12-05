@@ -9,7 +9,7 @@ import { APP_ROLE, INDEXER_ROLE, KEYRING_INDEXER_ROLE } from "../db/roles.js";
 import { bumpIntegrityAlert } from "../items/store.js";
 import type { KeyringOwner } from "../keyring/store.js";
 import { newActionId } from "./action-id.js";
-import { createActors, OI34 } from "./actor.js";
+import type { AuditActor } from "./actor.js";
 import { AUDIT_LOCK } from "./append.js";
 import { computeMac, floorTag, macEquals } from "./mac.js";
 import { formatTime, recordMacInput, type AuditRecord } from "./record.js";
@@ -39,6 +39,8 @@ export interface RestoreAuditDeps {
   /** RFC 3339, the time of the backup the operator restored from. */
   backupTime: string;
   notifier: RestoreNotifier;
+  /** The local operator, resolved by the caller before anything changed (a host user the system cannot name refuses the restore up front). */
+  actor: AuditActor;
   hooks?: RestoreAuditHooks;
 }
 
@@ -107,7 +109,7 @@ export async function restoreAuditStep(d: RestoreAuditDeps): Promise<RestoreAudi
     const restoredHeadSeq = Number(last.seq);
     const entry: AuditEntry = {
       action: "deployment.restore",
-      actor: createActors({ oi34: OI34 }).localOperatorActor(),
+      actor: d.actor,
       attrs: { backup_time: d.backupTime },
       counts: { restored_head_seq: restoredHeadSeq, floor_seq_before: floorSeqBefore },
     };

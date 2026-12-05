@@ -6,6 +6,7 @@ import type { Pool } from "pg";
 import { createAudit, type Audit } from "./audit/append.js";
 import type { AuditHooks } from "./audit/hooks.js";
 import { createGate, type AuditGate } from "./audit/gate.js";
+import { startServingLock } from "./audit/serving-lock.js";
 import { createInProgress, type InProgress } from "./audit/in-progress.js";
 import { createResumeLoop } from "./audit/resume-loop.js";
 import { createScheduledVerifier, type ScheduledVerifier } from "./audit/scheduled-verify.js";
@@ -118,6 +119,8 @@ export async function createServer(
   // Everything from here on runs as the app role: the key service's and the signing key's keyring connections, and the request pool. The owner
   // connections of the startup checks are closed inside unlockKeys before it returns.
   const runtime = runtimeConfig(cfg);
+  // From here on this process is a running server for `witan restore`: one shared advisory lock for its life (BP-27 call 26).
+  const servingLock = await startServingLock({ connectionString: runtime.databaseUrl, log: extra.log ?? (() => undefined) });
   const keys = await unlockKeys(cfg, clock, {
     ...(extra.log ? { log: extra.log } : {}),
     ...(extra.wrapProvider ? { provider: extra.wrapProvider(new LocalKeyProvider(cfg.kekFile, (m) => (extra.log ?? (() => undefined))(m))) } : {}),
@@ -241,6 +244,7 @@ export async function createServer(
   if (!(await Promise.resolve(embedder.healthy?.() ?? true))) log("search: the embedding provider is not ready; search and writes are unavailable until it is");
   projection?.ensure();
   app.addHook("onClose", async () => {
+    await servingLock.close();
     clearInterval(timer);
     clearInterval(sweepTimer);
     clearInterval(gateTimer);

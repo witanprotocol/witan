@@ -2,7 +2,9 @@
 // Copyright 2026 The Witan Authors
 import { pathToFileURL } from "node:url";
 import pg from "pg";
+import { createActors, LocalOperatorUnavailable, OI34 } from "../audit/actor.js";
 import { countServingSessions, RestoreRefused, restoreAuditStep, type RestoreAuditHooks } from "../audit/restore.js";
+import { takeRestoreLock, type RestoreLock } from "../audit/serving-lock.js";
 import { noNoticeChannel, type RestoreNotifier } from "../audit/restore-notice.js";
 import type { VerifyResult } from "../audit/schema-types.js";
 import { isRfc3339 } from "../audit/vocabulary.js";
@@ -41,6 +43,8 @@ export interface RestoreHooks extends RestoreAuditHooks {
   afterReadLog?: () => void | Promise<void>;
   /** The number of connected serving-role sessions; the default reads it from the activity views. */
   servingSessions?: () => Promise<number>;
+  /** The exclusive serving lock of the item store (BP-27 call 26); the default takes the real advisory lock. A test passes `null` for a running server. */
+  restoreLock?: (ownerUrl: string) => Promise<RestoreLock | null>;
 }
 
 export interface RestoreCliDeps {
@@ -50,6 +54,8 @@ export interface RestoreCliDeps {
   err: (m: string) => void;
   notifier?: RestoreNotifier;
   hooks?: RestoreHooks;
+  /** Injected for tests: the operating system user lookup. */
+  userInfo?: () => { username: string };
 }
 
 const NOT_BUILT = [
@@ -88,8 +94,28 @@ export async function runRestoreCli(argv: readonly string[], deps: RestoreCliDep
     return EXIT.failed;
   };
 
+  // Two guards, both before anything changes (BP-27 call 26): the exclusive serving lock a running server's shared lock excludes, held for the whole run,
+  // and the count of serving-role sessions.
+  const lock = await (hooks.restoreLock ?? takeRestoreLock)(deps.cfg.databaseUrl);
+  if (!lock) return refuse("a server is running (it holds the serving lock); stop the server first");
+  try {
+    return await restoreWithLock(backupTime, deps, hooks, refuse);
+  } finally {
+    await lock.release();
+  }
+}
+
+async function restoreWithLock(backupTime: string, deps: RestoreCliDeps, hooks: RestoreHooks, refuse: (m: string) => number): Promise<number> {
   if ((await (hooks.servingSessions ?? (() => countServingSessions(deps.cfg)))()) > 0) {
     return refuse("a session of a serving role (witan_app or witan_indexer) is connected; stop the server first");
+  }
+  // The actor of the record is resolved now, before anything changes: a host user the system cannot name refuses here, not after the pause started.
+  let actor;
+  try {
+    actor = createActors({ oi34: OI34, ...(deps.userInfo ? { userInfo: deps.userInfo } : {}) }).localOperatorActor();
+  } catch (e) {
+    if (e instanceof LocalOperatorUnavailable) return refuse("the operating system user running this command cannot be named");
+    throw e;
   }
   let keys;
   try {
@@ -103,23 +129,30 @@ export async function runRestoreCli(argv: readonly string[], deps: RestoreCliDep
   const pool = createPool(deps.cfg);
   const owner = await createKeyringOwner(deps.cfg);
   try {
-    if (((await pool.query("select 1 from audit_records limit 1")).rowCount ?? 0) === 0) return refuse("the restored log holds no record to chain to");
+    const tail = (await pool.query<{ epoch: number }>("select epoch from audit_records order by seq desc limit 1")).rows[0];
+    if (!tail) return refuse("the restored log holds no record to chain to");
+    if (tail.epoch > keys.epoch) return refuse("the restored log was written under a later audit epoch than the keyring holds");
 
     // Step (0): pause first, then empty, so that no order of stops leaves an emptied read log with writes allowed (Cass). A failure in a later step
     // leaves the pause in force.
     const c = new pg.Client({ connectionString: deps.cfg.databaseUrl });
     await c.connect();
     try {
-      const resume = await startPause(c, deps.clock, deps.out, hooks.afterPause ? { afterResumeStored: hooks.afterPause } : {});
-      if (!(await readLogStoreExists(c))) await recreateReadLogStore(c);
-      await c.query("begin");
-      try {
-        await c.query("truncate readlog.entries"); // whole storage units, never a row DELETE (REQ-CRYPT-118 items 2, 3)
-        await c.query("commit");
-      } catch (e) {
-        await c.query("rollback").catch(() => undefined);
-        throw e;
-      }
+      // The store is emptied between the two halves of the pause start (after the resume time, before the read log store's marker is written), so the
+      // marker a later start compares is never in a store that is then emptied or recreated (fix round 1 item 3).
+      const empty = async (): Promise<void> => {
+        await hooks.afterPause?.();
+        if (!(await readLogStoreExists(c))) await recreateReadLogStore(c);
+        await c.query("begin");
+        try {
+          await c.query("truncate readlog.entries"); // whole storage units, never a row DELETE (REQ-CRYPT-118 items 2, 3)
+          await c.query("commit");
+        } catch (e) {
+          await c.query("rollback").catch(() => undefined);
+          throw e;
+        }
+      };
+      const resume = await startPause(c, deps.clock, deps.out, { afterResumeStored: empty });
       deps.out(`read log emptied; writes are paused until ${resume.toISOString()}`);
     } finally {
       await c.end().catch(() => undefined);
@@ -136,6 +169,7 @@ export async function runRestoreCli(argv: readonly string[], deps: RestoreCliDep
         clock: deps.clock,
         backupTime,
         notifier,
+        actor,
         ...(hooks.afterVerify || hooks.afterRecord ? { hooks: { ...(hooks.afterVerify ? { afterVerify: hooks.afterVerify } : {}), ...(hooks.afterRecord ? { afterRecord: hooks.afterRecord } : {}) } } : {}),
       });
     } catch (e) {

@@ -240,7 +240,7 @@ export function createAudit(d: AuditDeps): Audit {
     },
 
     async afterCommit(head) {
-      if (!held || head.seq > held.seq) held = head;
+      held = head; // replaced, not the maximum: after a restore the log is shorter, and a stale higher head must not be raised to
       await audit.retryFloorRaise();
     },
 

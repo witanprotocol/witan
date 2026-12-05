@@ -299,6 +299,23 @@ describe("the audit append path", () => {
     audit.markWhole(); // the failure sticks in the process until the gate has checked the log again
   });
 
+  it("afterCommit replaces the head it holds, so a log that became shorter (a restore) is not raised past (fix round 1 item 3)", async () => {
+    const a = createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock });
+    const raised: number[] = [];
+    const spy = createAudit({
+      keys: k.keys,
+      ring: { auditFloor: h.appRing.auditFloor.bind(h.appRing), raiseAuditFloor: async (_e: number, seq: number) => (raised.push(seq), true) } as never,
+      headPool: h.headPool,
+      alerts: k.db.app,
+      clock: k.clock,
+    });
+    await spy.afterCommit({ epoch: 1, seq: 50, mac: Buffer.alloc(32, 1) });
+    await spy.afterCommit({ epoch: 1, seq: 7, mac: Buffer.alloc(32, 2) });
+    await spy.retryFloorRaise();
+    expect(raised).toEqual([50, 7, 7]);
+    expect(a).toBeDefined();
+  });
+
   it("afterCommit raises the floor to the head this process holds, never lowers it, and a failed raise leaves the action committed", async () => {
     let head: AppendedHead | undefined;
     const floor0 = (await h.owner.auditFloor())!.seq;

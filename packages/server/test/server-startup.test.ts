@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { takeRestoreLock } from "../src/audit/serving-lock.js";
 import { createServer } from "../src/bootstrap.js";
 import { OffsetClock } from "../src/clock.js";
 import { runSetup } from "../src/cli/setup.js";
@@ -44,6 +45,16 @@ describe("createServer startup", () => {
     expect(res.statusCode).toBe(200);
     await srv.app.close();
     await srv.pool.end();
+  });
+
+  it("a running server holds the serving lock, so the restore command refuses it even when it is idle (call 26)", async () => {
+    const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: () => undefined });
+    expect(await takeRestoreLock(container.getConnectionUri())).toBeNull();
+    await srv.app.close();
+    await srv.pool.end();
+    const lock = await takeRestoreLock(container.getConnectionUri());
+    expect(lock).not.toBeNull();
+    await lock?.release();
   });
 
   it("refuses to start without an app role password: the server never runs as the owner role", async () => {
