@@ -71,7 +71,8 @@ export function auditCases(a: ServerAdapter, w: World): void {
     floor: await floorSeq(),
     marker: (await sqlKeyring("select count(*) from audit_start_marker")).trim(),
     orgKeys: (await sqlKeyring("select coalesce(md5(string_agg(t::text, ',' order by t::text)), 'none') from org_keys t")).trim(),
-    keyLog: (await sqlKeyring("select count(*) from key_log")).trim(),
+    // Keys created: a refused command unwraps the org key to decide (every key use is logged, REQ-CRYPT-035), but creates none.
+    keysCreated: (await sqlKeyring("select count(*) from key_log where event = 'created'")).trim(),
     users: (await sqlItem("select count(*) from users")).trim(),
     agents: (await sqlItem("select count(*) from agents")).trim(),
     orgRow: (await sqlItem("select count(*) from org")).trim(),
@@ -615,7 +616,11 @@ export function auditCases(a: ServerAdapter, w: World): void {
         const before = await storeState();
         const setup = await a.rerunSetup();
         expect(setup.exitCode, `first-run setup refuses: ${setup.output}`).not.toBe(0);
-        expect(await storeState()).toEqual(before);
+        // Every command of the release image runs the migrations first, and the upgrade step of those gives a database that has a user and no org row its
+        // org row (`backfillOrgId`): that one row is the migrations', not setup's, so it is left out of "changes nothing" here.
+        const { orgRow: _migrated, ...after } = await storeState();
+        const { orgRow: _before, ...kept } = before;
+        expect(after).toEqual(kept);
       });
     });
 
