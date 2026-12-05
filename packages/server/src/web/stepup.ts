@@ -56,6 +56,7 @@ export function registerStepup(app: FastifyInstance, deps: { cfg: Config; sessio
     const now = clock.now();
     const out = await guard.attemptTotp(session.handle, code, {
       accounts,
+      sessions,
       // Sets the window on this session only, and only while it is live (not revoked, inside its absolute lifetime), on the verification's transaction.
       // A held factor (REQ-SEC-077 item 4) is verified but opens no window: the page then says when the hold ends.
       onSuccess: async (tx, v) => (v.heldUntil ? v.heldUntil : (await openWindow(tx, session.id, now)) ? true : null),

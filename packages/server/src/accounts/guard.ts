@@ -26,11 +26,13 @@ import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import { lp } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
-import { actions, withAuditedTx, type Audit } from "../audit/index.js";
+import { actions, factorRefFromStore, newFactorRef, withAuditedTx, withAuditRetries, type Audit, type AuditEntry } from "../audit/index.js";
+import type { Sessions } from "../auth/sessions.js";
 import { failureClass } from "../authz/context.js";
 import { bumpIntegrityAlert } from "../items/store.js";
 import { heldUntil } from "./hold.js";
-import type { PasskeyEntry } from "./record.js";
+import { notify } from "./notices.js";
+import type { PasskeyEntry, PersonRecord } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
 import { advanceStep, matchTotp } from "./totp.js";
 import type { ChallengeOwner, ChallengePurpose, Verdict } from "./webauthn.js";
@@ -326,22 +328,48 @@ export class Guard {
    * update`, the next lock in the order, and says whether an attempt may be checked now. An attempt made during a wait is refused without being checked and
    * without counting. TOTP being disabled does not stop a recovery code (REQ-SEC-017 item 1).
    */
-  async factorGate(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<{ ok: true; failures: number } | { ok: false }> {
+  async factorGate(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<{ ok: true; failures: number; totpDisabled: boolean } | { ok: false }> {
     const now = this.d.clock.now();
     await tx.query("select set_config('witan.guard', '1', true)");
     await tx.query("insert into account_guard (subject, kind, window_started) values ($1, 'person', $2) on conflict do nothing", [handle, now]);
-    const row = (await tx.query<{ factor_failures: number; factor_wait_until: Date | null }>("select factor_failures, factor_wait_until from account_guard where subject = $1 for update", [handle])).rows[0];
+    const row = (await tx.query<{ factor_failures: number; factor_wait_until: Date | null; totp_disabled: boolean }>("select factor_failures, factor_wait_until, totp_disabled from account_guard where subject = $1 for update", [handle])).rows[0];
     if (!row) throw new Error("guard row missing");
     if (row.factor_wait_until !== null && row.factor_wait_until.getTime() > now.getTime()) return { ok: false };
-    return { ok: true, failures: row.factor_failures };
+    return { ok: true, failures: row.factor_failures, totpDisabled: row.totp_disabled };
   }
 
-  /** Counts one failed attempt on the factor counter and sets the next wait (the caller's transaction; `factorGate` ran first). */
-  async factorFailed(tx: Pick<PoolClient, "query">, handle: PersonHandle, failuresBefore: number): Promise<void> {
+  /**
+   * Counts one failed attempt on the factor counter and sets the next wait (the caller's transaction; `factorGate` ran first). The failure that reaches
+   * the cap (at most 100 consecutive, REQ-SEC-075 item 2) also disables the TOTP factor, on this same transaction, so that the disable commits with the
+   * failure that causes it or not at all: the guard row, then every page session and OAuth family of the account (REQ-SEC-016), then the notice to the holder
+   * (the lock order of `src/db/lock-order.ts`). It returns the audit record of the disable for the caller to append as the last statement of the
+   * transaction; an empty list means nothing was disabled. An account with no TOTP factor has nothing to disable, and a factor already disabled is not
+   * disabled twice.
+   */
+  async factorFailed(
+    tx: Pick<PoolClient, "query">,
+    handle: PersonHandle,
+    before: { failures: number; totpDisabled: boolean },
+    record: Pick<PersonRecord, "totp">,
+    sessions: Pick<Sessions, "revokeSessionsFor">,
+  ): Promise<AuditEntry[]> {
     const now = this.d.clock.now();
-    const n = failuresBefore + 1;
+    const n = before.failures + 1;
     const wait = waitAfter(n, this.d.throttle.waitsSeconds, false);
-    await tx.query("update account_guard set factor_failures = $2, factor_wait_until = $3, updated_at = $4 where subject = $1", [handle, n, new Date(now.getTime() + wait * 1000), now]);
+    const cap = this.d.throttle.factorMaxFailures ?? this.d.throttle.maxFailures;
+    const totp = record.totp;
+    const disable = n >= cap && totp !== null && !before.totpDisabled;
+    await tx.query("update account_guard set factor_failures = $2, factor_wait_until = $3, totp_disabled = totp_disabled or $5, updated_at = $4 where subject = $1", [
+      handle,
+      n,
+      new Date(now.getTime() + wait * 1000),
+      now,
+      disable,
+    ]);
+    if (!disable || totp === null) return [];
+    await sessions.revokeSessionsFor(handle, tx);
+    await notify(tx, { recipients: [handle], subject: handle, kind: "factor_disabled", actorRole: "system", at: now });
+    return [actions.factorDisable({ subject: handle, factor: totp.ref ? factorRefFromStore(totp.ref) : newFactorRef(), kind: "totp" })];
   }
 
   /** A successful recovery resets the factor counter (REQ-SEC-075 item 1). */
@@ -357,14 +385,23 @@ export class Guard {
    * failure and set the next wait. The factor counter is separate from the password counter (REQ-SEC-075 item 1). `onSuccess` returning null means
    * the thing it guards is gone (a used attempt, a revoked session): nothing is committed and the attempt is answered like a wrong code.
    *
-   * Seam for Task 14: at the factor cap the disable, its audit record, notice and session revocation are applied here. Until then the factor counter
-   * only grows waits; `totp_disabled` is read, never written, by this task. The disable may write only the guard row held here and rows later in the lock
-   * order (`src/db/lock-order.ts`, rule 4): never a record change, never the persons row `for update`.
+   * The failure that reaches the factor cap (Task 14, REQ-SEC-075 item 2) disables the factor in this same transaction (`factorFailed`): the flag, the
+   * revocation of every session, the notice to the holder, and `factor.disable` as the last statement, which `withAuditRetries` runs again on a collision of
+   * the chain. If the record cannot be appended the whole attempt rolls back, uncounted, and the error reaches the caller. The disable writes only the guard
+   * row held here and rows later in the lock order (`src/db/lock-order.ts`, rule 4): never a record change, never the persons row `for update`.
    */
-  async attemptTotp<T>(
+  attemptTotp<T>(
     handle: PersonHandle,
     code: string,
-    deps: { accounts: AccountRecordStore; onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null> },
+    deps: { accounts: AccountRecordStore; sessions: Pick<Sessions, "revokeSessionsFor">; onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null> },
+  ): Promise<FactorOutcome<T>> {
+    return withAuditRetries(() => this.attemptTotpOnce(handle, code, deps));
+  }
+
+  private async attemptTotpOnce<T>(
+    handle: PersonHandle,
+    code: string,
+    deps: { accounts: AccountRecordStore; sessions: Pick<Sessions, "revokeSessionsFor">; onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null> },
   ): Promise<FactorOutcome<T>> {
     const now = this.d.clock.now();
     const c = await this.d.pool.connect();
@@ -400,11 +437,13 @@ export class Guard {
         }
         return { kind: "wrong" };
       }
-      const n = row.factor_failures + 1;
-      const wait = waitAfter(n, this.d.throttle.waitsSeconds, false);
-      await c.query("update account_guard set factor_failures = $2, factor_wait_until = $3, updated_at = $4 where subject = $1", [handle, n, new Date(now.getTime() + wait * 1000), now]);
+      const entries = await this.factorFailed(c, handle, { failures: row.factor_failures, totpDisabled: row.totp_disabled }, opened.record, deps.sessions);
+      // The audit record is the last statement of the transaction. The chain floor is read just before it (as `changeRecord` reads it before its own
+      // append): only the failure that reaches the cap needs the keyring, so every other wrong code stays free of it.
+      const head = entries.length > 0 ? await this.d.audit.append(c, await this.d.audit.beginFloor(), entries) : undefined;
       await c.query("commit");
       committed = true;
+      if (head) await this.d.audit.afterCommit(head);
       return { kind: "wrong" };
     } finally {
       await rollbackAndRelease(c, committed);

@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { bindPasskey, confirmTotp, issueRecoveryCodes, removeFactor, startTotp } from "../src/accounts/enrol.js";
+import { Guard } from "../src/accounts/guard.js";
 import { recoverSignin } from "../src/accounts/recover.js";
 import { newRecoverySet } from "../src/accounts/recovery.js";
 import { AccountRecordStore } from "../src/accounts/store.js";
@@ -195,5 +196,27 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
       expect(outOfOrder(locks)).toEqual([]);
     }
     expect(runs[1]).toContain("page_sessions");
+  });
+
+  it("Task 14: the failure that reaches the factor cap locks persons and the record `for share`, then the guard row, the sessions and the notices, with the audit append last", async () => {
+    const t = traced(w.k.db.app);
+    const guard = new Guard({ pool: t.pool, clock: w.clock, keys: w.k.keys, throttle: { ...NO_WAIT, factorMaxFailures: 2 }, audit: w.audit.audit });
+    const h = await w.mkUser(uniq("cap"));
+    await w.bindTotp(h);
+    await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true });
+    const deps = { accounts: w.store, sessions: w.sessions, onSuccess: async () => true };
+    expect((await guard.attemptTotp(h, "000000", deps)).kind).toBe("wrong");
+    expect((await guard.attemptTotp(h, "000000", deps)).kind).toBe("wrong");
+    const runs = t.trace.transactions.map((x) => firstLocks(x)).filter((l) => l[0] === "persons");
+    expect(runs).toHaveLength(2);
+    for (const locks of runs) {
+      expect(locks.slice(0, 3)).toEqual(["persons", "account_records", "account_guard"]);
+      expect(outOfOrder(locks)).toEqual([]);
+    }
+    expect(runs[1]).toContain("page_sessions");
+    expect(runs[0]).not.toContain("page_sessions");
+    // The audit append is the last thing the transaction that disabled the factor does before its commit.
+    const statements = (t.trace.transactions.at(-1) ?? []).filter((s) => !/^\s*commit/i.test(s));
+    expect(statements.at(-1) ?? "").toMatch(/audit/i);
   });
 });

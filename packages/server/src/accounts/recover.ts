@@ -28,7 +28,7 @@ export const RECOVERY_SESSION_MS = 10 * 60 * 1000;
 export interface RecoverDeps {
   store: AccountRecordStore;
   guard: Pick<Guard, "factorGate" | "factorFailed" | "factorSucceeded">;
-  sessions: Pick<Sessions, "createPageSession" | "revokeOtherSessions">;
+  sessions: Pick<Sessions, "createPageSession" | "revokeOtherSessions" | "revokeSessionsFor">;
   /** The attempt that the correct password made (the code page); absent when the code came with the password on one form. */
   attempts?: Pick<SigninAttempts, "consume">;
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit">;
@@ -67,8 +67,8 @@ export async function recoverSignin(d: RecoverDeps, handle: PersonHandle, code: 
         if (!gate.ok) throw new Stop("refused");
         const at = matchCode(record.recoveryHashes, handle, code);
         if (at < 0) {
-          await d.guard.factorFailed(tx, handle, gate.failures);
-          return { won: false, audit: [] };
+          // A wrong recovery code counts on the counter TOTP codes use, so it can be the failure that reaches the cap and disables the TOTP factor.
+          return { won: false, audit: await d.guard.factorFailed(tx, handle, gate, record, d.sessions) };
         }
         if (ctx.attemptId !== undefined && (!d.attempts || !(await d.attempts.consume(tx, ctx.attemptId)))) throw new Stop("wrong");
         // The used code and every other unused code of the set end here; the new set is sealed in this same change (REQ-SEC-077 item 3).

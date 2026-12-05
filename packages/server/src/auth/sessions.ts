@@ -57,8 +57,8 @@ export interface Sessions {
   getRecoverySession(cookie: string): Promise<PageSession | null>;
   /** Revokes the person's page sessions other than `exceptSessionId`, and runs the OAuth family revokers (REQ-SEC-016). */
   revokeOtherSessions(handle: PersonHandle, exceptSessionId: string, db?: Pick<PoolClient, "query">): Promise<void>;
-  /** Revokes every page session of the person and runs every registered revoker (OAuth families, REQ-SEC-016). */
-  revokeSessionsFor(handle: PersonHandle): Promise<void>;
+  /** Revokes every page session of the person and runs every registered revoker (OAuth families, REQ-SEC-016). With `db` it runs on the caller's transaction. */
+  revokeSessionsFor(handle: PersonHandle, db?: Pick<PoolClient, "query">): Promise<void>;
   addRevoker(fn: Revoker): void;
 }
 
@@ -147,17 +147,22 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
       }
     },
 
-    async revokeSessionsFor(handle) {
-      const db = await pool.connect();
-      let failed = false;
-      try {
-        await db.query("begin");
-        await db.query(
+    async revokeSessionsFor(handle, within) {
+      const revoke = async (tx: Pick<PoolClient, "query">): Promise<void> => {
+        await tx.query(
           `update page_sessions set revoked_at = $2
             where revoked_at is null and person_id = (select id from persons where person_handle = $1)`,
           [handle, clock.now()],
         );
-        for (const fn of revokers) await fn(handle, db);
+        for (const fn of revokers) await fn(handle, tx);
+      };
+      // On the caller's transaction (the disable of a factor at its cap), the revocation commits or rolls back with the change that causes it.
+      if (within) return revoke(within);
+      const db = await pool.connect();
+      let failed = false;
+      try {
+        await db.query("begin");
+        await revoke(db);
         await db.query("commit");
       } catch (e) {
         failed = true;

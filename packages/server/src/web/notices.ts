@@ -20,7 +20,7 @@ const WHAT: Record<NoticeKind, string> = {
   recovery_codes_reissued: "A new set of recovery codes was issued",
   first_factor_privileged: "A second factor was added to an account that holds extra access",
 };
-const WHO = { holder: "the account holder", admin: "an administrator", local_operator: "the person who runs this server" } as const;
+const WHO = { holder: "the account holder", admin: "an administrator", local_operator: "the person who runs this server", system: "the server" } as const;
 
 const describe = (n: Notice): string => `${WHAT[n.kind]}. Account: ${n.aboutSelf ? "your account" : "another account"}. Done by ${WHO[n.actorRole]} on ${n.createdAt.toISOString().slice(0, 10)}.`;
 

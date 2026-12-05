@@ -269,6 +269,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         // The code came with the password: it is checked only now, after the password was right, and counts only on the factor counter.
         const out = await throttle.guard.attemptTotp(account.handle, code, {
           accounts,
+          sessions,
           // A held factor (bound after a recovery, REQ-SEC-077 item 4) signs in but leaves the freshness window closed.
           onSuccess: (tx, v) => sessions.createPageSession(account.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", passwordLongEnough: longEnough }, tx),
         });
@@ -317,6 +318,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     }
     const out = await throttle.guard.attemptTotp(attempt.handle, code, {
       accounts,
+      sessions,
       onSuccess: async (tx, v) => {
         if (!(await attempts.consume(tx, attempt.id))) return null;
         return sessions.createPageSession(attempt.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", passwordLongEnough: attempt.passwordLongEnough }, tx);

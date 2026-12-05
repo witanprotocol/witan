@@ -18,7 +18,7 @@ export const NOTICE_KINDS = [
   "first_factor_privileged",
 ] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
-export type ActorRole = "holder" | "admin" | "local_operator";
+export type ActorRole = "holder" | "admin" | "local_operator" | "system";
 
 export interface Notice {
   id: string;

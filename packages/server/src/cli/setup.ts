@@ -295,6 +295,8 @@ export function describeLimits(cfg: Config): string[] {
     `  wait after the first failed password attempt on an account: ${String(t.waitsSeconds[0])} seconds`,
     `  longest wait: ${String(t.waitsSeconds[t.waitsSeconds.length - 1])} seconds (waits: ${t.waitsSeconds.join(", ")})`,
     `  consecutive failures after which password sign-in is disabled for the account: ${String(t.maxFailures)}`,
+    `  consecutive wrong second-factor codes after which the account's TOTP factor is disabled: ${String(t.factorMaxFailures ?? t.maxFailures)}`,
+    "  password sign-in that was disabled is turned back on, on this host, with: witan reenable-signin --user <name> (node dist/cli/reenable.js)",
     `  failed attempts from one source, across all accounts, per ${String(t.counterWindowSeconds)} seconds: ${String(t.sourceFailureLimit)}`,
     `  trusted proxies: ${t.trustedProxies.length === 0 ? "none" : t.trustedProxies.join(", ")}`,
     "  device token failures: not applicable, no device token is issued",

@@ -138,7 +138,7 @@ describe("the password cap and its record (Task 3R)", () => {
   it("nothing but the re-enable paths of Task 14 writes pw_disabled = false (import scan)", () => {
     const SRC = new URL("../../src", import.meta.url).pathname;
     const walk = (d: string): string[] => readdirSync(d).flatMap((n) => (statSync(join(d, n)).isDirectory() ? walk(join(d, n)) : n.endsWith(".ts") ? [join(d, n)] : []));
-    const allowed = new Set(["accounts/reenable.ts"]);
+    const allowed = new Set(["cli/reenable.ts"]);
     const hits = walk(SRC)
       .filter((f) => /pw_disabled\s*=\s*(false|\$)/.test(readFileSync(f, "utf8").replace(/pw_disabled\s*=\s*true/g, "")))
       .map((f) => f.slice(SRC.length + 1))
