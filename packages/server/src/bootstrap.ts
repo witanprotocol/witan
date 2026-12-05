@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import type { FastifyInstance } from "fastify";
-import pg from "pg";
 import type { Pool } from "pg";
 import { createAudit, type Audit } from "./audit/append.js";
 import type { AuditHooks } from "./audit/hooks.js";
 import { createGate, type AuditGate } from "./audit/gate.js";
 import { auditTick, recheckAudit } from "./audit/recheck.js";
+import { ownerUrls, refuseOrdinaryOwner } from "./db/owner-role.js";
 import { startServingLock } from "./audit/serving-lock.js";
 import { createInProgress, type InProgress } from "./audit/in-progress.js";
 import { createResumeLoop } from "./audit/resume-loop.js";
@@ -53,28 +53,6 @@ export interface Server {
 }
 
 /**
- * The owner role runs the migrations and the startup key-state checks, so forced row-level security must not hide rows from it: refuse
- * to start unless it is a superuser or has BYPASSRLS (Task 4 keeps this refusal when the app role is split out).
- */
-async function refuseOrdinaryOwner(urls: string[]): Promise<void> {
-  for (const url of urls) {
-    const c = new pg.Client({ connectionString: url });
-    await c.connect();
-    try {
-      const { rows } = await c.query<{ ok: boolean }>("select (rolsuper or rolbypassrls) as ok from pg_roles where rolname = current_user");
-      if (rows[0]?.ok !== true) {
-        throw new StartupRefusal(
-          "owner_role",
-          "witan: cannot start. The database role the migrations run as has neither SUPERUSER nor BYPASSRLS.\nRow-level security is forced on the item tables, and the startup key-state checks would see no rows. Use a role with one of them.",
-        );
-      }
-    } finally {
-      await c.end().catch(() => undefined);
-    }
-  }
-}
-
-/**
  * Startup order (Task 1): config, debug-option refusal, owner-role check, item-store migrations, keyring migrations, unlock keys, then
  * the app. Task 3 adds `readlog.purge()` after the item-store migrations; later tasks add the signing key and projection check.
  * Throws a `StartupRefusal` for any failed key-state check; the entry point exits non-zero before listening.
@@ -103,7 +81,7 @@ export async function createServer(
 ): Promise<Server> {
   const cfg = loadConfig(env);
   refuseDebugOptions(env, process.execArgv);
-  await refuseOrdinaryOwner([cfg.databaseUrl, cfg.keyringDatabaseUrl.replace(/\/[^/?]*(\?|$)/, "/postgres$1")]);
+  await refuseOrdinaryOwner(ownerUrls(cfg));
   await runItemMigrations(cfg);
   // Before any key check: a server that then refuses to start has still removed the read log partitions that expired (REQ-CRYPT-118 item 3).
   await readLogStartup(cfg, clock, extra.log ?? (() => undefined), extra.pauseHooks ?? {});
@@ -155,7 +133,7 @@ export async function createServer(
   // is written, so a second client of the same pool could wait for a slot the first one holds (fix round 1 item 5).
   const alertPool = createPool(runtime, { max: 1 });
   const gate = createGate({ keys, ring, pool, clock, log: log0 });
-  const audit = createAudit({ keys, ring, headPool, alerts: alertPool, clock, log: log0, gate, ...(extra.auditHooks ? { hooks: extra.auditHooks } : {}) });
+  const audit = createAudit({ keys, ring, headPool, alerts: alertPool, clock, log: log0, gate, servingLock, ...(extra.auditHooks ? { hooks: extra.auditHooks } : {}) });
   const verifier = createScheduledVerifier({ keys, ring, pool, clock, log: log0 });
   // The gate's check is the only thing that clears a sticking integrity failure of the append path (fix round 1 item 2).
   const recheck = async (): Promise<void> => void (await recheckAudit({ gate, audit }));

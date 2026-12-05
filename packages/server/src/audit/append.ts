@@ -59,6 +59,12 @@ export interface AuditDeps {
   /** Test entry only; `undefined` in the release entry point. */
   hooks?: AuditHooks;
   gate?: GateSink;
+  /**
+   * The server's serving lock (`serving-lock.ts`). While it is given and not held (never taken, or its connection lost), every append fails with
+   * `unavailable` and nothing is written: a server `witan restore` cannot see must not write to the store it restores (fix round 3 item 2).
+   * Absent for a command line tool, which holds no serving lock and runs with the store to itself.
+   */
+  servingLock?: { held(): boolean };
 }
 
 export interface Audit {
@@ -173,6 +179,7 @@ export function createAudit(d: AuditDeps): Audit & AuditControl {
     newActionId,
 
     async beginFloor() {
+      if (d.servingLock && !d.servingLock.held()) throw new AuditUnavailable("serving_lock");
       try {
         return await readFloor(d);
       } catch (e) {
@@ -184,6 +191,7 @@ export function createAudit(d: AuditDeps): Audit & AuditControl {
     async append(client, floorRead, input) {
       const entries = Array.isArray(input) ? (input as readonly AuditEntry[]) : [input as AuditEntry];
       if (entries.length === 0) throw new TypeError("audit append: no entry");
+      if (d.servingLock && !d.servingLock.held()) throw new AuditUnavailable("serving_lock");
       for (const e of entries) {
         validateEntry(e);
         if (e.detail && Object.keys(e.detail).length > 0 && e.actor.kind !== "provider_staff") throw new AuditInputRefused("detail_actor");

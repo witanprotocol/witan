@@ -5,6 +5,7 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import { accountExists, ownerAuditKeys, sealedRowsExist, type OwnerAuditKeys } from "../crypto/key-service.js";
 import type { KeyProvider } from "../crypto/provider.js";
+import { ownerUrls, refuseOrdinaryOwner } from "../db/owner-role.js";
 import { createPool } from "../db/pool.js";
 import { runtimeConfig } from "../db/roles.js";
 import { createKeyringOwner, createKeyringStore, type AuditFloorRow, type KeyringOwner } from "../keyring/store.js";
@@ -91,6 +92,8 @@ async function ensureStartRecord(d: AuditSetupDeps, keys: OwnerAuditKeys): Promi
 async function assertNoAccountsOrSealedData(d: AuditSetupDeps, keys: OwnerAuditKeys, mode: "finish" | "resume"): Promise<void> {
   const org = (await d.pool.query<{ org_id: string }>("select org_id from org")).rows[0]?.org_id;
   if (org !== undefined && org !== keys.orgId) throw needsRestore("the keyring belongs to another organisation than this database");
+  // A stopped setup has written no org row (it is written with the first admin), so one here shows a first admin was created and removed (fix round 3, Kai R2-3).
+  if (org !== undefined && mode === "resume") throw needsRestore("an organisation record exists, so the first admin was created and removed");
   if (await accountExists(d.pool)) {
     throw mode === "finish"
       ? needsRestore("an account already exists, so setup is complete or the keyring was reset")
@@ -164,6 +167,7 @@ export function startAuditAtSetup(d: AuditSetupDeps): Promise<{ outcome: AuditSe
  * holds `audit.start` alone with a valid MAC. In every other case it refuses and changes nothing, and names a restore.
  */
 export async function finishSetup(d: AuditSetupDeps): Promise<"started" | "completed"> {
+  await refuseOrdinaryOwner(ownerUrls(d.cfg)); // the whole-store checks need an owner that row-level security does not filter (fix round 3, Kai R2-2)
   const { outcome } = await complete(d, "refuse");
   return outcome as "started" | "completed";
 }

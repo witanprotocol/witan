@@ -11,6 +11,7 @@ import { isRfc3339 } from "../audit/vocabulary.js";
 import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
 import { ownerAuditKeys, StartupRefusal } from "../crypto/key-service.js";
+import { ownerUrls, refuseOrdinaryOwner } from "../db/owner-role.js";
 import { createPool } from "../db/pool.js";
 import { startPause } from "../items/read-log.js";
 import { readLogStoreExists, recreateReadLogStore } from "../items/read-log-store.js";
@@ -93,6 +94,12 @@ export async function runRestoreCli(argv: readonly string[], deps: RestoreCliDep
     deps.err(`restore refused: ${m}`);
     return EXIT.failed;
   };
+  try {
+    await refuseOrdinaryOwner(ownerUrls(deps.cfg));
+  } catch (e) {
+    if (e instanceof StartupRefusal) return refuse(e.message);
+    throw e;
+  }
 
   // Two guards, both before anything changes (BP-27 call 26): the exclusive serving lock a running server's shared lock excludes, held for the whole run,
   // and the count of serving-role sessions.

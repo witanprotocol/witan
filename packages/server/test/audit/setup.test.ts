@@ -181,6 +181,18 @@ describe("first-run setup of the audit log (REQ-AUD-025)", () => {
       expect(await snapshot(r)).toEqual(before);
     });
 
+    it("an org row of the same organisation, with the log at audit.start alone: setup refuses naming a restore and changes nothing (fix round 3, Kai R2-3)", async () => {
+      const r = await rig();
+      await stopAfterFloor(r);
+      const keys = (await ownerAuditKeys(r.db.cfg, r.clock, { log: quiet }))!;
+      await r.db.pool.query("insert into org (singleton, org_id) values (true, $1)", [keys.orgId]);
+      const before = await snapshot(r);
+      const err = await full(r).then(() => undefined, (e: unknown) => e as Error);
+      expect(err).toBeInstanceOf(SetupRefused);
+      expect(err?.message).toMatch(/witan restore/);
+      expect(await snapshot(r)).toEqual(before);
+    });
+
     it("(d) one agent row and no user: setup refuses and changes nothing (an account of any kind)", async () => {
       const r = await rig();
       await stopAfterFloor(r);

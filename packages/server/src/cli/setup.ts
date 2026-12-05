@@ -13,6 +13,7 @@ import { assertScopeNameAllowed, ReservedScopeName } from "../items/scope-names.
 import { ensureOrgScope, ensurePrivateScope, setOrgScopeName } from "../items/store.js";
 import { createKeyringOwner } from "../keyring/store.js";
 import { createPool } from "../db/pool.js";
+import { ownerUrls, refuseOrdinaryOwner } from "../db/owner-role.js";
 import { runMigrations } from "../db/migrate.js";
 import { hashPassword, newPersonHandle } from "../directory/builtin.js";
 import { ensureOrgId } from "../directory/org.js";
@@ -118,6 +119,8 @@ export async function runSetup(
   keys?: SetupKeys,
 ): Promise<PersonHandle> {
   if (opts.admin.trim() === "") throw new SetupRefused("admin username is required");
+  // The whole-store checks below see every row only through an owner that row-level security does not filter (fix round 3, Kai R2-2).
+  if (keys) await refuseOrdinaryOwner(ownerUrls(keys.cfg));
   if (opts.orgName !== undefined) {
     // Checked on the plaintext before anything is written; a refused name leaves no org, no scope and no key behind (REQ-ITEM-014).
     if (!keys) throw new SetupRefused("an organisation name needs the key settings: it is stored sealed");

@@ -553,6 +553,22 @@ describe("the audit append path", () => {
     });
   });
 
+  it("while the serving lock is not held, audited actions fail with unavailable and nothing is written (fix round 3 item 2)", async () => {
+    let up = false;
+    const a = createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock, log: () => undefined, servingLock: { held: () => up } });
+    const n = await count();
+    const effectsBefore = await effects();
+    await expect(withAuditedTx(a, k.db.app, async (c, tx) => { await effect(c, "no-lock"); await tx.append(sampleEntry("no-lock")); })).rejects.toMatchObject({ why: "serving_lock" });
+    expect(await count()).toBe(n);
+    expect(await effects()).toBe(effectsBefore);
+    up = true;
+    await withAuditedTx(a, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("lock-back"))));
+    expect(await count()).toBe(n + 1);
+    up = false; // a lost connection later: refused again, no alert (nothing is wrong with the log)
+    await expect(withAuditedTx(a, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("lost-again"))))).rejects.toBeInstanceOf(AuditUnavailable);
+    expect((await h.alerts()).map((x) => x.key_id)).toEqual([]);
+  });
+
   // Last: it cuts the log below the floor and rebuilds it.
   it("deleting the two newest records with the server stopped: every audited action fails, nothing is added, the floor stays, one alert", async () => {
     for (let i = 0; i < 3; i++) await withAuditedTx(audit, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry(`cut${i}`))));
