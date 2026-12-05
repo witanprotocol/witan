@@ -28,7 +28,7 @@ If setup stops after the floor and before the first admin, run `witan setup` aga
 
 The server never creates an org key, a start marker, a floor or `audit.start` while it serves.
 
-**A lost keyring.** If the keyring holds no org key but the item store holds any audit record, user, organisation record or sealed version, or the keyring holds other keys, the server does not report "setup pending". It refuses to start with a message that names `witan restore`, writes an integrity alert (`keyring`, `org_key_lost`), and creates nothing. `witan setup` refuses the same way, and does not reuse the organisation record's ID. `witan audit finish-setup` also refuses once an account or sealed data exists, or when the keyring and the item store name different organisations.
+**A lost keyring.** If the keyring holds no org key but the item store holds any audit record, user, organisation record or sealed version, or the keyring holds other keys, the server does not report "setup pending". It refuses to start with a message that names `witan restore`, writes an integrity alert (`keyring`, `org_key_lost`), and creates nothing in the keyring or the item store. If the server refused because the keyring has no org key, the key file at the key path may have been created by that start; it is not the key of this brain. Delete it before you put back the backup key file and run `witan restore`. `witan setup` refuses the same way, and does not reuse the organisation record's ID. `witan audit finish-setup` also refuses once an account or sealed data exists, or when the keyring and the item store name different organisations.
 
 ## Commands
 
@@ -71,6 +71,8 @@ There is **one way back**: restore the item store and the keyring from a backup 
 The only exception is the log line that says the log "was not started completely". That means setup stopped before the floor was written, and the start marker is still there. Run `witan audit finish-setup`.
 
 Data volumes from before slice 2a are not upgraded: the server refuses to start on them and names `witan restore`, because it cannot tell a volume that never had a keyring from one whose keyring was removed; start from a new volume instead.
+
+If the server refused because the keyring has no org key, the key file at the key path may have been created by that start; it is not the key of this brain. Delete it before you put back the backup key file and run `witan restore`.
 
 ## Restoring a backup: `witan restore`
 
