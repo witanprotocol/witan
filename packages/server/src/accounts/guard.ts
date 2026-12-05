@@ -29,6 +29,7 @@ import type { KeyService } from "../crypto/key-service.js";
 import { actions, withAuditedTx, type Audit } from "../audit/index.js";
 import { failureClass } from "../authz/context.js";
 import { bumpIntegrityAlert } from "../items/store.js";
+import { heldUntil } from "./hold.js";
 import type { PasskeyEntry } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
 import { advanceStep, matchTotp } from "./totp.js";
@@ -74,8 +75,16 @@ export interface AssertionAttempt<T> {
   /** The credential ID the client named (base64url); it must be one of the account's own. */
   credentialId: string;
   verify: (entry: PasskeyEntry, storedCounter: number) => Promise<Verdict>;
-  /** Runs on the verification's transaction; null means what it guards is gone and nothing is committed. */
-  onSuccess: (tx: PoolClient) => Promise<T | null>;
+  /**
+   * Runs on the verification's transaction; null means what it guards is gone and nothing is committed. `ctx.heldUntil` is set when the passkey just
+   * verified is held (REQ-SEC-077 item 4): the caller then does not start the freshness window.
+   */
+  onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null>;
+}
+
+/** What a verification tells the code that starts a session or a window: whether the factor it used is held, and until when. */
+export interface VerifiedContext {
+  heldUntil: Date | null;
 }
 
 // Owner tables: the row an assertion's failures are counted on, and the condition for it to still be usable. Fixed text, never built from input.
@@ -312,6 +321,35 @@ export class Guard {
   }
 
   /**
+   * The factor counter on a transaction the caller owns, for a recovery code at sign-in (REQ-SEC-075 item 1: failed TOTP codes and failed recovery codes of
+   * an account share one counter). The caller already holds the persons row and the record row `for update` (`changeRecord`); this takes the guard row `for
+   * update`, the next lock in the order, and says whether an attempt may be checked now. An attempt made during a wait is refused without being checked and
+   * without counting. TOTP being disabled does not stop a recovery code (REQ-SEC-017 item 1).
+   */
+  async factorGate(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<{ ok: true; failures: number } | { ok: false }> {
+    const now = this.d.clock.now();
+    await tx.query("select set_config('witan.guard', '1', true)");
+    await tx.query("insert into account_guard (subject, kind, window_started) values ($1, 'person', $2) on conflict do nothing", [handle, now]);
+    const row = (await tx.query<{ factor_failures: number; factor_wait_until: Date | null }>("select factor_failures, factor_wait_until from account_guard where subject = $1 for update", [handle])).rows[0];
+    if (!row) throw new Error("guard row missing");
+    if (row.factor_wait_until !== null && row.factor_wait_until.getTime() > now.getTime()) return { ok: false };
+    return { ok: true, failures: row.factor_failures };
+  }
+
+  /** Counts one failed attempt on the factor counter and sets the next wait (the caller's transaction; `factorGate` ran first). */
+  async factorFailed(tx: Pick<PoolClient, "query">, handle: PersonHandle, failuresBefore: number): Promise<void> {
+    const now = this.d.clock.now();
+    const n = failuresBefore + 1;
+    const wait = waitAfter(n, this.d.throttle.waitsSeconds, false);
+    await tx.query("update account_guard set factor_failures = $2, factor_wait_until = $3, updated_at = $4 where subject = $1", [handle, n, new Date(now.getTime() + wait * 1000), now]);
+  }
+
+  /** A successful recovery resets the factor counter (REQ-SEC-075 item 1). */
+  async factorSucceeded(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<void> {
+    await tx.query("update account_guard set factor_failures = 0, factor_wait_until = null, updated_at = $2 where subject = $1", [handle, this.d.clock.now()]);
+  }
+
+  /**
    * One TOTP attempt for an account, in one item-store transaction with the locks taken in the server's order: the person row `for share`, the record
    * row `for share` (opened here), then the guard row `for update` (Kai PI1, Cass PB1, PR3). Under that lock: refuse unchecked while a wait is in force or
    * TOTP is disabled; check the code against the steps after the last accepted one; on a match advance the step in the same statement chain, run
@@ -326,7 +364,7 @@ export class Guard {
   async attemptTotp<T>(
     handle: PersonHandle,
     code: string,
-    deps: { accounts: AccountRecordStore; onSuccess: (tx: PoolClient) => Promise<T | null> },
+    deps: { accounts: AccountRecordStore; onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null> },
   ): Promise<FactorOutcome<T>> {
     const now = this.d.clock.now();
     const c = await this.d.pool.connect();
@@ -352,7 +390,8 @@ export class Guard {
       const step = opened.record.totp ? matchTotp(opened.record.totp.secret, code, now.getTime(), last) : null;
       if (step !== null && (await advanceStep(c, handle, step))) {
         await this.d.step?.("after_factor_verified");
-        const value = await deps.onSuccess(c);
+        const held = opened.record.totp ? await heldUntil(c, handle, opened.record, { kind: "totp" }, now) : null;
+        const value = await deps.onSuccess(c, { heldUntil: held });
         if (value !== null) {
           await c.query("update account_guard set factor_failures = 0, factor_wait_until = null, updated_at = $2 where subject = $1", [handle, now]);
           await c.query("commit");
@@ -443,7 +482,7 @@ export class Guard {
         if (verdict.kind === "ok") {
           await c.query("update passkey_state set sign_count = $2, flags = $3, last_used = $4 where credential_ref = $1", [entry.ref, verdict.counter, verdict.flags, now]);
           await this.d.step?.("after_factor_verified");
-          const value = await a.onSuccess(c);
+          const value = await a.onSuccess(c, { heldUntil: await heldUntil(c, handle, opened.record, { kind: "passkey", entry }, now) });
           if (value === null) return { kind: "wrong" };
           if (onAccount) await c.query("update account_guard set assertion_failures = 0, assertion_wait_until = null where subject = $1", [handle]);
           else await c.query(`update ${o.table} set assertion_failures = 0, assertion_wait_until = null where id = $1`, [a.owner.id]);

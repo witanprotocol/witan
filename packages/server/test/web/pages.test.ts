@@ -62,7 +62,8 @@ describe("human pages", () => {
 
   it("the table says which session getter each page uses, and the human routes are limited to the known ones", () => {
     for (const p of HUMAN_PAGES.values()) expect(["none", "page", "recovery"], p.path).toContain(p.session);
-    expect([...HUMAN_PAGES.values()].filter((p) => p.session === "recovery")).toEqual([]); // Task 12 adds the recovery session
+    // Only the recovery pages of Task 13 use the recovery session getter; every other page asks `getPageSession`, which does not return a recovery session.
+    for (const p of [...HUMAN_PAGES.values()].filter((p) => p.session === "recovery")) expect(p.path.startsWith("/recover"), p.path).toBe(true);
     expect(HUMAN_PAGES.get("POST /notices/:id/dismiss")?.session).toBe("page");
     expect(HUMAN_PAGES.get("GET /notices")?.session).toBe("page");
     expect(HUMAN_PAGES.get("POST /signin")?.session).toBe("none");

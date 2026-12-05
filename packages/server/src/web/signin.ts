@@ -7,6 +7,8 @@ import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/session
 import { failureClass } from "../authz/context.js";
 import { clientAddress } from "../accounts/source.js";
 import type { Guard } from "../accounts/guard.js";
+import { recoverSignin, type RecoverDeps, type RecoverOutcome } from "../accounts/recover.js";
+import { normaliseRecoveryCode } from "../accounts/recovery.js";
 import type { Notices } from "../accounts/notices.js";
 import { ATTEMPT_COOKIE, ATTEMPT_LIFETIME_MS, hasFactors, passwordLongEnough, type SigninAttempts } from "../accounts/signin.js";
 import type { AccountRecordStore } from "../accounts/store.js";
@@ -88,10 +90,32 @@ function codeForm(csrf: string, error?: string): Html {
   return html`<h1>Enter your code</h1>
 ${error ? html`<p class="error" role="alert">${error}</p>` : ""}<form method="post" action="/signin/code" autocomplete="off">
 <input type="hidden" name="csrf" value="${csrf}">
-<label>Code from your authenticator app <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required autofocus></label>
+<label>Code from your authenticator app, or a recovery code <input type="text" name="code" autocomplete="one-time-code" pattern="[0-9A-Za-z -]*" required autofocus></label>
 <button type="submit">Continue</button>
 </form>
 ${passkeyControl("signin")}`;
+}
+
+/**
+ * The response to a sign-in with a recovery code (REQ-SEC-077 items 3 and 4): the limited recovery session cookie, and the new set of recovery codes shown
+ * once, in this response. No redirect (nothing is kept to show the set later) and no return to where the person was going: a recovery session reaches only
+ * the recovery pages.
+ */
+function recoveredPage(reply: FastifyReply, out: Extract<RecoverOutcome, { kind: "ok" }>): FastifyReply {
+  reply.clearCookie(CSRF_COOKIE, { path: "/", secure: true });
+  reply.setCookie(SESSION_COOKIE, out.session.cookie, COOKIE_OPTS);
+  return sendHtml(
+    reply,
+    200,
+    page(
+      "Recovery",
+      html`<h1>You are signed in to recover your account</h1>
+<p>Your recovery code is used up, and so is the rest of that set. Save this new set now. It is shown only once and each code works once.</p>
+<pre class="content">${out.codes.join("\n")}</pre>
+<p>This session lasts 10 minutes and reaches only the recovery page. Remove the factor you lost and add a new one.</p>
+<p><a href="/recover">Continue to recovery</a></p>`,
+    ),
+  );
 }
 
 export function issueCsrf(reply: FastifyReply): string {
@@ -119,6 +143,8 @@ export function defaultHashGate(): Gate {
 }
 
 export interface SigninDeps {
+  /** A recovery code at sign-in (Task 13). Without it a code that is not a TOTP code is a wrong code. */
+  recover?: RecoverDeps;
   /** Whether an account is an admin or a steward (Task 12): such an account with no second factor is prompted to add one at every sign-in. */
   isPrivileged?: (handle: PersonHandle) => Promise<boolean>;
   cfg: Config;
@@ -232,10 +258,19 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
           reply.setCookie(ATTEMPT_COOKIE, token, { ...COOKIE_OPTS, maxAge: ATTEMPT_LIFETIME_MS / 1000 });
           return sendHtml(reply, 200, page("Enter your code", codeForm(issueCsrf(reply)), { passkeyScript: true }));
         }
+        // A recovery code (16 Crockford characters, never a 6-digit code) goes the changeRecord way, never the `for share` path of a TOTP check (Cass R3).
+        if (deps.recover && normaliseRecoveryCode(code) !== null) {
+          const rec = await recoverSignin(deps.recover, account.handle, code, { passwordLongEnough: longEnough });
+          if (rec.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
+          if (rec.kind !== "ok") return failed();
+          await throttle.guard.signinCompleted(subject);
+          return recoveredPage(reply, rec);
+        }
         // The code came with the password: it is checked only now, after the password was right, and counts only on the factor counter.
         const out = await throttle.guard.attemptTotp(account.handle, code, {
           accounts,
-          onSuccess: (tx) => sessions.createPageSession(account.handle, { secondFactorAt: clock.now(), factorKind: "totp", passwordLongEnough: longEnough }, tx),
+          // A held factor (bound after a recovery, REQ-SEC-077 item 4) signs in but leaves the freshness window closed.
+          onSuccess: (tx, v) => sessions.createPageSession(account.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", passwordLongEnough: longEnough }, tx),
         });
         if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
         if (out.kind !== "ok") return failed();
@@ -272,11 +307,19 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       return sendHtml(reply, 503, unavailablePage());
     }
     if (facts.status !== "active") return failedStep();
+    if (deps.recover && normaliseRecoveryCode(code) !== null) {
+      const rec = await recoverSignin(deps.recover, attempt.handle, code, { attemptId: attempt.id, passwordLongEnough: attempt.passwordLongEnough });
+      if (rec.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
+      if (rec.kind !== "ok") return failedStep();
+      await throttle.guard.signinCompleted(throttle.guard.subjectFor("", attempt.handle));
+      reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
+      return recoveredPage(reply, rec);
+    }
     const out = await throttle.guard.attemptTotp(attempt.handle, code, {
       accounts,
-      onSuccess: async (tx) => {
+      onSuccess: async (tx, v) => {
         if (!(await attempts.consume(tx, attempt.id))) return null;
-        return sessions.createPageSession(attempt.handle, { secondFactorAt: clock.now(), factorKind: "totp", passwordLongEnough: attempt.passwordLongEnough }, tx);
+        return sessions.createPageSession(attempt.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", passwordLongEnough: attempt.passwordLongEnough }, tx);
       },
     });
     if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());

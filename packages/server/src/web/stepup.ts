@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 // Step-up (REQ-SEC-027): a TOTP code, in the signed-in page session, starts the 10 minute freshness window of that one session. A password, a recovery
 // code and a session cookie never do. A recovery session never reaches this route: `getPageSession` does not return one.
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import type { PoolClient } from "pg";
 import type { Guard } from "../accounts/guard.js";
 import type { AccountRecordStore } from "../accounts/store.js";
@@ -57,10 +57,33 @@ export function registerStepup(app: FastifyInstance, deps: { cfg: Config; sessio
     const out = await guard.attemptTotp(session.handle, code, {
       accounts,
       // Sets the window on this session only, and only while it is live (not revoked, inside its absolute lifetime), on the verification's transaction.
-      onSuccess: async (tx) => ((await openWindow(tx, session.id, now)) ? true : null),
+      // A held factor (REQ-SEC-077 item 4) is verified but opens no window: the page then says when the hold ends.
+      onSuccess: async (tx, v) => (v.heldUntil ? v.heldUntil : (await openWindow(tx, session.id, now)) ? true : null),
     });
     if (out.kind === "unavailable") return sendHtml(reply, 503, page("Confirm it is you", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
     if (out.kind !== "ok") return sendHtml(reply, 401, page("Confirm it is you", form(issueCsrf(reply), returnTo, "That code did not work."), { passkeyScript: true }));
+    if (out.value instanceof Date) return heldPage(reply, out.value);
     return reply.code(303).header("location", returnTo).send();
   });
+
+  // Where a held verification at step-up ends (the passkey path reaches it by redirect, with the end time in the query).
+  humanRoute(app, { method: "GET", path: "/stepup/held", session: "page" }, async (req, reply) => {
+    const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+    if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
+    const until = new Date(String((req.query as Record<string, unknown>)["until"] ?? ""));
+    return heldPage(reply, Number.isNaN(until.getTime()) ? new Date(clock.now().getTime()) : until);
+  });
+}
+
+function heldPage(reply: FastifyReply, until: Date): FastifyReply {
+  return sendHtml(
+    reply,
+    200,
+    page(
+      "Confirm it is you",
+      html`<h1>This factor cannot confirm yet</h1>
+<p>It was added after a recovery of this account, so for now it signs you in but does not unlock approvals or administration. It can do so from <time datetime="${until.toISOString()}">${until.toISOString()}</time>. A factor you added before the recovery still can.</p>
+<p><a href="/">Back</a></p>`,
+    ),
+  );
 }

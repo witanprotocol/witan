@@ -9,7 +9,7 @@
 // item 5). Every page that carries a title or content records the read under the target scope and commits it before the first byte; if that fails the page
 // carries nothing of any version (Kai PI12). Every value that came from a version, an agent or an account is shown as text (`showText`, REQ-SEC-078).
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { Audit } from "../audit/append.js";
+import type { Audit } from "../audit/index.js";
 import { requireFresh } from "../accounts/fresh.js";
 import type { Guard } from "../accounts/guard.js";
 import type { AccountRecordStore } from "../accounts/store.js";

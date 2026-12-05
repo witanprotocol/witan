@@ -15,7 +15,7 @@ import type { PoolClient } from "pg";
 import { memberOfScope } from "../authz/pdp.js";
 import { rlsSettingsOf } from "../authz/context.js";
 import { actions, pageActor, withAuditRetries, type AuditActor } from "../audit/index.js";
-import type { Audit, AppendedHead } from "../audit/append.js";
+import type { Audit, AppendedHead } from "../audit/index.js";
 import { FRESH_WINDOW_MS, SESSION_LIFETIME_MS, type PageSession } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";

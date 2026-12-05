@@ -14,10 +14,11 @@
 // the one caller that renders them in the response to this very request, and are in no log, audit record or notice.
 import type { PoolClient } from "pg";
 import { actions, factorRefFromStore, newFactorRef, pageActor, type AuditEntry } from "../audit/index.js";
-import type { Audit } from "../audit/append.js";
+import type { Audit } from "../audit/index.js";
 import { FRESH_WINDOW_MS, SESSION_LIFETIME_MS, type PageSession, type Sessions } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { PersonHandle } from "../directory/types.js";
+import { holdEndForNewFactor, isPrivilegedAccount } from "./hold.js";
 import { adminHandles, notify } from "./notices.js";
 import type { PersonRecord } from "./record.js";
 import { newRecoverySet } from "./recovery.js";
@@ -36,6 +37,8 @@ export interface EnrolDeps {
   sessions: Pick<Sessions, "revokeOtherSessions">;
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit">;
   clock: Clock;
+  /** How long a factor bound after a recovery is held (REQ-SEC-077 item 4). Production: 24 hours; only a test configuration, declared by the server, shortens it. */
+  holdMs?: number;
 }
 
 export type Why =
@@ -63,21 +66,12 @@ interface Done<T> {
   audit: AuditEntry[];
 }
 
-async function isPrivileged(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<boolean> {
-  const { rows } = await tx.query<{ privileged: boolean }>(
-    `select (u.is_admin or exists (select 1 from scope_stewards st where st.person_id = p.id)) as privileged
-       from persons p join users u on u.person_id = p.id where p.person_handle = $1`,
-    [handle],
-  );
-  return rows[0]?.privileged ?? false;
-}
-
 /** The live row of this session, read inside the lock: a revoked, expired or limited session has none. */
-async function liveSession(tx: Pick<PoolClient, "query">, id: string, now: Date): Promise<{ createdAt: Date; secondFactorAt: Date | null } | null> {
+async function liveSession(tx: Pick<PoolClient, "query">, id: string, now: Date, kind: "full" | "recovery"): Promise<{ createdAt: Date; secondFactorAt: Date | null } | null> {
   const { rows } = await tx.query<{ created_at: Date; second_factor_at: Date | null }>(
     `select created_at, second_factor_at from page_sessions
-      where id = $1 and revoked_at is null and session_kind = 'full' and created_at > $2 and (expires_at is null or expires_at > $3)`,
-    [id, new Date(now.getTime() - SESSION_LIFETIME_MS), now],
+      where id = $1 and revoked_at is null and session_kind = $4 and created_at > $2 and (expires_at is null or expires_at > $3)`,
+    [id, new Date(now.getTime() - SESSION_LIFETIME_MS), now, kind],
   );
   const r = rows[0];
   return r ? { createdAt: r.created_at, secondFactorAt: r.second_factor_at } : null;
@@ -85,8 +79,10 @@ async function liveSession(tx: Pick<PoolClient, "query">, id: string, now: Date)
 
 /** REQ-SEC-076 item 2, from the session row and the record, both read under the lock. Throws `Refused`. */
 async function requireGate(tx: Pick<PoolClient, "query">, session: PageSession, record: PersonRecord, now: Date): Promise<void> {
-  const row = await liveSession(tx, session.id, now);
+  const row = await liveSession(tx, session.id, now, session.kind);
   if (!row) throw new Refused("session_gone");
+  // A recovery session binds and removes factors without a window or a first-binding rule, for as long as it lives (REQ-SEC-077 item 4).
+  if (session.kind === "recovery") return;
   if (!hasFactors(record)) {
     const age = now.getTime() - row.createdAt.getTime();
     if (age < 0 || age > FIRST_BINDING_WINDOW_MS) throw new Refused("first_window");
@@ -101,7 +97,7 @@ async function requireGate(tx: Pick<PoolClient, "query">, session: PageSession, 
  * work (a passkey options request). It decides nothing; the action decides again under the lock.
  */
 export function preCheck(session: PageSession, record: PersonRecord | null, now: Date): Why | null {
-  if (session.kind !== "full") return "session_gone";
+  if (session.kind === "recovery") return null;
   if (record === null || !hasFactors(record)) {
     const age = now.getTime() - session.createdAt.getTime();
     return age < 0 || age > FIRST_BINDING_WINDOW_MS ? "first_window" : null;
@@ -109,9 +105,6 @@ export function preCheck(session: PageSession, record: PersonRecord | null, now:
   const age = session.secondFactorAt ? now.getTime() - session.secondFactorAt.getTime() : null;
   return age === null || age < 0 || age > FRESH_WINDOW_MS ? "not_fresh" : null;
 }
-
-/** True when the account is an admin or a steward of any scope (the first binding of such an account is announced to every admin; sign-in prompts it, REQ-SEC-017 item 3). */
-export const isPrivilegedAccount = isPrivileged;
 
 /** A TOTP activation or removal makes the guard row's TOTP state fresh: not disabled, no last accepted step (Cass PI7). Lock order: after the record row. */
 async function resetTotpGuard(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<void> {
@@ -123,7 +116,7 @@ async function resetTotpGuard(tx: Pick<PoolClient, "query">, handle: PersonHandl
 /** Who is told of a binding: the holder, and every admin when the first binding is by an admin or a steward (REQ-SEC-076 item 5). */
 async function announceBinding(tx: PoolClient, handle: PersonHandle, first: boolean, now: Date): Promise<void> {
   await notify(tx, { recipients: [handle], subject: handle, kind: "factor_bound", actorRole: "holder", at: now });
-  if (first && (await isPrivileged(tx, handle))) {
+  if (first && (await isPrivilegedAccount(tx, handle))) {
     await notify(tx, { recipients: await adminHandles(tx), subject: handle, kind: "first_factor_privileged", actorRole: "holder", at: now });
   }
 }
@@ -180,9 +173,11 @@ export async function confirmTotp(d: EnrolDeps, session: PageSession, code: stri
     const first = !hasFactors(record);
     const replaced = record.totp;
     const ref = newFactorRef();
-    record.totp = { secret: pending.secret, ref };
+    const holdEndsAt = holdEndForNewFactor(record, now, d.holdMs);
+    record.totp = { secret: pending.secret, ref, ...(holdEndsAt ? { holdEndsAt } : {}) };
     record.pendingTotp = null;
-    const set = first ? newRecoverySet(handle) : null;
+    // A recovery session already shows the new set that the recovery issued; a first binding there does not issue another.
+    const set = first && session.kind === "full" ? newRecoverySet(handle) : null;
     if (set) record.recoveryHashes = set.hashes;
     // Lock order: the guard row after the record row, then the sessions, then the notices.
     await resetTotpGuard(tx, handle);
@@ -221,8 +216,18 @@ export async function bindPasskey(d: EnrolDeps, session: PageSession, reg: Regis
     if (record.passkeys.some((p) => p.credentialId === reg.credentialId)) throw new Refused("duplicate");
     const first = !hasFactors(record);
     const ref = newFactorRef();
-    record.passkeys.push({ ref, credentialId: reg.credentialId, publicKey: reg.publicKey, alg: reg.alg, backupEligible: reg.backupEligible, name: passkeyName(name), addedAt: now.toISOString() });
-    const set = first ? newRecoverySet(handle) : null;
+    const holdEndsAt = holdEndForNewFactor(record, now, d.holdMs);
+    record.passkeys.push({
+      ref,
+      credentialId: reg.credentialId,
+      publicKey: reg.publicKey,
+      alg: reg.alg,
+      backupEligible: reg.backupEligible,
+      name: passkeyName(name),
+      addedAt: now.toISOString(),
+      ...(holdEndsAt ? { holdEndsAt } : {}),
+    });
+    const set = first && session.kind === "full" ? newRecoverySet(handle) : null;
     if (set) record.recoveryHashes = set.hashes;
     // Lock order: the guard row (not touched by a passkey), the sessions (none revoked on a binding), the passkey state row, then the notices.
     await tx.query("insert into passkey_state (credential_ref, person_handle, sign_count) values ($1, $2, $3) on conflict do nothing", [ref, handle, reg.counter]);
@@ -299,6 +304,7 @@ export async function issueRecoveryCodes(d: EnrolDeps, session: PageSession): Pr
   const handle = session.handle;
   return run(d, session, async (record, tx, now) => {
     await requireGate(tx, session, record, now);
+    if (session.kind === "recovery") throw new Refused("session_gone"); // the recovery session shows the set its recovery issued, and asks for no other
     if (!hasFactors(record)) throw new Refused("no_factor");
     const set = newRecoverySet(handle);
     record.recoveryHashes = set.hashes;

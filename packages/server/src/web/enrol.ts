@@ -51,12 +51,28 @@ const REFUSALS: Partial<Record<Why, string>> = {
 };
 const refusalText = (why: Why): string => REFUSALS[why] ?? "Nothing was changed.";
 
+/** Where a set of factor routes is mounted: the account's own page, or the limited recovery session's page (Task 13, `web/recover.ts`). */
+export interface FactorMount {
+  /** `/account/factors` or `/recover`. */
+  base: string;
+  session: "page" | "recovery";
+  /** The one session getter this mount uses: the full-session getter for the account page; the recovery getter, in `web/recover.ts`, for the recovery page. */
+  getSession: (req: FastifyRequest) => Promise<PageSession | null>;
+}
+
 export function registerEnrol(app: FastifyInstance, deps: EnrolPageDeps): void {
-  const { sessions, accounts, cfg } = deps;
+  const getSession = (req: FastifyRequest): Promise<PageSession | null> => deps.sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+  mountFactorRoutes(app, deps, { base: FACTORS, session: "page", getSession });
+}
+
+export function mountFactorRoutes(app: FastifyInstance, deps: EnrolPageDeps, m: FactorMount): void {
+  const { accounts, cfg } = deps;
+  const base = m.base;
+  const recovery = m.session === "recovery";
   const hash = deps.hash ?? hashPassword;
-  const sessionOf = (req: FastifyRequest): Promise<PageSession | null> => sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+  const sessionOf = m.getSession;
   const toSignin = (req: FastifyRequest, reply: FastifyReply): FastifyReply => reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
-  const toStepup = (reply: FastifyReply): FastifyReply => reply.code(303).header("location", `/stepup?return_to=${encodeURIComponent(FACTORS)}`).send();
+  const toStepup = (reply: FastifyReply): FastifyReply => reply.code(303).header("location", `/stepup?return_to=${encodeURIComponent(base)}`).send();
 
   /** A refusal of an action: a step-up, an error page, or the factors page with a message. Nothing was changed in any of them. */
   async function refused(reply: FastifyReply, session: PageSession, why: Why): Promise<FastifyReply> {
@@ -82,7 +98,7 @@ export function registerEnrol(app: FastifyInstance, deps: EnrolPageDeps): void {
     const count = record ? (record.totp !== null ? 1 : 0) + record.passkeys.length : 0;
     const needsPassword = count === 1 && !session.passwordLongEnough;
     const removeForm = (ref: string): Html =>
-      html`<form method="post" action="${`${FACTORS}/${encodeURIComponent(ref)}/remove`}">
+      html`<form method="post" action="${`${base}/${encodeURIComponent(ref)}/remove`}">
 <input type="hidden" name="csrf" value="${csrf}">
 ${needsPassword ? html`<label>New password, at least 15 characters (needed because this is your last second factor) <input type="password" name="new_password" autocomplete="new-password" required></label>\n` : ""}<button type="submit">Remove</button>
 </form>`;
@@ -91,25 +107,25 @@ ${needsPassword ? html`<label>New password, at least 15 characters (needed becau
     for (const p of record?.passkeys ?? []) rows.push(html`<li>Passkey: ${show(p.name)} ${removeForm(p.ref)}</li>`);
     const note = markerNote(markers);
     const unused = record?.recoveryHashes.length ?? 0;
-    const body = html`<h1>Your second factors</h1>
-${opts.prompt ? html`<p class="notice" role="note">Your account can approve or administer, and it has no second factor yet. Add one now.${opts.returnTo ? html` <a href="${opts.returnTo}">Skip for now</a>` : ""}</p>\n` : ""}${opts.message ? html`<p class="error" role="alert">${opts.message}</p>\n` : ""}${note}${rows.length === 0 ? html`<p>No second factor is added.</p>` : html`<ul>\n${rows}\n</ul>`}
+    const body = html`<h1>${recovery ? "Recover your account" : "Your second factors"}</h1>
+${recovery ? html`<p class="notice" role="note">You signed in with a recovery code. Remove a factor you lost and add a new one. This page ends 10 minutes after you signed in, and it unlocks nothing else.</p>\n` : ""}${opts.prompt ? html`<p class="notice" role="note">Your account can approve or administer, and it has no second factor yet. Add one now.${opts.returnTo ? html` <a href="${opts.returnTo}">Skip for now</a>` : ""}</p>\n` : ""}${opts.message ? html`<p class="error" role="alert">${opts.message}</p>\n` : ""}${note}${rows.length === 0 ? html`<p>No second factor is added.</p>` : html`<ul>\n${rows}\n</ul>`}
 <p class="muted">${unused > 0 ? `${unused} recovery codes unused.` : "No recovery codes."}</p>
 <h2>Add an authenticator app</h2>
-<form method="post" action="${FACTORS}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Add an authenticator app</button></form>
+<form method="post" action="${base}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Add an authenticator app</button></form>
 <h2>Add a passkey</h2>
 <p><label>Name <input type="text" name="passkey_name" maxlength="64" autocomplete="off"></label>
 <input type="hidden" name="csrf" value="${csrf}">
 <button type="button" data-register hidden>Add a passkey</button></p>
 <p class="error" id="register-status" role="alert"></p>
 <pre id="register-codes" hidden></pre>
-${bound ? html`<h2>Recovery codes</h2>
+${bound && !recovery ? html`<h2>Recovery codes</h2>
 <form method="post" action="/account/recovery-codes"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Make a new set of recovery codes</button></form>
 <p class="muted">A new set ends the earlier one at once.</p>` : ""}
-<p><a href="/">Back</a></p>`;
+${recovery ? html`<form method="post" action="/recover/end"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Finish and sign out</button></form>` : html`<p><a href="/">Back</a></p>`}`;
     return sendHtml(reply, opts.status ?? 200, page("Second factors", body, { registerScript: true }));
   }
 
-  humanRoute(app, { method: "GET", path: FACTORS, session: "page" }, async (req, reply) => {
+  humanRoute(app, { method: "GET", path: base, session: m.session }, async (req, reply) => {
     const session = await sessionOf(req);
     if (!session) return toSignin(req, reply);
     const q = req.query as Record<string, unknown>;
@@ -122,13 +138,13 @@ ${bound ? html`<h2>Recovery codes</h2>
   const accountName = async (session: PageSession): Promise<string | null> =>
     (await deps.pool.query<{ username: string }>("select u.username from users u join persons p on p.id = u.person_id where p.person_handle = $1", [session.handle])).rows[0]?.username ?? null;
 
-  const codeForm = (csrf: string): Html => html`<form method="post" action="${FACTORS}/totp/confirm" autocomplete="off">
+  const codeForm = (csrf: string): Html => html`<form method="post" action="${base}/totp/confirm" autocomplete="off">
 <input type="hidden" name="csrf" value="${csrf}">
 <label>Code from the app <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required autofocus></label>
 <button type="submit">Confirm</button>
 </form>`;
 
-  humanRoute(app, { method: "POST", path: `${FACTORS}/totp/start`, session: "page" }, async (req, reply) => {
+  humanRoute(app, { method: "POST", path: `${base}/totp/start`, session: m.session }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
     const session = await sessionOf(req);
     if (!session) return forbiddenPage(reply);
@@ -164,12 +180,12 @@ ${codeForm(issueCsrf(reply))}
         html`<h1>${title}</h1>
 ${lead}<p>Save these recovery codes now. They are shown only once and each one works once.</p>
 <pre class="content">${codes.join("\n")}</pre>
-<p><a href="${FACTORS}">Continue</a></p>`,
+<p><a href="${base}">Continue</a></p>`,
       ),
     );
   }
 
-  humanRoute(app, { method: "POST", path: `${FACTORS}/totp/confirm`, session: "page" }, async (req, reply) => {
+  humanRoute(app, { method: "POST", path: `${base}/totp/confirm`, session: m.session }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
     const session = await sessionOf(req);
     if (!session) return forbiddenPage(reply);
@@ -189,19 +205,19 @@ ${lead}<p>Save these recovery codes now. They are shown only once and each one w
           html`<h1>Add an authenticator app</h1>
 <p class="error" role="alert">${refusalText(out.why)}</p>
 ${out.why === "wrong_code" ? codeForm(csrf) : ""}
-<form method="post" action="${FACTORS}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Start again</button></form>
-<p><a href="${FACTORS}">Back</a></p>`,
+<form method="post" action="${base}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Start again</button></form>
+<p><a href="${base}">Back</a></p>`,
         ),
       );
     }
     const lead = html`<p class="notice" role="status">Your authenticator app is added.</p>\n`;
     if (out.value.recoveryCodes) return codesPage(reply, "Authenticator app added", out.value.recoveryCodes, lead);
-    return sendHtml(reply, 200, page("Authenticator app added", html`<h1>Authenticator app added</h1>\n${lead}<p><a href="${FACTORS}">Continue</a></p>`));
+    return sendHtml(reply, 200, page("Authenticator app added", html`<h1>Authenticator app added</h1>\n${lead}<p><a href="${base}">Continue</a></p>`));
   });
 
   // ---- Removal and new recovery codes ---------------------------------------------------------------------------------------------------------
 
-  humanRoute(app, { method: "POST", path: `${FACTORS}/:ref/remove`, session: "page" }, async (req, reply) => {
+  humanRoute(app, { method: "POST", path: `${base}/:ref/remove`, session: m.session }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
     const session = await sessionOf(req);
     if (!session) return forbiddenPage(reply);
@@ -217,10 +233,12 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
     const out = await removeFactor(deps.enrol, session, { factor, ...(newPasswordHash ? { newPasswordHash } : {}) });
     if (out.kind === "unavailable") return unavailablePage(reply);
     if (out.kind === "refused") return refused(reply, session, out.why);
-    return reply.code(303).header("location", FACTORS).send();
+    return reply.code(303).header("location", base).send();
   });
 
-  humanRoute(app, { method: "POST", path: "/account/recovery-codes", session: "page" }, async (req, reply) => {
+  // A new set of recovery codes is asked for in a full session only: a recovery session shows the set its recovery issued and asks for no other.
+  if (recovery) return;
+  humanRoute(app, { method: "POST", path: "/account/recovery-codes", session: m.session }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
     const session = await sessionOf(req);
     if (!session) return forbiddenPage(reply);

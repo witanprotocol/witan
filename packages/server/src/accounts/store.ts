@@ -28,7 +28,7 @@ import type { IntegrityReason } from "../items/sealing.js";
 import { personKeyFor, unwrapPersonKey } from "../items/sealing.js";
 import type { KeyringStore } from "../keyring/store.js";
 import { withAuditRetries, type AuditEntry } from "../audit/index.js";
-import type { Audit, AppendedHead } from "../audit/append.js";
+import type { Audit, AppendedHead } from "../audit/index.js";
 import { emptyRecord, encodeRecord, parseRecord, type PersonRecord } from "./record.js";
 
 export type OpenOutcome = { kind: "ok"; record: PersonRecord } | { kind: "none" } | { kind: "unavailable" } | { kind: "unreadable" };

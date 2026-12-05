@@ -11,7 +11,7 @@
 // scope and committed before the first byte (Kai PI12); no tool returns it to the source steward (REQ-AUTHZ-002). The target's name is shown here, also to a
 // steward who is not its member, because the decision means nothing without it (REQ-SEC-037; it is shown to no tool).
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { Audit } from "../audit/append.js";
+import type { Audit } from "../audit/index.js";
 import { requireFresh } from "../accounts/fresh.js";
 import type { Guard } from "../accounts/guard.js";
 import type { AccountRecordStore } from "../accounts/store.js";

@@ -84,8 +84,14 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
       typeof inner === "object" && inner !== null && b64(inner["clientDataJSON"], 8192) && b64(inner["attestationObject"], 16384);
   };
 
+  /** A passkey is registered from a full page session or from the limited recovery session (REQ-SEC-077 item 4): this purpose is the one place that reads both. */
+  const registrar = async (req: FastifyRequest) => {
+    const cookie = req.cookies[SESSION_COOKIE] ?? "";
+    return (await sessions.getPageSession(cookie)) ?? (await sessions.getRecoverySession(cookie));
+  };
+
   async function registerOptions(req: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
-    const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+    const session = await registrar(req);
     if (!session || !deps.enrol) return failed(reply);
     const rec = await accounts.openRecord(session.handle);
     if (rec.kind === "unavailable" || rec.kind === "unreadable") return json(reply, 503, { error: "unavailable" });
@@ -100,7 +106,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
   }
 
   async function registerVerify(req: FastifyRequest, reply: FastifyReply, body: Record<string, unknown>): Promise<FastifyReply> {
-    const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+    const session = await registrar(req);
     if (!session || !deps.enrol) return failed(reply);
     const response = body["response"];
     if (!registrationShapeOk(response)) return json(reply, 400, { error: "bad_request" });
@@ -112,7 +118,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     const out = await bindPasskey(deps.enrol, session, reg, typeof body["name"] === "string" ? body["name"] : "");
     if (out.kind === "unavailable") return json(reply, 503, { error: "unavailable" });
     if (out.kind === "refused") return json(reply, 409, { error: out.why === "duplicate" ? "duplicate" : "stale" });
-    return json(reply, 200, { ok: true, next: "/account/factors", ...(out.value.recoveryCodes ? { recoveryCodes: out.value.recoveryCodes } : {}) });
+    return json(reply, 200, { ok: true, next: session.kind === "recovery" ? "/recover" : "/account/factors", ...(out.value.recoveryCodes ? { recoveryCodes: out.value.recoveryCodes } : {}) });
   }
 
   app.post("/webauthn/options", async (req, reply) => {
@@ -155,10 +161,14 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
       source: sourceOf(req),
       credentialId: response.id,
       verify: (entry, stored) => verifyAssertion(rp, response, challenge, entry, stored),
-      onSuccess: async (tx) => {
-        if (who.purpose === "stepup") return (await openWindow(tx, who.owner.id, now)) ? { next: safeReturnTo(body["return_to"], cfg.publicBaseUrl) } : null;
+      onSuccess: async (tx, v) => {
+        // A held passkey (bound after a recovery, REQ-SEC-077 item 4) verifies but leaves the freshness window closed; at step-up the page then says until when.
+        if (who.purpose === "stepup") {
+          if (v.heldUntil) return { next: `/stepup/held?until=${encodeURIComponent(v.heldUntil.toISOString())}` };
+          return (await openWindow(tx, who.owner.id, now)) ? { next: safeReturnTo(body["return_to"], cfg.publicBaseUrl) } : null;
+        }
         if (!(await attempts.consume(tx, who.owner.id))) return null;
-        const session = await sessions.createPageSession(who.handle, { secondFactorAt: now, factorKind: "passkey", passwordLongEnough: who.attemptPasswordLong === true }, tx);
+        const session = await sessions.createPageSession(who.handle, { ...(v.heldUntil ? {} : { secondFactorAt: now }), factorKind: "passkey", passwordLongEnough: who.attemptPasswordLong === true }, tx);
         return { session, next: who.attemptReturnTo ?? "/" };
       },
     });

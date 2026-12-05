@@ -3,6 +3,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { bindPasskey, confirmTotp, issueRecoveryCodes, removeFactor, startTotp } from "../src/accounts/enrol.js";
+import { recoverSignin } from "../src/accounts/recover.js";
+import { newRecoverySet } from "../src/accounts/recovery.js";
 import { AccountRecordStore } from "../src/accounts/store.js";
 import { rlsSettingsOf } from "../src/authz/context.js";
 import { LOCK_ORDER, lockRank } from "../src/db/lock-order.js";
@@ -174,5 +176,24 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     // The replacing confirm and the removal took the guard row, the sessions and the notices, in that order.
     const widest = runs.reduce((a, b) => (b.length > a.length ? b : a));
     expect(widest.filter((x) => ["account_guard", "page_sessions", "passkey_state"].includes(x)).length).toBeGreaterThanOrEqual(2);
+  });
+  it("Task 13: a recovery code at sign-in, wrong and right, locks persons, the record, the guard row, the sessions, then the notices, as one change", async () => {
+    const t = traced(w.k.db.app);
+    const store = new AccountRecordStore({ pool: t.pool, keys: w.k.keys, ring: w.ring, clock: w.clock, report: makeIntegrityReporter({ pool: w.k.db.app, ring: w.ring, clock: w.clock }) });
+    const deps = { store, guard: w.guard, sessions: w.sessions, audit: w.audit.audit, clock: w.clock };
+    const h = await w.mkUser(uniq("rv"));
+    await w.bindTotp(h);
+    const set = newRecoverySet(h);
+    await w.store.changeRecord(h, (r) => void (r.recoveryHashes = set.hashes));
+    await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true }); // another session to revoke
+    expect((await recoverSignin(deps, h, "ABCD-EFGH-JKMN-PQRS", { passwordLongEnough: true })).kind).toBe("wrong");
+    expect((await recoverSignin(deps, h, set.codes[0] as string, { passwordLongEnough: true })).kind).toBe("ok");
+    const runs = t.trace.transactions.map((x) => firstLocks(x)).filter((l) => l[0] === "persons");
+    expect(runs).toHaveLength(2);
+    for (const locks of runs) {
+      expect(locks.slice(0, 3)).toEqual(["persons", "account_records", "account_guard"]);
+      expect(outOfOrder(locks)).toEqual([]);
+    }
+    expect(runs[1]).toContain("page_sessions");
   });
 });

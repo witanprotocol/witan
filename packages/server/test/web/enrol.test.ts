@@ -124,6 +124,18 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       expect((await rec(h))?.pendingTotp ?? null).toBeNull();
     });
 
+    it("a secret in the request is ignored: the server makes its own and never uses one it was given (TC-AUTH-038 c)", async () => {
+      const { h, b } = await fresh();
+      const mine = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+      const res = await b.req("POST", `${FACTORS}/totp/start`, { secret: mine, otpauth: `otpauth://totp/x?secret=${mine}`, totp_secret: mine });
+      expect(res.statusCode).toBe(200);
+      expect(secretOf(res.body).equals(fromBase32(mine))).toBe(false);
+      expect(res.body).not.toContain(mine);
+      const pending = (await rec(h))?.pendingTotp?.secret ?? "";
+      expect(pending).not.toBe("");
+      expect(Buffer.from(pending, "base64url").equals(fromBase32(mine))).toBe(false);
+    });
+
     it("a session acts only on its own account: another person's record is untouched", async () => {
       const a = await fresh();
       const other = await fresh();

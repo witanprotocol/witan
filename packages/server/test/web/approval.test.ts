@@ -3,6 +3,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { newPersonHandle } from "../../src/directory/builtin.js";
+import type { PersonHandle } from "../../src/directory/types.js";
 import type { Browser } from "../helpers/factors.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 
@@ -384,6 +385,22 @@ describe("the approval page", () => {
       } finally {
         await pool().query("update users set username = 'alice' where username = $1", [canary]);
       }
+    });
+  });
+
+  describe("the recovery session (BP-26 Task 13, REQ-SEC-077 item 4)", () => {
+    it("reaches neither the approval page nor the declassification page, and a confirm with its cookie changes nothing (TC-AUTH-043 allow-list)", async () => {
+      const id = await a.proposal();
+      const rs = await a.sessions.createPageSession(a.e.w.carol as PersonHandle, { kind: "recovery", expiresAt: new Date(a.e.k.clock.now().getTime() + 10 * 60_000) });
+      const cookie = `__Host-witan_session=${rs.cookie}`;
+      for (const url of ["/approvals", `/approvals/${id}`, "/declassifications", "/declassifications/00000000-0000-4000-8000-000000000000", "/notices", "/stepup"]) {
+        const res = await a.app.inject({ method: "GET", url, headers: { cookie } });
+        expect([302, 403, 404], `GET ${url} answered ${res.statusCode}`).toContain(res.statusCode);
+      }
+      const post = await a.app.inject({ method: "POST", url: `/approvals/${id}/confirm`, headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, payload: "" });
+      expect(post.statusCode).toBe(403);
+      expect(await pending(id)).toBe(true);
+      expect(await logged(a.e.w.carol, id)).toEqual([]);
     });
   });
 });
