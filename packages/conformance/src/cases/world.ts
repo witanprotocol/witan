@@ -71,6 +71,28 @@ export class World {
     return c;
   }
 
+  private bound: Promise<void> | undefined;
+
+  /**
+   * The stewards bind an authenticator app through the real enrolment pages, as a person would; the harness keeps the secrets (plan Task 17, Kai PI18). Only the
+   * approval cases need it, and they run last: a clock that goes back after a code was used (several 2a cases move it) leaves every later code refused, because
+   * the server accepts each step once.
+   */
+  bindStewards(): Promise<void> {
+    this.bound ??= (async () => {
+      await this.ensure();
+      for (const u of ["carol", "frank", "dave"]) if (this.directory.users.some((x) => x.username === u)) await this.adapter.enrolTotp(u);
+    })();
+    return this.bound;
+  }
+
+  /** Takes the authenticators off again, so the cases after the approval cases sign in with a password as before (the clock may move back there). */
+  async unbindStewards(): Promise<void> {
+    for (const u of ["carol", "frank", "dave"]) if (this.directory.users.some((x) => x.username === u)) await this.adapter.removeTotp(u);
+    this.bound = undefined;
+    this.forget();
+  }
+
   /** Builds the base fixture once. Order matters: PA, PB and PF are written before any read in their context (observed sources empty). */
   ensure(): Promise<void> {
     this.ready ??= this.build();

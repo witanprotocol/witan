@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { execFile, spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -215,6 +215,16 @@ export interface ServerAdapter {
   signIn(user: string, client: TestClient, overrides?: Record<string, string | null>): Promise<Tokens>;
   signInKeepingSession(user: string, client: TestClient): Promise<{ tokens: Tokens; cookie: string }>;
   login(user: string): Promise<string>;
+  /** Binds an authenticator app for `user` through the real enrolment pages and returns the recovery codes the page showed (BP-26 slice 2b). */
+  enrolTotp(user: string): Promise<string[]>;
+  /** Removes the authenticator app again through the factors page. */
+  removeTotp(user: string): Promise<void>;
+  /** The next TOTP code for `user`, for a step the server has not seen from this harness; moves the seam clock a step when the current one was used. */
+  totpCode(user: string): Promise<string>;
+  /** The server's clock as the harness knows it: the real time plus every jump `setClock` made. */
+  serverNow(): Date;
+  /** A person signed in at the server's own pages, with the cookie jar and CSRF handling of a browser. */
+  pageClient(user: string): Promise<PageClient>;
   signOut(cookie: string): Promise<Response>;
   authorize(
     cookie: string,
@@ -356,6 +366,84 @@ export interface ServerAdapter {
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
 
 /** Minimal cookie jar: name to value, enough for the server's own pages. */
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+function fromBase32(text: string): Buffer {
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (const ch of text.replace(/=+$/, "").toUpperCase()) {
+    const i = B32.indexOf(ch);
+    if (i < 0) throw new Error("not base32");
+    value = (value << 5) | i;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+/** RFC 6238, SHA-1, 6 digits, 30 seconds: the code for the step that holds `atMs`. */
+export function totpAt(secret: Buffer, atMs: number): string {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(atMs / 30_000)));
+  const h = createHmac("sha1", secret).update(counter).digest();
+  const o = (h[19] as number) & 0xf;
+  const bin = (((h[o] as number) & 0x7f) << 24) | (((h[o + 1] as number) & 0xff) << 16) | (((h[o + 2] as number) & 0xff) << 8) | ((h[o + 3] as number) & 0xff);
+  return String(bin % 1_000_000).padStart(6, "0");
+}
+
+export interface PageResponse {
+  status: number;
+  body: string;
+  location: string | null;
+}
+const escapeRe = (t: string): string => t.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+
+/**
+ * A person at the server's own pages: one cookie jar for the whole visit, and the CSRF pair of the last page read. `submit` posts the form of a page
+ * the way a browser does (every hidden field of that form, plus what the person typed). Nothing here knows more than a browser would.
+ */
+export class PageClient {
+  constructor(
+    readonly user: string,
+    private readonly jar: Jar,
+    private readonly send: (path: string, init: RequestInit & { jar?: Jar }) => Promise<Response>,
+    private readonly nextCode: () => Promise<string>,
+  ) {}
+  /** The cookie header of this visit (a case may start another client from it). */
+  cookie(): string {
+    return this.jar.header();
+  }
+  private async read(res: Response): Promise<PageResponse> {
+    return { status: res.status, body: await res.text(), location: res.headers.get("location") };
+  }
+  async get(path: string): Promise<PageResponse> {
+    return this.read(await this.send(path, { jar: this.jar }));
+  }
+  /** Whether the page has a form that posts to `action`. */
+  static hasForm(page: PageResponse, action: string): boolean {
+    return new RegExp(`<form[^>]*action="${escapeRe(action)}"`).test(page.body);
+  }
+  /** Posts the form of `page` that goes to `action`: its hidden fields, then `fields`. Throws when the page has no such form (a person could not click it). */
+  async submit(page: PageResponse, action: string, fields: Record<string, string> = {}): Promise<PageResponse> {
+    const m = new RegExp(`<form[^>]*action="${escapeRe(action)}"[^>]*>([\\s\\S]*?)</form>`).exec(page.body);
+    if (!m) throw new Error(`the page has no form for ${action}`);
+    const inputs: Record<string, string> = {};
+    for (const h of (m[1] as string).matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)) inputs[h[1] as string] = h[2] as string;
+    return this.read(await this.send(action, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, jar: this.jar, body: new URLSearchParams({ ...inputs, ...fields }) }));
+  }
+  /** Gets `path`, then posts its form for `action` (a click on the page's button). */
+  async click(path: string, action: string, fields: Record<string, string> = {}): Promise<PageResponse> {
+    return this.submit(await this.get(path), action, fields);
+  }
+  /** Answers the step-up page with a fresh code and returns where it sends the person back to. */
+  async stepUp(returnTo: string): Promise<PageResponse> {
+    const page = await this.get(`/stepup?return_to=${encodeURIComponent(returnTo)}`);
+    return this.submit(page, "/stepup", { code: await this.nextCode() });
+  }
+}
+
 class Jar {
   private readonly m = new Map<string, string>();
   static from(header: string): Jar {
@@ -387,6 +475,9 @@ const hidden = (html: string): Record<string, string> => {
 };
 
 export class HttpAdapter implements ServerAdapter {
+  /** Authenticator secrets of the people this harness bound a factor for, with the last step it used (the server accepts a step once). */
+  private readonly factors = new Map<string, { secret: Buffer; lastStep: number; recovery: string[] }>();
+  private clockOffsetMs = 0;
   constructor(
     readonly baseUrl: URL,
     private readonly passwords: Map<string, string> = new Map(),
@@ -480,6 +571,59 @@ export class HttpAdapter implements ServerAdapter {
       body: JSON.stringify({ at: at.toISOString() }),
     });
     if (res.status !== 204) throw new Error(`clock failed: ${res.status}`);
+    this.clockOffsetMs = at.getTime() - Date.now();
+  }
+
+  serverNow(): Date {
+    return new Date(Date.now() + this.clockOffsetMs);
+  }
+
+  async totpCode(user: string): Promise<string> {
+    const f = this.factors.get(user);
+    if (!f) throw new Error(`no authenticator bound for ${user}`);
+    let step = Math.floor(this.serverNow().getTime() / 30_000);
+    if (step <= f.lastStep) {
+      // The server accepts each step once: let the next one begin (Kai PN14).
+      await this.setClock(new Date((f.lastStep + 1) * 30_000 + 1_000));
+      step = f.lastStep + 1;
+    }
+    f.lastStep = step;
+    return totpAt(f.secret, step * 30_000);
+  }
+
+  async enrolTotp(user: string): Promise<string[]> {
+    const jar = Jar.from(await this.login(user));
+    const csrf = hidden(await (await this.send("/account/factors", { jar })).text())["csrf"] ?? "";
+    const start = await this.send("/account/factors/totp/start", { method: "POST", headers: FORM, jar, body: new URLSearchParams({ csrf }) });
+    const startPage = await start.text();
+    const secret = /secret=([A-Z2-7]+)/.exec(startPage)?.[1];
+    if (start.status !== 200 || !secret) throw new Error(`could not start an authenticator for ${user}: ${start.status} ${start.headers.get("location") ?? ""} ${startPage.replace(/\s+/g, " ").slice(0, 200)}`);
+    const entry = { secret: fromBase32(secret), lastStep: 0, recovery: [] as string[] };
+    this.factors.set(user, entry);
+    const confirm = await this.send("/account/factors/totp/confirm", { method: "POST", headers: FORM, jar, body: new URLSearchParams({ ...hidden(startPage), code: await this.totpCode(user) }) });
+    const text = await confirm.text();
+    if (confirm.status !== 200) {
+      this.factors.delete(user);
+      throw new Error(`could not confirm the authenticator for ${user}: ${confirm.status}`);
+    }
+    entry.recovery = (/<pre class="content">([\s\S]*?)<\/pre>/.exec(text)?.[1] ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+    return entry.recovery;
+  }
+
+  /** Removes the authenticator app through the factors page, as a person would, so the account is as it was before `enrolTotp`. */
+  async removeTotp(user: string): Promise<void> {
+    const jar = Jar.from(await this.login(user));
+    const page = await (await this.send("/account/factors", { jar })).text();
+    const ref = /action="\/account\/factors\/([A-Za-z0-9_-]+)\/remove"/.exec(page)?.[1];
+    if (!ref) throw new Error(`no factor to remove for ${user}`);
+    const res = await this.send(`/account/factors/${ref}/remove`, { method: "POST", headers: FORM, jar, body: new URLSearchParams(hidden(page)) });
+    if (res.status !== 303) throw new Error(`could not remove the authenticator of ${user}: ${res.status}`);
+    this.factors.delete(user);
+  }
+
+  async pageClient(user: string): Promise<PageClient> {
+    const jar = Jar.from(await this.login(user));
+    return new PageClient(user, jar, (path, init) => this.send(path, init), () => this.totpCode(user));
   }
 
   async request(path: string, init: RequestInit = {}): Promise<Response> {
@@ -499,6 +643,14 @@ export class HttpAdapter implements ServerAdapter {
       body: new URLSearchParams({ ...hidden(await page.text()), username: user, password }),
     });
     if (login.status >= 400) throw new Error(`sign-in failed: ${login.status}`);
+    const next = await login.text();
+    if (next.includes('action="/signin/code"')) {
+      // An account with a factor is asked for a code after the password (REQ-SEC-073).
+      const code = await this.send("/signin/code", { method: "POST", headers: FORM, jar, body: new URLSearchParams({ ...hidden(next), code: await this.totpCode(user) }) });
+      if (code.status >= 400) throw new Error(`second step of the sign-in failed: ${code.status}`);
+    }
+    // A notice (a factor bound or removed) is shown once before the flow goes on (Task 4): the person looks at it, so authorize is not interrupted.
+    await this.send("/notices", { jar });
     return jar.header();
   }
 

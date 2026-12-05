@@ -313,9 +313,6 @@ export function leakCases(w: World): void {
     notBuilt("TC-LEAK-025 admin page", "scope creation on the admin page is not built (slice 3); the case creates the scopes through the seam");
     notBuilt("TC-LEAK-026", "version numbers over supersede, approve and delete are not built (slice 2b)");
 
-    notBuilt("TC-LEAK-030", "declassification, list pending and the approval page are not built (slice 2b)");
-    notBuilt("TC-LEAK-031", "declassification and the approval page are not built (slice 2b)");
-    notBuilt("TC-LEAK-032", "declassification is not built (slice 2b)");
     notBuilt("TC-LEAK-033", "declassification is not built (slice 2b)");
     notBuilt("TC-LEAK-034", "declassification and the approval queues are not built (slice 2b)");
     notBuilt("TC-LEAK-035", "declassification and brain_propose are not built (slice 2b)");
@@ -437,15 +434,15 @@ export function leakCases(w: World): void {
     });
 
     notBuilt("TC-LEAK-070", "declassification and deleting a source are not built (slice 2b)");
-    notBuilt("TC-LEAK-071", "brain_propose, brain_withdraw and declassification are not built (slice 2b)");
+    notBuilt("TC-LEAK-071 second run (withdraw)", "brain_withdraw is not built (a later slice); runs (a) to (c) and the third run (reject) are built in cases/approval.ts");
     notBuilt("TC-LEAK-072", "declassification and the approval page are not built (slice 2b)");
     notBuilt("TC-LEAK-073", "history events, restore and declassification are not built (slices 2b and 5)");
 
     it("TC-LEAK-074 search returns published versions and own drafts only (steward search)", async () => {
-      // REQ-AUTHZ-020; REQ-RET-003; REQ-WRT-004. In 2a a steward has no read of pending versions (#128).
+      // REQ-AUTHZ-020; REQ-RET-003; REQ-WRT-004. The steward reads PF (brain_get, brain_list_pending), so a result may cite it; the search must not return it.
       const s = await search(w, "carol", "claude", canaryBody("PF"));
       expect(resultIds(s)).not.toContain(w.id("PF"));
-      expectNoCanary([s.text], ["PF"], [w.id("PF")]);
+      expectNoCanary([s.text], ["PF"]);
       expect(resultIds(await search(w, "carol", "claude", canaryBody("F1"))), "control: carol finds F1").toContain(w.id("F1"));
     });
     notBuilt("TC-LEAK-074 superseded", "brain_supersede and the steward's read of a pending version are not built (slice 2b)");
