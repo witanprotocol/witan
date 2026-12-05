@@ -364,6 +364,30 @@ describe("the audit append path", () => {
     ).rejects.toThrow(/detail/);
   });
 
+  describe("a store error that is not retryable keeps its cause and logs its class (fix round 1 item 14)", () => {
+    class Boom extends Error {}
+    it("AuditUnavailable('store') carries the original error as cause, and the log names the class and no message", async () => {
+      const logs: string[] = [];
+      const a = createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock, log: (m) => logs.push(m), hooks: { afterAppend: () => { throw new Boom("secret detail"); } } });
+      let caught: unknown;
+      try {
+        await withAuditedTx(a, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("boom"))));
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(AuditUnavailable);
+      expect((caught as AuditUnavailable).why).toBe("store");
+      expect((caught as AuditUnavailable).cause).toBeInstanceOf(Boom);
+      expect(logs.join("\n")).toContain("Boom");
+      expect(logs.join("\n")).not.toContain("secret detail");
+    });
+
+    it("a pool that cannot give a client is AuditUnavailable, not the driver's error (Remy N3)", async () => {
+      const broken = { connect: () => Promise.reject(new Boom("no connection")) } as never;
+      await expect(withAuditedTx(audit, broken, async () => undefined)).rejects.toMatchObject({ why: "store", cause: expect.any(Boom) });
+    });
+  });
+
   describe("the manual path (fix round 1 item 4)", () => {
     it("the guard is lifted when COMMIT passes through it, so the client is usable again; after ROLLBACK too", async () => {
       for (const end of ["commit", "rollback"]) {

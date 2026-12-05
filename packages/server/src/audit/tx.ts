@@ -42,7 +42,10 @@ export async function withAuditedTx<T>(
   const max = opts.maxAttempts ?? 3;
   for (let attempt = 1; ; attempt++) {
     const floorRead = await audit.beginFloor();
-    const client = await pool.connect();
+    // A pool that cannot give a client is the store being unavailable, not an error of the driver for the caller to guess at (Remy N3).
+    const client = await pool.connect().catch((e: unknown) => {
+      throw new AuditUnavailable("store", { cause: e });
+    });
     const heads: AppendedHead[] = [];
     let broken = false;
     try {

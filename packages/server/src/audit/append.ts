@@ -20,6 +20,13 @@ export type { FloorRead } from "./floor.js";
 
 /** The advisory lock that serialises the chain (a constant, never derived from input). Taken inside `append`, so it is held only for the last statements. */
 export const AUDIT_LOCK = 7_340_201;
+/** The class of a failure for the operational log: the SQLSTATE of a database error, else the error's constructor name. Never the message. */
+function failureClass(e: unknown): string {
+  const code = (e as { code?: unknown } | null)?.code;
+  if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return `sqlstate ${code}`;
+  return e instanceof Error ? e.constructor.name : typeof e;
+}
+
 /** Room left below the largest safe integer for the records one append may add: a tail closer than this is refused (it cannot be a log this server wrote). */
 const MAX_ENTRIES_BOUND = 1_000_000;
 /** The number of references at which one action's references go over several records (a constant of this build, never an error). */
@@ -249,7 +256,9 @@ export function createAudit(d: AuditDeps): Audit {
         return appended;
       } catch (e) {
         if (e instanceof AuditUnavailable || e instanceof AuditInputRefused || e instanceof AuditOrderViolation || retryable(e)) throw e;
-        throw new AuditUnavailable("store");
+        // Whatever failed is kept as the cause and its class is logged (never its message, which may carry a value): "unavailable" alone hid the reason.
+        log(`audit append failed: ${failureClass(e)}`);
+        throw new AuditUnavailable("store", { cause: e });
       }
     },
 

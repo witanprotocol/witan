@@ -6,8 +6,11 @@
  * append failed. Callers map it to the action's failure with no effect: MCP `unavailable`, an error page. The message names no key and no record.
  */
 export class AuditUnavailable extends Error {
-  constructor(readonly why: string = "unavailable") {
-    super("the audit log is unavailable");
+  constructor(
+    readonly why: string = "unavailable",
+    options?: { cause?: unknown },
+  ) {
+    super("the audit log is unavailable", options);
   }
 }
 
