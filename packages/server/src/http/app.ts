@@ -25,6 +25,7 @@ import { Notices } from "../accounts/notices.js";
 import { trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { registerAssets } from "../web/assets.js";
+import { registerApprovals } from "../web/approval.js";
 import { registerStepup } from "../web/stepup.js";
 import { registerWebauthn } from "../web/webauthn-routes.js";
 import { SigninAttempts } from "../accounts/signin.js";
@@ -130,6 +131,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       registerAssets(scope);
       registerNotices(scope, { cfg, sessions, notices });
       const attempts = new SigninAttempts(pool, clock);
+      if (throttle && deps.accounts && deps.tools && deps.audit) registerApprovals(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
       if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted, ...(deps.log ? { log: deps.log } : {}) });
       registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(deps.log ? { log: deps.log } : {}), ...(deps.hashGate ? { hashGate: deps.hashGate } : {}), ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });

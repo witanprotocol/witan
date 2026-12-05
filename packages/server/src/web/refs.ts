@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The references a page puts in a URL and a form (REQ-CRYPT-025, REQ-SEC-028 item 5, REQ-SEC-029). A page reference is the version ID, which the human
+// who may act on the version already holds, and the proposal reference, a random value of the proposal row that is new at every opening of the proposal.
+// Neither is sealed: a page shows them only to a human who may act on the version, and a reference of any other shape gets the answer of a random one.
+
+const VERSION_ID = /^iv_[0-9a-hjkmnp-tv-z]{26}$/;
+const PROPOSAL_REF = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export const isVersionId = (v: unknown): v is string => typeof v === "string" && VERSION_ID.test(v);
+export const isProposalRef = (v: unknown): v is string => typeof v === "string" && PROPOSAL_REF.test(v);
+
+/** The one value of a form field: a plain string. A repeated field, a list or an object is `null`, never the first of them. */
+export const oneValue = (body: unknown, name: string): string | null => {
+  const v = (body as Record<string, unknown> | undefined | null)?.[name];
+  return typeof v === "string" ? v : null;
+};
+
+/** The URL of the version page (the version ID only: the proposal reference travels in the form). */
+export const versionPath = (versionId: string): string => `/approvals/${versionId}`;

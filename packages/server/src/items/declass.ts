@@ -87,7 +87,7 @@ export async function openProposal(db: Db, a: { versionId: string; writerHandle:
   await db.query(
     `insert into proposals (version_id, writer_handle, target_scope_id, state, created_at, requirements_computed_at) values ($1, $2, $3, 'open', $4, $4)
      on conflict (version_id) do update set target_scope_id = excluded.target_scope_id, state = 'open', decided_at = null, decided_by = null,
-                                            requirements_computed_at = excluded.requirements_computed_at`,
+                                            requirements_computed_at = excluded.requirements_computed_at, ref = gen_random_uuid()`,
     [a.versionId, a.writerHandle, a.targetScopeId, a.at],
   );
   await db.query(
