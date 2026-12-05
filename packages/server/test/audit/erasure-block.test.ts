@@ -39,8 +39,20 @@ describe("the erasure sign-in block (REQ-CRYPT-053): one wrapper of the Director
     handle = (await db.pool.query("select p.person_handle from persons p join users u on u.person_id = p.id where u.username = 'ana'")).rows[0].person_handle;
   });
 
-  const erasure = (state: "running" | "complete" = "running", kind = "person.erase", subject: string = handle) =>
-    db.pool.query("insert into actions_in_progress (action_id, kind, subject_handle, step, state) values ($1, $2, $3, 0, $4)", [`act_${Math.random().toString(36).slice(2)}`, kind, subject, state]);
+  let nextSeq = 1_000_000;
+  /** The first audit record of an action, as far as the block looks at it: a row with this action ID and the action `person.erase`. */
+  const firstRecord = (actionId: string, action = "person.erase") =>
+    db.pool.query(
+      `insert into audit_records (seq, org_id, epoch, time_text, action_id, actor_kind, actor, agent, action, refs, attrs, counts, trace_id, detail, mac)
+       values ($1, 'o', 1, 't', $2, 'system', '', '', $3, '[]', '{}', '{}', '', null, decode(repeat('00', 32), 'hex'))`,
+      [nextSeq++, actionId, action],
+    );
+  /** An erasure row as the server writes it: with its first record. `withRecord = false` is a row somebody wrote alone (fix round 1 item 9). */
+  const erasure = async (state: "running" | "complete" = "running", kind = "person.erase", subject: string = handle, withRecord = true) => {
+    const id = `act_${Math.random().toString(36).slice(2)}`;
+    if (withRecord) await firstRecord(id, kind);
+    return db.pool.query("insert into actions_in_progress (action_id, kind, subject_handle, step, state) values ($1, $2, $3, 0, $4)", [id, kind, subject, state]);
+  };
   const status = async () => (await db.pool.query("select status from users where username = 'ana'")).rows[0].status;
 
   const signInForm = async (username: string, password: string) => {
@@ -56,6 +68,19 @@ describe("the erasure sign-in block (REQ-CRYPT-053): one wrapper of the Director
     // The failure page issues a fresh CSRF value each time; everything else must be identical.
     return { res, body: res.body.replace(/name="csrf" value="[^"]*"/, 'name="csrf" value="CSRF"'), session: res.cookies.some((c) => c.name.includes("session")) };
   };
+
+  it("a running row without its first audit record blocks nobody: a forged row cannot lock an account out (fix round 1 item 9)", async () => {
+    await erasure("running", "person.erase", handle, false);
+    const dir = withErasureBlock(new BuiltinDirectory(db.pool, { verify: (h, p) => argonVerify(h, p) }), db.pool);
+    expect((await dir.facts(handle as never)).status).toBe("active");
+    await db.pool.query("truncate actions_in_progress");
+    const id = "act_forged";
+    await db.pool.query("insert into actions_in_progress (action_id, kind, subject_handle, step, state) values ($1, 'person.erase', $2, 0, 'running')", [id, handle]);
+    await firstRecord(id, "account.password_disable"); // a record with that ID, but not the erasure's first record
+    expect((await dir.facts(handle as never)).status).toBe("active");
+    await firstRecord(id);
+    expect((await dir.facts(handle as never)).status).toBe("disabled");
+  });
 
   it("facts: a running person.erase naming the handle reads as disabled with no groups; complete, another handle or another kind does not", async () => {
     expect((await env.directory.facts(handle)).status).toBe("active");

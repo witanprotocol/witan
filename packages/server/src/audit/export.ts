@@ -3,10 +3,9 @@
 import type { KeyObject } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { openDetail } from "./detail.js";
-import type { KeyringStore } from "../keyring/store.js";
 import { safeAttrs, safeCounts, safeRefs, type AuditRow } from "./rows.js";
 import type { ChainHead, VerifyResult } from "./schema-types.js";
-import { snapshotSource, verifyRows, type VerifyKeys } from "./verify.js";
+import { snapshotSource, verifyRows, type VerifyDeps, type VerifyKeys } from "./verify.js";
 
 /** How a sealed detail is written: as its stored bytes (the default), or opened with the audit seal subkey of the record's epoch. */
 export type DetailMode = { open: false } | { open: true; sealKey?: (epoch: number) => KeyObject };
@@ -132,7 +131,7 @@ export async function exportRecords(
 export interface VerifyAndExportDeps {
   pool: Pick<Pool, "connect">;
   /** The keyring as a role that may read the chain floor. */
-  ring: Pick<KeyringStore, "auditFloor">;
+  ring: VerifyDeps["ring"];
   keys: VerifyKeys;
   sealKey?: (epoch: number) => KeyObject;
   onOpenFailed?: (seq: number) => Promise<void>;

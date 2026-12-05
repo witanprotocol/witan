@@ -406,6 +406,7 @@ describe("import scan", () => {
       "audit/verify.ts",
       "audit/view.ts",
       "cli/restore.ts",
+      "directory/erasure-block.ts", // reads the erasure's first record (fix round 1 item 9)
       "test-seam/audit-seam.ts", // the test build's head and verify routes
     ]);
   });

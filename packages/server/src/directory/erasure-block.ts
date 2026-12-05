@@ -12,12 +12,20 @@ type Queryable = Pick<PoolClient, "query"> | Pick<Pool, "query">;
  * token check and the authorisation context already consult, so each of them is covered without a change of its own.
  *
  * It never changes `users.status`, so nothing that sets that column (a re-enable, a recovery, a factor reset, an admin action) can lift the block;
- * the block ends only when the erasure's row is marked `complete`. A lookup that fails fails the call: an account is never read as active because the
+ * the block ends only when the erasure's row is marked `complete`. A row counts only with the erasure's first audit record. A lookup that fails fails the call: an account is never read as active because the
  * check could not be made.
  */
 export function withErasureBlock(inner: Directory, pool: Pick<Pool, "query">): Directory {
   async function blocked(handle: string, db: Queryable): Promise<boolean> {
-    const { rows } = await db.query("select 1 from actions_in_progress where subject_handle = $1 and kind = 'person.erase' and state = 'running' limit 1", [handle]);
+    // A row counts only when the erasure's first audit record exists for its action ID (fix round 1 item 9): the serving role may insert rows, and a
+    // row without the record the server writes in the same transaction is one nobody wrote with the erasure path, so it locks nobody out.
+    const { rows } = await db.query(
+      `select 1 from actions_in_progress p
+        where p.subject_handle = $1 and p.kind = 'person.erase' and p.state = 'running'
+          and exists (select 1 from audit_records a where a.action_id = p.action_id and a.action = 'person.erase')
+        limit 1`,
+      [handle],
+    );
     return rows.length > 0;
   }
   return {

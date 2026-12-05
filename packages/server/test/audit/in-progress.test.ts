@@ -165,10 +165,23 @@ describe("actions in progress (REQ-AUD-020 item 5)", () => {
         ]),
     );
     // A crash after the effect and before the advance: the row is behind the effect, and the step runs again.
+    await k.db.pool.query("alter table actions_in_progress disable trigger actions_in_progress_forward_only");
     await k.db.pool.query("update actions_in_progress set step = 0, state = 'running' where action_id = $1", [a]);
+    await k.db.pool.query("alter table actions_in_progress enable trigger actions_in_progress_forward_only");
     await ip.resumeAll();
     expect((await effects()).length).toBe(4);
     expect(await rowOf(a)).toMatchObject({ step: 2, state: "complete" });
+  });
+
+  it("state and step only move forward, for every role: a complete row never runs again, and a step never goes back (fix round 1 item 9)", async () => {
+    const id = await startErasure("hndl_fwd");
+    await k.db.app.query("update actions_in_progress set step = 2 where action_id = $1", [id]);
+    await expect(k.db.app.query("update actions_in_progress set step = 1 where action_id = $1", [id])).rejects.toThrow(/forward/);
+    await expect(k.db.pool.query("update actions_in_progress set step = 0 where action_id = $1", [id])).rejects.toThrow(/forward/);
+    await k.db.app.query("update actions_in_progress set state = 'complete' where action_id = $1", [id]);
+    await expect(k.db.app.query("update actions_in_progress set state = 'running' where action_id = $1", [id])).rejects.toThrow(/forward/);
+    await expect(k.db.pool.query("update actions_in_progress set state = 'running' where action_id = $1", [id])).rejects.toThrow(/forward/);
+    expect(await rowOf(id)).toMatchObject({ step: 2, state: "complete" });
   });
 
   it("a resumer that fails leaves the row and is logged by action ID only, the others still run, and no action.failed is written", async () => {
