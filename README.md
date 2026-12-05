@@ -39,6 +39,7 @@ The design targets:
 | [`schemas/`](schemas/README.md) | JSON Schema 2020-12 definitions for items, provenance, errors and every tool, with examples checked against them. |
 | [`docs/scope.md`](docs/scope.md) | What v0.1 is and is not. |
 | [`docs/licensing.md`](docs/licensing.md) | Which license covers which path. |
+| [`docs/operators.md`](docs/operators.md) | Sign-in throttling, proxies, passkeys, recovery and restore, for operators. |
 
 Known limits in v0.1, stated up front: timing and ranking side channels may hint at hidden items, and Witan does not detect prompt injection inside content. See [`spec/security/threat-model.md`](spec/security/threat-model.md).
 

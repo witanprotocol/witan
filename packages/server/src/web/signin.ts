@@ -7,6 +7,8 @@ import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/session
 import { failureClass } from "../authz/context.js";
 import { clientAddress } from "../accounts/source.js";
 import type { Guard } from "../accounts/guard.js";
+import { recoverSignin, type RecoverDeps, type RecoverOutcome } from "../accounts/recover.js";
+import { normaliseRecoveryCode } from "../accounts/recovery.js";
 import type { Notices } from "../accounts/notices.js";
 import { ATTEMPT_COOKIE, ATTEMPT_LIFETIME_MS, hasFactors, passwordLongEnough, type SigninAttempts } from "../accounts/signin.js";
 import type { AccountRecordStore } from "../accounts/store.js";
@@ -88,10 +90,32 @@ function codeForm(csrf: string, error?: string): Html {
   return html`<h1>Enter your code</h1>
 ${error ? html`<p class="error" role="alert">${error}</p>` : ""}<form method="post" action="/signin/code" autocomplete="off">
 <input type="hidden" name="csrf" value="${csrf}">
-<label>Code from your authenticator app <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required autofocus></label>
+<label>Code from your authenticator app, or a recovery code <input type="text" name="code" autocomplete="one-time-code" pattern="[0-9A-Za-z -]*" required autofocus></label>
 <button type="submit">Continue</button>
 </form>
 ${passkeyControl("signin")}`;
+}
+
+/**
+ * The response to a sign-in with a recovery code (REQ-SEC-077 items 3 and 4): the limited recovery session cookie, and the new set of recovery codes shown
+ * once, in this response. No redirect (nothing is kept to show the set later) and no return to where the person was going: a recovery session reaches only
+ * the recovery pages.
+ */
+function recoveredPage(reply: FastifyReply, out: Extract<RecoverOutcome, { kind: "ok" }>): FastifyReply {
+  reply.clearCookie(CSRF_COOKIE, { path: "/", secure: true });
+  reply.setCookie(SESSION_COOKIE, out.session.cookie, COOKIE_OPTS);
+  return sendHtml(
+    reply,
+    200,
+    page(
+      "Recovery",
+      html`<h1>You are signed in to recover your account</h1>
+<p>Your recovery code is used up, and so is the rest of that set. Save this new set now. It is shown only once and each code works once.</p>
+<pre class="content">${out.codes.join("\n")}</pre>
+<p>This session lasts 10 minutes and reaches only the recovery page. Remove the factor you lost and add a new one.</p>
+<p><a href="/recover">Continue to recovery</a></p>`,
+    ),
+  );
 }
 
 export function issueCsrf(reply: FastifyReply): string {
@@ -113,10 +137,16 @@ export const MAX_PASSWORD_LENGTH = 1024;
 
 /** How many password checks run at once (Argon2 takes tens of megabytes each) and how many more wait; beyond that the page answers 429. */
 export function defaultHashGate(): Gate {
-  return new Gate(Math.max(2, Math.min(availableParallelism(), 8)), 16);
+  // One source holds at most two places, running or waiting, so a single source cannot fill the gate (fix round 3, item 3). Behind a proxy that is not
+  // listed in WITAN_TRUSTED_PROXIES every client shares one source; rate limiting belongs at the proxy (operator docs, Task 18).
+  return new Gate(Math.max(2, Math.min(availableParallelism(), 8)), 16, 2);
 }
 
 export interface SigninDeps {
+  /** A recovery code at sign-in (Task 13). Without it a code that is not a TOTP code is a wrong code. */
+  recover?: RecoverDeps;
+  /** Whether an account is an admin or a steward (Task 12): such an account with no second factor is prompted to add one at every sign-in. */
+  isPrivileged?: (handle: PersonHandle) => Promise<boolean>;
   cfg: Config;
   directory: Directory;
   sessions: Sessions;
@@ -182,17 +212,19 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     } else {
       // The key service is checked first, before any name is looked up: while it is not serving every request gets the one page (Cass PI3).
       if (!throttle.keysServing()) return sendHtml(reply, 503, page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`));
-      // A slot first: a request turned away has counted nothing against the account or the source.
-      const slot = await hashGate.acquire();
+      const source = throttle.guard.sourceKey(clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], throttle.isTrusted));
+      // A source already over its limit is refused before it takes a place in the gate, and without the dummy hash: this tells it only about itself, and
+      // a flood from one source then costs the server one read (fix round 3, item 3).
+      if (await throttle.guard.sourceBlocked(source)) return failed();
+      const account: AccountLookup | null = username ? await directory.lookupAccount(username) : null;
+      const subject = throttle.guard.subjectFor(username, account?.handle ?? null);
+      // A place for the work that follows (the reservation and the hash), at most a share of the gate per source. A request turned away has counted
+      // nothing against the account or the source: the place is taken before the reservation.
+      const slot = await hashGate.acquire(source);
       if (!slot) return sendHtml(reply.header("retry-after", "5"), 429, page("Sign in", html`<h1>Too many sign-in attempts</h1><p>Try again in a few seconds.</p>`));
-      let account: AccountLookup | null;
-      let subject: ReturnType<typeof throttle.guard.subjectFor>;
       let reservation: Awaited<ReturnType<typeof throttle.guard.reservePassword>>;
       let ok: boolean;
       try {
-        account = username ? await directory.lookupAccount(username) : null;
-        subject = throttle.guard.subjectFor(username, account?.handle ?? null);
-        const source = throttle.guard.sourceKey(clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], throttle.isTrusted));
         reservation = await throttle.guard.reservePassword(subject, source);
         if (!reservation.ok) {
           // A throttled or disabled attempt does the same work as a wrong password and is checked against nothing (REQ-SEC-062 item 5).
@@ -203,7 +235,11 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       } finally {
         slot();
       }
-      if (!ok || !account || account.status !== "active") return failed();
+      if (!ok || !account || account.status !== "active") {
+        // At the cap this commits the disable with its record; if it cannot, the attempt is answered as failed all the same (Task 3R).
+        await throttle.guard.passwordFailed(reservation);
+        return failed();
+      }
       await throttle.guard.passwordSucceeded(reservation);
       const longEnough = passwordLongEnough(password);
       // The record is opened only after a correct password (Cass PI3). An unreadable or unavailable record is an outage, never "no factor".
@@ -222,10 +258,20 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
           reply.setCookie(ATTEMPT_COOKIE, token, { ...COOKIE_OPTS, maxAge: ATTEMPT_LIFETIME_MS / 1000 });
           return sendHtml(reply, 200, page("Enter your code", codeForm(issueCsrf(reply)), { passkeyScript: true }));
         }
+        // A recovery code (16 Crockford characters, never a 6-digit code) goes the changeRecord way, never the `for share` path of a TOTP check (Cass R3).
+        if (deps.recover && normaliseRecoveryCode(code) !== null) {
+          const rec = await recoverSignin(deps.recover, account.handle, code, { passwordLongEnough: longEnough });
+          if (rec.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
+          if (rec.kind !== "ok") return failed();
+          await throttle.guard.signinCompleted(subject);
+          return recoveredPage(reply, rec);
+        }
         // The code came with the password: it is checked only now, after the password was right, and counts only on the factor counter.
         const out = await throttle.guard.attemptTotp(account.handle, code, {
           accounts,
-          onSuccess: (tx) => sessions.createPageSession(account.handle, { secondFactorAt: clock.now(), factorKind: "totp", passwordLongEnough: longEnough }, tx),
+          sessions,
+          // A held factor (bound after a recovery, REQ-SEC-077 item 4) signs in but leaves the freshness window closed.
+          onSuccess: (tx, v) => sessions.createPageSession(account.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", factorUnheld: !v.factorHeld, passwordLongEnough: longEnough }, tx),
         });
         if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
         if (out.kind !== "ok") return failed();
@@ -238,7 +284,9 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     }
     if (!handle) return failed();
     const session = await sessions.createPageSession(handle, { passwordLongEnough: longPassword });
-    return finish(reply, session, returnTo);
+    // An admin or a steward with no active second factor is asked to add one at every sign-in, and may skip it (REQ-SEC-017 item 3).
+    const prompt = accounts && deps.isPrivileged && (await deps.isPrivileged(handle));
+    return finish(reply, session, prompt ? `/account/factors?prompt=1&return_to=${encodeURIComponent(returnTo)}` : returnTo);
   });
 
   /** The second step: the attempt cookie (not a session) plus the code. */
@@ -260,11 +308,20 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       return sendHtml(reply, 503, unavailablePage());
     }
     if (facts.status !== "active") return failedStep();
+    if (deps.recover && normaliseRecoveryCode(code) !== null) {
+      const rec = await recoverSignin(deps.recover, attempt.handle, code, { attemptId: attempt.id, passwordLongEnough: attempt.passwordLongEnough });
+      if (rec.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
+      if (rec.kind !== "ok") return failedStep();
+      await throttle.guard.signinCompleted(throttle.guard.subjectFor("", attempt.handle));
+      reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
+      return recoveredPage(reply, rec);
+    }
     const out = await throttle.guard.attemptTotp(attempt.handle, code, {
       accounts,
-      onSuccess: async (tx) => {
+      sessions,
+      onSuccess: async (tx, v) => {
         if (!(await attempts.consume(tx, attempt.id))) return null;
-        return sessions.createPageSession(attempt.handle, { secondFactorAt: clock.now(), factorKind: "totp", passwordLongEnough: attempt.passwordLongEnough }, tx);
+        return sessions.createPageSession(attempt.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", factorUnheld: !v.factorHeld, passwordLongEnough: attempt.passwordLongEnough }, tx);
       },
     });
     if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());

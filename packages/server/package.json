@@ -4,6 +4,9 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "bin": {
+    "witan": "dist/cli/witan.js"
+  },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json && mkdir -p dist/web && cp -R src/web/assets dist/web/ && if [ \"$WITAN_TEST_SEAM\" = 1 ]; then tsc -p tsconfig.seam.json; fi",
     "start": "node dist/index.js",
@@ -31,6 +34,7 @@
     "jose": "6.2.18",
     "node-pg-migrate": "9.0.0",
     "onnxruntime-node": "1.31.1",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "uqr": "0.1.3"
   }
 }

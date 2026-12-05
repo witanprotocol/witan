@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// Binding and removing second factors, and new sets of recovery codes (REQ-SEC-073 items 3 to 5, REQ-SEC-076, REQ-SEC-077 items 1 and 2, REQ-SEC-063,
+// REQ-CRYPT-111 items 1, 6, 8, 9; BP-26 Task 12). Every action is ONE `changeRecord` transaction: the persons row, the record row and the guard row (in that
+// order), the revocation of other sessions, the passkey state row, the notices, then the audit record as the last statement. A fault anywhere rolls all of it
+// back. The record is read again under its own lock inside `mutate` and the access decision is made there (rule 1 of the lock order): nothing the route
+// read earlier decides a change.
+//
+// Who may act (REQ-SEC-076 item 1) is decided by the route (a full page session, POST, anti-CSRF token); what the session has done is decided here, from
+// the session's own row, inside the lock:
+//   an account with no bound second factor (a TOTP factor disabled at the cap counts as bound): the password sign-in of the session within 10 minutes;
+//   every other action: the freshness window of REQ-SEC-027.
+// The pending secret of a TOTP enrolment is held in the sealed record only, with its expiry; the secret, a recovery set and every code are handed back to
+// the one caller that renders them in the response to this very request, and are in no log, audit record or notice.
+import type { PoolClient } from "pg";
+import { actions, factorRefFromStore, newFactorRef, pageActor, type AuditEntry } from "../audit/index.js";
+import type { Audit } from "../audit/index.js";
+import { FRESH_WINDOW_MS, SESSION_LIFETIME_MS, type PageSession, type Sessions } from "../auth/sessions.js";
+import type { Clock } from "../clock.js";
+import type { PersonHandle } from "../directory/types.js";
+import { holdEndForNewFactor, isPrivilegedAccount } from "./hold.js";
+import { adminHandles, notify } from "./notices.js";
+import type { PersonRecord } from "./record.js";
+import { newRecoverySet } from "./recovery.js";
+import { hasFactors, passwordLongEnough } from "./signin.js";
+import type { AccountRecordStore } from "./store.js";
+import { matchTotp, newSecret } from "./totp.js";
+
+/** A pending TOTP secret expires unconfirmed after this long (REQ-SEC-073 item 4, recommended). */
+export const PENDING_TOTP_MS = 10 * 60 * 1000;
+/** The password sign-in of the session must be this recent for a first binding (REQ-SEC-076 item 2). */
+export const FIRST_BINDING_WINDOW_MS = 10 * 60 * 1000;
+export const MAX_PASSKEY_NAME = 64;
+
+export interface EnrolDeps {
+  store: AccountRecordStore;
+  sessions: Pick<Sessions, "revokeOtherSessions">;
+  audit: Pick<Audit, "beginFloor" | "append" | "afterCommit">;
+  clock: Clock;
+  /** How long a factor bound after a recovery is held (REQ-SEC-077 item 4). Production: 24 hours; only a test configuration, declared by the server, shortens it. */
+  holdMs?: number;
+}
+
+export type Why =
+  | "first_window" // the session's password sign-in is older than 10 minutes (first binding)
+  | "not_fresh" // the freshness window is closed
+  | "session_gone" // the session is revoked, expired or not a full one
+  | "no_pending" // no pending TOTP secret (none made, or it expired)
+  | "wrong_code"
+  | "not_found" // no such factor
+  | "password_needed" // removing the last factor with a short password needs a new one of at least 15 code points
+  | "recovery_password" // a recovery session never sets or changes the password, and may not remove the last factor of a short password (REQ-SEC-080 items 1 and 2)
+  | "password_session" // a password change needs a session whose sign-in verified a factor (REQ-SEC-080 item 3)
+  | "password_held" // the hold after a recovery refuses every password change but one authorised by a factor that was not held (REQ-SEC-080 item 4)
+  | "no_factor" // a new set of recovery codes for an account with no bound factor
+  | "duplicate"; // the credential is already bound
+
+/** `until` is the time the hold of a refused password change ends (REQ-SEC-080 item 4: the page SHOULD say when). */
+export type Outcome<T> = { kind: "ok"; value: T } | { kind: "refused"; why: Why; until?: Date } | { kind: "unavailable" };
+
+class Refused extends Error {
+  constructor(
+    readonly why: Why,
+    readonly until?: Date,
+  ) {
+    super(`refused: ${why}`);
+  }
+}
+
+/** What one attempt of `mutate` returns: the value for the caller and the audit entries of exactly that attempt. */
+interface Done<T> {
+  out: T;
+  audit: AuditEntry[];
+}
+
+interface LiveSession {
+  createdAt: Date;
+  secondFactorAt: Date | null;
+  /** The factor the sign-in verified; null for a password-only session. */
+  factorKind: string | null;
+  /** The sign-in or a later step-up verified a factor that was not held (REQ-SEC-080 item 4). */
+  factorUnheld: boolean;
+}
+
+/** The live row of this session, read inside the lock: a revoked, expired or limited session has none. */
+async function liveSession(tx: Pick<PoolClient, "query">, id: string, now: Date, kind: "full" | "recovery"): Promise<LiveSession | null> {
+  const { rows } = await tx.query<{ created_at: Date; second_factor_at: Date | null; factor_kind: string | null; factor_unheld: boolean }>(
+    `select created_at, second_factor_at, factor_kind, factor_unheld from page_sessions
+      where id = $1 and revoked_at is null and session_kind = $4 and created_at > $2 and (expires_at is null or expires_at > $3)`,
+    [id, new Date(now.getTime() - SESSION_LIFETIME_MS), now, kind],
+  );
+  const r = rows[0];
+  return r ? { createdAt: r.created_at, secondFactorAt: r.second_factor_at, factorKind: r.factor_kind, factorUnheld: r.factor_unheld } : null;
+}
+
+/** REQ-SEC-076 item 2, from the session row and the record, both read under the lock. Throws `Refused`. */
+async function requireGate(tx: Pick<PoolClient, "query">, session: PageSession, record: PersonRecord, now: Date): Promise<LiveSession> {
+  const row = await liveSession(tx, session.id, now, session.kind);
+  if (!row) throw new Refused("session_gone");
+  // A recovery session binds and removes factors without a window or a first-binding rule, for as long as it lives (REQ-SEC-077 item 4).
+  if (session.kind === "recovery") return row;
+  if (!hasFactors(record)) {
+    const age = now.getTime() - row.createdAt.getTime();
+    if (age < 0 || age > FIRST_BINDING_WINDOW_MS) throw new Refused("first_window");
+    return row;
+  }
+  const age = row.secondFactorAt ? now.getTime() - row.secondFactorAt.getTime() : null;
+  if (age === null || age < 0 || age > FRESH_WINDOW_MS) throw new Refused("not_fresh");
+  return row;
+}
+
+/**
+ * The same decision as `requireGate`, from the session object a route already holds and the record it opened: for a route that must refuse before it does
+ * work (a passkey options request). It decides nothing; the action decides again under the lock.
+ */
+export function preCheck(session: PageSession, record: PersonRecord | null, now: Date): Why | null {
+  if (session.kind === "recovery") return null;
+  if (record === null || !hasFactors(record)) {
+    const age = now.getTime() - session.createdAt.getTime();
+    return age < 0 || age > FIRST_BINDING_WINDOW_MS ? "first_window" : null;
+  }
+  const age = session.secondFactorAt ? now.getTime() - session.secondFactorAt.getTime() : null;
+  return age === null || age < 0 || age > FRESH_WINDOW_MS ? "not_fresh" : null;
+}
+
+/** A TOTP activation or removal makes the guard row's TOTP state fresh: not disabled, no last accepted step (Cass PI7). Lock order: after the record row. */
+async function resetTotpGuard(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<void> {
+  // The guard table's policy admits a row change only where the transaction says it is the guard's business (the setting is local to this transaction).
+  await tx.query("select set_config('witan.guard', '1', true)");
+  await tx.query("update account_guard set totp_disabled = false, totp_last_step = null where subject = $1", [handle]);
+}
+
+/** Who is told of a binding: the holder, and every admin when the first binding is by an admin or a steward (REQ-SEC-076 item 5). */
+async function announceBinding(tx: PoolClient, handle: PersonHandle, first: boolean, now: Date): Promise<void> {
+  await notify(tx, { recipients: [handle], subject: handle, kind: "factor_bound", actorRole: "holder", at: now });
+  if (first && (await isPrivilegedAccount(tx, handle))) {
+    await notify(tx, { recipients: await adminHandles(tx), subject: handle, kind: "first_factor_privileged", actorRole: "holder", at: now });
+  }
+}
+
+async function run<T>(d: EnrolDeps, session: PageSession, mutate: (record: PersonRecord, tx: PoolClient, now: Date) => Promise<Done<T>>): Promise<Outcome<T>> {
+  try {
+    const r = await d.store.changeRecord(session.handle, (record, tx) => mutate(record, tx, d.clock.now()), { audit: d.audit, entries: (v) => v.audit });
+    return r.kind === "ok" ? { kind: "ok", value: r.value.out } : { kind: "unavailable" };
+  } catch (e) {
+    if (e instanceof Refused) return { kind: "refused", why: e.why, ...(e.until ? { until: e.until } : {}) };
+    throw e;
+  }
+}
+
+// ---- TOTP -----------------------------------------------------------------------------------------------------------------------------------
+
+export interface TotpStart {
+  /** Shown once, in the response to this request. */
+  secret: string;
+  expiresAt: Date;
+}
+
+/**
+ * Makes a pending TOTP secret (replacing any pending one) and hands it back to be shown once. Nothing is bound yet, so nothing is announced; the audit log
+ * records a binding, not a pending secret.
+ */
+export async function startTotp(d: EnrolDeps, session: PageSession): Promise<Outcome<TotpStart>> {
+  return run<TotpStart>(d, session, async (record, tx, now) => {
+    await requireGate(tx, session, record, now);
+    const expiresAt = new Date(now.getTime() + PENDING_TOTP_MS);
+    const secret = newSecret();
+    record.pendingTotp = { secret, expiresAt: expiresAt.toISOString() };
+    return { out: { secret, expiresAt }, audit: [] };
+  });
+}
+
+export interface Bound {
+  /** The new set of recovery codes, when this was the first binding: shown once. */
+  recoveryCodes: string[] | null;
+}
+
+/**
+ * Activates the pending TOTP secret after one correct code (REQ-SEC-073 item 4), replacing the active one (item 5; the replaced factor's removal ends the
+ * account's other sessions). The first binding of an account issues its recovery codes (REQ-SEC-077 item 1). A wrong code or an expired secret changes
+ * nothing at all.
+ */
+export async function confirmTotp(d: EnrolDeps, session: PageSession, code: string): Promise<Outcome<Bound>> {
+  const handle = session.handle;
+  return run<Bound>(d, session, async (record, tx, now) => {
+    await requireGate(tx, session, record, now);
+    const pending = record.pendingTotp;
+    if (!pending) throw new Refused("no_pending");
+    if (matchTotp(pending.secret, code, now.getTime(), null) === null) throw new Refused("wrong_code");
+    const first = !hasFactors(record);
+    const replaced = record.totp;
+    const ref = newFactorRef();
+    const holdEndsAt = holdEndForNewFactor(record, now, d.holdMs);
+    record.totp = { secret: pending.secret, ref, ...(holdEndsAt ? { holdEndsAt } : {}) };
+    record.pendingTotp = null;
+    // A recovery session already shows the new set that the recovery issued; a first binding there does not issue another.
+    const set = first && session.kind === "full" ? newRecoverySet(handle) : null;
+    if (set) record.recoveryHashes = set.hashes;
+    // Lock order: the guard row after the record row, then the sessions, then the notices.
+    await resetTotpGuard(tx, handle);
+    if (replaced) await d.sessions.revokeOtherSessions(handle, session.id, tx);
+    await announceBinding(tx, handle, first, now);
+    const actor = pageActor(session);
+    const audit: AuditEntry[] = [actions.factorBind({ actor, subject: handle, factor: ref, kind: "totp" })];
+    if (replaced) audit.push(actions.factorRemove({ actor, subject: handle, factor: replaced.ref ? factorRefFromStore(replaced.ref) : newFactorRef(), kind: "totp" }));
+    if (set) audit.push(actions.recoveryCodesIssue({ actor, subject: handle, cause: "first_factor" }));
+    return { out: { recoveryCodes: set ? set.codes : null }, audit };
+  });
+}
+
+// ---- Passkeys -------------------------------------------------------------------------------------------------------------------------------
+
+export interface RegisteredPasskey {
+  credentialId: string;
+  publicKey: string;
+  alg: number;
+  backupEligible: boolean;
+  counter: number;
+}
+
+/** The name the holder gave a passkey: trimmed, control characters out, at most `MAX_PASSKEY_NAME` code points. Shown as text only. */
+export function passkeyName(raw: unknown): string {
+  const s = typeof raw === "string" ? raw.replace(/\p{Cc}/gu, "").trim() : "";
+  const name = [...s].slice(0, MAX_PASSKEY_NAME).join("");
+  return name === "" ? "Passkey" : name;
+}
+
+/** Binds a verified registration (the ceremony and its challenge were checked by the route). The first binding issues the recovery codes. */
+export async function bindPasskey(d: EnrolDeps, session: PageSession, reg: RegisteredPasskey, name: string): Promise<Outcome<Bound>> {
+  const handle = session.handle;
+  return run<Bound>(d, session, async (record, tx, now) => {
+    await requireGate(tx, session, record, now);
+    if (record.passkeys.some((p) => p.credentialId === reg.credentialId)) throw new Refused("duplicate");
+    const first = !hasFactors(record);
+    const ref = newFactorRef();
+    const holdEndsAt = holdEndForNewFactor(record, now, d.holdMs);
+    record.passkeys.push({
+      ref,
+      credentialId: reg.credentialId,
+      publicKey: reg.publicKey,
+      alg: reg.alg,
+      backupEligible: reg.backupEligible,
+      name: passkeyName(name),
+      addedAt: now.toISOString(),
+      ...(holdEndsAt ? { holdEndsAt } : {}),
+    });
+    const set = first && session.kind === "full" ? newRecoverySet(handle) : null;
+    if (set) record.recoveryHashes = set.hashes;
+    // Lock order: the guard row (not touched by a passkey), the sessions (none revoked on a binding), the passkey state row, then the notices.
+    await tx.query("insert into passkey_state (credential_ref, person_handle, sign_count) values ($1, $2, $3) on conflict do nothing", [ref, handle, reg.counter]);
+    await announceBinding(tx, handle, first, now);
+    const actor = pageActor(session);
+    const audit: AuditEntry[] = [actions.factorBind({ actor, subject: handle, factor: ref, kind: "passkey" })];
+    if (set) audit.push(actions.recoveryCodesIssue({ actor, subject: handle, cause: "first_factor" }));
+    return { out: { recoveryCodes: set ? set.codes : null }, audit };
+  });
+}
+
+// ---- Removal and new recovery codes ---------------------------------------------------------------------------------------------------------
+
+export interface RemoveInput {
+  /** A passkey's reference, or the TOTP factor's reference, or the word `totp`. */
+  factor: string;
+  /** The hash of the new password the holder typed, made by the route before the transaction (the hash is slow and holds no lock). */
+  newPasswordHash?: string;
+}
+
+/**
+ * The holder removes one of their factors (REQ-SEC-076 items 3 to 5). Removing the account's last bound factor while the password of this sign-in was
+ * shorter than 15 code points needs a new password of at least 15 in the same action, before the removal takes effect (REQ-SEC-063). Every other session
+ * of the account ends in the same transaction, including OAuth and MCP sessions (REQ-SEC-016); this one stays.
+ */
+export async function removeFactor(d: EnrolDeps, session: PageSession, input: RemoveInput): Promise<Outcome<{ removed: "totp" | "passkey"; passwordChanged: boolean }>> {
+  const handle = session.handle;
+  return run(d, session, async (record, tx, now) => {
+    const live = await requireGate(tx, session, record, now);
+    let kind: "totp" | "passkey";
+    let ref: string | undefined;
+    const pk = record.passkeys.find((p) => p.ref === input.factor);
+    if (pk) {
+      kind = "passkey";
+      ref = pk.ref;
+    } else if (record.totp && (input.factor === "totp" || (record.totp.ref !== undefined && record.totp.ref === input.factor))) {
+      kind = "totp";
+      ref = record.totp.ref;
+    } else {
+      throw new Refused("not_found");
+    }
+    const remaining = (kind === "totp" ? 0 : record.totp ? 1 : 0) + record.passkeys.length - (kind === "passkey" ? 1 : 0);
+    const last = remaining === 0;
+    // REQ-SEC-063: the last factor goes only with a password of at least 15 code points, when this sign-in's password was shorter.
+    const needsPassword = last && !session.passwordLongEnough;
+    // REQ-SEC-080 item 1: a recovery session sets or changes no password, so a request that carries one is refused whole; item 2: and the last factor of a
+    // short password is not removed in it at all, because REQ-SEC-076 item 3 would pair the removal with a new password. Counted and removed in this one
+    // transaction, under the record's lock (REQ-SEC-076 item 3), so removals sent together cannot together take the last factor.
+    if (session.kind === "recovery" && (needsPassword || input.newPasswordHash !== undefined)) throw new Refused("recovery_password");
+    if (needsPassword) {
+      // Item 3: only a session whose sign-in verified a factor of the account (a password-only session is one made before the account bound its first).
+      if (live.factorKind !== "totp" && live.factorKind !== "passkey") throw new Refused("password_session");
+      // Item 4: once the account has had a hold after a recovery, whatever the role, only a session whose sign-in or step-up verified a factor that was
+      // not held at that time. Read literally, a verification made while its factor was held does not authorise a change after the hold ends either: the
+      // person signs in or steps up again after r + H (the flag is per verification, so that new verification sets it).
+      if (record.holdEventAt && !live.factorUnheld) {
+        const holdEnd = holdEndForNewFactor(record, now, d.holdMs);
+        throw new Refused("password_held", holdEnd === undefined ? undefined : new Date(holdEnd));
+      }
+      if (!input.newPasswordHash) throw new Refused("password_needed");
+    }
+    if (kind === "totp") {
+      record.totp = null;
+      record.pendingTotp = null;
+    } else {
+      record.passkeys = record.passkeys.filter((p) => p.ref !== input.factor);
+    }
+    // Lock order: the guard row, the sessions, the passkey state row, the notices.
+    if (kind === "totp") await resetTotpGuard(tx, handle);
+    if (needsPassword) {
+      await tx.query("update users set password_hash = $2 where person_id = (select id from persons where person_handle = $1)", [handle, input.newPasswordHash]);
+    }
+    await d.sessions.revokeOtherSessions(handle, session.id, tx);
+    if (kind === "passkey") await tx.query("delete from passkey_state where credential_ref = $1 and person_handle = $2", [input.factor, handle]);
+    await notify(tx, { recipients: [handle], subject: handle, kind: "factor_removed", actorRole: "holder", at: now });
+    const actor = pageActor(session);
+    let factor;
+    try {
+      factor = ref ? factorRefFromStore(ref) : newFactorRef();
+    } catch {
+      factor = newFactorRef(); // a reference made before Task 12 does not have the audit shape
+    }
+    return { out: { removed: kind, passwordChanged: needsPassword }, audit: [actions.factorRemove({ actor, subject: handle, factor, kind })] };
+  });
+}
+
+/** A new set of recovery codes: the earlier set stops working at once (REQ-SEC-077 item 1). Needs a bound factor and the freshness window. */
+export async function issueRecoveryCodes(d: EnrolDeps, session: PageSession): Promise<Outcome<{ codes: string[] }>> {
+  const handle = session.handle;
+  return run(d, session, async (record, tx, now) => {
+    await requireGate(tx, session, record, now);
+    if (session.kind === "recovery") throw new Refused("session_gone"); // the recovery session shows the set its recovery issued, and asks for no other
+    if (!hasFactors(record)) throw new Refused("no_factor");
+    const set = newRecoverySet(handle);
+    record.recoveryHashes = set.hashes;
+    await notify(tx, { recipients: [handle], subject: handle, kind: "recovery_codes_reissued", actorRole: "holder", at: now });
+    return { out: { codes: set.codes }, audit: [actions.recoveryCodesIssue({ actor: pageActor(session), subject: handle, cause: "requested" })] };
+  });
+}
+
+/** True when a password may be set by a removal: at least 15 code points (the blocklist of REQ-SEC-064 joins when BP-22 lands). */
+export const newPasswordAcceptable = (password: string): boolean => passwordLongEnough(password);

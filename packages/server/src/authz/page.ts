@@ -148,6 +148,27 @@ export async function checkVersionForPage(c: PageCtx, v: VersionRef, purpose: Pa
 }
 
 /**
+ * May this human read a source of a proposal on the declassification page? The user evaluation alone (no agent takes part in a page): a published version
+ * of a scope the human is a member of. A source that is removed, or of a scope they cannot read, gets no permit and the page shows it as removed.
+ */
+export async function checkSourceForPage(c: PageCtx, v: VersionRef): Promise<PagePermit | null> {
+  if (v.status !== "published") return null;
+  const context = requestContextOf(c);
+  try {
+    const resp = await guarded(c, () =>
+      c.pdp.evaluations({
+        evaluations: [{ subject: { type: "user", id: c.person }, action: { name: "read" }, resource: { type: "item", id: v.id, properties: { scope: v.scopeId, status: v.status, writer: v.writerHandle } }, context }],
+        options: { evaluations_semantic: "deny_on_first_deny" },
+      }),
+    );
+    const d = strictDecisions(resp, 1);
+    return d !== null && d[0] === true ? issuePagePermit(v, { personHandle: c.person, purpose: "declassify" }) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Records every version a page response carries (each under the scope where its content is or will be visible: a proposal under its target scope)
  * and commits, all before the page is sent. A failure throws: the page then carries no title or content of any version (Kai PI12).
  */

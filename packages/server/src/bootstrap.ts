@@ -3,8 +3,16 @@
 import { sweepChallenges } from "./accounts/webauthn.js";
 import { failureClass } from "./authz/context.js";
 import type { FastifyInstance } from "fastify";
-import pg from "pg";
 import type { Pool } from "pg";
+import { createAudit, type Audit } from "./audit/append.js";
+import type { AuditHooks } from "./audit/hooks.js";
+import { createGate, type AuditGate } from "./audit/gate.js";
+import { auditTick, recheckAudit } from "./audit/recheck.js";
+import { ownerUrls, refuseOrdinaryOwner } from "./db/owner-role.js";
+import { startServingLock } from "./audit/serving-lock.js";
+import { createInProgress, type InProgress } from "./audit/in-progress.js";
+import { createResumeLoop } from "./audit/resume-loop.js";
+import { createScheduledVerifier, type ScheduledVerifier } from "./audit/scheduled-verify.js";
 import { createSessions, type Sessions } from "./auth/sessions.js";
 import type { Clock } from "./clock.js";
 import { loadConfig, type Config } from "./config.js";
@@ -17,6 +25,7 @@ import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
 import { readLogStartup, startReadLogMaintenance, writesPausedUntil, type PauseHooks } from "./items/read-log.js";
 import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
+import { withErasureBlock } from "./directory/erasure-block.js";
 import { LocalKeyProvider } from "./crypto/local-provider.js";
 import type { KeyProvider } from "./crypto/provider.js";
 import type { Directory } from "./directory/types.js";
@@ -42,28 +51,13 @@ export interface Server {
   signer: Signer;
   projection: Projection | null;
   embedder: Embedder;
-}
-
-/**
- * The owner role runs the migrations and the startup key-state checks, so forced row-level security must not hide rows from it: refuse
- * to start unless it is a superuser or has BYPASSRLS (Task 4 keeps this refusal when the app role is split out).
- */
-async function refuseOrdinaryOwner(urls: string[]): Promise<void> {
-  for (const url of urls) {
-    const c = new pg.Client({ connectionString: url });
-    await c.connect();
-    try {
-      const { rows } = await c.query<{ ok: boolean }>("select (rolsuper or rolbypassrls) as ok from pg_roles where rolname = current_user");
-      if (rows[0]?.ok !== true) {
-        throw new StartupRefusal(
-          "owner_role",
-          "witan: cannot start. The database role the migrations run as has neither SUPERUSER nor BYPASSRLS.\nRow-level security is forced on the item tables, and the startup key-state checks would see no rows. Use a role with one of them.",
-        );
-      }
-    } finally {
-      await c.end().catch(() => undefined);
-    }
-  }
+  /** The audit append path (the `withAuditedTx` of 2b tasks takes it) and the start gate. */
+  audit: Audit;
+  gate: AuditGate;
+  /** The server's own chain verification (REQ-AUD-043): at startup, at the key pickup and every 24 hours. */
+  verifier: ScheduledVerifier;
+  /** The actions that must be completed once begun (REQ-AUD-020 item 5): slice 5 registers its resumers here. */
+  inProgress: InProgress;
 }
 
 /**
@@ -93,11 +87,15 @@ export async function createServer(
     notice?: string;
     /** Sign-in throttle values: only the test entry point passes any (short waits). The release entry point builds from `cfg.signin` alone. */
     throttle?: ThrottleConfig;
+    /** Registers the resumers of actions in progress before the startup resume runs (slice 5 passes its own; the startup test passes a synthetic one). */
+    registerResumers?: (inProgress: InProgress) => void;
+    /** The test build's pause points and faults of the append path. The release entry point passes none. */
+    auditHooks?: AuditHooks;
   } = {},
 ): Promise<Server> {
   const cfg = loadConfig(env);
   refuseDebugOptions(env, process.execArgv);
-  await refuseOrdinaryOwner([cfg.databaseUrl, cfg.keyringDatabaseUrl.replace(/\/[^/?]*(\?|$)/, "/postgres$1")]);
+  await refuseOrdinaryOwner(ownerUrls(cfg));
   await runItemMigrations(cfg);
   // Before any key check: a server that then refuses to start has still removed the read log partitions that expired (REQ-CRYPT-118 item 3).
   await readLogStartup(cfg, clock, extra.log ?? (() => undefined), extra.pauseHooks ?? {});
@@ -114,6 +112,8 @@ export async function createServer(
   // Everything from here on runs as the app role: the key service's and the signing key's keyring connections, and the request pool. The owner
   // connections of the startup checks are closed inside unlockKeys before it returns.
   const runtime = runtimeConfig(cfg);
+  // From here on this process is a running server for `witan restore`: one shared advisory lock for its life (BP-27 call 26).
+  const servingLock = await startServingLock({ connectionString: runtime.databaseUrl, log: extra.log ?? (() => undefined) });
   const keys = await unlockKeys(cfg, clock, {
     ...(extra.log ? { log: extra.log } : {}),
     ...(extra.wrapProvider ? { provider: extra.wrapProvider(new LocalKeyProvider(cfg.kekFile, (m) => (extra.log ?? (() => undefined))(m))) } : {}),
@@ -139,6 +139,38 @@ export async function createServer(
   };
   if (keys.serving()) await startSigner();
   keys.onReady(startSigner);
+  // The audit log (BP-27): the head pool is one connection used only by the holder of the audit lock; the start gate only reads and creates nothing.
+  // It is evaluated before the server listens, again when the key service picks up a key that setup created, and every hour.
+  const log0 = extra.log ?? (() => undefined);
+  const headPool = createPool(runtime, { max: 1 });
+  // The integrity alert of a failed append is written on its own connection: the action's client holds the audit lock and a pool slot while the alert
+  // is written, so a second client of the same pool could wait for a slot the first one holds (fix round 1 item 5).
+  const alertPool = createPool(runtime, { max: 1 });
+  const gate = createGate({ keys, ring, pool, clock, log: log0 });
+  const audit = createAudit({ keys, ring, headPool, alerts: alertPool, clock, log: log0, gate, servingLock, ...(extra.auditHooks ? { hooks: extra.auditHooks } : {}) });
+  const verifier = createScheduledVerifier({ keys, ring, pool, clock, log: log0 });
+  // The gate's check is the only thing that clears a sticking integrity failure of the append path (fix round 1 item 2).
+  const recheck = async (): Promise<void> => void (await recheckAudit({ gate, audit }));
+  await recheck();
+  // Actions in progress (REQ-AUD-020 item 5): every one is resumed from its first unfinished step before the first request is served, again when the
+  // key service picks up a key, and every hour while it serves. Slice 5 registers the resumers of `person.erase` and `version.delete` here, before the
+  // first call; each is idempotent, and one that fails keeps its row for the next try.
+  const inProgress = createInProgress({ pool, log: log0 });
+  extra.registerResumers?.(inProgress);
+  const resume = createResumeLoop({ inProgress, keys, clock, log: log0 });
+  await resume.startup();
+  // The verification of the whole chain runs in the background at every startup (REQ-AUD-043); it never delays listening and never throws.
+  void verifier.run();
+  keys.onReady(async () => {
+    await recheck();
+    void verifier.run();
+    void resume.run();
+  });
+  const gateTimer = setInterval(
+    () => void auditTick({ gate, audit }).then(() => verifier.maybeRun()).then(() => resume.maybeRun()).catch(() => undefined),
+    3_600_000,
+  );
+  gateTimer.unref();
   // The search projection is rebuilt on its own database roles (REQ-CRYPT-126). Without WITAN_INDEXER_DB_PASSWORD no rebuild can run and search stays
   // unavailable. The embedder is the configured provider (local by default); one that cannot load makes `brain_remember` and `brain_search` `unavailable`.
   const log = extra.log ?? (() => undefined);
@@ -153,7 +185,8 @@ export async function createServer(
   const indexerPool = icfg ? createPool(icfg) : null;
   const indexerRing = icfg ? createKeyringStore(icfg) : null;
   const projection = indexerPool && indexerRing ? createProjection({ indexer: indexerPool, app: pool, keys, ring: indexerRing, embedder, clock }) : null;
-  const directory = new BuiltinDirectory(pool);
+  // Every Directory is wrapped by the erasure sign-in block (REQ-CRYPT-053): the one place that makes a person being erased read as disabled.
+  const directory = withErasureBlock(new BuiltinDirectory(pool), pool);
   const health = { embedder: async () => (embedder.healthy ? embedder.healthy() : true), projection: async () => (projection ? projection.healthy() : false) };
   // The transition connection is the app role's, on its own pool (REQ-CRYPT-032): a version changes state only through it, under row-level security.
   const serverTimeout = await serverSupportsTransactionTimeout(cfg.databaseUrl);
@@ -161,7 +194,10 @@ export async function createServer(
     extra.log?.("transitions: this PostgreSQL is older than 17 and has no transaction_timeout; only the elapsed-time check bounds a version transition, so a stalled one holds its row lock until the statement and idle limits end it");
   }
   const transitionPool = createTransitionPool(runtime, { serverTimeout });
+  // The change check of a read (REQ-CRYPT-032 item 3) has two connections of its own: a read never waits on the pool it already holds a connection of (Cass R3-1).
+  const changePool = createPool(runtime, { max: 2, connectionTimeoutMs: 1000, statementTimeoutMs: 2000 });
   const tools: ToolDeps = {
+    changePool,
     transition: { pool: transitionPool, bounds: cfg.transition, ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
     context: {
       pool,
@@ -182,13 +218,14 @@ export async function createServer(
     log,
   };
   const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.log ? { log: extra.log } : {}) });
-  const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, ...(extra.guardStep ? { step: extra.guardStep } : {}) });
+  const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, audit, ...(extra.log ? { log: extra.log } : {}), ...(extra.guardStep ? { step: extra.guardStep } : {}) });
   const app = buildApp({
     cfg,
     pool,
     keys,
     guard,
     accounts,
+    audit,
     signer: lazy.signer,
     clock,
     directory,
@@ -200,8 +237,7 @@ export async function createServer(
     ...(extra.log ? { log: extra.log } : {}),
   });
   // Counters of unknown names and of sources leave with their counting window (REQ-CRYPT-111 item 3).
-  const guardExpiry = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin });
-  // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.
+    // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.
   const timer = setInterval(() => void keys.tick().catch(() => undefined), 30_000);
   timer.unref();
   // REQ-CRYPT-032 item 4: wraps that match no committed state are resolved at startup and then every hour, only against a verified item store (Cass B-9b-1).
@@ -218,7 +254,9 @@ export async function createServer(
   await sweep();
   const sweepTimer = setInterval(() => {
     void sweep();
-    void guardExpiry.expire().catch((e: unknown) => extra.log?.(`guard expiry failed: ${failureClass(e)}`));
+    void guard.expire().catch((e: unknown) => extra.log?.(`guard expiry failed: ${failureClass(e)}`));
+    // A cap reservation whose disable never committed is tried again (Task 3R): the hourly tick of the account guard.
+    void guard.retryStaleCaps().catch((e: unknown) => extra.log?.(`password cap retry failed: ${failureClass(e)}`));
     void sweepChallenges(pool, clock).catch((e: unknown) => extra.log?.(`challenge sweep failed: ${failureClass(e)}`));
   }, SWEEP_INTERVAL_MS);
   sweepTimer.unref();
@@ -228,15 +266,21 @@ export async function createServer(
   if (!(await Promise.resolve(embedder.healthy?.() ?? true))) log("search: the embedding provider is not ready; search and writes are unavailable until it is");
   projection?.ensure();
   app.addHook("onClose", async () => {
+    await servingLock.close();
     clearInterval(timer);
     clearInterval(sweepTimer);
+    clearInterval(gateTimer);
     maintenance.stop();
     await projection?.idle();
+    await verifier.idle();
     await keys.close();
+    await headPool.end().catch(() => undefined);
+    await alertPool.end().catch(() => undefined);
     await ring.close();
     await indexerRing?.close();
     await indexerPool?.end().catch(() => undefined);
     await transitionPool.end().catch(() => undefined);
+    await changePool.end().catch(() => undefined);
   });
-  return { cfg, pool, transitionPool, app, sessions, keys, signer: lazy.signer, projection, embedder };
+  return { cfg, pool, transitionPool, app, sessions, keys, signer: lazy.signer, projection, embedder, audit, gate, verifier, inProgress };
 }

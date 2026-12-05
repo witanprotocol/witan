@@ -299,7 +299,8 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
   describe("TC-AUTH-031 minimum password length (the first-admin setup path)", () => {
     // TC-AUTH-031 (a), (b), (c) on the one path that sets a password and is built: the setup CLI. The other paths and
     // (d) to (f) are not built (see notbuilt.ts). The CLI runs inside the app container against a fresh empty database
-    // on the deployment's Postgres, because it refuses once any user exists; the outcome is read from the exit code and
+    // on the deployment's Postgres (with a keyring of its own: setup refuses over a keyring that already holds an org key and a floor of another
+    // item store), because it refuses once any user exists; the outcome is read from the exit code and
     // from the users table, never from a message.
     it("TC-AUTH-031 (a) 14 ASCII characters and (b) 14 code points (15 UTF-16 units) are refused; (c) 15 ASCII characters is accepted", async () => {
       const app = process.env["WITAN_CONFORMANCE_APP_CONTAINER"];
@@ -309,7 +310,7 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       const psql = async (database: string, sql: string): Promise<string> => (await exec("docker", ["exec", db, "psql", "-U", "witan", "-d", database, "-tAc", sql], { timeout: 60_000 })).stdout.trim();
       const setup = (password: string): Promise<number> =>
         new Promise((resolve, reject) => {
-          const child = spawn("docker", ["exec", "-i", "-e", `DATABASE_URL=postgres://witan:conf@db:5432/${name}`, app, "node", "dist/cli/setup.js", "--admin", "ana"], { stdio: ["pipe", "ignore", "ignore"] });
+          const child = spawn("docker", ["exec", "-i", "-e", `DATABASE_URL=postgres://witan:conf@db:5432/${name}`, "-e", `WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/${name}_keyring`, app, "node", "dist/cli/setup.js", "--admin", "ana"], { stdio: ["pipe", "ignore", "ignore"] });
           child.on("error", reject);
           child.on("close", (code) => resolve(code ?? -1));
           child.stdin.end(password);
@@ -327,6 +328,7 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
         expect(await psql(name, "select count(*) from users"), "the accepted password created the first admin").toBe("1");
       } finally {
         await psql("witan", `drop database if exists ${name} with (force)`);
+        await psql("witan", `drop database if exists ${name}_keyring with (force)`);
       }
     }, 240_000);
   });

@@ -13,7 +13,7 @@ import { openVersions } from "../items/sealing.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, type ToolDeps } from "./shared.js";
+import { establish, renderItems, reporterOf, unchangedOf, type ToolDeps } from "./shared.js";
 import { WIRE_STATUSES } from "./wire.js";
 
 /** A keyring call that failed. Only the class matters: `brainGet` answers `unavailable` for it, and for nothing else after the permit. */
@@ -67,7 +67,7 @@ export async function brainGet(d: ToolDeps, token: TokenContext, args: unknown):
     // service, the keyring (every call through `keyring` below), the read log and the commit. Anything else, the item store included, is NOT_FOUND.
     const keyring = unavailableOnFailure(d.ring);
     const deps: ToolDeps = { ...d, ring: keyring };
-    const opened = await openVersions([permit], { keys: d.keys, ring: keyring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx) });
+    const opened = await openVersions([permit], { keys: d.keys, ring: keyring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(deps, ctx), unchanged: unchangedOf(deps) });
     const body = opened.opened.get(permit.id);
     if (!body) return NOT_FOUND;
 

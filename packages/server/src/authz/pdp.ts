@@ -72,6 +72,19 @@ const PAGE_SIZE = 100;
 const asRecord = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 
+/**
+ * Whether a person with these directory facts is a member of this scope now: an active person is a member of the org scope, of a group scope through one
+ * of their groups, and of no private scope. The one definition: the access check and the confirm of an approval (the writer, REQ-SEC-030) both use it.
+ */
+export async function memberOfScope(db: Db, scope: { id: string; kind: "private" | "group" | "org" }, f: DirectoryFacts): Promise<boolean> {
+  if (f.status !== "active") return false;
+  if (scope.kind === "org") return true;
+  if (scope.kind === "private") return false;
+  if (f.groupIds.length === 0) return false;
+  const { rows } = await db.query("select 1 from scope_groups where scope_id = $1 and group_id = any ($2::uuid[]) limit 1", [scope.id, f.groupIds]);
+  return rows.length > 0;
+}
+
 export function createPdp(deps: { db: Db; directory: Directory; orgId: string }): Pdp {
   const { db, directory, orgId } = deps;
   const facts = new Map<string, Promise<DirectoryFacts>>();
@@ -93,14 +106,7 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string })
     return r && r.org_id === orgId ? { id: r.id, orgId: r.org_id, kind: r.kind, ownerHandle: r.owner_handle } : null;
   }
 
-  async function memberOf(scope: ScopeRecord, f: DirectoryFacts): Promise<boolean> {
-    if (f.status !== "active") return false;
-    if (scope.kind === "org") return true;
-    if (scope.kind === "private") return false;
-    if (f.groupIds.length === 0) return false;
-    const { rows } = await db.query("select 1 from scope_groups where scope_id = $1 and group_id = any ($2::uuid[]) limit 1", [scope.id, f.groupIds]);
-    return rows.length > 0;
-  }
+  const memberOf = (scope: ScopeRecord, f: DirectoryFacts): Promise<boolean> => memberOfScope(db, scope, f);
 
   async function agentGrants(clientId: string): Promise<{ status: string; grants: GrantRecord[] } | null> {
     const a = await db.query<{ status: string }>("select status from agents where client_id = $1 and org_id = $2", [clientId, orgId]);

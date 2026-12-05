@@ -57,3 +57,29 @@ export async function advanceStep(db: Pick<PoolClient, "query">, subject: string
   const r = await db.query("update account_guard set totp_last_step = $2 where subject = $1 and (totp_last_step is null or totp_last_step < $2)", [subject, step]);
   return (r.rowCount ?? 0) === 1;
 }
+
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/** RFC 4648 base32 of bytes, upper case, without padding: the form an authenticator app takes in the `secret` of an `otpauth://` URI. */
+export function toBase32(bytes: Uint8Array): string {
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const b of bytes) {
+    value = (value << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      out += B32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+    value &= (1 << bits) - 1;
+  }
+  if (bits > 0) out += B32[(value << (5 - bits)) & 31];
+  return out;
+}
+
+/** The URI an authenticator app reads (issuer and account name only: never the person handle or the org ID; REQ-CRYPT-111 item 6). */
+export function otpauthUri(secretB64url: string, accountName: string, issuer = "Witan"): string {
+  const secret = toBase32(Buffer.from(secretB64url, "base64url"));
+  return `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(accountName)}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=${DIGITS}&period=${STEP_SECONDS}`;
+}

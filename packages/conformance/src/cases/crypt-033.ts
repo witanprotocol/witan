@@ -19,15 +19,15 @@ const hex = (output: string): string => (/[0-9a-f]{20,}/i.exec(output)?.[0] ?? "
 export function crypt033Cases(w: World): void {
   const a = w.adapter;
   const acc = a.accounts;
-  const sealedOf = async (handle: string): Promise<string> => hex(await a.sql(`select encode(sealed, 'hex') from account_records where person_handle = '${handle}'`));
-  const setSealed = (handle: string, hexValue: string): Promise<string> => a.sql(`update account_records set sealed = decode('${hexValue}', 'hex') where person_handle = '${handle}'`);
+  const sealedOf = async (handle: string): Promise<string> => hex(await a.sql("item", `select encode(sealed, 'hex') from account_records where person_handle = '${handle}'`));
+  const setSealed = (handle: string, hexValue: string): Promise<string> => a.sql("item", `update account_records set sealed = decode('${hexValue}', 'hex') where person_handle = '${handle}'`);
   /** Every column of the person's row, so the restore puts back the whole row (a sign-in may rewrite the sealed record and its generation). */
   const rowOf = async (handle: string): Promise<{ keyVersion: string; generation: string; sealed: string; updatedAt: string }> => {
-    const [keyVersion = "", generation = "", sealed = "", updatedAt = ""] = (await a.sql(`select concat_ws('|', person_key_version, generation, encode(sealed, 'hex'), updated_at) from account_records where person_handle = '${handle}'`)).trim().split("|");
+    const [keyVersion = "", generation = "", sealed = "", updatedAt = ""] = (await a.sql("item", `select concat_ws('|', person_key_version, generation, encode(sealed, 'hex'), updated_at) from account_records where person_handle = '${handle}'`)).trim().split("|");
     return { keyVersion, generation, sealed, updatedAt };
   };
   const restoreRow = (handle: string, r: { keyVersion: string; generation: string; sealed: string; updatedAt: string }): Promise<string> =>
-    a.sql(`update account_records set person_key_version = '${r.keyVersion}', generation = '${r.generation}', sealed = decode('${r.sealed}', 'hex'), updated_at = '${r.updatedAt}' where person_handle = '${handle}'`);
+    a.sql("item", `update account_records set person_key_version = '${r.keyVersion}', generation = '${r.generation}', sealed = decode('${r.sealed}', 'hex'), updated_at = '${r.updatedAt}' where person_handle = '${handle}'`);
   const stopped = async (): Promise<void> => {
     const r = await a.restart({ stop: true });
     expect(r.listening, "the server is stopped").toBe(false);
@@ -130,7 +130,7 @@ export function crypt033Cases(w: World): void {
       expect((await acc.enrolPasskey(s, scratch)).status, "the scratch account bound the harness passkey").toBe(200);
       const scratchHandle = await w.handle(scratch);
       // If the server keeps credential data outside the sealed record (a credential ID index, say), the change must reach it too: this case changes only the sealed record.
-      const credentialColumns = (await a.sql("select table_name || '.' || column_name from information_schema.columns where table_schema = 'public' and table_name ilike '%credential%'")).trim();
+      const credentialColumns = (await a.sql("item", "select table_name || '.' || column_name from information_schema.columns where table_schema = 'public' and table_name ilike '%credential%'")).trim();
       expect(credentialColumns, "the server keeps no credential data outside the sealed record: otherwise (b) must plant the scratch credential there as well").toBe("");
       const harnessAuthenticator = acc.holder(scratch).authenticator;
       await run(
@@ -154,7 +154,7 @@ export function crypt033Cases(w: World): void {
 
     it("TC-CRYPT-033 (c) one byte of carol's sealed authenticator data changed", { timeout: 600_000 }, async () => {
       await run("(c)", async (carol) => {
-        await a.sql(`update account_records set sealed = set_byte(sealed, length(sealed) / 2, get_byte(sealed, length(sealed) / 2) # 1) where person_handle = '${carol}'`);
+        await a.sql("item", `update account_records set sealed = set_byte(sealed, length(sealed) / 2, get_byte(sealed, length(sealed) / 2) # 1) where person_handle = '${carol}'`);
       });
     });
 

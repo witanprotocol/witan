@@ -99,7 +99,8 @@ async function setReadLogMarker(c: pg.Client, marker: Buffer): Promise<void> {
  * pause that starts while another is in force never shortens it. Order: resume time and the item store's new marker in one transaction, then the
  * read log store's marker. A failure between them leaves the stored resume time in force and the markers unequal, so the next start pauses again.
  */
-async function startPause(c: pg.Client, clock: Clock, log: (m: string) => void, hooks: PauseHooks): Promise<Date> {
+/** Exported for `src/cli/restore.ts` only (import scan in `test/audit/restore.test.ts`): `witan restore` starts the pause by the same path as a startup that detects a restore. */
+export async function startPause(c: pg.Client, clock: Clock, log: (m: string) => void, hooks: PauseHooks): Promise<Date> {
   const marker = newMarker();
   await c.query("begin");
   let resume: Date;

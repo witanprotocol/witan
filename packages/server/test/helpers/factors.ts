@@ -3,6 +3,7 @@
 // A world for the second-factor tests (BP-26 Task 6): a keyed database, the app with the sealed person records and a guard, a browser that keeps cookies,
 // and a way to bind a TOTP factor from test code only (never through a route).
 import { randomUUID } from "node:crypto";
+import { newFactorRef } from "../../src/audit/index.js";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import type { Pool } from "pg";
 import { Guard } from "../../src/accounts/guard.js";
@@ -21,6 +22,7 @@ import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
 import { ensureUserId, relyingParty, verifyRegistration } from "../../src/accounts/webauthn.js";
 import type { SoftAuthenticator } from "./authenticator.js";
+import { startAuditForTest, type AuditHarness } from "./audit.js";
 import { startKeyed, type Keyed } from "./keys.js";
 
 export class SecClock implements Clock {
@@ -91,6 +93,8 @@ export class Browser {
 
 export interface FactorWorld {
   k: Keyed;
+  /** The audit log's append path on the serving role (Task 3R and later: the cap disable and the factor actions write their records through it). */
+  audit: AuditHarness;
   store: AccountRecordStore;
   ring: KeyringStore;
   clock: SecClock;
@@ -99,6 +103,8 @@ export interface FactorWorld {
   guard: Guard;
   /** The length of every password the directory was asked to verify (the dummy hash of an unknown name included). */
   verified: number[];
+  /** The length of every password checked against a real stored hash (the dummy hash of an unknown or refused attempt is not counted). */
+  realVerified: number[];
   /** An error that `directory.facts` rejects with while set. */
   factsFail: { current: Error | undefined };
   /** The operator log lines of the app. */
@@ -118,11 +124,13 @@ export interface FactorWorld {
 
 export async function startFactorWorld(): Promise<FactorWorld> {
   const k = await startKeyed();
+  const audit = await startAuditForTest(k);
   const ring = createKeyringStore(runtimeConfig(k.db.cfg));
   const clock = new SecClock();
   const store = new AccountRecordStore({ pool: k.db.app, keys: k.keys, ring, clock, report: makeIntegrityReporter({ pool: k.db.app, ring, clock }) });
   const w = {
     k,
+    audit,
     store,
     ring,
     clock,
@@ -130,6 +138,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
     app: undefined as unknown as FastifyInstance,
     guard: undefined as unknown as Guard,
     verified: [] as number[],
+    realVerified: [] as number[],
     factsFail: { current: undefined as Error | undefined },
     logs: [] as string[],
     verifyHook: { current: undefined as ((password: string) => Promise<void>) | undefined },
@@ -139,6 +148,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       const inner = new BuiltinDirectory(k.db.app, {
         verify: async (h, p) => {
           w.verified.push(p.length);
+          if (h.startsWith("h:")) w.realVerified.push(p.length);
           await w.verifyHook.current?.(p);
           return h === `h:${p}`;
         },
@@ -152,9 +162,9 @@ export async function startFactorWorld(): Promise<FactorWorld> {
           return inner.facts(h, within);
         },
       };
-      w.guard = new Guard({ pool: over.guardPool ?? k.db.app, clock, keys: k.keys, throttle, ...(over.step ? { step: over.step } : {}) });
+      w.guard = new Guard({ pool: over.guardPool ?? k.db.app, clock, keys: k.keys, throttle, audit: audit.audit, ...(over.step ? { step: over.step } : {}) });
       w.sessions = createSessions(k.db.app, clock);
-      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
+      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
       await w.app.ready();
     },
     async mkUser(name: string, opts: { admin?: boolean; status?: string } = {}) {
@@ -182,7 +192,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       const reg = await verifyRegistration(relyingParty(k.db.cfg.publicBaseUrl), auth.register(challenge), challenge);
       if (!reg.ok) throw new Error("registration refused");
       const r = await store.changeRecord(handle, (rec) => {
-        rec.passkeys.push({ ref: randomUUID(), credentialId: reg.credentialId, publicKey: reg.publicKey, alg: reg.alg, backupEligible: reg.backupEligible, name, addedAt: clock.now().toISOString() });
+        rec.passkeys.push({ ref: newFactorRef(), credentialId: reg.credentialId, publicKey: reg.publicKey, alg: reg.alg, backupEligible: reg.backupEligible, name, addedAt: clock.now().toISOString() });
       });
       if (r.kind !== "ok") throw new Error(`could not bind: ${r.kind}`);
     },
@@ -203,6 +213,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
     async stop() {
       await w.app?.close();
       await ring.close();
+      await audit.stop();
       await k.stop();
     },
   };

@@ -145,7 +145,7 @@ export class AccountDriver {
 
   /** Whether the browser holds a page session: the factors page answers 200 on its own URL and does not send the person to sign in. */
   async signedIn(b: Browser): Promise<boolean> {
-    const p = await b.get(process.env["WITAN_CONFORMANCE_DIAG_PROBE"] ?? "/account/factors"); // WITAN_CONFORMANCE_DIAG_PROBE=/stepup: diagnostic probe for a server without /account/factors (before Task 12)
+    const p = await b.get("/account/factors");
     return p.status === 200 && !p.url.pathname.startsWith("/signin") && !p.hasForm({ field: "password" });
   }
 

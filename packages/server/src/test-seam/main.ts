@@ -13,6 +13,9 @@ import { createKeyringOwner } from "../keyring/store.js";
 import { operationalLog } from "../log.js";
 import { installShutdown } from "../shutdown.js";
 import { disableRuntimeTelemetry } from "../search/local-embedder.js";
+import { BuiltinDirectory } from "../directory/builtin.js";
+import { withErasureBlock } from "../directory/erasure-block.js";
+import { AuditSeamControl, auditHooks } from "./audit-seam.js";
 import { Faults, type StepName, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
 import { registerTestSeam } from "./index.js";
@@ -49,10 +52,12 @@ async function main(): Promise<void> {
   const production = loadConfig(env).signin;
   const throttle = testThrottle(env, production);
   const step = (name: StepName): Promise<void> => faults.steps.hook(name);
-  const { cfg, app, sessions, signer, keys, embedder } = await createServer(env, clock, {
+  const control = new AuditSeamControl();
+  const { cfg, app, sessions, signer, keys, embedder, audit, gate, pool: appPool } = await createServer(env, clock, {
     throttle,
     transitionStep: step,
     guardStep: step,
+    auditHooks: auditHooks(faults, control),
     ...(cimd ? { cimd } : {}),
     wrapPdp: wrapPdp(faults),
     wrapDirectory: wrapDirectory(faults),
@@ -83,6 +88,7 @@ async function main(): Promise<void> {
   registerTestSeam(app, {
     pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, sweep,
     limits: { throttle, productionThrottle: production },
+    audit: { audit, control, appPool, ring, gate, directory: withErasureBlock(new BuiltinDirectory(appPool), appPool) },
     ...(hookToken ? { hookToken } : {}),
   });
   await app.listen({ port: cfg.port, host: "0.0.0.0" });

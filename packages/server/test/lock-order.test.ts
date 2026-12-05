@@ -2,10 +2,16 @@
 // Copyright 2026 The Witan Authors
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { bindPasskey, confirmTotp, issueRecoveryCodes, removeFactor, startTotp } from "../src/accounts/enrol.js";
+import { Guard } from "../src/accounts/guard.js";
+import { recoverSignin } from "../src/accounts/recover.js";
+import { newRecoverySet } from "../src/accounts/recovery.js";
+import { AccountRecordStore } from "../src/accounts/store.js";
 import { rlsSettingsOf } from "../src/authz/context.js";
 import { LOCK_ORDER, lockRank } from "../src/db/lock-order.js";
 import { createTransitionPool } from "../src/db/pool.js";
 import { runtimeConfig } from "../src/db/roles.js";
+import { makeIntegrityReporter } from "../src/items/integrity.js";
 import { transitionVersion } from "../src/items/transition.js";
 import { SoftAuthenticator } from "./helpers/authenticator.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "./helpers/factors.js";
@@ -143,5 +149,74 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
       expect(locks.indexOf("source_guard")).toBeLessThan(locks.indexOf("webauthn_challenges"));
       expect(outOfOrder(locks)).toEqual([]);
     }
+  });
+  it("Task 12: every enrolment action (start, confirm that replaces, passkey bind, removal, new recovery codes) locks persons, the record, the guard row, the sessions, the passkey state, then the notices", async () => {
+    const t = traced(w.k.db.app);
+    const store = new AccountRecordStore({ pool: t.pool, keys: w.k.keys, ring: w.ring, clock: w.clock, report: makeIntegrityReporter({ pool: w.k.db.app, ring: w.ring, clock: w.clock }) });
+    const deps = { store, sessions: w.sessions, audit: w.audit.audit, clock: w.clock };
+    const h = await w.mkUser(uniq("en"));
+    await w.bindTotp(h);
+    const made = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true });
+    await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true }); // another session to revoke
+    const session = (await w.sessions.getPageSession(made.cookie))!;
+    const started = await startTotp(deps, session);
+    expect(started.kind).toBe("ok");
+    const secret = started.kind === "ok" ? started.value.secret : "";
+    expect((await confirmTotp(deps, session, w.code(secret))).kind).toBe("ok");
+    const reg = { credentialId: randomUUID().replace(/-/g, ""), publicKey: "AAAA", alg: -7, backupEligible: false, counter: 0 };
+    expect((await bindPasskey(deps, session, reg, "k")).kind).toBe("ok");
+    const ref = (await w.store.openRecord(h).then((r) => (r.kind === "ok" ? r.record.passkeys[0]?.ref : undefined))) ?? "";
+    expect((await removeFactor(deps, session, { factor: ref })).kind).toBe("ok");
+    expect((await issueRecoveryCodes(deps, session)).kind).toBe("ok");
+    const runs = t.trace.transactions.map((x) => firstLocks(x)).filter((l) => l[0] === "persons");
+    expect(runs.length).toBeGreaterThanOrEqual(5);
+    for (const locks of runs) {
+      expect(locks.slice(0, 2)).toEqual(["persons", "account_records"]);
+      expect(outOfOrder(locks)).toEqual([]);
+    }
+    // The replacing confirm and the removal took the guard row, the sessions and the notices, in that order.
+    const widest = runs.reduce((a, b) => (b.length > a.length ? b : a));
+    expect(widest.filter((x) => ["account_guard", "page_sessions", "passkey_state"].includes(x)).length).toBeGreaterThanOrEqual(2);
+  });
+  it("Task 13: a recovery code at sign-in, wrong and right, locks persons, the record, the guard row, the sessions, then the notices, as one change", async () => {
+    const t = traced(w.k.db.app);
+    const store = new AccountRecordStore({ pool: t.pool, keys: w.k.keys, ring: w.ring, clock: w.clock, report: makeIntegrityReporter({ pool: w.k.db.app, ring: w.ring, clock: w.clock }) });
+    const deps = { store, guard: w.guard, sessions: w.sessions, audit: w.audit.audit, clock: w.clock };
+    const h = await w.mkUser(uniq("rv"));
+    await w.bindTotp(h);
+    const set = newRecoverySet(h);
+    await w.store.changeRecord(h, (r) => void (r.recoveryHashes = set.hashes));
+    await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true }); // another session to revoke
+    expect((await recoverSignin(deps, h, "ABCD-EFGH-JKMN-PQRS", { passwordLongEnough: true })).kind).toBe("wrong");
+    expect((await recoverSignin(deps, h, set.codes[0] as string, { passwordLongEnough: true })).kind).toBe("ok");
+    const runs = t.trace.transactions.map((x) => firstLocks(x)).filter((l) => l[0] === "persons");
+    expect(runs).toHaveLength(2);
+    for (const locks of runs) {
+      expect(locks.slice(0, 3)).toEqual(["persons", "account_records", "account_guard"]);
+      expect(outOfOrder(locks)).toEqual([]);
+    }
+    expect(runs[1]).toContain("page_sessions");
+  });
+
+  it("Task 14: the failure that reaches the factor cap locks persons and the record `for share`, then the guard row, the sessions and the notices, with the audit append last", async () => {
+    const t = traced(w.k.db.app);
+    const guard = new Guard({ pool: t.pool, clock: w.clock, keys: w.k.keys, throttle: { ...NO_WAIT, factorMaxFailures: 2 }, audit: w.audit.audit });
+    const h = await w.mkUser(uniq("cap"));
+    await w.bindTotp(h);
+    await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true });
+    const deps = { accounts: w.store, sessions: w.sessions, onSuccess: async () => true };
+    expect((await guard.attemptTotp(h, "000000", deps)).kind).toBe("wrong");
+    expect((await guard.attemptTotp(h, "000000", deps)).kind).toBe("wrong");
+    const runs = t.trace.transactions.map((x) => firstLocks(x)).filter((l) => l[0] === "persons");
+    expect(runs).toHaveLength(2);
+    for (const locks of runs) {
+      expect(locks.slice(0, 3)).toEqual(["persons", "account_records", "account_guard"]);
+      expect(outOfOrder(locks)).toEqual([]);
+    }
+    expect(runs[1]).toContain("page_sessions");
+    expect(runs[0]).not.toContain("page_sessions");
+    // The audit append is the last thing the transaction that disabled the factor does before its commit.
+    const statements = (t.trace.transactions.at(-1) ?? []).filter((s) => !/^\s*commit/i.test(s));
+    expect(statements.at(-1) ?? "").toMatch(/audit/i);
   });
 });

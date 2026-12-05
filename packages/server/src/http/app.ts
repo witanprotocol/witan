@@ -19,11 +19,17 @@ import { createTokenService, type TokenService } from "../oauth/tokens.js";
 import { lazySigner, type Signer } from "../oauth/signer.js";
 import { isDbUnavailable } from "../db/unavailable.js";
 import type { Gate } from "../util/gate.js";
+import type { Audit } from "../audit/index.js";
 import { Guard } from "../accounts/guard.js";
 import { Notices } from "../accounts/notices.js";
 import { trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { registerAssets } from "../web/assets.js";
+import { registerApprovals } from "../web/approval.js";
+import { registerDeclassifications } from "../web/declassify.js";
+import { isPrivilegedAccount } from "../accounts/hold.js";
+import { registerEnrol } from "../web/enrol.js";
+import { registerRecover } from "../web/recover.js";
 import { registerStepup } from "../web/stepup.js";
 import { registerWebauthn } from "../web/webauthn-routes.js";
 import { SigninAttempts } from "../accounts/signin.js";
@@ -53,6 +59,8 @@ export interface AppDeps {
   accounts?: AccountRecordStore;
   /** A guard to use instead of the one built from `keys` and `throttle`; only tests pass one (to hold a verification at a named point). */
   guard?: Guard;
+  /** The audit append path, for the guard built here when none is given (the cap disable writes its record, Task 3R). Without a guard and without it, sign-in is not throttled. */
+  audit?: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
   /** Sign-in throttle values. The server passes none (production configuration, `cfg.signin`); only the test entry point passes short values. */
   throttle?: ThrottleConfig;
   /** A line the sign-in page shows above the form (the test build says there that it is a test build). */
@@ -61,6 +69,8 @@ export interface AppDeps {
   log?: (msg: string) => void;
   /** Bounds the password hashing of the sign-in page (item 7). Default: `defaultHashGate()`; tests pass a small one. */
   hashGate?: Gate;
+  /** Makes the stored form of a new password for the factor page (Task 12). Default: Argon2id; tests pass a cheap one. */
+  hash?: (password: string) => Promise<string>;
 }
 
 export { isDbUnavailable };
@@ -115,9 +125,10 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     });
     void app.register(async (scope) => {
       const signinThrottle = deps.keys ? { cfg: deps.throttle ?? cfg.signin, keys: deps.keys } : undefined;
-      const throttle = signinThrottle
+      const guard = deps.guard ?? (signinThrottle && deps.audit ? new Guard({ pool, clock, keys: signinThrottle.keys, throttle: signinThrottle.cfg, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) }) : undefined);
+      const throttle = signinThrottle && guard
         ? {
-            guard: deps.guard ?? new Guard({ pool, clock, keys: signinThrottle.keys, throttle: signinThrottle.cfg }),
+            guard,
             keysServing: () => signinThrottle.keys.serving(),
             isTrusted: trustedMatcher(signinThrottle.cfg.trustedProxies),
           }
@@ -126,9 +137,15 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       registerAssets(scope);
       registerNotices(scope, { cfg, sessions, notices });
       const attempts = new SigninAttempts(pool, clock);
+      if (throttle && deps.accounts && deps.tools && deps.audit) registerApprovals(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
+      if (throttle && deps.accounts && deps.tools && deps.audit) registerDeclassifications(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
-      if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted, ...(deps.log ? { log: deps.log } : {}) });
-      registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(deps.log ? { log: deps.log } : {}), ...(deps.hashGate ? { hashGate: deps.hashGate } : {}), ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
+      const enrol = deps.accounts && deps.audit ? { store: deps.accounts, sessions, audit: deps.audit, clock } : undefined;
+      if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted, ...(enrol ? { enrol } : {}), ...(deps.log ? { log: deps.log } : {}) });
+      if (enrol && deps.accounts) registerEnrol(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, ...(deps.hash ? { hash: deps.hash } : {}) });
+      if (enrol && deps.accounts) registerRecover(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, clock, ...(deps.hash ? { hash: deps.hash } : {}) });
+      const recover = throttle && enrol && deps.accounts ? { store: deps.accounts, guard: throttle.guard, sessions, attempts, audit: enrol.audit, clock } : undefined;
+      registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(recover ? { recover } : {}), isPrivileged: (h) => isPrivilegedAccount(pool, h), ...(deps.log ? { log: deps.log } : {}), ...(deps.hashGate ? { hashGate: deps.hashGate } : {}), ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, notices, ...(deps.accounts ? { accounts: deps.accounts } : {}), ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });

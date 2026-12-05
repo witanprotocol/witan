@@ -64,7 +64,7 @@ export async function requirementScopes(db: Db, a: { rows: readonly SnapshotRow[
   return scopeIds.filter((id) => !(kind.get(id) === "org" || id === a.targetScopeId || id === a.ownPrivateScopeId)).sort();
 }
 
-/** The snapshot of a stored version as the owner reads it (the transition's connection). */
+/** The snapshot of a stored version as the transition's connection reads it (the app role, under the caller's settings; the caller wrote the version). */
 export async function storedSnapshot(db: Db, versionId: string): Promise<SnapshotRow[]> {
   const { rows } = await db.query<{ source_version_id: string; recorded_scope_id: string; via_version_id: string | null; kind: SnapshotRow["kind"] }>(
     "select source_version_id, recorded_scope_id, via_version_id, kind from version_sources where version_id = $1",
@@ -87,7 +87,7 @@ export async function openProposal(db: Db, a: { versionId: string; writerHandle:
   await db.query(
     `insert into proposals (version_id, writer_handle, target_scope_id, state, created_at, requirements_computed_at) values ($1, $2, $3, 'open', $4, $4)
      on conflict (version_id) do update set target_scope_id = excluded.target_scope_id, state = 'open', decided_at = null, decided_by = null,
-                                            requirements_computed_at = excluded.requirements_computed_at`,
+                                            requirements_computed_at = excluded.requirements_computed_at, ref = gen_random_uuid()`,
     [a.versionId, a.writerHandle, a.targetScopeId, a.at],
   );
   await db.query(
@@ -109,9 +109,31 @@ export async function openProposal(db: Db, a: { versionId: string; writerHandle:
  * other recorded scope that has a requirement of the same proposal, because the proposal's content may carry any of them. Admins are the stewards of
  * the org scope, and every active person is a member of it. Evaluated when the page is shown and again at confirm. It runs as a database function that
  * reads every requirement of the proposal whatever the caller's connection can see, so it cannot fail open on one that cannot see the proposal
- * (fix round 1, item 2). Readiness has one definition too: `witan_proposal_ready` (migration 0023).
+ * (fix round 1, item 2). Readiness has one definition too: `witan_proposal_ready` (migration 0041).
  */
 export async function qualifyingStewards(db: Db, versionId: string, recordedScopeId: string): Promise<string[]> {
   const { rows } = await db.query<{ h: string }>("select witan_declass_qualifying as h from witan_declass_qualifying($1, $2)", [versionId, recordedScopeId]);
   return rows.map((r) => r.h);
+}
+
+/** A declassification request offered to a person (REQ-SEC-037): IDs only. `id` is the reference of the page; the version and the proposal reference are never on a URL. */
+export interface OfferedRequest {
+  id: string;
+  versionId: string;
+  recordedScopeId: string;
+  targetScopeId: string;
+  proposalRef: string;
+}
+
+/**
+ * The requests this person may confirm now: required, proposal open and pending, no pending source of another writer, and the person among the qualifying
+ * stewards of that recorded scope. The person must be the one of the connection (`witan.person`); for any other the function answers nothing. Read live
+ * every time, never kept (REQ-SEC-030).
+ */
+export async function offeredTo(db: Db, handle: string): Promise<OfferedRequest[]> {
+  const { rows } = await db.query<{ id: string; version_id: string; recorded_scope_id: string; target_scope_id: string; proposal_ref: string }>(
+    "select id, version_id, recorded_scope_id, target_scope_id, proposal_ref from witan_declass_offered($1)",
+    [handle],
+  );
+  return rows.map((r) => ({ id: r.id, versionId: r.version_id, recordedScopeId: r.recorded_scope_id, targetScopeId: r.target_scope_id, proposalRef: r.proposal_ref }));
 }

@@ -64,6 +64,8 @@ export const RECORD_TYPES = {
    * the person key version is bound so a record cannot be moved under another key version (Cass PB2).
    */
   person_record: { layouts: [1], fields: ["org_id", "person_handle", "field", "person_key_version"] },
+  /** The sealed detail of an audit record (REQ-AUD-013): the record ID is the action ID, a slash and the record's `seq`; the key ID is the epoch. */
+  audit_detail: { layouts: [1], fields: ["org_id", "record_id", "field", "epoch"] },
   /** A pagination cursor (REQ-AUTHZ-038). */
   cursor: { layouts: [1], fields: ["org_id", "person_handle", "agent_id", "query_hash", "day"] },
 } as const satisfies Record<string, { layouts: readonly number[]; fields: readonly string[] }>;

@@ -106,8 +106,6 @@ export class World {
    * recovery codes the page shows; erin starts a binding and leaves it pending. The harness reads each secret from the otpauth URI. No seam seeds a factor.
    */
   async bindFactors(): Promise<void> {
-    // Diagnostic only: WITAN_CONFORMANCE_DIAG_NO_FACTORS=1 skips the factor fixture, for a server without the enrolment pages (before Task 12). Cases that need factors then fail.
-    if (process.env["WITAN_CONFORMANCE_DIAG_NO_FACTORS"] === "1") return;
     const acc = this.adapter.accounts;
     for (const [user, f] of Object.entries(FIXTURE_FACTORS)) {
       const s = await acc.pageSession(user); // no factor yet: the password alone signs in, and the page prompts to bind one (REQ-SEC-017 item 3)

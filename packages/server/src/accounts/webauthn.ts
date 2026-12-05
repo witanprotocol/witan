@@ -62,6 +62,19 @@ export async function issueChallenge(db: Pick<Pool | PoolClient, "query">, clock
   return { bytes, challenge };
 }
 
+/**
+ * Uses up one challenge of this owner and purpose, once: true only for a challenge that exists, was issued for this owner and this purpose, is not used
+ * and has not expired (REQ-SEC-074 item 2). The registration route calls it before it verifies the response, whatever the response turns out to be.
+ */
+export async function claimChallenge(db: Pick<Pool | PoolClient, "query">, clock: Clock, purpose: ChallengePurpose, owner: ChallengeOwner, challenge: string): Promise<boolean> {
+  const r = await db.query(
+    `update webauthn_challenges set used_at = $2
+      where challenge_hash = $1 and purpose = $3 and used_at is null and expires_at > $2 and ${owner.kind === "session" ? "session_id" : "attempt_id"} = $4`,
+    [challengeHash(challenge), clock.now(), purpose, owner.id],
+  );
+  return (r.rowCount ?? 0) === 1;
+}
+
 /** Removes the challenges that have expired, for every owner. Run by the timer; returns how many went. */
 export async function sweepChallenges(db: Pick<Pool | PoolClient, "query">, clock: Clock): Promise<number> {
   const r = await db.query("delete from webauthn_challenges where expires_at <= $1", [clock.now()]);

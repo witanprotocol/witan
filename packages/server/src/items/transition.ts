@@ -13,7 +13,7 @@
 import type { Pool, PoolClient } from "pg";
 import type { KeyService } from "../crypto/key-service.js";
 import type { KeyringStore } from "../keyring/store.js";
-import { rewrapForState } from "./sealing.js";
+import { rewrapForState, type Rewrapped } from "./sealing.js";
 import { loadSealedRows, type SealedRow } from "./store.js";
 import { STALE_WRAP_GRACE_SECONDS } from "./wrap-sweep.js";
 import type { WrapState } from "./wrap-spec.js";
@@ -53,8 +53,21 @@ export interface TransitionSpec {
   settings?: Readonly<Record<string, string>>;
   /** Re-checks against the locked row. Returns the state the version moves to, or `null` to leave it as it is (the outcome is `stale`). */
   decide(tx: PoolClient, row: SealedRow): Promise<WrapState | null>;
-  /** Makes the item-store change on the same transaction, after the new wrap exists. */
-  apply(tx: PoolClient, row: SealedRow, to: WrapState): Promise<void>;
+  /**
+   * Replaces the lock and the read of the version row, for a caller that cannot read the row itself (a source steward, who reaches it through a function that
+   * answers only for a request they may act on). It must lock the row `for update` on `tx` and return its sealed metadata, or `null` for "no such request".
+   */
+  lockAndLoad?(tx: PoolClient): Promise<SealedRow | null>;
+  /**
+   * Makes the item-store change on the same transaction, after the new wrap exists. `ctx.rewrapOther` wraps ANOTHER version's data key for a state it moves to
+   * in this same transaction (the system reject of a dependant): its old wrap is removed after the commit, like the first one's, and the same rule holds
+   * for a failure (nothing is removed; the sweep resolves a wrap that was added).
+   */
+  apply(tx: PoolClient, row: SealedRow, to: WrapState, ctx: TransitionApplyCtx): Promise<void>;
+}
+
+export interface TransitionApplyCtx {
+  rewrapOther(row: SealedRow, to: WrapState): Promise<void>;
 }
 
 /** `stale`: no such row, or the caller's re-check declined. Nothing changed in either database. */
@@ -80,12 +93,17 @@ export async function transitionVersion(deps: TransitionDeps, spec: TransitionSp
     await client.query("begin");
     for (const [name, value] of Object.entries(spec.settings ?? {})) await client.query("select set_config($1, $2, true)", [name, value]);
     // The lock first: `loadSealedRows` is a plain select, so the row is locked by a separate statement and then read.
-    const locked = await client.query("select 1 from item_versions where id = $1 for update", [spec.versionId]);
-    if (locked.rows.length === 0) {
-      await client.query("rollback");
-      return { kind: "stale" };
+    let row: SealedRow | null | undefined;
+    if (spec.lockAndLoad) {
+      row = await spec.lockAndLoad(client);
+    } else {
+      const locked = await client.query("select 1 from item_versions where id = $1 for update", [spec.versionId]);
+      if (locked.rows.length === 0) {
+        await client.query("rollback");
+        return { kind: "stale" };
+      }
+      row = (await loadSealedRows(client, [spec.versionId]))[0];
     }
-    const row = (await loadSealedRows(client, [spec.versionId]))[0];
     if (!row) {
       await client.query("rollback");
       return { kind: "stale" };
@@ -97,7 +115,12 @@ export async function transitionVersion(deps: TransitionDeps, spec: TransitionSp
     }
     const rewrapped = await rewrapForState(deps.keys, deps.ring, row, to);
     await deps.step?.("after_new_wrap");
-    await spec.apply(client, row, to);
+    const others: Rewrapped[] = [];
+    await spec.apply(client, row, to, {
+      async rewrapOther(other, otherTo) {
+        others.push(await rewrapForState(deps.keys, deps.ring, other, otherTo));
+      },
+    });
     if (overBound()) throw new TransitionTimedOut();
     commitSent = true;
     await client.query("commit");
@@ -106,6 +129,7 @@ export async function transitionVersion(deps: TransitionDeps, spec: TransitionSp
     await deps.step?.("before_old_wrap_removal");
     // Removal is best effort: a failure, or a wrap touched since this transition read it, is left to the sweep.
     await deps.ring.removeWrapIfUntouched(rewrapped.old.wrapId, rewrapped.old.createdAtText).catch(() => false);
+    for (const o of others) await deps.ring.removeWrapIfUntouched(o.old.wrapId, o.old.createdAtText).catch(() => false);
     return { kind: "done" };
   } catch (e) {
     if (!committed) {

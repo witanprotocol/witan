@@ -68,7 +68,7 @@ fi
 while read -r _ path; do
   FORBIDDEN+=("${path%%/:*}")
 done <<<"$ROUTES"
-for name in witan_seam_fault resource_search_page_size item_evaluations failFromCall appliesTo read_log_write "injected fault" transition_step wrapAgeSeconds nothing_held old_wraps; do
+for name in witan_seam_fault resource_search_page_size item_evaluations failFromCall appliesTo read_log_write audit_append action_write "injected fault" transition_step wrapAgeSeconds nothing_held old_wraps; do
   if ! grep -rqF -e "$name" packages/server/src --exclude-dir=test-seam; then FORBIDDEN+=("$name"); fi
 done
 GREP_ARGS=()
@@ -131,6 +131,35 @@ docker run --rm --network "$NET" --user 0:0 --cap-drop ALL --cap-add CHOWN --cap
   -v "$SECRETS:/secrets" "$IMG" node dist/cli/kek-init.js >/dev/null
 printf 'correct horse battery staple' | docker run --rm -i --network "$NET" --user node "${BASE_ENV[@]}" -v "$SECRETS:/run/secrets:ro" \
   "$IMG" node dist/cli/setup.js --admin release-check-admin >/dev/null
+
+# The `witan` command is on the image's PATH and runs the documented commands as written (BP-32): `--help` lists the commands, an unknown command is refused
+# with the usage status 64, and `witan audit verify` finds the log setup just started intact (it runs with the owner credentials, no server needed).
+if ! docker run --rm "$IMG" witan --help | grep -q '^usage: witan <command>'; then
+  echo "FAIL: witan --help does not run in the release image" >&2
+  exit 1
+fi
+set +e
+docker run --rm "$IMG" witan frobnicate >/dev/null 2>&1
+unknown=$?
+set -e
+if [ "$unknown" != 64 ]; then
+  echo "FAIL: an unknown witan command exited $unknown, not 64" >&2
+  exit 1
+fi
+# A module's own non-zero exit status passes through the dispatcher: a wrong audit argument is the module's usage status 64.
+set +e
+docker run --rm --network "$NET" --user node "${BASE_ENV[@]}" -v "$SECRETS:/run/secrets:ro" "$IMG" witan audit bogus >/dev/null 2>&1
+passthrough=$?
+set -e
+if [ "$passthrough" != 64 ]; then
+  echo "FAIL: witan audit bogus exited $passthrough, not the audit module's 64" >&2
+  exit 1
+fi
+if ! verify_out="$(docker run --rm --network "$NET" --user node "${BASE_ENV[@]}" -v "$SECRETS:/run/secrets:ro" "$IMG" witan audit verify --json 2>&1)" \
+  || ! grep -q '"result":"intact"' <<<"$verify_out"; then
+  echo "FAIL: witan audit verify did not report an intact log in the release image: $verify_out" >&2
+  exit 1
+fi
 
 CERTS="$(mktemp -d)"
 # A per-run CA and a server certificate for the harness listener, the harness host name, and the hook credential.

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 
 const script = readFileSync(fileURLToPath(new URL("./check-release-image.sh", import.meta.url)), "utf8");
@@ -69,7 +69,7 @@ test("the script reads the table and keeps no list of seam routes of its own", (
 test("every fault and setting name the script forbids still exists in the seam's source", () => {
   const names = /for name in ([^;]+); do/.exec(script)?.[1]?.match(/"[^"]+"|\S+/g)?.map((n) => n.replaceAll('"', "")) ?? [];
   assert.ok(names.length >= 5);
-  const seam = ["faults.ts", "index.ts", "seed.ts"].map((f) => readFileSync(`${seamDir}${f}`, "utf8")).join("\n");
+  const seam = readdirSync(seamDir).filter((f) => f.endsWith(".ts")).map((f) => readFileSync(`${seamDir}${f}`, "utf8")).join("\n");
   for (const n of names) assert.ok(seam.includes(n), `${n} is no longer in the seam`);
 });
 
