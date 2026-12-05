@@ -11,7 +11,7 @@
 // that renders it, in the response of the sign-in itself. No authorization code, access token, refresh token or device token is issued here, and the
 // session is the limited `recovery` kind: it ends 10 minutes after it starts and `getPageSession` never returns it.
 import type { PoolClient } from "pg";
-import { actions, pageActor, type AuditEntry } from "../audit/index.js";
+import { actions, AuditUnavailable, pageActor, type AuditEntry } from "../audit/index.js";
 import type { Audit } from "../audit/index.js";
 import type { PageSession, Sessions } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
@@ -94,6 +94,7 @@ export async function recoverSignin(d: RecoverDeps, handle: PersonHandle, code: 
     return r.value.won ? { kind: "ok", session: r.value.session, codes: r.value.codes } : { kind: "wrong" };
   } catch (e) {
     if (e instanceof Stop) return { kind: e.outcome };
+    if (e instanceof AuditUnavailable) return { kind: "unavailable" };
     throw e;
   }
 }

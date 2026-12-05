@@ -26,7 +26,7 @@ import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import { lp } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
-import { actions, factorRefFromStore, newFactorRef, withAuditedTx, withAuditRetries, type Audit, type AuditEntry } from "../audit/index.js";
+import { actions, AuditUnavailable, factorRefFromStore, newFactorRef, withAuditedTx, withAuditRetries, type Audit, type AuditEntry } from "../audit/index.js";
 import type { Sessions } from "../auth/sessions.js";
 import { failureClass } from "../authz/context.js";
 import { bumpIntegrityAlert } from "../items/store.js";
@@ -395,7 +395,11 @@ export class Guard {
     code: string,
     deps: { accounts: AccountRecordStore; sessions: Pick<Sessions, "revokeSessionsFor">; onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null> },
   ): Promise<FactorOutcome<T>> {
-    return withAuditRetries(() => this.attemptTotpOnce(handle, code, deps));
+    // An audit log that cannot take the disable record leaves the attempt uncounted (rolled back); the callers answer `unavailable` with their 503 page.
+    return withAuditRetries(() => this.attemptTotpOnce(handle, code, deps)).catch((e: unknown) => {
+      if (e instanceof AuditUnavailable) return { kind: "unavailable" as const };
+      throw e;
+    });
   }
 
   private async attemptTotpOnce<T>(

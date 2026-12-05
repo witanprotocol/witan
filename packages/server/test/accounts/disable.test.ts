@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Guard } from "../../src/accounts/guard.js";
+import { AuditUnavailable } from "../../src/audit/errors.js";
 import { newRecoverySet } from "../../src/accounts/recovery.js";
 import type { PersonRecord } from "../../src/accounts/record.js";
 import type { PersonHandle } from "../../src/directory/types.js";
@@ -200,6 +201,16 @@ describe("a TOTP factor is disabled at the failure cap (BP-26 Task 14)", () => {
       expect((await attempt(g0, a.h)).kind).toBe("wrong");
       expect(await disabled(a.h)).toBe(true);
       expect(await disableRecords(a.h)).toHaveLength(1);
+    });
+
+    it("an audit log that is unavailable gives `unavailable`, which the pages answer with their 503, and changes nothing", async () => {
+      const a = await account();
+      const g0 = guardOf();
+      for (let i = 1; i < L; i++) await attempt(g0, a.h);
+      const down = { beginFloor: () => Promise.reject(new AuditUnavailable("store")), afterCommit: w.audit.audit.afterCommit, newActionId: w.audit.audit.newActionId, append: w.audit.audit.append } as unknown as typeof w.audit.audit;
+      expect((await attempt(guardOf(down), a.h)).kind).toBe("unavailable");
+      expect(await disabled(a.h)).toBe(false);
+      expect((await w.guardRow(a.h))?.["factor_failures"]).toBe(L - 1);
     });
 
     it("the disable and the failure that causes it are one transaction: a fault at the revocation leaves the counter where it was", async () => {
