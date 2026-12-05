@@ -3,7 +3,10 @@
 import type { PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { mcpActor, systemActor } from "../../src/audit/actor.js";
-import { createAudit, MAX_REFS_PER_RECORD, type Audit, type AppendedHead } from "../../src/audit/append.js";
+import { auditTick } from "../../src/audit/recheck.js";
+import { createGate } from "../../src/audit/gate.js";
+import { floorTag } from "../../src/audit/mac.js";
+import { createAudit, MAX_REFS_PER_RECORD, type Audit, type AuditControl, type AppendedHead } from "../../src/audit/append.js";
 import { openDetail, sealDetail } from "../../src/audit/detail.js";
 import { AuditOrderViolation, AuditUnavailable } from "../../src/audit/errors.js";
 import { computeMac, GENESIS } from "../../src/audit/mac.js";
@@ -19,7 +22,7 @@ const SCOPE = "sc_00000000000000000000000000";
 describe("the audit append path", () => {
   let k: Keyed;
   let h: AuditHarness;
-  let audit: Audit;
+  let audit: Audit & AuditControl;
 
   beforeAll(async () => {
     k = await startKeyed();
@@ -420,7 +423,7 @@ describe("the audit append path", () => {
   });
 
   describe("a tail the append cannot accept fails closed with an alert, never silently (fix round 1 item 8)", () => {
-    const fresh = (): Audit => createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock, log: () => undefined });
+    const fresh = (): Audit & AuditControl => createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock, log: () => undefined });
     const inject = async (seq: string, epoch: number) =>
       k.db.pool.query(
         `insert into audit_records (seq, org_id, epoch, time_text, action_id, actor_kind, actor, agent, action, refs, attrs, counts, trace_id, detail, mac)
@@ -450,7 +453,7 @@ describe("the audit append path", () => {
   });
 
   describe("seq 1 is read with the chain tail, and a failure sticks (fix round 1 item 2)", () => {
-    const fresh = (): Audit => createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock, log: () => undefined });
+    const fresh = (): Audit & AuditControl => createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock, log: () => undefined });
     const tryAppend = (a: Audit) => withAuditedTx(a, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("sticky"))));
     const keepFirst = async () => (await k.db.pool.query("select * from audit_records where seq = 1")).rows[0] as Record<string, unknown>;
     const putBack = async (row: Record<string, unknown>) => {
@@ -499,6 +502,54 @@ describe("the audit append path", () => {
       a.markWhole();
       await tryAppend(a);
       expect(await count()).toBe(n + 1);
+    });
+  });
+
+  describe("the hourly tick raises no floor over a log the gate found damaged (fix round 3 item 1)", () => {
+    const fresh = (): Audit & AuditControl => createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock, log: () => undefined });
+    const tryAppend = (a: Audit) => withAuditedTx(a, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("tick"))));
+    const row = async (seq: number) => (await k.db.pool.query("select * from audit_records where seq = $1", [seq])).rows[0] as Record<string, unknown> & { seq: string; epoch: number; mac: Buffer };
+
+    it("the process holds a head above the floor, the floor's record is gone, no append between: the tick raises nothing and appends stay refused", async () => {
+      const a = fresh();
+      for (let i = 0; i < 3; i++) await tryAppend(a);
+      const head = await row((await allRows(k.db.pool)).at(-1)!.seq);
+      const mid = await row(Number(head.seq) - 1);
+      const floor = (await h.owner.auditFloor())!;
+      // The floor sits at the record before the head, as after a raise that failed.
+      const tag = floorTag(k.keys.auditMacKey(mid.epoch), floor.orgId, Number(mid.seq), mid.mac);
+      await h.owner.lowerAuditFloor({ orgId: floor.orgId, epoch: mid.epoch, seq: Number(mid.seq), mac: mid.mac, tag });
+      await k.db.pool.query("delete from audit_records where seq = $1", [mid.seq]);
+      const n = await count();
+
+      const gate = createGate({ keys: k.keys, ring: h.appRing, pool: k.db.app, clock: k.clock, log: () => undefined });
+      await auditTick({ gate, audit: a });
+      expect(gate.state()).toMatchObject({ state: "failed_closed", reason: "below_floor" });
+      expect((await h.owner.auditFloor())?.seq, "the floor was not raised").toBe(Number(mid.seq));
+      await expect(tryAppend(a)).rejects.toBeInstanceOf(AuditUnavailable);
+      expect(await count(), "and no record was appended").toBe(n);
+      expect(await a.retryFloorRaise()).toBe(false);
+
+      // Put the log back: the gate finds it whole, the latch clears, and the floor can move again.
+      await k.db.pool.query(
+        `insert into audit_records (seq, org_id, epoch, time_text, action_id, actor_kind, actor, agent, action, refs, attrs, counts, trace_id, detail, mac)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::jsonb,$13,$14,$15)`,
+        [mid.seq, mid["org_id"], mid.epoch, mid["time_text"], mid["action_id"], mid["actor_kind"], mid["actor"], mid["agent"], mid["action"], JSON.stringify(mid["refs"]), JSON.stringify(mid["attrs"]), JSON.stringify(mid["counts"]), mid["trace_id"], mid["detail"], mid.mac],
+      );
+      await auditTick({ gate, audit: a });
+      expect(gate.state().state).toBe("ready");
+      expect((await h.owner.auditFloor())?.seq, "a whole log lets the tick raise the floor to the head").toBe(Number(head.seq));
+      await tryAppend(a);
+    });
+
+    it("a gate check that could not run (unavailable) raises nothing and sticks nothing", async () => {
+      const a = fresh();
+      await tryAppend(a);
+      const gate = { evaluate: async () => ({ state: "failed_closed" as const, reason: "unavailable" }) };
+      const before = (await h.owner.auditFloor())?.seq;
+      await auditTick({ gate, audit: a });
+      expect((await h.owner.auditFloor())?.seq).toBe(before);
+      await tryAppend(a);
     });
   });
 

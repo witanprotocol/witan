@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import type { Pool } from "pg";
-import { createAudit, type Audit } from "../../src/audit/append.js";
+import { createAudit, type Audit, type AuditControl } from "../../src/audit/append.js";
 import type { AuditHooks } from "../../src/audit/hooks.js";
 import { computeMac, floorTag, GENESIS } from "../../src/audit/mac.js";
 import { formatTime, recordMacInput, type AuditRecord } from "../../src/audit/record.js";
@@ -13,7 +13,7 @@ import { createKeyringOwner, createKeyringStore, type KeyringOwner, type Keyring
 import type { Keyed } from "./keys.js";
 
 export interface AuditHarness {
-  audit: Audit;
+  audit: Audit & AuditControl;
   hooks: AuditHooks;
   /** The keyring as the serving role sees it. */
   appRing: KeyringStore;

@@ -6,6 +6,7 @@ import type { Pool } from "pg";
 import { createAudit, type Audit } from "./audit/append.js";
 import type { AuditHooks } from "./audit/hooks.js";
 import { createGate, type AuditGate } from "./audit/gate.js";
+import { auditTick, recheckAudit } from "./audit/recheck.js";
 import { startServingLock } from "./audit/serving-lock.js";
 import { createInProgress, type InProgress } from "./audit/in-progress.js";
 import { createResumeLoop } from "./audit/resume-loop.js";
@@ -157,9 +158,7 @@ export async function createServer(
   const audit = createAudit({ keys, ring, headPool, alerts: alertPool, clock, log: log0, gate, ...(extra.auditHooks ? { hooks: extra.auditHooks } : {}) });
   const verifier = createScheduledVerifier({ keys, ring, pool, clock, log: log0 });
   // The gate's check is the only thing that clears a sticking integrity failure of the append path (fix round 1 item 2).
-  const recheck = async (): Promise<void> => {
-    if ((await gate.evaluate()).state === "ready") audit.markWhole();
-  };
+  const recheck = async (): Promise<void> => void (await recheckAudit({ gate, audit }));
   await recheck();
   // Actions in progress (REQ-AUD-020 item 5): every one is resumed from its first unfinished step before the first request is served, again when the
   // key service picks up a key, and every hour while it serves. Slice 5 registers the resumers of `person.erase` and `version.delete` here, before the
@@ -176,7 +175,7 @@ export async function createServer(
     void resume.run();
   });
   const gateTimer = setInterval(
-    () => void recheck().then(() => audit.retryFloorRaise()).then(() => verifier.maybeRun()).then(() => resume.maybeRun()).catch(() => undefined),
+    () => void auditTick({ gate, audit }).then(() => verifier.maybeRun()).then(() => resume.maybeRun()).catch(() => undefined),
     3_600_000,
   );
   gateTimer.unref();

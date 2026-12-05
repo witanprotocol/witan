@@ -75,11 +75,17 @@ export interface Audit {
   afterCommit(head: AppendedHead): Promise<void>;
   /** Raises the floor again to the head this process holds (the hourly tick of Task 7 calls it). Does nothing while an integrity failure sticks. */
   retryFloorRaise(): Promise<boolean>;
-  /**
-   * An integrity failure sticks in the process (fix round 1 item 2): after the append path has refused for a reason of the log, every append and floor
-   * raise is refused until the start gate has checked the log again and found it whole. The hourly tick (and the start) calls this then, and only then.
-   */
+}
+
+/**
+ * What only the start gate's re-check (`recheckAudit`, called at start and every hour) may do to the process's sticking integrity failure. Kept off the
+ * `Audit` the actions receive, so no action code can clear the latch (fix round 3, Kai's nit).
+ */
+export interface AuditControl {
+  /** The gate has checked the log again and found it whole: appends and floor raises resume. */
   markWhole(): void;
+  /** The gate found the log damaged (fix round 3, Cass item 2): the failure sticks as if the append path had met it, and no floor is raised until `markWhole`. */
+  markBroken(reason: string): void;
 }
 
 interface Planned {
@@ -141,12 +147,15 @@ function startRecordValid(first: AuditRow | undefined, orgId: string, keys: Pick
   }
 }
 
-export function createAudit(d: AuditDeps): Audit {
+export function createAudit(d: AuditDeps): Audit & AuditControl {
   const log = d.log ?? (() => undefined);
   /** The highest head this process appended and committed. The floor is only ever raised to it, never to "the newest row in the table". */
   let held: AppendedHead | null = null;
-  /** The reason and position of the integrity failure that stops this process's appends; cleared only by `markWhole`. */
-  let stuck: { reason: string; seq: number } | undefined;
+  /**
+   * The reason (and, for a failure the append path met, the position) of the integrity failure that stops this process's appends; cleared only by
+   * `markWhole`. A failure the gate found has no position here: the gate wrote its alert.
+   */
+  let stuck: { reason: string; seq?: number } | undefined;
 
   async function failClosed(reason: string, seq: number): Promise<never> {
     stuck = { reason, seq };
@@ -160,7 +169,7 @@ export function createAudit(d: AuditDeps): Audit {
     throw new AuditUnavailable(reason);
   }
 
-  const audit: Audit = {
+  const audit: Audit & AuditControl = {
     newActionId,
 
     async beginFloor() {
@@ -183,7 +192,10 @@ export function createAudit(d: AuditDeps): Audit {
         const epoch = d.keys.auditEpoch();
         const macKey = d.keys.auditMacKey(epoch);
         const orgId = d.keys.currentOrgId;
-        if (stuck) return await failClosed(stuck.reason, stuck.seq);
+        if (stuck) {
+          if (stuck.seq === undefined) throw new AuditUnavailable(stuck.reason);
+          return await failClosed(stuck.reason, stuck.seq);
+        }
 
         await client.query("select pg_advisory_xact_lock($1)", [AUDIT_LOCK]);
         // The lock is a transaction lock: outside a transaction it was released with its own statement, and the chain would be appended to unserialised.
@@ -269,6 +281,10 @@ export function createAudit(d: AuditDeps): Audit {
 
     markWhole() {
       stuck = undefined;
+    },
+
+    markBroken(reason) {
+      stuck ??= { reason };
     },
 
     async retryFloorRaise() {
