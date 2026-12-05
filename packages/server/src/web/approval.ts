@@ -5,6 +5,7 @@
 //   GET  /approvals                  the ready proposals of the scopes the person stewards (REQ-WRT-024)
 //   GET  /approvals/:id              one version in full, with the confirm form bound to the version and the proposal reference (REQ-SEC-029)
 //   POST /approvals/:id/confirm      publishes that one version (T3, `items/approve.ts`)
+//   POST /approvals/:id/reject       returns that one version to its writer (T4, `items/reject.ts`); no reason, no fresh window (REQ-SEC-048)
 // A version or reference the signed-in human may not act on gets the response of a random reference, byte for byte, on the page and on the confirm (REQ-SEC-028
 // item 5). Every page that carries a title or content records the read under the target scope and commits it before the first byte; if that fails the page
 // carries nothing of any version (Kai PI12). Every value that came from a version, an agent or an account is shown as text (`showText`, REQ-SEC-078).
@@ -21,6 +22,7 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { PersonHandle } from "../directory/types.js";
 import { approveVersion } from "../items/approve.js";
+import { rejectVersion } from "../items/reject.js";
 import { offeredTo } from "../items/declass.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
@@ -40,7 +42,7 @@ export interface ApprovalDeps {
   guard: Guard;
   clock: Clock;
   tools: ToolDeps;
-  audit: Pick<Audit, "beginFloor" | "append" | "afterCommit">;
+  audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
   log?: (m: string) => void;
 }
 
@@ -214,8 +216,56 @@ ${external.length > 0 ? html`<h2>External citations</h2>\n<ul>\n${external}\n</u
 <button type="submit">Confirm and publish</button>
 </form>`
     }
+<form method="post" action="${versionPath(meta.id)}/reject">
+<input type="hidden" name="csrf" value="${csrf}">
+<input type="hidden" name="version" value="${meta.id}">
+<input type="hidden" name="proposal" value="${proposalRef}">
+<button type="submit">Reject and return to the writer</button>
+</form>
 <p><a href="/approvals">Back to the queue</a></p>`;
   }
+
+  // ---- Reject ----------------------------------------------------------------------------------------------------------------------------------
+
+  humanRoute(app, { method: "POST", path: "/approvals/:id/reject", session: "page" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
+    const session = await sessionOf(req);
+    if (!session) return forbiddenPage(reply);
+    const id = (req.params as { id: string }).id;
+    const formVersion = oneValue(req.body, "version");
+    const formRef = oneValue(req.body, "proposal");
+    if (!isVersionId(id) || formVersion !== id || !isProposalRef(formRef)) return notFoundPage(reply);
+    // The same access check as the confirm: a human who may not act on the version gets the response of a random reference.
+    const ctx = await contextFor(reply, session.handle);
+    if (!ctx) return reply;
+    let org: string;
+    let privateScopeId: string;
+    try {
+      const ref = (await ctx.versionRefs([id]))[0];
+      const permit = ref ? await checkVersionForPage(ctx, ref, "approve") : null;
+      const proposal = permit ? (await ctx.client.query<{ ref: string }>("select ref from proposals where version_id = $1 and state = 'open'", [id])).rows[0] : undefined;
+      if (!permit || !proposal || proposal.ref !== formRef) return notFoundPage(reply);
+      org = ctx.org;
+      privateScopeId = ctx.privateScopeId;
+    } catch {
+      return unavailablePage(reply);
+    } finally {
+      await ctx.abort().catch(() => undefined);
+    }
+    // No freshness window: a reject adds no exposure (REQ-SEC-048), and it stays available while a write pause or a blocked agent stops a confirm.
+    if (!tools.transition) return unavailablePage(reply);
+    try {
+      const out = await rejectVersion(
+        { keys: tools.keys, ring: tools.ring, transition: tools.transition, directory: tools.context.directory, clock, audit: deps.audit },
+        { versionId: id, proposalRef: formRef, session, orgId: org, privateScopeId },
+      );
+      if (out.kind === "rejected") return reply.code(303).header("location", "/approvals").send();
+      return noLongerPage(reply);
+    } catch (e) {
+      deps.log?.(`approval reject unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
+      return unavailablePage(reply);
+    }
+  });
 
   // ---- Confirm ---------------------------------------------------------------------------------------------------------------------------------
 

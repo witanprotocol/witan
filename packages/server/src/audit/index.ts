@@ -83,6 +83,9 @@ export const actions = {
     built({ ...idOf(i), action: "version.declassify", actor: i.actor, refs: [ref("version", "pending", i.pending), ref("scope", "source", i.sourceScope)] }),
   versionReject: (i: Acting & { returned: string; targetScope: string }): AuditEntry =>
     built({ ...idOf(i), action: "version.reject", actor: i.actor, refs: [ref("version", "returned", i.returned), ref("scope", "target", i.targetScope)] }),
+  /** The rejection of a declassification by a source steward: names the source scope, never the target (REQ-AUD-071). */
+  versionDeclassifyReject: (i: Acting & { returned: string; sourceScope: string }): AuditEntry =>
+    built({ ...idOf(i), action: "version.declassify_reject", actor: i.actor, refs: [ref("version", "returned", i.returned), ref("scope", "source", i.sourceScope)] }),
 
   /** `factor` is the random reference of the factor row (`newFactorRef`), never a credential ID or nickname. */
   factorBind: (i: Acting & { subject: PersonHandle; factor: FactorRef; kind: "totp" | "passkey" }): AuditEntry =>

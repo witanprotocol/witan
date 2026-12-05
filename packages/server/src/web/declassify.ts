@@ -5,6 +5,7 @@
 //   GET  /declassifications          the requests offered to this person now (no title or content: nothing is read, nothing is recorded)
 //   GET  /declassifications/:ref     one request: the proposal in full, the target scope's name, the sources recorded in this scope
 //   POST /declassifications/:ref/confirm   confirms that one requirement (`items/declassify.ts`)
+//   POST /declassifications/:ref/reject    rejects it, which rejects the proposal (`items/reject.ts`); no reason, no fresh window (REQ-SEC-048)
 // `:ref` is the request's own random ID. The version ID and the proposal reference are on no URL; the proposal reference travels in the form only, to bind the
 // confirm to the proposal as it was shown (REQ-SEC-029). A person to whom the request is not offered (not a qualifying steward, or no such request) gets the
 // response of a random reference, byte for byte, on the page and on the confirm (REQ-SEC-028 item 5). The read of a proposal is recorded under its target
@@ -24,6 +25,7 @@ import type { Config } from "../config.js";
 import type { PersonHandle } from "../directory/types.js";
 import { offeredTo, type OfferedRequest } from "../items/declass.js";
 import { confirmDeclassification } from "../items/declassify.js";
+import { rejectDeclassification } from "../items/reject.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import type { ToolDeps } from "../tools/shared.js";
@@ -41,7 +43,7 @@ export interface DeclassifyPageDeps {
   guard: Guard;
   clock: Clock;
   tools: ToolDeps;
-  audit: Pick<Audit, "beginFloor" | "append" | "afterCommit">;
+  audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
   log?: (m: string) => void;
 }
 
@@ -169,6 +171,12 @@ ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul>\n${sourceI
 <input type="hidden" name="proposal" value="${offered.proposalRef}">
 <button type="submit">Confirm declassification</button>
 </form>
+<form method="post" action="${declassPath(offered.id)}/reject">
+<input type="hidden" name="csrf" value="${csrf}">
+<input type="hidden" name="requirement" value="${offered.id}">
+<input type="hidden" name="proposal" value="${offered.proposalRef}">
+<button type="submit">Reject and return to the writer</button>
+</form>
 <p><a href="/declassifications">Back to the requests</a></p>`;
   }
 
@@ -202,6 +210,43 @@ ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul>\n${sourceI
     } finally {
       await ctx.abort().catch(() => undefined);
       for (const later of laters) await later();
+    }
+  });
+
+  // ---- Reject ------------------------------------------------------------------------------------------------------------------------------------
+
+  humanRoute(app, { method: "POST", path: "/declassifications/:ref/reject", session: "page" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
+    const session = await sessionOf(req);
+    if (!session) return forbiddenPage(reply);
+    const id = (req.params as { ref: string }).ref;
+    const formRequirement = oneValue(req.body, "requirement");
+    const formRef = oneValue(req.body, "proposal");
+    if (!isRequirementRef(id) || formRequirement !== id || !isProposalRef(formRef)) return notFoundPage(reply);
+    const ctx = await contextFor(reply, session.handle);
+    if (!ctx) return reply;
+    let privateScopeId: string;
+    try {
+      const offered = await offeredRequest(ctx, id);
+      if (!offered || offered.proposalRef !== formRef) return notFoundPage(reply);
+      privateScopeId = ctx.privateScopeId;
+    } catch {
+      return unavailablePage(reply);
+    } finally {
+      await ctx.abort().catch(() => undefined);
+    }
+    // No freshness window (REQ-SEC-048): a reject adds no exposure. A write pause does not stop it either.
+    if (!tools.transition) return unavailablePage(reply);
+    try {
+      const out = await rejectDeclassification(
+        { keys: tools.keys, ring: tools.ring, transition: tools.transition, directory: tools.context.directory, clock, audit: deps.audit },
+        { requirementId: id, proposalRef: formRef, session, privateScopeId },
+      );
+      if (out.kind === "rejected") return reply.code(303).header("location", "/declassifications").send();
+      return noLongerPage(reply);
+    } catch (e) {
+      deps.log?.(`declassification reject unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
+      return unavailablePage(reply);
     }
   });
 

@@ -55,6 +55,7 @@ const SPEC: Record<string, { actors: ActorKind[]; required: string[]; optional: 
   "setting.observation_window": { actors: ["person"], required: ["old", "new"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.approve": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.declassify": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "version.declassify_reject": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.reject": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.withhold": { actors: ["system"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
 };
@@ -136,6 +137,7 @@ const valid: Record<string, AuditEntry> = {
   "setting.observation_window": { action: "setting.observation_window", actor: person, attrs: { old: "3600", new: "7200" } },
   "version.approve": { action: "version.approve", actor: person, refs: [ref("version", "iv_1", "published"), ref("version", "iv_0", "superseded"), ref("scope", "sc_1", "target")] },
   "version.declassify": { action: "version.declassify", actor: person, refs: [ref("version", "iv_1", "pending"), ref("scope", "sc_1", "source")] },
+  "version.declassify_reject": { action: "version.declassify_reject", actor: person, refs: [ref("version", "iv_1", "returned"), ref("scope", "sc_1", "source")] },
   "version.reject": { action: "version.reject", actor: person, refs: [ref("version", "iv_1", "returned"), ref("scope", "sc_1", "target")] },
   "version.withhold": { action: "version.withhold", actor: system, refs: [ref("version", "iv_1", "withheld"), ref("version", "iv_2", "withheld")] },
 };
