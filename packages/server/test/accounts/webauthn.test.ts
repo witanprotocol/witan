@@ -500,8 +500,9 @@ describe("passkeys", () => {
       await w.boot({ throttle: { ...NO_WAIT, sourceFailureLimit: 3 } });
       // All the password steps come first (they give their count back); the ceremonies follow.
       const addr = "10.2.2.2";
-      const same = [0, 1, 2, 3].map((i) => atCodePage(`srcb${i}`, new SoftAuthenticator(), addr));
-      const ready = await Promise.all(same);
+      // One after the other: four at once all hold a counted password step at the same time, and with a limit of 3 the fourth is refused before the ceremonies start.
+      const ready: Awaited<ReturnType<typeof atCodePage>>[] = [];
+      for (let i = 0; i < 4; i++) ready.push(await atCodePage(`srcb${i}`, new SoftAuthenticator(), addr));
       const name = uniq("srcother");
       const h = await w.mkUser(name);
       const auth = new SoftAuthenticator();
