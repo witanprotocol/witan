@@ -381,6 +381,41 @@ describe("import scan", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("the integrity alert never takes a second client of the pool that serves the action: bootstrap gives the audit log its own one-connection alert pool (fix round 1 item 5)", () => {
+    const text = readFileSync(`${src}/bootstrap.ts`, "utf8");
+    expect(text).toMatch(/const alertPool = createPool\(runtime, \{ max: 1 \}\)/);
+    expect(text).toMatch(/createAudit\(\{[^}]*alerts: alertPool/);
+    expect(text).not.toMatch(/createAudit\(\{[^}]*alerts: pool\b/);
+  });
+
+  // The modules that read or write the log, and the only callers of the floor writers (fix round 1 item 15). A new module that touches the table or the
+  // floor must be added here on purpose, so the one append path, the verifier and the restore stay the only writers.
+  const mentions = (needle: RegExp): string[] =>
+    files
+      .filter((f) => needle.test(readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "")))
+      .map((f) => f.slice(src.length + 1))
+      .sort();
+
+  it("only the listed modules name the audit_records table", () => {
+    expect(mentions(/\baudit_records\b/)).toEqual([
+      "audit/append.ts", // the one writer
+      "audit/export.ts",
+      "audit/gate.ts",
+      "audit/restore.ts", // the restore record
+      "audit/setup.ts", // audit.start
+      "audit/verify.ts",
+      "audit/view.ts",
+      "cli/restore.ts",
+      "test-seam/audit-seam.ts", // the test build's head and verify routes
+    ]);
+  });
+
+  it("only audit/floor.ts raises the floor, only audit/restore.ts lowers it, and only audit/setup.ts turns the start marker into the floor", () => {
+    expect(mentions(/\.raiseAuditFloor\(/)).toEqual(["audit/floor.ts"]);
+    expect(mentions(/\.lowerAuditFloor\(/)).toEqual(["audit/restore.ts"]);
+    expect(mentions(/\.replaceMarkerWithFloor\(/)).toEqual(["audit/setup.ts"]);
+  });
+
   it("a FactorRef is made only in factor-ref.ts", () => {
     const offenders = files
       .filter((f) => !f.endsWith("audit/factor-ref.ts") && /\bas\s+FactorRef\b/.test(readFileSync(f, "utf8")))

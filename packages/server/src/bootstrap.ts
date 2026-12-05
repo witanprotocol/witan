@@ -150,8 +150,11 @@ export async function createServer(
   // It is evaluated before the server listens, again when the key service picks up a key that setup created, and every hour.
   const log0 = extra.log ?? (() => undefined);
   const headPool = createPool(runtime, { max: 1 });
+  // The integrity alert of a failed append is written on its own connection: the action's client holds the audit lock and a pool slot while the alert
+  // is written, so a second client of the same pool could wait for a slot the first one holds (fix round 1 item 5).
+  const alertPool = createPool(runtime, { max: 1 });
   const gate = createGate({ keys, ring, pool, clock, log: log0 });
-  const audit = createAudit({ keys, ring, headPool, alerts: pool, clock, log: log0, gate, ...(extra.auditHooks ? { hooks: extra.auditHooks } : {}) });
+  const audit = createAudit({ keys, ring, headPool, alerts: alertPool, clock, log: log0, gate, ...(extra.auditHooks ? { hooks: extra.auditHooks } : {}) });
   const verifier = createScheduledVerifier({ keys, ring, pool, clock, log: log0 });
   // The gate's check is the only thing that clears a sticking integrity failure of the append path (fix round 1 item 2).
   const recheck = async (): Promise<void> => {
@@ -253,6 +256,7 @@ export async function createServer(
     await verifier.idle();
     await keys.close();
     await headPool.end().catch(() => undefined);
+    await alertPool.end().catch(() => undefined);
     await ring.close();
     await indexerRing?.close();
     await indexerPool?.end().catch(() => undefined);
