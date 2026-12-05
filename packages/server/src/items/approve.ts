@@ -55,16 +55,19 @@ const retryable = (e: unknown): boolean => {
   return err?.code === "40001" || (err?.code === "23505" && err.constraint === "audit_records_pkey");
 };
 
-export async function approveVersion(deps: ApproveDeps, input: ApproveInput): Promise<ApproveResult> {
-  for (let attempt = 1; ; attempt++) {
+/** Runs one whole attempt again after a serialisation failure or a collision of the audit chain position, up to three times, then `AuditUnavailable`. */
+export async function withAuditRetries<T>(attempt: () => Promise<T>): Promise<T> {
+  for (let n = 1; ; n++) {
     try {
-      return await attemptApprove(deps, input);
+      return await attempt();
     } catch (e) {
       if (!retryable(e)) throw e;
-      if (attempt >= MAX_ATTEMPTS) throw new AuditUnavailable("append_collision");
+      if (n >= MAX_ATTEMPTS) throw new AuditUnavailable("append_collision");
     }
   }
 }
+
+export const approveVersion = (deps: ApproveDeps, input: ApproveInput): Promise<ApproveResult> => withAuditRetries(() => attemptApprove(deps, input));
 
 async function attemptApprove(deps: ApproveDeps, input: ApproveInput): Promise<ApproveResult> {
   const { session } = input;
@@ -151,7 +154,7 @@ class ApproveRefused extends Error {
 }
 
 /** Whether this session is live and its window is open now: read from the row, in the locked transaction. */
-async function windowOpen(tx: Pick<PoolClient, "query">, sessionId: string, now: Date): Promise<boolean> {
+export async function windowOpen(tx: Pick<PoolClient, "query">, sessionId: string, now: Date): Promise<boolean> {
   const { rows } = await tx.query<{ second_factor_at: Date | null }>(
     `select second_factor_at from page_sessions
       where id = $1 and revoked_at is null and session_kind = 'full' and created_at > $2 and (expires_at is null or expires_at > $3)`,

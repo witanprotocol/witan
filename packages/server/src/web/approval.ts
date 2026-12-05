@@ -21,14 +21,16 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { PersonHandle } from "../directory/types.js";
 import { approveVersion } from "../items/approve.js";
+import { offeredTo } from "../items/declass.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
-import { openScopeNames, openVersions, type IntegrityReason, type ItemBody } from "../items/sealing.js";
-import { loadSealedRows, loadVersionMeta, type VersionMeta } from "../items/store.js";
-import { unchangedOf, type ToolDeps } from "../tools/shared.js";
+import { openScopeNames, type ItemBody } from "../items/sealing.js";
+import { loadVersionMeta, type VersionMeta } from "../items/store.js";
+import type { ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, showText, type Html } from "./html.js";
 import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
+import { pageOpener } from "./page-open.js";
 import { humanRoute } from "./pages.js";
-import { isProposalRef, isVersionId, oneValue, versionPath } from "./refs.js";
+import { declassPath, isProposalRef, isVersionId, oneValue, versionPath } from "./refs.js";
 import { csrfOk, issueCsrf } from "./signin.js";
 
 export interface ApprovalDeps {
@@ -68,18 +70,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
     }
   }
 
-  /** Opens the titles and contents of these permitted versions. Integrity failures are collected and recorded once the page's connection is back. */
-  async function open(ctx: PageCtx, permits: readonly PagePermit[]): Promise<{ bodies: Map<string, ItemBody>; later: () => Promise<void> }> {
-    const failures: Array<[IntegrityReason, string]> = [];
-    const r = await openVersions(permits, {
-      keys: tools.keys,
-      ring: tools.ring,
-      loadRows: (ids) => loadSealedRows(ctx.client, ids),
-      report: async (reason, keyId) => void failures.push([reason, keyId]),
-      unchanged: unchangedOf(tools),
-    });
-    return { bodies: r.opened, later: async () => void (await Promise.all(failures.map(([reason, keyId]) => reportIntegrity(reason, keyId)))) };
-  }
+  const open = pageOpener(tools, reportIntegrity);
 
   // ---- The queue -----------------------------------------------------------------------------------------------------------------------------
 
@@ -101,7 +92,10 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const opened = await open(ctx, permits);
       later = opened.later;
       const shown = refs.filter((r) => opened.bodies.has(r.id));
-      const names = await openScopeNames(tools.keys, ctx.client, [...new Set(shown.map((r) => r.targetScopeId as string))]);
+      // The declassification requests offered to this person (Task 11), as links only: a list names no title and no source, and a person to whom nothing is
+      // offered sees no mention of them.
+      const requests = await offeredTo(ctx.client, session.handle);
+      const names = await openScopeNames(tools.keys, ctx.client, [...new Set([...shown.map((r) => r.targetScopeId as string), ...requests.flatMap((r) => [r.recordedScopeId, r.targetScopeId])])]);
       // Recorded and committed before the first byte; a failure here is thrown and the page is the unavailable page, with no title.
       await commitPageReads(ctx, shown);
       let markers = 0;
@@ -117,7 +111,14 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval</h1>
 ${markerNote(markers)}${items.length === 0 ? html`<p>Nothing is waiting for you.</p>` : html`<ul>
 ${items}
-</ul>`}`));
+</ul>`}${
+        requests.length === 0
+          ? ""
+          : html`<h2>Requests to declassify</h2>
+<ul>
+${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(names.get(r.recordedScopeId) ?? "a scope")}, proposed for ${show(names.get(r.targetScopeId) ?? "another scope")}</a></li>`)}
+</ul>`
+      }`));
     } catch (e) {
       deps.log?.(`approval queue unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       unavailablePage(reply);

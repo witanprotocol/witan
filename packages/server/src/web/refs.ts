@@ -9,6 +9,8 @@ const PROPOSAL_REF = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 export const isVersionId = (v: unknown): v is string => typeof v === "string" && VERSION_ID.test(v);
 export const isProposalRef = (v: unknown): v is string => typeof v === "string" && PROPOSAL_REF.test(v);
+/** The request's own random ID, the reference of a declassification page (a version or proposal ID is on no declassification URL or form field). */
+export const isRequirementRef = isProposalRef;
 
 /** The one value of a form field: a plain string. A repeated field, a list or an object is `null`, never the first of them. */
 export const oneValue = (body: unknown, name: string): string | null => {
@@ -18,3 +20,6 @@ export const oneValue = (body: unknown, name: string): string | null => {
 
 /** The URL of the version page (the version ID only: the proposal reference travels in the form). */
 export const versionPath = (versionId: string): string => `/approvals/${versionId}`;
+
+/** The URL of one declassification request: the request's own random ID. */
+export const declassPath = (requirementId: string): string => `/declassifications/${requirementId}`;

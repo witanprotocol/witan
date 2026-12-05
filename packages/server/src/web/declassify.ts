@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The declassification page (REQ-SEC-037, 030, 027 item 4, 028 item 5, 029, 048, REQ-AUTHZ-002, 022, REQ-CRYPT-025): a steward of a recorded scope reads a
+// proposal that carries content of that scope and confirms that it may reach the target scope.
+//   GET  /declassifications          the requests offered to this person now (no title or content: nothing is read, nothing is recorded)
+//   GET  /declassifications/:ref     one request: the proposal in full, the target scope's name, the sources recorded in this scope
+//   POST /declassifications/:ref/confirm   confirms that one requirement (`items/declassify.ts`)
+// `:ref` is the request's own random ID. The version ID and the proposal reference are on no URL; the proposal reference travels in the form only, to bind the
+// confirm to the proposal as it was shown (REQ-SEC-029). A person to whom the request is not offered (not a qualifying steward, or no such request) gets the
+// response of a random reference, byte for byte, on the page and on the confirm (REQ-SEC-028 item 5). The read of a proposal is recorded under its target
+// scope and committed before the first byte (Kai PI12); no tool returns it to the source steward (REQ-AUTHZ-002). The target's name is shown here, also to a
+// steward who is not its member, because the decision means nothing without it (REQ-SEC-037; it is shown to no tool).
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { Audit } from "../audit/append.js";
+import { requireFresh } from "../accounts/fresh.js";
+import type { Guard } from "../accounts/guard.js";
+import type { AccountRecordStore } from "../accounts/store.js";
+import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
+import { checkSourceForPage, checkVersionForPage, commitPageReads, establishPageContext, type PageCtx } from "../authz/page.js";
+import { ContextRejected, ContextUnavailable } from "../authz/context.js";
+import type { PagePermit, VersionRef } from "../authz/permit.js";
+import type { Clock } from "../clock.js";
+import type { Config } from "../config.js";
+import type { PersonHandle } from "../directory/types.js";
+import { offeredTo, type OfferedRequest } from "../items/declass.js";
+import { confirmDeclassification } from "../items/declassify.js";
+import { makeIntegrityReporter } from "../items/integrity.js";
+import { openScopeNames, type ItemBody } from "../items/sealing.js";
+import type { ToolDeps } from "../tools/shared.js";
+import { externalLink, html, markerNote, showText, type Html } from "./html.js";
+import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
+import { pageOpener } from "./page-open.js";
+import { humanRoute } from "./pages.js";
+import { declassPath, isProposalRef, isRequirementRef, oneValue } from "./refs.js";
+import { csrfOk, issueCsrf } from "./signin.js";
+
+export interface DeclassifyPageDeps {
+  cfg: Config;
+  sessions: Sessions;
+  accounts: AccountRecordStore;
+  guard: Guard;
+  clock: Clock;
+  tools: ToolDeps;
+  audit: Pick<Audit, "beginFloor" | "append" | "afterCommit">;
+  log?: (m: string) => void;
+}
+
+/** The most sources one page shows (a proposal can have many; the page is a decision, not an index). */
+const SOURCE_LIMIT = 20;
+
+const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
+const noLongerPage = (reply: FastifyReply): FastifyReply =>
+  sendHtml(reply, 409, page("No longer available", html`<h1>No longer available</h1><p>This request can no longer be confirmed from this page. Nothing was changed.</p><p><a href="/declassifications">Back to the requests</a></p>`));
+
+interface SourceLine {
+  /** The opened source, or `null` for one that is removed or that the human cannot read: then only the recorded scope is shown. */
+  body: ItemBody | null;
+}
+
+export function registerDeclassifications(app: FastifyInstance, deps: DeclassifyPageDeps): void {
+  const { sessions, tools, clock } = deps;
+  const sessionOf = (req: FastifyRequest): Promise<PageSession | null> => sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+  const toSignin = (req: FastifyRequest, reply: FastifyReply): FastifyReply => reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
+  const reportIntegrity = makeIntegrityReporter({ pool: tools.context.pool, ring: tools.ring, clock });
+  const open = pageOpener(tools, reportIntegrity);
+
+  async function contextFor(reply: FastifyReply, handle: PersonHandle): Promise<PageCtx | null> {
+    try {
+      return await establishPageContext(tools.context, handle);
+    } catch (e) {
+      if (e instanceof ContextRejected) notFoundPage(reply);
+      else {
+        deps.log?.(`declassification page unavailable: ${e instanceof ContextUnavailable ? "context" : "unexpected"}`);
+        unavailablePage(reply);
+      }
+      return null;
+    }
+  }
+
+  // ---- The requests offered ----------------------------------------------------------------------------------------------------------------------
+
+  humanRoute(app, { method: "GET", path: "/declassifications", session: "page" }, async (req, reply) => {
+    const session = await sessionOf(req);
+    if (!session) return toSignin(req, reply);
+    const ctx = await contextFor(reply, session.handle);
+    if (!ctx) return reply;
+    try {
+      const offered = await offeredTo(ctx.client, session.handle);
+      const names = await openScopeNames(tools.keys, ctx.client, [...new Set(offered.flatMap((r) => [r.recordedScopeId, r.targetScopeId]))]);
+      let markers = 0;
+      const show = (s: string): Html => {
+        const r = showText(s);
+        markers += r.markers;
+        return r.html;
+      };
+      const items = offered.map(
+        (r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(names.get(r.recordedScopeId) ?? "a scope")}, proposed for ${show(names.get(r.targetScopeId) ?? "another scope")}</a></li>`,
+      );
+      // Nothing of a version is read here, so nothing is recorded.
+      sendHtml(reply, 200, page("Declassification requests", html`<h1>Requests to declassify</h1>
+${markerNote(markers)}${items.length === 0 ? html`<p>Nothing is waiting for you.</p>` : html`<ul>
+${items}
+</ul>`}`));
+    } catch (e) {
+      deps.log?.(`declassification list unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
+      unavailablePage(reply);
+    } finally {
+      await ctx.abort().catch(() => undefined);
+    }
+    return reply;
+  });
+
+  // ---- One request -------------------------------------------------------------------------------------------------------------------------------
+
+  /** The request of this ID if it is offered to this person now, and the setting that makes its proposal readable to this connection and no other. */
+  async function offeredRequest(ctx: PageCtx, id: string): Promise<OfferedRequest | null> {
+    const found = (await offeredTo(ctx.client, ctx.person)).find((r) => r.id === id);
+    if (!found) return null;
+    // Set only now, after the qualification check above (Kai PI11): the connection may read the proposal of this one recorded scope.
+    await ctx.client.query("select set_config('witan.declass_scope', $1, true)", [found.recordedScopeId]);
+    return found;
+  }
+
+  /** The sources of the proposal that were recorded in this steward's scope: the ones the human may read in full, the others as removed. */
+  async function sourcesOf(ctx: PageCtx, offered: OfferedRequest): Promise<{ items: SourceLine[]; refs: VersionRef[]; later: () => Promise<void> }> {
+    const rows = (
+      await ctx.client.query<{ id: string }>(
+        "select distinct source_version_id as id from version_sources where version_id = $1 and recorded_scope_id = $2 order by 1 limit $3",
+        [offered.versionId, offered.recordedScopeId, SOURCE_LIMIT],
+      )
+    ).rows;
+    const refs = await ctx.versionRefs(rows.map((r) => r.id));
+    const permits = (await Promise.all(refs.map((r) => checkSourceForPage(ctx, r)))).filter((p): p is PagePermit => p !== null);
+    const opened = await open(ctx, permits);
+    return {
+      items: rows.map((r) => ({ body: opened.bodies.get(r.id) ?? null })),
+      refs: refs.filter((r) => opened.bodies.has(r.id)),
+      later: opened.later,
+    };
+  }
+
+  function view(body: ItemBody, names: Map<string, string | undefined>, offered: OfferedRequest, sources: SourceLine[], csrf: string): Html {
+    let markers = 0;
+    const show = (s: string): Html => {
+      const r = showText(s);
+      markers += r.markers;
+      return r.html;
+    };
+    const title = show(body.title);
+    const content = show(body.content);
+    const target = show(names.get(offered.targetScopeId) ?? "another scope");
+    const recorded = show(names.get(offered.recordedScopeId) ?? "a scope");
+    const external = body.external.map((c) => html`<li>${externalLink(c.uri)}${c.title ? html` <span class="muted">${show(c.title)}</span>` : ""}</li>`);
+    const sourceItems = sources.map((s) =>
+      s.body
+        ? html`<li><strong>${show(s.body.title)}</strong><pre class="content">${show(s.body.content)}</pre></li>`
+        : html`<li>A source recorded in ${recorded} that is removed or that you cannot read. Its content is not shown.</li>`,
+    );
+    const note = markerNote(markers);
+    return html`<h1>Declassify content of ${recorded}</h1>
+${note}<p>The proposal below was written with content from ${recorded}. If you confirm, it may go on to be reviewed for <strong>${target}</strong>, where people who cannot read ${recorded} can read it.</p>
+<h2>${title}</h2>
+<pre class="content">${content}</pre>
+${external.length > 0 ? html`<h3>External citations</h3>\n<ul>\n${external}\n</ul>\n` : ""}<h2>Sources recorded in ${recorded}</h2>
+${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul>\n${sourceItems}\n</ul>`}
+<form method="post" action="${declassPath(offered.id)}/confirm">
+<input type="hidden" name="csrf" value="${csrf}">
+<input type="hidden" name="requirement" value="${offered.id}">
+<input type="hidden" name="proposal" value="${offered.proposalRef}">
+<button type="submit">Confirm declassification</button>
+</form>
+<p><a href="/declassifications">Back to the requests</a></p>`;
+  }
+
+  humanRoute(app, { method: "GET", path: "/declassifications/:ref", session: "page" }, async (req, reply) => {
+    const session = await sessionOf(req);
+    if (!session) return toSignin(req, reply);
+    const id = (req.params as { ref: string }).ref;
+    if (!isRequirementRef(id)) return notFoundPage(reply);
+    const ctx = await contextFor(reply, session.handle);
+    if (!ctx) return reply;
+    const laters: Array<() => Promise<void>> = [];
+    try {
+      const offered = await offeredRequest(ctx, id);
+      const ref = offered ? (await ctx.versionRefs([offered.versionId]))[0] : undefined;
+      const permit = offered && ref ? await checkVersionForPage(ctx, ref, "declassify", offered.recordedScopeId) : null;
+      if (!offered || !ref || !permit) return notFoundPage(reply);
+      const opened = await open(ctx, [permit]);
+      laters.push(opened.later);
+      const body = opened.bodies.get(ref.id);
+      if (!body) return notFoundPage(reply);
+      const sources = await sourcesOf(ctx, offered);
+      laters.push(sources.later);
+      const names = await openScopeNames(tools.keys, ctx.client, [offered.targetScopeId, offered.recordedScopeId]);
+      // Recorded and committed before the first byte, each under its own scope: the proposal under its target scope, a source where it is (Task 9).
+      await commitPageReads(ctx, [ref, ...sources.refs]);
+      const csrf = issueCsrf(reply);
+      return sendHtml(reply, 200, page("Declassification", view(body, names, offered, sources.items, csrf)));
+    } catch (e) {
+      deps.log?.(`declassification page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
+      return unavailablePage(reply);
+    } finally {
+      await ctx.abort().catch(() => undefined);
+      for (const later of laters) await later();
+    }
+  });
+
+  // ---- Confirm -----------------------------------------------------------------------------------------------------------------------------------
+
+  humanRoute(app, { method: "POST", path: "/declassifications/:ref/confirm", session: "page" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
+    const session = await sessionOf(req);
+    if (!session) return forbiddenPage(reply);
+    const id = (req.params as { ref: string }).ref;
+    // One request, named by the path and by the form, each exactly once; a repeated field or another request's ID is a reference the human may not act on.
+    const formRequirement = oneValue(req.body, "requirement");
+    const formRef = oneValue(req.body, "proposal");
+    if (!isRequirementRef(id) || formRequirement !== id || !isProposalRef(formRef)) return notFoundPage(reply);
+
+    // The access check, before anything else, so that a human to whom it is not offered gets the response of a random reference.
+    const ctx = await contextFor(reply, session.handle);
+    if (!ctx) return reply;
+    let privateScopeId: string;
+    try {
+      const offered = await offeredRequest(ctx, id);
+      if (!offered || offered.proposalRef !== formRef) return notFoundPage(reply);
+      privateScopeId = ctx.privateScopeId;
+    } catch {
+      return unavailablePage(reply);
+    } finally {
+      await ctx.abort().catch(() => undefined);
+    }
+
+    // The window, before the lock (and again inside it). A closed window goes to step-up and back; the confirm is never replayed. A write pause does not
+    // stop a confirm: it reads and records nothing of the read log.
+    const fresh = await requireFresh(session, { accounts: deps.accounts, guard: deps.guard, clock });
+    if (fresh === "needs_stepup") return reply.code(303).header("location", `/stepup?return_to=${encodeURIComponent(declassPath(id))}`).send();
+    if (fresh === "unavailable") return unavailablePage(reply);
+    if (fresh !== "fresh") {
+      return sendHtml(reply, 403, page("Second factor needed", html`<h1>A second factor is needed</h1><p>Confirming needs a second factor. Add one in your account settings, or recover your account.</p>`));
+    }
+
+    if (!tools.transition) return unavailablePage(reply);
+    try {
+      const out = await confirmDeclassification({ transition: tools.transition, clock, audit: deps.audit }, { requirementId: id, proposalRef: formRef, session, privateScopeId });
+      if (out.kind === "confirmed") return reply.code(303).header("location", "/declassifications").send();
+      if (out.why === "not_fresh") return reply.code(303).header("location", `/stepup?return_to=${encodeURIComponent(declassPath(id))}`).send();
+      return noLongerPage(reply);
+    } catch (e) {
+      deps.log?.(`declassification confirm unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
+      return unavailablePage(reply);
+    }
+  });
+}

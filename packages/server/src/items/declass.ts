@@ -115,3 +115,25 @@ export async function qualifyingStewards(db: Db, versionId: string, recordedScop
   const { rows } = await db.query<{ h: string }>("select witan_declass_qualifying as h from witan_declass_qualifying($1, $2)", [versionId, recordedScopeId]);
   return rows.map((r) => r.h);
 }
+
+/** A declassification request offered to a person (REQ-SEC-037): IDs only. `id` is the reference of the page; the version and the proposal reference are never on a URL. */
+export interface OfferedRequest {
+  id: string;
+  versionId: string;
+  recordedScopeId: string;
+  targetScopeId: string;
+  proposalRef: string;
+}
+
+/**
+ * The requests this person may confirm now: required, proposal open and pending, no pending source of another writer, and the person among the qualifying
+ * stewards of that recorded scope. The person must be the one of the connection (`witan.person`); for any other the function answers nothing. Read live
+ * every time, never kept (REQ-SEC-030).
+ */
+export async function offeredTo(db: Db, handle: string): Promise<OfferedRequest[]> {
+  const { rows } = await db.query<{ id: string; version_id: string; recorded_scope_id: string; target_scope_id: string; proposal_ref: string }>(
+    "select id, version_id, recorded_scope_id, target_scope_id, proposal_ref from witan_declass_offered($1)",
+    [handle],
+  );
+  return rows.map((r) => ({ id: r.id, versionId: r.version_id, recordedScopeId: r.recorded_scope_id, targetScopeId: r.target_scope_id, proposalRef: r.proposal_ref }));
+}

@@ -110,8 +110,9 @@ describe("row-level security", () => {
       for (const row of r.rows) {
         // item_versions also carries the indexer's select policy and the steward and declassification select policies (Task 9); the child tables follow it.
         // The transition's update policies (fix round 1, item 1) add one `w` to item_versions, proposals and declassifications.
+        // Task 11 (migration 0051) adds a steward select policy and a confirm update policy to declassifications.
         // Approve (Task 10, migration 0050) adds a second update policy to item_versions and to proposals, and a second insert policy to version_events.
-        const expected: Record<string, string> = { item_versions: "arrrrww", proposals: "arww", declassifications: "arw", version_events: "aar" };
+        const expected: Record<string, string> = { item_versions: "arrrrww", proposals: "arww", declassifications: "arrww", version_events: "aar" };
         expect(row.cmds, row.rel).toBe(expected[row.rel] ?? "ar");
       }
     });
