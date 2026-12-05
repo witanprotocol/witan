@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import type { DirectoryFixture, FixtureGrant, FixtureScope, FixtureUser, SeamItem } from "./fixture.js";
 
@@ -62,7 +64,7 @@ export interface InspectResult {
   sealed: { format: number; algorithm: number; dekId: string; wrapKind: "person" | "shared"; epochOrKeyVersion: number; keyPresent: boolean } | null;
 }
 
-export type FaultTarget = "decision_point" | "directory" | "key_provider" | "embedder" | "read_log_write" | "projection";
+export type FaultTarget = "decision_point" | "directory" | "key_provider" | "embedder" | "read_log_write" | "projection" | "audit_append" | "action_write";
 export interface Fault {
   target: FaultTarget;
   /**
@@ -111,6 +113,63 @@ export type Tamper =
   | { store: "keyring"; versionId: string; set: Partial<{ wrapKind: "person" | "shared"; scopeId: string; writerHandle: string; status: string; targetScopeId: string | null; layout: number }> }
   /** Item store: swap the sealed bodies, or the data key ids, of two versions (TC-CRYPT-007). */
   | { store: "item"; swap: "body" | "dek"; versionId: string; withVersionId: string };
+
+
+// ---- The audit log (BP-27). Names follow `schemas/audit-log.schema.json`, not the server's code. ------------------------------------------------
+
+/** The newest record's position and MAC (REQ-AUD-044). */
+export interface AuditHead {
+  org_id: string;
+  seq: number;
+  epoch: number;
+  mac: string;
+  time: string;
+}
+export interface KeptHeadResult {
+  seq: number;
+  epoch: number;
+  mac: string;
+  time: string;
+  found: boolean;
+  explained_by_restore?: number;
+}
+/** What `witan audit verify --json` prints, plus the command's exit status. */
+export interface AuditVerify {
+  result: "intact" | "broken" | "error";
+  records_checked: number;
+  head?: AuditHead;
+  first_failure?: { seq: number; reason: string };
+  expected_heads?: KeptHeadResult[];
+  error?: string;
+  exitCode: number;
+}
+/** One exported record: the JSON line the export prints. The keys are those of REQ-AUD-050. */
+export type AuditRecordOut = Record<string, unknown>;
+export interface AuditExport {
+  records: AuditRecordOut[];
+  /** The raw export text, for Grep. */
+  text: string;
+  /** The verification result the export prints on standard error. */
+  verify: AuditVerify | undefined;
+  exitCode: number;
+}
+export interface CommandResult {
+  exitCode: number;
+  output: string;
+}
+/** What the harness kept while D8's first-run setup ran in two steps (see `ServerAdapter.setupRecord`). */
+export interface SetupRecord {
+  /** First-run setup run with the audit log's first write refused: it stopped after the keyring write. */
+  stopped: CommandResult;
+  /** The start marker the keyring held at that point (org ID and the tag, hex). */
+  marker: { orgId: string; tagHex: string };
+  /** The setup CLI command of REQ-AUD-025 run on that state. */
+  finish: CommandResult;
+  /** `witan audit verify --json` after it. */
+  verify: AuditVerify;
+}
+/** The pause points of the audit append the test build documents (REQ-SEC-068): after `seq` is assigned, and after the record is appended and before the commit. */
+export type AuditPausePoint = "afterSeqAssigned" | "afterAppend";
 
 export type LogMark = string;
 export interface ServerLogs {
@@ -244,6 +303,54 @@ export interface ServerAdapter {
   restart(o: RestartOptions): Promise<RestartResult>;
   /** Restores the correct key file and keyring and restarts; waits for health. */
   restartClean(): Promise<void>;
+
+  // ---- The audit log (BP-27 Task 13). They act on the audit deployment (D8) through the server container's own command line and the test build's routes. ----
+
+  /** `witan audit verify --json [--expect-head <file>]...`, run with `docker exec` in the server container (REQ-AUD-041 item 1). */
+  auditVerify(o?: { expectHeads?: AuditHead[] }): Promise<AuditVerify>;
+  /** `witan audit head --json`: the head of an intact log; any other log gives the verification result, as the command does. */
+  auditHead(): Promise<AuditHead | AuditVerify>;
+  /** `witan audit export [--open-details]`: the records, the raw text, and the verification result the command prints on standard error. */
+  auditExport(o?: { openDetails?: boolean }): Promise<AuditExport>;
+  /** The same checks through the test build's inspect routes, for a run where the command line cannot be used (`GET /__test/audit/verify`, `/head`). */
+  auditVerifyViaSeam(o?: { expectHeads?: AuditHead[] }): Promise<AuditVerify>;
+  /** `witan setup` run again in the server container, with a password on standard input (REQ-AUD-025). */
+  rerunSetup(): Promise<CommandResult>;
+  /** `witan audit finish-setup`. */
+  finishSetup(): Promise<CommandResult>;
+  /**
+   * What the run script saw when it set D8 up (TC-CRYPT-013 setup, REQ-AUD-025): first-run setup stopped right after the keyring write that creates the org key,
+   * the start marker it kept a copy of, the setup CLI command run on that state, and verify after it. The script then ran first-run setup again, which created
+   * the first admin. Each CLI call that follows runs in the server container, or in a one-off container of the same image when the server is stopped.
+   */
+  setupRecord(): Promise<SetupRecord>;
+  /** `POST /__test/audit/action {username}`: one real audited action by that admin (the observation window raised by one second). Answers the HTTP status and body. */
+  performAuditedAction(username: string): Promise<{ status: number; body: unknown }>;
+  /** Plain SQL with the deployment's administrative credentials in the item store or the keyring (storage tampering, with the server stopped). */
+  sql(db: "item" | "keyring", text: string): Promise<string>;
+  /** Plain SQL with the serving credentials the documentation names (TC-AUD-003): the item store as `witan_app`. Never throws on a refusal: it returns it. */
+  sqlAsServing(text: string): Promise<{ ok: boolean; output: string }>;
+  /** Stops the server container, or starts it again (recreated, waited for), or kills it and starts it again. */
+  stopServer(): Promise<void>;
+  startServer(): Promise<RestartResult>;
+  killServer(): Promise<RestartResult>;
+  /** A copy of both databases under a name (`snapshot`), and putting it back with the server stopped, then starting it (`rollbackTo`). */
+  snapshot(name: string): Promise<void>;
+  rollbackTo(name: string): Promise<RestartResult>;
+  /** The same, and the server stays stopped, so the case changes storage and then starts it. */
+  resetTo(name: string): Promise<void>;
+  /** The documented restore: puts the snapshot back with the server stopped and runs `witan restore --backup-time` on it. The server stays stopped; the case starts it. */
+  restoreBackup(name: string, backupTime: Date): Promise<CommandResult>;
+  /** `POST /__test/faults` for `audit_append` or `action_write`, in mode `error` (or `timeout` for the append). `clearFaults` removes it. */
+  setAuditFault(target: "audit_append" | "action_write", mode: "error" | "timeout"): Promise<void>;
+  /** `POST /__test/audit-hook`: holds the next audited action at the point, or stops the process there; `releaseAudit` lets a held one go (answers how many). */
+  holdAudit(point: AuditPausePoint): Promise<void>;
+  exitAudit(point: AuditPausePoint): Promise<void>;
+  releaseAudit(): Promise<number>;
+  /** TC-CRYPT-013 (j): writes the second deployment's whole audit log (org O2) into this deployment's item store, as the administrative credentials, with the server stopped. */
+  copyAuditLogFromSecondDeployment(): Promise<void>;
+  /** `pg_stat_activity.usename` of every session in the item store and the keyring database that the server holds (the harness's own `psql` sessions are left out). */
+  storageSessions(): Promise<string[]>;
 }
 
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
@@ -283,7 +390,7 @@ export class HttpAdapter implements ServerAdapter {
   constructor(
     readonly baseUrl: URL,
     private readonly passwords: Map<string, string> = new Map(),
-    private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined; /** Act on deployment D7's containers (dropReadLogStore, restart, logs, dumps) instead of the main deployment's. */ deployment?: "d7" } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
+    private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined; /** Act on deployment D7's or D8's containers (dropReadLogStore, restart, logs, dumps, the audit commands) instead of the main deployment's. */ deployment?: "d7" | "d8" } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
   ) {}
 
   private async seam(path: string, method: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
@@ -561,7 +668,7 @@ export class HttpAdapter implements ServerAdapter {
 
   /** The database container of the run, and the server container. Set by scripts/conformance-run.sh. */
   private container(name: "WITAN_CONFORMANCE_DB_CONTAINER" | "WITAN_CONFORMANCE_APP_CONTAINER"): string {
-    const key = this.opts.deployment === "d7" ? name.replace("WITAN_CONFORMANCE_", "WITAN_CONFORMANCE_D7_") : name;
+    const key = this.opts.deployment ? name.replace("WITAN_CONFORMANCE_", `WITAN_CONFORMANCE_${this.opts.deployment.toUpperCase()}_`) : name;
     const c = process.env[key];
     if (!c) throw new Error(`${key} is not set (the conformance run script sets it)`);
     return c;
@@ -631,5 +738,168 @@ export class HttpAdapter implements ServerAdapter {
   async restartClean(): Promise<void> {
     const r = await this.restart({ keyFile: "correct", keyring: "correct" });
     if (!r.listening) throw new Error(`restartClean: the server did not come back: ${r.output.slice(0, 500)}`);
+  }
+
+  // ---- The audit log (BP-27 Task 13) ---------------------------------------------------------------------------------------------------------
+
+  /** Runs a program with input on standard input, never throwing on a non-zero exit. */
+  private async exec(cmd: string, args: string[], input?: string, env?: NodeJS.ProcessEnv): Promise<{ code: number; stdout: string; stderr: string }> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], ...(env ? { env } : {}) });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
+      child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ code: code ?? -1, stdout, stderr }));
+      child.stdin.end(input ?? "");
+    });
+  }
+  /** A command of the image against the deployment's storage: in the server container, or, when that is stopped (a server that refused to start), in a one-off container. */
+  private async inServer(args: string[], input?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+    const name = this.container("WITAN_CONFORMANCE_APP_CONTAINER");
+    const running = (await this.exec("docker", ["inspect", "-f", "{{.State.Running}}", name])).stdout.trim() === "true";
+    if (running) return this.exec("docker", ["exec", "-i", name, ...args], input);
+    const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
+    if (!root || this.opts.deployment !== "d8") throw new Error(`the server container ${name} is not running, and a one-off command is only offered for D8`);
+    return this.exec("bash", [`${root}/scripts/conformance-restart.sh`, "oneshot", ...args], input, { ...process.env, WITAN_RESTART_TARGET: "d8" });
+  }
+  private async control(...args: string[]): Promise<RestartResult> {
+    const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
+    if (!root) throw new Error("this needs WITAN_CONFORMANCE_REPO_ROOT (the conformance run script sets it)");
+    const r = await this.exec("bash", [`${root}/scripts/conformance-restart.sh`, ...args], undefined, { ...process.env, ...(this.opts.deployment ? { WITAN_RESTART_TARGET: this.opts.deployment } : {}) });
+    return JSON.parse(r.stdout) as RestartResult;
+  }
+  private async verifyCommand(args: string[], expectHeads: AuditHead[]): Promise<AuditVerify> {
+    const files: string[] = [];
+    for (const [i, h] of expectHeads.entries()) {
+      const f = `/tmp/kept-head-${String(i)}.json`;
+      await this.inServer(["sh", "-c", `cat > ${f}`], JSON.stringify(h));
+      files.push("--expect-head", f);
+    }
+    const r = await this.inServer(["node", "dist/cli/audit.js", "verify", "--json", ...files, ...args]);
+    const line = r.stdout.trim().split("\n").at(-1) ?? "";
+    return { ...(JSON.parse(line) as Omit<AuditVerify, "exitCode">), exitCode: r.code };
+  }
+  auditVerify(o: { expectHeads?: AuditHead[] } = {}): Promise<AuditVerify> {
+    return this.verifyCommand([], o.expectHeads ?? []);
+  }
+  async auditHead(): Promise<AuditHead | AuditVerify> {
+    const r = await this.inServer(["node", "dist/cli/audit.js", "head", "--json"]);
+    const parsed = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "") as AuditHead | Omit<AuditVerify, "exitCode">;
+    return "result" in parsed ? { ...parsed, exitCode: r.code } : parsed;
+  }
+  async auditExport(o: { openDetails?: boolean } = {}): Promise<AuditExport> {
+    const r = await this.inServer(["node", "dist/cli/audit.js", "export", ...(o.openDetails ? ["--open-details"] : [])]);
+    const records = r.stdout.split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as AuditRecordOut);
+    const last = r.stderr.trim().split("\n").at(-1);
+    let verify: AuditVerify | undefined;
+    try {
+      verify = last ? { ...(JSON.parse(last) as Omit<AuditVerify, "exitCode">), exitCode: r.code } : undefined;
+    } catch {
+      verify = undefined;
+    }
+    return { records, text: r.stdout, verify, exitCode: r.code };
+  }
+  async auditVerifyViaSeam(o: { expectHeads?: AuditHead[] } = {}): Promise<AuditVerify> {
+    const q = (o.expectHeads ?? []).map((h) => `expect=${encodeURIComponent(JSON.stringify(h))}`).join("&");
+    const res = await this.seam(`/__test/audit/verify${q ? `?${q}` : ""}`, "GET", undefined, this.hookHeaders());
+    if (res.status !== 200) throw new Error(`audit verify route failed: ${String(res.status)}`);
+    return { ...((await res.json()) as Omit<AuditVerify, "exitCode">), exitCode: -1 };
+  }
+  async rerunSetup(): Promise<CommandResult> {
+    const r = await this.inServer(["node", "dist/cli/setup.js", "--admin", "conformance-setup-admin"], "conformance-setup-password");
+    return { exitCode: r.code, output: `${r.stdout}${r.stderr}` };
+  }
+  async finishSetup(): Promise<CommandResult> {
+    const r = await this.inServer(["node", "dist/cli/audit.js", "finish-setup"]);
+    return { exitCode: r.code, output: `${r.stdout}${r.stderr}` };
+  }
+  async setupRecord(): Promise<SetupRecord> {
+    const dir = process.env["WITAN_CONFORMANCE_D8_SETUP_DIR"];
+    if (!dir) throw new Error("WITAN_CONFORMANCE_D8_SETUP_DIR is not set (the conformance run script sets it)");
+    const text = (f: string): string => readFileSync(join(dir, f), "utf8");
+    const [orgId, tagHex] = text("marker.txt").trim().split(" ");
+    if (!orgId || !tagHex) throw new Error("the start marker the run script kept is malformed");
+    const stopped = text("stopped.txt");
+    return {
+      stopped: { exitCode: 1, output: stopped },
+      marker: { orgId, tagHex },
+      finish: { exitCode: Number(text("finish.code").trim()), output: text("finish.txt") },
+      verify: { ...(JSON.parse(text("verify.json").trim().split("\n").filter((l) => l.startsWith("{")).at(-1) ?? "") as Omit<AuditVerify, "exitCode">), exitCode: 0 },
+    };
+  }
+  async performAuditedAction(username: string): Promise<{ status: number; body: unknown }> {
+    const res = await this.seam("/__test/audit/action", "POST", { username }, this.hookHeaders());
+    const text = await res.text();
+    let body: unknown = text;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      /* keep the text */
+    }
+    return { status: res.status, body };
+  }
+  async sql(db: "item" | "keyring", text: string): Promise<string> {
+    const r = await this.exec("docker", ["exec", this.container("WITAN_CONFORMANCE_DB_CONTAINER"), "psql", "-U", "witan", "-d", db === "item" ? "witan" : "witan_keyring", "-v", "ON_ERROR_STOP=1", "-At", "-c", text]);
+    if (r.code !== 0) throw new Error(`sql failed: ${r.stderr.trim()}`);
+    return r.stdout;
+  }
+  async sqlAsServing(text: string): Promise<{ ok: boolean; output: string }> {
+    const password = process.env["WITAN_APP_DB_PASSWORD"] ?? "conformance-app-password";
+    const r = await this.exec("docker", ["exec", "-e", `PGPASSWORD=${password}`, this.container("WITAN_CONFORMANCE_DB_CONTAINER"), "psql", "-h", "127.0.0.1", "-U", "witan_app", "-d", "witan", "-v", "ON_ERROR_STOP=1", "-At", "-c", text]);
+    return { ok: r.code === 0, output: `${r.stdout}${r.stderr}` };
+  }
+  async stopServer(): Promise<void> {
+    await this.control("stop");
+  }
+  startServer(): Promise<RestartResult> {
+    return this.control("start");
+  }
+  killServer(): Promise<RestartResult> {
+    return this.control("kill");
+  }
+  async snapshot(name: string): Promise<void> {
+    const r = await this.control("snapshot", name);
+    if (!r.listening) throw new Error(`snapshot ${name} failed: ${r.output}`);
+  }
+  rollbackTo(name: string): Promise<RestartResult> {
+    return this.control("rollback", name);
+  }
+  async resetTo(name: string): Promise<void> {
+    const r = await this.control("reset", name);
+    if (r.exitCode !== undefined) throw new Error(`reset to ${name} failed: ${r.output}`);
+  }
+  async restoreBackup(name: string, backupTime: Date): Promise<CommandResult> {
+    const r = await this.control("restore", name, backupTime.toISOString());
+    return { exitCode: r.exitCode ?? -1, output: r.output };
+  }
+  setAuditFault(target: "audit_append" | "action_write", mode: "error" | "timeout"): Promise<void> {
+    return this.fault({ target, mode });
+  }
+  holdAudit(point: AuditPausePoint): Promise<void> {
+    return this.json("/__test/audit-hook", "POST", { point, mode: "hold" }, 204);
+  }
+  exitAudit(point: AuditPausePoint): Promise<void> {
+    return this.json("/__test/audit-hook", "POST", { point, mode: "exit" }, 204);
+  }
+  async releaseAudit(): Promise<number> {
+    return (await this.json<{ released: number }>("/__test/audit-hook/release", "POST")).released;
+  }
+  async copyAuditLogFromSecondDeployment(): Promise<void> {
+    const d2 = process.env["WITAN_CONFORMANCE_D2_DB_CONTAINER"];
+    if (!d2) throw new Error("this needs WITAN_CONFORMANCE_D2_DB_CONTAINER (the conformance run script sets it)");
+    const dump = await this.exec("docker", ["exec", d2, "pg_dump", "-U", "witan", "-d", "witan", "-t", "audit_records", "--data-only", "--column-inserts"]);
+    if (dump.code !== 0) throw new Error(`dumping the second deployment's log failed: ${dump.stderr}`);
+    const load = await this.exec("docker", ["exec", "-i", this.container("WITAN_CONFORMANCE_DB_CONTAINER"), "psql", "-U", "witan", "-d", "witan", "-v", "ON_ERROR_STOP=1"], dump.stdout);
+    if (load.code !== 0) throw new Error(`loading the second deployment's log failed: ${load.stderr}`);
+  }
+  async storageSessions(): Promise<string[]> {
+    const names: string[] = [];
+    for (const db of ["item", "keyring"] as const) {
+      const out = await this.sql(db, "select usename from pg_stat_activity where datname = current_database() and usename is not null and application_name <> 'psql'");
+      names.push(...out.split("\n").map((l) => l.trim()).filter((l) => l !== ""));
+    }
+    return names;
   }
 }

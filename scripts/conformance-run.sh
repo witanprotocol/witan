@@ -40,6 +40,12 @@ PG7="$P-db7"
 APP7="$P-app7"
 NET7="$P-net7"
 PORT7="$((PORT + 50))"
+# D8: the audit log deployment. The audit and chain tampering cases (TC-AUD, TC-CRYPT-013) stop it, change its storage, restore it from snapshots and
+# kill it; nothing but src/run-d8.ts touches it.
+PG8="$P-db8"
+APP8="$P-app8"
+NET8="$P-net8"
+PORT8="$((PORT + 60))"
 
 # The harness host: a name the server container resolves to this machine. The harness listener (started by the
 # run) is the one host the test build exempts from the SSRF guard; its CA is per run and trusted only for it.
@@ -71,16 +77,51 @@ setup_deployment() { # $1 network, $2 key file on the host, $3 public base URL
     -v "$2:/run/secrets/witan_kek:ro" "$IMG" node dist/cli/setup.js --admin conformance-setup-admin >/dev/null
 }
 
+# D8's setup runs the way TC-CRYPT-013 and TC-AUD-008 need it, without a hook in the image: the item store's audit_records is made to refuse an insert
+# for the first run of first-run setup, which then stops right after the keyring write that creates the org key (a real start marker is in the
+# keyring and no record exists). The harness keeps a copy of the marker, lifts the refusal, runs the setup CLI command of REQ-AUD-025 and verifies
+# (intact, head at seq 1), keeps a snapshot of that state (the floor written, no admin: the stop point of TC-AUD-008), and runs first-run setup again,
+# which creates the first admin. What it saw is written to $D8_SETUP_DIR for src/cases/audit.ts.
+d8_cli() { # $1 stdin text, then the command
+  local input="$1"; shift
+  printf '%s' "$input" | docker run --rm -i --network "$NET8" --user node \
+    -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring \
+    -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" \
+    -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT8" -e WITAN_ENV=test \
+    -v "$KEY_DIR/d8.key:/run/secrets/witan_kek:ro" "$IMG" "$@"
+}
+d8_setup() {
+  D8_SETUP_DIR="$HARNESS_DIR/d8-setup"
+  mkdir -p "$D8_SETUP_DIR"
+  # Migrations only (the setup CLI runs them first too; running them twice is a no-op). `witan audit verify` reads as the owner, so no serving role login is needed.
+  d8_cli "" node --input-type=module -e "import {loadConfig} from './dist/config.js'; import {runMigrations} from './dist/db/migrate.js'; await runMigrations(loadConfig(process.env));" >/dev/null
+  docker exec "$PG8" psql -U witan -d witan -v ON_ERROR_STOP=1 -q -c \
+    "create function conf_block_audit() returns trigger language plpgsql as \$\$ begin raise exception 'conformance: audit insert refused'; end \$\$; create trigger conf_block_audit before insert on audit_records for each row execute function conf_block_audit();" >/dev/null
+  if d8_cli 'conformance-setup-password' node dist/cli/setup.js --admin conformance-setup-admin >"$D8_SETUP_DIR/stopped.txt" 2>&1; then
+    echo "D8 setup did not stop after the keyring write" >&2; exit 1
+  fi
+  docker exec "$PG8" psql -U witan -d witan_keyring -At -c "select org_id || ' ' || encode(tag, 'hex') from audit_start_marker" >"$D8_SETUP_DIR/marker.txt"
+  [ -s "$D8_SETUP_DIR/marker.txt" ] || { echo "D8 setup left no start marker" >&2; exit 1; }
+  docker exec "$PG8" psql -U witan -d witan -v ON_ERROR_STOP=1 -q -c "drop trigger conf_block_audit on audit_records; drop function conf_block_audit();" >/dev/null
+  d8_cli "" node dist/cli/audit.js finish-setup >"$D8_SETUP_DIR/finish.txt" 2>&1; echo $? >"$D8_SETUP_DIR/finish.code"
+  d8_cli "" node dist/cli/audit.js verify --json >"$D8_SETUP_DIR/verify.json" 2>/dev/null || true
+  [ "$(cat "$D8_SETUP_DIR/finish.code")" = 0 ] || { echo "D8: the setup CLI command did not act: $(cat "$D8_SETUP_DIR/finish.txt")" >&2; exit 1; }
+  # The state the first-run setup of TC-AUD-008 stops in: the floor written, no admin, no org record.
+  for db in witan witan_keyring; do docker exec "$PG8" pg_dump -U witan -Fc -d "$db" -f "/tmp/snap-stopped-after-floor-$db.dump"; done
+  d8_cli 'conformance-setup-password' node dist/cli/setup.js --admin conformance-setup-admin >"$D8_SETUP_DIR/setup-again.txt" 2>&1 \
+    || { echo "D8: first-run setup run again failed: $(cat "$D8_SETUP_DIR/setup-again.txt")" >&2; exit 1; }
+}
+
 cleanup() {
   # Keep the tail of each server's log before the containers go: a failure class (for example a pool timeout) is read from it afterwards.
   if [ -n "${HARNESS_DIR:-}" ]; then
     mkdir -p "${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}"
-    for c in "$APP" "$APP2" "$APP5" "$APP6" "$APP7"; do
+    for c in "$APP" "$APP2" "$APP5" "$APP6" "$APP7" "$APP8"; do
       docker logs --tail 200 "$c" >"${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}/$c.log" 2>&1 || true
     done
   fi
-  docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$PEER" >/dev/null 2>&1 || true
-  docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$NET7" "$PUBNET" >/dev/null 2>&1 || true
+  docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$APP8" "$PG8" "$PEER" >/dev/null 2>&1 || true
+  docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$NET7" "$NET8" "$PUBNET" >/dev/null 2>&1 || true
   [ -z "$HARNESS_DIR" ] || rm -rf "$HARNESS_DIR"
 }
 on_exit() {
@@ -97,6 +138,7 @@ mkkey "$KEY_DIR/d2.key"
 mkkey "$KEY_DIR/d5.key"
 mkkey "$KEY_DIR/d6.key"
 mkkey "$KEY_DIR/d7.key"
+mkkey "$KEY_DIR/d8.key"
 cp "$KEY_DIR/own.key" "$KEY_DIR/live/witan_kek"
 chmod a+rx "$KEY_DIR" "$KEY_DIR/live"
 # The harness leaf also names the peer: the peer serves TLS with it, a certificate signed by the harness CA for a host
@@ -174,6 +216,18 @@ setup_deployment "$NET7" "$KEY_DIR/d7.key" "http://localhost:$PORT7"
 NAME="$APP7" DEP_NET="$NET7" HOST_PORT="$PORT7" PUBLIC_URL="http://localhost:$PORT7" KEY_FILE_HOST="$KEY_DIR/d7.key" bash scripts/conformance-deployment.sh \
   --add-host "$HARNESS_HOST:host-gateway" -e WITAN_TEST_HARNESS_HOST="$HARNESS_HOST" -e WITAN_TEST_HARNESS_CA="$(cat "$HARNESS_DIR/ca.pem")"
 
+# D8: its own network, database, port and key file; only src/run-d8.ts touches it. No harness listener is needed.
+docker network create "$NET8" >/dev/null
+docker run -d --name "$PG8" --network "$NET8" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
+  "$PG_IMAGE" "${PG_LOG_FLAGS[@]}" >/dev/null
+for _ in $(seq 1 30); do
+  if docker exec "$PG8" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$PG8" createdb -U witan witan_keyring
+d8_setup
+NAME="$APP8" DEP_NET="$NET8" HOST_PORT="$PORT8" PUBLIC_URL="http://localhost:$PORT8" KEY_FILE_HOST="$KEY_DIR/d8.key" bash scripts/conformance-deployment.sh
+
 docker run -d --name "$PEER" --network "$PUBNET" --ip "$PEER_IP" -p "127.0.0.1:$PEER_STATS_PORT:8445" \
   -v "$PWD/scripts/conformance-peer.mjs:/peer.mjs:ro" -v "$HARNESS_DIR/leaf.pem:/peer-cert.pem:ro" -v "$HARNESS_DIR/leaf.key:/peer-key.pem:ro" \
   -e "PEER_PORT=$PEER_PORT" -e PEER_CERT=/peer-cert.pem -e PEER_KEY=/peer-key.pem --entrypoint node "$IMG" /peer.mjs >/dev/null
@@ -226,6 +280,16 @@ if [ "$up7" != 1 ]; then
   echo "the D7 deployment did not become healthy" >&2
   exit 1
 fi
+up8=0
+for _ in $(seq 1 40); do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT8/healthz")" = "200" ]; then up8=1; break; fi
+  sleep 2
+done
+if [ "$up8" != 1 ]; then
+  docker logs "$APP8" >&2
+  echo "the D8 deployment did not become healthy" >&2
+  exit 1
+fi
 up5=0
 for _ in $(seq 1 40); do
   if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT5/healthz")" = "200" ]; then up5=1; break; fi
@@ -248,6 +312,11 @@ WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_URL_D7="http://localhost:$PORT7" \
   WITAN_CONFORMANCE_D7_DB_CONTAINER="$PG7" \
   WITAN_CONFORMANCE_D7_APP_CONTAINER="$APP7" \
+  WITAN_CONFORMANCE_URL_D8="http://localhost:$PORT8" \
+  WITAN_CONFORMANCE_D8_DB_CONTAINER="$PG8" \
+  WITAN_CONFORMANCE_D8_APP_CONTAINER="$APP8" \
+  WITAN_CONFORMANCE_D8_SETUP_DIR="$HARNESS_DIR/d8-setup" \
+  D8_NAME="$APP8" D8_NET="$NET8" D8_PORT="$PORT8" D8_KEY_FILE="$KEY_DIR/d8.key" \
   D7_NAME="$APP7" D7_NET="$NET7" D7_PORT="$PORT7" D7_KEY_FILE="$KEY_DIR/d7.key" \
   WITAN_CONFORMANCE_KEK_FILE="$KEY_DIR/own.key" \
   WITAN_CONFORMANCE_KEK_FILE_FOREIGN="$KEY_DIR/d2.key" \

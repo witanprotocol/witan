@@ -1,0 +1,8 @@
+{
+  "result": "broken",
+  "records_checked": 56,
+  "first_failure": {
+    "seq": 42,
+    "reason": "sequence_gap"
+  }
+}

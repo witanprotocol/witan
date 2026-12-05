@@ -41,6 +41,9 @@ describe("keyring grants", () => {
     expect(await grantsOf("witan_app")).toEqual(
       [
         "org_keys SELECT",
+        "audit_epochs SELECT",
+        "audit_start_marker SELECT",
+        "audit_chain_floor SELECT",
         "shared_epochs SELECT",
         "person_keys SELECT",
         "item_data_keys SELECT",

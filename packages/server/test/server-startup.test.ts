@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { takeRestoreLock } from "../src/audit/serving-lock.js";
 import { createServer } from "../src/bootstrap.js";
 import { OffsetClock } from "../src/clock.js";
 import { runSetup } from "../src/cli/setup.js";
@@ -60,6 +61,16 @@ describe("createServer startup", () => {
     await proxied.app.close();
     await proxied.pool.end();
     expect(lines.filter((l) => l.includes("WITAN_TRUSTED_PROXIES"))).toEqual([]);
+  });
+
+  it("a running server holds the serving lock, so the restore command refuses it even when it is idle (call 26)", async () => {
+    const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: () => undefined });
+    expect(await takeRestoreLock(container.getConnectionUri())).toBeNull();
+    await srv.app.close();
+    await srv.pool.end();
+    const lock = await takeRestoreLock(container.getConnectionUri());
+    expect(lock).not.toBeNull();
+    await lock?.release();
   });
 
   it("refuses to start without an app role password: the server never runs as the owner role", async () => {
@@ -136,5 +147,55 @@ describe("createServer startup", () => {
     expect(jwks.keys[0]).not.toHaveProperty("d");
     await srv.app.close();
     await srv.pool.end();
+  });
+  it("completes an action in progress at startup, before createServer returns for listening (REQ-AUD-020 item 5)", async () => {
+    const owner = new pg.Client({ connectionString: container.getConnectionUri() });
+    await owner.connect();
+    try {
+      await owner.query("truncate actions_in_progress");
+      const handle = (await owner.query<{ person_handle: string }>("select person_handle from persons limit 1")).rows[0]?.person_handle ?? "hndl_x";
+      await owner.query("insert into actions_in_progress (action_id, kind, subject_handle, step, state) values ('act_startup', 'person.erase', $1, 0, 'running')", [handle]);
+      const calls: string[] = [];
+      const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), {
+        log: () => undefined,
+        registerResumers: (ip) =>
+          ip.registerResumer("person.erase", async (row) => {
+            calls.push(row.actionId);
+            await owner.query("update actions_in_progress set step = 1, state = 'complete' where action_id = $1", [row.actionId]);
+          }),
+      });
+      // The resumer has already run when createServer returns: nothing was served in between.
+      expect(calls).toEqual(["act_startup"]);
+      expect((await owner.query("select state from actions_in_progress where action_id = 'act_startup'")).rows[0].state).toBe("complete");
+      await srv.app.close();
+      await srv.pool.end();
+    } finally {
+      await owner.query("truncate actions_in_progress").catch(() => undefined);
+      await owner.end();
+    }
+  });
+  it("verifies the audit chain in the background at every startup, and reports a broken chain with the content-free alert (REQ-AUD-043)", async () => {
+    const lines: string[] = [];
+    const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
+    await srv.verifier.idle();
+    expect(srv.verifier.last()?.result).toMatchObject({ result: "intact" });
+    expect(srv.gate.state()).toEqual({ state: "ready" });
+    await srv.app.close();
+    await srv.pool.end();
+    // Damage the chain with the owner credentials, and start again: the startup run finds it.
+    const owner = new pg.Client({ connectionString: container.getConnectionUri() });
+    await owner.connect();
+    try {
+      await owner.query("update audit_records set actor = 'tampered' where seq = 1");
+      const again = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
+      await again.verifier.idle();
+      expect(again.verifier.last()?.result).toMatchObject({ result: "broken", first_failure: { seq: 1, reason: "mac_mismatch" } });
+      const alerts = await owner.query<{ key_id: string }>("select key_id from integrity_alerts where kind = 'audit_chain' order by key_id");
+      expect(alerts.rows.map((r) => r.key_id)).toContain("mac_mismatch@1");
+      await again.app.close();
+      await again.pool.end();
+    } finally {
+      await owner.end();
+    }
   });
 });

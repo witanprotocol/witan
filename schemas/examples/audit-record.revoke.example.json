@@ -1,0 +1,28 @@
+{
+  "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
+  "seq": 43,
+  "epoch": 1,
+  "time": "2026-12-04T10:02:44.090Z",
+  "action_id": "act_7p1c5x9b3m0q8w2z6v4n1k7t3r",
+  "actor_kind": "local_operator",
+  "action": "signing_key.revoke",
+  "refs": [
+    {
+      "type": "signing_key",
+      "id": "sk_2026-11-02_a71c",
+      "role": "revoked"
+    },
+    {
+      "type": "signing_key",
+      "id": "sk_2026-12-04_0f3e",
+      "role": "new"
+    }
+  ],
+  "attrs": {
+    "was_current": "true",
+    "private_part": "destroyed",
+    "reason": "key_exposed"
+  },
+  "counts": {},
+  "mac": "8c5b6c5550df319c00f0851ddc44a5848e226decf007c176b67c702b4186770b"
+}

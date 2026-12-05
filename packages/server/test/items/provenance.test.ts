@@ -159,15 +159,23 @@ describe("write-time provenance", () => {
     const old = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
     const fresh = await raw({ scope: w.scopes.org, kind: "org", writer: w.carol });
     await db.pool.query("update read_log_state set window_seconds = 60");
+    let createdPprev = false;
     try {
-      // CI crossed a half hour while the suite ran (the test database was migrated in the previous slot), so the previous slot's partition already
-      // existed and the old way of creating it for this test failed on CI only. Make that so on every run: the partition of the previous slot exists
-      // (migration 0010 creates the partitions from its own slot on), and the old read goes into a partition of its own in the year 2000, which no slot
-      // of the server can overlap and which is older than any window. The test then does not depend on the time of day.
-      await db.pool.query(
-        `do $$ declare slot timestamptz := to_timestamp(floor(extract(epoch from now()) / 1800) * 1800);
-         begin execute format('create table if not exists readlog.entries_pprev partition of readlog.entries for values from (%L) to (%L)', slot - interval '30 minutes', slot); end $$`,
-      );
+      // CI crossed a half hour while the suite ran (the test database was migrated in the previous slot), so the previous slot's partition can already
+      // exist under the server's own name, and a second one under another name then overlaps it. Make the test independent of which partitions exist:
+      // create the previous slot's partition only when none covers that range (the overlap error 42P17 means one does), and drop only what this run
+      // created. The old read goes into a partition of its own in the year 2000, which no slot of the server can overlap and which is older than any window.
+      const pprevBefore = (await db.pool.query("select to_regclass('readlog.entries_pprev') is not null as present")).rows[0].present as boolean;
+      if (!pprevBefore) {
+        await db.pool.query(
+          `do $$ declare slot timestamptz := to_timestamp(floor(extract(epoch from now()) / 1800) * 1800);
+           begin
+             begin execute format('create table readlog.entries_pprev partition of readlog.entries for values from (%L) to (%L)', slot - interval '30 minutes', slot);
+             exception when sqlstate '42P17' then null; end;
+           end $$`,
+        );
+        createdPprev = (await db.pool.query("select to_regclass('readlog.entries_pprev') is not null as present")).rows[0].present as boolean;
+      }
       await db.pool.query("create table readlog.entries_ptest partition of readlog.entries for values from ('2000-01-01T00:00:00Z') to ('2000-01-02T00:00:00Z')");
       await db.pool.query(
         "insert into readlog.entries (person_handle, version_id, recorded_scope_id, read_at) values ($1, $2, $3, '2000-01-01T12:00:00Z')",
@@ -179,7 +187,7 @@ describe("write-time provenance", () => {
     } finally {
       await db.pool.query("update read_log_state set window_seconds = 28800");
       await db.pool.query("drop table if exists readlog.entries_ptest");
-      await db.pool.query("drop table if exists readlog.entries_pprev");
+      if (createdPprev) await db.pool.query("drop table if exists readlog.entries_pprev");
     }
   });
 

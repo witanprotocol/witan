@@ -283,7 +283,7 @@ export function cryptCases(w: World): void {
     });
     notBuilt("TC-CRYPT-011 other tools", "the other tools and the approval page are not built (slice 2b)");
     notBuilt("TC-CRYPT-012", "erasure, backups and the audit chain are not built (slices 4 and 5)");
-    notBuilt("TC-CRYPT-013", "erasure, backups and the audit chain are not built (slices 4 and 5)");
+    // TC-CRYPT-013 runs on its own deployment, D8, with the TC-AUD cases (src/cases/audit.ts).
 
     it("TC-CRYPT-014 opaque values are sealed (cursors)", async () => {
       // REQ-CRYPT-025. Cursors the fixture session produces: decode as base64, base64url, JWT and hex.

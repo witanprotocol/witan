@@ -28,6 +28,8 @@ export interface KeyLogEntry {
   reason?: string | undefined;
   count?: number | undefined;
   detail?: Record<string, string | number | boolean> | undefined;
+  /** The `action_id` of the audited action this change belongs to (REQ-AUD-021): an opaque ID, matched exactly against the audit record. */
+  actionId?: string | undefined;
 }
 
 export interface KeyLogRow extends KeyLogEntry {
@@ -39,7 +41,7 @@ type Queryable = { query(text: string, values?: unknown[]): Promise<{ rows: unkn
 /** Insert-only: the app role has no select, update or delete on `key_log` (no RETURNING either). */
 export async function writeKeyLog(db: Queryable, e: KeyLogEntry): Promise<void> {
   await db.query(
-    "insert into key_log (at, event, key_id, kek_id, org_id, trigger, reason, count, detail) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-    [e.at, e.event, e.keyId ?? null, e.kekId ?? null, e.orgId ?? null, e.trigger ?? null, e.reason ?? null, e.count ?? null, e.detail ? JSON.stringify(e.detail) : null],
+    "insert into key_log (at, event, key_id, kek_id, org_id, trigger, reason, count, detail, action_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+    [e.at, e.event, e.keyId ?? null, e.kekId ?? null, e.orgId ?? null, e.trigger ?? null, e.reason ?? null, e.count ?? null, e.detail ? JSON.stringify(e.detail) : null, e.actionId ?? null],
   );
 }

@@ -18,6 +18,7 @@ import { registerSignHook, seamAllowed } from "./sign-hook.js";
 import { registerTamper } from "./tamper.js";
 import { groupId, personOf, type Q } from "./lookup.js";
 import { Faults, registerFaults } from "./faults.js";
+import { auditInspector, registerAuditSeam, type AuditSeamDeps } from "./audit-seam.js";
 import { registerInspect } from "./inspect.js";
 import { registerLimits, type LimitsDeps } from "./limits.js";
 import { DEFAULT_WAITS_SECONDS, type ThrottleConfig } from "../accounts/waits.js";
@@ -95,6 +96,8 @@ export function registerTestSeam(
     limits?: LimitsDeps;
     /** One pass of the stale wrap sweep, with its three guards (`POST /__test/sweep`). */
     sweep?: () => Promise<number>;
+    /** The audit log's collaborators (Task 11): without them the audit routes are not registered. */
+    audit?: AuditSeamDeps;
   },
 ): void {
   if (deps.env !== "test") throw new SeamRefused("the test seam starts only with WITAN_ENV=test");
@@ -121,7 +124,8 @@ export function registerTestSeam(
   });
   registerSignHook(app, { signer: deps.signer, ring: deps.ring, clock, hookToken: deps.hookToken });
   registerTamper(app, { pool, keyring: deps.keyringPool });
-  registerInspect(app, { pool, keyring: deps.keyringPool });
+  registerInspect(app, { pool, keyring: deps.keyringPool, ...(deps.audit && deps.keys ? { audit: auditInspector({ ...deps.audit, pool, keys: deps.keys }) } : {}) });
+  if (deps.audit && deps.keys) registerAuditSeam(app, { ...deps.audit, pool, keys: deps.keys, clock });
   registerFaults(app, { pool, faults: deps.faults ?? new Faults() });
   const fallback: ThrottleConfig = { waitsSeconds: DEFAULT_WAITS_SECONDS, maxFailures: 10, sourceFailureLimit: 20, counterWindowSeconds: 86_400, trustedProxies: [] };
   registerLimits(app, deps.limits ?? { throttle: fallback, productionThrottle: fallback });
