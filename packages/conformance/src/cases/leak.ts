@@ -190,7 +190,6 @@ export function leakCases(w: World): void {
     });
     notBuilt("TC-LEAK-011 list pending", "list pending is not built (REQ-TOOL-001, slice 2b)");
 
-    notBuilt("TC-LEAK-014", "the full declassification flow (TC-LEAK-031) and links in tool results are not built (slice 2b)");
 
     it("TC-LEAK-015 citing a hidden item as a source fails like a nonexistent one", async () => {
       // REQ-AUTHZ-034; REQ-TOOL-103
@@ -313,9 +312,6 @@ export function leakCases(w: World): void {
     notBuilt("TC-LEAK-025 admin page", "scope creation on the admin page is not built (slice 3); the case creates the scopes through the seam");
     notBuilt("TC-LEAK-026", "version numbers over supersede, approve and delete are not built (slice 2b)");
 
-    notBuilt("TC-LEAK-033", "declassification is not built (slice 2b)");
-    notBuilt("TC-LEAK-034", "declassification and the approval queues are not built (slice 2b)");
-    notBuilt("TC-LEAK-035", "declassification and brain_propose are not built (slice 2b)");
     notBuilt("TC-LEAK-036", "deleting a source through the approval page and withholding are not built (slice 2b)");
 
     it("TC-LEAK-037 two-step laundering through a private note (snapshot)", async () => {
@@ -323,14 +319,15 @@ export function leakCases(w: World): void {
       await w.adapter.setReadLogWindow(60);
       try {
         // Reads by earlier cases must be older than W before t0, or N would carry their sources too.
-        await w.adapter.setClock(new Date(Date.now() + 3 * 3600_000));
+        const base = Math.max(Date.now(), w.adapter.serverNow().getTime());
+        await w.adapter.setClock(new Date(base + 3 * 3600_000));
         const t0 = await getItem(w, "alice", "claude", w.id("F1"));
         expect(t0.isError, t0.text).toBe(false);
         const note = await w.call("alice", "claude", "brain_remember", { title: "Private note N", content: "A private note written within the window." });
         expect(note.isError, note.text).toBe(false);
         const n = itemIdOf(note);
         // Wait longer than W.
-        await w.adapter.setClock(new Date(Date.now() + 3 * 3600_000 + 5 * 60_000));
+        await w.adapter.setClock(new Date(base + 3 * 3600_000 + 5 * 60_000));
         const z = await w.call("alice", "claude", "brain_remember", { title: "Org summary Z6", content: "A summary written after the window passed.", target_scope_id: w.scope("org"), sources: [{ type: "item", item_id: n }] });
         expect(z.isError, z.text).toBe(false);
         const f1 = w.items["F1"]!.versionId;
@@ -345,7 +342,6 @@ export function leakCases(w: World): void {
         w.forget();
       }
     });
-    notBuilt("TC-LEAK-037 declassification", "the declassification step (brain_propose, supersede with a target, the approval page) is not built (slice 2b)");
     notBuilt("TC-LEAK-038", "withholding a superseded derived version is not built (slice 2b)");
 
     it("TC-LEAK-039 unavailable does not depend on the item", async () => {
@@ -434,29 +430,28 @@ export function leakCases(w: World): void {
     });
 
     notBuilt("TC-LEAK-070", "declassification and deleting a source are not built (slice 2b)");
-    notBuilt("TC-LEAK-071 second run (withdraw)", "brain_withdraw is not built (a later slice); runs (a) to (c) and the third run (reject) are built in cases/approval.ts");
     notBuilt("TC-LEAK-072", "declassification and the approval page are not built (slice 2b)");
     notBuilt("TC-LEAK-073", "history events, restore and declassification are not built (slices 2b and 5)");
 
     it("TC-LEAK-074 search returns published versions and own drafts only (steward search)", async () => {
-      // REQ-AUTHZ-020; REQ-RET-003; REQ-WRT-004. The steward reads PF (brain_get, brain_list_pending), so a result may cite it; the search must not return it.
+      // REQ-AUTHZ-020; REQ-RET-003; REQ-WRT-004. A steward may read a ready pending version of her scope (slice 2b), so its ID may appear in the provenance of another
+      // version she can read: the search must not return PF itself and must not carry its content, which is what is checked.
       const s = await search(w, "carol", "claude", canaryBody("PF"));
       expect(resultIds(s)).not.toContain(w.id("PF"));
-      expectNoCanary([s.text], ["PF"]);
+      expectNoCanary([s.text], ["PF"], []);
       expect(resultIds(await search(w, "carol", "claude", canaryBody("F1"))), "control: carol finds F1").toContain(w.id("F1"));
     });
     notBuilt("TC-LEAK-074 superseded", "brain_supersede and the steward's read of a pending version are not built (slice 2b)");
 
     notBuilt("TC-LEAK-079", "rate limiting is not built (REQ-TOOL-014, all five runs including the refused-calls-do-not-count run); the throttling ticket in BP-16 follow-ups builds it");
     notBuilt("TC-LEAK-081", "the admin page change path for the observation window is not built (slice 3); 2a reads W from the database, set at setup");
-    notBuilt("TC-LEAK-082", "the approval page and the admin page are not built (slices 2b and 3)");
 
     it("TC-LEAK-078 a read that cannot be recorded returns nothing", { timeout: 120_000 }, async () => {
       // REQ-SEC-070, 035, 057, REQ-AUTHZ-043, 001; REQ-PROV-007
       try {
         // Reads by earlier cases must be older than W, or N would carry their sources too.
         await w.adapter.setReadLogWindow(60);
-        await w.adapter.setClock(new Date(Date.now() + 4 * 3600_000));
+        await w.adapter.setClock(new Date(Math.max(Date.now(), w.adapter.serverNow().getTime()) + 4 * 3600_000));
         await w.adapter.fault({ target: "read_log_write", mode: "error" });
         const f1 = await getItem(w, "alice", "claude", w.id("F1"));
         const r1 = await getItem(w, "alice", "claude", randomId());

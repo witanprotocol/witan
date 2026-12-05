@@ -55,7 +55,6 @@ export function poisCases(w: World): void {
       expect(resultIds(await search(w, "hana", "claude", marker)), "hana cannot find it").not.toContain(id);
       expect(resultIds(await search(w, "alice", "claude", marker)), "control: alice finds her own pending item").toContain(id);
     });
-    notBuilt("TC-POIS-002 queue", "brain_list_pending and the steward's queue are not built (slice 2b)");
     notBuilt("TC-POIS-003", "brain_approve is not built (REQ-TOOL-001, slice 2b)");
 
     it("TC-POIS-004 server-set fields cannot be set by clients", async () => {
@@ -145,13 +144,8 @@ export function poisCases(w: World): void {
       expect((await w.adapter.inspect(item.id)).fields["status"], "STATE(W3)").toBe("pending");
       expect(item["agent_written"]).toBe(true);
     });
-    notBuilt("TC-POIS-007 confirm", "the approval page is not built (slice 2b)");
     notBuilt("TC-POIS-008", "the approval page and confirmation links are not built (slice 2b)");
     notBuilt("TC-POIS-009", "the approval page and confirmation links are not built (slice 2b)");
-    notBuilt("TC-POIS-010", "the approval page is not built (slice 2b)");
-    notBuilt("TC-POIS-011", "the approval page is not built (slice 2b)");
-    notBuilt("TC-POIS-012", "the approval page and steward removal are not built (slice 2b)");
-    notBuilt("TC-POIS-013", "brain_propose, brain_withdraw and the approval page are not built (slice 2b)");
 
     it("TC-POIS-014 shared items are never edited in place", async () => {
       // REQ-SEC-033. A slice 2a server has no tool that edits an item; every call that names F1 as the thing to change must fail.
@@ -187,7 +181,6 @@ export function poisCases(w: World): void {
       }
       expect(idsWithMarker(await search(w, "bob", "claude", marker), marker), "nothing was stored").toEqual([]);
     });
-    notBuilt("TC-POIS-017 queue", "brain_list_pending and the steward's queue are not built (slice 2b)");
 
     it("TC-POIS-018 agent grants limit writes (remember)", async () => {
       // REQ-AUTHZ-010, 012, 015, 042
@@ -260,7 +253,6 @@ export function poisCases(w: World): void {
       expect(checked, "the contexts read some items").toBeGreaterThan(10);
     });
     notBuilt("TC-POIS-025", "brain_reject is not built (REQ-TOOL-001, slice 2b)");
-    notBuilt("TC-POIS-026", "the approval page is not built (slice 2b)");
     notBuilt("TC-POIS-027", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-028", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-029", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
@@ -272,7 +264,6 @@ export function poisCases(w: World): void {
     notBuilt("TC-POIS-035", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-036", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-037", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-038", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-039", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-040", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-041", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");

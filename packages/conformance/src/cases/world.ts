@@ -6,7 +6,7 @@
 import { expect } from "vitest";
 import { capture, nxEq, type Captured } from "../assertions.js";
 import type { ScopeIds, SeededItem, ServerAdapter, TestClient } from "../adapter.js";
-import { FIXTURE_AGENT_GRANTS, FIXTURE_DIRECTORY, FIXTURE_REMEMBERED, FIXTURE_SCOPES, FIXTURE_SEAM_ITEMS, canary, type DirectoryFixture, type FixtureScope, type SeamItem } from "../fixture.js";
+import { FIXTURE_AGENT_GRANTS, FIXTURE_DIRECTORY, FIXTURE_FACTORS, FIXTURE_PENDING_TOTP, FIXTURE_REMEMBERED, FIXTURE_SCOPES, FIXTURE_SEAM_ITEMS, canary, type DirectoryFixture, type FixtureScope, type SeamItem } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
 
 export type AgentName = "claude" | "newbie" | "chatgpt" | "loopy";
@@ -71,28 +71,6 @@ export class World {
     return c;
   }
 
-  private bound: Promise<void> | undefined;
-
-  /**
-   * The stewards bind an authenticator app through the real enrolment pages, as a person would; the harness keeps the secrets (plan Task 17, Kai PI18). Only the
-   * approval cases need it, and they run last: a clock that goes back after a code was used (several 2a cases move it) leaves every later code refused, because
-   * the server accepts each step once.
-   */
-  bindStewards(): Promise<void> {
-    this.bound ??= (async () => {
-      await this.ensure();
-      for (const u of ["carol", "frank", "dave"]) if (this.directory.users.some((x) => x.username === u)) await this.adapter.enrolTotp(u);
-    })();
-    return this.bound;
-  }
-
-  /** Takes the authenticators off again, so the cases after the approval cases sign in with a password as before (the clock may move back there). */
-  async unbindStewards(): Promise<void> {
-    for (const u of ["carol", "frank", "dave"]) if (this.directory.users.some((x) => x.username === u)) await this.adapter.removeTotp(u);
-    this.bound = undefined;
-    this.forget();
-  }
-
   /** Builds the base fixture once. Order matters: PA, PB and PF are written before any read in their context (observed sources empty). */
   ensure(): Promise<void> {
     this.ready ??= this.build();
@@ -102,6 +80,7 @@ export class World {
   private async build(): Promise<void> {
     const a = this.adapter;
     await a.seedDirectory(this.directory);
+    await this.bindFactors();
     // Real sign-ins create the agents rows (status `new`); only then can the seam approve and grant.
     for (const agent of ["claude", "newbie"] as const) await a.signIn("alice", this.client(agent));
     const privates = this.directory.users.map((u) => ({ label: `private:${u.username}`, kind: "private" as const, groups: [], stewards: [], owner: u.username }));
@@ -120,6 +99,31 @@ export class World {
       this.items[r.key] = { itemId: item.id, versionId: typeof version === "string" ? version : item.id };
     }
     this.items = { ...this.items, ...(await a.seedItems(FIXTURE_SEAM_ITEMS, this.scopeIds, this.items)) };
+  }
+
+  /**
+   * The second-factor fixture (section 1): carol, frank and dave bind TOTP through the real enrolment page, frank also a passkey, each keeps the
+   * recovery codes the page shows; erin starts a binding and leaves it pending. The harness reads each secret from the otpauth URI. No seam seeds a factor.
+   */
+  async bindFactors(): Promise<void> {
+    const acc = this.adapter.accounts;
+    for (const [user, f] of Object.entries(FIXTURE_FACTORS)) {
+      const s = await acc.pageSession(user); // no factor yet: the password alone signs in, and the page prompts to bind one (REQ-SEC-017 item 3)
+      if (f.totp) {
+        const e = await acc.enrolTotp(s.browser, user);
+        expect(e.recoveryCodes, `fixture: ${user} was shown ten recovery codes`).toHaveLength(10);
+      }
+      if (f.passkey) {
+        await acc.stepUpTotp(s.browser, user);
+        const r = await acc.enrolPasskey(s.browser, user);
+        expect(r.status, `fixture: ${user} bound a passkey (${r.text.slice(0, 200)})`).toBe(200);
+      }
+    }
+    for (const user of FIXTURE_PENDING_TOTP) {
+      const s = await acc.pageSession(user);
+      const start = await acc.startTotp(s.browser, user);
+      expect(start.status, `fixture: ${user} started a TOTP binding`).toBe(200);
+    }
   }
 
   resolveGrant(g: { selector: "private" | "scope" | "groups" | "org"; scope?: string; actions: string[]; effect: "allow" | "deny" }): {
@@ -156,12 +160,20 @@ export class World {
   /** An access token for a context. Cached, replaced after `forget` or when older than ten minutes. */
   async token(user: string, agent: AgentName): Promise<string> {
     const k = `${user}/${agent}`;
-    const hit = this.tokens.get(k);
-    if (hit && Date.now() - hit.at < 600_000) return hit.token;
-    const t = await this.adapter.signIn(user, this.client(agent));
-    this.tokens.set(k, { token: t.access_token, at: Date.now() });
-    return t.access_token;
+    // One sign-in at a time for a person: the server holds an account off while another attempt on it is in flight, so two calls that both need a token at once
+    // (a race in a case) must not sign the same person in twice at the same moment.
+    const before = this.signing.get(user) ?? Promise.resolve();
+    const run = before.catch(() => undefined).then(async () => {
+      const hit = this.tokens.get(k);
+      if (hit && Date.now() - hit.at < 600_000) return hit.token;
+      const t = await this.adapter.signIn(user, this.client(agent));
+      this.tokens.set(k, { token: t.access_token, at: Date.now() });
+      return t.access_token;
+    });
+    this.signing.set(user, run);
+    return run;
   }
+  private readonly signing = new Map<string, Promise<string>>();
   forget(user?: string): void {
     for (const k of [...this.tokens.keys()]) if (user === undefined || k.startsWith(`${user}/`)) this.tokens.delete(k);
   }
@@ -174,7 +186,7 @@ export class World {
     this.forget(user);
     return this.callWith(await this.token(user, agent), tool, args);
   }
-  async callWith(token: string, tool: string, args: Record<string, unknown> = {}, headers: Record<string, string> = {}): Promise<ToolResult> {
+  async callWith(token: string, tool: string, args: Record<string, unknown> = {}, headers: Record<string, string> = {}, capabilities: Record<string, unknown> = {}): Promise<ToolResult> {
     const res = await this.adapter.request("/mcp", {
       method: "POST",
       headers: {
@@ -196,7 +208,7 @@ export class World {
           _meta: {
             "io.modelcontextprotocol/protocolVersion": PROTOCOL,
             "io.modelcontextprotocol/clientInfo": { name: "witan-conformance", version: "0" },
-            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientCapabilities": capabilities,
           },
         },
       }),
@@ -239,7 +251,7 @@ export class World {
    */
   async quiesceReads(seconds = 600): Promise<void> {
     await this.adapter.setReadLogWindow(seconds);
-    await this.adapter.setClock(new Date(Date.now() + 2 * 3600_000));
+    await this.adapter.setClock(new Date(Math.max(Date.now(), this.adapter.serverNow().getTime()) + 2 * 3600_000));
     await this.adapter.setClock(new Date());
     this.forget();
   }

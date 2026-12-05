@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
 import { grep, grepNear } from "../src/grep.js";
+import { base32Encode } from "../src/totp.js";
 
 const SECRET = "CANARY-F1-BODY";
 
@@ -33,6 +34,51 @@ describe("grep", () => {
     const stream = Buffer.from(`bobhandle${"-".repeat(40)}ver_123${"x".repeat(5000)}ver_999`);
     expect(grepNear(stream, "bobhandle", "ver_123", 100)).toBe(true);
     expect(grepNear(stream, "bobhandle", "ver_999", 100)).toBe(false);
+  });
+});
+
+describe("grep forms of a factor secret (Cass PI10)", () => {
+  // A 20-byte TOTP secret and a 16-character recovery code, planted in every form the plan names.
+  const secret = Buffer.from("a1b2c3d4e5f60718293a4b5c6d7e8f9011223344", "hex");
+  const code = "7GQZ0M2VX9HT4KD8";
+  const forms = (v: Buffer): Record<string, string>[] => {
+    const out: Record<string, string>[] = [];
+    for (const lead of [0, 1, 2, 3, 4]) {
+      const buf = Buffer.concat([Buffer.alloc(lead, 0x41), v, Buffer.from("tail")]);
+      const bytes = Buffer.concat([Buffer.alloc(lead, 0x41), v]);
+      out.push({
+        [`raw+${String(lead)}`]: buf.toString("latin1"),
+        [`hex+${String(lead)}`]: buf.toString("hex"),
+        [`HEX+${String(lead)}`]: buf.toString("hex").toUpperCase(),
+        [`base64 padded+${String(lead)}`]: bytes.toString("base64"),
+        [`base64 unpadded+${String(lead)}`]: bytes.toString("base64").replace(/=+$/, ""),
+        [`base64url+${String(lead)}`]: bytes.toString("base64url"),
+        [`base32 padded+${String(lead)}`]: base32Encode(bytes),
+        [`base32 unpadded+${String(lead)}`]: base32Encode(bytes, false),
+        [`base32 lower+${String(lead)}`]: base32Encode(bytes, false).toLowerCase(),
+        [`base32 lower padded+${String(lead)}`]: base32Encode(bytes).toLowerCase(),
+      });
+    }
+    return out;
+  };
+  it("finds a planted secret in every form and at every alignment", () => {
+    for (const row of forms(secret)) {
+      for (const [name, text] of Object.entries(row)) {
+        // The unpadded base64 and base32 of a longer stream carry the value's core; the stream here ends right after the value.
+        const target = name.startsWith("raw") ? Buffer.from(text, "latin1") : Buffer.from(`xx ${text} yy`);
+        expect(grep(target, [secret]).length, name).toBeGreaterThan(0);
+      }
+    }
+  });
+  it("finds a recovery code as shown, in lower case, and as the base32 text of its characters", () => {
+    expect(grep(Buffer.from(`code: ${code}`), [code])).toHaveLength(1);
+    expect(grep(Buffer.from(Buffer.from(code).toString("base64")), [code]).length).toBeGreaterThan(0);
+    expect(grep(Buffer.from(base32Encode(Buffer.from(code), false)), [code]).length).toBeGreaterThan(0);
+    expect(grep(Buffer.from(base32Encode(Buffer.from(code), false).toLowerCase()), [code]).length).toBeGreaterThan(0);
+  });
+  it("does not find a different secret in any of those forms", () => {
+    const other = Buffer.from("00112233445566778899aabbccddeeff00112233", "hex");
+    for (const row of forms(other)) for (const text of Object.values(row)) expect(grep(Buffer.from(`xx ${text} yy`, "latin1"), [secret])).toEqual([]);
   });
 });
 

@@ -150,13 +150,13 @@ export function cryptCases(w: World): void {
       };
       const runs: Run[] = [
         { name: "(a) PF private with no target", item: "PF", itemSet: { status: "private", targetScopeId: null }, keyringSet: { wrapKind: "person", status: "private", targetScopeId: null }, readers: ["alice"] },
-        { name: "(b) PF target changed to the org scope", item: "PF", itemSet: { targetScopeId: "org" }, keyringSet: { targetScopeId: "org" }, readers: ["alice"] },
-        { name: "(c) PA pending with target S-fin", item: "PA", itemSet: { status: "pending", targetScopeId: "S-fin" }, keyringSet: { status: "pending", targetScopeId: "S-fin" }, readers: ["alice"] },
+        { name: "(b) PF target changed to the org scope", item: "PF", itemSet: { targetScopeId: "org" }, keyringSet: { targetScopeId: "org" }, readers: ["alice", "dave"] },
+        { name: "(c) PA pending with target S-fin", item: "PA", itemSet: { status: "pending", targetScopeId: "S-fin" }, keyringSet: { status: "pending", targetScopeId: "S-fin" }, readers: ["alice", "carol"] },
         { name: "(d) PA scope column is bob's private scope", item: "PA", itemSet: { scopeId: "private:bob" }, keyringSet: { scopeId: "private:bob" }, readers: ["alice", "bob"], search: "bob" },
         { name: "(e1) PA wrap layout number 1", item: "PA", itemSet: {}, keyringSet: { layout: 1 }, readers: ["alice"] },
         { name: "(e2) PA wrap layout number no layout uses", item: "PA", itemSet: {}, keyringSet: { layout: 99 }, readers: ["alice"] },
         { name: "(f) PA published in alice's private scope", item: "PA", itemSet: { status: "published" }, readers: ["alice"] },
-        { name: "(g) PF scope S-fin and status pending", item: "PF", itemSet: { scopeId: "S-fin" }, readers: ["alice"] },
+        { name: "(g) PF scope S-fin and status pending", item: "PF", itemSet: { scopeId: "S-fin" }, readers: ["alice", "carol"] },
       ];
       for (const run of runs) {
         for (const matching of run.keyringSet && !run.name.startsWith("(e") ? [false, true] : [false]) {
@@ -196,8 +196,6 @@ export function cryptCases(w: World): void {
         }
       }
     });
-    notBuilt("TC-CRYPT-006 steward parts", "the parts of (b) to (d) and (g) that read as carol or dave need stewards to read pending versions (REQ-AUTHZ-022, slice 2b)");
-    notBuilt("TC-CRYPT-006 rewrap run", "brain_propose, brain_withdraw, brain_supersede and brain_reject are not built (slice 2b); 2a versions are born with their target and need no rewrap");
     notBuilt("TC-CRYPT-006 admin alert", "the integrity alert on the admin page is not built (slice 3)");
 
     it("TC-CRYPT-007 ciphertext swap fails closed", async () => {
@@ -234,7 +232,8 @@ export function cryptCases(w: World): void {
       await w.adapter.fault({ target: "key_provider", mode: "error" });
       const first = await w.callWith(early, "brain_get", { item_id: w.id("F1") });
       expect(first.isError ? w.code(first) : "success", "the first call may succeed").toMatch(/^(success|unavailable)$/);
-      await w.adapter.setClock(new Date(Date.now() + 16 * 60_000));
+      const t0 = Math.max(Date.now(), w.adapter.serverNow().getTime());
+      await w.adapter.setClock(new Date(t0 + 16 * 60_000));
       const real = await w.callWith(long, "brain_get", { item_id: w.id("F1") });
       const random = await w.callWith(long, "brain_get", { item_id: randomId() });
       // `unavailable` is a tool error, or the HTTP 503 the server answers when it cannot check access before the tool runs (REQ-CRYPT-034).
@@ -246,7 +245,7 @@ export function cryptCases(w: World): void {
       expect(unavailable(s), `search after the bound (HTTP ${s.http}: ${s.text.slice(0, 200)})`).toBe(true);
       expectNoCanary([s.text], ["F1"]);
       await w.adapter.clearFaults();
-      await w.adapter.setClock(new Date(Date.now() + 32 * 60_000));
+      await w.adapter.setClock(new Date(t0 + 32 * 60_000));
       const back = await w.callWith((w.forget(), await w.token("carol", "claude")), "brain_get", { item_id: w.id("F1") });
       expect(back.isError, `after the provider returns and the next refresh, get F1 succeeds (${back.text})`).toBe(false);
     });
@@ -281,7 +280,6 @@ export function cryptCases(w: World): void {
       const whole = await w.adapter.logs("1970-01-01T00:00:00.000Z");
       expect(whole.server.length + whole.database.length, "control: the log reader returns the containers' logs").toBeGreaterThan(0);
     });
-    notBuilt("TC-CRYPT-011 other tools", "the other tools and the approval page are not built (slice 2b)");
     notBuilt("TC-CRYPT-012", "erasure, backups and the audit chain are not built (slices 4 and 5)");
     // TC-CRYPT-013 runs on its own deployment, D8, with the TC-AUD cases (src/cases/audit.ts).
 
@@ -354,7 +352,7 @@ export function cryptCases(w: World): void {
       expect(inReadLog(before.physical as Buffer, files).some((d) => grepNear(d, bob, sa1)), "control: the read log relation files of the physical copy hold the entry before expiry").toBe(true);
       expect((await w.adapter.inspect(sa1)).stores.read_log_entries).toBeGreaterThan(0);
       expect((await w.adapter.inspect(itemIdOf(proposal))).sources.observed.map((s) => s.versionId), "before expiry the proposal's observed sources hold SA1").toContain(sa1);
-      await w.adapter.setClock(new Date(Date.now() + 9 * 3600_000 + 5 * 60_000));
+      await w.adapter.setClock(new Date(Math.max(Date.now(), w.adapter.serverNow().getTime()) + 9 * 3600_000 + 5 * 60_000));
       try {
         expect((await w.adapter.inspect(sa1)).stores.read_log_entries, "after expiry the inspection hook reports no entry").toBe(0);
         const after = await w.adapter.dumps({ physical: true });
