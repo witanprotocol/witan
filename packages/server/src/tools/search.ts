@@ -12,7 +12,7 @@ import { InvalidCursor, openCursor, sealCursor, type CursorBinding, type Positio
 import { search } from "../search/query.js";
 import { INVALID_INPUT, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, type Prepared, type ToolDeps } from "./shared.js";
+import { establish, renderItems, reporterOf, unchangedOf, type Prepared, type ToolDeps } from "./shared.js";
 import type { WireItem } from "./wire.js";
 
 interface SearchArgs {
@@ -51,7 +51,7 @@ export async function brainSearch(d: ToolDeps, token: TokenContext, args: unknow
   if (ctx === "unavailable") return UNAVAILABLE;
   try {
     const page = await search(ctx, { embedder: d.embedder, alarm: d.alarm, ...(d.rebuild ? { stale: d.rebuild } : {}) }, { query: a.query, limit, scopeIds, after, ...(vector ? { vector } : {}) });
-    const opened = await openVersions(page.permits, { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(d, ctx) });
+    const opened = await openVersions(page.permits, { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report: reporterOf(d, ctx), unchanged: unchangedOf(d) });
     // A permitted version that fails its integrity checks is left out; the page may then be short by that version (REQ-RET-002).
     const shown = page.permits.filter((p) => opened.opened.has(p.id));
     const ids = shown.map((p) => p.id);

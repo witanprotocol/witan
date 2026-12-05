@@ -20,7 +20,7 @@ import { transitionVersion, type TransitionSpec } from "../items/transition.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
-import { establish, renderItems, reporterOf, type ToolDeps } from "./shared.js";
+import { establish, renderItems, reporterOf, unchangedOf, type ToolDeps } from "./shared.js";
 
 type Refusal = "invalid_state" | "invalid_input" | "hidden";
 
@@ -53,7 +53,7 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
     if (ref.status !== "private") return INVALID_STATE;
 
     const report = reporterOf(d, ctx);
-    const opened = await openVersions([permit], { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report });
+    const opened = await openVersions([permit], { keys: d.keys, ring: d.ring, loadRows: (ids) => loadSealedRows(ctx.client, ids), report, unchanged: unchangedOf(d) });
     const body = opened.opened.get(permit.id);
     const meta = (await loadVersionMeta(ctx.client, [itemId]))[0];
     const links = (await loadVersionLinks(ctx.client, [itemId])).get(itemId);

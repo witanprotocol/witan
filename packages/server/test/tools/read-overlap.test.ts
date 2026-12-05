@@ -3,6 +3,7 @@
 import Fastify from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pdp } from "../../src/authz/pdp.js";
+import type { ToolDeps } from "../../src/tools/shared.js";
 import { registerTamper } from "../../src/test-seam/tamper.js";
 import { startToolEnv, type ToolEnv } from "../helpers/tools.js";
 
@@ -50,8 +51,36 @@ describe("a read that overlaps a transition raises no false integrity alert", ()
     const proposed = await e.call("brain_propose", { item_id: id, target_scope_id: e.w.scopes.fin }, { person: e.w.alice });
     expect(proposed.isError, JSON.stringify(proposed.structured)).toBe(false);
     g.release();
-    await reading;
+    // The version is not served (the wrap it was read under is gone), and no alert is filed.
+    expect((await reading).isError).toBe(true);
     expect(await alerts()).toEqual([]);
+  });
+
+  // Fix round 3, item 2 (Cass I1 rest; REQ-CRYPT-032 item 3): when the row is unchanged the server looks up the wrap once more and uses it if it is there.
+  it("a wrap that was gone at the first lookup and is back at the second (propose then withdraw): the version is served, and no alert", async () => {
+    const id = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status: "private", writer: e.w.alice, title: "ABA", content: "c" });
+    let misses = 1;
+    const missOnce = (ring: ToolDeps["ring"]): ToolDeps["ring"] =>
+      new Proxy(ring, {
+        get(target, prop, receiver) {
+          const member: unknown = Reflect.get(target, prop, receiver);
+          if (prop !== "getDataKey" || typeof member !== "function") return member;
+          return async (...args: unknown[]) => (misses-- > 0 ? null : (member as (...a: unknown[]) => unknown).apply(target, args));
+        },
+      });
+    const got = await e.call("brain_get", { item_id: id }, { person: e.w.alice, wrapRing: missOnce });
+    expect(got.isError, JSON.stringify(got.structured)).toBe(false);
+    expect(misses).toBe(-1); // the second lookup happened
+    expect(await alerts()).toEqual([]);
+  });
+
+  it("the check compares the data key ID as well as the row's values", async () => {
+    const id = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status: "private", writer: e.w.alice, title: "Key", content: "c" });
+    const row = (await e.k.db.pool.query<{ dek_id: string }>("select dek_id from item_versions where id = $1", [id])).rows[0];
+    const ask = async (dek: string) =>
+      (await e.k.db.app.query<{ u: boolean }>("select witan_version_unchanged($1, 'private', $2, $3, null, $4) as u", [id, e.w.scopes.priv.alice, e.w.alice, dek])).rows[0]?.u;
+    expect(await ask(row?.dek_id ?? "")).toBe(true);
+    expect(await ask("another-key-id")).toBe(false);
   });
 
   it("a wrap that is missing while the row is unchanged is still an alert", async () => {

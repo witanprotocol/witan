@@ -168,11 +168,23 @@ export interface OpenContext {
   ring: KeyringStore;
   /** The sealed rows of exactly these versions, as the request's database session sees them. Called only with permitted IDs. */
   loadRows(ids: readonly string[]): Promise<SealedRow[]>;
-  /**
-   * Records the failure content-free (an integrity alert and one failed-unwrap entry per key and hour). Never throws. `row` is the row the request
-   * read: with it, a missing data key is an alert only if that row has not changed since (a read that overlaps a transition is not tampering).
-   */
+  /** Records the failure content-free (an integrity alert and one failed-unwrap entry per key and hour). Never throws. */
   report(reason: IntegrityReason, keyId: string, row?: SealedRow): Promise<void>;
+  /**
+   * REQ-CRYPT-032 item 3: asked when the wrap of a version is missing. True when the row is still as the request read it (outside the request's snapshot).
+   * False: the version moved on while the request ran, so it is left out without an alert. Absent: every missing wrap is an alert.
+   */
+  unchanged?(row: SealedRow): Promise<boolean>;
+}
+
+/**
+ * A missing data key may only mean that the version changed state after the request took its snapshot (the old wrap is removed when a transition commits).
+ * Ask whether the row is still as read; only if it is, look the wrap up once more, back to back with that check, and use it if it is there. `null`: the
+ * version is not served and no alert is due (it changed); an IntegrityFailure from the second lookup is the caller's to report.
+ */
+export async function reopenAfterMiss(row: SealedRow, ctx: Pick<OpenContext, "unchanged">, again: () => Promise<ItemBody>): Promise<ItemBody | null> {
+  if (ctx.unchanged && !(await ctx.unchanged(row))) return null;
+  return again();
 }
 
 export interface OpenResult {
@@ -384,7 +396,14 @@ export async function openVersions(permitted: readonly (Permit | PagePermit)[], 
     const row = rows.get(p.id);
     try {
       if (!row) throw new IntegrityFailure("row_mismatch");
-      result.opened.set(p.id, await openOne(p, row, ctx));
+      try {
+        result.opened.set(p.id, await openOne(p, row, ctx));
+      } catch (e) {
+        if (!(e instanceof IntegrityFailure) || e.reason !== "missing_data_key") throw e;
+        const body = await reopenAfterMiss(row, ctx, () => openOne(p, row, ctx));
+        if (body) result.opened.set(p.id, body);
+        else result.failed.push(p.id);
+      }
     } catch (e) {
       if (!(e instanceof IntegrityFailure)) throw e;
       result.failed.push(p.id);

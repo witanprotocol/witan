@@ -40,6 +40,8 @@ export interface Who {
   person: string;
   agent?: string;
   wrapPdp?: (pdp: Pdp) => Pdp;
+  /** Wraps the keyring the tool reads wraps from (a fake that misses once, for the read-overlap cases). */
+  wrapRing?: (ring: ToolDeps["ring"]) => ToolDeps["ring"];
 }
 
 /** A parsed JSON-RPC body, read by property in tests; the shape is asserted where it matters. */
@@ -62,7 +64,7 @@ export interface ToolEnv extends SearchEnv {
   logs: string[];
   /** Called at the named points of a version transition (propose, approve, reject). Default: nothing. */
   transitionStep: { current: ((name: TransitionStep) => void | Promise<void>) | undefined };
-  depsFor(wrapPdp?: (pdp: Pdp) => Pdp): ToolDeps;
+  depsFor(wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps;
   token(person: string, agent?: string): TokenContext;
   call(tool: ToolName, args: unknown, who: Who): Promise<ToolOutcome>;
   http(): Promise<Http>;
@@ -103,7 +105,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
   const transitionPool = createTransitionPool(runtimeConfig(e.k.db.cfg));
   const transitionStep: ToolEnv["transitionStep"] = { current: undefined };
   const token = (person: string, agent = "ag-all"): TokenContext => ({ handle: person as PersonHandle, clientId: agent, sessionId: "sess-1", orgId: e.w.orgId, tokenId: `jti-${agent}` });
-  const depsFor = (wrapPdp?: (pdp: Pdp) => Pdp): ToolDeps => ({
+  const depsFor = (wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps => ({
     context: {
       pool: e.k.db.app,
       directory: e.w.directory,
@@ -114,7 +116,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
       ...(wrapPdp ? { wrapPdp } : {}),
     },
     keys: e.k.keys,
-    ring: e.ring,
+    ring: wrapRing ? wrapRing(e.ring) : e.ring,
     clock: e.k.clock,
     embedder: e.embedder,
     transition: { pool: transitionPool, bounds: e.k.db.cfg.transition, step: (n) => transitionStep.current?.(n) },
@@ -130,7 +132,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
     transitionStep,
     depsFor,
     token,
-    call: (tool, args, who) => RUN[tool](depsFor(who.wrapPdp), token(who.person, who.agent), args),
+    call: (tool, args, who) => RUN[tool](depsFor(who.wrapPdp, who.wrapRing), token(who.person, who.agent), args),
     async http() {
       const table = new Map<string, TokenContext>();
       const tokens: TokenService = {

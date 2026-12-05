@@ -117,6 +117,17 @@ describe("the sealed person record", () => {
     }
   });
 
+  // Fix round 3, item 2 (Cass N2 nit): a person key wrap that does not open is tampering in the keyring. The change path alerts on it as the read path does.
+  it("a person key that does not open: the change is unreadable with an alert, as on the read path", async () => {
+    const h = await newPerson();
+    await add(h, "p0");
+    await kr.query("update person_keys set wrapped = set_byte(wrapped, length(wrapped) - 1, get_byte(wrapped, length(wrapped) - 1) # 1) where person_handle = $1", [h]);
+    const before = await alerts();
+    expect((await store.changeRecord(h, () => undefined)).kind).toBe("unreadable");
+    expect((await alerts()) - before).toBe(1);
+    expect((await store.openRecord(h)).kind).toBe("unreadable");
+  });
+
   it("the AAD binds the person key version: a record moved to another key version row does not open", async () => {
     const h = await newPerson();
     await add(h, "p1");

@@ -156,6 +156,11 @@ export class AccountRecordStore {
       if (!this.d.keys.serving()) return { kind: "unavailable" };
       pk = await personKeyFor(this.d.keys, this.d.ring, handle);
     } catch (e) {
+      // A person key wrap that does not open is tampering in the keyring: the same alert and answer as the read path (`openRow`), not a server error.
+      if (e instanceof CryptoError) {
+        await this.alert(handle, e.reason);
+        return { kind: "unreadable" };
+      }
       const o = this.outage(e);
       if (o instanceof Away) return { kind: "unavailable" };
       throw o;
