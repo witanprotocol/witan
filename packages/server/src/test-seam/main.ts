@@ -9,6 +9,9 @@ import { createKeyringOwner } from "../keyring/store.js";
 import { operationalLog } from "../log.js";
 import { installShutdown } from "../shutdown.js";
 import { disableRuntimeTelemetry } from "../search/local-embedder.js";
+import { BuiltinDirectory } from "../directory/builtin.js";
+import { withErasureBlock } from "../directory/erasure-block.js";
+import { AuditSeamControl, auditHooks } from "./audit-seam.js";
 import { Faults, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
 import { registerTestSeam } from "./index.js";
@@ -23,7 +26,9 @@ async function main(): Promise<void> {
   const cimd = host && ca ? harnessCimdDeps({ host, ca }) : undefined;
   // The faults a case switches on over `/__test/faults`: each wrapper reads them on every call, so switching one on or off needs no restart.
   const faults = new Faults();
-  const { cfg, app, sessions, signer, keys, embedder } = await createServer(env, clock, {
+  const control = new AuditSeamControl();
+  const { cfg, app, sessions, signer, keys, embedder, audit, gate, pool: appPool } = await createServer(env, clock, {
+    auditHooks: auditHooks(faults, control),
     ...(cimd ? { cimd } : {}),
     wrapPdp: wrapPdp(faults),
     wrapDirectory: wrapDirectory(faults),
@@ -45,7 +50,20 @@ async function main(): Promise<void> {
     await keyringPool.end().catch(() => undefined);
     await pool.end().catch(() => undefined);
   });
-  registerTestSeam(app, { pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, ...(hookToken ? { hookToken } : {}) });
+  registerTestSeam(app, {
+    pool,
+    clock,
+    env: env["WITAN_ENV"],
+    sessions,
+    signer,
+    ring,
+    keys,
+    embedder,
+    faults,
+    keyringPool,
+    audit: { audit, control, appPool, ring, gate, directory: withErasureBlock(new BuiltinDirectory(appPool), appPool) },
+    ...(hookToken ? { hookToken } : {}),
+  });
   await app.listen({ port: cfg.port, host: "0.0.0.0" });
   installShutdown(app, { log: operationalLog });
 }

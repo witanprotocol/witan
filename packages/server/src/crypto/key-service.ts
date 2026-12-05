@@ -5,7 +5,9 @@ import pg from "pg";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import { runtimeConfig } from "../db/roles.js";
-import { createKeyringOwner, createKeyringStore, type KeyringStore, type OrgKeyRecord } from "../keyring/store.js";
+import { AuditUnavailable, UnknownAuditEpoch } from "../audit/errors.js";
+import { startMarkerTag } from "../audit/mac.js";
+import { createKeyringOwner, createKeyringStore, type AuditEpochRow, type KeyringOwner, type KeyringStore, type OrgKeyRecord } from "../keyring/store.js";
 import { CryptoError } from "./aead.js";
 import { info, lp } from "./encoding.js";
 import { deriveKey } from "./kdf.js";
@@ -94,8 +96,8 @@ const keyringLostRefusal = () =>
   new StartupRefusal(
     "keyring_lost",
     [
-      "witan: cannot start. The keyring has no org key, but this brain already holds sealed data or other keys.",
-      "The keyring is lost, or the server points at the wrong one. Restore your keyring from its backup.",
+      "witan: cannot start. The keyring has no org key, but this brain already holds data (sealed data, audit records, accounts or an organisation record) or other keys.",
+      "The keyring is lost, or the server points at the wrong one. The way back is a restore from backup: witan restore (see docs/audit-log.md).",
       "The server never creates a new org key over existing data.",
     ].join("\n"),
   );
@@ -118,24 +120,36 @@ export function computeKcv(orgKey: KeyObject, orgId: string): Buffer {
   return createHmac("sha256", kcvKey).update(Buffer.concat([lp("witan/v1/kcv-check"), lp(orgId)])).digest();
 }
 
-export const SETUP_REMINDER_LOG =
-  "A key file was created at %PATH%. Back it up now. Without it the server cannot read your data and Witan cannot recover it.";
+/**
+ * The audit key of an epoch and its two subkeys (REQ-CRYPT-071): the audit key comes from the org key with `info("witan/v1/audit", orgId, epoch)`,
+ * the MAC and seal subkeys from the audit key. The audit key itself is never used for a MAC or a seal.
+ */
+export function deriveAuditKeys(orgKey: KeyObject, orgId: string, epoch: number): { auditKey: KeyObject; macKey: KeyObject; sealKey: KeyObject } {
+  const auditKey = deriveKey(orgKey, info("witan/v1/audit", orgId, epoch));
+  return { auditKey, macKey: deriveKey(auditKey, info("witan/v1/audit-mac")), sealKey: deriveKey(auditKey, info("witan/v1/audit-seal")) };
+}
 
-/** Creates org key v1, shared epoch 1 and the `created` log entry (REQ-CRYPT-120 item 5). Never a second org key. */
+/**
+ * Creates org key v1, shared epoch 1, audit epoch 1, the start marker (a tag under the audit MAC subkey of epoch 1, REQ-AUD-025) and the `created`
+ * log entry in one keyring transaction (REQ-CRYPT-120 item 5). Never a second org key. Only first-run setup calls it: no server path creates an org key.
+ */
 export async function createOrgKey(deps: {
-  ring: KeyringStore;
+  ring: KeyringOwner;
   provider: KeyProvider;
   orgId: string;
   clock: Clock;
-  trigger: "setup" | "startup";
+  trigger: "setup";
 }): Promise<{ created: boolean; record: OrgKeyRecord }> {
   const orgKey = randomBytes(32);
   try {
     const wrapped = deps.provider.wrap(orgKey, { orgId: deps.orgId, orgKeyVersion: 1 });
-    const kcv = computeKcv(deriveFromRaw(orgKey), deps.orgId);
+    const keyObject = deriveFromRaw(orgKey);
+    const kcv = computeKcv(keyObject, deps.orgId);
+    const markerTag = startMarkerTag(deriveAuditKeys(keyObject, deps.orgId, 1).macKey, deps.orgId);
     return await deps.ring.createOrgKey(
       { version: 1, orgId: deps.orgId, kekId: wrapped.kekId, kekVersion: wrapped.kekVersion, wrapped: wrapped.blob, kcv },
       { event: "created", at: deps.clock.now(), keyId: `ok_${deps.orgId}_1`, kekId: wrapped.kekId, orgId: deps.orgId, trigger: deps.trigger, count: 1 },
+      { tag: markerTag },
     );
   } finally {
     orgKey.fill(0);
@@ -144,7 +158,8 @@ export async function createOrgKey(deps: {
 
 const deriveFromRaw = (raw: Buffer): KeyObject => createSecretKey(Buffer.from(raw));
 
-type Trigger = "startup" | "pickup" | "periodic";
+/** `cli`: a setup, restore or verify command that unwraps the org key to derive the audit keys; it is a real unwrap and is logged as one. */
+type Trigger = "startup" | "pickup" | "periodic" | "cli";
 
 export type Evaluation =
   | { kind: "pending" }
@@ -218,6 +233,8 @@ export class KeyService {
   private nextAttemptMono = 0;
   private retryNotBeforeMono = 0;
   private hooksFailed = false;
+  /** The `audit_epochs` rows as last read, or undefined before the first read. */
+  private auditEpochRows: readonly AuditEpochRow[] | undefined;
   private readonly readyHooks: Array<() => Promise<void> | void> = [];
 
   constructor(private readonly d: KeyServiceDeps) {}
@@ -302,6 +319,46 @@ export class KeyService {
     return this.key("witan/v1/page", this.currentOrgId, day);
   }
 
+
+  /** Sets the audit epoch rows read from the keyring (unlock, pickup and every refresh). */
+  adoptAuditEpochs(rows: readonly AuditEpochRow[]): void {
+    this.auditEpochRows = rows;
+  }
+
+  private async loadAuditEpochs(): Promise<void> {
+    try {
+      this.adoptAuditEpochs(await this.d.ring.auditEpochs());
+    } catch {
+      // A failed read keeps the rows held; with none held, `auditEpoch()` refuses.
+    }
+  }
+
+  /**
+   * The current audit epoch: the one `audit_epochs` row whose org key version is the current org key version. None, or more than one, refuses; the
+   * highest epoch is never taken (Cass N6).
+   */
+  auditEpoch(): number {
+    if (!this.record || !this.auditEpochRows) throw new AuditUnavailable("audit_epoch");
+    const rows = this.auditEpochRows.filter((r) => r.orgKeyVersion === this.record?.version);
+    if (rows.length !== 1) throw new AuditUnavailable("audit_epoch");
+    return (rows[0] as AuditEpochRow).epoch;
+  }
+
+  private auditKeys(epoch: number): ReturnType<typeof deriveAuditKeys> {
+    // Only the current epoch is derived: the archive of earlier epochs belongs to org key rotation, which is not built.
+    if (epoch !== this.auditEpoch()) throw new UnknownAuditEpoch();
+    if (!this.serving() || !this.orgKey || !this.orgId) throw new KeyServiceUnavailable();
+    return deriveAuditKeys(this.orgKey, this.orgId, epoch);
+  }
+  /** The audit MAC subkey: the chain, the chain floor tag and the start marker tag use only this key (REQ-CRYPT-071). */
+  auditMacKey(epoch: number): KeyObject {
+    return this.auditKeys(epoch).macKey;
+  }
+  /** The audit seal subkey: used only for the sealed detail of a record. */
+  auditSealKey(epoch: number): KeyObject {
+    return this.auditKeys(epoch).sealKey;
+  }
+
   /** Runs due work on the injected clock: the pickup while setup is pending, and the 15-minute re-check of the key. */
   async tick(): Promise<void> {
     const now = this.d.clock.now().getTime();
@@ -347,7 +404,10 @@ export class KeyService {
     try {
       const ev = await checkRecord({ ...this.d, trigger: "pickup" }, rec, orgId);
       this.adopt(ev, orgId);
-      if (ev.kind === "ready") await this.runReadyHooks();
+      if (ev.kind === "ready") {
+        await this.loadAuditEpochs();
+        await this.runReadyHooks();
+      }
     } catch (e) {
       if (!(e instanceof StartupRefusal)) return;
       this.d.log(e.message.split("\n")[0] ?? "key check failed");
@@ -363,6 +423,7 @@ export class KeyService {
       const ev = await checkRecord({ ...this.d, trigger: "periodic" }, rec, this.orgId);
       if (ev.kind === "ready") {
         this.markUnwrapped();
+        await this.loadAuditEpochs();
         return;
       }
       throw new StartupRefusal("pending", "unexpected pending state");
@@ -395,6 +456,73 @@ export async function sealedRowsExist(item: { query(text: string): Promise<{ row
   return false;
 }
 
+
+type Q = { query(text: string): Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }> };
+
+/** Whether the table exists and holds a row. Runs on the owner connection, so row-level security cannot hide rows (REQ-CRYPT-120 item 4: the whole store). */
+async function tableHoldsRow(db: Q, table: string): Promise<boolean> {
+  const { rows } = await db.query(`select to_regclass('public.${table}')::text as t`);
+  if (!rows[0]?.["t"]) return false;
+  return ((await db.query(`select 1 from ${table} limit 1`)).rowCount ?? 0) > 0;
+}
+
+/** The content-free integrity alert of a lost keyring, counted per hour like every integrity alert (kind `keyring`, key `org_key_lost`). */
+async function alertKeyringLost(db: pg.Client, at: Date): Promise<void> {
+  const hour = new Date(Math.floor(at.getTime() / 3_600_000) * 3_600_000);
+  await db.query(
+    `insert into integrity_alerts (kind, key_id, hour) values ('keyring', 'org_key_lost', $1)
+     on conflict (kind, key_id, hour) do update set occurrences = integrity_alerts.occurrences + 1`,
+    [hour],
+  );
+}
+
+/**
+ * The item store holds data a lost keyring would orphan (REQ-CRYPT-120 item 4, fix round 1 item 6): any sealed version, any audit record, any user and
+ * any organisation record. With no org key in the keyring, the server and setup refuse, and name a restore; neither creates a key.
+ */
+export async function itemStoreHoldsData(db: Q): Promise<boolean> {
+  for (const t of ["item_versions", "audit_records", "users", "org"]) if (await tableHoldsRow(db, t)) return true;
+  return false;
+}
+
+/** Any account of any kind (user, agent or a person row nobody can sign in as), in the whole store: first-run setup may resume only with none (OI-35). */
+export async function accountExists(db: Q): Promise<boolean> {
+  for (const t of ["users", "agents", "persons"]) if (await tableHoldsRow(db, t)) return true;
+  return false;
+}
+
+/** What the setup, restore and verify commands need of the keys without a running server: the audit keys of the current epoch. */
+export interface OwnerAuditKeys {
+  orgId: string;
+  epoch: number;
+  macKey: KeyObject;
+  sealKey: KeyObject;
+}
+
+/**
+ * Unwraps the org key as the CLI does (owner keyring credentials, the key file) and derives the audit keys of the current epoch. Works without an
+ * org row in the item store (the keyring's own org ID is used), so `witan audit finish-setup` can finish a setup that stopped between its halves.
+ * Returns null when the keyring holds no org key. Throws a `StartupRefusal` for a failed key check; never creates anything.
+ */
+export async function ownerAuditKeys(cfg: Config, clock: Clock, opts: { log?: (m: string) => void; provider?: KeyProvider } = {}): Promise<OwnerAuditKeys | null> {
+  const log = opts.log ?? ((m: string) => console.log(m));
+  const ring = await createKeyringOwner(cfg);
+  try {
+    const record = await ring.getOrgKey();
+    if (record === null) return null;
+    const provider = opts.provider ?? new LocalKeyProvider(cfg.kekFile, (m) => log(m));
+    const ev = await checkRecord({ provider, ring, clock, kekFile: cfg.kekFile, trigger: "cli" }, record, record.orgId);
+    if (ev.kind !== "ready") return null;
+    const rows = (await ring.auditEpochs()).filter((r) => r.orgKeyVersion === record.version);
+    if (rows.length !== 1) throw new AuditUnavailable("audit_epoch");
+    const epoch = (rows[0] as AuditEpochRow).epoch;
+    const { macKey, sealKey } = deriveAuditKeys(ev.orgKey, record.orgId, epoch);
+    return { orgId: record.orgId, epoch, macKey, sealKey };
+  } finally {
+    await ring.close();
+  }
+}
+
 /**
  * Startup order step "unlock keys" (Task 1): REQ-CRYPT-120. Every query here runs on owner connections that are closed before it returns.
  * Throws a `StartupRefusal` on any failed check.
@@ -408,25 +536,21 @@ export async function unlockKeys(cfg: Config, clock: Clock, opts: UnlockOptions 
   try {
     const orgRow = await item.query<{ org_id: string }>("select org_id from org");
     const orgId = orgRow.rows[0]?.org_id ?? null;
-    let record = await ownerRing.getOrgKey();
+    const record = await ownerRing.getOrgKey();
     const common = { provider, ring: ownerRing, clock, kekFile: cfg.kekFile };
-    let created = false;
     if (record === null) {
-      if ((await sealedRowsExist(item)) || (await ownerRing.otherKeysExist())) throw keyringLostRefusal();
-      if (orgId === null) return makeService(runtimeConfig(cfg), clock, provider, log, { kind: "pending" }, null);
-      // Slice 1 install being upgraded: org row, no sealed rows, no org key. Needs the key file; the server never makes one.
-      try {
-        provider.currentKekId();
-      } catch (e) {
-        if (e instanceof KeyFileError) throw keyFileRefusal(e);
-        throw e;
+      if ((await itemStoreHoldsData(item)) || (await ownerRing.otherKeysExist())) {
+        await alertKeyringLost(item, clock.now()).catch(() => undefined);
+        throw keyringLostRefusal();
       }
-      record = (await createOrgKey({ ring: ownerRing, provider, orgId, clock, trigger: "startup" })).record;
-      created = true;
+      // No org key and no data at all: setup has not run. The server never creates an org key (REQ-AUD-025, call 10); `witan setup` does, and the
+      // pickup path adopts it.
+      return makeService(runtimeConfig(cfg), clock, provider, log, { kind: "pending" }, orgId);
     }
     const ev = await checkRecord({ ...common, trigger: "startup" }, record, orgId);
-    if (created) log(SETUP_REMINDER_LOG.replace("%PATH%", cfg.kekFile));
-    return makeService(runtimeConfig(cfg), clock, provider, log, ev, orgId);
+    const service = makeService(runtimeConfig(cfg), clock, provider, log, ev, orgId);
+    if (ev.kind === "ready") service.adoptAuditEpochs(await ownerRing.auditEpochs());
+    return service;
   } finally {
     await item.end().catch(() => undefined);
     await ownerRing.close();

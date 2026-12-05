@@ -26,6 +26,83 @@ if [ "${WITAN_RESTART_TARGET:-}" = d7 ]; then
     exit 0
   fi
 fi
+# WITAN_RESTART_TARGET=d8: the audit log deployment (TC-AUD, TC-CRYPT-013). Its own commands, all printing one JSON object like the rest:
+#   stop                         stop the server container (storage can then be changed)
+#   start                        recreate the server container and wait for it
+#   kill                         SIGKILL the server container and start it again
+#   snapshot <name>              dump the item store and the keyring (the "copy of the intact log", and the backup of TC-AUD-005)
+#   rollback <name>              stop the server, put the snapshot back into both databases, start the server
+#   reset <name>                 the same, and leave the server stopped
+#   oneshot <command...>         run a command of the image against the storage and key file (raw output and exit code), for a stopped server
+#   restore <name> <backup-time> stop the server, put the snapshot back, run `restore.js --backup-time <time>` on it (the server stays stopped), print its
+#                                exit code and output; the caller starts the server
+if [ "${WITAN_RESTART_TARGET:-}" = d8 ]; then
+  : "${D8_NAME:?}" "${D8_NET:?}" "${D8_PORT:?}" "${D8_KEY_FILE:?}" "${WITAN_CONFORMANCE_D8_DB_CONTAINER:?}" "${IMG:?}"
+  APP="$D8_NAME"
+  PG="$WITAN_CONFORMANCE_D8_DB_CONTAINER"
+  PORT="$D8_PORT"
+  emit8() { python3 -c 'import json,sys; l=sys.argv[1]=="true"; c=sys.argv[2]; o={"listening":l,"output":sys.argv[3]}; o.update({"exitCode":int(c)} if c else {}); print(json.dumps(o))' "$1" "$2" "$3"; }
+  wait8() {
+    for _ in $(seq 1 45); do
+      state="$(docker inspect -f '{{.State.Status}}' "$APP" 2>/dev/null || echo gone)"
+      if [ "$state" = exited ] || [ "$state" = gone ]; then return 1; fi
+      if curl -s -o /dev/null --max-time 2 "http://localhost:$PORT/healthz"; then return 0; fi
+      sleep 1
+    done
+    return 2
+  }
+  report8() {
+    wait8
+    rc=$?
+    out="$(docker logs "$APP" 2>&1 | tail -c 20000)"
+    if [ "$rc" = 0 ]; then emit8 true "" "$out"; else emit8 false "$(docker inspect -f '{{.State.ExitCode}}' "$APP" 2>/dev/null || true)" "$out"; fi
+  }
+  start8() { NAME="$APP" DEP_NET="$D8_NET" HOST_PORT="$PORT" PUBLIC_URL="http://localhost:$PORT" KEY_FILE_HOST="$D8_KEY_FILE" bash scripts/conformance-deployment.sh >/dev/null 2>&1; }
+  # Puts a snapshot back: the server is stopped, both databases are dropped (no connection can be left) and loaded from the dumps.
+  load8() {
+    docker stop -t 5 "$APP" >/dev/null 2>&1 || true
+    for db in witan witan_keyring; do
+      dump="/tmp/snap-$1-$db.dump"
+      docker exec "$PG" test -f "$dump" || return 1
+      docker exec "$PG" dropdb -U witan --force --if-exists "$db" || return 1
+      docker exec "$PG" createdb -U witan "$db" || return 1
+      docker exec "$PG" pg_restore -U witan -d "$db" --no-owner "$dump" >/dev/null 2>&1 || return 1
+    done
+  }
+  case "${1:-}" in
+  stop) docker stop -t 5 "$APP" >/dev/null 2>&1; emit8 false "" "stopped" ;;
+  start) start8; report8 ;;
+  kill) docker kill "$APP" >/dev/null 2>&1; start8; report8 ;;
+  snapshot)
+    for db in witan witan_keyring; do docker exec "$PG" pg_dump -U witan -Fc -d "$db" -f "/tmp/snap-$2-$db.dump" || { emit8 false 2 "snapshot failed"; exit 0; }; done
+    emit8 true "" "snapshot $2" ;;
+  rollback)
+    load8 "$2" || { emit8 false 2 "rollback failed"; exit 0; }
+    start8; report8 ;;
+  reset) # like rollback, but the server stays stopped: the caller changes storage and then starts it
+    load8 "$2" || { emit8 false 2 "reset failed"; exit 0; }
+    emit8 false "" "reset to $2" ;;
+  restore)
+    load8 "$2" || { emit8 false 2 "restore: loading the backup failed"; exit 0; }
+    out="$(docker run --rm --network "$D8_NET" --user node \
+      -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring \
+      -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
+      -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" -e WITAN_ENV=test -v "$D8_KEY_FILE:/run/secrets/witan_kek:ro" \
+      "$IMG" node dist/cli/restore.js --backup-time "$3" 2>&1)"
+    code=$?
+    emit8 false "$code" "$out" ;;
+  oneshot) # a command of the image run once against the deployment's storage and key file, for when the server container is stopped; raw output, its exit code
+    shift
+    docker run --rm -i --network "$D8_NET" --user node \
+      -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring \
+      -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
+      -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" -e WITAN_ENV=test -v "$D8_KEY_FILE:/run/secrets/witan_kek:ro" \
+      "$IMG" "$@"
+    exit $? ;;
+  *) emit8 false 2 "usage (d8): stop | start | kill | snapshot <name> | rollback <name> | reset <name> | restore <name> <backup-time> | oneshot <command...>" ;;
+  esac
+  exit 0
+fi
 LIVE="$WITAN_CONFORMANCE_KEY_DIR/live"
 KEYS="$WITAN_CONFORMANCE_KEY_DIR"
 

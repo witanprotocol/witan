@@ -113,6 +113,23 @@ const toWrap = (r: WrapDbRow): StoredWrap => ({
   ageSeconds: Number(r.age),
 });
 
+export interface AuditEpochRow {
+  epoch: number;
+  orgKeyVersion: number;
+}
+export interface AuditFloorRow {
+  orgId: string;
+  epoch: number;
+  seq: number;
+  mac: Buffer;
+  tag: Buffer;
+  raisedAt: Date;
+}
+export interface AuditStartMarker {
+  orgId: string;
+  tag: Buffer;
+}
+
 /** Which wrapping key a new data key wrap is counted against (REQ-CRYPT-023). */
 export type WrapCounter = { person: { handle: string; version: number } } | { epoch: number };
 
@@ -120,7 +137,7 @@ const KEYRING_LOCK = 7_340_002;
 const SIGNING_KEY_LOCK = 7_340_003;
 
 export class KeyringStore {
-  private constructor(private readonly pool: pg.Pool) {}
+  protected constructor(protected readonly pool: pg.Pool) {}
 
   static connect(url: string, opts: { max?: number } = {}): KeyringStore {
     const pool = new pg.Pool({ connectionString: url, max: opts.max ?? 4, connectionTimeoutMillis: 2000, statement_timeout: 10_000, query_timeout: 12_000 });
@@ -151,34 +168,35 @@ export class KeyringStore {
     return rows[0]?.any === true;
   }
 
+  /** The audit key epochs the keyring registers (REQ-AUD-031). */
+  async auditEpochs(): Promise<AuditEpochRow[]> {
+    const { rows } = await this.pool.query<{ epoch: number; org_key_version: number }>("select epoch, org_key_version from audit_epochs order by epoch");
+    return rows.map((r) => ({ epoch: r.epoch, orgKeyVersion: r.org_key_version }));
+  }
+
+  /** The chain floor (REQ-AUD-032), or null when the keyring holds none. The tag is not checked here: the caller holds the key. */
+  async auditFloor(): Promise<AuditFloorRow | null> {
+    const { rows } = await this.pool.query<{ org_id: string; epoch: number; seq: string; mac: Buffer; tag: Buffer; raised_at: Date }>(
+      "select org_id, epoch, seq, mac, tag, raised_at from audit_chain_floor",
+    );
+    const r = rows[0];
+    return r ? { orgId: r.org_id, epoch: r.epoch, seq: Number(r.seq), mac: r.mac, tag: r.tag, raisedAt: r.raised_at } : null;
+  }
+
+  /** The start marker (REQ-AUD-025), or null. */
+  async auditStartMarker(): Promise<AuditStartMarker | null> {
+    const { rows } = await this.pool.query<{ org_id: string; tag: Buffer }>("select org_id, tag from audit_start_marker");
+    const r = rows[0];
+    return r ? { orgId: r.org_id, tag: r.tag } : null;
+  }
+
   /**
-   * Creates org key v1 with shared epoch 1 and the `created` log entry in one transaction. Never a second org key: under the lock, an
-   * existing record is returned instead (`created: false`).
+   * Raises the chain floor through the definer function, which refuses a lower or equal `seq` and a missing floor (REQ-AUD-032). Returns whether it
+   * moved. The only floor write the serving role holds.
    */
-  async createOrgKey(rec: Omit<OrgKeyRecord, "createdAt">, entry: KeyLogEntry): Promise<{ created: boolean; record: OrgKeyRecord }> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("begin");
-      await client.query("select pg_advisory_xact_lock($1)", [KEYRING_LOCK]);
-      const existing = await client.query<OrgKeyDbRow>("select * from org_keys order by version desc limit 1");
-      if (existing.rows[0]) {
-        await client.query("rollback");
-        return { created: false, record: toRecord(existing.rows[0]) };
-      }
-      const ins = await client.query<OrgKeyDbRow>(
-        "insert into org_keys (version, org_id, kek_id, kek_version, wrapped, kcv, created_at) values ($1, $2, $3, $4, $5, $6, $7) returning *",
-        [rec.version, rec.orgId, rec.kekId, rec.kekVersion, rec.wrapped, rec.kcv, entry.at],
-      );
-      await client.query("insert into shared_epochs (epoch, org_key_version, created_at) values (1, $1, $2)", [rec.version, entry.at]);
-      await writeKeyLog(client, entry);
-      await client.query("commit");
-      return { created: true, record: toRecord(ins.rows[0] as OrgKeyDbRow) };
-    } catch (err) {
-      await client.query("rollback").catch(() => undefined);
-      throw err;
-    } finally {
-      client.release();
-    }
+  async raiseAuditFloor(epoch: number, seq: number, mac: Uint8Array, tag: Uint8Array): Promise<boolean> {
+    const { rows } = await this.pool.query<{ moved: boolean }>("select public.witan_audit_raise_floor($1, $2, $3, $4) as moved", [epoch, seq, Buffer.from(mac), Buffer.from(tag)]);
+    return rows[0]?.moved === true;
   }
 
   /** Every signing key row, oldest first. The running server reads it through the app role's select grant. */
@@ -361,11 +379,12 @@ export class KeyringStore {
   async allKeyLog(): Promise<KeyLogRow[]> {
     const { rows } = await this.pool.query<{
       id: string; at: Date; event: KeyLogRow["event"]; key_id: string | null; kek_id: string | null; org_id: string | null;
-      trigger: string | null; reason: string | null; count: number | null; detail: Record<string, string | number | boolean> | null;
+      trigger: string | null; reason: string | null; count: number | null; detail: Record<string, string | number | boolean> | null; action_id: string | null;
     }>("select * from key_log order by id");
     return rows.map((r) => ({
       id: Number(r.id), at: r.at, event: r.event, keyId: r.key_id ?? undefined, kekId: r.kek_id ?? undefined, orgId: r.org_id ?? undefined,
       trigger: r.trigger ?? undefined, reason: r.reason ?? undefined, count: r.count ?? undefined, detail: r.detail ?? undefined,
+      actionId: r.action_id ?? undefined,
     }));
   }
 
@@ -375,9 +394,87 @@ export class KeyringStore {
   }
 }
 
+
+/**
+ * The keyring as the deployment's owner role: the writes only setup, `witan audit finish-setup` and `witan restore` make (REQ-AUD-025, 063). The
+ * serving role holds no privilege for any of them, and the server's modules never import this class (an import scan pins it, Task 4).
+ */
+export class KeyringOwner extends KeyringStore {
+  static connectOwner(url: string, opts: { max?: number } = {}): KeyringOwner {
+    const pool = new pg.Pool({ connectionString: url, max: opts.max ?? 4, connectionTimeoutMillis: 2000, statement_timeout: 10_000, query_timeout: 12_000 });
+    pool.on("error", () => undefined);
+    return new KeyringOwner(pool);
+  }
+
+  /**
+   * Creates org key v1 with shared epoch 1, audit key epoch 1, the start marker and the `created` log entry in one transaction, so a keyring that
+   * holds an org key always holds a marker or a floor (REQ-AUD-025). Never a second org key: under the lock, an existing record is returned
+   * instead (`created: false`).
+   */
+  async createOrgKey(
+    rec: Omit<OrgKeyRecord, "createdAt">,
+    entry: KeyLogEntry,
+    marker: { tag: Uint8Array },
+  ): Promise<{ created: boolean; record: OrgKeyRecord }> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("select pg_advisory_xact_lock($1)", [KEYRING_LOCK]);
+      const existing = await client.query<OrgKeyDbRow>("select * from org_keys order by version desc limit 1");
+      if (existing.rows[0]) {
+        await client.query("rollback");
+        return { created: false, record: toRecord(existing.rows[0]) };
+      }
+      const ins = await client.query<OrgKeyDbRow>(
+        "insert into org_keys (version, org_id, kek_id, kek_version, wrapped, kcv, created_at) values ($1, $2, $3, $4, $5, $6, $7) returning *",
+        [rec.version, rec.orgId, rec.kekId, rec.kekVersion, rec.wrapped, rec.kcv, entry.at],
+      );
+      await client.query("insert into shared_epochs (epoch, org_key_version, created_at) values (1, $1, $2)", [rec.version, entry.at]);
+      await client.query("insert into audit_epochs (epoch, org_key_version, created_at) values (1, $1, $2)", [rec.version, entry.at]);
+      await client.query("insert into audit_start_marker (org_id, tag, created_at) values ($1, $2, $3)", [rec.orgId, Buffer.from(marker.tag), entry.at]);
+      await writeKeyLog(client, entry);
+      await client.query("commit");
+      return { created: true, record: toRecord(ins.rows[0] as OrgKeyDbRow) };
+    } catch (err) {
+      await client.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Replaces the start marker with the chain floor in one transaction (REQ-AUD-025): refuses when there is no marker or a floor already exists. */
+  async replaceMarkerWithFloor(f: { orgId: string; epoch: number; seq: number; mac: Uint8Array; tag: Uint8Array }): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      const gone = await client.query("delete from audit_start_marker");
+      if (gone.rowCount !== 1) throw new Error("no start marker to replace");
+      await client.query("insert into audit_chain_floor (org_id, epoch, seq, mac, tag, raised_at) values ($1, $2, $3, $4, $5, now())", [
+        f.orgId, f.epoch, f.seq, Buffer.from(f.mac), Buffer.from(f.tag),
+      ]);
+      await client.query("commit");
+    } catch (err) {
+      await client.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Sets the chain floor to a record, possibly lower than the one held, or creating it. Only the restore procedure calls it (REQ-AUD-063). */
+  async lowerAuditFloor(f: { orgId: string; epoch: number; seq: number; mac: Uint8Array; tag: Uint8Array }): Promise<void> {
+    await this.pool.query(
+      `insert into audit_chain_floor (org_id, epoch, seq, mac, tag, raised_at) values ($1, $2, $3, $4, $5, now())
+       on conflict (singleton) do update set org_id = excluded.org_id, epoch = excluded.epoch, seq = excluded.seq, mac = excluded.mac, tag = excluded.tag, raised_at = excluded.raised_at`,
+      [f.orgId, f.epoch, f.seq, Buffer.from(f.mac), Buffer.from(f.tag)],
+    );
+  }
+}
+
 /** A short-lived keyring connection as the owner role, for startup checks and setup. The caller closes it. */
-export async function createKeyringOwner(cfg: Config): Promise<KeyringStore> {
-  return KeyringStore.connect(cfg.keyringDatabaseUrl, { max: 2 });
+export async function createKeyringOwner(cfg: Config): Promise<KeyringOwner> {
+  return KeyringOwner.connectOwner(cfg.keyringDatabaseUrl, { max: 2 });
 }
 
 /** The long-lived keyring connection of the running server. */

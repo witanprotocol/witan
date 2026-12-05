@@ -68,7 +68,7 @@ fi
 while read -r _ path; do
   FORBIDDEN+=("${path%%/:*}")
 done <<<"$ROUTES"
-for name in witan_seam_fault resource_search_page_size item_evaluations failFromCall appliesTo read_log_write "injected fault"; do
+for name in witan_seam_fault resource_search_page_size item_evaluations failFromCall appliesTo read_log_write audit_append action_write "injected fault"; do
   if ! grep -rqF -e "$name" packages/server/src --exclude-dir=test-seam; then FORBIDDEN+=("$name"); fi
 done
 GREP_ARGS=()

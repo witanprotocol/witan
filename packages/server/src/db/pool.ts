@@ -10,13 +10,17 @@ export interface PoolOptions {
   queryTimeoutMs?: number;
   /** Server-side deadline per statement (error 57014). */
   statementTimeoutMs?: number;
+  /** Pool size. Default 10. The audit head pool uses 1. */
+  max?: number;
+  /** How long a request waits for a free connection before it fails. Default 2000. */
+  connectionTimeoutMs?: number;
 }
 
 export function createPool(cfg: Config, opts: PoolOptions = {}): pg.Pool {
   const pool = new pg.Pool({
     connectionString: cfg.databaseUrl,
-    max: 10,
-    connectionTimeoutMillis: 2000,
+    max: opts.max ?? 10,
+    connectionTimeoutMillis: opts.connectionTimeoutMs ?? 2000,
     statement_timeout: opts.statementTimeoutMs ?? 10_000,
     // A transaction left open and idle (a request stuck outside the database, a connection nobody returned) is ended by the server, so it cannot hold
     // locks and a snapshot, or a pool slot, for ever. Requests wait for the embedder before they open a transaction, so this is a safety net.

@@ -122,6 +122,7 @@ describe("kek-init", () => {
       DATABASE_URL: container.getConnectionUri(),
       WITAN_KEYRING_DATABASE_URL: keyringUrl(),
       WITAN_KEK_FILE: key.path,
+      WITAN_APP_DB_PASSWORD: "app-pw-123456", // setup gives the serving role its login before it writes the first admin's record
     });
     await runItemMigrations(cfg);
     await runKeyringMigrations(cfg);
@@ -165,7 +166,7 @@ describe("kek-init", () => {
     rmSync(path, { force: true });
     const admin = new pg.Client({ connectionString: keyringUrl() });
     await admin.connect();
-    await admin.query("truncate org_keys, shared_epochs, key_log cascade");
+    await admin.query("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, key_log cascade");
     await admin.end();
     expect(await runKekInit({ keyFilePath: path, keyringUrl: keyringUrl(), log })).toBe("created");
   });

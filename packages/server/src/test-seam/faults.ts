@@ -11,7 +11,7 @@ import type { KeyProvider } from "../crypto/provider.js";
 import type { Directory, DirectoryFacts, PersonHandle } from "../directory/types.js";
 import type { Embedder } from "../search/embedder.js";
 
-export const FAULT_TARGETS = ["decision_point", "directory", "key_provider", "embedder", "read_log_write", "projection"] as const;
+export const FAULT_TARGETS = ["decision_point", "directory", "key_provider", "embedder", "read_log_write", "projection", "audit_append", "action_write"] as const;
 export type FaultTarget = (typeof FAULT_TARGETS)[number];
 export const FAULT_MODES = ["error", "timeout", "http_500", "respond"] as const;
 export type FaultMode = (typeof FAULT_MODES)[number];
@@ -52,7 +52,7 @@ export class Faults {
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** What a faulty target does: answer with the given body, or fail (after a delay longer than the caller's bound for `timeout`). */
-async function misbehave(f: Fault, delayMs: number): Promise<unknown> {
+export async function misbehave(f: Fault, delayMs: number): Promise<unknown> {
   if (f.mode === "respond") return f.response;
   if (f.mode === "timeout") await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
   throw new Error(`injected fault: ${f.target} ${f.mode}`);
@@ -184,6 +184,8 @@ export function registerFaults(app: FastifyInstance, d: { pool: Pool; faults: Fa
       return reply.code(400).send(bad);
     }
     const t = target as FaultTarget;
+    // The audit targets fail the append (`error`, `timeout`) or throw after it and before the commit (`action_write`, `error`): nothing to answer with.
+    if ((t === "audit_append" && mode !== "error" && mode !== "timeout") || (t === "action_write" && mode !== "error")) return reply.code(400).send(bad);
     // Call counts and item-only faults make sense where calls are counted or named; elsewhere they would silently do nothing.
     if ((failFromCall !== undefined && t !== "decision_point" && t !== "directory") || (appliesTo !== undefined && t !== "decision_point")) return reply.code(400).send(bad);
     faults.set({ target: t, mode: mode as FaultMode, ...(b["response"] !== undefined ? { response: b["response"] } : {}), ...(failFromCall !== undefined ? { failFromCall: failFromCall as number } : {}), ...(appliesTo !== undefined ? { appliesTo } : {}) });

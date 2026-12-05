@@ -26,4 +26,9 @@ export const SEAM_ROUTES: ReadonlyArray<readonly [method: string, path: string]>
   ["POST", "/__test/agents/:client/grants"],
   ["DELETE", "/__test/agents/:client/grants/:id"],
   ["POST", "/__test/items"],
+  ["GET", "/__test/audit/verify"],
+  ["GET", "/__test/audit/head"],
+  ["POST", "/__test/audit/action"],
+  ["POST", "/__test/audit-hook"],
+  ["POST", "/__test/audit-hook/release"],
 ];
