@@ -24,6 +24,7 @@ Witan Protocol is not a memory store. Storage, indexing and authorisation engine
 | `spec/retrieval.md` | Retrieval rules | `REQ-RET-` |
 | `spec/provenance.md` | Provenance and W3C PROV mapping | `REQ-PROV-` |
 | `spec/erasure.md` | Deletion, personal-data erasure, rollback | `REQ-ERA-` |
+| `spec/audit-log.md` | Audit log: what is recorded, record format, chain, verification, retention and restore | `REQ-AUD-` |
 | `spec/open-issues.md` | Choices not yet ruled on | none |
 | `spec/security/` | Principal and permission model, threat model, conformance cases; `spec/security/crypto/` for encryption, keys and operator access (separate owners) | `REQ-PRIN-`, `REQ-AUTHZ-`, `REQ-SEC-`, `REQ-CRYPT-` |
 | `schemas/` | JSON Schema 2020-12 definitions and validated examples | none |
@@ -106,7 +107,8 @@ The principal and permission model (who may see, propose, steward and administer
 | Users and groups from an enterprise directory | OpenID Connect, SCIM 2.0 (later) | Mode-independence (`REQ-CORE-004`) |
 | Provenance | W3C PROV-DM and PROV-O | Compact wire form and a normative mapping (`spec/provenance.md`) |
 | Data shapes | JSON Schema 2020-12 | The item, provenance and tool schemas |
-| Trace context in audit | OpenTelemetry via MCP `_meta` (`traceparent`) | Nothing yet |
+| Tamper-evident audit log | HMAC-SHA-256 (RFC 2104) chain; kept chain heads as in Certificate Transparency 2.0 (RFC 9162) | The record format, action vocabulary, chain rule and verification (`spec/audit-log.md`) |
+| Trace context in audit | W3C Trace Context `trace-id`, from the `traceparent` OpenTelemetry carries in MCP `_meta` | An optional `trace_id` field in audit records (`spec/audit-log.md`) |
 | Import and export bundles | Google Open Knowledge Format (OKF) | Not specified in version 0.1 |
 
 New in Witan Protocol, because no existing standard covers it: the governed item model (scope, label, lifecycle status, provenance on every version), the write and approval lifecycle with confirmation outside the agent, retrieval rules that filter before ranking and fail closed, and erasure semantics that separate item deletion, personal-data erasure and rollback.

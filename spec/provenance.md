@@ -9,7 +9,7 @@ Every item version records who wrote it, through which agent, who approved it, w
 ## Builds on
 
 - **W3C PROV-DM and PROV-O** (Recommendations, 30 April 2013). Witan Protocol uses PROV's model (entities, activities, agents and the relations between them) and gives a normative mapping. It does not put PROV-O JSON-LD on the wire, because stock MCP clients pass tool results to models and a compact, fixed shape is easier to read and to validate.
-- **OpenTelemetry trace context** (`traceparent` in MCP `_meta`): a server MAY record the trace id of the request that caused an event, for correlation with its audit log. It is not part of the item.
+- **OpenTelemetry trace context** (`traceparent` in MCP `_meta`): a server MAY record the trace id of the request that caused an event, for correlation with its audit log (the `trace_id` of `spec/audit-log.md`, REQ-AUD-012). It is not part of the item.
 - New here: the compact wire form, the event list, and the rules on which provenance fields a client may supply.
 
 ## Wire form

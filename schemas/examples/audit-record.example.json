@@ -1,0 +1,26 @@
+{
+  "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
+  "seq": 42,
+  "epoch": 1,
+  "time": "2026-12-04T09:58:02.417Z",
+  "action_id": "act_3k8w1n6c0q2m9v4x7t5z8r1p6d",
+  "actor_kind": "person",
+  "actor": "usr_mh6q9z4jz3w01fw761pjkef5q9",
+  "action": "factor.bind",
+  "refs": [
+    {
+      "type": "person",
+      "id": "usr_mh6q9z4jz3w01fw761pjkef5q9",
+      "role": "subject"
+    },
+    {
+      "type": "factor",
+      "id": "fct_0w2d7k9m4q6x1c8v3n5b7z2t9h"
+    }
+  ],
+  "attrs": {
+    "kind": "totp"
+  },
+  "counts": {},
+  "mac": "0a34d20a897a4ce4c0b6b93d120e8a116f1af66caf9b482bfac50a6e38018359"
+}

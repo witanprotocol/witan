@@ -1,12 +1,14 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, and OI-18 to OI-24 on 2026-12-03. OI-25 to OI-28 are open.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, and OI-35 on 2026-12-05. OI-25 to OI-28 and OI-34 are open.
 
 ## Open
 
 Raised 2026-12-04 (BP-26, slice 2b). OI-25 awaits a ruling by the project owner; slice 2b does not depend on it. OI-26 and OI-27 are recorded for slice 3, where the features they concern are built; the slice 2b server offers no reject reason field and creates no account with an admin-set password, so neither blocks it. OI-28 is recorded for slice 2c, where the account name and password hash move into the sealed person record.
 
-The audit log mechanics that slice 2b relies on (the epoch key, the record fields, the chain and its verification, REQ-CRYPT-071, TC-CRYPT-013) are not an open choice and are not in the slice 2b change. They are specified in their own change with the audit log ticket (BP-27), merged before that build starts, on three conditions: (1) it states as a MUST that an action and its audit record commit together or not at all, because REQ-WRT-041 and REQ-SEC-075 to REQ-SEC-077 depend on it; (2) TC-CRYPT-013 verifies the chain through the documented interface (the inspection hook and the setup CLI) until the admin page exists; (3) the audit log is specified and built before any slice 2b task that writes an audit record.
+The audit log mechanics that slice 2b relies on are specified in `spec/audit-log.md` (BP-27), on the three conditions set for them: an action and its audit record commit together or not at all (REQ-AUD-020); TC-CRYPT-013 verifies the chain through the setup CLI's verification command, or in a test build the inspection hook, until the admin page exists (REQ-AUD-041); and the audit log is built before any slice 2b task that writes an audit record.
+
+Raised 2026-12-04 (BP-27, audit log review round). OI-34 awaits a ruling by the project owner. The audit log build does not depend on it: only the value written in one field changes.
 
 ### OI-25. Removing the second factors of the only admin
 
@@ -52,7 +54,39 @@ A database writer (CA4) can put back an earlier sealed copy of a person record, 
 
 Recommendation (crypto architect): A in slice 2b, B decided with the slice 2c specification that seals the account name and password hash into the record.
 
+### OI-34. The `actor` of a local operator in audit records
+
+REQ-SEC-067 item 1 and REQ-CRYPT-114 require the audit record of a setup CLI key action to name the operating system user the command ran as, and REQ-AUD-010 records it in `actor` for every local operator action. An operating system user name is often a person's name or account name, which REQ-AUD-011 bans in every other field; it is class M, kept for the life of the log (REQ-AUD-060), and no erasure reaches it. Inside `docker compose exec` it is almost always `root` or `node`, so there it identifies nobody. The `actor` of provider staff is already an opaque identifier, never an email address or name (REQ-AUD-010).
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | Keep the operating system user in `actor` (the text as it stands). | Follows the ruling behind REQ-SEC-067 item 1. A user name that identifies a person outlives that person's erasure; in a container it is usually a fixed user and attributes nothing. |
+| B | `actor` empty for `local_operator`, as for `system`; the record shows only that a local operator acted. | No personal data in the audit record of a local command. Amends the ruling behind REQ-SEC-067 item 1; REQ-AUD-010, REQ-SEC-067 item 1, REQ-CRYPT-114, the schema and TC-AUTH-035 (g2) change. |
+| C | A fixed value `host` for `local_operator`. | As B, with a field that is never empty. |
+
+Recommendation (security model owner): B. The text follows A until the owner rules, because the earlier ruling names the operating system user.
+
 ## Resolved
+
+### Resolved on 2026-12-05
+
+Raised in the review of the audit log build (BP-27). Ruled by the coordinator under the project owner's delegation for this work (#162), pending the owner's confirmation.
+
+| Issue | Ruling | Rationale |
+|---|---|---|
+| OI-35. Creating the first admin after a first-run setup that stopped after the chain floor | Option A: first-run setup run again creates the missing first admin and nothing else, only when the keyring holds an org key, a chain floor at `seq` 1 whose tag verifies and no start marker, the log verifies and holds `audit.start` alone, and the whole item store holds no account of any kind and no sealed data; the first admin's creation is recorded as `account.create` in the same transaction (REQ-AUD-025, 070, REQ-PRIN-017). | One way back for every interrupted setup. A separate command (option B) adds a name with the same conditions and no security gain; no resume (option C) makes a fresh install wipe its stores. The `account.create` record makes "the log holds `audit.start` alone" mean that no first admin was ever created, so deleting the accounts later does not reopen the path. |
+
+### Resolved on 2026-12-04
+
+Raised in the audit log specification (BP-27), with the conditions of the crypto architect and the security model owner from its review round folded into the ruling. Ruled by the coordinator under the project owner's delegation for this work, and reported to the owner.
+
+| Issue | Ruling | Rationale |
+|---|---|---|
+| OI-29. Which actions the audit log records | Option B: besides the actions named before, every change into or out of a shared status (an approval with the predecessor it supersedes, a declassification, a steward reject, a cascade withhold), and in slice 3 every admin change on the REQ-SEC-048 list (REQ-AUD-071). | Section 1.3 item 8 of `spec/security/crypto/key-management.md`, residual R16 and REQ-SEC-047 ("the affected version IDs") count on it: a shared status, a grant or a mapping that a database writer sets then has no matching record. The cost is one record per human approval or admin action and one per cascade. |
+| OI-30. Detecting removal of the newest audit records | Option B as amended in review: a chain floor in the keyring, tagged under the audit MAC subkey, which the serving credentials can only raise and only the documented restore procedure lowers; the keyring's record that the log was started is the first floor, and a server that then finds the log empty fails closed (REQ-AUD-025, 032, 040 item 6, 063). It detects removal by a party without the org key who cannot write the keyring, or who can but holds no earlier tagged floor value (from a keyring backup or old row versions), and a hand-loaded older item store. Not a party who holds an earlier floor value and writes both stores. In the reference install one database owner holds both stores, so there the protection rests on the tag and on the serving role being unable to lower the floor. | Without it, a small install that keeps no heads never detects removal of the newest records, which are the factor and email records an account takeover wants gone. The cost is one keyring row, one keyring write per appending transaction and one restore step. |
+| OI-31. Audited actions whose effect is outside the item store | Option A: the record is committed in its own item-store transaction first, then the change is made, and an `action.failed` record follows a reported failure; a second record of the same action carries a key version that a key provider returns; `token.issue` is recorded before the `sign` call (REQ-AUD-021). | No key change without a record, no reconciliation code, and the serving credentials need no read access to the key lifecycle log. A record of a change that did not complete is visible and explained by `action.failed` or by the key lifecycle log. |
+| OI-32. How long audit records are kept | Option A for version 0.1: for the life of the deployment (REQ-AUD-060). This holds only while no record of `token.issue` is written. Retention is to be ruled again before any deployment uses a provider-held signing key, and before the hosted service, because each access token then leaves a lasting record of a person handle and a time. The choices then include option B (a retention the deployment sets, at least 12 months, with an in-chain expiry record and a separate deleting role) and an option C for the crypto architect to assess: seal the subject handle of each `token.issue` record, and any `request_ref`, under a seal key per retention period, and destroy each period's key once its records pass the retention, keeping every record and its MAC, so the chain still verifies and only the sealed values go. | Records hold handles, fixed vocabulary and numbers, and no free-text reason. Option A also keeps for life the operating system user names of local operators (OI-34), the identifiers of provider staff, and, under a provider-held signing key, one `token.issue` record per access token. Option B bounds how long these are kept, at the cost of a second storage role, the expiry record, verification from an anchor and key destruction. |
+| OI-33. Whether the audit view shows records whose every version and scope is hidden | Option B: such records are shown with the one count-free marker of REQ-AUD-051 (actor, action and time, nothing about the versions or scopes), as exception 3 of REQ-AUTHZ-031. | The log exists for oversight of destructive and access-changing actions; who deleted or approved something, and when, is the least an admin needs to investigate an incident. The view reveals activity timing, not content or quantity. Option A (leave such records out) would hide a private delete, or an approval in a scope the admin is not in, from every admin; the export would still hold it. |
 
 ### Resolved on 2026-12-03
 
