@@ -623,7 +623,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
         // Every command of the release image runs the migrations first, and the upgrade step of those gives a database that has a user and no org row its
         // org row (`backfillOrgId`): that one row is the migrations', not setup's, so it is left out of "changes nothing" here.
         expect(
-          (await sqlItem("set role witan_app; select (select count(*) from users) + (select count(*) from persons) + (select count(*) from org)")).trim(),
+          (await sqlItem("set role witan_app; select (select count(*) from users) + (select count(*) from persons) + (select count(*) from org)")).trim().split("\n").at(-1), // psql prints SET for the first statement
           "the serving role sees no account and no org row",
         ).toBe("0");
         const { orgRow: _migrated, ...after } = await storeState();
