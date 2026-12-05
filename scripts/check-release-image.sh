@@ -132,6 +132,26 @@ docker run --rm --network "$NET" --user 0:0 --cap-drop ALL --cap-add CHOWN --cap
 printf 'correct horse battery staple' | docker run --rm -i --network "$NET" --user node "${BASE_ENV[@]}" -v "$SECRETS:/run/secrets:ro" \
   "$IMG" node dist/cli/setup.js --admin release-check-admin >/dev/null
 
+# The `witan` command is on the image's PATH and runs the documented commands as written (BP-32): `--help` lists the commands, an unknown command is refused
+# with the usage status 64, and `witan audit verify` finds the log setup just started intact (it runs with the owner credentials, no server needed).
+if ! docker run --rm "$IMG" witan --help | grep -q '^usage: witan <command>'; then
+  echo "FAIL: witan --help does not run in the release image" >&2
+  exit 1
+fi
+set +e
+docker run --rm "$IMG" witan frobnicate >/dev/null 2>&1
+unknown=$?
+set -e
+if [ "$unknown" != 64 ]; then
+  echo "FAIL: an unknown witan command exited $unknown, not 64" >&2
+  exit 1
+fi
+if ! verify_out="$(docker run --rm --network "$NET" --user node "${BASE_ENV[@]}" -v "$SECRETS:/run/secrets:ro" "$IMG" witan audit verify --json 2>&1)" \
+  || ! grep -q '"result":"intact"' <<<"$verify_out"; then
+  echo "FAIL: witan audit verify did not report an intact log in the release image: $verify_out" >&2
+  exit 1
+fi
+
 CERTS="$(mktemp -d)"
 # A per-run CA and a server certificate for the harness listener, the harness host name, and the hook credential.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$CERTS/ca.key" -out "$CERTS/ca.pem" \
