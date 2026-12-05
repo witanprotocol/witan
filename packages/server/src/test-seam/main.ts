@@ -10,6 +10,7 @@ import { operationalLog } from "../log.js";
 import { installShutdown } from "../shutdown.js";
 import { disableRuntimeTelemetry } from "../search/local-embedder.js";
 import { BuiltinDirectory } from "../directory/builtin.js";
+import { withErasureBlock } from "../directory/erasure-block.js";
 import { AuditSeamControl, auditHooks } from "./audit-seam.js";
 import { Faults, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
@@ -60,7 +61,7 @@ async function main(): Promise<void> {
     embedder,
     faults,
     keyringPool,
-    audit: { audit, control, appPool, ring, gate, directory: new BuiltinDirectory(appPool) },
+    audit: { audit, control, appPool, ring, gate, directory: withErasureBlock(new BuiltinDirectory(appPool), appPool) },
     ...(hookToken ? { hookToken } : {}),
   });
   await app.listen({ port: cfg.port, host: "0.0.0.0" });
