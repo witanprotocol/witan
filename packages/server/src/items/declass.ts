@@ -64,7 +64,7 @@ export async function requirementScopes(db: Db, a: { rows: readonly SnapshotRow[
   return scopeIds.filter((id) => !(kind.get(id) === "org" || id === a.targetScopeId || id === a.ownPrivateScopeId)).sort();
 }
 
-/** The snapshot of a stored version as the owner reads it (the transition's connection). */
+/** The snapshot of a stored version as the transition's connection reads it (the app role, under the caller's settings; the caller wrote the version). */
 export async function storedSnapshot(db: Db, versionId: string): Promise<SnapshotRow[]> {
   const { rows } = await db.query<{ source_version_id: string; recorded_scope_id: string; via_version_id: string | null; kind: SnapshotRow["kind"] }>(
     "select source_version_id, recorded_scope_id, via_version_id, kind from version_sources where version_id = $1",

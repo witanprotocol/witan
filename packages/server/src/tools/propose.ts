@@ -101,11 +101,12 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
     },
     apply: async (tx) => {
       const at = d.clock.now();
-      await tx.query("update item_versions set status = 'pending', target_scope_id = $2, target_scope_kind = $3 where id = $1 and status = 'private'", [itemId, targetId, targetKind]);
-      await insertEvents(tx, itemId, ["propose"], ctx.person, at);
-      // The requirement is computed from the snapshot stored with the version, never from what the caller sends now (REQ-WRT-035, 037).
+      // The proposal and its requirements are written while the version is still private: once it is pending, the writer's connection cannot change
+      // either (migration 0029). The requirement is computed from the snapshot stored with the version, never from what the caller sends now (REQ-WRT-035, 037).
       const scopes = await requirementScopes(tx, { rows: await storedSnapshot(tx, itemId), targetScopeId: targetId, ownPrivateScopeId: ctx.privateScopeId });
       await openProposal(tx, { versionId: itemId, writerHandle: ctx.person, targetScopeId: targetId, scopeIds: scopes, at });
+      await tx.query("update item_versions set status = 'pending', target_scope_id = $2, target_scope_kind = $3 where id = $1 and status = 'private'", [itemId, targetId, targetKind]);
+      await insertEvents(tx, itemId, ["propose"], ctx.person, at);
       // The caller is shown the version as it now is, so the new view is in the read log in the same transaction as the change (REQ-SEC-070 item 1).
       await record(tx, ctx.person, [{ versionId: itemId, recordedScopeId: ctx.privateScopeId }]);
     },

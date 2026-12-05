@@ -228,6 +228,11 @@ describe("what the seam must not do (REQ-SEC-068 item 7)", () => {
     expect(offenders).toEqual([]);
   });
   it("no seam module imports the account or crypto code (the limits route reads constants only), and none reads or writes the account, sign-in, notice or step-up state (Kai N2)", () => {
+    // `index.ts` too (Kai N2): its one delete block, which removes a whole person with the rows that name them, is the only place that may name them.
+    const indexText = readFileSync(new URL("../src/test-seam/index.ts", import.meta.url), "utf8");
+    const deleteBlock = /app\.delete\("\/__test\/users\/:username"[\s\S]*?\n  \}\);\n/.exec(indexText)?.[0] ?? "";
+    expect(deleteBlock.length).toBeGreaterThan(0);
+    expect(/account_records|account_guard|passkey_state|signin_attempts|webauthn_challenges|source_guard|notices|second_factor_at|factor_kind|session_kind/.test(indexText.replace(deleteBlock, "")), "index.ts").toBe(false);
     for (const f of ["tamper.ts", "inspect.ts", "limits.ts"]) {
       const text = readFileSync(new URL(`../src/test-seam/${f}`, import.meta.url), "utf8");
       const imports = [...text.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1] as string);
