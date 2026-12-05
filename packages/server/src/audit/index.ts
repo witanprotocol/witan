@@ -35,6 +35,7 @@ import type { PersonHandle } from "../directory/types.js";
 import type { AuditRef, RefType } from "./record.js";
 
 export { withAuditedTx } from "./tx.js";
+export { withAuditRetries } from "./retries.js";
 export type { AuditedTxOptions, TxAudit } from "./tx.js";
 export type { Audit, AppendedHead, FloorRead } from "./append.js";
 export { AuditUnavailable, AuditOrderViolation } from "./errors.js";

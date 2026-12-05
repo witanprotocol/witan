@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The factor page and its actions (REQ-SEC-073 items 3 to 5, REQ-SEC-076, REQ-SEC-077 items 1 and 2, REQ-SEC-063, REQ-SEC-017 item 3, REQ-CRYPT-111 item 6;
+// BP-26 Task 12):
+//   GET  /account/factors                 the holder's factors (kind, name, nothing secret), and the forms below
+//   POST /account/factors/totp/start      makes a pending secret; the RESPONSE shows its URI and QR once, with the form for the first code
+//   POST /account/factors/totp/confirm    activates it after one correct code; a first binding shows its recovery codes once, in this response
+//   POST /account/factors/:ref/remove     removes one factor of the holder (the last one with a short password needs a new password)
+//   POST /account/recovery-codes          a new set; the earlier set stops working; shown once, in this response
+// Passkey registration goes through `/webauthn/options` and `/webauthn/verify` with the purpose `register`. Only the holder, only on their own account, only
+// through a full page session, only by POST with the anti-CSRF token; no bearer token, no device token, no CLI and no seam route can reach any of this.
+// Every page sends `Cache-Control: no-store` and `Referrer-Policy: no-referrer` (`sendHtml`), loads nothing from another origin, and puts no secret in a URL;
+// a secret or a code is in the response to the POST that creates it and in no other response (a GET, a failed confirm, the confirm of a secret).
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { Pool } from "pg";
+import { confirmTotp, issueRecoveryCodes, newPasswordAcceptable, removeFactor, startTotp, type EnrolDeps, type Outcome, type Why } from "../accounts/enrol.js";
+import { hasFactors } from "../accounts/signin.js";
+import type { AccountRecordStore } from "../accounts/store.js";
+import { otpauthUri } from "../accounts/totp.js";
+import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
+import type { Config } from "../config.js";
+import { hashPassword } from "../directory/builtin.js";
+import { html, markerNote, showText, type Html } from "./html.js";
+import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
+import { humanRoute } from "./pages.js";
+import { qrSvg } from "./qr.js";
+import { oneValue } from "./refs.js";
+import { csrfOk, issueCsrf, MAX_PASSWORD_LENGTH, safeReturnTo } from "./signin.js";
+
+export interface EnrolPageDeps {
+  cfg: Config;
+  pool: Pool;
+  sessions: Sessions;
+  accounts: AccountRecordStore;
+  enrol: EnrolDeps;
+  /** Makes the stored form of a new password (Argon2id by default; a test passes a cheap one). */
+  hash?: (password: string) => Promise<string>;
+}
+
+const FACTORS = "/account/factors";
+const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
+
+/** The text of a refusal, the same wording whatever was behind it. */
+const REFUSALS: Partial<Record<Why, string>> = {
+  first_window: "Your password sign-in is too old to add your first second factor. Sign in again, then add it within 10 minutes.",
+  no_pending: "There is no enrolment waiting, or it expired. Start again.",
+  wrong_code: "That code did not match. Enter the current code from your authenticator app, or start again.",
+  password_needed: "Removing your last second factor needs a new password of at least 15 characters. Nothing was changed.",
+  no_factor: "Recovery codes need a second factor. Add one first.",
+  duplicate: "That passkey is already added.",
+};
+const refusalText = (why: Why): string => REFUSALS[why] ?? "Nothing was changed.";
+
+export function registerEnrol(app: FastifyInstance, deps: EnrolPageDeps): void {
+  const { sessions, accounts, cfg } = deps;
+  const hash = deps.hash ?? hashPassword;
+  const sessionOf = (req: FastifyRequest): Promise<PageSession | null> => sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+  const toSignin = (req: FastifyRequest, reply: FastifyReply): FastifyReply => reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
+  const toStepup = (reply: FastifyReply): FastifyReply => reply.code(303).header("location", `/stepup?return_to=${encodeURIComponent(FACTORS)}`).send();
+
+  /** A refusal of an action: a step-up, an error page, or the factors page with a message. Nothing was changed in any of them. */
+  async function refused(reply: FastifyReply, session: PageSession, why: Why): Promise<FastifyReply> {
+    if (why === "not_fresh") return toStepup(reply);
+    if (why === "not_found") return notFoundPage(reply);
+    if (why === "session_gone") return forbiddenPage(reply);
+    return factorsPage(reply, session, { status: why === "wrong_code" ? 401 : 400, message: refusalText(why) });
+  }
+
+  /** The factors page, rendered from the record as it is now. It never shows a secret, a URI or a code. */
+  async function factorsPage(reply: FastifyReply, session: PageSession, opts: { status?: number; message?: string; prompt?: boolean; returnTo?: string } = {}): Promise<FastifyReply> {
+    const rec = await accounts.openRecord(session.handle);
+    if (rec.kind === "unavailable" || rec.kind === "unreadable") return unavailablePage(reply);
+    const record = rec.kind === "ok" ? rec.record : null;
+    const csrf = issueCsrf(reply);
+    let markers = 0;
+    const show = (s: string): Html => {
+      const r = showText(s);
+      markers += r.markers;
+      return r.html;
+    };
+    const bound = record !== null && hasFactors(record);
+    const count = record ? (record.totp !== null ? 1 : 0) + record.passkeys.length : 0;
+    const needsPassword = count === 1 && !session.passwordLongEnough;
+    const removeForm = (ref: string): Html =>
+      html`<form method="post" action="${`${FACTORS}/${encodeURIComponent(ref)}/remove`}">
+<input type="hidden" name="csrf" value="${csrf}">
+${needsPassword ? html`<label>New password, at least 15 characters (needed because this is your last second factor) <input type="password" name="new_password" autocomplete="new-password" required></label>\n` : ""}<button type="submit">Remove</button>
+</form>`;
+    const rows: Html[] = [];
+    if (record?.totp) rows.push(html`<li>Authenticator app ${removeForm(record.totp.ref ?? "totp")}</li>`);
+    for (const p of record?.passkeys ?? []) rows.push(html`<li>Passkey: ${show(p.name)} ${removeForm(p.ref)}</li>`);
+    const note = markerNote(markers);
+    const unused = record?.recoveryHashes.length ?? 0;
+    const body = html`<h1>Your second factors</h1>
+${opts.prompt ? html`<p class="notice" role="note">Your account can approve or administer, and it has no second factor yet. Add one now.${opts.returnTo ? html` <a href="${opts.returnTo}">Skip for now</a>` : ""}</p>\n` : ""}${opts.message ? html`<p class="error" role="alert">${opts.message}</p>\n` : ""}${note}${rows.length === 0 ? html`<p>No second factor is added.</p>` : html`<ul>\n${rows}\n</ul>`}
+<p class="muted">${unused > 0 ? `${unused} recovery codes unused.` : "No recovery codes."}</p>
+<h2>Add an authenticator app</h2>
+<form method="post" action="${FACTORS}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Add an authenticator app</button></form>
+<h2>Add a passkey</h2>
+<p><label>Name <input type="text" name="passkey_name" maxlength="64" autocomplete="off"></label>
+<input type="hidden" name="csrf" value="${csrf}">
+<button type="button" data-register hidden>Add a passkey</button></p>
+<p class="error" id="register-status" role="alert"></p>
+<pre id="register-codes" hidden></pre>
+${bound ? html`<h2>Recovery codes</h2>
+<form method="post" action="/account/recovery-codes"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Make a new set of recovery codes</button></form>
+<p class="muted">A new set ends the earlier one at once.</p>` : ""}
+<p><a href="/">Back</a></p>`;
+    return sendHtml(reply, opts.status ?? 200, page("Second factors", body, { registerScript: true }));
+  }
+
+  humanRoute(app, { method: "GET", path: FACTORS, session: "page" }, async (req, reply) => {
+    const session = await sessionOf(req);
+    if (!session) return toSignin(req, reply);
+    const q = req.query as Record<string, unknown>;
+    const returnTo = q["return_to"] !== undefined ? safeReturnTo(q["return_to"], cfg.publicBaseUrl) : undefined;
+    return factorsPage(reply, session, { prompt: q["prompt"] === "1", ...(returnTo ? { returnTo } : {}) });
+  });
+
+  // ---- TOTP ------------------------------------------------------------------------------------------------------------------------------------
+
+  const accountName = async (session: PageSession): Promise<string | null> =>
+    (await deps.pool.query<{ username: string }>("select u.username from users u join persons p on p.id = u.person_id where p.person_handle = $1", [session.handle])).rows[0]?.username ?? null;
+
+  const codeForm = (csrf: string): Html => html`<form method="post" action="${FACTORS}/totp/confirm" autocomplete="off">
+<input type="hidden" name="csrf" value="${csrf}">
+<label>Code from the app <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required autofocus></label>
+<button type="submit">Confirm</button>
+</form>`;
+
+  humanRoute(app, { method: "POST", path: `${FACTORS}/totp/start`, session: "page" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
+    const session = await sessionOf(req);
+    if (!session) return forbiddenPage(reply);
+    const out = await startTotp(deps.enrol, session);
+    if (out.kind === "unavailable") return unavailablePage(reply);
+    if (out.kind === "refused") return refused(reply, session, out.why);
+    const name = await accountName(session);
+    if (!name) return unavailablePage(reply);
+    const uri = otpauthUri(out.value.secret, name);
+    // The secret, its URI and its QR are in this response and no other (REQ-SEC-073 item 4).
+    return sendHtml(
+      reply,
+      200,
+      page(
+        "Add an authenticator app",
+        html`<h1>Add an authenticator app</h1>
+<p>Scan this code with your authenticator app, or enter the address below by hand. It is shown only once.</p>
+<p>${qrSvg(uri, "QR code for your authenticator app")}</p>
+<p><code>${uri}</code></p>
+${codeForm(issueCsrf(reply))}
+<p class="muted">This setup expires in 10 minutes.</p>`,
+      ),
+    );
+  });
+
+  /** The page that shows a set of recovery codes, once. */
+  function codesPage(reply: FastifyReply, title: string, codes: readonly string[], lead: Html): FastifyReply {
+    return sendHtml(
+      reply,
+      200,
+      page(
+        title,
+        html`<h1>${title}</h1>
+${lead}<p>Save these recovery codes now. They are shown only once and each one works once.</p>
+<pre class="content">${codes.join("\n")}</pre>
+<p><a href="${FACTORS}">Continue</a></p>`,
+      ),
+    );
+  }
+
+  humanRoute(app, { method: "POST", path: `${FACTORS}/totp/confirm`, session: "page" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
+    const session = await sessionOf(req);
+    if (!session) return forbiddenPage(reply);
+    const code = oneValue(req.body, "code")?.trim() ?? "";
+    // A code of the wrong shape never reaches the record: it is the page of a wrong code.
+    const out: Outcome<{ recoveryCodes: string[] | null }> = code.length > 0 && code.length <= 16 ? await confirmTotp(deps.enrol, session, code) : { kind: "refused", why: "wrong_code" };
+    if (out.kind === "unavailable") return unavailablePage(reply);
+    if (out.kind === "refused") {
+      if (out.why !== "wrong_code" && out.why !== "no_pending") return refused(reply, session, out.why);
+      // No secret on this page: the form for another code (while a secret is still pending) and the way to start again.
+      const csrf = issueCsrf(reply);
+      return sendHtml(
+        reply,
+        out.why === "wrong_code" ? 401 : 400,
+        page(
+          "Add an authenticator app",
+          html`<h1>Add an authenticator app</h1>
+<p class="error" role="alert">${refusalText(out.why)}</p>
+${out.why === "wrong_code" ? codeForm(csrf) : ""}
+<form method="post" action="${FACTORS}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Start again</button></form>
+<p><a href="${FACTORS}">Back</a></p>`,
+        ),
+      );
+    }
+    const lead = html`<p class="notice" role="status">Your authenticator app is added.</p>\n`;
+    if (out.value.recoveryCodes) return codesPage(reply, "Authenticator app added", out.value.recoveryCodes, lead);
+    return sendHtml(reply, 200, page("Authenticator app added", html`<h1>Authenticator app added</h1>\n${lead}<p><a href="${FACTORS}">Continue</a></p>`));
+  });
+
+  // ---- Removal and new recovery codes ---------------------------------------------------------------------------------------------------------
+
+  humanRoute(app, { method: "POST", path: `${FACTORS}/:ref/remove`, session: "page" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
+    const session = await sessionOf(req);
+    if (!session) return forbiddenPage(reply);
+    const factor = (req.params as { ref: string }).ref;
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(factor)) return notFoundPage(reply);
+    // A new password, when one came: at least 15 characters, within the length the sign-in takes, hashed before the transaction (the hash is slow).
+    const typed = oneValue(req.body, "new_password");
+    let newPasswordHash: string | undefined;
+    if (typed !== null && typed !== "") {
+      if (typed.length > MAX_PASSWORD_LENGTH || !newPasswordAcceptable(typed)) return factorsPage(reply, session, { status: 400, message: refusalText("password_needed") });
+      newPasswordHash = await hash(typed);
+    }
+    const out = await removeFactor(deps.enrol, session, { factor, ...(newPasswordHash ? { newPasswordHash } : {}) });
+    if (out.kind === "unavailable") return unavailablePage(reply);
+    if (out.kind === "refused") return refused(reply, session, out.why);
+    return reply.code(303).header("location", FACTORS).send();
+  });
+
+  humanRoute(app, { method: "POST", path: "/account/recovery-codes", session: "page" }, async (req, reply) => {
+    if (!csrfOk(req)) return forbiddenPage(reply);
+    const session = await sessionOf(req);
+    if (!session) return forbiddenPage(reply);
+    const out = await issueRecoveryCodes(deps.enrol, session);
+    if (out.kind === "unavailable") return unavailablePage(reply);
+    if (out.kind === "refused") return refused(reply, session, out.why);
+    return codesPage(reply, "New recovery codes", out.value.codes, html`<p class="notice" role="status">The earlier set no longer works.</p>\n`);
+  });
+}

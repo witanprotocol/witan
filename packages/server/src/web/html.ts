@@ -34,6 +34,24 @@ export function html(strings: TemplateStringsArray, ...values: Part[]): Html {
   return new Html(out);
 }
 
+/**
+ * An SVG of a QR code, built from the modules alone (REQ-CRYPT-111 item 6: in-process, no outside service, no `data:` image, no script). The only inputs are
+ * the booleans of the matrix and an escaped label; the path is made of digits and fixed commands, so nothing a person or an agent supplied is in it.
+ */
+export function moduleSvg(modules: readonly (readonly boolean[])[], label: string): Html {
+  const size = modules.length;
+  if (!Number.isInteger(size) || size < 1 || size > 400 || modules.some((r) => r.length !== size)) throw new Error("not a square module matrix");
+  let d = "";
+  modules.forEach((row, y) =>
+    row.forEach((on, x) => {
+      if (on) d += `M${x} ${y}h1v1h-1z`;
+    }),
+  );
+  return raw(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="240" height="240" role="img" aria-label="${escapeText(label)}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`,
+  );
+}
+
 // --- Visible markers for invisible code points (REQ-SEC-078 item 4) -------------------------------------------------------------------------------
 
 const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cs}\p{Noncharacter_Code_Point}]/u;

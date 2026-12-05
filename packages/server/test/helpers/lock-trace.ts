@@ -23,9 +23,14 @@ export interface Trace {
   transactions: string[][];
 }
 
-/** A pool whose connections record every statement. Everything else behaves as the pool it wraps. */
+/**
+ * A pool whose connections record every statement. Everything else behaves as the pool it wraps. The statement function of each client it hands out is
+ * wrapped once, in place, so that anything that wraps it later (the audit interface's guard, which watches for COMMIT) sees every statement and the
+ * wrappers do not call back into each other.
+ */
 export function traced(pool: Pool): { pool: Pool; trace: Trace } {
   const trace: Trace = { transactions: [] };
+  const holders = new WeakMap<object, { log: string[] }>();
   const wrapped = new Proxy(pool, {
     get(target, prop) {
       if (prop !== "connect") return Reflect.get(target, prop, target) as unknown;
@@ -33,15 +38,19 @@ export function traced(pool: Pool): { pool: Pool; trace: Trace } {
         const client = await target.connect();
         const log: string[] = [];
         trace.transactions.push(log);
-        return new Proxy(client, {
-          get(c, p) {
-            if (p !== "query") return Reflect.get(c, p, c) as unknown;
-            return (text: unknown, ...rest: unknown[]) => {
-              log.push(typeof text === "string" ? text : ((text as { text?: string }).text ?? ""));
-              return (c.query as (...a: unknown[]) => unknown)(text, ...rest);
-            };
-          },
-        });
+        const known = holders.get(client);
+        if (known) {
+          known.log = log;
+          return client;
+        }
+        const holder = { log };
+        holders.set(client, holder);
+        const original = client.query.bind(client) as (...a: unknown[]) => unknown;
+        (client as unknown as { query: (...a: unknown[]) => unknown }).query = (text: unknown, ...rest: unknown[]) => {
+          holder.log.push(typeof text === "string" ? text : ((text as { text?: string }).text ?? ""));
+          return original(text, ...rest);
+        };
+        return client;
       };
     },
   });

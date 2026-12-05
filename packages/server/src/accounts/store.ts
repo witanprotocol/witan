@@ -27,10 +27,22 @@ import { isDbUnavailable } from "../db/unavailable.js";
 import type { IntegrityReason } from "../items/sealing.js";
 import { personKeyFor, unwrapPersonKey } from "../items/sealing.js";
 import type { KeyringStore } from "../keyring/store.js";
+import { withAuditRetries, type AuditEntry } from "../audit/index.js";
+import type { Audit, AppendedHead } from "../audit/append.js";
 import { emptyRecord, encodeRecord, parseRecord, type PersonRecord } from "./record.js";
 
 export type OpenOutcome = { kind: "ok"; record: PersonRecord } | { kind: "none" } | { kind: "unavailable" } | { kind: "unreadable" };
 export type ChangeOutcome<T> = { kind: "ok"; record: PersonRecord; value: T } | { kind: "unavailable" } | { kind: "unreadable" };
+
+/**
+ * The audit record of a change (REQ-AUD-020, REQ-AUD-022): read-the-floor, change, seal, append as the last statement, commit, raise the floor, all in
+ * the one transaction of `changeRecord`. `entries` is given the value `mutate` returned and the changed record (to name a factor by its reference); it
+ * runs once per attempt and must carry no secret. `mutate` is therefore run again on a collision of the chain position, so it must be re-runnable.
+ */
+export interface ChangeAudit<T> {
+  audit: Pick<Audit, "beginFloor" | "append" | "afterCommit">;
+  entries(value: T, record: PersonRecord): AuditEntry | readonly AuditEntry[];
+}
 
 export interface AccountRecordDeps {
   /** The app role's item-store pool. */
@@ -150,7 +162,12 @@ export class AccountRecordStore {
    * place and the transaction, so the caller's own writes (audit record, notice, session revocation) commit or roll back with the change; a throw
    * rolls everything back. A record that does not yet exist is created from an empty one: that is a first binding (no row means no factors).
    */
-  async changeRecord<T>(handle: PersonHandle, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T): Promise<ChangeOutcome<T>> {
+  async changeRecord<T>(handle: PersonHandle, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T, audited?: ChangeAudit<T>): Promise<ChangeOutcome<T>> {
+    if (!audited) return this.changeOnce(handle, mutate);
+    return withAuditRetries(() => this.changeOnce(handle, mutate, audited));
+  }
+
+  private async changeOnce<T>(handle: PersonHandle, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T, audited?: ChangeAudit<T>): Promise<ChangeOutcome<T>> {
     let pk;
     try {
       if (!this.d.keys.serving()) return { kind: "unavailable" };
@@ -165,8 +182,11 @@ export class AccountRecordStore {
       if (o instanceof Away) return { kind: "unavailable" };
       throw o;
     }
+    // Read before the transaction takes any snapshot of its own; `AuditUnavailable` here means the change failed with no effect.
+    const floorRead = audited ? await audited.audit.beginFloor() : undefined;
     const tx = await this.d.pool.connect();
     let done = false;
+    let head: AppendedHead | undefined;
     try {
       await tx.query("begin");
       // Lock order: persons, then account_records.
@@ -205,8 +225,13 @@ export class AccountRecordStore {
       } else {
         await tx.query("insert into account_records (person_handle, person_key_version, generation, sealed) values ($1, $2, $3, $4)", [handle, pk.version, next, sealed]);
       }
+      // The last statement of the change on the client: nothing but the commit may follow (the interface refuses it).
+      // An action that has nothing to record (a pending secret is not a binding) commits without an audit record.
+      const entries = audited && floorRead ? ([] as AuditEntry[]).concat(audited.entries(value, record)) : [];
+      if (audited && floorRead && entries.length > 0) head = await audited.audit.append(tx, floorRead, entries);
       await tx.query("commit");
       done = true;
+      if (head && audited) await audited.audit.afterCommit(head);
       return { kind: "ok", record, value };
     } catch (e) {
       if (e instanceof Away) return { kind: "unavailable" };

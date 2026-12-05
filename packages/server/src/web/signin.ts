@@ -119,6 +119,8 @@ export function defaultHashGate(): Gate {
 }
 
 export interface SigninDeps {
+  /** Whether an account is an admin or a steward (Task 12): such an account with no second factor is prompted to add one at every sign-in. */
+  isPrivileged?: (handle: PersonHandle) => Promise<boolean>;
   cfg: Config;
   directory: Directory;
   sessions: Sessions;
@@ -246,7 +248,9 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     }
     if (!handle) return failed();
     const session = await sessions.createPageSession(handle, { passwordLongEnough: longPassword });
-    return finish(reply, session, returnTo);
+    // An admin or a steward with no active second factor is asked to add one at every sign-in, and may skip it (REQ-SEC-017 item 3).
+    const prompt = accounts && deps.isPrivileged && (await deps.isPrivileged(handle));
+    return finish(reply, session, prompt ? `/account/factors?prompt=1&return_to=${encodeURIComponent(returnTo)}` : returnTo);
   });
 
   /** The second step: the attempt cookie (not a session) plus the code. */

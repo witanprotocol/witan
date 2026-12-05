@@ -8,6 +8,7 @@ import type { FastifyInstance } from "fastify";
 const FILES: Record<string, { type: string; file: string }> = {
   "witan.css": { type: "text/css; charset=utf-8", file: "witan.css" },
   "webauthn.js": { type: "text/javascript; charset=utf-8", file: "webauthn.js" },
+  "passkey-register.js": { type: "text/javascript; charset=utf-8", file: "passkey-register.js" },
 };
 
 export function registerAssets(app: FastifyInstance): void {

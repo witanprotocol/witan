@@ -8,11 +8,11 @@
 // Nothing of a version changes and no key is touched: the wrap of a pending version stays as it is. The proposal reaches the stewards of the target only
 // when every requirement is confirmed, and `witan_proposal_ready` says so on its own, with no mention of the declassification (REQ-SEC-037).
 import { rlsSettingsOf } from "../authz/context.js";
-import { actions, pageActor, type AuditActor } from "../audit/index.js";
+import { actions, pageActor, withAuditRetries, type AuditActor } from "../audit/index.js";
 import type { Audit, AppendedHead } from "../audit/append.js";
 import type { PageSession } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
-import { windowOpen, withAuditRetries } from "./approve.js";
+import { windowOpen } from "./approve.js";
 import type { TransitionDeps } from "./transition.js";
 
 export interface DeclassifyDeps {

@@ -14,7 +14,7 @@
 import type { PoolClient } from "pg";
 import { memberOfScope } from "../authz/pdp.js";
 import { rlsSettingsOf } from "../authz/context.js";
-import { AuditUnavailable, actions, pageActor, type AuditActor } from "../audit/index.js";
+import { actions, pageActor, withAuditRetries, type AuditActor } from "../audit/index.js";
 import type { Audit, AppendedHead } from "../audit/append.js";
 import { FRESH_WINDOW_MS, SESSION_LIFETIME_MS, type PageSession } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
@@ -48,24 +48,6 @@ export type ApproveResult =
   | { kind: "published" }
   /** Nothing changed. `why` is for the route (a closed window goes to step-up); the page text is the same for every other reason. */
   | { kind: "refused"; why: "not_fresh" | "stale" };
-
-const MAX_ATTEMPTS = 3;
-const retryable = (e: unknown): boolean => {
-  const err = e as { code?: string; constraint?: string } | null;
-  return err?.code === "40001" || (err?.code === "23505" && err.constraint === "audit_records_pkey");
-};
-
-/** Runs one whole attempt again after a serialisation failure or a collision of the audit chain position, up to three times, then `AuditUnavailable`. */
-export async function withAuditRetries<T>(attempt: () => Promise<T>): Promise<T> {
-  for (let n = 1; ; n++) {
-    try {
-      return await attempt();
-    } catch (e) {
-      if (!retryable(e)) throw e;
-      if (n >= MAX_ATTEMPTS) throw new AuditUnavailable("append_collision");
-    }
-  }
-}
 
 export const approveVersion = (deps: ApproveDeps, input: ApproveInput): Promise<ApproveResult> => withAuditRetries(() => attemptApprove(deps, input));
 

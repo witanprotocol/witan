@@ -117,6 +117,9 @@ async function sealOrgName(pool: Pool, keys: SetupKeys, orgId: string, name: str
   }
 }
 
+/** The last thing setup tells the first admin (REQ-SEC-017 item 3): the account has no second factor yet, and where to add one. */
+export const FIRST_FACTOR_NOTICE = `Next: sign in at ${"/signin"} and add a second factor now (an authenticator app or a passkey) at ${"/account/factors"}. The sign-in asks again at every visit until you have one, and shows your recovery codes once.`;
+
 /** Creates the first admin. Refuses if any user exists. */
 export async function runSetup(
   pool: Pool,
@@ -335,6 +338,7 @@ async function main(): Promise<void> {
     await runSetup(pool, { admin, password: await readStdin(), ...(orgName ? { orgName } : {}) }, { cfg, clock: systemClock, log: (m) => console.log(m) });
     console.log(`admin "${admin}" created`);
     console.log(NO_CHANNEL_WARNING);
+    console.log(FIRST_FACTOR_NOTICE);
   } finally {
     await pool.end();
   }

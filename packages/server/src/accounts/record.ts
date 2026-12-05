@@ -23,8 +23,8 @@ export interface PersonRecord {
   format: number;
   /** Compared with the row's generation on every open; `changeRecord` writes n + 1 to both. */
   generation: number;
-  /** The active TOTP secret, base64url of at least 20 random bytes. */
-  totp: { secret: string } | null;
+  /** The active TOTP secret, base64url of at least 20 random bytes, with the random reference the audit log names it by (absent on a record made before Task 12). */
+  totp: { secret: string; ref?: string } | null;
   pendingTotp: { secret: string; expiresAt: string } | null;
   passkeys: PasskeyEntry[];
   /** base64url of 32 random bytes, made once per account. */
@@ -52,7 +52,8 @@ export function parseRecord(plain: Buffer): PersonRecord | null {
   const generation = v["generation"];
   if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1) return null;
   const totp = v["totp"];
-  if (totp !== null && !(isObj(totp) && Object.keys(totp).length === 1 && isStr(totp["secret"]) && totp["secret"] !== "")) return null;
+  const totpKeys = isObj(totp) ? Object.keys(totp) : [];
+  if (totp !== null && !(isObj(totp) && isStr(totp["secret"]) && totp["secret"] !== "" && (totpKeys.length === 1 || (totpKeys.length === 2 && isStr(totp["ref"]) && /^fac_[A-Za-z0-9_-]{22}$/.test(totp["ref"]))))) return null;
   const pending = v["pendingTotp"];
   if (pending !== null && !(isObj(pending) && Object.keys(pending).length === 2 && isStr(pending["secret"]) && pending["secret"] !== "" && isStr(pending["expiresAt"]) && !Number.isNaN(Date.parse(pending["expiresAt"])))) return null;
   const passkeys = v["passkeys"];

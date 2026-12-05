@@ -3,6 +3,7 @@
 // A world for the second-factor tests (BP-26 Task 6): a keyed database, the app with the sealed person records and a guard, a browser that keeps cookies,
 // and a way to bind a TOTP factor from test code only (never through a route).
 import { randomUUID } from "node:crypto";
+import { newFactorRef } from "../../src/audit/index.js";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import type { Pool } from "pg";
 import { Guard } from "../../src/accounts/guard.js";
@@ -163,7 +164,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       };
       w.guard = new Guard({ pool: over.guardPool ?? k.db.app, clock, keys: k.keys, throttle, audit: audit.audit, ...(over.step ? { step: over.step } : {}) });
       w.sessions = createSessions(k.db.app, clock);
-      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
+      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
       await w.app.ready();
     },
     async mkUser(name: string, opts: { admin?: boolean; status?: string } = {}) {
@@ -191,7 +192,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       const reg = await verifyRegistration(relyingParty(k.db.cfg.publicBaseUrl), auth.register(challenge), challenge);
       if (!reg.ok) throw new Error("registration refused");
       const r = await store.changeRecord(handle, (rec) => {
-        rec.passkeys.push({ ref: randomUUID(), credentialId: reg.credentialId, publicKey: reg.publicKey, alg: reg.alg, backupEligible: reg.backupEligible, name, addedAt: clock.now().toISOString() });
+        rec.passkeys.push({ ref: newFactorRef(), credentialId: reg.credentialId, publicKey: reg.publicKey, alg: reg.alg, backupEligible: reg.backupEligible, name, addedAt: clock.now().toISOString() });
       });
       if (r.kind !== "ok") throw new Error(`could not bind: ${r.kind}`);
     },
