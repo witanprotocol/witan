@@ -70,6 +70,8 @@ There is **one way back**: restore the item store and the keyring from a backup 
 
 The only exception is the log line that says the log "was not started completely". That means setup stopped before the floor was written, and the start marker is still there. Run `witan audit finish-setup`.
 
+Data volumes from before slice 2a are not upgraded: the server refuses to start on them and names `witan restore`, because it cannot tell a volume that never had a keyring from one whose keyring was removed; start from a new volume instead.
+
 ## Restoring a backup: `witan restore`
 
 `witan restore --backup-time <RFC 3339>` is the documented restore procedure (REQ-CRYPT-062, REQ-AUD-063). Restore the item store and the keyring first (the keyring backup no older than the item store backup), stop the server, then run `node dist/cli/restore.js --backup-time 2026-12-03T09:00:00Z` with the owner credentials. It refuses, and changes nothing, while a server is running (every running server holds a shared lock on the item store through one dedicated connection, which the command cannot take, idle or not; while that connection is down, for example after the item store was reloaded under a running server, the server refuses every audited action with `unavailable` until it holds the lock again, and the command's count of connected serving sessions is the only guard in that gap), while a session of a serving role (`witan_app`, `witan_indexer`) is connected, while the operating system cannot name the user running it, and while the restored log holds no record or was written under a later audit epoch than the keyring holds. It holds its own exclusive lock for its whole run, so a server that starts meanwhile waits. In this order it:

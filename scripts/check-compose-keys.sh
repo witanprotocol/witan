@@ -5,7 +5,7 @@
 #  - a clean `up` creates the key file once, as a regular file, and a second `up` reuses it;
 #  - deleting the file after setup makes `kek-init` refuse instead of creating a new one;
 #  - `kek-init` with the database unreachable stops with an error and creates nothing;
-#  - a slice 1 volume (no witan_keyring database yet) upgrades and starts;
+#  - a volume from before slice 2a (an org row, no org key, no key file) is not upgraded: the server refuses to start, names `witan restore`, and writes no org key or key log row;
 #  - Postgres logs no statement text and archives no write-ahead log.
 # Uses its own project name, port and secrets folder, so it never touches a developer's real stack or key file.
 set -euo pipefail
@@ -68,7 +68,8 @@ echo "$out" | grep -q "created nothing" || fail "kek-init did not say it created
 [ ! -e "$KEY" ] || fail "kek-init created a file with the database unreachable"
 restore_key
 
-# 6. A slice 1 volume: item store migrated and an org row, but no witan_keyring database and no key file.
+# 6. A volume from before slice 2a (item store migrated and an org row, but no org key and no key file) is not upgraded: the start refuses, names
+#    `witan restore`, and writes nothing. The server cannot tell a volume that never had a keyring from one whose keyring was removed.
 $DC down -v
 remove_key
 $DC up -d --wait db
@@ -78,9 +79,14 @@ $DC run --rm --no-deps --entrypoint node \
   -e WITAN_PUBLIC_BASE_URL="$WITAN_PUBLIC_BASE_URL" kek-init \
   --input-type=module -e "import { runItemMigrations } from './dist/db/migrate.js'; import { loadConfig } from './dist/config.js'; await runItemMigrations(loadConfig(process.env));"
 $DC exec -T db psql -U witan -d witan -c "insert into org (singleton, org_id) values (true, 'org_upgrade')" >/dev/null
-$DC up -d --wait witan
-[ "$($DC exec -T db psql -U witan -d witan_keyring -tA -c 'select count(*) from org_keys')" = "1" ] || fail "the upgraded install has no org key"
-[ "$($DC exec -T db psql -U witan -d witan_keyring -tA -c "select count(*) from key_log where event = 'created'")" = "1" ] || fail "the creation is not in the key log"
-[ -f "$KEY" ] || fail "no key file after the upgrade"
+if out=$($DC up -d --wait witan 2>&1); then fail "the start went on over a volume from before slice 2a"; fi
+logs="$out $($DC logs kek-init witan 2>&1 || true)"
+echo "$logs" | grep -q "witan restore" || fail "the refusal does not name witan restore"
+if [ "$($DC exec -T db psql -U witan -d postgres -tA -c "select count(*) from pg_database where datname = 'witan_keyring'")" = "1" ]; then
+  [ "$($DC exec -T db psql -U witan -d witan_keyring -tA -c 'select count(*) from org_keys')" = "0" ] || fail "the refusal wrote an org key"
+  [ "$($DC exec -T db psql -U witan -d witan_keyring -tA -c "select count(*) from key_log where event = 'created'")" = "0" ] || fail "the refusal wrote a creation to the key log"
+fi
+# Not asserted: the key file. `kek-init` runs first and creates one when the keyring holds no org key; it does not look at the item store, so the file
+# exists after this refusal (open question, see the BP-27 report). The refusal itself wrote no org key and no key log row (above).
 
 echo "compose key check: ok"
