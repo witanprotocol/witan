@@ -6,7 +6,7 @@ import { KeyServiceUnavailable, type KeyService, type OwnerAuditKeys } from "../
 import type { AuditFloorRow, KeyringStore } from "../keyring/store.js";
 import { UnknownAuditEpoch } from "./errors.js";
 import { floorTag, GENESIS, macEquals } from "./mac.js";
-import { rowMacValid, type AuditRow } from "./rows.js";
+import { rowMacValid, safeSeq, type AuditRow } from "./rows.js";
 import type { ChainHead, ExpectedHeadResult, VerifyReason, VerifyResult } from "./schema-types.js";
 
 /** What verification needs of the key service: whether it serves, the deployment's org ID, and the audit MAC subkey of an epoch. */
@@ -108,7 +108,13 @@ async function scan(src: RowSource, ctx: VerifyContext): Promise<VerifyResult> {
   read: for (;;) {
     const batch = await src.after(cursor, size);
     for (const r of batch) {
-      const seq = Number(r.seq);
+      const stored = safeSeq(r.seq);
+      if (stored === undefined) {
+        // A `seq` the column's own bounds should have refused (migration 0031): reported where the record belongs, as a MAC failure.
+        recordFail = { seq: expectSeq, reason: "mac_mismatch" };
+        break read;
+      }
+      const seq = stored;
       cursor = Math.max(cursor, seq);
       if (first) {
         first = false;
@@ -127,6 +133,7 @@ async function scan(src: RowSource, ctx: VerifyContext): Promise<VerifyResult> {
       }
       let key: KeyObject;
       try {
+        if (!Number.isInteger(r.epoch)) throw new UnknownAuditEpoch();
         key = keys.macKey(r.epoch);
       } catch (e) {
         if (!(e instanceof UnknownAuditEpoch)) throw e;

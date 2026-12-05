@@ -3,7 +3,7 @@
 import type { KeyObject } from "node:crypto";
 import type { Pool } from "pg";
 import { openDetail } from "./detail.js";
-import type { AuditRow } from "./rows.js";
+import { safeAttrs, safeCounts, safeRefs, type AuditRow } from "./rows.js";
 
 /** How a sealed detail is written: as its stored bytes (the default), or opened with the audit seal subkey of the record's epoch. */
 export type DetailMode = { open: false } | { open: true; sealKey?: (epoch: number) => KeyObject };
@@ -26,9 +26,9 @@ export function exportLine(r: AuditRow, mode: DetailMode): { line: string; faile
   if (r.actor) o.actor = r.actor;
   if (r.agent) o.agent = r.agent;
   o.action = r.action;
-  o.refs = r.refs.map(([type, id, role]) => (role ? { type, id, role } : { type, id }));
-  o.attrs = r.attrs;
-  o.counts = r.counts;
+  o.refs = safeRefs(r).map(([type, id, role]) => (role ? { type, id, role } : { type, id }));
+  o.attrs = safeAttrs(r);
+  o.counts = safeCounts(r);
   if (r.trace_id) o.trace_id = r.trace_id;
   let failed = false;
   if (r.detail && r.detail.length > 0) {

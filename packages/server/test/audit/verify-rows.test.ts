@@ -332,3 +332,49 @@ describe("verifyRows: memory", () => {
     expect(r.records_checked).toBe(total);
   });
 });
+
+describe("verifyRows: a row whose shape cannot be rebuilt is broken, never thrown (fix round 1 item 1)", () => {
+  const bad: Array<[string, Partial<AuditRow>]> = [
+    ["refs is not an array", { refs: { a: 1 } as never }],
+    ["refs is null", { refs: null as never }],
+    ["a ref is not a triple", { refs: [["person", "x"]] as never }],
+    ["a ref holds a number", { refs: [["person", 5, "subject"]] as never }],
+    ["attrs is an array", { attrs: [] as never }],
+    ["attrs is null", { attrs: null as never }],
+    ["an attr value is a number", { attrs: { a: 1 } as never }],
+    ["counts is a string", { counts: "x" as never }],
+    ["a count is a string", { counts: { a: "1" } as never }],
+    ["a count is fractional", { counts: { a: 1.5 } as never }],
+    ["the mac is not 32 bytes", { mac: Buffer.alloc(5) }],
+  ];
+  const good = chain(N);
+  const floor = floorAt(good, N);
+  const failure = async (rows: AuditRow[]) => {
+    const v = await run(rows, floor);
+    expect(v.result).toBe("broken");
+    return (v as { first_failure?: { seq: number; reason: string } }).first_failure;
+  };
+  for (const [name, over] of bad) {
+    it(`${name}: mac_mismatch at its seq`, async () => {
+      const rows = clone(good);
+      Object.assign(rows[K - 1] as AuditRow, over);
+      expect(await failure(rows)).toEqual({ seq: K, reason: "mac_mismatch" });
+    });
+  }
+  it("a seq outside the safe integer range is reported at the position it should have held", async () => {
+    const rows = clone(good);
+    (rows[K - 1] as AuditRow).seq = "9223372036854775807";
+    const f = await failure(rows);
+    expect(f?.seq).toBe(K);
+    expect(["mac_mismatch", "sequence_gap"]).toContain(f?.reason);
+  });
+  it("a bad shape on seq 1 is reported at 1, and the earlier items still win at one seq", async () => {
+    const rows = clone(good);
+    (rows[0] as AuditRow).refs = "x" as never;
+    expect(await failure(rows)).toEqual({ seq: 1, reason: "mac_mismatch" });
+    const two = clone(good);
+    (two[K - 1] as AuditRow).epoch = 0;
+    (two[K - 1] as AuditRow).refs = null as never;
+    expect((await failure(two))?.seq).toBe(K);
+  });
+});

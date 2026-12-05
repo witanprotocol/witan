@@ -35,6 +35,28 @@ describe("the serving roles and the audit_records table (REQ-AUD-024, TC-AUD-003
     expect(indexer.rows[0]?.ok).toBe(false);
   });
 
+  it("the table refuses a row whose refs, attrs, counts or seq cannot be rebuilt (fix round 1 item 1)", async () => {
+    const insert = (seq: string, refs: string, attrs: string, counts: string) =>
+      k.db.pool.query(
+        `insert into audit_records (seq, org_id, epoch, time_text, action_id, actor_kind, actor, agent, action, refs, attrs, counts, trace_id, detail, mac)
+         values (${seq}, 'o', 1, 't', 'a', 'system', '', '', 'x', $1::jsonb, $2::jsonb, $3::jsonb, '', null, $4)`,
+        [refs, attrs, counts, Buffer.alloc(32)],
+      );
+    const bad: Array<[string, string, string, string, string]> = [
+      ["refs an object", "9001", '{"a":1}', "{}", "{}"],
+      ["refs not triples", "9002", '[["a","b"]]', "{}", "{}"],
+      ["refs with a number", "9003", '[["a",1,"c"]]', "{}", "{}"],
+      ["attrs an array", "9004", "[]", "[]", "{}"],
+      ["an attr number", "9005", "[]", '{"a":1}', "{}"],
+      ["counts a string", "9006", "[]", "{}", '"x"'],
+      ["a count string", "9007", "[]", "{}", '{"a":"1"}'],
+      ["seq beyond the safe range", "9007199254740993", "[]", "{}", "{}"],
+    ];
+    for (const [name, seq, refs, attrs, counts] of bad) await expect(insert(seq, refs, attrs, counts), name).rejects.toThrow(/violates check constraint/);
+    await expect(insert("9100", '[["person","p","subject"]]', '{"k":"v"}', '{"n":3}')).resolves.toBeDefined();
+    await k.db.pool.query("delete from audit_records where seq = 9100");
+  });
+
   it("the table has no row-level security and is not owned by a serving role", async () => {
     const r = await k.db.pool.query<{ rls: boolean; owner: string }>("select relrowsecurity as rls, (select rolname from pg_roles where oid = relowner) as owner from pg_class where oid = 'public.audit_records'::regclass");
     expect(r.rows[0]?.rls).toBe(false);

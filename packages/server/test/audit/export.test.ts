@@ -121,6 +121,21 @@ describe("exportLine (REQ-AUD-050): one AuditRecord of the schema", () => {
   });
 });
 
+describe("exportLine: a row that cannot be rebuilt is written as stored, never thrown (fix round 1 item 1)", () => {
+  it("refs, attrs and counts of the wrong shape give a line with empty values instead of an exception", () => {
+    const { line } = exportLine(row({ refs: { x: 1 } as never, attrs: null as never, counts: "x" as never }), { open: false });
+    const o = JSON.parse(line) as Record<string, unknown>;
+    expect(o["seq"]).toBe(7);
+    expect(o["refs"]).toEqual([]);
+    expect(o["attrs"]).toEqual({});
+    expect(o["counts"]).toEqual({});
+  });
+  it("a ref that is not a triple is left out", () => {
+    const o = JSON.parse(exportLine(row({ refs: [["person", "a", "subject"], ["x"] as never] }), { open: false }).line) as { refs: unknown[] };
+    expect(o.refs).toEqual([{ type: "person", id: "a", role: "subject" }]);
+  });
+});
+
 describe("witan audit export (REQ-AUD-050)", () => {
   let k: Keyed;
   let h: AuditHarness;

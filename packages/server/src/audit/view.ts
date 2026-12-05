@@ -12,7 +12,7 @@ import { CURSOR_TTL_MS, InvalidCursor } from "../search/cursor.js";
 import type { FullPageSession } from "./actor.js";
 import { createReadabilityOracle, ReadabilityUnavailable } from "./readable.js";
 import type { ActorKind, RefType } from "./record.js";
-import type { AuditRow } from "./rows.js";
+import { safeAttrs, safeCounts, safeRefs, type AuditRow } from "./rows.js";
 import { TIME_PATTERN } from "./schema-types.js";
 
 /**
@@ -168,12 +168,12 @@ function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" 
       a = { action: r.action, actorKind: r.actor_kind, actor: r.actor, agent: r.agent, attrs: {}, attrMap: new Map() };
       actions.set(key, a);
     }
-    for (const [name, value] of Object.entries(r.attrs)) {
+    for (const [name, value] of Object.entries(safeAttrs(r))) {
       const list = a.attrMap.get(name) ?? [];
       if (!list.includes(value)) list.push(value);
       a.attrMap.set(name, list);
     }
-    for (const [type, id, role] of r.refs) {
+    for (const [type, id, role] of safeRefs(r)) {
       if ((type === "version" || type === "scope") && !canRead({ type, id })) {
         hasHidden = true;
         continue;
@@ -181,7 +181,7 @@ function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" 
       const refKey = `${type}\u0000${id}\u0000${role}`;
       if (!refs.has(refKey)) refs.set(refKey, { type, id, role });
     }
-    for (const [name, n] of Object.entries(r.counts)) if (name !== "versions_to_delete") counts[name] = (counts[name] ?? 0) + n;
+    for (const [name, n] of Object.entries(safeCounts(r))) if (name !== "versions_to_delete" && typeof n === "number") counts[name] = (counts[name] ?? 0) + n;
   }
   const out: ViewEntry = {
     time: first.time_text,
@@ -230,7 +230,7 @@ export async function auditEntriesFor(deps: AuditViewDeps, viewer: AdminViewer, 
 
   const oracle = createReadabilityOracle({ pool: deps.pool, directory: deps.directory, orgId: deps.keys.currentOrgId, clock: deps.clock }, viewer.handle);
   try {
-    await oracle.prepare(rows.flatMap((r) => r.refs.filter(([type]) => type === "version" || type === "scope").map(([type, id]) => ({ type, id }))));
+    await oracle.prepare(rows.flatMap((r) => safeRefs(r).filter(([type]) => type === "version" || type === "scope").map(([type, id]) => ({ type, id }))));
   } catch (e) {
     if (e instanceof ReadabilityUnavailable) throw new AuditViewUnavailable();
     throw e;
