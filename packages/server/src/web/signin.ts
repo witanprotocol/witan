@@ -113,7 +113,9 @@ export const MAX_PASSWORD_LENGTH = 1024;
 
 /** How many password checks run at once (Argon2 takes tens of megabytes each) and how many more wait; beyond that the page answers 429. */
 export function defaultHashGate(): Gate {
-  return new Gate(Math.max(2, Math.min(availableParallelism(), 8)), 16);
+  // One source holds at most two places, running or waiting, so a single source cannot fill the gate (fix round 3, item 3). Behind a proxy that is not
+  // listed in WITAN_TRUSTED_PROXIES every client shares one source; rate limiting belongs at the proxy (operator docs, Task 18).
+  return new Gate(Math.max(2, Math.min(availableParallelism(), 8)), 16, 2);
 }
 
 export interface SigninDeps {
@@ -182,17 +184,19 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     } else {
       // The key service is checked first, before any name is looked up: while it is not serving every request gets the one page (Cass PI3).
       if (!throttle.keysServing()) return sendHtml(reply, 503, page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`));
-      // A slot first: a request turned away has counted nothing against the account or the source.
-      const slot = await hashGate.acquire();
+      const source = throttle.guard.sourceKey(clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], throttle.isTrusted));
+      // A source already over its limit is refused before it takes a place in the gate, and without the dummy hash: this tells it only about itself, and
+      // a flood from one source then costs the server one read (fix round 3, item 3).
+      if (await throttle.guard.sourceBlocked(source)) return failed();
+      const account: AccountLookup | null = username ? await directory.lookupAccount(username) : null;
+      const subject = throttle.guard.subjectFor(username, account?.handle ?? null);
+      // A place for the work that follows (the reservation and the hash), at most a share of the gate per source. A request turned away has counted
+      // nothing against the account or the source: the place is taken before the reservation.
+      const slot = await hashGate.acquire(source);
       if (!slot) return sendHtml(reply.header("retry-after", "5"), 429, page("Sign in", html`<h1>Too many sign-in attempts</h1><p>Try again in a few seconds.</p>`));
-      let account: AccountLookup | null;
-      let subject: ReturnType<typeof throttle.guard.subjectFor>;
       let reservation: Awaited<ReturnType<typeof throttle.guard.reservePassword>>;
       let ok: boolean;
       try {
-        account = username ? await directory.lookupAccount(username) : null;
-        subject = throttle.guard.subjectFor(username, account?.handle ?? null);
-        const source = throttle.guard.sourceKey(clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], throttle.isTrusted));
         reservation = await throttle.guard.reservePassword(subject, source);
         if (!reservation.ok) {
           // A throttled or disabled attempt does the same work as a wrong password and is checked against nothing (REQ-SEC-062 item 5).

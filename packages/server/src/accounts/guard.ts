@@ -106,6 +106,18 @@ export class Guard {
   }
 
   /**
+   * Whether this source is already over its limit (fix round 3, item 3, Sol I2): a read of the source's own row, nothing else. It tells the caller only
+   * what the source did itself, never anything about an account, so the page can refuse such a request before it takes a place in the hash gate and
+   * without the dummy hash (REQ-SEC-062 item 5 is about an account's state; no account is looked at here). The same condition `reservePassword` refuses on.
+   */
+  async sourceBlocked(source: string): Promise<boolean> {
+    const now = this.d.clock.now().getTime();
+    // Through `tx`: the guard tables are readable only with the guard setting (migration 0019), which `tx` applies.
+    const row = await this.tx(async (c) => (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0]);
+    return !!row && row.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 > now && row.failures >= this.d.throttle.sourceFailureLimit;
+  }
+
+  /**
    * The atomic step before a password check. Returns a reservation to verify against, or `{ ok: false }` when the attempt must be refused without
    * checking the password and without counting (a wait in force, a disabled account, a source over its limit).
    */
