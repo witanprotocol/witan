@@ -12,7 +12,7 @@ import { raiseFloor, readFloor, type FloorRead } from "./floor.js";
 import { guardAfterAppend } from "./guard.js";
 import type { AuditHooks } from "./hooks.js";
 import { computeMac, GENESIS, macEquals } from "./mac.js";
-import { rowMacValid, type AuditRow } from "./rows.js";
+import { rowMacValid, safeSeq, type AuditRow } from "./rows.js";
 import { formatTime, recordMacInput, type AuditRecord, type AuditRef } from "./record.js";
 import { ACTIONS, AuditInputRefused, validateEntry, type AuditEntry } from "./vocabulary.js";
 
@@ -20,6 +20,8 @@ export type { FloorRead } from "./floor.js";
 
 /** The advisory lock that serialises the chain (a constant, never derived from input). Taken inside `append`, so it is held only for the last statements. */
 export const AUDIT_LOCK = 7_340_201;
+/** Room left below the largest safe integer for the records one append may add: a tail closer than this is refused (it cannot be a log this server wrote). */
+const MAX_ENTRIES_BOUND = 1_000_000;
 /** The number of references at which one action's references go over several records (a constant of this build, never an error). */
 export const MAX_REFS_PER_RECORD = 500;
 
@@ -194,8 +196,14 @@ export function createAudit(d: AuditDeps): Audit {
         if (!floorRead.tagOk) return await failClosed("floor_invalid", floor.seq);
         if (!atFloor || !macEquals(atFloor, floor.mac)) return await failClosed("below_floor", floor.seq);
 
-        if (last.epoch > epoch) throw new AuditUnavailable("epoch_order");
-        let seq = Number(last.seq);
+        // The tail itself must be one this build can extend. Anything else is a row nobody wrote with this path (the serving role may insert), so the
+        // append fails closed LOUDLY, with the alert, instead of failing in a way nobody sees (fix round 1 item 8). The serving role's INSERT cannot be
+        // narrowed to "seq = max + 1" by a trigger: a trigger reads through the action's snapshot, which may be older than the tail this path just read.
+        const tailSeq = safeSeq(last.seq);
+        if (tailSeq === undefined || tailSeq > Number.MAX_SAFE_INTEGER - MAX_ENTRIES_BOUND) return await failClosed("seq_range", 0);
+        if (!Number.isInteger(last.epoch) || last.epoch > epoch) return await failClosed("epoch_order", tailSeq);
+        if (!Buffer.isBuffer(last.mac) || last.mac.length !== 32) return await failClosed("tail_invalid", tailSeq);
+        let seq = tailSeq;
         let prev: Buffer = last.mac ?? GENESIS;
         const time = formatTime(d.clock.now());
         if (d.hooks?.afterSeqAssigned) await d.hooks.afterSeqAssigned({ seq: seq + 1 });

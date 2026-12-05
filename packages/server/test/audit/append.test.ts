@@ -395,6 +395,36 @@ describe("the audit append path", () => {
     });
   });
 
+  describe("a tail the append cannot accept fails closed with an alert, never silently (fix round 1 item 8)", () => {
+    const fresh = (): Audit => createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock, log: () => undefined });
+    const inject = async (seq: string, epoch: number) =>
+      k.db.pool.query(
+        `insert into audit_records (seq, org_id, epoch, time_text, action_id, actor_kind, actor, agent, action, refs, attrs, counts, trace_id, detail, mac)
+         values ($1, 'o', $2, 't', 'a', 'system', '', '', 'account.password_disable', '[]', '{}', '{}', '', null, decode(repeat('00', 32), 'hex'))`,
+        [seq, epoch],
+      );
+    const attempt = (a: Audit) => withAuditedTx(a, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("tail"))));
+
+    it("a tail row of a later epoch than the key service holds: AuditUnavailable, one alert epoch_order at its seq, nothing appended", async () => {
+      const n = await count();
+      const seq = String(n + 1);
+      await inject(seq, 2);
+      await expect(attempt(fresh())).rejects.toBeInstanceOf(AuditUnavailable);
+      expect((await h.alerts()).map((x) => x.key_id)).toEqual([`epoch_order@${seq}`]);
+      expect(await count()).toBe(n + 1);
+      await k.db.pool.query("delete from audit_records where seq = $1", [seq]);
+    });
+
+    it("a tail row with a seq at the edge of the safe integers: AuditUnavailable and an alert, not a wrong sum", async () => {
+      const n = await count();
+      await inject("9007199254740990", 1);
+      await expect(attempt(fresh())).rejects.toBeInstanceOf(AuditUnavailable);
+      expect((await h.alerts()).map((x) => x.key_id)).toEqual(["seq_range@0"]);
+      expect(await count()).toBe(n + 1);
+      await k.db.pool.query("delete from audit_records where seq = 9007199254740990");
+    });
+  });
+
   describe("seq 1 is read with the chain tail, and a failure sticks (fix round 1 item 2)", () => {
     const fresh = (): Audit => createAudit({ keys: k.keys, ring: h.appRing, headPool: h.headPool, alerts: k.db.app, clock: k.clock, log: () => undefined });
     const tryAppend = (a: Audit) => withAuditedTx(a, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("sticky"))));
