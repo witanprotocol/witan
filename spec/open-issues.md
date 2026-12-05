@@ -1,6 +1,6 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, and OI-29 to OI-33 on 2026-12-04. OI-25 to OI-28 and OI-34 are open.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, and OI-35 on 2026-12-05. OI-25 to OI-28 and OI-34 are open.
 
 ## Open
 
@@ -67,6 +67,14 @@ REQ-SEC-067 item 1 and REQ-CRYPT-114 require the audit record of a setup CLI key
 Recommendation (security model owner): B. The text follows A until the owner rules, because the earlier ruling names the operating system user.
 
 ## Resolved
+
+### Resolved on 2026-12-05
+
+Raised in the review of the audit log build (BP-27). Ruled by the coordinator under the project owner's delegation for this work (#162), pending the owner's confirmation.
+
+| Issue | Ruling | Rationale |
+|---|---|---|
+| OI-35. Creating the first admin after a first-run setup that stopped after the chain floor | Option A: first-run setup run again creates the missing first admin and nothing else, only when the keyring holds an org key, a chain floor at `seq` 1 whose tag verifies and no start marker, the log verifies and holds `audit.start` alone, and the whole item store holds no account of any kind and no sealed data; the first admin's creation is recorded as `account.create` in the same transaction (REQ-AUD-025, 070, REQ-PRIN-017). | One way back for every interrupted setup. A separate command (option B) adds a name with the same conditions and no security gain; no resume (option C) makes a fresh install wipe its stores. The `account.create` record makes "the log holds `audit.start` alone" mean that no first admin was ever created, so deleting the accounts later does not reopen the path. |
 
 ### Resolved on 2026-12-04
 
