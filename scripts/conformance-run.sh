@@ -128,8 +128,11 @@ cleanup() {
   if [ -n "${HARNESS_DIR:-}" ]; then
     mkdir -p "${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}"
     for c in "$APP" "$APP2" "$APP5" "$APP6" "$APP7" "$APP8" "$APP9"; do
-      docker logs --tail 200 "$c" >"${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}/$c.log" 2>&1 || true
+      docker logs --tail 3000 "$c" >"${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}/$c.log" 2>&1 || true
     done
+    # The search index rebuilds of the main deployment with their times (rebuild_start, rebuild_end and why one was not ready): content-free counts and reasons. `at` is the server's clock, which the test seam moves: read it as ordering, not as wall time.
+    docker exec "$PG" psql -U witan -d witan_keyring -At -c "select id, at, event, reason, count, detail from key_log where event like 'rebuild%' order by id" \
+      >"${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}/$PG-rebuilds.txt" 2>&1 || true
   fi
   docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$APP8" "$PG8" "$APP9" "$PG9" "$PEER" >/dev/null 2>&1 || true
   docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$NET7" "$NET8" "$NET9" "$PUBNET" >/dev/null 2>&1 || true
