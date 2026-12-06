@@ -25,6 +25,7 @@ Witan Protocol is not a memory store. Storage, indexing and authorisation engine
 | `spec/provenance.md` | Provenance and W3C PROV mapping | `REQ-PROV-` |
 | `spec/erasure.md` | Deletion, personal-data erasure, rollback | `REQ-ERA-` |
 | `spec/audit-log.md` | Audit log: what is recorded, record format, chain, verification, retention and restore | `REQ-AUD-` |
+| `spec/admin-page.md` | Admin page: accounts, groups, scopes, agents, alerts, audit view, settings and signing keys | `REQ-ADM-` |
 | `spec/open-issues.md` | Choices not yet ruled on | none |
 | `spec/security/` | Principal and permission model, threat model, conformance cases; `spec/security/crypto/` for encryption, keys and operator access (separate owners) | `REQ-PRIN-`, `REQ-AUTHZ-`, `REQ-SEC-`, `REQ-CRYPT-` |
 | `schemas/` | JSON Schema 2020-12 definitions and validated examples | none |
@@ -62,7 +63,7 @@ The principal and permission model (who may see, propose, steward and administer
 - **Brain**: one deployment of a Witan server, holding the knowledge of one organisation.
 - **Item**: one version of a unit of curated knowledge: a title, Markdown content, metadata and provenance. Item versions are immutable; a correction is a new version.
 - **Scope**: the set of principals an item is shared with. One of `private` (one human), `group` (members of a group defined in the brain) or `org` (everyone in the organisation).
-- **Human**: a person, identified by the brain from the sign-in. Every record refers to a person by a random **person handle** assigned at first sign-in (REQ-CRYPT-050), never by a directory identifier, email or name.
+- **Human**: a person, identified by the brain from the sign-in. Every record refers to a person by a random **person handle** assigned at first sign-in, or when an admin creates a built-in account (REQ-CRYPT-050, REQ-SEC-046), never by a directory identifier, email or name.
 - **Agent**: the software acting for the human, identified by the OAuth client that obtained the access token.
 - **Caller**: the human and agent pair behind one request. Effective permission is what the human may do AND what the agent is granted (`spec/security/`).
 - **Visible**: an item version is visible to a caller when the caller may read it, as defined in `spec/security/access-model.md` (an item that is not visible is "hidden" there, REQ-AUTHZ-030). Withheld and erased versions are never visible through retrieval.
@@ -72,7 +73,7 @@ The principal and permission model (who may see, propose, steward and administer
 - **Steward**: a human assigned by an admin to confirm or reject items proposed to a scope.
 - **Admin**: a human who administers the brain. Admins steward the org scope.
 - **Approval page**: a web page served by the brain, outside any agent, where stewards confirm or reject (`spec/write-approval.md`).
-- **Admin page**: a web page served by the brain where stewards and admins withhold, restore, roll back and erase (`spec/erasure.md`).
+- **Admin page**: the web page served by the brain where admins manage accounts, groups, scopes, agents and settings (`spec/admin-page.md`), and where stewards and admins withhold, restore, roll back and erase (`spec/erasure.md`).
 - **Plain tool layer**: the MCP tools every Witan server offers to any MCP client.
 - **Extension layer**: the additional behaviour for clients that negotiate the Witan MCP extension.
 

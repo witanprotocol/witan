@@ -1,36 +1,36 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, and OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05. OI-26 and OI-27 are open.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, and OI-26 and OI-27 on 2026-12-06. OI-37 is open.
 
 ## Open
 
-Raised 2026-12-04 (BP-26, slice 2b). OI-26 and OI-27 are recorded for slice 3, where the features they concern are built; the slice 2b and 2c servers offer no reject reason field and create no account with an admin-set password, so neither blocks them.
+Raised 2026-12-06 (BP-39, slice 3).
+
+### OI-37. The status of an agent registry entry after it is unblocked
+
+Blocking an agent (REQ-AUTHZ-014) keeps its grants stored but makes them inert; the specification says nothing of what unblocking returns the entry to. An entry can be blocked while `new` or while `approved`, and approving writes the new-agent defaults as explicit grants (REQ-AUTHZ-044 item 2).
+
+| Option | What it does | Trade-off |
+|---|---|---|
+| A | Unblocking always sets `new`: only the implicit defaults apply until an admin approves the entry again, which makes its stored grants apply. | Two fresh actions to bring back an approved agent; the admin sees the identity again before trusting it. |
+| B | The entry keeps the status it had before the block; unblocking returns it to that status with its stored grants. A reset under REQ-PRIN-022 while blocked sets the remembered status to `new`. | One fresh action; one more field on the entry. |
+| C | Unblocking always sets `approved` with the stored grants. | One action and no extra field, but unblocking a `new` entry approves an identity the admin may never have looked at. |
+
+Recommendation (spec author): B, written as provisional in REQ-AUTHZ-044 item 5. To be settled by the security model owner.
 
 The audit log mechanics that slice 2b relies on are specified in `spec/audit-log.md` (BP-27), on the three conditions set for them: an action and its audit record commit together or not at all (REQ-AUD-020); TC-CRYPT-013 verifies the chain through the setup CLI's verification command, or in a test build the inspection hook, until the admin page exists (REQ-AUD-041); and the audit log is built before any slice 2b task that writes an audit record.
 
-### OI-26. Storing a rejection reason at rest
-
-REQ-WRT-040 lets a steward give a reason, shown only to that steward (REQ-PROV-010). No key or record type is specified for it. The version's data key is used for encryption only at version creation (REQ-CRYPT-040, REQ-CRYPT-125), and the audit log is the wrong place, because its key does not follow the version and the reason would outlive the version's erasure (REQ-CRYPT-071).
-
-| Option | What it does | Trade-off |
-|---|---|---|
-| A | Seal the reason under the version's data key, with its own record type in the AAD (for example `event_reason`, the version ID and the event ID), and amend the data key row of REQ-CRYPT-040 to allow it. | Cheapest; erased with the version (REQ-CRYPT-054). Changes a stated invariant of the data key. |
-| B | A random key per reason, wrapped like the version's data key and deleted with it. | Keeps the invariant; one more keyring record per reason and more code on every delete path. |
-
-Recommendation (crypto architect): A, decided in slice 3 when a reason field is first offered.
-
-### OI-27. An account created with a password the admin chose
-
-Version 0.1 does not yet define how an admin creates a built-in account; slice 2b creates only the first admin, through the setup CLI. Once an admin creates accounts with an initial password, that admin can sign in as the new user before they do, bind a factor (REQ-SEC-076 item 2 allows the first binding with the password alone) and read the user's private items, which breaks REQ-PRIN-018 (admin is not a read override).
-
-| Option | What it does | Trade-off |
-|---|---|---|
-| A | An account created with an admin-set password MUST set a password of its own at its first sign-in, before any other action, binding a factor included; the holder and every admin are notified of that change. | Small; the admin still knows the password until the first sign-in, so whoever signs in first wins, but the change is announced. |
-| B | No initial password: a one-time enrolment code, handed over outside the brain, with which the holder sets the password. | The admin never knows a password; one more single-use secret to specify, store and expire. |
-
-Recommendation (security model owner): A, with B as an alternative; decided in slice 3 with account creation on the admin page.
-
 ## Resolved
+
+### Resolved on 2026-12-06
+
+Raised in the slice 2b specification (BP-26) and recorded for slice 3, where the features they concern are built. Each settled by Cora under the owner's delegation of 2026-12-05 (owner may overrule), on the recommendations of the security model owner and the crypto architect.
+
+| Issue | Ruling | Rationale |
+|---|---|---|
+| OI-26. Storing a rejection reason at rest | Not offered in version 0.1: a server offers no reason field and a `reject` event carries no reason (REQ-WRT-040). Option A (seal under the version's data key) stays the recommendation for a later version that offers the field. | The only reader would be the steward who wrote it, after the version has left that steward's queue; option A changes a stated invariant of the data key (REQ-CRYPT-040) for a note to oneself. |
+| OI-27. An account created with a password the admin chose | Option B: no initial password; a one-time setup code of 80 bits, shown once to the creating admin, stored only as a hash with its expiry in the sealed person record (at most 7 days, 72 hours recommended), single use, issued only for an account that has never had a password; the setup page sets only a password of at least 15 code points, answers every failure alike, issues no session, and its use is recorded and announced to every admin; no admin or steward role until setup completes; record format 2 amended for an account without a password (REQ-PRIN-029, REQ-CRYPT-111 items 1 and 12, REQ-SEC-081 item 1, REQ-AUD-070, threat model AB68, TC-AUTH-052, TC-CRYPT-036). | Option A would give an admin a password the holder might reuse, needs a fourth session kind next to the binding session of REQ-SEC-063, and conflicts with REQ-SEC-081 item 1. Both options leave the same first-use window; the use notice to every admin is the detective control for an intercepted code. |
+
 
 ### Resolved on 2026-12-05
 

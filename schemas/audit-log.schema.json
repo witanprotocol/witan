@@ -31,7 +31,7 @@
       "pattern": "^[a-z_]+\\.[a-z_]+$"
     },
     "Ref": {
-      "description": "A reference to a person, version, scope, agent, signing key or factor (REQ-AUD-010). Roles are fixed per action in REQ-AUD-070.",
+      "description": "A reference to a person, version, scope, group, agent, signing key or factor (REQ-AUD-010). Roles are fixed per action in REQ-AUD-070 and REQ-AUD-071.",
       "type": "object",
       "required": [
         "type",
@@ -43,6 +43,7 @@
             "person",
             "version",
             "scope",
+            "group",
             "agent",
             "signing_key",
             "factor"
