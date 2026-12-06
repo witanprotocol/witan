@@ -101,6 +101,8 @@ export function registerTestSeam(
     limits?: LimitsDeps;
     /** One pass of the stale wrap sweep, with its three guards (`POST /__test/sweep`). */
     sweep?: () => Promise<number>;
+    /** One pass of the orphan lookup entry sweep, run by the same route after the wrap sweep (REQ-CRYPT-111 item 2). */
+    entrySweep?: () => Promise<number>;
     /** The audit log's collaborators (Task 11): without them the audit routes are not registered. */
     audit?: AuditSeamDeps;
   },
@@ -139,10 +141,11 @@ export function registerTestSeam(
   registerFaults(app, { pool, faults: deps.faults ?? new Faults() });
   const fallback: ThrottleConfig = { waitsSeconds: DEFAULT_WAITS_SECONDS, maxFailures: 10, sourceFailureLimit: 20, counterWindowSeconds: 86_400, trustedProxies: [] };
   registerLimits(app, deps.limits ?? { throttle: fallback, productionThrottle: fallback });
-  // One pass of the sweep, as the server's own hourly one runs it (REQ-CRYPT-032 item 4): never throws, so 204 whatever it found.
+  // One pass of the sweeps, as the server's own hourly one runs them (REQ-CRYPT-032 item 4, REQ-CRYPT-111 item 2): never throws, so 204 whatever it found.
   app.post("/__test/sweep", async (_req, reply) => {
     if (!deps.sweep) return reply.code(501).send({ error: "not_available" });
     await deps.sweep();
+    await deps.entrySweep?.();
     return reply.code(204).send();
   });
   if (deps.keys && deps.embedder) registerSeeding(app, { pool, keys: deps.keys, ring: deps.ring, embedder: deps.embedder, clock });

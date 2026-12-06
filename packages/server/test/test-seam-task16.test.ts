@@ -8,6 +8,7 @@ import { createSessions } from "../src/auth/sessions.js";
 import { OffsetClock } from "../src/clock.js";
 import { writesPausedUntil } from "../src/items/read-log.js";
 import { guardedSweep } from "../src/items/wrap-sweep.js";
+import { sweepOrphanEntries } from "../src/directory/entry-sweep.js";
 import { Faults, STEP_NAMES, StepFaults, registerFaults } from "../src/test-seam/faults.js";
 import { registerTestSeam } from "../src/test-seam/index.js";
 import { limitsOf, registerLimits } from "../src/test-seam/limits.js";
@@ -155,6 +156,7 @@ describe("the seam routes that need the database", () => {
         sweeps++;
         return guardedSweep({ ring: e.ring, db: { query: (sql, params) => e.k.db.pool.query(sql, params) }, keys: e.k.keys, writesPaused: async () => (await writesPausedUntil(e.k.db.pool, e.k.clock)) !== null, log: () => undefined });
       },
+      entrySweep: () => sweepOrphanEntries({ pool: e.k.db.app, ring: e.ring, keys: e.k.keys, writesPaused: async () => false }),
     });
     await app.ready();
   });
@@ -231,6 +233,18 @@ describe("the seam routes that need the database", () => {
     registerTestSeam(bare, { pool: e.k.db.pool, clock, env: "test", sessions: createSessions(e.k.db.pool, clock), signer: await memorySigner(), ring: e.ring, hookToken: TOKEN });
     expect((await bare.inject({ method: "POST", url: "/__test/sweep", headers: { "x-witan-test-hook": TOKEN } })).statusCode).toBe(501);
     await bare.close();
+  });
+
+  it("POST /__test/sweep also runs the orphan lookup entry sweep: an entry that maps to no account and is past its grace is removed, a young one is not (TC-CRYPT-034 d)", async () => {
+    const mac = e.k.keys.builtinNameMac("orphan-probe");
+    const handle = "ph_orphan_probe_0000000000000000";
+    const there = async (): Promise<number> => Number((await e.kr.query("select count(*)::int as n from builtin_lookup where mac = $1", [mac])).rows[0].n);
+    await e.kr.query("insert into builtin_lookup (mac, person_handle) values ($1, $2)", [mac, handle]);
+    expect((await call("POST", "/__test/sweep")).statusCode).toBe(204);
+    expect(await there()).toBe(1); // within the grace
+    await e.kr.query("update builtin_lookup set created_at = now() - interval '1000 seconds' where mac = $1", [mac]);
+    expect((await call("POST", "/__test/sweep")).statusCode).toBe(204);
+    expect(await there()).toBe(0);
   });
 
   it("a transition that stops before its last step leaves an old wrap that inspect counts, wrapAgeSeconds ages, and one sweep pass removes", async () => {

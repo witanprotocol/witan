@@ -147,7 +147,10 @@ describe("next-sign-in notices", () => {
   it("the table holds no name, secret or address (dump grep), and only the kinds and roles of the enums", async () => {
     await write([ana], bea, "recovery_used", "holder");
     const dump = JSON.stringify((await db.pool.query("select * from notices")).rows);
-    for (const c of ["ana", "bea", PASSWORD, "totp", "10."]) expect(dump.replace(/ph_[a-z0-9_-]+/gi, "")).not.toContain(c);
+    const bare = dump.replace(/ph_[a-z0-9_-]+/gi, "");
+    for (const c of ["ana", "bea", PASSWORD, "totp"]) expect(bare).not.toContain(c);
+    // No address: a dotted quad, not the substring "10." that a timestamp such as 16:06:10.102Z contains.
+    expect(bare).not.toMatch(/(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])/);
     await expect(db.pool.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at) values ($1, $1, 'made_up', 'holder', now())", [ana])).rejects.toThrow(/check/);
     await expect(db.pool.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at) values ($1, $1, 'factor_bound', 'stranger', now())", [ana])).rejects.toThrow(/check/);
   });
