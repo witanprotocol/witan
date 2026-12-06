@@ -178,6 +178,41 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     const widest = runs.reduce((a, b) => (b.length > a.length ? b : a));
     expect(widest.filter((x) => ["account_guard", "page_sessions", "passkey_state"].includes(x)).length).toBeGreaterThanOrEqual(2);
   });
+  it("Task 4: a record change locks persons then the record and raises the floor only after its commit; an open holds the record row for share and reads the key and floor before it ends", async () => {
+    const t = traced(w.k.db.app);
+    const store = new AccountRecordStore({ pool: t.pool, keys: w.k.keys, ring: w.ring, clock: w.clock, report: makeIntegrityReporter({ pool: w.k.db.app, ring: w.ring, clock: w.clock }) });
+    const h = await w.mkUser(uniq("t4"));
+    const statementsAtRaise: string[] = [];
+    const statementsAtRead: string[] = [];
+    const realRaise = w.ring.raiseFloor.bind(w.ring);
+    const realRead = w.ring.personKeyAndFloor.bind(w.ring);
+    const lastOf = () => (t.trace.transactions.at(-1) ?? []).map((x) => x.replace(/\s+/g, " ").trim().toLowerCase());
+    w.ring.raiseFloor = async (...a) => {
+      statementsAtRaise.push(lastOf().at(-1) ?? "");
+      return realRaise(...a);
+    };
+    w.ring.personKeyAndFloor = async (...a) => {
+      statementsAtRead.push(lastOf().join(" | "));
+      return realRead(...a);
+    };
+    try {
+      expect((await store.changeRecord(h, (r) => void (r.holdEventAt = null))).kind).toBe("ok");
+      expect(statementsAtRaise).toEqual(["commit"]);
+      const change = t.trace.transactions.map((x) => firstLocks(x)).filter((l) => l[0] === "persons");
+      expect(change).toHaveLength(1);
+      expect(change[0]?.slice(0, 2)).toEqual(["persons", "account_records"]);
+      statementsAtRead.length = 0;
+      t.trace.transactions.length = 0;
+      expect((await store.openRecord(h)).kind).toBe("ok");
+      // The row is held for share when the keyring is read, and the transaction has not ended.
+      expect(statementsAtRead).toHaveLength(1);
+      expect(statementsAtRead[0]).toMatch(/from account_records where person_handle = \$1 for share/);
+      expect(statementsAtRead[0]).not.toMatch(/commit|rollback/);
+    } finally {
+      w.ring.raiseFloor = realRaise;
+      w.ring.personKeyAndFloor = realRead;
+    }
+  });
   it("Task 13: a recovery code at sign-in, wrong and right, locks persons, the record, the guard row, the sessions, then the notices, as one change", async () => {
     const t = traced(w.k.db.app);
     const store = new AccountRecordStore({ pool: t.pool, keys: w.k.keys, ring: w.ring, clock: w.clock, report: makeIntegrityReporter({ pool: w.k.db.app, ring: w.ring, clock: w.clock }) });

@@ -19,6 +19,7 @@ import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.j
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
+import { personKeyFor } from "../../src/items/sealing.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
 import { ensureUserId, relyingParty, verifyRegistration } from "../../src/accounts/webauthn.js";
 import type { SoftAuthenticator } from "./authenticator.js";
@@ -178,6 +179,17 @@ export async function startFactorWorld(): Promise<FactorWorld> {
         opts.admin ?? false,
         opts.status ?? "active",
       ]);
+      // The record that account creation leaves (Task 5 replaces this by `createBuiltinAccount`): a person key, the record at generation 1 and a floor of 1.
+      await personKeyFor(k.keys, ring, h);
+      const c = await k.db.pool.connect();
+      try {
+        await c.query("begin");
+        await store.createRecord(h, { name, passwordHash: `h:${PASSWORD}`, passwordLong: true }, c);
+        await c.query("commit");
+      } finally {
+        c.release();
+      }
+      await store.raiseFloorAfterCommit(h, 1);
       return h;
     },
     async bindTotp(handle: PersonHandle) {

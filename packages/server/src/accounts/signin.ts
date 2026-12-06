@@ -69,7 +69,6 @@ export type FactorState = "none" | "factors" | "unavailable";
 /** Reads the record now. `unreadable` and `unavailable` are both "unavailable" and never "none" (R16, REQ-CRYPT-034). */
 export async function factorState(accounts: AccountRecordStore, handle: PersonHandle): Promise<FactorState> {
   const r = await accounts.openRecord(handle);
-  if (r.kind === "none") return "none";
   if (r.kind === "ok") return hasFactors(r.record) ? "factors" : "none";
   return "unavailable";
 }

@@ -519,7 +519,6 @@ export class Guard {
       await c.query("select set_config('witan.guard', '1', true)");
       await c.query("select 1 from persons where person_handle = $1 for share", [handle]);
       const opened = await deps.accounts.openRecord(handle, { tx: c, lock: "share" });
-      if (opened.kind === "none") return { kind: "nofactor" };
       if (opened.kind !== "ok") return { kind: "unavailable" };
       // An account with no TOTP secret can never match, but its attempts are counted like any other so the response and the counters look the same.
       await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'person', $2) on conflict do nothing", [handle, now]);
@@ -614,7 +613,6 @@ export class Guard {
       await c.query("select set_config('witan.guard', '1', true)");
       await c.query("select 1 from persons where person_handle = $1 for share", [handle]);
       const opened = await a.accounts.openRecord(handle, { tx: c, lock: "share" });
-      if (opened.kind === "none") return { kind: "nofactor" };
       if (opened.kind !== "ok") return { kind: "unavailable" };
       const ownerRow = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>(`select assertion_failures, assertion_wait_until from ${o.table} where id = $1 and ${o.live} for update`, [a.owner.id, now])).rows[0];
       if (!ownerRow) return { kind: "refused" };

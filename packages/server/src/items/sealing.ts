@@ -155,7 +155,7 @@ export async function sealVersion(keys: KeyService, ring: KeyringStore, a: SealI
 }
 
 /** Why a permitted version could not be opened. Content-free by construction: a code and nothing else. */
-export type IntegrityReason = CryptoFailure | "bad_person_record" | "missing_data_key" | "missing_person_key" | "unknown_layout" | "row_mismatch" | "bad_body" | "bad_state";
+export type IntegrityReason = CryptoFailure | "bad_person_record" | "below_floor" | "missing_record" | "missing_data_key" | "missing_person_key" | "unknown_layout" | "row_mismatch" | "bad_body" | "bad_state";
 
 export class IntegrityFailure extends Error {
   constructor(readonly reason: IntegrityReason) {
