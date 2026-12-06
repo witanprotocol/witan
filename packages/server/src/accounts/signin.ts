@@ -75,12 +75,14 @@ export async function factorState(accounts: AccountRecordStore, handle: PersonHa
 }
 
 /**
- * `/authorize` accepts an existing page session only if it was established with a second-factor verification, or the account has no bound factor now
- * (a session made password-only before a factor was bound must sign in again with the code, Kai PI6).
+ * `/authorize` accepts an existing page session only if the record opens now (REQ-CRYPT-111 item 5; TC-CRYPT-033 f: a record that is gone or does not open
+ * gives no code, whatever the session's factors), and the session was established with a second-factor verification or the account has no bound factor
+ * now (a session made password-only before a factor was bound must sign in again with the code, Kai PI6).
  */
 export async function authorizeGate(accounts: AccountRecordStore | undefined, session: Pick<PageSession, "handle" | "factorKind">): Promise<"ok" | "reauth" | "unavailable"> {
-  if (!accounts || session.factorKind !== null) return "ok";
+  if (!accounts) return "ok";
   const state = await factorState(accounts, session.handle);
   if (state === "unavailable") return "unavailable";
+  if (session.factorKind !== null) return "ok";
   return state === "none" ? "ok" : "reauth";
 }
