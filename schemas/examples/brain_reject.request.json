@@ -5,8 +5,7 @@
   "params": {
     "name": "brain_reject",
     "arguments": {
-      "item_id": "itm_bk94q3t07fg3msygcmzkfg1vh3",
-      "reason": "Covered by the existing events playbook."
+      "item_id": "itm_bk94q3t07fg3msygcmzkfg1vh3"
     },
     "_meta": {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",

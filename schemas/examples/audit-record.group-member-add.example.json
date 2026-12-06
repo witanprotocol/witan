@@ -1,0 +1,25 @@
+{
+  "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
+  "seq": 58,
+  "epoch": 1,
+  "time": "2026-12-06T10:16:44.105Z",
+  "action_id": "act_0d5r8w3k6n1x9c4m7q2v5b8z1t",
+  "actor_kind": "person",
+  "actor": "usr_mh6q9z4jz3w01fw761pjkef5q9",
+  "action": "group.member_add",
+  "refs": [
+    {
+      "type": "group",
+      "id": "grp_9w4k1n7c3x6m0q8v2b5z7t1r4d",
+      "role": "subject"
+    },
+    {
+      "type": "person",
+      "id": "usr_3t8b1x6n4k9q2c7m0v5w8z3r6d",
+      "role": "member"
+    }
+  ],
+  "attrs": {},
+  "counts": {},
+  "mac": "a3f07c2e19d84b56e0c7a91f3d2b58e4c6a0f9d17b3e25c8a4d6f0e1b9c72a35"
+}

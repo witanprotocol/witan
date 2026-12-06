@@ -7,9 +7,6 @@
   "properties": {
     "item_id": {
       "$ref": "../common.schema.json#/$defs/Id"
-    },
-    "reason": {
-      "$ref": "../common.schema.json#/$defs/Reason"
     }
   },
   "required": [

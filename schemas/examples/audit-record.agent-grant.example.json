@@ -1,0 +1,30 @@
+{
+  "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
+  "seq": 57,
+  "epoch": 1,
+  "time": "2026-12-06T10:14:09.832Z",
+  "action_id": "act_7q2m9x4c1v8n6b3z5t0w2k7r9d",
+  "actor_kind": "person",
+  "actor": "usr_mh6q9z4jz3w01fw761pjkef5q9",
+  "action": "agent.grant",
+  "refs": [
+    {
+      "type": "agent",
+      "id": "https://notes.example.com/oauth/client.json",
+      "role": "subject"
+    },
+    {
+      "type": "scope",
+      "id": "scp_2h8k4m6q0x3c9v1n7b5z2t8w4r",
+      "role": "selector"
+    }
+  ],
+  "attrs": {
+    "effect": "allow",
+    "change": "added",
+    "selector": "scope",
+    "actions": "propose+read"
+  },
+  "counts": {},
+  "mac": "5c1e9b0d47a2f36e8b91c04d2a7f3e6b19c8d05a4e72f1b36d9a0c5e8f2b47d1"
+}
