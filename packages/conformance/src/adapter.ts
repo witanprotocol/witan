@@ -927,7 +927,9 @@ export class HttpAdapter implements ServerAdapter {
       const { stdout } = await run("docker", ["exec", db, ...args], { maxBuffer: 1024 * 1024 * 1024, encoding: "buffer" });
       return stdout;
     };
-    const dump = (database: string, ...extra: string[]): Promise<Buffer> => exec(["pg_dump", "-U", "witan", "-d", database, "--inserts", ...extra]);
+    // pg_dump 17.6 and later write a random `\restrict <key>` line at the top and a matching `\unrestrict` at the end: the key differs on every run, so two dumps of one state would differ.
+    const dump = async (database: string, ...extra: string[]): Promise<Buffer> =>
+      Buffer.from((await exec(["pg_dump", "-U", "witan", "-d", database, "--inserts", ...extra])).toString("latin1").replace(/^\\(?:un)?restrict \S+\n/gm, ""), "latin1");
     const out: StoreDumps = {
       itemStore: await dump("witan", "--exclude-schema=search", "--exclude-schema=readlog"),
       keyring: await dump("witan_keyring"),
