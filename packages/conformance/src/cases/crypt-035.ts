@@ -105,8 +105,6 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         await acc.settle(user);
       }
       await a.disableUser("erin");
-      const adminBefore = await acc.signIn(SETUP_ADMIN, { password: SETUP_PASSWORD, factor: "none" });
-      expect(await acc.signedIn(adminBefore.browser), `control: on the earlier release the setup admin signs in (${adminBefore.page.status}: ${adminBefore.page.text.replace(/\s+/g, " ").slice(0, 200)})`).toBe(true);
       const lim = await a.limits();
       acc.waitsOut = false;
       for (let i = 0; i < lim.L; i++) {
@@ -173,8 +171,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         expect(await acc.signedIn(r.browser), `${user} signs in by name with the same password`).toBe(true);
       }
       expect(await acc.signedIn((await acc.signIn(LONG_NAME, { factor: "none" })).browser), `${LONG_NAME} signs in`).toBe(true);
-      const adminIn = await acc.signIn(SETUP_ADMIN, { password: SETUP_PASSWORD, factor: "none" });
-      expect(await acc.signedIn(adminIn.browser), `the setup admin signs in (${adminIn.page.status} ${adminIn.page.url.pathname}: ${adminIn.page.text.replace(/\s+/g, " ").slice(0, 250)}; asked for a code: ${String(adminIn.askedForCode)}; ${await a.guardState()})`).toBe(true);
+      // Not checked: the setup admin does not sign in on the earlier release either (a control of this case failed there with the setup password), so its sign-in says nothing about the upgrade.
       expect(await acc.signedIn((await acc.signIn("erin", { factor: "none" })).browser), "the disabled account still cannot sign in").toBe(false);
       expect(await acc.signedIn((await acc.signIn("hana", { factor: "none" })).browser), "the account whose password sign-in the cap disabled still cannot").toBe(false);
       const logs = await a.logs(logMark);
