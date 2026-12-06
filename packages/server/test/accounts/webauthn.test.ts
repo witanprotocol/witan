@@ -251,6 +251,39 @@ describe("passkeys", () => {
     expect(await windowAt(s.h)).toEqual(before);
   });
 
+  it("a passkey removed through the removal page no longer steps up, though its challenge was issued before; the one left still does (TC-CRYPT-033 e)", async () => {
+    const name = uniq("removed-page");
+    const h = await w.mkUser(name);
+    const kept = new SoftAuthenticator();
+    const gone = new SoftAuthenticator();
+    await w.bindPasskey(h, kept, "kept");
+    await w.bindPasskey(h, gone, "gone");
+    const secret = await w.bindTotp(h);
+    const b = w.browser();
+    expect((await b.signin(name, PASSWORD, { code: w.code(secret) })).statusCode).toBe(303);
+    const rec = await w.store.openRecord(h);
+    if (rec.kind !== "ok") throw new Error("record");
+    const ref = rec.record.passkeys.find((p) => p.name === "gone")?.ref ?? "";
+    // The challenge is issued while the passkey is still there; the record is read again at the verification, not at the options.
+    await b.req("GET", "/stepup");
+    const o = await options(b, "stepup");
+    const page = await b.req("GET", `/account/factors/${ref}/remove`);
+    expect(page.statusCode).toBe(200);
+    expect((await b.req("POST", `/account/factors/${ref}/remove`, {})).statusCode).toBe(303);
+    const after = await w.store.openRecord(h);
+    expect(after.kind === "ok" && after.record.passkeys.map((p) => p.name)).toEqual(["kept"]);
+    const before = await windowAt(h);
+    w.clock.advance(60);
+    expect((await verify(b, "stepup", gone.assert(o.challenge, { counter: 1 }))).statusCode).toBe(401);
+    // A fresh challenge for the removed credential: the options no longer list it and the verification still refuses it.
+    const o2 = await options(b, "stepup");
+    expect(o2.allowCredentials?.length).toBe(1);
+    expect((await verify(b, "stepup", gone.assert(o2.challenge, { counter: 2 }))).statusCode).toBe(401);
+    expect(await windowAt(h)).toEqual(before);
+    const o3 = await options(b, "stepup");
+    expect((await verify(b, "stepup", kept.assert(o3.challenge, { counter: 1 }))).statusCode).toBe(200);
+  });
+
   it("a disabled account's valid assertion gets the answer of a wrong password and no session", async () => {
     const t = await atCodePage("disabled");
     const o = await options(t.b, "signin");

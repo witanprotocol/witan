@@ -104,6 +104,28 @@ describe("the cutover, the storage rewrite and the marker", () => {
     }
   });
 
+  it("after the upgrade no file of the database, the TOAST table of the statistics included, holds an account name, group name or hash; a negative control finds them before (TC-CRYPT-034 c)", async () => {
+    const accounts: LegacyAccount[] = Array.from({ length: 60 }, (_, i) => ({ name: `quokka-person-${String(i).padStart(2, "0")}`, password: `pw-${i}` }));
+    l = await startLegacy2b({ accounts, groups: ["Zebra-crossing", "Giraffe-team", "Walrus-club"].map((name) => ({ name })), analyze: true });
+    const needles = ["quokka-person-", "Zebra-crossing", "Giraffe-team", "h:pw-"].map((n) => Buffer.from(n));
+    /** The relation files of the whole database directory (every relation, fork and segment), not only the ones the upgrade rewrites. */
+    const filesHolding = async (): Promise<string[]> => {
+      await l!.owner.query("checkpoint");
+      const dir = `base/${(await l!.owner.query("select oid::text as o from pg_database where datname = current_database()")).rows[0].o as string}`;
+      const names = (await l!.owner.query("select f from pg_ls_dir($1) f", [dir])).rows.map((r) => r.f as string).filter((f) => /^\d+(\.\d+)?$/.test(f));
+      const hits: string[] = [];
+      for (const f of names) {
+        const b = (await l!.owner.query("select pg_read_binary_file($1, 0, 1073741000, true) as b", [`${dir}/${f}`])).rows[0].b as Buffer | null;
+        if (b && needles.some((n) => b.includes(n))) hits.push(f);
+      }
+      return hits;
+    };
+    const keys = await prepare(l);
+    expect((await filesHolding()).length, "the control: the values are in the files before the upgrade").toBeGreaterThan(0);
+    await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys });
+    expect(await filesHolding()).toEqual([]);
+  });
+
   it("a record changed after the seal phase refuses the cutover and leaves the columns as they were; a fault before the audit append rolls the whole cutover back", async () => {
     l = await startLegacy2b({ accounts: few, groups: [{ name: "Finance" }] });
     const keys = await prepare(l);
