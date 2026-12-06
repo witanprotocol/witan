@@ -140,6 +140,7 @@ describe("human pages", () => {
     expect(css.body).toMatch(/overflow-wrap: anywhere/);
     expect(css.body).toMatch(/\.warning, \.marker-note/);
     expect(css.body).toMatch(/button\.secondary, button\.danger/);
+    expect((await env.app.inject({ method: "GET", url: "/favicon.ico" })).statusCode).toBe(204);
     const signin = await env.app.inject({ method: "GET", url: "/signin" });
     expect(signin.body).toContain('<link rel="stylesheet" href="/assets/witan.css">');
     expect(signin.body).not.toMatch(/<style|\sstyle=/i);

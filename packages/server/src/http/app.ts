@@ -25,7 +25,9 @@ import { Notices } from "../accounts/notices.js";
 import { trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { registerAssets } from "../web/assets.js";
-import { notFoundPage } from "../web/layout.js";
+import { notFoundPage, page, sendHtml } from "../web/layout.js";
+import { html } from "../web/html.js";
+import { HUMAN_PAGES } from "../web/pages.js";
 import { registerApprovals } from "../web/approval.js";
 import { registerDeclassifications } from "../web/declassify.js";
 import { isPrivilegedAccount } from "../accounts/hold.js";
@@ -98,15 +100,24 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   // A request that matches no route: the page of every other 404, with the same security headers, and nothing of the request (the framework's own answer
   // names the path it was asked for).
   app.setNotFoundHandler((_req, reply) => notFoundPage(reply));
-  app.setErrorHandler((err, _req, reply) => {
+  app.setErrorHandler((err, req, reply) => {
     // The class of failure only: never the error's message, which can carry a statement, a value or a path.
     deps.log?.(`request failed: ${isDbUnavailable(err) ? "database unavailable" : err instanceof KeyServiceUnavailable ? "key service unavailable" : "unexpected error"}`);
-    if (isDbUnavailable(err) || err instanceof KeyServiceUnavailable) return reply.code(503).send({ error: "unavailable" });
-    const status =
-      typeof (err as { statusCode?: unknown }).statusCode === "number"
-        ? (err as { statusCode: number }).statusCode
-        : 500;
-    return reply.code(status >= 400 && status < 500 ? status : 500).send({ error: status < 500 ? "bad_request" : "internal" });
+    const unavailable = isDbUnavailable(err) || err instanceof KeyServiceUnavailable;
+    const status = unavailable
+      ? 503
+      : (() => {
+          const s = typeof (err as { statusCode?: unknown }).statusCode === "number" ? (err as { statusCode: number }).statusCode : 500;
+          return s >= 400 && s < 500 ? s : 500;
+        })();
+    // A human page answers with a human page, the same status (final review Q2); the JSON routes keep their JSON.
+    if (HUMAN_PAGES.has(`${req.method} ${req.routeOptions.url ?? ""}`)) {
+      const body = unavailable
+        ? html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`
+        : html`<h1>That did not work</h1><p>The action could not be completed. Go back, check the page and try again. If it keeps happening, tell an administrator.</p>`;
+      return sendHtml(reply, status, page(unavailable ? "Unavailable" : "Something went wrong", html`${body}<p><a href="/">Back to the start</a></p>`));
+    }
+    return reply.code(status).send({ error: unavailable ? "unavailable" : status < 500 ? "bad_request" : "internal" });
   });
   registerHealth(app, deps.pool, deps.keys);
   if (deps.directory && deps.sessions) {

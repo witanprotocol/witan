@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { takeRestoreLock } from "../src/audit/serving-lock.js";
 import { createServer } from "../src/bootstrap.js";
 import { OffsetClock } from "../src/clock.js";
@@ -156,8 +156,9 @@ describe("createServer startup", () => {
     const owner = createPool(srv.cfg);
     await runSetup(owner, { admin: "ana", password: "a long enough passphrase" }, { cfg: srv.cfg, clock, log: () => undefined });
     await owner.end();
-    await srv.keys.tick();
-    expect(srv.keys.setupPending()).toBe(false);
+    // No tick is called here: the server's own timer finds the key within a few seconds, not at the 30 second tick (final review Q1).
+    await vi.waitFor(() => expect(srv.keys.setupPending()).toBe(false), { timeout: 8000, interval: 250 });
+    expect(srv.keys.serving()).toBe(true);
     const jws = await srv.signer.sign({}, { sub: "x" });
     expect(jws.split(".")).toHaveLength(3);
     const jwks = (await srv.app.inject({ method: "GET", url: "/.well-known/jwks.json" })).json<{ keys: { kid: string; d?: string }[] }>();

@@ -14,6 +14,8 @@ const FILES: Record<string, { type: string; file: string }> = {
 export function registerAssets(app: FastifyInstance): void {
   const loaded = new Map<string, Buffer>();
   for (const [name, f] of Object.entries(FILES)) loaded.set(name, readFileSync(new URL(`./assets/${f.file}`, import.meta.url)));
+  // No icon: an answer with no content, so a browser's automatic request is not logged as an error on every page.
+  app.get("/favicon.ico", async (_req, reply) => reply.code(204).header("cache-control", "public, max-age=86400").send());
   app.get("/assets/:name", async (req, reply) => {
     const name = (req.params as { name: string }).name;
     const entry = Object.hasOwn(FILES, name) ? FILES[name] : undefined;

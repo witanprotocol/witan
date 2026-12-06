@@ -3,7 +3,7 @@
 // The human pages after the final review (BP-26 fix round 1, items U1 to U12): one anti-forgery token per browser, links on the home page, the step-up page by
 // factor kind, the setup key, the removal page, the notice text, the status lines and the plain times.
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Notice } from "../../src/accounts/notices.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { NO_WAIT, startFactorWorld, PASSWORD, type FactorWorld } from "../helpers/factors.js";
@@ -142,6 +142,21 @@ describe("the pages after the final review", () => {
     const page = await b.req("GET", FACTORS);
     expect(page.body).toContain("turned off after too many wrong codes");
     expect(page.body).toContain("Replace your authenticator app");
+  });
+
+  it("Q2: an unexpected failure on a human page answers with a human page and the same status; a JSON route keeps its JSON", async () => {
+    const { b } = await signedIn({ totp: true });
+    const spy = vi.spyOn(w.store, "openRecord").mockRejectedValueOnce(new Error("boom with a statement: select secret"));
+    const page = await b.req("GET", FACTORS);
+    spy.mockRestore();
+    expect(page.statusCode).toBe(500);
+    expect(page.headers["content-type"]).toContain("text/html");
+    expect(page.body).toContain("That did not work");
+    expect(page.body).not.toContain("boom");
+    expect(page.body).not.toContain('"error"');
+    expect(page.headers["content-security-policy"]).toContain("script-src 'self'");
+    const json = await b.json("/webauthn/options", { purpose: "nonsense" });
+    expect(json.headers["content-type"]).toContain("application/json");
   });
 
   it("U3: a status line is one of a fixed set of texts, picked by a key; an unknown key shows nothing, and the step-up cue names what is left", () => {

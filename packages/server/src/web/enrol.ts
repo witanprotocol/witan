@@ -147,7 +147,7 @@ ${bound && !recovery ? html`<h2>Recovery codes</h2>
 <form method="post" action="/account/recovery-codes"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Make a new set of recovery codes</button></form>
 <p class="muted">A new set ends the earlier one at once.</p>` : ""}
 ${recovery ? html`<form method="post" action="/recover/end"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Finish and sign out</button></form>` : html`<p><a href="/">Back</a></p>`}`;
-    return sendHtml(reply, opts.status ?? 200, page("Second factors", body, { registerScript: true }));
+    return sendHtml(reply, opts.status ?? 200, page(recovery ? "Recover your account" : "Second factors", body, { registerScript: true }));
   }
 
   humanRoute(app, { method: "GET", path: base, session: m.session }, async (req, reply) => {
