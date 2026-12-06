@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { grep, grepNear } from "../src/grep.js";
+import { grep, grepDirectory, grepNear } from "../src/grep.js";
 import { base32Encode } from "../src/totp.js";
 
 const SECRET = "CANARY-F1-BODY";
@@ -102,5 +102,42 @@ describe("tarMembers", () => {
     expect(m.map((x) => x.name)).toEqual(["base/1/100", "base/1/101.1"]);
     expect(m[0]?.data.toString()).toBe("alpha");
     expect(m[1]?.data.length).toBe(600);
+  });
+});
+
+describe("grepDirectory (the directory strings, TC-CRYPT-001)", () => {
+  const dir = (strings: string[]): { strings: string[]; plainPrefixes: string[] } => ({ strings, plainPrefixes: ["$argon2", "$scrypt$", "$2a$", "$2b$", "$2y$", "$pbkdf2"] });
+  const NAME = "blocklist-tester"; // 16 bytes: every encoding of grep applies
+
+  it("finds a long name planted in every encoding", () => {
+    for (const planted of [Buffer.from(NAME), Buffer.from(NAME, "utf16le"), Buffer.from(Buffer.from(NAME).toString("hex")), Buffer.from(Buffer.from(NAME).toString("base64")), Buffer.from(Buffer.from(NAME).toString("base64url"))]) {
+      expect(grepDirectory(Buffer.concat([Buffer.from("xx "), planted, Buffer.from(" yy")]), dir([NAME])), planted.toString("latin1").slice(0, 20)).not.toEqual([]);
+    }
+  });
+
+  it("finds a short name as a whole word in a text target and not inside another word", () => {
+    expect(grepDirectory(Buffer.from("INSERT INTO t VALUES ('bob', 1);"), dir(["bob"]))).toEqual(["bob as raw"]);
+    expect(grepDirectory(Buffer.from("bobbin and a-bob_x and abob"), dir(["bob"]))).toEqual([]);
+    expect(grepDirectory(Buffer.from("{bob}"), dir(["bob"]))).toEqual(["bob as raw"]);
+  });
+
+  it("finds a short name after its length header in a binary target and not at random", () => {
+    const header = Buffer.from([((3 + 1) << 1) | 1]);
+    const page = Buffer.concat([Buffer.alloc(100, 0xff), header, Buffer.from("bob"), Buffer.alloc(100, 0xff)]);
+    expect(grepDirectory(page, dir(["bob"]), { binary: true })).toEqual(["bob as raw"]);
+    expect(grepDirectory(Buffer.concat([Buffer.alloc(10, 0xff), Buffer.from("\x00bob\x00"), Buffer.alloc(10, 0xff)]), dir(["bob"]), { binary: true })).toEqual([]);
+    // the hex of a ciphertext that happens to hold the bytes of a short name is not a hit
+    expect(grepDirectory(Buffer.from(`\\x00ff${Buffer.from("bob").toString("hex")}00ff`), dir(["bob"]))).toEqual([]);
+  });
+
+  it("finds a short name in UTF-16", () => {
+    expect(grepDirectory(Buffer.concat([Buffer.from("zz"), Buffer.from("erin", "utf16le")]), dir(["erin"]))[0]).toContain("utf16le");
+  });
+
+  it("searches the hash prefixes as plain text only", () => {
+    expect(grepDirectory(Buffer.from("x $argon2id$v=19$m=65536 y"), dir([]))).toEqual(["$argon2 as raw"]);
+    expect(grepDirectory(Buffer.from("x $2b$12$abc y"), dir([]))).toEqual(["$2b$ as raw"]);
+    expect(grepDirectory(Buffer.from(Buffer.from("$argon2id$").toString("base64")), dir([]))).toEqual([]);
+    expect(grepDirectory(Buffer.from(Buffer.from("$argon2id$").toString("hex")), dir([]))).toEqual([]);
   });
 });

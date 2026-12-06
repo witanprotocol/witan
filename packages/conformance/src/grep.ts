@@ -116,3 +116,45 @@ export function grepNear(target: Buffer, a: string, b: string, window = 1024): b
     from = i + 1;
   }
 }
+
+/** Whether a byte is an ASCII letter, digit or underscore: a name with such a neighbour is part of a longer word. */
+const wordByte = (b: number | undefined): boolean => b !== undefined && ((b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a) || b === 0x5f);
+
+/**
+ * Grep for the directory strings (crypto cases, section 1; REQ-CRYPT-111, 124): `strings` are searched in every encoding of `grep`, and `plainPrefixes` (the
+ * hash format prefixes) as plain text only. A string of 8 bytes or more is searched with `grep` everywhere. A shorter one (`bob`, `erin`) would match by chance in
+ * binary data and in the hex of a ciphertext, so it is searched only as itself (UTF-8, and UTF-16 whose zero bytes make a chance match impossible) and only where a
+ * stored value can begin: in a text target (a logical dump, a log) it must not touch a letter, digit or underscore, and in a binary target (`binary`: the physical copy,
+ * whose pages hold a text value after its one-byte length header, `(length + 1) * 2 + 1`) it must follow that header. The limit is stated in the report of the run:
+ * a short name stored in another encoding is found by the longer strings of the same account (the key form of `Straße`, the password hash prefix) or not at all.
+ */
+export function grepDirectory(target: Buffer, dir: { strings: string[]; plainPrefixes: string[] }, o: { binary?: boolean } = {}): string[] {
+  const hits: string[] = [];
+  for (const s of dir.strings) {
+    const raw = Buffer.from(s, "utf8");
+    if (raw.length >= 8) {
+      hits.push(...grep(target, [s]));
+      continue;
+    }
+    for (const n of needles(s)) {
+      if (n.encoding === "utf16le" || n.encoding === "utf16be") {
+        if (target.includes(n.bytes)) hits.push(`${s} as ${n.encoding}`);
+      }
+    }
+    const header = ((raw.length + 1) << 1) | 1;
+    for (let from = 0; ; ) {
+      const i = target.indexOf(raw, from);
+      if (i < 0) break;
+      from = i + 1;
+      const before = i > 0 ? target[i - 1] : undefined;
+      const after = target[i + raw.length];
+      const found = o.binary === true ? before === header && !wordByte(after) : !wordByte(before) && !wordByte(after);
+      if (found) {
+        hits.push(`${s} as raw`);
+        break;
+      }
+    }
+  }
+  for (const p of dir.plainPrefixes) if (target.includes(Buffer.from(p, "utf8"))) hits.push(`${p} as raw`);
+  return hits;
+}

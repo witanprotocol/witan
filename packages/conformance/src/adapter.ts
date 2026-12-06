@@ -432,6 +432,13 @@ export interface ServerAdapter {
   copyAuditLogFromSecondDeployment(): Promise<void>;
   /** `pg_stat_activity.usename` of every session in the item store and the keyring database that the server holds (the harness's own `psql` sessions are left out). */
   storageSessions(): Promise<string[]>;
+  /**
+   * The person handle of an account, found by the seam through the real lookup path (key form, entry, record check): `GET /__test/users/:username/handle`, answer `{ "handle": "..." }`.
+   * The account names are sealed in 2c, so no SQL helper can join on a name any more. Cached by the name as typed; refused for a name that reaches no account.
+   */
+  handleOf(username: string): Promise<string>;
+  /** `POST /__test/users/:username/password` (plan Task 14): sets the password through the real `setPassword` path, with the length flag and a new epoch, and writes no audit record and no notice. */
+  setPassword(username: string, password: string): Promise<void>;
 }
 
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
@@ -485,10 +492,16 @@ export class HttpAdapter implements ServerAdapter {
     );
     this.accounts.diagnose = () => this.guardState();
     this.accounts.guardOf = async (user) => {
-      const lit = user.replace(/'/g, "''");
+      // The account names are sealed (REQ-CRYPT-111): the guard rows are keyed by the person handle, which the seam resolves through the real lookup path.
+      let handle: string;
+      try {
+        handle = await this.handleOf(user);
+      } catch {
+        return { waitUntil: null, lastStep: null };
+      }
       let out: string;
       try {
-        out = await this.sql("item", `select coalesce(extract(epoch from greatest(g.pw_wait_until, g.factor_wait_until, g.assertion_wait_until)) * 1000, 0)::bigint w, coalesce(g.totp_last_step, -1) s from account_guard g join persons p on p.person_handle = g.subject join users u on u.person_id = p.id where lower(u.username) = lower('${lit}')`);
+        out = await this.sql("item", `select coalesce(extract(epoch from greatest(g.pw_wait_until, g.factor_wait_until, g.assertion_wait_until)) * 1000, 0)::bigint w, coalesce(g.totp_last_step, -1) s from account_guard g where g.subject = '${handle.replace(/'/g, "''")}'`);
       } catch {
         return { waitUntil: null, lastStep: null };
       }
@@ -519,11 +532,27 @@ export class HttpAdapter implements ServerAdapter {
     return this.opts.hookToken ? { "x-witan-test-hook": this.opts.hookToken } : {};
   }
 
+  private readonly handles = new Map<string, string>();
+  async handleOf(username: string): Promise<string> {
+    const hit = this.handles.get(username);
+    if (hit !== undefined) return hit;
+    const res = await this.seam(`/__test/users/${encodeURIComponent(username)}/handle`, "GET", undefined, this.hookHeaders());
+    if (res.status !== 200) throw new Error(`no account reached by ${JSON.stringify(username)} (${String(res.status)})`);
+    const handle = ((await res.json()) as { handle: string }).handle;
+    this.handles.set(username, handle);
+    return handle;
+  }
+  async setPassword(username: string, password: string): Promise<void> {
+    await this.seamOk(`/__test/users/${encodeURIComponent(username)}/password`, "POST", { password });
+    this.passwords.set(username, password);
+  }
   async addUser(u: FixtureUser): Promise<void> {
     await this.seamOk("/__test/users", "POST", u);
     this.passwords.set(u.username, u.password);
+    this.handles.delete(u.username);
   }
   deleteUser(username: string): Promise<void> {
+    this.handles.delete(username);
     return this.seamOk(`/__test/users/${encodeURIComponent(username)}`, "DELETE");
   }
   disableUser(username: string): Promise<void> {
@@ -577,6 +606,7 @@ export class HttpAdapter implements ServerAdapter {
   }
 
   async seedDirectory(f: DirectoryFixture): Promise<void> {
+    this.handles.clear();
     for (const u of f.users) this.passwords.set(u.username, u.password);
     const res = await this.send("/__test/seed-directory", {
       method: "POST",
@@ -614,7 +644,7 @@ export class HttpAdapter implements ServerAdapter {
   /** The server's guard rows for the people last touched and the harness clock: diagnostic text for a refused sign-in. */
   async guardState(): Promise<string> {
     try {
-      const g = await this.sql("item", "select (select u.username from users u join persons p on p.id = u.person_id where p.person_handle = g.subject limit 1) who, factor_failures f, factor_wait_until fw, totp_disabled td, totp_last_step ls, pw_failures p, pw_wait_until pw, pw_disabled pd, now() n from account_guard g where factor_failures > 0 or pw_failures > 0 or totp_disabled or pw_disabled order by updated_at desc limit 4");
+      const g = await this.sql("item", "select g.subject who, factor_failures f, factor_wait_until fw, totp_disabled td, totp_last_step ls, pw_failures p, pw_wait_until pw, pw_disabled pd, now() n from account_guard g where factor_failures > 0 or pw_failures > 0 or totp_disabled or pw_disabled order by updated_at desc limit 4");
       const src = await this.sql("item", "select source, failures, wait_until from source_guard where failures > 0 order by window_started desc limit 3");
       return `guard rows (who, factor failures, factor wait until, totp disabled, last step, pw failures, pw wait until, pw disabled, now): ${g.replace(/\n/g, " ; ")}; source rows: ${src.replace(/\n/g, " ; ")}; harness clock ${this.serverNow().toISOString()}`;
     } catch (e) {
@@ -963,7 +993,7 @@ export class HttpAdapter implements ServerAdapter {
     // The seam has no route that removes a steward (a seam gap, reported to the server owner): the row is removed with the administrative credentials, as the
     // seam's own POST /__test/stewards inserts it. The server reads the steward list on every request, so nothing needs a restart.
     const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
-    await this.sql("item", `delete from scope_stewards where scope_id = ${lit(scopeId)} and person_id = (select p.id from users u join persons p on p.id = u.person_id where lower(u.username) = lower(${lit(username)}))`);
+    await this.sql("item", `delete from scope_stewards where scope_id = ${lit(scopeId)} and person_id = (select p.id from persons p where p.person_handle = ${lit(await this.handleOf(username))})`);
   }
   releaseHold(step: TransitionStep): Promise<void> {
     return this.json("/__test/faults/release", "POST", { step }, 204);

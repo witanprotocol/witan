@@ -285,6 +285,24 @@ export class AccountDriver {
     return { registration, status: r.status, text: r.text, userId: Buffer.from(options.user.id as string, "base64url") };
   }
 
+  // ---- the password page (REQ-SEC-081) -----------------------------------------------------------------------------
+
+  /**
+   * The page of REQ-SEC-081, `/account/password`: GET it (or use `page`), find its form by its action and its fields by name (`current...`, `new...`, and a repeat of
+   * the new password if the page has one), and send it as a browser would. `extra` pairs are appended as sent by hand (a field naming another account, TC-AUTH-048 (g)).
+   * `offered` is false when the page carries no such form (a refusal, or a session the page does not serve).
+   */
+  async changePassword(b: Browser, o: { current: string; next: string; page?: Pg; extra?: [string, string][]; headers?: Record<string, string> }): Promise<{ page: Pg; offered: boolean }> {
+    const page = o.page ?? (await b.get("/account/password"));
+    const form = page.forms().find((f) => /\/account\/password/.test(f.action || page.url.pathname) && f.fields.some(([n]) => /^new/i.test(n)));
+    if (!form) return { page, offered: false };
+    const nameOf = (re: RegExp, fallback: string): string => form.fields.find(([n]) => re.test(n))?.[0] ?? fallback;
+    const overrides: Record<string, string> = { [nameOf(/^current/i, "current_password")]: o.current, [nameOf(/^new/i, "new_password")]: o.next };
+    for (const [n] of form.fields) if (/^(confirm|repeat|again|new.*(confirm|repeat))/i.test(n)) overrides[n] = o.next;
+    const out = await b.submitForm(page, form, overrides, o.extra ?? [], undefined, o.headers ? { headers: o.headers } : {});
+    return { page: out, offered: true };
+  }
+
   // ---- step-up -----------------------------------------------------------------------------------------------------
 
   async stepUpTotp(b: Browser, user: string, o: { code?: string } = {}): Promise<Pg> {
