@@ -12,6 +12,8 @@ import { totpAt, base32Encode } from "../totp.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { otpauthUris, parseOtpauth } from "../totp.js";
 import { cspViolations, propose, shape, stateOf, stepUpAccepted, uniq, versionPage } from "./approval-support.js";
+import { auditReader } from "./audit-read.js";
+import { holdsOf } from "./dir-support.js";
 import { fixtureSanity } from "./leak.js";
 import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
@@ -463,6 +465,8 @@ export function accountSecurityCases(w: World): void {
       await a.addUser({ username: user, password: "short-pw-10", groups: [] });
       const first = (await acc.pageSession(user, {})).browser;
       await acc.enrolTotp(first, user);
+      // The first binding with the password alone starts the hold of REQ-SEC-080 item 5 (Hb): the clock is advanced past it, as the spec's setup of TC-AUTH-048 does.
+      await jump((holdsOf(await a.limits()).afterFirst) / 1000);
       // A password is changed only in a session started with a second factor: sign in again, with the code.
       const s = (await acc.pageSession(user, {})).browser;
       await acc.stepUpTotp(s, user);
@@ -477,8 +481,17 @@ export function accountSecurityCases(w: World): void {
       const again = (await acc.removalPage(s, await factorsPage(s))) as Pg;
       const form2 = again.forms().find((f) => /remove/.test(f.action));
       expect(form2, "the removal is still offered after the refusal (the factor stays)").toBeDefined();
+      const { mark, since } = auditReader(a);
+      const m = await mark();
       const long = await s.submitForm(again, form2 as NonNullable<typeof form2>, { [field]: "fifteen-chars-ok" });
       expect(long.status, `the 15-character password is accepted (${long.text.replace(/\s+/g, " ").slice(0, 200)})`).toBeLessThan(400);
+      const handle = await w.handle(user);
+      const recs = await since(m);
+      expect(recs.filter((r) => r.action === "account.password_change" && r.attrs["cause"] === "last_factor_removed" && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject")), "export holds one account.password_change record with cause last_factor_removed").toHaveLength(1);
+      expect(recs.filter((r) => r.action === "factor.remove" && r.refs.some(([t, id]) => t === "person" && id === handle)), "besides the factor.remove record").toHaveLength(1);
+      const signedAgain = await acc.signIn(user, { password: "fifteen-chars-ok" });
+      const notices = signedAgain.page.url.pathname === "/notices" ? signedAgain.page : await signedAgain.browser.get("/notices");
+      expect(notices.text, "erin receives the notice of the change at her next sign-in").toMatch(/password/i);
       expect(await acc.signedIn((await acc.signIn(user, { password: "fifteen-chars-ok", factor: "none" })).browser), "the new password signs her in").toBe(true);
     });
   });

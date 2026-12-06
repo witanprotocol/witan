@@ -9,7 +9,7 @@ import { notBuilt } from "./support.js";
 
 export function notBuiltCases(): void {
   describe("TC-AUTH-031 minimum password length and blocklist", () => {
-    notBuilt("TC-AUTH-031", "every path other than the setup CLI that sets a password (admin create, self change, reset), the blocklist (REQ-SEC-064), the second-factor requirement and the email local part (REQ-PRIN-023); TC-AUTH-031 (a) to (c) on the setup path run in oauth.ts");
+    notBuilt("TC-AUTH-031 other paths and clauses", "the paths admin create (admin page, slice 3), the new password of REQ-SEC-076 item 3 and any reset are run on TC-AUTH-048 (i), (j) and TC-AUTH-047 where built, and the admin reset is slice 3; the value V of the operator's local list needs a mounted list (plan Task 3A); the email local part (REQ-PRIN-023) needs an account with an email address, which the seam does not create; the outbound traffic sink is not part of the harness; (e) second run needs the admin reset (slice 3)");
   });
   describe("TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent", () => {
     notBuilt("TC-AUTH-032", "agent reset on registration change (REQ-PRIN-022)");

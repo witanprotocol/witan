@@ -11,7 +11,7 @@
 import { randomBytes } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { directoryStrings, keyForm } from "../fixture.js";
-import { grep, grepDirectory } from "../grep.js";
+import { binaryControl, grep, grepDirectory } from "../grep.js";
 import { uniq } from "./approval-support.js";
 import { dirSupport } from "./dir-support.js";
 import { getItem, randomId, search } from "./leak.js";
@@ -100,6 +100,7 @@ export function crypt034Cases(w: World): void {
       expect(grepDirectory(dumps.itemStore, dir), "the logical dump of the item store holds no account name").toEqual([]);
       expect(grepDirectory(dumps.keyring, dir), "the logical dump of the keyring holds no account name").toEqual([]);
       expect(grepDirectory(dumps.physical ?? Buffer.alloc(0), dir, { binary: true }), "a physical copy holds no account name").toEqual([]);
+      expect(binaryControl(dumps.physical ?? Buffer.alloc(0)), "control: a short class M text value is found in the same physical copy").not.toEqual([]);
       // Every unique index and constraint of the item store is listed; only the ID and handle columns the schema is allowed to make unique pass (a `name_digest`, `login` or
       // `display_name` column that is unique fails here, whatever it is called). Extend the allow-list only with a column that holds no name-derived value.
       const uniqueColumns = (

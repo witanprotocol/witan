@@ -185,3 +185,11 @@ export function grepDirectory(target: Buffer, dir: { strings: string[]; plainPre
   for (const p of dir.plainPrefixes) if (target.includes(Buffer.from(p, "utf8"))) hits.push(`${p} as raw`);
   return hits;
 }
+
+/**
+ * Positive control for the binary mode of `grepDirectory`: a short class M text value the stores hold (a status such as `active`, `pending` or `draft`) must be found in the
+ * same physical copy. If none is, the header model does not fit this cluster and every binary check of the run would pass silently. Returns the values found.
+ */
+export function binaryControl(physical: Buffer): string[] {
+  return ["active", "pending", "draft", "confirmed", "admin"].filter((v) => grepDirectory(physical, { strings: [v], plainPrefixes: [] }, { binary: true }).length > 0);
+}

@@ -11,7 +11,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { Limits } from "../adapter.js";
 import { nextSource } from "../accounts.js";
 import { shape, uniq } from "./approval-support.js";
+import { auditReader } from "./audit-read.js";
+import { dirSupport } from "./dir-support.js";
 import { fixtureSanity } from "./leak.js";
+import { grep } from "../grep.js";
 import type { World } from "./world.js";
 import { notBuilt } from "./support.js";
 
@@ -133,6 +136,47 @@ export function throttleCases(w: World): void {
         expect(shape(r.page, [typed]), `${label} answers like a wrong password`).toBe(shape(wrongPw.page, [a1]));
       for (const r of [wrongPw, unknown, during, disabled]) expect(await acc.signedIn(r.browser), "none creates a page session").toBe(false);
     });
+
+    for (const damage of ["one byte of her record changed", "her record row deleted"] as const) {
+      it(`TC-AUTH-030 (e) a record that fails to open (${damage}): the correct password gets the response for a wrong password, each attempt counts, L of them disable the account`, { timeout: 900_000 }, async () => {
+        // REQ-SEC-062 item 5 with the C4 ruling (REQ-CRYPT-111 item 5, REQ-CRYPT-128 item 4): never "unavailable", and the attempt is counted on the account.
+        const D = dirSupport(w);
+        const { mark, since } = auditReader(a);
+        const user = await account("the2");
+        const handle = await w.handle(user);
+        const wrongRef = await attempt(user, "not-the-password-0000", source());
+        const unknownRef = await attempt(user, "not-the-password-0000", source(), `nobody-${uniq("u")}`);
+        const alertCount = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
+        const alertsBefore = await alertCount();
+        const copy = await D.copyRow(handle);
+        await D.stopped();
+        try {
+          if (damage === "her record row deleted") await D.deleteRow(handle);
+          else await D.flipByte(handle);
+        } finally {
+          await D.started();
+        }
+        const m = await mark();
+        try {
+          for (let i = 0; i < lim.L; i++) {
+            const r = await attempt(user, pwOf(user), source());
+            expect(await acc.signedIn(r.browser), `attempt ${i + 1}: no page session`).toBe(false);
+            expect(shape(r.page, [user]), `attempt ${i + 1}: the response is the response for a wrong password, not "unavailable"`).toBe(shape(wrongRef.page, [user]));
+            expect(shape(r.page, [user]), `attempt ${i + 1}: and for an unknown account name`).toBe(shape(unknownRef.page, [user]));
+            await waitOut();
+          }
+          const disabled = (await since(m)).filter((x) => x.action === "account.password_disable" && x.refs.some(([t, id]) => t === "person" && id === handle));
+          expect(disabled, "after L such attempts password sign-in is disabled: one account.password_disable record (each attempt counted on her account)").toHaveLength(1);
+          expect((await alertCount()) - alertsBefore, "the integrity alert is raised").toBeGreaterThanOrEqual(1);
+          expect(grep(Buffer.from(await a.sql("item", "select row_to_json(r)::text from integrity_alerts r"), "utf8"), [user, handle]), "and is content-free").toEqual([]);
+        } finally {
+          await D.stopped();
+          await D.putBack(handle, copy);
+          await D.started();
+          await D.dropCopy(copy);
+        }
+      });
+    }
 
     it("TC-AUTH-030 (f) refused attempts do not count", async () => {
       // REQ-SEC-062 item 3
