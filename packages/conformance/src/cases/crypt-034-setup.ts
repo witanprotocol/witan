@@ -11,6 +11,7 @@ import { directoryStrings, keyForm } from "../fixture.js";
 import { binaryControl, grepDirectory } from "../grep.js";
 import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
+import { firstDifference } from "./dir-support.js";
 
 const FIRST = "Stra\u00dfe-ost";
 const OTHER = "STRASSE-OST";
@@ -39,7 +40,8 @@ export function crypt034SetupCases(a: ServerAdapter, w: World): void {
       expect(refusal, `${JSON.stringify(OTHER)} is refused with a client error status (a taken or invalid name), not by a seam that is down (${refusal})`).toMatch(/failed: (400|409|422)$/);
       expect(Number((await a.sql("item", "select count(*) from account_records")).trim()), "no record row was written").toBe(1);
       expect(await entries(), "the keyring gained no entry").toBe(1);
-      expect((await a.dumps()).itemStore.toString("latin1") === before, "a logical dump of the item store is unchanged").toBe(true);
+      const now = (await a.dumps()).itemStore.toString("latin1");
+      expect(now === before, `a logical dump of the item store is unchanged\n${firstDifference(before, now)}`).toBe(true);
       // Positive control on this store: the seam creates an account with a distinct name of 8 bytes or more, so the refusal above was about the name.
       const distinct = `distinct-${randomBytes(3).toString("hex")}`;
       await a.addUser({ username: distinct, password: "conformance-scratch-pw-2", groups: [] });

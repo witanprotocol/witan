@@ -112,7 +112,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         await a.setClock(new Date(a.serverNow().getTime() + (lim.longestWaitSeconds + 1) * 1000));
       }
       acc.waitsOut = true;
-      for (const n of [...FIXTURE_NAMES, LONG_NAME]) seed.handles[n] = await a.handleOf(n);
+      for (const n of [...FIXTURE_NAMES, LONG_NAME]) seed.handles[n] = (await a.sql("item", `select p.person_handle from users u join persons p on p.id = u.person_id where u.username = ${lit(n)}`)).trim(); // the earlier release has no handle route: its layout holds the name in the clear
       // The spec copies every person record row at the Setup; each is kept as an insert statement.
       for (const n of Object.keys(seed.handles)) seed.rows[n] = await insertOf(seed.handles[n] as string);
       seed.accounts = await count("item", "select count(*) from users");

@@ -74,6 +74,18 @@ export function withoutTable(dump: Buffer, ...tables: string[]): Buffer {
   return Buffer.from(out.join("\n"), "latin1");
 }
 
+/** The first few lines in which two dumps differ (each cut to 160 characters), for a failure message: "unchanged" fails with what changed. */
+export function firstDifference(x: string, y: string): string {
+  const a = x.split("\n");
+  const b = y.split("\n");
+  const out: string[] = [];
+  const bs = new Set(b);
+  const as = new Set(a);
+  for (const l of a) if (!bs.has(l) && out.length < 6) out.push(`- ${l.slice(0, 160)}`);
+  for (const l of b) if (!as.has(l) && out.length < 12) out.push(`+ ${l.slice(0, 160)}`);
+  return out.join("\n");
+}
+
 export function dirSupport(w: World) {
   const a = w.adapter;
   const acc = a.accounts;

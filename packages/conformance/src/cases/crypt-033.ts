@@ -268,7 +268,8 @@ export function crypt033Cases(w: World): void {
         const copies = [before];
         try {
           await removePasskey("carol");
-          expect((await acc.stepUpPasskey((await acc.pageSession("carol")).browser, "carol", { ignoreAllowCredentials: true })).refused, "control: the removed passkey no longer steps up").toBe(true);
+          const removedStep = await acc.stepUpPasskey((await acc.pageSession("carol")).browser, "carol", { ignoreAllowCredentials: true });
+          expect(removedStep.refused, `control: the removed passkey no longer steps up (${removedStep.status}: ${removedStep.text.slice(0, 300)})`).toBe(true);
           const session = await D.fresh("carol");
           await D.stopped();
           const current = await D.copyRow(carol);

@@ -10,7 +10,7 @@ import { directoryStrings } from "../fixture.js";
 import type { Browser } from "../pages.js";
 import { confirmOnPage, propose, stateOf, stepUpAccepted, versionPage } from "./approval-support.js";
 import { dirSupport } from "./dir-support.js";
-import { canaryBody, expectNxEq, type World } from "./world.js";
+import { canaryBody, expectNxEq, resultIds, type World } from "./world.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
 
@@ -79,7 +79,9 @@ export function dirLeakCases(w: World): void {
       const bobGet = await getItem(w, "bob", "claude", w.id("F1"));
       expectNxEq(bobGet, random, `${label}: bob gets NX-EQ(F1)`);
       const bobSearch = await search(w, "bob", "claude", "CANARY-F1-BODY");
-      expect(bobSearch.text, `${label}: bob's search shows no canary of F1`).not.toContain("CANARY-F1-");
+      // The result echoes the query, which holds the canary words: what proves F1 is hidden is its id and its body, not those words.
+      expect(resultIds(bobSearch), `${label}: bob's search does not find F1`).not.toContain(w.id("F1"));
+      expect(bobSearch.text, `${label}: and shows no title of F1`).not.toContain("CANARY-F1-TITLE");
       bodies.push(bobGet.text, bobSearch.text);
       // carol confirms a version alice proposed to S-fin.
       const p = await propose(w, "alice", "S-fin");

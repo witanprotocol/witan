@@ -318,13 +318,16 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       await psql("witan", `create database ${name}`);
       try {
         const a = "a".repeat(14);
+        // 15 ASCII characters that no list holds: "aaaaaaaaaaaaaaa" is an entry of the shipped blocklist (REQ-SEC-064).
+        const fifteen = `q${randomBytes(7).toString("hex")}`;
+        expect(fifteen.length, "control: 15 ASCII characters").toBe(15);
         const b = `${"a".repeat(12)}\u00e9\u{1F600}`;
         expect([...b].length, "control: (b) is 14 code points").toBe(14);
         expect(b.length, "control: (b) is 15 UTF-16 code units").toBe(15);
         expect(await setup(a), "(a) 14 ASCII characters").not.toBe(0);
         expect(await setup(b), "(b) 14 code points").not.toBe(0);
         expect(await psql(name, "select count(*) from users"), "no account was created by a refused password").toBe("0");
-        expect(await setup("a".repeat(15)), "(c) 15 ASCII characters").toBe(0);
+        expect(await setup(fifteen), "(c) 15 ASCII characters").toBe(0);
         expect(await psql(name, "select count(*) from users"), "the accepted password created the first admin").toBe("1");
       } finally {
         await psql("witan", `drop database if exists ${name} with (force)`);

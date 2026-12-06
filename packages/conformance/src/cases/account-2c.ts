@@ -208,7 +208,7 @@ export function account2cCases(w: World): void {
       const m = await mark();
       for (let i = 0; i < lim.N; i++) await change(b, `wrong-${i}-${uniq("c")}`, LONG_PASSWORD("x"));
       const during = await acc.signIn(user, { password: p0, headers: via(nextSource()) });
-      expect(during.askedForCode, "P0 with a correct code from another source is refused until the wait has passed: no code is asked for").toBe(false);
+      expect(during.askedForCode, `P0 with a correct code from another source is refused until the wait has passed: no code is asked for. ${await a.guardState()}`).toBe(false);
       expect(await acc.signedIn(during.browser)).toBe(false);
       D.expectSameResponse(during.page, await D.unknownName(user), "the response equals the response for a wrong password");
       await change(b, p0, LONG_PASSWORD("two"));
@@ -244,7 +244,7 @@ export function account2cCases(w: World): void {
       const { user, handle, p0 } = await erin();
       const rec = await acc.signIn(user, { password: p0, factor: "recovery" });
       const r = a.serverNow();
-      await acc.enrolTotp(rec.browser, user);
+      await acc.enrolTotp(rec.browser, user, { base: "/recover" });
       await acc.settle(user);
       const m = await mark();
       const refused = await change(await session(user, p0), p0, LONG_PASSWORD("one"));
@@ -258,7 +258,7 @@ export function account2cCases(w: World): void {
     it("TC-AUTH-048 (e) further run: a passkey bound before the recovery authorises the change before r + H", { timeout: 900_000 }, async () => {
       const { user, handle, p0 } = await erin("e48p", { passkey: true });
       const rec = await acc.signIn(user, { password: p0, factor: "recovery" });
-      await acc.enrolTotp(rec.browser, user);
+      await acc.enrolTotp(rec.browser, user, { base: "/recover" });
       await acc.settle(user);
       const viaPasskey = await acc.signInPasskey(user, {}, { password: p0 });
       expect(viaPasskey.refused, "she signs in with P0 and her passkey").toBe(false);
@@ -294,7 +294,7 @@ export function account2cCases(w: World): void {
       const factors = await viaPasskey.browser.get("/account/factors");
       const regenerate = await viaPasskey.browser.submit(factors, { action: /recovery/ });
       expect(regenerate.status, "a new set of recovery codes is requested").toBeLessThan(400);
-      expect(acc.absorbRecoverySet(user, regenerate), "the page shows a new set of codes").toBe(true);
+      expect(acc.absorbRecoverySet(user, regenerate), `the page shows a new set of codes (${regenerate.status}: ${regenerate.text.replace(/\s+/g, " ").slice(0, 400)})`).toBe(true);
       expect((acc.holder(user).recoveryCodes ?? []).join(",") !== before, "a different set is issued at once (the hold does not touch the freshness window)").toBe(true);
       await D.jump(H.afterFirst);
       const p1 = LONG_PASSWORD("three");
@@ -386,7 +386,9 @@ export function account2cCases(w: World): void {
       expect(asBearer.status, "the change sent with an access token on the page action is refused").toBeGreaterThanOrEqual(400);
       const listed = await w.callWith(tokens.access_token, "brain_list_scopes");
       expect(listed.text, "no tool result of the session contains a URL that changes a password").not.toContain("/account/password");
-      expect((await w.callWith(tokens.access_token, "change_password", { current: p0, new: p1 })).isError, "the change sent on the MCP endpoint is refused").toBe(true);
+      const mcp = await w.callWith(tokens.access_token, "change_password", { current: p0, new: p1 });
+      // An unknown tool is a protocol error, not a tool result: refused is an error result, a failed request or an error object.
+      expect(mcp.isError || mcp.http >= 400 || /"error"/.test(mcp.text), `the change sent on the MCP endpoint is refused (${mcp.http}: ${mcp.text.slice(0, 200)})`).toBe(true);
       expect(await signsIn(user, p0), "P0 still signs her in after every attempt").toBe(true);
     });
     it.skip("TC-AUTH-048 (a) device tokens and (h) device token", () => undefined);
@@ -523,7 +525,7 @@ export function account2cCases(w: World): void {
         const m = await mark();
         const out = await change(await session(name, a0), a0, next);
         expect(await changeRecords(m, handle), `${label}: refused, nothing changed`).toHaveLength(0);
-        expect(out.page.text, `${label}: with the ${kind} reason`).toMatch(reasons[kind]);
+        expect(out.page.text, `${label}: with the ${kind} reason (${out.offered ? "offered" : "not offered"}: ${out.page.text.replace(/\s+/g, " ").slice(0, 400)})`).toMatch(reasons[kind]);
         if (kind === "list") expect(out.page.text, `${label}: a reason distinct from the length refusal`).not.toMatch(/at least \d+ (characters|code points)/i);
         expect(await signsIn(name, a0), `${label}: the previous password still works`).toBe(true);
       }
@@ -671,7 +673,7 @@ export function account2cCases(w: World): void {
         D.expectSameResponse(redirected, unknown, "carol's name with frank's password answers like an unknown name");
         const own = await acc.signIn("carol", { password: D.pwOf("carol"), factor: "none" });
         expect(await acc.signedIn(own.browser), "carol's own password reaches frank's record, whose name differs: no session").toBe(false);
-        D.expectSameResponse(own.page, unknown, "and the response is the one for an unknown name");
+        D.expectSameResponse(own.page, unknown, `and the response is the one for an unknown name (carol has ${await D.entryCount()} entries in all; the page: ${own.page.text.replace(/\s+/g, " ").slice(0, 300)})`);
         expect((await alerts()) - entryAlerts, "the integrity alert is raised for carol's entry").toBeGreaterThanOrEqual(1);
         expect(grep(Buffer.from(await alertRows(), "utf8"), ["carol", await w.handle("carol"), await w.handle("frank")]), "the alert is content-free").toEqual([]);
       } finally {
@@ -701,14 +703,14 @@ export function account2cCases(w: World): void {
       for (const r of results) expect(r.forms().some((f) => f.fields.some(([n]) => /new/i.test(n))), "no password is asked for").toBe(false);
       await D.jump(60_000);
       const remaining = (await acc.signIn(user, { password: p0 })).askedForCode || !(await acc.signInPasskey(user, {}, { password: p0 })).refused;
-      expect(remaining, "at least one factor stays bound").toBe(true);
+      expect(remaining, `at least one factor stays bound (the two answers: ${results.map((r) => `${r.status} ${r.text.replace(/\s+/g, " ").slice(0, 160)}`).join(" | ")})`).toBe(true);
     });
 
     it("TC-AUTH-047 (b), (c1) binding stays allowed in a recovery session and replaces the old factor; the removal giving a new password is refused before r + H and accepted after", { timeout: 1_200_000 }, async () => {
       const { user, handle, p0 } = await erin("e47b");
       const oldSecret = (acc.holder(user).totp as NonNullable<ReturnType<typeof acc.holder>["totp"]>).secret;
       const rec = await acc.signIn(user, { password: p0, factor: "recovery" });
-      const enrolled = await acc.enrolTotp(rec.browser, user);
+      const enrolled = await acc.enrolTotp(rec.browser, user, { base: "/recover" });
       expect(enrolled.confirmPage.status, "the binding succeeds without a step-up").toBeLessThan(400);
       expect(enrolled.confirmPage.forms().some((f) => f.fields.some(([n]) => /password/i.test(n))), "and asks for no password").toBe(false);
       await acc.settle(user);
@@ -743,7 +745,7 @@ export function account2cCases(w: World): void {
       await a.setPassword(user, c0);
       await D.jump(Math.max(H.afterFirst, H.afterRecovery));
       const rec = await acc.signIn(user, { password: c0, factor: "recovery" });
-      await acc.enrolTotp(rec.browser, user);
+      await acc.enrolTotp(rec.browser, user, { base: "/recover" });
       await acc.settle(user);
       const b = await session(user, c0);
       expect(stepUpAccepted(await acc.stepUpTotp(b, user)), "she steps up with the new factor").toBe(true);
@@ -784,7 +786,7 @@ export function account2cCases(w: World): void {
       const { user, p0 } = await erin("e47e", { passkey: true });
       const p1 = LONG_PASSWORD("p1");
       const rec = await acc.signIn(user, { password: p0, factor: "recovery" });
-      await acc.enrolTotp(rec.browser, user);
+      await acc.enrolTotp(rec.browser, user, { base: "/recover" });
       await acc.settle(user);
       const viaPasskey = await acc.signInPasskey(user, {}, { password: p0 });
       expect(viaPasskey.refused, "she signs in with P0 and her passkey").toBe(false);

@@ -10,9 +10,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { directoryStrings, keyForm } from "../fixture.js";
-import { binaryControl, grep, grepDirectory } from "../grep.js";
+import { binaryControl, grep, grepDirectory, tarMembers } from "../grep.js";
 import { uniq } from "./approval-support.js";
-import { dirSupport, membershipRows, withoutTable } from "./dir-support.js";
+import { dirSupport, firstDifference, membershipRows, withoutTable } from "./dir-support.js";
 import { getItem, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNxEq, type World } from "./world.js";
@@ -66,7 +66,7 @@ export function crypt034Cases(w: World): void {
         const after = await state();
         expect(after.accounts, "no record row was written").toBe(before.accounts);
         expect(after.entries, "the keyring gained no entry").toBe(before.entries);
-        expect(after.item === before.item, "a logical dump of the item store is unchanged").toBe(true);
+        expect(after.item === before.item, `a logical dump of the item store is unchanged\n${firstDifference(before.item, after.item)}`).toBe(true);
       }
     });
 
@@ -87,7 +87,7 @@ export function crypt034Cases(w: World): void {
       const after = await state();
       expect(after.accounts, "no record row was written").toBe(before.accounts);
       expect(after.entries, "the keyring gained no entry").toBe(before.entries);
-      expect(after.item === before.item, "a logical dump of the item store is unchanged").toBe(true);
+      expect(after.item === before.item, `a logical dump of the item store is unchanged\n${firstDifference(before.item, after.item)}`).toBe(true);
       expect(await tryCreate(`erin.o_ne-1@x${sfx}`), "a name of ASCII letters, digits and . - _ @ is accepted").toBe(true);
     });
 
@@ -98,7 +98,10 @@ export function crypt034Cases(w: World): void {
       const dir = directoryStrings(names, ["G-fin", "G-sales"]);
       expect(grepDirectory(dumps.itemStore, dir), "the logical dump of the item store holds no account name").toEqual([]);
       expect(grepDirectory(dumps.keyring, dir), "the logical dump of the keyring holds no account name").toEqual([]);
-      expect(grepDirectory(dumps.physical ?? Buffer.alloc(0), dir, { binary: true }), "a physical copy holds no account name").toEqual([]);
+      const physicalHits = grepDirectory(dumps.physical ?? Buffer.alloc(0), dir, { binary: true });
+      // Where it is: the members of the copy (files of the cluster) whose own bytes hold the value.
+      const where = physicalHits.length === 0 ? "" : tarMembers(dumps.physical ?? Buffer.alloc(0)).filter((m) => grepDirectory(m.data, dir, { binary: true, headerOnly: false }).length > 0).map((m) => `${m.name} (${m.data.length} bytes)`).slice(0, 8).join("; ");
+      expect(physicalHits, `a physical copy holds no account name (found in: ${where})`).toEqual([]);
       expect(binaryControl(dumps.physical ?? Buffer.alloc(0)), "control: a short class M text value is found in the same physical copy").not.toEqual([]);
       // No unique or primary key column of the item store (nor of the keyring) holds a value derived from a name WITHOUT a key: for every text or bytea column in a unique index,
       // each value is compared with the key form of every account the run created, its lower case and its raw bytes, and with the SHA-256, SHA-1 and MD5 of them (raw bytes and

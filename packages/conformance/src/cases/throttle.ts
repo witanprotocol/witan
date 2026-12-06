@@ -166,7 +166,7 @@ export function throttleCases(w: World): void {
             await waitOut();
           }
           const disabled = (await since(m)).filter((x) => x.action === "account.password_disable" && x.refs.some(([t, id]) => t === "person" && id === handle));
-          expect(disabled, "after L such attempts password sign-in is disabled: one account.password_disable record (each attempt counted on her account)").toHaveLength(1);
+          expect(disabled, `after L such attempts password sign-in is disabled: one account.password_disable record (each attempt counted on her account); the records of the run: ${(await since(m)).map((x) => x.action).join(", ")}; ${await a.guardState()}`).toHaveLength(1);
           expect((await alertCount()) - alertsBefore, "the integrity alert is raised").toBeGreaterThanOrEqual(1);
           expect(grep(Buffer.from(await a.sql("item", "select row_to_json(r)::text from integrity_alerts r"), "utf8"), [user, handle]), "and is content-free").toEqual([]);
         } finally {
