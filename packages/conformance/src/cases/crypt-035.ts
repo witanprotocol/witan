@@ -44,8 +44,8 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
     const d = await a.dumps();
     return { item: d.itemStore.toString("latin1"), keyring: d.keyring.toString("latin1") };
   };
-  /** The dumps without the data rows of the audit records, the integrity alerts and the keyring's chain floor: the one alert of a refused upgrade may append to them. */
-  const withoutAudit = (s: string): string => withoutTable(Buffer.from(s, "latin1"), "audit_records", "integrity_alerts", "audit_chain_floor").toString("latin1");
+  /** The dumps without the data rows of the audit records, the integrity alerts and the keyring's chain floor and key log: the one alert of a refused upgrade may append to them, and every start logs the unwrap of its keys (a start-up entry, not a change of the upgrade). */
+  const withoutAudit = (s: string): string => withoutTable(Buffer.from(s, "latin1"), "audit_records", "integrity_alerts", "audit_chain_floor", "key_log").toString("latin1");
   const started = async (label: string, o: { fault?: string } = {}): Promise<{ output: string }> => {
     const r = await a.startWith(o);
     expect(r.listening, `${label}: the server starts and serves (${r.output.slice(-400)})`).toBe(true);
@@ -158,7 +158,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       // Factors: carol and frank keep their TOTP factor (a sign-in without a code does not issue a session and asks for one); every other account signs in with no code asked.
       for (const user of ["carol", "frank"]) {
         const half = await acc.signIn(user, { factor: "none" });
-        expect(half.askedForCode, `${user}: the sign-in with the password alone asks for the code (the factor was kept)`).toBe(true);
+        expect(half.askedForCode, `${user}: the sign-in with the password alone asks for the code (the factor was kept; ${half.page.status}: ${half.page.text.replace(/\s+/g, " ").slice(0, 200)})`).toBe(true);
         expect(await acc.signedIn(half.browser), `${user}: the password alone does not sign her in`).toBe(false);
         expect(await acc.signedIn((await acc.signIn(user)).browser), `${user} signs in by name with the same password and her code`).toBe(true);
       }
@@ -209,7 +209,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
     });
 
     it("TC-CRYPT-035 (d) collision: two names with one key form stop the upgrade, naming two handles and no name; after a rename by handle it completes and both sign in", { timeout: 1_200_000 }, async () => {
-      for (const [first, second] of [["josé", "josé"], ["Straße", "strasse"]] as const) {
+      for (const [first, second] of [["jos\u00e9", "jose\u0301"], ["Stra\u00dfe", "strasse"]] as const) {
         await a.resetTo("seeded");
         const e = await a.startEarlier();
         expect(e.listening, "the earlier release serves").toBe(true);

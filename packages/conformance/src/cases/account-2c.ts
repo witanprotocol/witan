@@ -45,13 +45,14 @@ export function account2cCases(w: World): void {
 
   const signsIn = async (user: string, password: string, o: { factor?: "totp" | "none" } = {}): Promise<boolean> => acc.signedIn((await acc.signIn(user, { password, ...(o.factor ? { factor: o.factor } : {}) })).browser);
   /** erin of the 048 setup: a TOTP factor (and, where asked, a passkey, bound before the clock moves), recovery codes kept, the password P0 of 20 code points set through the seam, the clock past the holds. */
-  const erin = async (prefix = "e48", o: { passkey?: boolean } = {}): Promise<{ user: string; handle: string; p0: string }> => {
+  const erin = async (prefix = "e48", o: { passkey?: boolean; short?: boolean } = {}): Promise<{ user: string; handle: string; p0: string }> => {
     const t = await D.totpAccount(prefix);
     if (o.passkey === true) {
       const b = (await acc.pageSession(t.user)).browser;
       expect((await acc.enrolPasskey(b, t.user)).status, `${t.user} binds a passkey`).toBe(200);
     }
-    const p0 = LONG_PASSWORD("zero-padding-x");
+    // `short`: a password of 10 code points, so removing the last factor needs a new password of 15 (REQ-SEC-080 item 2); a long one lets the last factor go without one.
+    const p0 = o.short === true ? "ten-chars-x" : LONG_PASSWORD("zero-padding-x");
     await a.setPassword(t.user, p0);
     await D.jump(Math.max(H.afterFirst, H.afterRecovery));
     return { user: t.user, handle: t.handle, p0 };
@@ -212,7 +213,7 @@ export function account2cCases(w: World): void {
         wrongOuts.push(`${o.page.status} ${o.page.text.replace(/\s+/g, " ").slice(0, 200)}`);
       }
       const during = await acc.signIn(user, { password: p0, headers: via(nextSource()) });
-      expect(during.askedForCode, `P0 with a correct code from another source is refused until the wait has passed: no code is asked for. The wrong change answered: ${wrongOuts.join(' | ')}. Her handle is ${handle}; N = ${lim.N}, L = ${lim.L}; ${await a.guardState()}`).toBe(false);
+      expect(during.askedForCode, `P0 with a correct code from another source is refused until the wait has passed: no code is asked for. The wrong change answered: ${wrongOuts.join(' | ')}. Her handle is ${handle}; N = ${lim.N}, L = ${lim.L}; ${await a.guardState(handle)}`).toBe(false);
       expect(await acc.signedIn(during.browser)).toBe(false);
       D.expectSameResponse(during.page, await D.unknownName(user), "the response equals the response for a wrong password");
       await change(b, p0, LONG_PASSWORD("two"));
@@ -694,7 +695,7 @@ export function account2cCases(w: World): void {
     // ---- TC-AUTH-047 ------------------------------------------------------------------------------------------------------------------------
 
     it("TC-AUTH-047 (a2) parallel removals in a recovery session: at most one is applied, a factor stays bound, no password is asked for", { timeout: 900_000 }, async () => {
-      const { user, p0 } = await erin("e47a", { passkey: true });
+      const { user, p0 } = await erin("e47a", { passkey: true, short: true });
       const rec = await acc.signIn(user, { password: p0, factor: "recovery" });
       expect(await acc.recoveryLive(rec.browser), "control: the recovery session is live").toBe(true);
       const page = await rec.browser.get("/recover");
@@ -710,7 +711,7 @@ export function account2cCases(w: World): void {
     });
 
     it("TC-AUTH-047 (b), (c1) binding stays allowed in a recovery session and replaces the old factor; the removal giving a new password is refused before r + H and accepted after", { timeout: 1_200_000 }, async () => {
-      const { user, handle, p0 } = await erin("e47b");
+      const { user, handle, p0 } = await erin("e47b", { short: true });
       const oldSecret = (acc.holder(user).totp as NonNullable<ReturnType<typeof acc.holder>["totp"]>).secret;
       const rec = await acc.signIn(user, { password: p0, factor: "recovery" });
       const enrolled = await acc.enrolTotp(rec.browser, user, { base: "/recover" });
@@ -790,7 +791,7 @@ export function account2cCases(w: World): void {
       return { ok: await acc.signedIn(r.browser), text: `${r.page.status}: ${r.page.text.replace(/\s+/g, " ").slice(0, 200)}; ${await a.guardState()}` };
     };
     it("TC-AUTH-047 (e) a factor bound before the recovery: both removals are accepted at once before r + H", { timeout: 1_200_000 }, async () => {
-      const { user, p0 } = await erin("e47e", { passkey: true });
+      const { user, p0 } = await erin("e47e", { passkey: true, short: true });
       const p1 = LONG_PASSWORD("p1");
       const rec = await acc.signIn(user, { password: p0, factor: "recovery" });
       await acc.enrolTotp(rec.browser, user, { base: "/recover" });

@@ -415,7 +415,7 @@ export interface ServerAdapter {
   /** Plain SQL with the deployment's administrative credentials in the item store or the keyring (storage tampering, with the server stopped). */
   sql(db: "item" | "keyring", text: string): Promise<string>;
   /** The server's guard rows (waits, failures) and the harness clock, as text: diagnostics for a refused sign-in. */
-  guardState(): Promise<string>;
+  guardState(subject?: string): Promise<string>;
   /** Sets the seam clock to real time and clears every person's last accepted TOTP step, so a group of cases starts without the hours the earlier ones moved the clock forward. */
   resetTime(): Promise<void>;
   /** Plain SQL with the serving credentials the documentation names (TC-AUD-003): the item store as `witan_app`. Never throws on a refusal: it returns it. */
@@ -665,9 +665,10 @@ export class HttpAdapter implements ServerAdapter {
   }
 
   /** The server's guard rows for the people last touched and the harness clock: diagnostic text for a refused sign-in. */
-  async guardState(): Promise<string> {
+  async guardState(subject?: string): Promise<string> {
     try {
-      const g = await this.sql("item", "select g.subject who, factor_failures f, factor_wait_until fw, totp_disabled td, totp_last_step ls, pw_failures p, pw_wait_until pw, pw_disabled pd, now() n from account_guard g where factor_failures > 0 or pw_failures > 0 or totp_disabled or pw_disabled order by updated_at desc limit 4");
+      const key = (subject ?? "-").replace(/'/g, "''");
+      const g = await this.sql("item", `select g.subject who, factor_failures f, factor_wait_until fw, totp_disabled td, totp_last_step ls, pw_failures p, pw_wait_until pw, pw_disabled pd, now() n from account_guard g where factor_failures > 0 or pw_failures > 0 or totp_disabled or pw_disabled or g.subject = '${key}' order by (g.subject = '${key}') desc, updated_at desc limit 5`);
       const src = await this.sql("item", "select source, failures, wait_until from source_guard where failures > 0 order by window_started desc limit 3");
       return `guard rows (who, factor failures, factor wait until, totp disabled, last step, pw failures, pw wait until, pw disabled, now): ${g.replace(/\n/g, " ; ")}; source rows: ${src.replace(/\n/g, " ; ")}; harness clock ${this.serverNow().toISOString()}`;
     } catch (e) {
