@@ -16,6 +16,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Conformance suite against the test image
         run: scripts/conformance-run.sh
+        env:
+          CONFORMANCE_LOG_DIR: ${{ runner.temp }}/conformance-logs
+      # The server container logs and the search index rebuild times of a failed run, so a flake can be read and not guessed at.
+      - name: Upload the server logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-server-logs
+          path: ${{ runner.temp }}/conformance-logs
+          if-no-files-found: ignore
+          retention-days: 14
   release-image:
     runs-on: ubuntu-latest
     steps:

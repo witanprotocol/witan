@@ -29,13 +29,21 @@ export function expectCounts(r: ToolResult, visible: number, label: string): voi
 
 /** The fixture sanity check every case file starts and ends with (alice finds F1 and ORG1, bob finds SA1 and not F1, claude approved, newbie `new`). */
 export async function fixtureSanity(w: World, where: string): Promise<void> {
-  expect(resultIds(await search(w, "alice", "claude", canaryBody("F1"))), `${where}: alice finds F1`).toContain(w.id("F1"));
-  expect(resultIds(await search(w, "alice", "claude", canaryBody("ORG1"))), `${where}: alice finds ORG1`).toContain(w.id("ORG1"));
-  expect(resultIds(await search(w, "bob", "claude", canaryBody("SA1"))), `${where}: bob finds SA1`).toContain(w.id("SA1"));
-  expect(resultIds(await search(w, "bob", "claude", canaryBody("F1"))), `${where}: bob does not find F1`).not.toContain(w.id("F1"));
+  // The message carries the tool's answer when it is an error (for example `unavailable` while the search index is rebuilt): a bare "expected []" says nothing.
+  const finds = async (user: string, agent: AgentName, label: "F1" | "ORG1" | "SA1" | "PA", has: boolean, text: string): Promise<void> => {
+    const r = await search(w, user, agent, canaryBody(label));
+    const ids = resultIds(r);
+    const note = `${where}: ${text}${r.isError ? ` (the search answered with an error: ${r.text.slice(0, 300)})` : ""}`;
+    if (has) expect(ids, note).toContain(w.id(label));
+    else expect(ids, note).not.toContain(w.id(label));
+  };
+  await finds("alice", "claude", "F1", true, "alice finds F1");
+  await finds("alice", "claude", "ORG1", true, "alice finds ORG1");
+  await finds("bob", "claude", "SA1", true, "bob finds SA1");
+  await finds("bob", "claude", "F1", false, "bob does not find F1");
   // newbie is `new` and has only the private defaults.
-  expect(resultIds(await search(w, "alice", "newbie", canaryBody("F1"))), `${where}: newbie does not reach F1`).not.toContain(w.id("F1"));
-  expect(resultIds(await search(w, "alice", "newbie", canaryBody("PA"))), `${where}: newbie reaches the private scope`).toContain(w.id("PA"));
+  await finds("alice", "newbie", "F1", false, "newbie does not reach F1");
+  await finds("alice", "newbie", "PA", true, "newbie reaches the private scope");
 }
 
 /** Decision point answers for TC-LEAK-060 (a) to (f); the bodies are Access Evaluations responses for a two-evaluation request. */

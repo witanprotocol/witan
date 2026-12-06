@@ -21,6 +21,7 @@
 //   POST /notices/:id/dismiss
 //   POST /webauthn/options, /webauthn/verify   JSON, purposes signin, stepup, register; the anti-CSRF token in a header
 // Everything else is found by reading the page: forms by their action, fields by their names, buttons by their label.
+import { harnessFetch } from "./net.js";
 import { decodeEntities, hiddenFields, metaContent, parseForms, parseLinks, visibleText, type Form, type Link } from "./forms.js";
 
 export const CONTRACT = {
@@ -175,7 +176,7 @@ export class Browser {
   private async once(method: string, url: URL, init: { body?: string; headers?: Record<string, string> }): Promise<Response> {
     this.requested.push(url.pathname + url.search);
     const cookie = this.jar.header();
-    const res = await fetch(url, {
+    const res = await harnessFetch(url, {
       method,
       redirect: "manual",
       headers: { ...this.extraHeaders, ...(cookie ? { cookie } : {}), ...init.headers },
