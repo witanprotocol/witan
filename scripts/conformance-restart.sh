@@ -145,6 +145,7 @@ if [ "${WITAN_RESTART_TARGET:-}" = d9 ]; then
       -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" -e WITAN_ENV=test \
       -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
       -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
+      -e WITAN_TRUSTED_PROXIES="${WITAN_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,127.0.0.0/8}" \
       "${keyarg[@]}" "${faultarg[@]}" "$1" node dist/test-seam/main.js >/dev/null
   }
   pgready9() { for _ in $(seq 1 60); do docker exec "$PG" pg_isready -h 127.0.0.1 -U witan -d postgres >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
