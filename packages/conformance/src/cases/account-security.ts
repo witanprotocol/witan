@@ -489,6 +489,7 @@ export function accountSecurityCases(w: World): void {
       const recs = await since(m);
       expect(recs.filter((r) => r.action === "account.password_change" && r.attrs["cause"] === "last_factor_removed" && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject")), "export holds one account.password_change record with cause last_factor_removed").toHaveLength(1);
       expect(recs.filter((r) => r.action === "factor.remove" && r.refs.some(([t, id]) => t === "person" && id === handle)), "besides the factor.remove record").toHaveLength(1);
+      expect(Number((await a.sql("item", `select count(*) from notices where person_handle = '${handle.replace(/'/g, "''")}' and subject_handle = '${handle.replace(/'/g, "''")}' and kind = 'password_changed' and dismissed_at is null`)).trim()), "one unread notice of kind password_changed is stored for her").toBe(1);
       const signedAgain = await acc.signIn(user, { password: "fifteen-chars-ok" });
       const notices = signedAgain.page.url.pathname === "/notices" ? signedAgain.page : await signedAgain.browser.get("/notices");
       // With no unread notice the server sends the browser on to the home page, so the page read must be /notices itself, and its text must say a password was changed.

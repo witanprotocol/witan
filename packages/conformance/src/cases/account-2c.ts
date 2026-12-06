@@ -105,6 +105,11 @@ export function account2cCases(w: World): void {
   };
   const PASSWORD_NOTICE = /password[^.]*\b(changed|set)\b|\b(changed|set)\b[^.]*password/i;
   const FACTOR_NOTICE = /A second factor was added to your account/i;
+  /** One unread notice row of the kind `password_changed` for the person, about her own account (owner SQL, so the check does not rest on the wording). */
+  const passwordNoticeRow = async (handle: string): Promise<void> => {
+    const n = Number((await a.sql("item", `select count(*) from notices where person_handle = ${lit(handle)} and subject_handle = ${lit(handle)} and kind = 'password_changed' and dismissed_at is null`)).trim());
+    expect(n, "one unread notice of kind password_changed is stored for her").toBe(1);
+  };
   const unreadNotice = async (handle: string): Promise<string> => (await a.sql("item", `select id from notices where person_handle = ${lit(handle)} and dismissed_at is null order by created_at desc limit 1`)).trim();
   /** dave's request to dismiss another person's notice, with dave's own anti-CSRF token: refused, and the notice is still unread. */
   const daveCannotDismiss = async (handle: string, label: string): Promise<void> => {
@@ -157,6 +162,7 @@ export function account2cCases(w: World): void {
       const refreshed = await a.tokenRequest({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: DEFAULT_CLIENT.clientId });
       expect(refreshed.status, "her refresh token is refused").toBeGreaterThanOrEqual(400);
       await D.expectLikeWrongPassword("P0 with a later code", user, { password: p0 });
+      await passwordNoticeRow(handle);
       await daveCannotDismiss(handle, "(a)");
       const next = await signInReadingNotices(user, p1, PASSWORD_NOTICE);
       expect(await acc.signedIn(next.browser), "P1 with a later code signs her in").toBe(true);
@@ -320,7 +326,16 @@ export function account2cCases(w: World): void {
       const victim = await erin("e48v");
       // The references of the victim's factors, read from her own factors page: a request that names one of them must change nothing of hers either.
       const factorsPage = await (await session(victim.user, victim.p0)).get("/account/factors");
-      const factorRefs = [...new Set(factorsPage.forms().map((f) => f.action).join(" ").match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? [])];
+      const factorRefs = [
+        ...new Set(
+          factorsPage
+            .links()
+            .map((l) => /\/account\/factors\/([^/?#]+)\/remove/.exec(l.href)?.[1])
+            .filter((x): x is string => x !== undefined)
+            .map((x) => decodeURIComponent(x)),
+        ),
+      ];
+      expect(factorRefs.length, "control: the victim's factor references are read from the removal links of her factors page").toBeGreaterThan(0);
       const names = ["person", "person_handle", "handle", "account", "username", "user", "name", "factor", "factor_id", "subject"];
       const values = [victim.handle, victim.user, ...factorRefs];
       const naming: [string, string][] = names.flatMap((n) => values.map((v) => [n, v] as [string, string]));
@@ -332,7 +347,8 @@ export function account2cCases(w: World): void {
       const daveNew = LONG_PASSWORD("dave-new");
       try {
         const dave = await acc.pageSession("dave");
-        await change(dave.browser, D.pwOf("dave"), daveNew, naming);
+        const daveOut = await change(dave.browser, D.pwOf("dave"), daveNew, naming);
+        expect(daveOut.offered, "the password page offers dave the change, so the request with the naming fields reached the form").toBe(true);
         expect(await signsIn(victim.user, victim.p0), "dave's session with his own password and fields naming erin does not change erin's password or factors").toBe(true);
       } finally {
         await a.setPassword("dave", D.pwOf("dave"));

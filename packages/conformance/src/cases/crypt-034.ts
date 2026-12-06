@@ -123,7 +123,7 @@ export function crypt034Cases(w: World): void {
         const columns = (
           await a.sql(
             db,
-            "select distinct c.relname || ' ' || at.attname || ' ' || format_type(at.atttypid, at.atttypmod) from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace join pg_attribute at on at.attrelid = c.oid and at.attnum = any(i.indkey::int2[]) where n.nspname = 'public' and (i.indisunique or i.indisprimary) and at.attnum > 0 and (format_type(at.atttypid, at.atttypmod) in ('text', 'bytea') or format_type(at.atttypid, at.atttypmod) like 'character varying%')",
+            "select distinct c.relname || ' ' || at.attname || ' ' || format_type(at.atttypid, at.atttypmod) from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace join pg_attribute at on at.attrelid = c.oid and at.attnum = any(i.indkey::int2[]) join pg_type ty on ty.oid = at.atttypid where n.nspname = 'public' and (i.indisunique or i.indisprimary) and at.attnum > 0 and (ty.typcategory = 'S' or ty.typname = 'bytea')",
           )
         )
           .trim()
@@ -132,7 +132,7 @@ export function crypt034Cases(w: World): void {
         expect(columns.length, `control: the ${label} has unique text or bytea columns to read`).toBeGreaterThan(0);
         for (const col of columns) {
           const [table, column, type] = col.split(" ") as [string, string, string];
-          const expr = type === "bytea" ? `encode("${column}", 'hex')` : `encode(convert_to("${column}", 'UTF8'), 'hex')`;
+          const expr = type === "bytea" ? `encode("${column}", 'hex')` : `encode(convert_to("${column}"::text, 'UTF8'), 'hex')`;
           const values = (await a.sql(db, `select ${expr} from "${table}" where "${column}" is not null`)).trim().split("\n").filter((x) => x !== "");
           const bad = values.filter((v) => candidates.has(v.toLowerCase()));
           expect(bad.length, `${db} ${table}.${column} (unique): no value equals the key form of a run account or its SHA-256, SHA-1 or MD5 (raw or hex)`).toBe(0);
@@ -275,6 +275,6 @@ export function crypt034Cases(w: World): void {
       );
       await reads("after the names are put back", false);
     });
-        notBuilt("TC-CRYPT-007 group runs display", "a moved name shown as unknown wherever it is shown (the admin page) needs the admin page (slice 3); the alert is read from the integrity alert table above");
+    notBuilt("TC-CRYPT-007 group runs display", "a moved name shown as unknown wherever it is shown (the admin page) needs the admin page (slice 3); the alert is read from the integrity alert table above");
   });
 }

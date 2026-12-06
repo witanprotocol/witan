@@ -41,14 +41,35 @@ export async function membershipRows(a: World["adapter"]): Promise<string> {
   return (await a.sql("item", `select group_id || ':' || ${column} from ${table} order by 1`)).trim();
 }
 
-/** A logical dump without the data rows of the named tables (their COPY blocks, for which a line filter on the table name is no use: the rows do not carry it). */
+/**
+ * A logical dump without the data rows of the named tables, and without the `setval` lines of their sequences (an identity counter moves with every row). The harness's dumps
+ * are taken with `--inserts`, so a row is an `INSERT INTO public.<table> ...;` statement (possibly over several lines, up to the line that ends in `);`); a `COPY` block
+ * (a dump taken without `--inserts`) is dropped too.
+ */
 export function withoutTable(dump: Buffer, ...tables: string[]): Buffer {
   const out: string[] = [];
-  let skipping = false;
+  let copy = false;
+  let insert = false;
+  const named = (re: (t: string) => RegExp, line: string): boolean => tables.some((t) => re(t).test(line));
   for (const line of dump.toString("latin1").split("\n")) {
-    if (!skipping && tables.some((t) => new RegExp(`^COPY public\\.${t} `).test(line))) skipping = true;
-    else if (skipping && line === "\\.") skipping = false;
-    else if (!skipping) out.push(line);
+    if (copy) {
+      if (line === "\\.") copy = false;
+      continue;
+    }
+    if (insert) {
+      if (/\);$/.test(line)) insert = false;
+      continue;
+    }
+    if (named((t) => new RegExp(`^COPY public\\.${t} `), line)) {
+      copy = true;
+      continue;
+    }
+    if (named((t) => new RegExp(`^INSERT INTO public\\.${t} `), line)) {
+      insert = !/\);$/.test(line);
+      continue;
+    }
+    if (named((t) => new RegExp(`^SELECT pg_catalog\\.setval\\('public\\.${t}_[a-z_]*seq'`), line)) continue;
+    out.push(line);
   }
   return Buffer.from(out.join("\n"), "latin1");
 }

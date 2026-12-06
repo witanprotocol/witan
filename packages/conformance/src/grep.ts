@@ -169,7 +169,7 @@ function foundAsValue(target: Buffer, bytes: Buffer, binary: boolean, headerOnly
  * reporter prints with the case, once per case and set of strings (spec section 1: the report of each case that uses Grep states them).
  */
 export function grepDirectory(target: Buffer, dir: { strings: string[]; plainPrefixes: string[] }, o: { binary?: boolean; headerOnly?: boolean } = {}): string[] {
-  stateLimits(dir, o.binary === true);
+  if (o.headerOnly !== true) stateLimits(dir, o.binary === true);
   const hits: string[] = [];
   for (const s of dir.strings) {
     if (Buffer.byteLength(s, "utf8") >= 8) {
