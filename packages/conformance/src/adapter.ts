@@ -123,9 +123,10 @@ export type Tamper =
 
 /**
  * The step names of a transition and of the sweep at which a test can inject a failure or hold the work (plan Task 1 and Task 16, TC-CRYPT-032).
- * `after_factor_verified` is the hold of Tasks 6 and 7 between a verification and its session or window.
+ * `after_factor_verified` is the hold of Tasks 6 and 7 between a verification and its session or window. `after_commit_before_floor` (slice 2c, plan Task 14) is the point
+ * after the commit of a change to a person record and before the record generation floor is raised (TC-CRYPT-033 (g)).
  */
-export type TransitionStep = "after_new_wrap" | "after_state_commit" | "before_old_wrap_removal" | "sweep_after_read" | "after_factor_verified";
+export type TransitionStep = "after_new_wrap" | "after_state_commit" | "before_old_wrap_removal" | "sweep_after_read" | "after_factor_verified" | "after_commit_before_floor";
 export interface TransitionFault {
   step: TransitionStep;
   /** `error`: throw once at the step; `exit`: kill the process at the step; `hold`: wait at the step until `releaseHold(step)`. Each fires once. */
@@ -410,7 +411,7 @@ export interface ServerAdapter {
   /** Sets the seam clock to real time and clears every person's last accepted TOTP step, so a group of cases starts without the hours the earlier ones moved the clock forward. */
   resetTime(): Promise<void>;
   /** Plain SQL with the serving credentials the documentation names (TC-AUD-003): the item store as `witan_app`. Never throws on a refusal: it returns it. */
-  sqlAsServing(text: string): Promise<{ ok: boolean; output: string }>;
+  sqlAsServing(text: string, db?: "item" | "keyring"): Promise<{ ok: boolean; output: string }>;
   /** Stops the server container, or starts it again (recreated, waited for), or kills it and starts it again. */
   stopServer(): Promise<void>;
   startServer(): Promise<RestartResult>;
@@ -1105,9 +1106,9 @@ export class HttpAdapter implements ServerAdapter {
     if (r.code !== 0) throw new Error(`sql failed: ${r.stderr.trim()}`);
     return r.stdout;
   }
-  async sqlAsServing(text: string): Promise<{ ok: boolean; output: string }> {
+  async sqlAsServing(text: string, db: "item" | "keyring" = "item"): Promise<{ ok: boolean; output: string }> {
     const password = process.env["WITAN_APP_DB_PASSWORD"] ?? "conformance-app-password";
-    const r = await this.exec("docker", ["exec", "-e", `PGPASSWORD=${password}`, this.container("WITAN_CONFORMANCE_DB_CONTAINER"), "psql", "-h", "127.0.0.1", "-U", "witan_app", "-d", "witan", "-v", "ON_ERROR_STOP=1", "-At", "-c", text]);
+    const r = await this.exec("docker", ["exec", "-e", `PGPASSWORD=${password}`, this.container("WITAN_CONFORMANCE_DB_CONTAINER"), "psql", "-h", "127.0.0.1", "-U", "witan_app", "-d", db === "item" ? "witan" : "witan_keyring", "-v", "ON_ERROR_STOP=1", "-At", "-c", text]);
     return { ok: r.code === 0, output: `${r.stdout}${r.stderr}` };
   }
   async stopServer(): Promise<void> {
