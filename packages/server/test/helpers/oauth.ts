@@ -45,7 +45,7 @@ export async function setupOAuth(
   const directory = directoryOverride ? directoryOverride(org.directory()) : org.directory();
   const signer = await memorySigner();
   const tokens = createTokenService({ cfg: db.cfg, pool: db.pool, clock, signer });
-  const app = buildApp({ cfg: db.cfg, pool: db.pool, directory, sessions, clock, tokens, ...(cimd ? { cimd } : {}) });
+  const app = buildApp({ cfg: db.cfg, pool: db.pool, directory, sessions, clock, tokens, unthrottledSignin: true, ...(cimd ? { cimd } : {}) });
   await createSignInAccount(db, { name: "ana", password: PASSWORD, isAdmin: true });
   await registerClient(db.pool, { clientId: CLIENT_ID, name: "Test Client", redirectUris: [REDIRECT_URI] });
   return { app, clock, sessions, directory, tokens, signer };

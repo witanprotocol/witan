@@ -26,6 +26,21 @@ export function sealScopeName(keys: KeyService, scopeId: string, name: string): 
 }
 
 /**
+ * The organisation's name for the password rules (REQ-SEC-064: a context word of every new password), or null when none was set at setup (the default
+ * `Organisation` is not a name). A name that does not open counts as none: the rule is a convenience of the blocklist, never a reason to refuse a sign-in.
+ */
+export async function readOrgName(keys: KeyService, db: Db): Promise<string | null> {
+  const { rows } = await db.query<{ id: string; sealed_name: Buffer | null }>("select id, sealed_name from scopes where kind = 'org' limit 1");
+  const row = rows[0];
+  if (!row || row.sealed_name === null) return null;
+  try {
+    return (await openScopeNames(keys, db, [row.id])).get(row.id) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Opens the names of the given scopes: org and group scopes only (a private scope's name is the fixed `Private`, built by the caller).
  * Callers pass only the scope references REQ-ITEM-013 lets this caller see. A name that fails to open is left out of the map, and the
  * caller treats that as an integrity failure of the version (REQ-AUTHZ-043).

@@ -40,6 +40,8 @@ export interface EnrolDeps {
   clock: Clock;
   /** How long a factor bound after a recovery is held (REQ-SEC-077 item 4). Production: 24 hours; only a test configuration, declared by the server, shortens it. */
   holdMs?: number;
+  /** The organisation name, a context word of every new password (REQ-SEC-064); null when none was set. Absent: no organisation name is known. */
+  orgName?: () => Promise<string | null>;
 }
 
 export type Why =
@@ -310,6 +312,7 @@ export function latestPasswordHoldEnd(record: PersonRecord, now: Date): Date | u
  */
 export async function removeFactor(d: EnrolDeps, session: PageSession, input: RemoveInput): Promise<Outcome<{ removed: "totp" | "passkey"; passwordChanged: boolean }>> {
   const handle = session.handle;
+  const orgName = (await d.orgName?.()) ?? null;
   return run(d, session, async (record, tx, now) => {
     // A binding session sets no password and removes nothing (REQ-SEC-063): the password change of a removal is refused with it.
     if (isBinding(session)) throw new Refused("session_gone");
@@ -344,7 +347,7 @@ export async function removeFactor(d: EnrolDeps, session: PageSession, input: Re
       if (!live.passwordUnheld) throw new Refused("password_held", latestPasswordHoldEnd(record, now));
       if (!input.newPassword) throw new Refused("password_needed");
       // Item 5 of REQ-SEC-063 and REQ-SEC-064: the account will have no factor after this, so the long rule applies, and the name is the opened record's.
-      const verdict = newPasswordAcceptable(input.newPassword.value, { hasFactor: false, accountName: record.name, orgName: null });
+      const verdict = newPasswordAcceptable(input.newPassword.value, { hasFactor: false, accountName: record.name, orgName });
       if (!verdict.ok) throw new Refused(verdict.reason === "too_short" ? "password_short" : "password_blocklisted");
     }
     if (kind === "totp") {

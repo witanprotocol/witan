@@ -145,7 +145,8 @@ describe("key refresh", () => {
     await ks.tick();
     clock.advanceMinutes(10);
     expect(ks.serving()).toBe(true);
-    expect(await events()).toEqual(["created:setup", "unwrap:cli", "unwrap:startup", "unwrap:periodic"]);
+    // Setup now unlocks the keys itself, with the org ID it is about to commit (Task 3A), so the log holds a startup unwrap for that and one for the server.
+    expect(await events()).toEqual(["created:setup", "unwrap:cli", "unwrap:startup", "unwrap:startup", "unwrap:periodic"]);
   });
 
   it("a server started before setup picks the key up after setup, and two later refreshes check the KCV with the bound org ID", async () => {

@@ -185,6 +185,11 @@ export interface SigninDeps {
   throttle?: { guard: Guard; keysServing: () => boolean; isTrusted: (addr: string) => boolean };
   /** A line shown above the form. Only the test build sets it, to say that it is a test build. */
   notice?: string;
+  /**
+   * Lets the form sign in with no throttle, no sealed record and no epoch check. Only a test that builds the app without a key service or an audit log passes it
+   * (the OAuth and MCP flow tests, which are not about sign-in); `bootstrap.ts` never does, and without it a server with no throttle answers 503 (fail closed).
+   */
+  unthrottled?: true;
   /** Bounds the password checks (item 7). */
   hashGate?: Gate;
   /** The operator log: a fixed phrase and a failure class. */
@@ -241,6 +246,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const failed = () => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, FAILED, notice)));
     let handle: PersonHandle | null;
     if (!throttle) {
+      if (!deps.unthrottled) return sendHtml(reply, 503, unavailablePage());
       handle = username && password ? await directory.authenticate(username, password) : null;
     } else {
       // The key service is checked first, before any name is looked up: while it is not serving every request gets the one page (Cass PI3).
@@ -344,7 +350,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       handle = account.handle;
     }
     if (!handle) return failed();
-    // issue-after-password: exempt. Only a server built without the throttle (no key service, no sealed record) reaches here; the production server never does.
+    // issue-after-password: exempt. Reached only through `unthrottled`, which `bootstrap.ts` never sets (the OAuth and MCP flow tests, which are not about sign-in).
     const session = await sessions.createPageSession(handle, {});
     // An admin or a steward with no active second factor is asked to add one at every sign-in, and may skip it (REQ-SEC-017 item 3).
     const prompt = accounts && deps.isPrivileged && (await deps.isPrivileged(handle));

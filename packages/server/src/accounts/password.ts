@@ -51,8 +51,8 @@ async function gate(tx: Parameters<typeof requireGate>[0], session: PageSession,
 }
 
 /** The new password's rules for the record as it is: 15 code points unless a factor is bound, then 8; the blocklist and the context words. Throws `Refused`. */
-function acceptable(record: PersonRecord, next: string): void {
-  const verdict = newPasswordAcceptable(next, { hasFactor: hasFactors(record), accountName: record.name, orgName: null });
+function acceptable(record: PersonRecord, next: string, orgName: string | null): void {
+  const verdict = newPasswordAcceptable(next, { hasFactor: hasFactors(record), accountName: record.name, orgName });
   if (!verdict.ok) throw new Refused(verdict.reason === "too_short" ? "password_short" : "password_blocklisted");
 }
 
@@ -62,6 +62,7 @@ export async function changePassword(d: PasswordDeps, session: PageSession, inpu
   const opened = await d.enrol.store.openRecord(handle);
   if (opened.kind !== "ok") return { kind: "unavailable" };
   const before = opened.record;
+  const orgName = (await d.enrol.orgName?.()) ?? null;
   const release = d.slot ? await d.slot(input.source) : () => undefined;
   if (!release) return { kind: "refused", why: "password_wait" };
   let nextHash: string;
@@ -70,7 +71,7 @@ export async function changePassword(d: PasswordDeps, session: PageSession, inpu
     // 1. Everything that needs no password.
     try {
       await gate(d.pool, session, before, d.enrol.clock.now());
-      acceptable(before, input.next);
+      acceptable(before, input.next, orgName);
     } catch (e) {
       if (e instanceof Refused) return { kind: "refused", why: e.why, ...(e.until ? { until: e.until } : {}) };
       throw e;
@@ -89,7 +90,7 @@ export async function changePassword(d: PasswordDeps, session: PageSession, inpu
   return run<void>(d.enrol, session, async (record, tx, now) => {
     await gate(tx, session, record, now);
     if (record.passwordEpoch !== epoch) throw new Refused("password_stale");
-    acceptable(record, input.next);
+    acceptable(record, input.next, orgName);
     setPassword(record, nextHash, codePoints(input.next) >= 15);
     // A sign-in attempt that a password made correct before this change ends with it (defence in depth beside the epoch check).
     await tx.query("update signin_attempts set used_at = $2 where person_handle = $1 and used_at is null", [handle, now]);

@@ -13,6 +13,7 @@ import { PASSWORD_REQUESTS } from "../../src/web/enrol.js";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { BASE_THROTTLE, NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld, type Browser } from "../helpers/factors.js";
 import { setTestPassword } from "../helpers/accounts.js";
+import { ensureOrgScope, setOrgScopeName } from "../../src/items/store.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const PAGE = "/account/password";
@@ -242,6 +243,44 @@ describe("changing your own password (REQ-SEC-081)", () => {
       expect((await change(b, "not the password", "short")).statusCode).toBe(400);
       expect(w.realVerified.length).toBe(realBefore);
       expect(Number((await w.guardRow(a.h))?.["pw_failures"] ?? 0)).toBe(0);
+    });
+  });
+
+  describe("the organisation name is a context word of every new password (REQ-SEC-064)", () => {
+    const ORG = "Zebrafish Holdings";
+    beforeAll(async () => {
+      const orgId = w.k.keys.currentOrgId;
+      await ensureOrgScope(pool(), orgId);
+      await setOrgScopeName(pool(), w.k.keys, orgId, ORG);
+    });
+
+    it("the change page refuses the organisation name (in any case) as the new password, and accepts another", async () => {
+      const a = await account();
+      const b = await signedIn(a);
+      const realBefore = w.realVerified.length;
+      for (const typed of [ORG, ORG.toUpperCase()]) {
+        const res = await change(b, a.password, typed);
+        expect(res.statusCode).toBe(400);
+        expect(res.body).toContain("too common");
+      }
+      expect(w.realVerified.length).toBe(realBefore); // refused before the current password is checked
+      expect((await rec(a.h)).passwordHash).toBe(`h:${a.password}`);
+      expect((await change(b, a.password, NEW)).statusCode).toBe(303);
+    });
+
+    it("the removal of the last factor, paired with a new password, refuses the organisation name too", async () => {
+      const a = await account({ password: "short pw" });
+      const s = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordUnheld: true });
+      const b = w.browser();
+      b.jar.set("__Host-witan_session", s.cookie);
+      await b.req("GET", "/account/factors");
+      const refused = await b.req("POST", "/account/factors/totp/remove", { new_password: ORG });
+      expect(refused.statusCode).toBe(400);
+      expect(refused.body).toContain("too common");
+      expect((await rec(a.h)).totp).not.toBeNull();
+      expect((await rec(a.h)).passwordHash).toBe("h:short pw");
+      expect((await b.req("POST", "/account/factors/totp/remove", { new_password: NEW })).statusCode).toBe(303);
+      expect((await rec(a.h)).passwordHash).toBe(`h:${NEW}`);
     });
   });
 
