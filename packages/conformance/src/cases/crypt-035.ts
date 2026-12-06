@@ -171,7 +171,8 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         expect(await acc.signedIn(r.browser), `${user} signs in by name with the same password`).toBe(true);
       }
       expect(await acc.signedIn((await acc.signIn(LONG_NAME, { factor: "none" })).browser), `${LONG_NAME} signs in`).toBe(true);
-      expect(await acc.signedIn((await acc.signIn(SETUP_ADMIN, { password: SETUP_PASSWORD, factor: "none" })).browser), "the setup admin signs in").toBe(true);
+      const adminIn = await acc.signIn(SETUP_ADMIN, { password: SETUP_PASSWORD, factor: "none" });
+      expect(await acc.signedIn(adminIn.browser), `the setup admin signs in (${adminIn.page.status} ${adminIn.page.url.pathname}: ${adminIn.page.text.replace(/\s+/g, " ").slice(0, 250)}; asked for a code: ${String(adminIn.askedForCode)}; ${await a.guardState()})`).toBe(true);
       expect(await acc.signedIn((await acc.signIn("erin", { factor: "none" })).browser), "the disabled account still cannot sign in").toBe(false);
       expect(await acc.signedIn((await acc.signIn("hana", { factor: "none" })).browser), "the account whose password sign-in the cap disabled still cannot").toBe(false);
       const logs = await a.logs(logMark);

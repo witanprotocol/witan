@@ -228,7 +228,7 @@ export function account2cCases(w: World): void {
         await wait();
       }
       const recs = (await since(m)).filter((r) => r.action === "account.password_disable" && r.refs.some(([t, id]) => t === "person" && id === handle));
-      expect(recs, "after L consecutive failures password sign-in is disabled with one account.password_disable record").toHaveLength(1);
+      expect(recs, `after L consecutive failures password sign-in is disabled with one account.password_disable record (the records of the run: ${(await since(m)).map((r) => r.action).join(", ")}; ${await a.guardState(handle)})`).toHaveLength(1);
       expect(await signsIn(user, p0), "P0 with a code is refused before the re-enable").toBe(false);
       const r = await a.operator("reenable", ["--user", user]);
       expect(r.code, `the operator re-enables it: ${r.stderr.slice(0, 160)}`).toBe(0);
