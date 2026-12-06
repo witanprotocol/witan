@@ -156,9 +156,12 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       expect(await mapping(), "the mappings of scopes to groups are unchanged").toBe(seed.mapping);
       expect(await membershipRows(a), "the membership rows (group ID and person ID) are unchanged").toBe(seed.members);
       // Factors: carol and frank keep their TOTP factor (a sign-in without a code does not issue a session and asks for one); every other account signs in with no code asked.
+      const probe: string[] = [];
+      for (const user of FIXTURE_NAMES.filter((n) => !["erin", "carol", "frank"].includes(n)).slice(0, 4)) probe.push(`${user}: ${String(await acc.signedIn((await acc.signIn(user, { factor: "none" })).browser))}`);
+      const guard = await a.guardState();
       for (const user of ["carol", "frank"]) {
         const half = await acc.signIn(user, { factor: "none" });
-        expect(half.askedForCode, `${user}: the sign-in with the password alone asks for the code (the factor was kept; ${half.page.status}: ${half.page.text.replace(/\s+/g, " ").slice(0, 200)})`).toBe(true);
+        expect(half.askedForCode, `${user}: the sign-in with the password alone asks for the code (the factor was kept; others without a factor: ${probe.join(", ")}; ${guard}; ${half.page.status}: ${half.page.text.replace(/\s+/g, " ").slice(0, 200)})`).toBe(true);
         expect(await acc.signedIn(half.browser), `${user}: the password alone does not sign her in`).toBe(false);
         expect(await acc.signedIn((await acc.signIn(user)).browser), `${user} signs in by name with the same password and her code`).toBe(true);
       }
@@ -228,7 +231,8 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         const logs = await a.logs(logMark);
         noLeak("(d)", `${r.output}\n${logs.server}\n${logs.database}`, [first, second]);
         const after = await state();
-        expect(after.item === before.item && after.keyring === before.keyring, "a logical dump of the item store and the keyring is unchanged").toBe(true);
+        const noLog = (x: string): string => withoutTable(Buffer.from(x, "latin1"), "key_log").toString("latin1"); // every start logs the unwrap of its keys: a start-up entry, not a write of the refused upgrade
+        expect(after.item === before.item && noLog(after.keyring) === noLog(before.keyring), `a logical dump of the item store and the keyring is unchanged\n${firstDifference(before.item, after.item)}\n${firstDifference(noLog(before.keyring), noLog(after.keyring))}`).toBe(true);
         expect(await upgradeCount(), "export holds no deployment.upgrade record").toBe(0);
         await a.startEarlier();
         // Keyed by person handle, as the operators' guide says (a name is sealed once the upgrade has run, and not before it only by habit).

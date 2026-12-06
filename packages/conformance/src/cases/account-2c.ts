@@ -212,8 +212,9 @@ export function account2cCases(w: World): void {
         const o = await change(b, `wrong-${i}-${uniq("c")}`, LONG_PASSWORD("x"));
         wrongOuts.push(`${o.page.status} ${o.page.text.replace(/\s+/g, " ").slice(0, 200)}`);
       }
+      const afterWrong = await a.guardState(handle);
       const during = await acc.signIn(user, { password: p0, headers: via(nextSource()) });
-      expect(during.askedForCode, `P0 with a correct code from another source is refused until the wait has passed: no code is asked for. The wrong change answered: ${wrongOuts.join(' | ')}. Her handle is ${handle}; N = ${lim.N}, L = ${lim.L}; ${await a.guardState(handle)}`).toBe(false);
+      expect(during.askedForCode, `P0 with a correct code from another source is refused until the wait has passed: no code is asked for. Right after the wrong change: ${afterWrong}. The wrong change answered: ${wrongOuts.join(' | ')}. Her handle is ${handle}; N = ${lim.N}, L = ${lim.L}; ${await a.guardState(handle)}`).toBe(false);
       expect(await acc.signedIn(during.browser)).toBe(false);
       D.expectSameResponse(during.page, await D.unknownName(user), "the response equals the response for a wrong password");
       await change(b, p0, LONG_PASSWORD("two"));
