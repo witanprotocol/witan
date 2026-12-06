@@ -48,3 +48,9 @@ SOFTWARE.
 - Turns text into word pieces for the embedding model.
 - Source: the npm package `@huggingface/tokenizers` at version 0.2.0, licence field `Apache-2.0`.
 - Licence: Apache License, Version 2.0. The full text, copied unchanged from the package, is in `deploy/third-party/tokenizers/LICENSE`. The package ships no NOTICE file.
+
+## Unicode Character Database: CaseFolding.txt (Unicode 17.0.0)
+
+- Used at build time only: `scripts/gen-casefold.mjs` turns `scripts/data/CaseFolding.txt` (statuses C and F) into `packages/server/src/accounts/casefold-table.ts`, the full case folding of the account name key form (REQ-PRIN-027). The file is checked in unchanged, with its SHA-256 pinned in the script (`ff8d8fef...c4183`). It is not copied into the container image; the generated table is part of the server source.
+- Copyright (c) 1991-2025 Unicode, Inc. Source: <https://www.unicode.org/Public/17.0.0/ucd/CaseFolding.txt>.
+- Licence: the Unicode License v3 (<https://www.unicode.org/license.txt>), a permissive licence for Unicode data files. The file header names the terms of use. Otto confirms the licence text kept with this notice before the slice merges.

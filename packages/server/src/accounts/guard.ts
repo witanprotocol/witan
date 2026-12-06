@@ -36,6 +36,7 @@ import type { PasskeyEntry, PersonRecord } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
 import { advanceStep, matchTotp } from "./totp.js";
 import type { ChallengeOwner, ChallengePurpose, Verdict } from "./webauthn.js";
+import { keyForm } from "./name.js";
 import { ipv6Prefix } from "./source.js";
 import { DEFAULT_UNKNOWN_ROW_CAP, waitAfter, type ThrottleConfig } from "./waits.js";
 
@@ -105,16 +106,13 @@ export const CAP_RETRY_AFTER_MS = 60_000;
 
 type Reserved = Reservation | { ok: false; staleCap: { id: string } };
 
-/** The name as the built-in lookup normalises it (the directory compares `lower()`). */
-export const normaliseName = (name: string): string => name.normalize("NFC").trim().toLowerCase();
-
 export class Guard {
   constructor(private readonly d: GuardDeps) {}
 
   /** A real account's subject is its person handle; a name that matches no account is keyed by an HMAC under the lookup key, never by the name. */
   subjectFor(name: string, handle: PersonHandle | null): Subject {
     if (handle !== null) return { kind: "person", key: handle };
-    const mac = createHmac("sha256", this.d.keys.lookupKey()).update(lp("witan/v1/builtin-name")).update(lp(normaliseName(name))).digest("hex");
+    const mac = createHmac("sha256", this.d.keys.lookupKey()).update(lp("witan/v1/builtin-name-guard")).update(lp(keyForm(name))).digest("hex");
     return { kind: "unknown", key: mac };
   }
 

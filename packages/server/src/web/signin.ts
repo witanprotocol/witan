@@ -15,6 +15,7 @@ import { ATTEMPT_COOKIE, ATTEMPT_LIFETIME_MS, hasFactors, passwordLongEnough, ty
 import type { AccountRecordStore } from "../accounts/store.js";
 import type { Config } from "../config.js";
 import type { AccountLookup, Directory, PersonHandle } from "../directory/types.js";
+import { MAX_USERNAME_LENGTH } from "../accounts/name.js";
 import { Gate } from "../util/gate.js";
 import { html, type Html } from "./html.js";
 import { forbiddenPage, page, sendHtml, signOutForm } from "./layout.js";
@@ -148,7 +149,6 @@ export async function establishSession(reply: FastifyReply, session: PageSession
 }
 
 /** The longest name and password the sign-in form takes, in characters (item 7): anything longer is the page of a wrong password, before any work. */
-export const MAX_USERNAME_LENGTH = 256;
 export const MAX_PASSWORD_LENGTH = 1024;
 
 /** A password-only session of an account whose password is shorter than 15 code points is the binding session of REQ-SEC-063: it ends after 10 minutes. */
