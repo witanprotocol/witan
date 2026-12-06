@@ -18,7 +18,7 @@ import { makeIntegrityReporter } from "../items/integrity.js";
 import { BuiltinDirectory } from "../directory/builtin.js";
 import { withErasureBlock } from "../directory/erasure-block.js";
 import { AuditSeamControl, auditHooks } from "./audit-seam.js";
-import { Faults, type StepName, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
+import { Faults, type StepName, upgradeFaultsFromEnv, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
 import { registerTestSeam } from "./index.js";
 
@@ -55,6 +55,7 @@ async function main(): Promise<void> {
   const throttle = testThrottle(env, production);
   const step = (name: StepName): Promise<void> => faults.steps.hook(name);
   const control = new AuditSeamControl();
+  const upgradeFaults = upgradeFaultsFromEnv(env);
   const { cfg, app, sessions, signer, keys, embedder, audit, gate, pool: appPool } = await createServer(env, clock, {
     throttle,
     transitionStep: step,
@@ -65,6 +66,7 @@ async function main(): Promise<void> {
     wrapDirectory: wrapDirectory(faults),
     wrapEmbedder: wrapEmbedder(faults),
     wrapProvider: wrapProvider(faults),
+    ...(upgradeFaults.afterAccount ? { upgradeFault: upgradeFaults.afterAccount } : {}),
     wrapHealth: wrapHealth(faults),
     log: operationalLog,
     notice: "Test build: this server has test-only routes and is not for production use.",

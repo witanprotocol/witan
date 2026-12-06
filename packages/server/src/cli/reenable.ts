@@ -96,6 +96,8 @@ export async function runReenable(argv: readonly string[], deps: ReenableDeps): 
     const service = await unlockKeys(deps.cfg, deps.clock, { log: deps.err });
     const ring = await createKeyringOwner(deps.cfg);
     closers.push(() => ring.close(), () => service.close());
+    // Before the upgrade of an earlier release's directory has finished no name can be matched through a lookup entry: refuse and write nothing (Cass I5).
+    if (!(await ring.marker().catch(() => false))) throw new Refused("the account directory has not been upgraded yet: start the server once to finish the upgrade, then run this command again");
     const accounts = new AccountRecordStore({ pool, keys: service, ring, clock: deps.clock, report: async () => undefined });
     const entry = (await ring.findLookupEntry(service.builtinNameMac(keyForm(user)))) as PersonHandle | null;
     const known = entry === null ? null : (await pool.query("select 1 from users u join persons p on p.id = u.person_id where p.person_handle = $1", [entry])).rowCount;

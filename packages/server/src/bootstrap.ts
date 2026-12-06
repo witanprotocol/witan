@@ -44,6 +44,7 @@ import type { Embedder } from "./search/embedder.js";
 import { createEmbedder } from "./search/embedder-factory.js";
 import { createProjection, type Projection } from "./search/projection.js";
 import type { ToolDeps } from "./tools/shared.js";
+import { checkBeforeMigrations, directoryGate } from "./upgrade/gate.js";
 
 export interface Server {
   cfg: Config;
@@ -87,6 +88,8 @@ export async function createServer(
     wrapDirectory?: (d: Directory) => Directory;
     wrapEmbedder?: (e: Embedder) => Embedder;
     wrapProvider?: (p: KeyProvider) => KeyProvider;
+    /** Test build only: called after each account the one-time directory upgrade seals; it may throw to stop the start (see `src/test-seam/faults.ts`). */
+    upgradeFault?: (sealedInThisRun: number) => void | Promise<void>;
     wrapHealth?: <H extends { projection?: () => boolean | Promise<boolean> }>(h: H) => H;
     /** The sign-in page's line saying this is a test build. */
     notice?: string;
@@ -103,6 +106,18 @@ export async function createServer(
   configureBlocklist(cfg.passwordBlocklistFile);
   refuseDebugOptions(env, process.execArgv);
   await refuseOrdinaryOwner(ownerUrls(cfg));
+  // An earlier release's directory (plaintext names and hashes, no sealed marker): the checks that write nothing run before any migration of this release, so a
+  // refused upgrade has changed neither store, schema included (REQ-CRYPT-129, Cass I2).
+  await checkBeforeMigrations({
+    cfg,
+    clock,
+    log: extra.log ?? (() => undefined),
+    unlock: () =>
+      unlockKeys(cfg, clock, {
+        ...(extra.log ? { log: extra.log } : {}),
+        ...(extra.wrapProvider ? { provider: extra.wrapProvider(new LocalKeyProvider(cfg.kekFile, (m) => (extra.log ?? (() => undefined))(m))) } : {}),
+      }),
+  });
   await runItemMigrations(cfg);
   // Before any key check: a server that then refuses to start has still removed the read log partitions that expired (REQ-CRYPT-118 item 3).
   await readLogStartup(cfg, clock, extra.log ?? (() => undefined), extra.pauseHooks ?? {});
@@ -125,6 +140,8 @@ export async function createServer(
     ...(extra.log ? { log: extra.log } : {}),
     ...(extra.wrapProvider ? { provider: extra.wrapProvider(new LocalKeyProvider(cfg.kekFile, (m) => (extra.log ?? (() => undefined))(m))) } : {}),
   });
+  // The sealed directory (REQ-CRYPT-129): an earlier release's accounts and group names are sealed here, before the first request is served.
+  await directoryGate({ cfg, clock, log: extra.log ?? (() => undefined), keys, ...(extra.upgradeFault ? { afterAccount: extra.upgradeFault } : {}) });
   const pool = createPool(runtime);
   const sessions = createSessions(pool, clock);
   // The signing key is created or loaded as soon as the keys are unlocked: now, or at pickup once setup has run (Task 1 pickup).

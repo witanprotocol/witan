@@ -273,3 +273,25 @@ export function registerFaults(app: FastifyInstance, d: { pool: Pool; faults: Fa
     return reply.code(204).send();
   });
 }
+
+/**
+ * The start-up fault points of the one-time directory upgrade (BP-33 Tasks 11 and 12), read from `WITAN_TEST_FAULT` once at start-up, in the test build only.
+ * No listener exists while the upgrade runs, so a seam route cannot set these. The mode is always exit: the process stops with status 70, as a crash would,
+ * and the next start resumes. Values: `upgrade_after_accounts:<k>` (after k accounts are sealed and committed, k at least 1) and `upgrade_after_cutover`.
+ */
+export interface UpgradeFaults {
+  afterAccount?: (sealedInThisRun: number) => void;
+  afterCutover?: () => void;
+}
+export function upgradeFaultsFromEnv(env: NodeJS.ProcessEnv): UpgradeFaults {
+  const v = env["WITAN_TEST_FAULT"];
+  if (!v) return {};
+  const crash = (): never => process.exit(70);
+  const m = /^upgrade_after_accounts:(\d+)$/.exec(v);
+  if (m && Number(m[1]) >= 1) {
+    const k = Number(m[1]);
+    return { afterAccount: (n) => void (n === k && crash()) };
+  }
+  if (v === "upgrade_after_cutover") return { afterCutover: () => crash() };
+  throw new Error("WITAN_TEST_FAULT names no start-up fault point");
+}

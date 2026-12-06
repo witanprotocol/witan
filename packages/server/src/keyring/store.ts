@@ -173,7 +173,14 @@ export class KeyringStore {
     const { rows } = await this.pool.query<{ any: boolean }>(
       `select (exists (select 1 from person_keys) or exists (select 1 from item_data_keys) or exists (select 1 from signing_keys)) as any`,
     );
-    return rows[0]?.any === true;
+    if (rows[0]?.any === true) return true;
+    // REQ-CRYPT-120 item 4: a lookup entry, a floor or the sealed directory marker without an org key is a lost keyring too. A keyring that has not run its
+    // migration for them yet (the one-time upgrade checks a slice 2b keyring before any 2c migration) holds none.
+    for (const table of ["builtin_lookup", "record_floors", "sealed_directory_marker"]) {
+      const present = await this.pool.query<{ t: string | null }>("select to_regclass($1) as t", [`public.${table}`]);
+      if (present.rows[0]?.t && (await this.pool.query(`select 1 from ${table} limit 1`)).rowCount !== 0) return true;
+    }
+    return false;
   }
 
   /** The audit key epochs the keyring registers (REQ-AUD-031). */

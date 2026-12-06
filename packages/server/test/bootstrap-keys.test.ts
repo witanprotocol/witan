@@ -97,11 +97,11 @@ describe("startup key state", () => {
     await setup();
     expect(await orgKeyCount()).toBe(1);
     const rows = await keyLog();
-    expect(rows.map((r) => r.event)).toEqual(["created", "unwrap"]); // setup unwraps once to derive the audit keys
+    expect(rows.map((r) => r.event)).toEqual(["created", "unwrap", "unwrap"]); // setup unwraps once to derive the audit keys and once more for the first account (Task 3A)
     expect(rows[0]?.kekId).toMatch(/^lk_/);
     const ks = await unlockKeys(db.cfg, clock, { log });
     expect(ks.serving()).toBe(true);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap"]);
+    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap", "unwrap"]);
     noKeyBytes([JSON.stringify(await keyLog())]);
   });
 
@@ -119,7 +119,7 @@ describe("startup key state", () => {
     kf.replaceWithAnother();
     const msg = await refuses(/does not belong to this brain/);
     expect(msg).toContain(kf.path);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap"]);
+    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap"]);
   });
 
   it("(c) a malformed key file refuses", async () => {
@@ -169,7 +169,7 @@ describe("startup key state", () => {
     const ks = await unlockKeys(db.cfg, clock, { log });
     expect(ks.setupPending()).toBe(true);
     expect(ks.serving()).toBe(false);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap"]);
+    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap"]);
   });
 
   const ringSql = async (sql: string) => {
@@ -223,6 +223,19 @@ describe("startup key state", () => {
       expect(await owner.auditFloor()).toBeNull();
     } finally {
       await owner.close();
+    }
+  });
+
+  it("REQ-CRYPT-120 item 4 (BP-33 Task 11): a lookup entry, a floor or the sealed directory marker without an org key is a lost keyring, each alone", async () => {
+    for (const insert of [
+      "insert into builtin_lookup (mac, person_handle) values (decode(repeat('ab', 32), 'hex'), 'p')",
+      "insert into record_floors (person_handle, floor) values ('p', 1)",
+      "insert into sealed_directory_marker default values",
+    ]) {
+      await ringSql("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, builtin_lookup, record_floors, sealed_directory_marker, person_keys, item_data_keys, signing_keys, key_log cascade");
+      await db.pool.query("truncate org, users, persons, audit_records cascade");
+      await ringSql(insert);
+      expect(await refuses(/no org key/), insert).toMatch(/witan restore/);
     }
   });
 

@@ -83,8 +83,8 @@ export interface AccountRecordDeps {
 /** `after_row_read`: the row was read `for share` and the keyring is not yet read. `after_commit_before_floor`: a change committed and its floor raise has not run. */
 export type StoreStep = "after_row_read" | "after_commit_before_floor";
 
-const recordKeyId = (v: number): string => `person-record_${v}`;
-const recordAad = (orgId: string, handle: PersonHandle, personKeyVersion: number): Buffer =>
+export const recordKeyId = (v: number): string => `person-record_${v}`;
+export const recordAad = (orgId: string, handle: PersonHandle, personKeyVersion: number): Buffer =>
   aad("person_record", { org_id: orgId, person_handle: handle, field: "account", person_key_version: personKeyVersion });
 
 interface RecordRow {
@@ -291,6 +291,79 @@ export class AccountRecordStore {
     } catch (e) {
       if (e instanceof Away) return { kind: "unavailable" };
       throw e;
+    }
+  }
+
+  /**
+   * The one-time upgrade's write of one account's record (REQ-CRYPT-129 item 4), through the code that seals every other record: the person and record rows
+   * are locked, the existing value (no row, format 1 or format 2) is opened, `decide` returns the format 2 record to write, `"same"` (already as wanted) or
+   * `"conflict"` (a format 2 record with another name or hash: never changed). The new generation is the old one plus one (1 for no row), the floor is
+   * raised after the commit, also for `"same"`. Only `src/upgrade/` calls this.
+   */
+  async upgradeRecord(
+    handle: PersonHandle,
+    decide: (found: { kind: "none" } | { kind: "v1"; record: PersonRecordV1 } | { kind: "v2"; record: PersonRecord }) => PersonRecord | "same" | "conflict",
+  ): Promise<{ kind: "written" | "same"; generation: number } | { kind: "conflict" } | { kind: "unavailable" } | { kind: "unreadable" }> {
+    if (!this.d.keys.serving()) return { kind: "unavailable" };
+    const tx = await this.d.pool.connect();
+    let done = false;
+    try {
+      await tx.query("begin");
+      const person = await tx.query("select 1 from persons where person_handle = $1 for update", [handle]);
+      if (person.rows.length === 0) throw new Error("no such person");
+      const row = await this.lockedRow(tx, handle, "update");
+      let found: { kind: "none" } | { kind: "v1"; record: PersonRecordV1 } | { kind: "v2"; record: PersonRecord } = { kind: "none" };
+      if (row) {
+        const kf = await this.keyAndFloor(handle, row.person_key_version);
+        const v2 = this.openRow(handle, row, kf, parseRecord);
+        if ("record" in v2) found = { kind: "v2", record: v2.record };
+        else {
+          const v1 = v2.reason === "bad_person_record" ? this.openRow(handle, row, kf, parseRecordV1) : v2;
+          if (!("record" in v1)) {
+            await tx.query("rollback");
+            done = true;
+            await this.alert(handle, v1.reason);
+            return { kind: "unreadable" };
+          }
+          found = { kind: "v1", record: v1.record };
+        }
+      }
+      const out = decide(found);
+      if (out === "conflict") {
+        await tx.query("rollback");
+        done = true;
+        return { kind: "conflict" };
+      }
+      if (out === "same") {
+        await tx.query("rollback");
+        done = true;
+        const g = found.kind === "none" ? 0 : found.record.generation;
+        await this.raiseFloorAfterCommit(handle, g);
+        return { kind: "same", generation: g };
+      }
+      const current = await this.keyAndFloor(handle);
+      if (!current) throw new Error("no person key for the upgrade of a record");
+      const sealKey = personRecordKey(unwrapPersonKey(this.d.keys, current.key));
+      const next = row ? Number(row.generation) + 1 : 1;
+      out.generation = next;
+      const plain = encodeRecord(out);
+      let sealed: Buffer;
+      try {
+        sealed = seal(sealKey, recordKeyId(current.key.version), plain, recordAad(this.d.keys.currentOrgId, handle, current.key.version));
+      } finally {
+        plain.fill(0);
+      }
+      if (row) await tx.query("update account_records set person_key_version = $2, generation = $3, sealed = $4, updated_at = now() where person_handle = $1", [handle, current.key.version, next, sealed]);
+      else await tx.query("insert into account_records (person_handle, person_key_version, generation, sealed) values ($1, $2, $3, $4)", [handle, current.key.version, next, sealed]);
+      await tx.query("commit");
+      done = true;
+      await this.raiseFloorAfterCommit(handle, next, "after_commit_before_floor");
+      return { kind: "written", generation: next };
+    } catch (e) {
+      if (e instanceof Away) return { kind: "unavailable" };
+      throw e;
+    } finally {
+      await rollbackAndRelease(tx, done);
     }
   }
 

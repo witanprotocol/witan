@@ -77,7 +77,7 @@ export interface SetupKeys {
  * Keyring first (org key v1 with the org ID about to be used, shared epoch 1, key log), then the item store. Safe to re-run: an org key
  * whose org ID has no org row is completed with that ID, and a second org key is never made. Returns the org ID to use.
  */
-async function setupKeyringHalf(pool: Pool, keys: SetupKeys): Promise<string> {
+export async function setupKeyringHalf(pool: Pool, keys: SetupKeys): Promise<string> {
   const ring = await createKeyringOwner(keys.cfg);
   try {
     const existingRow = (await pool.query<{ org_id: string }>("select org_id from org")).rows[0]?.org_id;
