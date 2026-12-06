@@ -976,7 +976,7 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 Rejects a `pending` version as steward of its target scope (T4). Rejection may go through an agent because it only narrows visibility (REQ-SEC-032).
 
-Input: `item_id`, `reason` (optional). Output: `{ "item": WireItem }`, the version as the steward still sees it after rejection. The `reason` is recorded with the `reject` event; no tool result returns it, to the writer or anyone else (`REQ-PROV-010`).
+Input: `item_id`. Output: `{ "item": WireItem }`, the version as the steward still sees it after rejection. In version 0.1 a rejection carries no reason (`REQ-WRT-040`, `spec/open-issues.md` OI-26): the input schema allows no other property, so a call with a `reason` argument gets `invalid_input` and changes nothing.
 
 **REQ-TOOL-701.** The caller's human MUST be a steward of the target scope who may read the version under REQ-AUTHZ-022, and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `pending` (else `invalid_state`). The server MUST apply `REQ-WRT-040`.
 
@@ -993,8 +993,7 @@ Request:
   "params": {
     "name": "brain_reject",
     "arguments": {
-      "item_id": "itm_bk94q3t07fg3msygcmzkfg1vh3",
-      "reason": "Covered by the existing events playbook."
+      "item_id": "itm_bk94q3t07fg3msygcmzkfg1vh3"
     },
     "_meta": {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",

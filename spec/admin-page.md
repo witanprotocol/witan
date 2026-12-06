@@ -2,7 +2,7 @@
 
 Requirement prefix: `REQ-ADM-`. Test cases: `TC-AUTH-`, `TC-LEAK-`, `TC-CRYPT-` and `TC-AUD-` in `spec/security/conformance-cases.md`, `spec/security/crypto/conformance-cases.md` and `spec/audit-log.md`. Schema: `schemas/audit-log.schema.json` (records the page writes, kept chain heads).
 
-Status: draft, 2026-12-06 (BP-39, slice 3 design), under the calls of that date on the reviews of the security model owner and the crypto architect. REQ-ADM-043 depends on `spec/open-issues.md` OI-37 through `spec/security/access-model.md` REQ-AUTHZ-044 item 5. Every other requirement here is normative.
+Status: draft, 2026-12-06 (BP-39, slice 3 design), under the calls of that date on the reviews of the security model owner and the crypto architect; revised the same day after the review of PR #41 (round 1) and the ruling on `spec/open-issues.md` OI-37 (option B): plain page numbers for the account list (REQ-ADM-004), input kept across a step-up as a SHOULD and how it is stored (REQ-ADM-005), the overview list as a minimum (REQ-ADM-007), groups at account creation and the address of the setup page (REQ-ADM-014), the reset page's factor sentence without the length flag (REQ-ADM-015), the length of a short reference (REQ-ADM-021), giving earlier grants again (REQ-ADM-041), the unblock page (REQ-ADM-043), group subjects of alerts (REQ-ADM-051) and what the erasure bound covers (REQ-ADM-070). Every requirement here is normative.
 
 ## Purpose
 
@@ -49,11 +49,11 @@ A page MAY load one static first-party script under `script-src 'self'` that onl
 
 **REQ-ADM-003.** State changes. Every admin form MUST change state only on POST with an anti-CSRF token (REQ-SEC-028 item 1), MUST require the freshness window as REQ-SEC-048 states, MUST be bound to the state it shows and work once (REQ-SEC-049), and MUST be checked against the actor's admin role inside the committing transaction (REQ-SEC-082 item 1). Every admin form that changes state MUST write the audit records of REQ-AUD-070 or REQ-AUD-071 for it, in the same transaction (REQ-AUD-020), whether or not it needs the freshness window. Marking an alert as seen (REQ-ADM-051) is the one state change of the admin page that is not an audited action.
 
-**REQ-ADM-004.** Identifiers in URLs and forms. An admin page URL path or form field MAY carry a person handle, a group ID, a scope ID under the exception of REQ-CRYPT-025, a signing key ID, and the agent registry entry's own random reference. It MUST NOT carry an account name, a display name, an email address, a group or scope name, a search term, a client ID, or a version ID other than as REQ-CRYPT-025 allows. A search of accounts by name MUST be sent as a POST; if its results are paged, the cursor follows REQ-CRYPT-025 and is bound to the page session. A URL or form that names a person handle, group, scope, agent registry entry or key that does not exist gets the response for a random reference (REQ-SEC-082 item 4).
+**REQ-ADM-004.** Identifiers in URLs and forms. An admin page URL path or form field MAY carry a person handle, a group ID, a scope ID under the exception of REQ-CRYPT-025, a signing key ID, and the agent registry entry's own random reference. It MUST NOT carry an account name, a display name, an email address, a group or scope name, a search term, a client ID, or a version ID other than as REQ-CRYPT-025 allows. A search of accounts by name MUST be sent as a POST, and its term is carried only in a POST body. The account list MAY be paged by a plain page number in the URL or a form field, which names no account and carries no search term (REQ-CRYPT-025). The lists of the approval page and the audit view keep their sealed cursors (REQ-WRT-029 item 4, REQ-AUD-051 item 1). A URL or form that names a person handle, group, scope, agent registry entry or key that does not exist gets the response for a random reference (REQ-SEC-082 item 4).
 
-**REQ-ADM-005.** Input kept across a step-up. When an admin form needs the freshness window and the page session is not fresh, the page MAY keep the values the admin entered so that they are shown again after the step-up. If it does:
+**REQ-ADM-005.** Input kept across a step-up. When an admin form needs the freshness window and the page session is not fresh, the page SHOULD keep the values the admin entered so that they are shown again after the step-up. If it does:
 
-1. the server MUST keep them on the server side, keyed to the page session and the form, and MUST discard them when the page session ends, when the form is submitted, or 30 minutes after they were kept, whichever is first;
+1. the server MUST keep them on the server side, keyed to the page session and the form, and MUST discard them when the page session ends, when the form is submitted, or 30 minutes after they were kept, whichever is first. The server MUST hold them only in process memory, or, if it stores them, sealed under a class S key (`spec/security/crypto/key-management.md` REQ-CRYPT-013) with AAD that binds the page session and the form. It MUST NOT write them to a log, a cache outside the process or a plaintext column;
 2. they MUST NOT appear in a URL, and the form MUST NOT be submitted again without the admin's own click;
 3. after the step-up the page MUST render them as text (REQ-SEC-078) for the admin to review, and the server MUST check every value again when the form is submitted;
 4. the server MUST NOT keep a password, a setup code, a TOTP code, a recovery code or an anti-CSRF token in this way.
@@ -62,7 +62,7 @@ The address the step-up returns to MUST be a relative path on the brain's own or
 
 **REQ-ADM-006.** Banners. Every admin page screen MUST show that the server is a test build when it is one (REQ-SEC-068 item 2), and that writes are paused with the resume time while a write pause is in force (REQ-SEC-071 item 8).
 
-**REQ-ADM-007.** Overview. The admin overview MUST show, where each applies: the accounts whose person record fails to open (REQ-PRIN-028 item 2); that no out-of-band channel is configured, or the accounts a configured channel cannot reach (REQ-SEC-062 item 4, REQ-SEC-069); agent registry entries with status `new`, and entries reset under REQ-PRIN-022 (REQ-AUTHZ-012); per scope with no effective steward, the number of pending versions there (REQ-WRT-050, REQ-AUTHZ-031 exception 1); scopes shown as broken (REQ-SEC-012); integrity alerts the viewing admin has not marked as seen (REQ-ADM-051); and admins and stewards with no active second factor (REQ-SEC-017 item 3). It MUST NOT show a title, content, label or ID of any version.
+**REQ-ADM-007.** Overview. The admin overview MUST show at least, where each applies: the accounts whose person record fails to open (REQ-PRIN-028 item 2); that no out-of-band channel is configured, or the accounts a configured channel cannot reach (REQ-SEC-062 item 4, REQ-SEC-069); agent registry entries with status `new`, and entries reset under REQ-PRIN-022 (REQ-AUTHZ-012); per scope with no effective steward, the number of pending versions there (REQ-WRT-050, REQ-AUTHZ-031 exception 1); scopes shown as broken (REQ-SEC-012); integrity alerts the viewing admin has not marked as seen (REQ-ADM-051); and admins and stewards with no active second factor (REQ-SEC-017 item 3). It MUST NOT show a title, content, label or ID of any version.
 
 ## 2. Accounts (built-in directory mode)
 
@@ -80,9 +80,9 @@ The address the step-up returns to MUST be a relative path on the brain's own or
 
 An admin's own account offers no reset of its own factors (the admin uses their own factor pages) and no disabling of itself when REQ-PRIN-031 item 3 would refuse it.
 
-**REQ-ADM-014.** Creating an account. The creation form MUST ask for the account name and MAY ask for an email address and a display name; it MUST NOT offer a role or a password (REQ-PRIN-029 item 1). The response to the creating POST, and to a POST that issues a new code, MUST show the setup code once, in that response itself and never through a redirect to a page that shows it, under the headers of REQ-CRYPT-111 item 6, together with its expiry and the address of the setup page. It MUST NOT show the code again on any later page.
+**REQ-ADM-014.** Creating an account. The creation form MUST ask for the account name and MAY ask for an email address, a display name and groups to add the account to; it MUST NOT offer a role or a password (REQ-PRIN-029 item 1). The response to the creating POST, and to a POST that issues a new code, MUST show the setup code once, in that response itself and never through a redirect to a page that shows it, under the headers of REQ-CRYPT-111 item 6, together with its expiry and the address of the setup page. The address of the setup page carries no code, account name or person handle. The server MUST NOT show the code again on any later page.
 
-**REQ-ADM-015.** Admin reset. The reset form (REQ-SEC-076 item 3) MUST ask for a reason from the reason list for `factor.reset` (REQ-AUD-070) and take no free text. It is bound to the person record's generation as REQ-SEC-049 states, so a reset sent after the holder bound a new factor is refused. The page MUST say that every session of the account ends, that the holder and every admin are told, and, only when it applies, that the holder binds a new factor at the next sign-in (REQ-SEC-063, REQ-SEC-017 item 3).
+**REQ-ADM-015.** Admin reset. The reset form (REQ-SEC-076 item 3) MUST ask for a reason from the reason list for `factor.reset` (REQ-AUD-070) and take no free text. It is bound to the person record's generation as REQ-SEC-049 states, so a reset sent after the holder bound a new factor is refused. The page MUST say that every session of the account ends and that the holder and every admin are told. It MUST state when the holder has to bind a new factor at the next sign-in (REQ-SEC-063, REQ-SEC-017 item 3) in a form that does not depend on the length flag of the account's password (REQ-ADM-010): for an account that holds neither the admin role nor a steward role, it states the rule in general terms (for example, that the holder binds a new factor at the next sign-in if their password is shorter than 15 characters); for an admin or a steward it MAY say plainly that the holder binds a new factor at the next sign-in.
 
 **REQ-ADM-016.** Roles. The page that changes the admin role MUST show the warning of REQ-PRIN-031 item 4 when it applies. While the org has one enabled admin, the overview SHOULD say that a second admin is the only way back inside the product if that admin loses access, and that the local operator command of REQ-SEC-079 exists for an admin who has lost every factor.
 
@@ -90,7 +90,7 @@ An admin's own account offers no reset of its own factors (the admin uses their 
 
 **REQ-ADM-020.** Groups and their names. The groups section lists the org's built-in groups by name, read from the opened records when the page renders, with the number of members of each. A group whose name fails to open MUST be listed as an unknown group with its short reference, never left out, and the integrity alert is raised (REQ-PRIN-007, REQ-CRYPT-124). Wherever a group name is shown on the groups, mapping, membership and steward screens, the page MUST show its short reference and its number of members next to it. The groups list and the mapping screen SHOULD mark two groups whose names have the same key form (REQ-PRIN-027 item 2), which a restore can bring back.
 
-**REQ-ADM-021.** Short reference. The short reference of a group is the first characters, in lower-case Crockford base32, of the random part of its ID (never of a time prefix): at least 4 and at most 6 characters, longer only where two groups of the org would otherwise share it. The server computes it when it renders a page and MUST NOT store it or derive it from the name.
+**REQ-ADM-021.** Short reference. The short reference of a group is the first characters, in lower-case Crockford base32, of the random part of its ID (never of a time prefix): at least 4 characters, and more only where needed to tell two groups of the org apart. The server computes it when it renders a page and MUST NOT store it or derive it from the name.
 
 **REQ-ADM-022.** Group actions. The groups section offers creating, renaming and deleting a group and adding and removing members, under REQ-PRIN-033 and REQ-SEC-048. A group that is mapped to a scope MUST be shown with the scopes it is mapped to, and deleting it is refused until it is unmapped. The page MAY offer creating a scope and a new group mapped to it in one form; that form writes the two actions with their records under one `action_id` and needs the freshness window.
 
@@ -104,17 +104,17 @@ An admin's own account offers no reset of its own factors (the admin uses their 
 
 **REQ-ADM-040.** Agent list and identity. The agents section lists the agent registry (REQ-PRIN-011) by status, `new` first. Wherever it shows an entry it MUST show the client ID's host and the redirect URI hosts with their ports where not the scheme's default, next to any display name, and mark the display name as chosen by the agent (REQ-PRIN-013). For an entry at level A3 or A4 it MUST show a warning that states the reason that gives the level: dynamic registration, only loopback redirect URIs, a redirect URI on another origin than the metadata document, or loopback and other redirect URIs together (REQ-PRIN-012). A client ID metadata document URL is shown as text (REQ-ADM-002 item 4).
 
-**REQ-ADM-041.** Reset entries. For an entry reset under REQ-PRIN-022, the page MUST show the earlier and the new authentication method and redirect URI hosts, and SHOULD list the grants the entry held before the reset, without the new-agent defaults (REQ-AUTHZ-044 item 4), each with an action that gives it again as an ordinary grant.
+**REQ-ADM-041.** Reset entries. For an entry reset under REQ-PRIN-022, the page MUST show the earlier and the new authentication method and redirect URI hosts, and SHOULD list the grants the entry held before the reset, without the new-agent defaults (REQ-AUTHZ-044 item 4), each with an action, in the approval form or once the entry is approved, that gives it again as an ordinary grant (REQ-AUTHZ-044 item 1).
 
 **REQ-ADM-042.** Approving and setting access. Approving a `new` entry and setting its grants is one admin form (REQ-AUTHZ-044 item 2). The page MAY offer the preset of REQ-AUTHZ-044 item 3, and MUST NOT offer it for an entry at level A3 or A4. Grants are set per selector (`private`, `groups`, `org`, and each group scope by name) and per grantable action (REQ-AUTHZ-010), each as allow, deny or not set; the page MUST state that a deny overrides an allow and that `approve`, `declassify`, `restore`, `rollback`, `erase` and `manage` are never granted to an agent (REQ-AUTHZ-013, 016). When a save would add an allow on `groups` or `org` for an entry at level A3 or A4, the page MUST show the warning of REQ-ADM-040 again before the save. Whether a save needs the freshness window follows the difference rule of REQ-SEC-048.
 
-**REQ-ADM-043.** Blocking and unblocking. Blocking is a confirmation page that says that every session through the agent ends at once and that its pending proposals cannot be confirmed while it is blocked (REQ-AUTHZ-014, REQ-SEC-030); it needs no freshness window. Unblocking follows REQ-AUTHZ-044 item 5 (**Provisional**, `spec/open-issues.md` OI-37) and needs the freshness window.
+**REQ-ADM-043.** Blocking and unblocking. Blocking is a confirmation page that says that every session through the agent ends at once and that its pending proposals cannot be confirmed while it is blocked (REQ-AUTHZ-014, REQ-SEC-030); it needs no freshness window. Unblocking follows REQ-AUTHZ-044 item 5 and needs the freshness window. The unblock page MUST show the status the entry returns to, its client ID host and redirect hosts, the warning of REQ-ADM-040 for an entry at level A3 or A4, and the grants that apply again.
 
 ## 6. Notices and alerts
 
 **REQ-ADM-050.** Notices about another account. The notice page shows a notice about another account under the second exception of REQ-PRIN-026: the account name and display name only to a recipient who is an admin when the page renders, and for that recipient MAY link to the account's screen; to any other recipient neither the name nor the link. A notice that the server sends out of band about another account MUST carry that account's full person handle as text, and MUST NOT carry its account name, its display name, the org scope's name (REQ-CRYPT-112) or a link that carries a handle or an ID; it MAY carry a plain link to the admin page.
 
-**REQ-ADM-051.** Integrity alerts. The alerts screen lists the alerts of REQ-CRYPT-130, newest first by last occurrence, each with its kind, its first and last time, its count, and its subject only where REQ-CRYPT-130 item 1 allows one; an alert about an item version shows no subject. Each admin MAY mark an alert as seen, with a POST and an anti-CSRF token and without the freshness window; the mark hides nothing from any other admin. Alerts derived from a live condition (REQ-CRYPT-130 item 6) show whether the condition still holds.
+**REQ-ADM-051.** Integrity alerts. The alerts screen lists the alerts of REQ-CRYPT-130, newest first by last occurrence, each with its kind, its first and last time, its count, and its subject only where REQ-CRYPT-130 item 1 allows one; an alert about an item version shows no subject. A group ID subject is shown with the group's name and short reference (REQ-ADM-020, 021), as on every other screen. Each admin MAY mark an alert as seen, with a POST and an anti-CSRF token and without the freshness window; the mark hides nothing from any other admin. Alerts derived from a live condition (REQ-CRYPT-130 item 6) show whether the condition still holds.
 
 ## 7. Audit log
 
@@ -124,7 +124,7 @@ An admin's own account offers no reset of its own factors (the admin uses their 
 
 ## 8. Settings and signing keys
 
-**REQ-ADM-070.** Settings. The settings section MUST offer two changeable settings: the observation window (REQ-SEC-072), showing the window in force and, while a lowered value waits to come into force, that value and the time it does; and the org scope's name (REQ-ITEM-014, REQ-ITEM-015), recorded as `setting.org_name` without the name. Both need the freshness window. The section MUST show, and MUST NOT offer to change, the key ownership mode (REQ-CRYPT-039), the erasure bound in force (REQ-CRYPT-061 item 4), whether an out-of-band channel is configured, the access token, session and confirmation link lifetimes (REQ-SEC-008, REQ-SEC-015, REQ-WRT-027), and whether dynamic client registration is enabled (REQ-SEC-004).
+**REQ-ADM-070.** Settings. The settings section MUST offer two changeable settings: the observation window (REQ-SEC-072), showing the window in force and, while a lowered value waits to come into force, that value and the time it does; and the org scope's name (REQ-ITEM-014, REQ-ITEM-015), recorded as `setting.org_name` without the name. Both need the freshness window. The section MUST show, and MUST NOT offer to change, the key ownership mode (REQ-CRYPT-039), the erasure bound in force (REQ-CRYPT-061 item 4), with what it covers as REQ-CRYPT-057 states, whether an out-of-band channel is configured, the access token, session and confirmation link lifetimes (REQ-SEC-008, REQ-SEC-015, REQ-WRT-027), and whether dynamic client registration is enabled (REQ-SEC-004).
 
 **REQ-ADM-071.** Signing keys. The settings section MUST list every key in the JWK Set (REQ-SEC-007) by key ID, with whether it is the current key or retired, and MUST offer rotation and revocation as compromised (REQ-SEC-067), each needing the freshness window and a reason from the reason list of REQ-AUD-070 with no free text. The revocation page MUST say whether the key is the current one, and that revoking the current key makes a new key at once and makes every agent sign in again. It SHOULD say, for the reasons `key_exposed` and `host_compromised`, that the person who runs the server should also rotate the org key (REQ-CRYPT-123).
 
@@ -164,7 +164,7 @@ Cache-Control: no-store
 Referrer-Policy: no-referrer
 ```
 
-The server records `agent.status` with `status` `approved`, three `agent.grant` records for the defaults on `private`, and the `agent.grant` records of the preset, all under one `action_id`.
+The server records `agent.status` with `change` `approve` and `status` `approved`, three `agent.grant` records for the defaults on `private`, and the `agent.grant` records of the preset, all under one `action_id`.
 
 The same POST after the client changed its redirect hosts since the page loaded (REQ-SEC-049, REQ-PRIN-022):
 
@@ -220,10 +220,11 @@ X-Frame-Options: DENY
 | TC-AUTH-054 | Forms bound to the state shown; approval defaults; preset; mixed saves (REQ-SEC-049, REQ-AUTHZ-044, REQ-ADM-042) |
 | TC-AUTH-055 | Notices to admins and lookup by handle (REQ-PRIN-026, REQ-ADM-011, 050) |
 | TC-AUTH-056 | Sign-out of binding and recovery sessions (REQ-SEC-016) |
+| TC-AUTH-057 | Input kept across a step-up, and where the step-up returns to (REQ-ADM-005) |
 | TC-LEAK-086 | Audit view paging (REQ-AUD-051, REQ-ADM-060) |
 | TC-LEAK-087 | Approval list paging (REQ-WRT-029) |
 | TC-CRYPT-036 | Setup codes at rest (REQ-CRYPT-111 item 12) |
-| TC-CRYPT-037 | Alerts, headers and URLs leak nothing (REQ-CRYPT-130, REQ-ADM-002, 004, 051) |
+| TC-CRYPT-037 | Alerts, headers, URLs and kept input leak nothing (REQ-CRYPT-130, REQ-ADM-002, 004, 005, 051) |
 | TC-CRYPT-038 | Group and scope names under uniqueness (REQ-CRYPT-124, REQ-ADM-020) |
 | TC-CRYPT-013 (admin page clause) | The log check equals the setup CLI's (REQ-AUD-041 item 2, REQ-ADM-061) |
 
@@ -237,7 +238,7 @@ Existing cases that run on the admin page once it exists: TC-AUTH-011, 013, 016,
 | REQ-ADM-002 | REQ-SEC-028, 078, REQ-CRYPT-111 item 6 | TC-CRYPT-037, TC-POIS-035 |
 | REQ-ADM-003 | REQ-SEC-048, 049, 082, REQ-AUD-071 | TC-AUTH-050, 054, TC-AUD-004 |
 | REQ-ADM-004 | REQ-CRYPT-025, REQ-SEC-082 item 4 | TC-AUTH-053, TC-CRYPT-037 |
-| REQ-ADM-005 | REQ-SEC-048, REQ-SEC-078 | none yet (behavioural review) |
+| REQ-ADM-005 | REQ-SEC-048, REQ-SEC-078, REQ-CRYPT-013 | TC-AUTH-057, TC-CRYPT-037 |
 | REQ-ADM-006, 007 | REQ-SEC-068, 071, REQ-PRIN-028, REQ-SEC-069, REQ-WRT-050 | TC-LEAK-023, TC-AUTH-030 (g) |
 | REQ-ADM-010 to 016 | REQ-PRIN-024 to 031, REQ-SEC-062, 076 | TC-AUTH-044, 049, 051, 052, 055 |
 | REQ-ADM-020 to 022 | REQ-PRIN-007, 008, 033, REQ-CRYPT-124 | TC-LEAK-075, 085, TC-CRYPT-038 |

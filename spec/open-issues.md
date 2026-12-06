@@ -1,22 +1,10 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, and OI-26 and OI-27 on 2026-12-06. OI-37 is open.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, and OI-26, OI-27 and OI-37 on 2026-12-06. No issue is open.
 
 ## Open
 
-Raised 2026-12-06 (BP-39, slice 3).
-
-### OI-37. The status of an agent registry entry after it is unblocked
-
-Blocking an agent (REQ-AUTHZ-014) keeps its grants stored but makes them inert; the specification says nothing of what unblocking returns the entry to. An entry can be blocked while `new` or while `approved`, and approving writes the new-agent defaults as explicit grants (REQ-AUTHZ-044 item 2).
-
-| Option | What it does | Trade-off |
-|---|---|---|
-| A | Unblocking always sets `new`: only the implicit defaults apply until an admin approves the entry again, which makes its stored grants apply. | Two fresh actions to bring back an approved agent; the admin sees the identity again before trusting it. |
-| B | The entry keeps the status it had before the block; unblocking returns it to that status with its stored grants. A reset under REQ-PRIN-022 while blocked sets the remembered status to `new`. | One fresh action; one more field on the entry. |
-| C | Unblocking always sets `approved` with the stored grants. | One action and no extra field, but unblocking a `new` entry approves an identity the admin may never have looked at. |
-
-Recommendation (spec author): B, written as provisional in REQ-AUTHZ-044 item 5. To be settled by the security model owner.
+No issue is open.
 
 The audit log mechanics that slice 2b relies on are specified in `spec/audit-log.md` (BP-27), on the three conditions set for them: an action and its audit record commit together or not at all (REQ-AUD-020); TC-CRYPT-013 verifies the chain through the setup CLI's verification command, or in a test build the inspection hook, until the admin page exists (REQ-AUD-041); and the audit log is built before any slice 2b task that writes an audit record.
 
@@ -24,12 +12,13 @@ The audit log mechanics that slice 2b relies on are specified in `spec/audit-log
 
 ### Resolved on 2026-12-06
 
-Raised in the slice 2b specification (BP-26) and recorded for slice 3, where the features they concern are built. Each settled by Cora under the owner's delegation of 2026-12-05 (owner may overrule), on the recommendations of the security model owner and the crypto architect.
+OI-26 and OI-27 were raised in the slice 2b specification (BP-26) and recorded for slice 3, where the features they concern are built; OI-37 was raised in the slice 3 specification (BP-39). Each settled by Cora under the owner's delegation of 2026-12-05 (owner may overrule), on the recommendations of the security model owner and the crypto architect.
 
 | Issue | Ruling | Rationale |
 |---|---|---|
 | OI-26. Storing a rejection reason at rest | Not offered in version 0.1: a server offers no reason field and a `reject` event carries no reason (REQ-WRT-040). Option A (seal under the version's data key) stays the recommendation for a later version that offers the field. | The only reader would be the steward who wrote it, after the version has left that steward's queue; option A changes a stated invariant of the data key (REQ-CRYPT-040) for a note to oneself. |
 | OI-27. An account created with a password the admin chose | Option B: no initial password; a one-time setup code of 80 bits, shown once to the creating admin, stored only as a hash with its expiry in the sealed person record (at most 7 days, 72 hours recommended), single use, issued only for an account that has never had a password; the setup page sets only a password of at least 15 code points, answers every failure alike, issues no session, and its use is recorded and announced to every admin; no admin or steward role until setup completes; record format 2 amended for an account without a password (REQ-PRIN-029, REQ-CRYPT-111 items 1 and 12, REQ-SEC-081 item 1, REQ-AUD-070, threat model AB68, TC-AUTH-052, TC-CRYPT-036). | Option A would give an admin a password the holder might reuse, needs a fourth session kind next to the binding session of REQ-SEC-063, and conflicts with REQ-SEC-081 item 1. Both options leave the same first-use window; the use notice to every admin is the detective control for an intercepted code. |
+| OI-37. The status of an agent registry entry after it is unblocked | Option B: blocking keeps the status the entry had before the block, and unblocking (with the freshness window) returns it to that status with its stored grants; a reset under REQ-PRIN-022 while blocked removes the grants and sets the status it returns to to `new` (REQ-AUTHZ-044 items 1 and 5). The audit record says which change it was (`agent.status` attribute `change`, REQ-AUD-071), and the unblock page shows the status the entry returns to, its hosts and the grants that apply again (`spec/admin-page.md` REQ-ADM-043). Options A (always `new`) and C (always `approved`) were not taken. | Blocking is the fast containment action that needs no freshness window, so its undo should be one fresh action per agent; B never approves an identity no admin reviewed, which C would, and never brings back more than was in force at the block, because every widening is refused while an entry is blocked. |
 
 
 ### Resolved on 2026-12-05
