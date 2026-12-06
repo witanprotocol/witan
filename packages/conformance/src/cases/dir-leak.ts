@@ -81,7 +81,8 @@ export function dirLeakCases(w: World): void {
       const bobSearch = await search(w, "bob", "claude", "CANARY-F1-BODY");
       // The result echoes the query, which holds the canary words: what proves F1 is hidden is its id and its body, not those words.
       expect(resultIds(bobSearch), `${label}: bob's search does not find F1`).not.toContain(w.id("F1"));
-      expect(bobSearch.text, `${label}: and shows no title of F1`).not.toContain("CANARY-F1-TITLE");
+      // (bob's own private note, written by TC-LEAK-016 or 018 earlier in the run, has the same title and body words: it is bob's, so the title does not decide; the scope does.)
+      expect(bobSearch.text, `${label}: and lists nothing of S-fin`).not.toContain(sid("S-fin"));
       bodies.push(bobGet.text, bobSearch.text);
       // carol confirms a version alice proposed to S-fin.
       const p = await propose(w, "alice", "S-fin");

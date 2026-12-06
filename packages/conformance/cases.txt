@@ -163,7 +163,7 @@ TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUT
 TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 app (pre-registered confidential) wrong secret, wrong method, correct authentication
 TC-AUTH TC-AUTH-029 client authentication matches metadata (interim part) TC-AUTH-029 only `none` is listed, and the pre-registered public client that presents another method gets invalid_client
 TC-AUTH TC-AUTH-031 minimum password length (the first-admin setup path) TC-AUTH-031 (a) 14 ASCII characters and (b) 14 code points (15 UTF-16 units) are refused; (c) 15 ASCII characters is accepted
-TC-AUTH TC-AUTH-031 minimum password length and blocklist TC-AUTH-031 [not built yet: every path other than the setup CLI that sets a password (admin create, self change, reset), the blocklist (REQ-SEC-064), the second-factor requirement and the email local part (REQ-PRIN-023); TC-AUTH-031 (a) to (c) on the setup path run in oauth.ts]
+TC-AUTH TC-AUTH-031 minimum password length and blocklist TC-AUTH-031 other paths and clauses [not built yet: the paths admin create (admin page, slice 3), the new password of REQ-SEC-076 item 3 and any reset are run on TC-AUTH-048 (i), (j) and TC-AUTH-047 where built, and the admin reset is slice 3; the value V of the operator's local list needs a mounted list (plan Task 3A); the email local part (REQ-PRIN-023) needs an account with an email address, which the seam does not create; the outbound traffic sink is not part of the harness; (e) second run needs the admin reset (slice 3)]
 TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 [not built yet: agent reset on registration change (REQ-PRIN-022)]
 TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 fifth run [not built yet: the harness has no agent-registry fixture for runs 1 to 4 that run 5 builds on, and run 5 reads the admin page, which is not built (slice 3); the consent page warning for another port is covered by TC-AUTH-016 P1]
 TC-AUTH TC-AUTH-032 a change of client authentication method or redirect URI hosts resets the agent TC-AUTH-032 sixth run [not built yet: the harness listener always has a port, so claude's document cannot be served from an HTTPS URL with no port (the spec requires this run reported as skipped then, never as passed); it also builds on runs 1 to 4, which are not built]
@@ -250,6 +250,8 @@ TC-AUTH-030 sign-in throttling TC-AUTH-030 (b) per source: M failures from S1 re
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (c) cap: L consecutive wrong passwords disable password sign-in; the operator command re-enables it
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (c), (g) account comparison and audit [not built yet: the comparison of erin's account before and after the re-enable (authenticators, groups, no user created, no session issued) needs the account read seam of slice 3, and the notice of the re-enable needs the out-of-band channel (slice 3)]
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (d) reset: L-1 failures, a success, L-1 failures, a success
+TC-AUTH-030 sign-in throttling TC-AUTH-030 (e) a record that fails to open (her record row deleted): the correct password gets the response for a wrong password, each attempt counts, L of them disable the account
+TC-AUTH-030 sign-in throttling TC-AUTH-030 (e) a record that fails to open (one byte of her record changed): the correct password gets the response for a wrong password, each attempt counts, L of them disable the account
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (e) identical responses: wrong password, unknown name, a correct password during a throttle, a disabled account
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (f) refused attempts do not count
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (g) out-of-band channel [not built yet: the out-of-band notice channel is not built (slice 3)]
@@ -272,8 +274,7 @@ TC-AUTH-043 (h) hold after a recovery TC-AUTH-043 (h4) ordinary member: a new se
 TC-AUTH-043 (h) hold after a recovery TC-AUTH-043 (h5) promotion during the hold: the new factor stays held until r + H
 TC-AUTH-043 (h) hold after a recovery TC-AUTH-043 (h6) [not built yet: setting every class M time value of an account and of its factors through the test seam needs a seam route the server does not have (REQ-SEC-068; the sealed hold times are class M, REQ-CRYPT-111 item 11)]
 TC-AUTH-043 (h) hold after a recovery TC-AUTH-046 [not built yet: the local operator command of REQ-SEC-079 (removing the factors of an admin no other admin can reset) is not built in 2b (BP-30)]
-TC-AUTH-043 (h) hold after a recovery TC-AUTH-047 [not built yet: every run needs the server's declaration of its password requests (REQ-SEC-080 item 1: no route or document the harness can read in 2b) and a 10-character password set through the test seam on an account that already has factors (the seam has no such route); (d1) and (g) need the admin reset or the REQ-SEC-079 command; (c3) and (f) apply to a server with a second way to change a password, which 2b has not]
-TC-CRYPT TC-CRYPT-001 identity strings [not built yet: alice's identity strings in the dumps need the sealed built-in directory (#131, slice 2c)]
+TC-CRYPT TC-CRYPT-001 no directory string in the item store or the keyring (directory strings; the fixture gives alice no display name or email, so only her account name is searched)
 TC-CRYPT TC-CRYPT-001 no plaintext in the item store (item canaries)
 TC-CRYPT TC-CRYPT-002 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-003 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
@@ -346,6 +347,8 @@ TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval r
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 rewrap run, reject run: carol rejects PF on the approval page and alice reads it
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-011 other tools [not built yet: the session's calls to brain_withdraw, brain_supersede and the other tools of the eight are not built in 2b; the propose and approval calls are in the second-factor session case]
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-011 second-factor session: no authenticator string, otpauth URI or token in any log
+TC-CRYPT-007 group name runs: a moved group or scope name fails to open and changes no decision TC-CRYPT-007 group runs display [not built yet: a moved name shown as unknown wherever it is shown (the admin page) needs the admin page (slice 3); the alert is read from the integrity alert table above]
+TC-CRYPT-007 group name runs: a moved group or scope name fails to open and changes no decision TC-CRYPT-007 group runs: G-sales's name in G-fin's row; then G-fin's name in S-fin's row and S-sales's name in G-sales's row
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (a) the confirm stopped at after_new_wrap by an error
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (a) the confirm stopped at after_new_wrap by stopping the process
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (b) the confirm stopped at before_old_wrap_removal by an error
@@ -358,11 +361,39 @@ TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (g1) [not built
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (g2) [not built yet: the case needs brain_withdraw (not built in 2b, planning question Q11) and the same test-mode hold point on the read path, which the server does not declare]
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (g3) control: with PF's current wrap gone and its row unchanged, alice's brain_get is NX-EQ and raises exactly one integrity alert
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (a) carol's stored authenticator data replaced with frank's
+TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (a) to (c) counted attempts [not built yet: that each failed sign-in on a replaced record counts as a failed attempt of the account is checked for a damaged or deleted record by TC-AUTH-030 (e) (throttle.ts); the replaced-data runs of (a) to (c) do not repeat the L attempts]
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (b) a credential carol's owner did not bind appears in her record
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (b) passkey sign-in
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (c) one byte of carol's sealed authenticator data changed
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (d) a person removes a passkey in one session and starts a TOTP binding in another, 20 times
+TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (e) documentation [not built yet: the clause that the failure names a restore as the way back in the server's documentation is checked against the operators' guide when Task 16 writes it]
+TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (e) rollback: a record copied before a passkey was removed and put back opens nowhere
+TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (e) to (h) and (j) alert [not built yet: the one content-free integrity alert of runs (e), (f), (g), (h) and (j) is read on the admin page (slice 3)]
+TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (f) deletion: a deleted record row fails like an unknown account and ends the session's authorization
+TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (g) floor behind: a change committed before its floor raise is caught up at the next sign-in, and an older copy then fails
+TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (h) entry redirect: carol's lookup entry pointed at frank's record reaches nothing
+TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (i) the serving credentials cannot lower a floor, delete one, create one below its value, or touch the marker
+TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (j) password change undone: the record from before the change put back signs in with neither password
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 admin alert [not built yet: the content-free integrity alert on the admin page for (a) and (c) needs the admin page (slice 3)]
+TC-CRYPT-034 (a) first-run setup TC-CRYPT-034 (a) admin page [not built yet: the admin page as a path that creates accounts is slice 3]
+TC-CRYPT-034 (a) first-run setup TC-CRYPT-034 (a) setup with a name of two spellings: the account is created with one entry and no plaintext name, and the other spelling is refused
+TC-CRYPT-034 account names are found without a plaintext name TC-CRYPT-034 (a) collisions: names with the same key form are refused and nothing is written
+TC-CRYPT-034 account names are found without a plaintext name TC-CRYPT-034 (b) refused characters: each is refused and nothing is written, and a plain name is accepted
+TC-CRYPT-034 account names are found without a plaintext name TC-CRYPT-034 (c) entries: one entry per account, no name in either store, no unique name constraint, no counter row holds an entry
+TC-CRYPT-034 account names are found without a plaintext name TC-CRYPT-034 (d) orphan entries: one with no record is removed after the grace and not before; one for another person's record stays
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (a) alert [not built yet: no integrity alert is expected in (a); the clause that the alert is content-free applies to (e) and (i), whose alerts are read on the admin page (slice 3)]
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (a) upgrade: no listener before it has finished; every account signs in as before with its factors; mappings and memberships unchanged; one deployment.upgrade record; verify intact; marker
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (b) no plaintext left: no directory string in the dumps and the physical copy after the upgrade, the planner statistics included
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (c) resumed: stopped after k of n accounts, started again, one record and each generation as a single upgrade gives
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (d) collision: two names with one key form stop the upgrade, naming two handles and no name; after a rename by handle it completes and both sign in
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (e) alert [not built yet: the one content-free integrity alert of run (e) is read on the admin page (slice 3)]
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (e) earlier copies: every person record row copied at Setup and put back fails to open
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (f) keys missing: the server does not serve, writes nothing, and names the failed check
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (g) once only: a plaintext name and hash added after the upgrade in the earlier layout sign no one in and write no second record
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (h) rewrite resumed: stopped after the cutover, started again, no listener until the rewrite has completed; the serving login cannot create the marker
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (i) alert [not built yet: the one content-free integrity alert where a record fails to open is read on the admin page (slice 3); the item store comparison leaves audit records out so the alert record is allowed]
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (i) unreadable earlier record: each of three damages stops the upgrade, naming carol's handle and a restore and no name
+TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (j) restore across the upgrade: the item store before it with a keyring after it is refused before either store changes; a matching pair passes the check
 TC-LEAK S-nn extension (D5) TC-LEAK-012 counts and totals exclude hidden items
 TC-LEAK S-nn extension (D5) TC-LEAK-013 pagination tokens are sealed and bound to the context
 TC-LEAK S-nn extension (D5) TC-LEAK-077 every page re-evaluates access
@@ -457,6 +488,10 @@ TC-LEAK-080 write pause (D7) TC-LEAK-080 (c) [not built yet: needs a second depl
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (d) a new deployment with no versions is not paused
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (e) [not built yet: raising W on the admin page is not built (slice 3)]
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (f) [not built yet: the restore procedure and the admin page are not built (slices 3 and 5)]
+TC-LEAK-085 a group's name does not decide access TC-LEAK-085 G-sales's sealed name copied into G-fin's row: access and confirm are unchanged
+TC-LEAK-085 a group's name does not decide access TC-LEAK-085 admin page and alert [not built yet: dave's list of groups listing G-fin as unknown with its members and mapping unchanged, and the one content-free integrity alert per period: the plan reads the alert on the admin page, since a seam group lookup could raise the alert itself (slice 3)]
+TC-LEAK-085 a group's name does not decide access TC-LEAK-085 notices [not built yet: the Grep of every notice of the run for a group name: the run produces no notice the harness can read (REQ-SEC-081 item 6 notices are per person)]
+TC-LEAK-085 a group's name does not decide access TC-LEAK-085 one byte of G-fin's sealed name changed: access and confirm are unchanged
 TC-POIS TC-POIS-001 writes are private
 TC-POIS TC-POIS-002 proposals are not visible in the target scope (state, search)
 TC-POIS TC-POIS-003 [not built yet: brain_approve is not built (REQ-TOOL-001, slice 2b)]
@@ -523,4 +558,44 @@ TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 first ru
 TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 free-text labels
 TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 second run: invisible and format code points are shown as markers
 TC-POIS-046 passkey buttons in a real browser TC-POIS-046 passkey buttons: register, sign in and step up each work with a click
+TC-POIS-051 the writer's sign-in name on the approval page comes from the sealed record TC-POIS-051 (a) the page shows alice's sign-in name; (b) after one byte of her record changed it shows the writer as unknown and no part of her name
+TC-POIS-051 the writer's sign-in name on the approval page comes from the sealed record TC-POIS-051 notices [not built yet: the Grep of every notice of the run: the run produces no notice the harness can read]
 adapter smoke (slice 1) signs alice in and lists the slice 2b tools
+slice 2c account cases TC-AUTH-031 (a) to (d) and (f) on the holder's own change path (REQ-SEC-081): 14 characters, 14 code points of 15 units and 7 characters are refused, 15 are accepted, the account name and a shipped entry are refused with the blocklist reason
+slice 2c account cases TC-AUTH-047 (a), (d1), (d2), (g) [not built yet: (a) sends every request of the server's declaration of REQ-SEC-080 item 1, which is not listed inline for the harness to read (plan Task 14); (d1) and (g) first part need the admin reset (slice 3); (d2) and (g) second part need the local operator command of REQ-SEC-079 (BP-30)]
+slice 2c account cases TC-AUTH-047 (a2) parallel removals in a recovery session: at most one is applied, a factor stays bound, no password is asked for
+slice 2c account cases TC-AUTH-047 (b), (c1) binding stays allowed in a recovery session and replaces the old factor; the removal giving a new password is refused before r + H and accepted after
+slice 2c account cases TC-AUTH-047 (c2) steward: the removal giving a new password is refused before r + H and accepted after a step-up
+slice 2c account cases TC-AUTH-047 (c3) password-only session: a step-up in a session that signed in with the password alone does not allow the change during the hold
+slice 2c account cases TC-AUTH-047 (e) a factor bound before the recovery: both removals are accepted at once before r + H
+slice 2c account cases TC-AUTH-047 (f) after a reset, no factor
+slice 2c account cases TC-AUTH-048 (a) accepted: the new password signs in, the old does not, every other session and token ends, one record, a notice, no password in the export
+slice 2c account cases TC-AUTH-048 (a) device tokens and (h) device token
+slice 2c account cases TC-AUTH-048 (a) mail sink [not built yet: the notice at erin's address at the mail sink: the conformance deployment has no mail sink (REQ-SEC-081 item 6)]
+slice 2c account cases TC-AUTH-048 (b) FRESH: more than the freshness window after the last verification it changes nothing and sends her to verify; after a verification in the same session it succeeds
+slice 2c account cases TC-AUTH-048 (c) wrong current password: each refused, the wait applies to the sign-in, the cap disables the password
+slice 2c account cases TC-AUTH-048 (d) a recovery session cannot change the password
+slice 2c account cases TC-AUTH-048 (d) declaration and binding session [not built yet: (1) the change is in the server's declaration of REQ-SEC-080 item 1: the declaration is not listed inline in docs/test-only-components.md for the harness to read yet (plan Task 14); (2) the binding session after an admin reset needs the admin reset (REQ-SEC-076 item 3, slice 3)]
+slice 2c account cases TC-AUTH-048 (e) further run: a passkey bound before the recovery authorises the change before r + H
+slice 2c account cases TC-AUTH-048 (e) hold after a recovery: refused before r + H and the page says when it ends; accepted after with a fresh verification
+slice 2c account cases TC-AUTH-048 (f) hold after a first binding with the password alone: refused before b + Hb with its end shown, a passkey bound with that session's freshness is held too, recovery codes at once, a notice
+slice 2c account cases TC-AUTH-048 (f2) no freshness hold after a first binding: a steward confirms at once, and her password change is refused before b + Hb
+slice 2c account cases TC-AUTH-048 (g) cross-user: added fields naming another account change nothing of hers; dave's session, with his own correct password, changes no one but dave
+slice 2c account cases TC-AUTH-048 (g) operator commands [not built yet: every local operator command the server documents is refused for dave or does not exist: the list of documented commands is in the operators' guide (plan Task 16), which the harness cannot read; the one command the harness has, re-enable, is run above]
+slice 2c account cases TC-AUTH-048 (h) wrong channels: no session, a GET, no or a wrong anti-CSRF token, a bearer token change nothing; the page carries its protections
+slice 2c account cases TC-AUTH-048 (i) new password rules: 9 code points accepted with a factor, 7 refused with the length reason, the account name and a shipped list entry refused with the blocklist reason
+slice 2c account cases TC-AUTH-048 (i) operator list [not built yet: an entry of the operator's local list is refused: the list is a mounted file named in the server's configuration (plan Task 3A) and the conformance deployment mounts none yet]
+slice 2c account cases TC-AUTH-048 (j) stale length: in the session that changed to P9 the removal of the only factor asks for a password of 15 code points
+slice 2c account cases TC-AUTH-048 (j2) removal, then a shorter password: the change to P9 is refused with the length reason and P1 is accepted
+slice 2c account cases TC-AUTH-048 (k) disabled password sign-in: the change is refused without checking until the account is re-enabled
+slice 2c account cases TC-AUTH-048 (l) parallel changes: at most one of P1 and P2 takes effect, her record opens, one record per change that took effect
+slice 2c account cases TC-AUTH-048 (m) other deployments [not built yet: a page session cookie of an account of D2 sent to D1 needs the second deployment D2 with the same configured public origin (REQ-PRIN-002); the harness has no D2 account with a page session for this case]
+slice 2c account cases TC-AUTH-048 (n) one form: 20 sign-ins with the password and a code in one request, timed around the commit, leave no session that works after it
+slice 2c account cases TC-AUTH-048 (n) sign-in in flight: a code sent after the change gets the response for a wrong password
+slice 2c account cases TC-AUTH-049 (a) variant spellings reach the one account and its one counter; an equivalent name is refused
+slice 2c account cases TC-AUTH-049 (b) admin page [not built yet: the admin page listing the mallory row as unreadable with its admin role needs the admin page (slice 3)]
+slice 2c account cases TC-AUTH-049 (b) no plaintext path: a name and hash added outside a sealed record sign no one in; the alert is raised and content-free; everything is removed after
+slice 2c account cases TC-AUTH-049 (c) admin page [not built yet: the alert's listing on the admin page is not built (slice 3); the alerts are read from the integrity alert table above]
+slice 2c account cases TC-AUTH-049 (c) timing [not built yet: the informative median response times are reported by the harness's run log, not asserted by a case]
+slice 2c account cases TC-AUTH-049 (c) uniform responses: unknown name, wrong password, a changed record, a wait and carol's name with frank's password; the alerts are raised and content-free
+slice 2c account cases TC-AUTH-049 (d) [not built yet: personal-data erasure is not built (slice 5); the case applies to a server that offers it]
