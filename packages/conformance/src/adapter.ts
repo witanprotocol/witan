@@ -152,6 +152,9 @@ export interface Limits {
   pendingTotpSeconds: number;
   recoverySessionSeconds: number;
   freshnessSeconds: number;
+  /** The holds of REQ-SEC-080 item 5 in the test build (plan Task 14): after a first binding with the password alone, and after a recovery. Absent: 24 hours. */
+  firstBindingHoldSeconds?: number;
+  recoveryHoldSeconds?: number;
   challengeSeconds: number;
   /** Production values, read from the declared configuration (TC-AUTH-030 (k)). */
   productionLongestWaitSeconds: number;

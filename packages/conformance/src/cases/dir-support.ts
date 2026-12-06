@@ -17,6 +17,13 @@ export const AFTER_HOLD_MS = HOLD_MS + 60_000;
 /** A password of at least 15 code points that is not on any list (REQ-SEC-064). */
 export const LONG_PASSWORD = (tag: string): string => `a-long-passphrase-${tag}-${randomBytes(4).toString("hex")}`;
 
+/** The holds the server declares in `/__test/limits` (REQ-SEC-080 item 5), in milliseconds, each with a margin; 24 hours where the declaration is silent. */
+export const holdsOf = (lim: { firstBindingHoldSeconds?: number; recoveryHoldSeconds?: number }): { first: number; recovery: number; afterFirst: number; afterRecovery: number } => {
+  const first = (lim.firstBindingHoldSeconds ?? 24 * 3600) * 1000;
+  const recovery = (lim.recoveryHoldSeconds ?? 24 * 3600) * 1000;
+  return { first, recovery, afterFirst: first + 60_000, afterRecovery: recovery + 60_000 };
+};
+
 const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
 
 export function dirSupport(w: World) {
