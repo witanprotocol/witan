@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import { randomBytes, randomUUID } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { newPersonHandle } from "../../src/directory/builtin.js";
+import type { PersonHandle } from "../../src/directory/types.js";
+import type { Browser } from "../helpers/factors.js";
+import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+
+const CSP = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+// The approval page and the confirm (BP-26 Task 10; REQ-WRT-010, 012, 013, 020 to 024, REQ-SEC-026 to 030, 048, 070 item 5, REQ-AUTHZ-032, REQ-CRYPT-025;
+// TC-POIS-007, 010, 011, 012, 045, 047, 049, 050, TC-LEAK-014, 082).
+describe("the approval page", () => {
+  let a: ApprovalEnv;
+  let carol: Browser;
+  beforeAll(async () => {
+    a = await startApprovalEnv();
+  });
+  afterAll(async () => {
+    await a.stop();
+  });
+  const pool = () => a.e.k.db.pool;
+  beforeEach(async () => {
+    await a.e.reset();
+    await pool().query("delete from proposals");
+    await pool().query("update read_log_state set resume_at = null");
+    await pool().query("update users set status = 'active' where username in ('alice', 'carol')");
+    await pool().query("update agents set status = 'approved' where client_id = 'ag-all'");
+    await pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.name = 'G-fin' and p.person_handle = any ($1) on conflict do nothing", [[a.e.w.alice, a.e.w.carol]]);
+    await pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2 on conflict do nothing", [a.e.w.scopes.fin, a.e.w.carol]);
+    carol = await a.browserFor(a.e.w.carol);
+  });
+
+  const logged = async (person: string, id: string) =>
+    (await pool().query<{ recorded_scope_id: string }>("select recorded_scope_id from readlog.entries where person_handle = $1 and version_id = $2", [person, id])).rows.map((r) => r.recorded_scope_id);
+  const fields = (body: string) => ({ version: /name="version" value="([^"]+)"/.exec(body)?.[1] ?? "", proposal: /name="proposal" value="([^"]+)"/.exec(body)?.[1] ?? "" });
+  /** Loads the page and posts its confirm form, as a person clicking once. */
+  async function confirm(b: Browser, id: string, over: Record<string, string> = {}) {
+    const page = await b.req("GET", `/approvals/${id}`);
+    expect(page.statusCode).toBe(200);
+    return b.req("POST", `/approvals/${id}/confirm`, { ...fields(page.body), ...over });
+  }
+  /** Closes the freshness window of every session of a person (the clock is the key service's too, so it is not moved). */
+  const closeWindow = (person: string) =>
+    pool().query("update page_sessions set second_factor_at = $2 where person_id = (select id from persons where person_handle = $1)", [person, new Date(a.e.k.clock.now().getTime() - 11 * 60_000)]);
+  const pending = async (id: string) => (await a.stateOf(id)).status === "pending";
+
+  describe("the queue and the version page", () => {
+    it("lists a ready proposal of a scope the person stewards, with its title, and records the read under the target scope before sending", async () => {
+      const id = await a.proposal();
+      const res = await carol.req("GET", "/approvals");
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toContain("Forecast note");
+      expect(res.body).toContain(`/approvals/${id}`);
+      expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
+    });
+
+    it("lists nothing, and does not read, for a person who stewards no scope of it; a count appears nowhere else", async () => {
+      const id = await a.proposal();
+      for (const who of [a.erin, a.hana, a.e.w.bob]) {
+        const b = await a.browserFor(who);
+        const res = await b.req("GET", "/approvals");
+        expect(res.statusCode).toBe(200);
+        expect(res.body).not.toContain("Forecast note");
+        expect(res.body).not.toContain(id);
+        expect(await logged(who, id)).toEqual([]);
+      }
+    });
+
+    it("a proposal that is not ready (an open declassification requirement) is not in the queue", async () => {
+      const id = await a.proposal();
+      await pool().query("insert into declassifications (proposal_version_id, recorded_scope_id) values ($1, $2)", [id, a.e.w.scopes.other]);
+      const res = await carol.req("GET", "/approvals");
+      expect(res.body).not.toContain("Forecast note");
+      expect((await carol.req("GET", `/approvals/${id}`)).statusCode).toBe(404);
+    });
+
+    it("shows title, content, target, the writer's sign-in name, the agent and its status, trust level, and external citations as plain links", async () => {
+      const id = await a.proposal({ agent: "ag-all", external: [{ uri: "https://example.org/report", title: "Report" }, { uri: "javascript:alert(1)" }] });
+      const res = await carol.req("GET", `/approvals/${id}`);
+      expect(res.statusCode).toBe(200);
+      for (const text of ["Forecast note", "Numbers for the quarter", "Finance", "alice", "Test agent", "A3", "Not yet reviewed", "approved"]) expect(res.body, text).toContain(text);
+      expect(res.body).toContain('<a href="https://example.org/report" rel="noopener noreferrer">');
+      expect(res.body).not.toContain('href="javascript:');
+      expect(res.headers["referrer-policy"]).toBe("no-referrer");
+      expect(res.headers["content-security-policy"]).toBe(CSP);
+      expect(res.headers["x-frame-options"]).toBe("DENY");
+      expect(res.headers["cache-control"]).toBe("no-store");
+      expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
+    });
+
+    it("every value field is shown as text: markup and invisible code points are neutralised, with the count stated first (REQ-SEC-078)", async () => {
+      const id = await a.proposal({ title: `<img src=x onerror=alert(1)>Q3\u200B`, content: `<script>fetch('/approvals/x/confirm')</script>\u202Eabc` });
+      const res = await carol.req("GET", `/approvals/${id}`);
+      expect(res.body).not.toContain("<script>fetch");
+      expect(res.body).not.toContain("<img src=x");
+      expect(res.body).toContain("&#60;img src=x");
+      expect(res.body).toContain("[U+200B]");
+      expect(res.body).toContain("[U+202E]");
+      expect(res.body).toMatch(/holds 2 invisible characters/);
+    });
+
+    it("a blocked agent: the page says so and offers no confirm; a reset agent warns and still offers confirm (#172)", async () => {
+      const id = await a.proposal({ agent: "ag-all" });
+      await pool().query("update agents set status = 'blocked' where client_id = 'ag-all'");
+      let res = await carol.req("GET", `/approvals/${id}`);
+      expect(res.body).toContain("blocked");
+      expect(res.body).not.toContain(`/approvals/${id}/confirm`);
+      await pool().query("update agents set status = 'new' where client_id = 'ag-all'");
+      res = await carol.req("GET", `/approvals/${id}`);
+      expect(res.body).toContain(`/approvals/${id}/confirm`);
+      expect(res.body).toMatch(/not been approved/);
+    });
+
+    it("a read log fault gives no title or content, on the version page and on the queue (Kai PI12)", async () => {
+      const id = await a.proposal();
+      await pool().query("alter table readlog.entries rename to entries_off");
+      try {
+        for (const url of [`/approvals/${id}`, "/approvals"]) {
+          const res = await carol.req("GET", url);
+          expect(res.statusCode, url).toBe(503);
+          expect(res.body, url).not.toContain("Forecast note");
+          expect(res.body, url).not.toContain("Numbers for the quarter");
+        }
+      } finally {
+        await pool().query("alter table readlog.entries_off rename to entries");
+      }
+      expect(await logged(a.e.w.carol, id)).toEqual([]);
+    });
+
+    it("an outsider and a random reference get the same bytes, and leave no read log entry (TC-POIS-045 a, c)", async () => {
+      const id = await a.proposal();
+      const random = `iv_${randomBytes(13).toString("hex").slice(0, 26)}`;
+      const bodies = new Set<string>();
+      for (const who of [a.hana, a.erin, a.e.w.bob, a.e.w.alice]) {
+        const b = await a.browserFor(who);
+        for (const url of [`/approvals/${id}`, `/approvals/${random}`, "/approvals/x"]) {
+          const res = await b.req("GET", url);
+          expect(res.statusCode, `${who} ${url}`).toBe(404);
+          bodies.add(res.body);
+        }
+        expect(await logged(who, id)).toEqual([]);
+      }
+      expect(bodies.size).toBe(1);
+    });
+
+    it("another steward of the same target sees the same version through the same URL (REQ-WRT-024)", async () => {
+      const id = await a.proposal();
+      const other = await a.browserFor(a.admin);
+      await pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2 on conflict do nothing", [a.e.w.scopes.fin, a.admin]);
+      await pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.name = 'G-fin' and p.person_handle = $1 on conflict do nothing", [a.admin]);
+      expect((await other.req("GET", `/approvals/${id}`)).statusCode).toBe(200);
+      expect((await carol.req("GET", `/approvals/${id}`)).statusCode).toBe(200);
+    });
+
+    it("a page needs a page session: a bearer token or no cookie goes to sign-in, and a cookie is no credential at /mcp", async () => {
+      const id = await a.proposal();
+      const anon = await a.app.inject({ method: "GET", url: `/approvals/${id}`, headers: { authorization: "Bearer abc" } });
+      expect(anon.statusCode).toBe(302);
+      expect(anon.headers["location"]).toMatch(/^\/signin/);
+      const mcp = await a.app.inject({ method: "POST", url: "/mcp", headers: { cookie: carol.cookieHeader(), "content-type": "application/json" }, payload: "{}" });
+      expect(mcp.statusCode).toBe(401);
+    });
+  });
+
+  describe("confirm", () => {
+    it("publishes: the same ID, scope and wrap move to the target, trust is reviewed, the approver and time are set, the proposal closes; members read it and the others do not", async () => {
+      const id = await a.proposal({ agent: "ag-all" });
+      const before = await pool().query("select dek_id from item_versions where id = $1", [id]);
+      const res = await confirm(carol, id);
+      expect(res.statusCode).toBe(303);
+      const s = await a.stateOf(id);
+      expect(s).toMatchObject({ status: "published", scope_id: a.e.w.scopes.fin, version_number: 1, trust_level: "reviewed", approver_handle: a.e.w.carol, target_scope_id: null });
+      expect(s.approved_at).toBeInstanceOf(Date);
+      expect((await pool().query("select dek_id, agent_written from item_versions where id = $1", [id])).rows[0]).toMatchObject({ dek_id: before.rows[0].dek_id, agent_written: true });
+      expect((await pool().query("select state, decided_by from proposals where version_id = $1", [id])).rows[0]).toMatchObject({ state: "approved", decided_by: a.e.w.carol });
+      expect((await pool().query("select event from version_events where version_id = $1 order by id", [id])).rows.map((r) => r.event)).toContain("approve");
+      const read = await a.e.call("brain_get", { item_id: id }, { person: a.erin });
+      expect(read.isError, JSON.stringify(read.structured)).toBe(false);
+      expect(JSON.stringify(read.structured)).toContain("Numbers for the quarter");
+      expect((await a.e.call("brain_get", { item_id: id }, { person: a.hana })).isError).toBe(true);
+      const found = await a.e.call("brain_search", { query: "quarter" }, { person: a.erin });
+      expect(JSON.stringify(found.structured)).toContain(id);
+      const hidden = await a.e.call("brain_search", { query: "quarter" }, { person: a.hana });
+      expect(JSON.stringify(hidden.structured)).not.toContain(id);
+    });
+
+    it("writes one version.approve record in the same transaction, and no record when the confirm fails", async () => {
+      const before = (await a.auditActions()).filter((x) => x === "version.approve").length;
+      const id = await a.proposal();
+      await pool().query("update users set status = 'disabled' where username = 'alice'");
+      await confirm(carol, id);
+      expect((await a.auditActions()).filter((x) => x === "version.approve").length).toBe(before);
+      await pool().query("update users set status = 'active' where username = 'alice'");
+      expect((await confirm(carol, id)).statusCode).toBe(303);
+      const rows = (await pool().query("select actor, actor_kind, refs from audit_records where action = 'version.approve' order by seq desc limit 1")).rows;
+      expect(rows[0]).toMatchObject({ actor: a.e.w.carol, actor_kind: "person" });
+      expect(JSON.stringify(rows[0].refs)).toContain(id);
+      expect(JSON.stringify(rows[0].refs)).toContain(a.e.w.scopes.fin);
+    });
+
+    it("each re-check of REQ-SEC-030 failing alone leaves the version pending, and the same page confirms once the fact is back", async () => {
+      const sql = (text: string, params: unknown[] = []) => async () => void (await pool().query(text, params));
+      const cases: Array<[string, () => Promise<void>, () => Promise<void>]> = [
+        ["the steward role removed", sql("delete from scope_stewards where scope_id = $1", [a.e.w.scopes.fin]), sql("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2", [a.e.w.scopes.fin, a.e.w.carol])],
+        ["the steward out of the group", sql("delete from group_members where person_id = (select id from persons where person_handle = $1)", [a.e.w.carol]), sql("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.name = 'G-fin' and p.person_handle = $1", [a.e.w.carol])],
+        ["the writer out of the group", sql("delete from group_members where person_id = (select id from persons where person_handle = $1)", [a.e.w.alice]), sql("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.name = 'G-fin' and p.person_handle = $1", [a.e.w.alice])],
+        ["the writer disabled", sql("update users set status = 'disabled' where username = 'alice'"), sql("update users set status = 'active' where username = 'alice'")],
+        ["the agent blocked", sql("update agents set status = 'blocked' where client_id = 'ag-all'"), sql("update agents set status = 'approved' where client_id = 'ag-all'")],
+        ["a requirement opened", sql("insert into declassifications (proposal_version_id, recorded_scope_id) select version_id, $1 from proposals", [a.e.w.scopes.other]), sql("delete from declassifications")],
+        ["the proposal withdrawn", sql("update proposals set state = 'withdrawn'"), sql("update proposals set state = 'open'")],
+      ];
+      for (const [name, damage, repair] of cases) {
+        const id = await a.proposal({ agent: "ag-all" });
+        const f = fields((await carol.req("GET", `/approvals/${id}`)).body);
+        await damage();
+        const res = await carol.req("POST", `/approvals/${id}/confirm`, f);
+        expect([404, 409], name).toContain(res.statusCode);
+        expect(await pending(id), name).toBe(true);
+        await repair();
+        expect((await confirm(carol, id)).statusCode, name).toBe(303);
+        expect(await pending(id), name).toBe(false);
+      }
+    });
+
+    it("a re-proposal after the page loaded changes the reference, so the old form fails (REQ-SEC-029)", async () => {
+      const id = await a.proposal();
+      const f = fields((await carol.req("GET", `/approvals/${id}`)).body);
+      await pool().query("update proposals set ref = gen_random_uuid() where version_id = $1", [id]);
+      const res = await carol.req("POST", `/approvals/${id}/confirm`, f);
+      expect(res.statusCode).toBe(404);
+      expect(await pending(id)).toBe(true);
+    });
+
+    it("needs a fresh window: an old session is sent to step-up and returned to the page, and nothing is replayed", async () => {
+      const id = await a.proposal();
+      const old = await a.browserFor(a.e.w.carol, { fresh: false });
+      const page = await old.req("GET", `/approvals/${id}`);
+      const res = await old.req("POST", `/approvals/${id}/confirm`, fields(page.body));
+      expect(res.statusCode).toBe(303);
+      expect(res.headers["location"]).toBe(`/stepup?return_to=${encodeURIComponent(`/approvals/${id}`)}`);
+      expect(await pending(id)).toBe(true);
+      // The fresh window of another browser of the same person does not make this one fresh.
+      await carol.req("GET", "/approvals");
+      expect((await old.req("POST", `/approvals/${id}/confirm`, fields(page.body))).statusCode).toBe(303);
+      expect(await pending(id)).toBe(true);
+      await closeWindow(a.e.w.carol);
+      const p2 = await carol.req("GET", `/approvals/${id}`);
+      expect((await carol.req("POST", `/approvals/${id}/confirm`, fields(p2.body))).headers["location"]).toMatch(/^\/stepup/);
+      expect(await pending(id)).toBe(true);
+    });
+
+    it("an account with no second factor cannot confirm, and a recovery session does not reach the page", async () => {
+      const id = await a.proposal({ target: a.e.w.scopes.other });
+      // A steward of People with no factor bound (made here: the others of this file have theirs).
+      const solo$ = newPersonHandle();
+      const pid = (await pool().query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [solo$])).rows[0]?.id;
+      await pool().query("insert into users (person_id, username, password_hash, status) values ($1, 'ivan', 'x', 'active')", [pid]);
+      await pool().query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.name = 'G-hr'", [pid]);
+      await pool().query("insert into scope_stewards (scope_id, person_id) values ($1, $2)", [a.e.w.scopes.other, pid]);
+      const solo = await a.browserFor(solo$, { factor: false });
+      const f = fields((await solo.req("GET", `/approvals/${id}`)).body);
+      const res = await solo.req("POST", `/approvals/${id}/confirm`, f);
+      expect(res.statusCode).toBe(403);
+      expect(await pending(id)).toBe(true);
+      const rec = await a.sessions.createPageSession(solo$ as never, { kind: "recovery", factorKind: "recovery_code" });
+      const r = await a.app.inject({ method: "GET", url: `/approvals/${id}`, headers: { cookie: `__Host-witan_session=${rec.cookie}` } });
+      expect(r.statusCode).toBe(302);
+    });
+
+    it("GET changes nothing, and a POST without the anti-CSRF token changes nothing (REQ-SEC-028 item 1)", async () => {
+      const id = await a.proposal();
+      await carol.req("GET", `/approvals/${id}`);
+      await carol.req("GET", `/approvals/${id}/confirm`);
+      const noToken = await a.app.inject({
+        method: "POST",
+        url: `/approvals/${id}/confirm`,
+        headers: { cookie: carol.cookieHeader(), "content-type": "application/x-www-form-urlencoded" },
+        payload: new URLSearchParams({ version: id, proposal: await a.refOf(id) }).toString(),
+      });
+      expect(noToken.statusCode).toBe(403);
+      expect(await pending(id)).toBe(true);
+    });
+
+    it("a person who may not act on the version changes nothing, even with a valid token of their own session, and gets the response of a random reference (TC-POIS-045 b, c)", async () => {
+      const id = await a.proposal();
+      const f = fields((await carol.req("GET", `/approvals/${id}`)).body);
+      const random = { version: `iv_${randomBytes(13).toString("hex").slice(0, 26)}`, proposal: randomUUID() };
+      const bodies = new Set<string>();
+      for (const who of [a.hana, a.erin, a.e.w.bob, a.e.w.alice]) {
+        const b = await a.browserFor(who);
+        await b.req("GET", "/stepup"); // a page with a form: the person's own anti-CSRF token
+        for (const form of [f, random]) {
+          const res = await b.req("POST", `/approvals/${form.version}/confirm`, form);
+          expect(res.statusCode, who).toBe(404);
+          bodies.add(res.body);
+        }
+      }
+      expect(bodies.size).toBe(1);
+      expect(await pending(id)).toBe(true);
+    });
+
+    it("a double submit publishes once and writes one record (TC-POIS-013 c)", async () => {
+      const id = await a.proposal();
+      const f = fields((await carol.req("GET", `/approvals/${id}`)).body);
+      const first = await carol.req("POST", `/approvals/${id}/confirm`, f);
+      const second = await carol.req("POST", `/approvals/${id}/confirm`, f);
+      expect(first.statusCode).toBe(303);
+      expect([404, 409]).toContain(second.statusCode);
+      expect((await pool().query("select count(*)::int as n from audit_records where action = 'version.approve' and refs::text like $1", [`%${id}%`])).rows[0].n).toBe(1);
+    });
+
+    it("never confirms two versions: repeated or extra fields change nothing but the one named in the path (TC-POIS-050)", async () => {
+      const one = await a.proposal({ title: "W14" });
+      const two = await a.proposal({ title: "W15" });
+      const f1 = fields((await carol.req("GET", `/approvals/${one}`)).body);
+      const f2 = fields((await carol.req("GET", `/approvals/${two}`)).body);
+      const csrf = carol.cookieHeader().match(/__Host-witan_csrf=([^;]+)/)?.[1] ?? "";
+      const raw = (pairs: Array<[string, string]>) =>
+        a.app.inject({
+          method: "POST",
+          url: `/approvals/${one}/confirm`,
+          headers: { cookie: carol.cookieHeader(), "content-type": "application/x-www-form-urlencoded" },
+          payload: new URLSearchParams([["csrf", csrf], ...pairs]).toString(),
+        });
+      for (const pairs of [
+        [["version", one], ["version", two], ["proposal", f1.proposal], ["proposal", f2.proposal]],
+        [["version[]", one], ["version[]", two], ["proposal", f1.proposal]],
+        [["version", two], ["proposal", f2.proposal]],
+      ] as Array<Array<[string, string]>>) {
+        await raw(pairs);
+        expect(await pending(two)).toBe(true);
+        expect(await pending(one)).toBe(true);
+      }
+      expect((await carol.req("POST", `/approvals/${one}/confirm`, { ...f1, extra: two, other_version: two })).statusCode).toBe(303);
+      expect(await pending(one)).toBe(false);
+      expect(await pending(two)).toBe(true);
+      for (const body of [(await carol.req("GET", "/approvals")).body, (await carol.req("GET", `/approvals/${two}`)).body]) {
+        expect(body).not.toMatch(/type="checkbox"/);
+        expect((body.match(/\/confirm"/g) ?? []).length).toBeLessThanOrEqual(1);
+      }
+    });
+
+    it("the freshness window is checked again inside the locked transaction: a window that closes while the confirm waits for the lock leaves the version pending (Kai PN1)", async () => {
+      const id = await a.proposal();
+      const f = fields((await carol.req("GET", `/approvals/${id}`)).body);
+      const holder = await pool().connect();
+      try {
+        await holder.query("begin");
+        await holder.query("select 1 from item_versions where id = $1 for update", [id]);
+        const waiting = carol.req("POST", `/approvals/${id}/confirm`, f);
+        await new Promise((r) => setTimeout(r, 300));
+        await closeWindow(a.e.w.carol);
+        await holder.query("commit");
+        const res = await waiting;
+        expect(res.statusCode).toBe(303);
+        expect(res.headers["location"]).toMatch(/^\/stepup/);
+      } finally {
+        holder.release();
+      }
+      expect(await pending(id)).toBe(true);
+    });
+
+    it("confirm goes on while writes are paused after a restore (REQ-SEC-071 item 1)", async () => {
+      const id = await a.proposal();
+      await pool().query("update read_log_state set resume_at = $1", [new Date(a.e.k.clock.now().getTime() + 3600_000)]);
+      expect((await confirm(carol, id)).statusCode).toBe(303);
+      expect(await pending(id)).toBe(false);
+    });
+
+    it("the writer's account name appears in no tool result, log line or audit record (REQ-PRIN-026 canary)", async () => {
+      const canary = `canary-${randomBytes(6).toString("hex")}`;
+      await pool().query("update users set username = $1 where username = 'alice'", [canary]);
+      try {
+        const id = await a.proposal();
+        const page = await carol.req("GET", `/approvals/${id}`);
+        expect(page.body).toContain(canary);
+        await confirm(carol, id);
+        const got = await a.e.call("brain_get", { item_id: id }, { person: a.erin });
+        expect(JSON.stringify(got.structured)).not.toContain(canary);
+        expect([...a.logs, ...a.e.logs].join("\n")).not.toContain(canary);
+        const rows = (await pool().query("select * from audit_records")).rows;
+        expect(JSON.stringify(rows)).not.toContain(canary);
+      } finally {
+        await pool().query("update users set username = 'alice' where username = $1", [canary]);
+      }
+    });
+  });
+
+  describe("the recovery session (BP-26 Task 13, REQ-SEC-077 item 4)", () => {
+    it("reaches neither the approval page nor the declassification page, and a confirm with its cookie changes nothing (TC-AUTH-043 allow-list)", async () => {
+      const id = await a.proposal();
+      const rs = await a.sessions.createPageSession(a.e.w.carol as PersonHandle, { kind: "recovery", expiresAt: new Date(a.e.k.clock.now().getTime() + 10 * 60_000) });
+      const cookie = `__Host-witan_session=${rs.cookie}`;
+      for (const url of ["/approvals", `/approvals/${id}`, "/declassifications", "/declassifications/00000000-0000-4000-8000-000000000000", "/notices", "/stepup"]) {
+        const res = await a.app.inject({ method: "GET", url, headers: { cookie } });
+        expect([302, 403, 404], `GET ${url} answered ${res.statusCode}`).toContain(res.statusCode);
+      }
+      const post = await a.app.inject({ method: "POST", url: `/approvals/${id}/confirm`, headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, payload: "" });
+      expect(post.statusCode).toBe(403);
+      expect(await pending(id)).toBe(true);
+      expect(await logged(a.e.w.carol, id)).toEqual([]);
+    });
+  });
+});

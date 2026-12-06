@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { assertProductionWaits, DEFAULT_WAITS_SECONDS, MAX_FAILURES_LIMIT, type ThrottleConfig } from "./accounts/waits.js";
+import { trustedMatcher } from "./accounts/source.js";
 import { normaliseBaseUrl } from "./search/openai-embedder.js";
 
 export interface Config {
@@ -41,7 +43,18 @@ export interface Config {
   accessTokenTtlSeconds: number;
   /** Browser origins other than the server's own that may call /mcp (WITAN_ALLOWED_ORIGINS, comma separated). */
   allowedOrigins: string[];
+  /**
+   * The bounds of a version transition (REQ-CRYPT-032 item 4, Cass I4): the server-side `transaction_timeout` of the transition connection and the
+   * monotonic elapsed-time limit, both in seconds and both well under the 900 s stale-wrap grace, so the sweep can never see a transition in flight
+   * as a leftover.
+   */
+  transition: { transactionTimeoutSeconds: number; elapsedSeconds: number };
+  /** Sign-in throttling (REQ-SEC-062). Production configuration only: the loader refuses a longest wait under an hour. */
+  signin: ThrottleConfig;
 }
+
+/** A transition bound may be at most half of the stale-wrap grace (900 s): "well under" it. */
+export const MAX_TRANSITION_BOUND_SECONDS = 450;
 
 export const MAX_ACCESS_TOKEN_TTL_SECONDS = 900;
 
@@ -161,5 +174,22 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       if (u.origin === "null" || u.origin !== o.replace(/\/$/, "")) throw new Error(`WITAN_ALLOWED_ORIGINS entry "${o}" must be a bare origin`);
       return u.origin;
     });
-  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, accessTokenTtlSeconds, allowedOrigins };
+  const transition = {
+    transactionTimeoutSeconds: integer(env, "WITAN_TRANSITION_TIMEOUT_SECONDS", 60),
+    elapsedSeconds: integer(env, "WITAN_TRANSITION_ELAPSED_SECONDS", 120),
+  };
+  for (const [name, v] of [["WITAN_TRANSITION_TIMEOUT_SECONDS", transition.transactionTimeoutSeconds], ["WITAN_TRANSITION_ELAPSED_SECONDS", transition.elapsedSeconds]] as const) {
+    if (v < 1 || v > MAX_TRANSITION_BOUND_SECONDS) throw new Error(`${name} must be between 1 and ${MAX_TRANSITION_BOUND_SECONDS}: a transition must end well inside the 900 second stale wrap grace`);
+  }
+  const waitsRaw = env["WITAN_SIGNIN_WAITS_SECONDS"];
+  const waitsSeconds = waitsRaw === undefined || waitsRaw === "" ? [...DEFAULT_WAITS_SECONDS] : waitsRaw.split(",").map((w) => (/^\d+$/.test(w.trim()) ? Number(w.trim()) : Number.NaN));
+  assertProductionWaits(waitsSeconds);
+  const maxFailures = integer(env, "WITAN_SIGNIN_MAX_FAILURES", MAX_FAILURES_LIMIT);
+  if (maxFailures < 1 || maxFailures > MAX_FAILURES_LIMIT) throw new Error(`WITAN_SIGNIN_MAX_FAILURES must be between 1 and ${MAX_FAILURES_LIMIT} (REQ-SEC-062 item 3)`);
+  const sourceFailureLimit = integer(env, "WITAN_SIGNIN_SOURCE_FAILURE_LIMIT", 200);
+  if (sourceFailureLimit < 1) throw new Error("WITAN_SIGNIN_SOURCE_FAILURE_LIMIT must be at least 1");
+  const trustedProxies = (env["WITAN_TRUSTED_PROXIES"] ?? "").split(",").map((p) => p.trim()).filter((p) => p !== "");
+  trustedMatcher(trustedProxies); // throws on an entry that is not an address or a range
+  const signin: ThrottleConfig = { waitsSeconds, maxFailures, sourceFailureLimit, counterWindowSeconds: 86_400, trustedProxies };
+  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, accessTokenTtlSeconds, allowedOrigins, transition, signin };
 }

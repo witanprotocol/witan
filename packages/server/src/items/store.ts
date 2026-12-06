@@ -262,9 +262,9 @@ export async function insertEvents(db: Db, versionId: string, events: readonly s
   await db.query("insert into version_events (version_id, event, actor_handle, at) select $1, e, $3, $4 from unnest($2::text[]) as t(e)", [versionId, [...events], actor, at]);
 }
 
-/** One proposal row per T2 write, so slice 2b needs no data migration. */
-export async function insertProposal(db: Db, versionId: string, writerHandle: string, targetScopeId: string): Promise<void> {
-  await db.query("insert into proposals (version_id, writer_handle, target_scope_id) values ($1, $2, $3)", [versionId, writerHandle, targetScopeId]);
+/** One proposal row per T2 write. `computedAt` marks that its declassification requirements were computed with it (Kai PI10): none is ready without it. */
+export async function insertProposal(db: Db, versionId: string, writerHandle: string, targetScopeId: string, computedAt: Date): Promise<void> {
+  await db.query("insert into proposals (version_id, writer_handle, target_scope_id, requirements_computed_at) values ($1, $2, $3, $4)", [versionId, writerHandle, targetScopeId, computedAt]);
 }
 
 /** Sets the org scope's name (setup, or the admin page later). Default `Organisation` when never set. */

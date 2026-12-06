@@ -248,7 +248,7 @@ export function oauthCases(env: CaseEnv, reseed: () => Promise<void>): void {
       expect(orgOf(rotated), "after a refresh").toBe(org);
       await reseed();
       expect(orgOf(await get().signIn("alice", DEFAULT_CLIENT)), "after a directory reseed").toBe(org);
-      await get().setClock(new Date(Date.now() + MINUTES(90)));
+      await get().setClock(new Date(Date.now() + MINUTES(90)), { force: true });
       expect(orgOf(await get().signIn("alice", DEFAULT_CLIENT)), "after a clock change").toBe(org);
     });
     it("TC-AUTH-033 two fresh deployments D3 and D4 with the same public origin differ; the value survives a restart and a configuration change", async () => {

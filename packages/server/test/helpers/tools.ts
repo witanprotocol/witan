@@ -5,12 +5,17 @@
 import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { createSessions } from "../../src/auth/sessions.js";
+import type { Pool } from "pg";
+import { createPool, createTransitionPool } from "../../src/db/pool.js";
+import { runtimeConfig } from "../../src/db/roles.js";
+import type { TransitionStep } from "../../src/items/transition.js";
 import type { Pdp } from "../../src/authz/pdp.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { InvalidToken, type TokenContext, type TokenService } from "../../src/oauth/tokens.js";
 import { ready } from "../../src/search/projection.js";
 import { brainGet } from "../../src/tools/get.js";
+import { brainPropose } from "../../src/tools/propose.js";
 import { brainRemember } from "../../src/tools/remember.js";
 import type { ToolOutcome } from "../../src/tools/result.js";
 import { brainSearch } from "../../src/tools/search.js";
@@ -29,12 +34,15 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_remember: brainRemember,
   brain_search: brainSearch,
   brain_get: brainGet,
+  brain_propose: brainPropose,
 };
 
 export interface Who {
   person: string;
   agent?: string;
   wrapPdp?: (pdp: Pdp) => Pdp;
+  /** Wraps the keyring the tool reads wraps from (a fake that misses once, for the read-overlap cases). */
+  wrapRing?: (ring: ToolDeps["ring"]) => ToolDeps["ring"];
 }
 
 /** A parsed JSON-RPC body, read by property in tests; the shape is asserted where it matters. */
@@ -55,7 +63,11 @@ export interface Http {
 export interface ToolEnv extends SearchEnv {
   /** What the server logged (the content-free operator log). */
   logs: string[];
-  depsFor(wrapPdp?: (pdp: Pdp) => Pdp): ToolDeps;
+  /** The statements the change check ran on its own pool (`ToolDeps.changePool`), so a test can see that the main pool was not used for it. */
+  changeQueries: string[];
+  /** Called at the named points of a version transition (propose, approve, reject). Default: nothing. */
+  transitionStep: { current: ((name: TransitionStep) => void | Promise<void>) | undefined };
+  depsFor(wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps;
   token(person: string, agent?: string): TokenContext;
   call(tool: ToolName, args: unknown, who: Who): Promise<ToolOutcome>;
   http(): Promise<Http>;
@@ -93,8 +105,14 @@ export async function startToolEnv(): Promise<ToolEnv> {
   for (const selector of ["groups", "org", "private"] as const) await addGrant(pool, "ag-nowrite", { selector, actions: ["read", "propose"], effect: "allow" });
   await addGrant(pool, "ag-nowrite", { selector: "private", actions: ["write_private"], effect: "deny" });
   const logs: string[] = [];
+  const transitionPool = createTransitionPool(runtimeConfig(e.k.db.cfg));
+  const changePool = createPool(runtimeConfig(e.k.db.cfg), { max: 2, connectionTimeoutMs: 1000 });
+  const changeQueries: string[] = [];
+  const spiedChangePool: Pick<Pool, "query"> = { query: ((sql: string, params?: unknown[]) => (changeQueries.push(sql), changePool.query(sql, params))) as Pool["query"] };
+  const transitionStep: ToolEnv["transitionStep"] = { current: undefined };
   const token = (person: string, agent = "ag-all"): TokenContext => ({ handle: person as PersonHandle, clientId: agent, sessionId: "sess-1", orgId: e.w.orgId, tokenId: `jti-${agent}` });
-  const depsFor = (wrapPdp?: (pdp: Pdp) => Pdp): ToolDeps => ({
+  const depsFor = (wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps => ({
+    changePool: spiedChangePool,
     context: {
       pool: e.k.db.app,
       directory: e.w.directory,
@@ -105,9 +123,10 @@ export async function startToolEnv(): Promise<ToolEnv> {
       ...(wrapPdp ? { wrapPdp } : {}),
     },
     keys: e.k.keys,
-    ring: e.ring,
+    ring: wrapRing ? wrapRing(e.ring) : e.ring,
     clock: e.k.clock,
     embedder: e.embedder,
+    transition: { pool: transitionPool, bounds: e.k.db.cfg.transition, step: (n) => transitionStep.current?.(n) },
     labels: LABELS,
     alarm: (a) => e.alarms.push(a),
     log: (m) => logs.push(m),
@@ -117,9 +136,11 @@ export async function startToolEnv(): Promise<ToolEnv> {
   const env: ToolEnv = {
     ...e,
     logs,
+    changeQueries,
+    transitionStep,
     depsFor,
     token,
-    call: (tool, args, who) => RUN[tool](depsFor(who.wrapPdp), token(who.person, who.agent), args),
+    call: (tool, args, who) => RUN[tool](depsFor(who.wrapPdp, who.wrapRing), token(who.person, who.agent), args),
     async http() {
       const table = new Map<string, TokenContext>();
       const tokens: TokenService = {
@@ -191,6 +212,8 @@ export async function startToolEnv(): Promise<ToolEnv> {
     },
     async stop() {
       for (const a of apps) await a.close().catch(() => undefined);
+      await transitionPool.end().catch(() => undefined);
+      await changePool.end().catch(() => undefined);
       await e.stop();
     },
   };

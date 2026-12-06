@@ -23,6 +23,9 @@ export const UNAVAILABLE: ToolOutcome = failure("unavailable", "The brain cannot
 /** REQ-TOOL-006: names no property and no value of the call. */
 export const INVALID_INPUT: ToolOutcome = failure("invalid_input", "The arguments do not match the input schema of this tool.");
 
+/** REQ-TOOL-007 step 3: the item is visible and the caller may act on it, but its state does not allow the action. Never given for an item that failed step 2. */
+export const INVALID_STATE: ToolOutcome = failure("invalid_state", "The item is not in a state that allows this.");
+
 export const success = (structured: Record<string, unknown>): ToolOutcome => ({ isError: false, structured });
 
 /** REQ-TOOL-004: `structuredContent` and a first text block with its JSON (clients that pass only `content` to the model still pass the labels and provenance). */

@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 The Witan Authors */
+:root { color-scheme: light dark; --fg: #1a1a1a; --bg: #fafafa; --muted: #555; --line: #c8c8c8; --field: #767676; --accent: #2b4acb; --err: #b00020; --ok: #1b6e3a; --warn: #8a5a00; --warn-bg: #fff6e0; --mark: #fff3a0; --mark-fg: #5a3b00; }
+@media (prefers-color-scheme: dark) { :root { --fg: #eee; --bg: #161616; --muted: #aaa; --line: #444; --field: #8a8a8a; --accent: #8fa6ff; --err: #ff8a80; --ok: #7fd49a; --warn: #ffcb6b; --warn-bg: #2b2210; --mark: #5a4a00; --mark-fg: #ffe9a0; } }
+body { font: 16px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 2rem 1rem; }
+main { max-width: 26rem; margin: 0 auto; }
+h1, h2 { line-height: 1.25; }
+/* Titles and names are written by people and agents: a long word wraps instead of widening the page (WCAG 1.4.10). */
+h1, h2, li, dd, dt, code { overflow-wrap: anywhere; }
+label { display: block; margin-top: 1rem; }
+/* The edge of a field is the only cue that it is one: 3:1 against the page in both themes (WCAG 1.4.11). */
+input[type=text], input[type=password] { width: 100%; box-sizing: border-box; padding: .6rem; font: inherit; border: 1px solid var(--field); border-radius: 6px; background: transparent; color: inherit; }
+button { margin-top: 1.25rem; padding: .6rem 1.2rem; font: inherit; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: var(--bg); cursor: pointer; }
+/* The one action that undoes or refuses something (Reject, Cancel, Remove, Dismiss) is never the filled primary one. */
+button.secondary, button.danger { background: transparent; color: var(--fg); border-color: var(--field); }
+button.danger { color: var(--err); border-color: var(--err); }
+button + button, form + form { margin-left: .75rem; }
+:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.error { color: var(--err); }
+.notice, .warning, .marker-note, .success { padding: .5rem .75rem; border: 1px solid var(--line); border-left-width: 4px; border-radius: 6px; }
+.success { border-color: var(--ok); }
+.warning, .marker-note { border-color: var(--warn); background: var(--warn-bg); }
+.muted { color: var(--muted); }
+.marker { background: var(--mark); color: var(--mark-fg); font: .85em ui-monospace, monospace; padding: 0 .2em; border-radius: 3px; }
+pre.content { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: .5rem 0; }
+/* Recovery codes and setup keys are copied by eye or by hand: a fixed-width face tells 0 from O and 1 from l. */
+pre.codes, .setup-key { font: 1rem/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+ul, dl { padding-left: 1.25rem; }
+li + li, dd + dt { margin-top: .75rem; }

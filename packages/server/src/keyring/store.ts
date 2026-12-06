@@ -84,6 +84,11 @@ export interface StoredWrap extends DataKeyRecord {
   wrapId: number;
   /** Seconds since the wrap was stored, on the database clock. */
   ageSeconds: number;
+  /**
+   * `created_at` as the database prints it, microseconds and zone included. A conditional removal compares this text back with `::timestamptz`: a JS
+   * Date has only milliseconds, so the equality would never hold (Cass PI5).
+   */
+  createdAtText: string;
 }
 
 interface WrapDbRow {
@@ -98,9 +103,11 @@ interface WrapDbRow {
   status_class: WrapValues["statusClass"];
   target_scope_id: string | null;
   age: string;
+  created_at_text: string;
 }
 
-const WRAP_COLUMNS = "wrap_id, dek_id, wrap_kind, wrapped, key_ref, aad_layout, writer_handle, scope_id, status_class, target_scope_id, extract(epoch from now() - created_at) as age";
+const WRAP_COLUMNS =
+  "wrap_id, dek_id, wrap_kind, wrapped, key_ref, aad_layout, writer_handle, scope_id, status_class, target_scope_id, extract(epoch from now() - created_at) as age, created_at::text as created_at_text";
 
 const toWrap = (r: WrapDbRow): StoredWrap => ({
   wrapId: Number(r.wrap_id),
@@ -111,6 +118,7 @@ const toWrap = (r: WrapDbRow): StoredWrap => ({
   aadLayout: r.aad_layout,
   values: { writerHandle: r.writer_handle, scopeId: r.scope_id ?? "", statusClass: r.status_class, targetScopeId: r.target_scope_id },
   ageSeconds: Number(r.age),
+  createdAtText: r.created_at_text,
 });
 
 export interface AuditEpochRow {
@@ -292,7 +300,7 @@ export class KeyringStore {
       const part = requests.slice(from, from + CHUNK);
       const { rows } = await this.pool.query<WrapDbRow & { idx: string }>(
         `select distinct on (r.idx) r.idx, k.wrap_id, k.dek_id, k.wrap_kind, k.wrapped, k.key_ref, k.aad_layout, k.writer_handle, k.scope_id, k.status_class,
-                k.target_scope_id, extract(epoch from now() - k.created_at) as age
+                k.target_scope_id, extract(epoch from now() - k.created_at) as age, k.created_at::text as created_at_text
            from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) with ordinality as r(dek_id, wrap_kind, scope_id, writer_handle, status_class, target_scope_id, idx)
            join item_data_keys k on k.dek_id = r.dek_id and k.wrap_kind = r.wrap_kind and k.scope_id is not distinct from r.scope_id
             and k.writer_handle is not distinct from r.writer_handle and k.status_class is not distinct from r.status_class
@@ -362,11 +370,56 @@ export class KeyringStore {
     return rows.map(toWrap);
   }
 
-  async deleteWraps(wrapIds: readonly number[]): Promise<void> {
-    if (wrapIds.length > 0) await this.pool.query("delete from item_data_keys where wrap_id = any($1::bigint[])", [[...wrapIds]]);
+  /**
+   * Adds a wrap for a transition, or refreshes the identical one that already exists (REQ-CRYPT-032 items 3 and 4, Cass C2): one atomic
+   * `insert ... on conflict do update set created_at`, so the sweep's age check sees a reused wrap as new. Every wrap the server computes is counted
+   * on its wrapping key, whether the row is new or reused (Cass PN1, SP 800-38D 8.3), in the same transaction. Nothing is removed here.
+   */
+  async ensureWrap(rec: DataKeyRecord, counter: WrapCounter): Promise<{ wrapId: number; createdAtText: string; reused: boolean }> {
+    const c = await this.pool.connect();
+    try {
+      await c.query("begin");
+      const { rows } = await c.query<{ wrap_id: string; created_at_text: string; reused: boolean }>(
+        `insert into item_data_keys (dek_id, wrap_kind, wrapped, key_ref, aad_layout, writer_handle, scope_id, status_class, target_scope_id, created_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())
+         on conflict (dek_id, wrap_kind, writer_handle, scope_id, status_class, target_scope_id) do update set created_at = clock_timestamp()
+         returning wrap_id, created_at::text as created_at_text, (xmax <> 0) as reused`,
+        [rec.dekId, rec.wrapKind, rec.wrapped, rec.keyRef, rec.aadLayout, rec.values.writerHandle, rec.values.scopeId, rec.values.statusClass, rec.values.targetScopeId],
+      );
+      if ("person" in counter) {
+        await c.query("update person_keys set wrap_count = wrap_count + 1 where person_handle = $1 and version = $2", [counter.person.handle, counter.person.version]);
+      } else {
+        await c.query("update shared_epochs set wrap_count = wrap_count + 1 where epoch = $1", [counter.epoch]);
+      }
+      await c.query("commit");
+      const r = rows[0];
+      if (!r) throw new Error("wrap not stored");
+      return { wrapId: Number(r.wrap_id), createdAtText: r.created_at_text, reused: r.reused };
+    } catch (err) {
+      await c.query("rollback").catch(() => undefined);
+      throw err;
+    } finally {
+      c.release();
+    }
   }
 
-  /** Removes every wrap of a data key (a version that was never stored, or an erasure). */
+  /**
+   * Removes the old wrap after a transition committed, only if nobody added or reused it since this transition read it: `readCreatedAt` is the
+   * `created_at::text` that was read, compared back as a timestamp (Cass PI5, C3). Returns whether a row was removed; false leaves it to the sweep.
+   */
+  async removeWrapIfUntouched(wrapId: number, readCreatedAt: string): Promise<boolean> {
+    const r = await this.pool.query("delete from item_data_keys where wrap_id = $1 and created_at = $2::timestamptz", [wrapId, readCreatedAt]);
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  /** The sweep's one delete: the age is checked again in the same statement, so a wrap reused since the sweep read it survives (Cass C2). */
+  async deleteStaleWraps(wrapIds: readonly number[], graceSeconds: number): Promise<number> {
+    if (wrapIds.length === 0) return 0;
+    const r = await this.pool.query("delete from item_data_keys where wrap_id = any($1::bigint[]) and created_at < clock_timestamp() - make_interval(secs => $2)", [[...wrapIds], graceSeconds]);
+    return r.rowCount ?? 0;
+  }
+
+  /** Removes every wrap of a data key: only for a version that was never stored, or an erasure. Never from a transition (Cass C1). */
   async deleteDataKey(dekId: string): Promise<void> {
     await this.pool.query("delete from item_data_keys where dek_id = $1", [dekId]);
   }

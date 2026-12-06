@@ -10,6 +10,7 @@ import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { ID_PREFIXES, mintId } from "../ids.js";
 import type { KeyringStore } from "../keyring/store.js";
+import { recordRequirements, requirementScopes } from "./declass.js";
 import { snapshotForWrite } from "./provenance.js";
 import { record, recordedScope } from "./read-log.js";
 import type { Embedder } from "../search/embedder.js";
@@ -151,7 +152,14 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     await insertCitations(ctx.client, versionId, itemCites);
     await insertSourceRows(ctx.client, versionId, snapshot);
     await insertEvents(ctx.client, versionId, status === "pending" ? ["write", "propose"] : ["write"], ctx.person, createdAt);
-    if (input.targetScopeId !== undefined) await insertProposal(ctx.client, versionId, ctx.person, input.targetScopeId);
+    if (input.targetScopeId !== undefined) {
+      // The declassification requirement of the proposal, from the snapshot just stored and the removed-source walk (REQ-WRT-037), in the same transaction.
+      // Serialised with the reject of a source (migration 0056, final review S5): see `brain_propose`.
+      await ctx.client.query("select witan_lock_proposal_sources($1)", [versionId]);
+      const scopes = await requirementScopes(ctx.client, { rows: snapshot, targetScopeId: input.targetScopeId, ownPrivateScopeId: ctx.privateScopeId });
+      await insertProposal(ctx.client, versionId, ctx.person, input.targetScopeId, createdAt);
+      await recordRequirements(ctx.client, versionId, scopes, createdAt);
+    }
     // The new version is a version the result carries as an item: it is recorded in this transaction, before anything is sent (REQ-SEC-070 item 1).
     await record(ctx.client, ctx.person, [{ versionId, recordedScopeId: ctx.privateScopeId }]);
 
@@ -177,7 +185,7 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     await ctx.abort().catch(() => undefined);
     // An answer from the server (an error with a SQLSTATE) means the transaction did not commit. Anything else after COMMIT was sent is unknown.
     const outcomeUnknown = committing && !(e instanceof pg.DatabaseError);
-    if (sealed && !outcomeUnknown) await sealed.discardKey().catch(() => undefined);
+    if (sealed && !outcomeUnknown) await sealed.discardNeverStoredKey().catch(() => undefined);
     throw new WriteUnavailable(failureClass(e));
   }
 }

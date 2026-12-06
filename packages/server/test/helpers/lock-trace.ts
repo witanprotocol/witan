@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// Traces the row locks one connection takes in a transaction, to check them against the lock order (`src/db/lock-order.ts`).
+import type { Pool, PoolClient } from "pg";
+import { lockRank } from "../../src/db/lock-order.js";
+
+/**
+ * The table whose existing rows a statement locks, if any: `for update` and `for share`, `update` and `delete`, and an insert that says `on conflict` (it
+ * can wait for another transaction's insert of the same key). Plain reads take no row lock, and a plain insert makes a new row nobody can be waiting on.
+ */
+export function lockedTable(sql: string): string | null {
+  const s = sql.replace(/\s+/g, " ").trim().toLowerCase();
+  const m =
+    /^update (?:only )?(?:public\.)?(\w+) /.exec(s) ??
+    (/ on conflict /.test(s) ? /^insert into (?:public\.)?(\w+)/.exec(s) : null) ??
+    /^delete from (?:public\.)?(\w+)/.exec(s) ??
+    (/ for (?:update|share)\b/.test(s) ? /\bfrom (?:public\.)?(\w+)/.exec(s) : null);
+  return m?.[1] ?? null;
+}
+
+export interface Trace {
+  /** One list of statements per transaction (per connection taken from the pool), in the order they ran. */
+  transactions: string[][];
+}
+
+/**
+ * A pool whose connections record every statement. Everything else behaves as the pool it wraps. The statement function of each client it hands out is
+ * wrapped once, in place, so that anything that wraps it later (the audit interface's guard, which watches for COMMIT) sees every statement and the
+ * wrappers do not call back into each other.
+ */
+export function traced(pool: Pool): { pool: Pool; trace: Trace } {
+  const trace: Trace = { transactions: [] };
+  const holders = new WeakMap<object, { log: string[] }>();
+  const wrapped = new Proxy(pool, {
+    get(target, prop) {
+      if (prop !== "connect") return Reflect.get(target, prop, target) as unknown;
+      return async (): Promise<PoolClient> => {
+        const client = await target.connect();
+        const log: string[] = [];
+        trace.transactions.push(log);
+        const known = holders.get(client);
+        if (known) {
+          known.log = log;
+          return client;
+        }
+        const holder = { log };
+        holders.set(client, holder);
+        const original = client.query.bind(client) as (...a: unknown[]) => unknown;
+        (client as unknown as { query: (...a: unknown[]) => unknown }).query = (text: unknown, ...rest: unknown[]) => {
+          holder.log.push(typeof text === "string" ? text : ((text as { text?: string }).text ?? ""));
+          return original(text, ...rest);
+        };
+        return client;
+      };
+    },
+  });
+  return { pool: wrapped, trace };
+}
+
+/** The tables of the order that a transaction locked, each once, in the order it first locked them. */
+export function firstLocks(statements: readonly string[]): string[] {
+  const seen: string[] = [];
+  for (const sql of statements) {
+    const t = lockedTable(sql);
+    if (t && lockRank(t) >= 0 && !seen.includes(t)) seen.push(t);
+  }
+  return seen;
+}
+
+/** The tables out of order in `locks`: each one whose rank is lower than a table locked before it. */
+export function outOfOrder(locks: readonly string[]): string[] {
+  const bad: string[] = [];
+  let top = -1;
+  for (const t of locks) {
+    const r = lockRank(t);
+    if (r < top) bad.push(t);
+    top = Math.max(top, r);
+  }
+  return bad;
+}

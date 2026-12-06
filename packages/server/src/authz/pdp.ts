@@ -5,11 +5,15 @@
 // may name the one scope the agent selector `private` resolves to, and only when the PDP's own record says that scope is private and owned by the
 // user of the paired evaluation. Its answers are `unknown` to callers: the enforcement point validates them and treats anything odd as deny.
 import type { Pool, PoolClient } from "pg";
+import { stewardScopesOf } from "../directory/stewards.js";
 import type { Directory, DirectoryFacts, PersonHandle } from "../directory/types.js";
+import { qualifyingStewards } from "../items/declass.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
 
 export type ActionName = "read" | "write_private" | "propose";
+/** Actions of the human pages: evaluated for the user only, so a tool can never obtain them (REQ-AUTHZ-002 table). */
+export type PageActionName = "approve_read" | "declassify_read";
 
 export interface RequestContext {
   org: string;
@@ -24,7 +28,7 @@ export interface EvaluationRequest {
   resource: {
     type: "item";
     id: string;
-    properties: { scope: string; status: string; writer: string; target_scope?: string };
+    properties: { scope: string; status: string; writer: string; target_scope?: string; recorded_scope?: string };
   };
   context: RequestContext;
 }
@@ -68,6 +72,19 @@ const PAGE_SIZE = 100;
 const asRecord = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 
+/**
+ * Whether a person with these directory facts is a member of this scope now: an active person is a member of the org scope, of a group scope through one
+ * of their groups, and of no private scope. The one definition: the access check and the confirm of an approval (the writer, REQ-SEC-030) both use it.
+ */
+export async function memberOfScope(db: Db, scope: { id: string; kind: "private" | "group" | "org" }, f: DirectoryFacts): Promise<boolean> {
+  if (f.status !== "active") return false;
+  if (scope.kind === "org") return true;
+  if (scope.kind === "private") return false;
+  if (f.groupIds.length === 0) return false;
+  const { rows } = await db.query("select 1 from scope_groups where scope_id = $1 and group_id = any ($2::uuid[]) limit 1", [scope.id, f.groupIds]);
+  return rows.length > 0;
+}
+
 export function createPdp(deps: { db: Db; directory: Directory; orgId: string }): Pdp {
   const { db, directory, orgId } = deps;
   const facts = new Map<string, Promise<DirectoryFacts>>();
@@ -89,14 +106,7 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string })
     return r && r.org_id === orgId ? { id: r.id, orgId: r.org_id, kind: r.kind, ownerHandle: r.owner_handle } : null;
   }
 
-  async function memberOf(scope: ScopeRecord, f: DirectoryFacts): Promise<boolean> {
-    if (f.status !== "active") return false;
-    if (scope.kind === "org") return true;
-    if (scope.kind === "private") return false;
-    if (f.groupIds.length === 0) return false;
-    const { rows } = await db.query("select 1 from scope_groups where scope_id = $1 and group_id = any ($2::uuid[]) limit 1", [scope.id, f.groupIds]);
-    return rows.length > 0;
-  }
+  const memberOf = (scope: ScopeRecord, f: DirectoryFacts): Promise<boolean> => memberOfScope(db, scope, f);
 
   async function agentGrants(clientId: string): Promise<{ status: string; grants: GrantRecord[] } | null> {
     const a = await db.query<{ status: string }>("select status from agents where client_id = $1 and org_id = $2", [clientId, orgId]);
@@ -109,15 +119,45 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string })
     return { status, grants: g.rows.map((r) => ({ selector: r.selector, scopeId: r.scope_id, actions: r.actions, effect: r.effect })) };
   }
 
+  /**
+   * A steward may read a pending version of someone else when: it sits in a private scope; the target is a group or org scope of this org that the
+   * person is a member of and stewards now; and the proposal is ready now (live, never stored: Kai PB1, REQ-AUTHZ-022). The database function checks
+   * that the version is pending for exactly this target, so the `target_scope` property is never trusted.
+   */
+  async function stewardMayRead(handle: string, f: DirectoryFacts, id: string, props: EvaluationRequest["resource"]["properties"]): Promise<boolean> {
+    const target = str(props.target_scope);
+    if (!target) return false;
+    const [scope, targetScope] = await Promise.all([scopeRecord(props.scope), scopeRecord(target)]);
+    if (!scope || scope.kind !== "private" || !targetScope || targetScope.kind === "private") return false;
+    if (!(await memberOf(targetScope, f))) return false;
+    if (!(await stewardScopesOf(db, handle, orgId)).includes(target)) return false;
+    const { rows } = await db.query<{ ready: boolean }>("select witan_proposal_ready($1, $2) as ready", [id, target]);
+    return rows[0]?.ready === true;
+  }
+
+  /** The declassification page: a qualifying steward of the recorded scope, while a requirement for it is open (REQ-SEC-037). Never a tool. */
+  async function sourceStewardMayRead(handle: string, id: string, props: EvaluationRequest["resource"]["properties"]): Promise<boolean> {
+    const recorded = str(props.recorded_scope);
+    if (!recorded || props.status !== "pending") return false;
+    const { rows } = await db.query<{ open: boolean }>("select witan_declass_open($1, $2) as open", [id, recorded]);
+    if (rows[0]?.open !== true) return false;
+    return (await qualifyingStewards(db, id, recorded)).includes(handle);
+  }
+
   /** REQ-AUTHZ-002: the user half. The scope record decides; the `writer` property and every other context key are ignored. */
-  async function decideUser(handle: string, action: string, props: EvaluationRequest["resource"]["properties"]): Promise<boolean> {
+  async function decideUser(handle: string, action: string, props: EvaluationRequest["resource"]["properties"], id: string): Promise<boolean> {
     const f = await factsOf(handle);
     if (f.status !== "active") return false;
     const scope = await scopeRecord(props.scope);
     if (!scope) return false;
     switch (action) {
+      case "approve_read":
+        return props.status === "pending" && (await stewardMayRead(handle, f, id, props));
+      case "declassify_read":
+        return sourceStewardMayRead(handle, id, props);
       case "read":
-        if (props.status === "private" || props.status === "pending") return scope.kind === "private" && scope.ownerHandle === handle;
+        if (props.status === "private") return scope.kind === "private" && scope.ownerHandle === handle;
+        if (props.status === "pending") return (scope.kind === "private" && scope.ownerHandle === handle) || (await stewardMayRead(handle, f, id, props));
         if (props.status === "published") return memberOf(scope, f);
         return false; // superseded, withheld, erased: nobody in 2a
       case "write_private":
@@ -133,8 +173,15 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string })
   async function decideAgent(clientId: string, person: string | null, action: string, props: EvaluationRequest["resource"]["properties"], ctx: RequestContext): Promise<boolean> {
     const agent = await agentGrants(clientId);
     if (!agent || agent.status === "blocked") return false;
-    const scope = await scopeRecord(props.scope);
+    let scope = await scopeRecord(props.scope);
     if (!scope) return false;
+    // A pending version in someone else's private scope is read where its content will be visible if it is published: the agent needs `read` on the
+    // target scope, as for a published version there (Kai PI9: an agent with `read` on `private` only reads nothing of it).
+    if (action === "read" && props.status === "pending" && scope.kind === "private" && scope.ownerHandle !== person) {
+      const target = str(props.target_scope);
+      scope = target ? await scopeRecord(target) : null;
+      if (!scope || scope.kind === "private") return false;
+    }
     const isOwnPrivate = person !== null && scope.kind === "private" && scope.id === ctx.private_scope && scope.ownerHandle === person;
     const matches = (g: GrantRecord): boolean => {
       switch (g.selector) {
@@ -180,7 +227,7 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string })
         if (ctx && props && str(props.scope) && str(e.subject?.id)) {
           decision =
             e.subject.type === "user"
-              ? await decideUser(e.subject.id, e.action.name, props)
+              ? await decideUser(e.subject.id, e.action.name, props, str(e.resource.id) ?? "")
               : e.subject.type === "agent"
                 ? await decideAgent(e.subject.id, person, e.action.name, props, ctx)
                 : false;

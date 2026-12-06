@@ -13,7 +13,7 @@ import type { PersonHandle } from "../directory/types.js";
  */
 export async function testSeamFreshAdmin(deps: Pick<AuditViewDeps, "pool" | "directory"> & { clock: Clock }, handle: PersonHandle): Promise<FreshAdmin> {
   const now = deps.clock.now();
-  const admin = await freshAdminFor(deps, { id: "seam", handle, createdAt: now, secondFactorAt: now });
+  const admin = await freshAdminFor(deps, { id: "seam", handle, createdAt: now, secondFactorAt: now, kind: "full", factorKind: "totp", passwordLongEnough: true });
   if (!admin) throw new Error("the person is not an active admin");
   return admin;
 }

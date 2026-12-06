@@ -27,8 +27,60 @@ export interface Fault {
   appliesTo?: "item_evaluations";
 }
 
+/** The named points at which a test may stop or fail a step of the server (transitions, the sweep, a verified factor). Each fires once. */
+export const STEP_NAMES = ["after_new_wrap", "after_state_commit", "before_old_wrap_removal", "sweep_after_read", "after_factor_verified"] as const;
+export type StepName = (typeof STEP_NAMES)[number];
+export const STEP_MODES = ["error", "exit", "hold"] as const;
+export type StepMode = (typeof STEP_MODES)[number];
+
+/**
+ * Step faults (Task 16): `error` throws once at the step, `exit` ends the process there, `hold` waits there until `release`. The release build has no
+ * such hook: only the test entry point hands `hook` to the transition, the sweep and the factor check.
+ */
+export class StepFaults {
+  private readonly armed = new Map<StepName, StepMode>();
+  private readonly held = new Map<StepName, () => void>();
+  /** `exit` ends the process; a test passes its own. */
+  constructor(private readonly exit: () => void = () => process.exit(137)) {}
+
+  arm(step: StepName, mode: StepMode): void {
+    this.armed.set(step, mode);
+  }
+
+  /** Called by the server at each named point. Fires the armed fault for this step once, then it is gone. */
+  async hook(step: StepName): Promise<void> {
+    const mode = this.armed.get(step);
+    if (mode === undefined) return;
+    this.armed.delete(step);
+    if (mode === "error") throw new Error(`injected fault: ${step}`);
+    if (mode === "exit") {
+      this.exit();
+      return;
+    }
+    await new Promise<void>((resolve) => this.held.set(step, resolve));
+  }
+
+  /** Lets a call that waits at `step` go on. False when nothing waits there. */
+  release(step: StepName): boolean {
+    const resume = this.held.get(step);
+    if (!resume) return false;
+    this.held.delete(step);
+    resume();
+    return true;
+  }
+
+  clear(): void {
+    this.armed.clear();
+    for (const step of [...this.held.keys()]) this.release(step);
+  }
+}
+
 /** The faults now in force and the Resource Search page size setting. One instance per test server. */
 export class Faults {
+  readonly steps: StepFaults;
+  constructor(steps: StepFaults = new StepFaults()) {
+    this.steps = steps;
+  }
   private readonly active = new Map<FaultTarget, Fault>();
   /** The page size Resource Search answers with, so a case can make page 1 succeed and page 2 fail. Null: the decision point's own size. */
   pageSize: number | null = null;
@@ -43,6 +95,7 @@ export class Faults {
     if (f.target === "directory") this.directoryCalls = 0;
   }
   clear(): void {
+    this.steps.clear();
     this.active.clear();
     this.pageSize = null;
     this.directoryCalls = 0;
@@ -50,6 +103,7 @@ export class Faults {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const only = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
 
 /** What a faulty target does: answer with the given body, or fail (after a delay longer than the caller's bound for `timeout`). */
 export async function misbehave(f: Fault, delayMs: number): Promise<unknown> {
@@ -92,6 +146,8 @@ export function wrapPdp(faults: Faults): (pdp: Pdp) => Pdp {
 export function wrapDirectory(faults: Faults): (d: Directory) => Directory {
   return (d) => ({
     authenticate: (username, password) => d.authenticate(username, password),
+    lookupAccount: (username) => d.lookupAccount(username),
+    verifyPassword: (hash, password) => d.verifyPassword(hash, password),
     async facts(handle: PersonHandle, within?: Pick<PoolClient, "query">): Promise<DirectoryFacts> {
       const f = faults.get("directory");
       if (f) {
@@ -173,6 +229,14 @@ export function registerFaults(app: FastifyInstance, d: { pool: Pool; faults: Fa
       else return reply.code(400).send(bad);
       return reply.code(204).send();
     }
+    if (b["target"] === "transition_step") {
+      const { step, mode } = b;
+      if (!only(b, ["target", "step", "mode"]) || typeof step !== "string" || !(STEP_NAMES as readonly string[]).includes(step) || typeof mode !== "string" || !(STEP_MODES as readonly string[]).includes(mode)) {
+        return reply.code(400).send(bad);
+      }
+      faults.steps.arm(step as StepName, mode as StepMode);
+      return reply.code(204).send();
+    }
     const { target, mode, failFromCall, appliesTo } = b;
     if (
       typeof target !== "string" || !(FAULT_TARGETS as readonly string[]).includes(target) ||
@@ -191,6 +255,14 @@ export function registerFaults(app: FastifyInstance, d: { pool: Pool; faults: Fa
     faults.set({ target: t, mode: mode as FaultMode, ...(b["response"] !== undefined ? { response: b["response"] } : {}), ...(failFromCall !== undefined ? { failFromCall: failFromCall as number } : {}), ...(appliesTo !== undefined ? { appliesTo } : {}) });
     if (t === "read_log_write" || t === "projection") await setStoreFault(pool, t, true);
     return reply.code(204).send();
+  });
+
+  // Lets the call that is held at a step go on. 409 when nothing is held there, so a case that expects a hold sees that it was not reached.
+  app.post("/__test/faults/release", async (req, reply) => {
+    const b = req.body;
+    const step = isObject(b) && only(b, ["step"]) ? b["step"] : undefined;
+    if (typeof step !== "string" || !(STEP_NAMES as readonly string[]).includes(step)) return reply.code(400).send(bad);
+    return faults.steps.release(step as StepName) ? reply.code(204).send() : reply.code(409).send({ error: "nothing_held" });
   });
 
   app.delete("/__test/faults", async (_req, reply) => {

@@ -221,6 +221,11 @@ export interface KeyServiceDeps {
   monotonicMs?: () => number;
 }
 
+/** The person record subkey: HKDF(person key, "witan/v1/person-record") (REQ-CRYPT-111 item 1). A pure function of the person key. */
+export function personRecordKey(personKey: KeyObject): KeyObject {
+  return deriveKey(personKey, info("witan/v1/person-record"));
+}
+
 /** Holds the unwrapped org key as an opaque key object in memory only, and re-checks it every 15 minutes (REQ-CRYPT-034, 120 item 7). */
 export class KeyService {
   private orgKey: KeyObject | undefined;
@@ -314,6 +319,10 @@ export class KeyService {
   }
   scopeMetadataKey(orgKeyVersion = this.orgKeyVersion): KeyObject {
     return this.key("witan/v1/scope-meta", this.currentOrgId, orgKeyVersion);
+  }
+  /** The key of the built-in name lookup entries and the counters of unknown names (REQ-CRYPT-111 items 2 and 3): HKDF(org key, "witan/v1/lookup" || org ID || version). */
+  lookupKey(orgKeyVersion = this.orgKeyVersion): KeyObject {
+    return this.key("witan/v1/lookup", this.currentOrgId, orgKeyVersion);
   }
   paginationKey(day: number): KeyObject {
     return this.key("witan/v1/page", this.currentOrgId, day);

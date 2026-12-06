@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { notify } from "../../src/accounts/notices.js";
+import { registerClient } from "../../src/oauth/clients.js";
+import { HUMAN_PAGES } from "../../src/web/pages.js";
+import { CLIENT_ID, REDIRECT_URI, authorizeUrl, openConsent, pkce, setupOAuth, signIn, type OAuthEnv } from "../helpers/oauth.js";
+import { startTestDb, type TestDb } from "../helpers/testdb.js";
+
+const CSP = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const SRC = join(import.meta.dirname, "../../src");
+
+function walk(dir: string): string[] {
+  return readdirSync(dir).flatMap((n) => {
+    const p = join(dir, n);
+    return statSync(p).isDirectory() ? walk(p) : p.endsWith(".ts") ? [p] : [];
+  });
+}
+
+// The five payloads of the plan (Task 5): a script element, an onerror image, a javascript: link, a form to the confirm endpoint, a Markdown link.
+const PAYLOADS = [
+  `<script>fetch('/approvals/x/confirm',{method:'POST'})</script>`,
+  `<img src=x onerror=alert(1)>`,
+  `<a href="javascript:alert(1)">click</a>`,
+  `<form action="/approvals/x/confirm" method="post"><button>ok</button></form>`,
+  `[x](javascript:alert(1))`,
+];
+
+// Human page rules and the script policy (BP-26 Task 5; REQ-SEC-078 items 1 to 3, REQ-SEC-028, TC-POIS-011, TC-POIS-046 consent half).
+describe("human pages", () => {
+  let db: TestDb;
+  let env: OAuthEnv;
+  const registered: { method: string; url: string }[] = [];
+
+  beforeAll(async () => {
+    db = await startTestDb();
+  });
+  afterAll(async () => {
+    await env?.app.close();
+    await db.stop();
+  });
+  beforeEach(async () => {
+    await env?.app.close();
+    env = await setupOAuth(db);
+    registered.length = 0;
+    env.app.addHook("onRoute", (r) => {
+      for (const m of [r.method].flat()) registered.push({ method: m, url: r.url });
+    });
+    await env.app.ready();
+  });
+
+  const NOT_HTML = [/^\/token$/, /^\/mcp/, /^\/\.well-known\//, /^\/assets\//, /^\/favicon\.ico$/, /^\/health/, /^\/jwks/, /^\/register/, /^\/revoke$/, /^\/webauthn\//];
+
+  it("every route that returns HTML is in HUMAN_PAGES, and every HUMAN_PAGES entry is a registered route", () => {
+    const routes = registered.filter((r) => (r.method === "GET" || r.method === "POST") && !NOT_HTML.some((re) => re.test(r.url)));
+    expect(routes.length).toBeGreaterThan(0);
+    for (const r of routes) expect(HUMAN_PAGES.has(`${r.method} ${r.url}`), `${r.method} ${r.url} is not in HUMAN_PAGES`).toBe(true);
+    for (const key of HUMAN_PAGES.keys()) expect(registered.some((r) => `${r.method} ${r.url}` === key), key).toBe(true);
+  });
+
+  it("the table says which session getter each page uses, and the human routes are limited to the known ones", () => {
+    for (const p of HUMAN_PAGES.values()) expect(["none", "page", "recovery"], p.path).toContain(p.session);
+    // Only the recovery pages of Task 13 use the recovery session getter; every other page asks `getPageSession`, which does not return a recovery session.
+    for (const p of [...HUMAN_PAGES.values()].filter((p) => p.session === "recovery")) expect(p.path.startsWith("/recover"), p.path).toBe(true);
+    expect(HUMAN_PAGES.get("POST /notices/:id/dismiss")?.session).toBe("page");
+    expect(HUMAN_PAGES.get("GET /notices")?.session).toBe("page");
+    expect(HUMAN_PAGES.get("POST /signin")?.session).toBe("none");
+  });
+
+  it("every human page sends the script policy and the no-framing headers, on success and on refusal (TC-POIS-011)", async () => {
+    const cookie = await signIn(env.app, "ana");
+    const id = "00000000-0000-4000-8000-000000000000";
+    for (const p of HUMAN_PAGES.values()) {
+      const url = p.path.replace(":id", id).replace(":ref", "x");
+      for (const withSession of [false, true]) {
+        const res = await env.app.inject({ method: p.method, url, headers: withSession ? { cookie } : {}, ...(p.method === "POST" ? { payload: "" } : {}) });
+        if (!String(res.headers["content-type"] ?? "").startsWith("text/html")) continue; // a redirect has no page
+        const where = `${p.method} ${url} ${withSession ? "with" : "without"} a session`;
+        expect(res.headers["content-security-policy"], where).toBe(CSP);
+        expect(res.headers["x-frame-options"], where).toBe("DENY");
+        expect(res.headers["referrer-policy"], where).toBe("no-referrer");
+        expect(res.headers["cache-control"], where).toBe("no-store");
+        expect(res.headers["x-content-type-options"], where).toBe("nosniff");
+        expect(res.body.replace('<script src="/assets/webauthn.js" defer></script>', ''), where).not.toMatch(/<script|<style|\sstyle=|\son[a-z]+=/i);
+      }
+    }
+  });
+
+  it("GET on a state-changing URL changes nothing, and a POST without the anti-CSRF token is refused (TC-POIS-011)", async () => {
+    const cookie = await signIn(env.app, "ana");
+    const a = await db.pool.query<{ person_handle: string }>("select person_handle from persons limit 1");
+    const handle = a.rows[0]?.person_handle ?? "";
+    const c = await db.pool.connect();
+    try {
+      await c.query("begin");
+      await notify(c, { recipients: [handle], subject: handle, kind: "factor_bound", actorRole: "holder", at: env.clock.now() });
+      await c.query("commit");
+    } finally {
+      c.release();
+    }
+    const id = (await db.pool.query<{ id: string }>("select id from notices limit 1")).rows[0]?.id ?? "";
+    expect((await env.app.inject({ method: "GET", url: `/notices/${id}/dismiss`, headers: { cookie } })).statusCode).toBe(404);
+    expect((await env.app.inject({ method: "POST", url: `/notices/${id}/dismiss`, headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, payload: "" })).statusCode).toBe(403);
+    expect((await db.pool.query("select 1 from notices where id = $1 and dismissed_at is null", [id])).rowCount).toBe(1);
+  });
+
+  it("the consent page names the validated redirect URI in form-action and relaxes nothing else", async () => {
+    const cookie = await signIn(env.app, "ana");
+    const p = pkce();
+    const consent = await openConsent(env.app, cookie, { client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, code_challenge: p.challenge, code_challenge_method: "S256" });
+    const csp = String(consent.res.headers["content-security-policy"]);
+    expect(csp).toBe(CSP.replace("form-action 'self'", "form-action 'self' http://localhost:8080"));
+    expect(csp).not.toMatch(/unsafe-inline|unsafe-eval|\*/);
+  });
+
+  it("self-hosted stylesheet: served from a fixed allow-list, nothing else is reachable, no inline style on any page", async () => {
+    const css = await env.app.inject({ method: "GET", url: "/assets/witan.css" });
+    expect(css.statusCode).toBe(200);
+    expect(css.headers["content-type"]).toBe("text/css; charset=utf-8");
+    expect(css.headers["x-content-type-options"]).toBe("nosniff");
+    expect(css.body).not.toMatch(/@import|url\(|expression\(/i);
+    for (const bad of ["/assets/missing.css", "/assets/..%2Fpackage.json", "/assets/%2e%2e%2fpackage.json", "/assets/__proto__", "/assets/constructor", "/assets/witan.css%00"]) {
+      const res = await env.app.inject({ method: "GET", url: bad });
+      expect(res.statusCode, bad).toBe(404);
+    }
+    // The edge of a text field is 3:1 against the page in both themes (WCAG 1.4.11; final review V6), and success has its own colour apart from the error one (V5).
+    const lum = (hex: string): number => {
+      const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * (c[0] as number) + 0.7152 * (c[1] as number) + 0.0722 * (c[2] as number);
+    };
+    const ratio = (a: string, b: string): number => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+    const [light = "", dark = ""] = css.body.split("@media (prefers-color-scheme: dark)");
+    for (const [theme, block] of [["light", light], ["dark", dark]] as const) {
+      const v = (name: string) => new RegExp(`--${name}: (#[0-9a-f]{6})`).exec(block)?.[1] ?? "";
+      expect(ratio(v("field"), v("bg")), `${theme}: the field edge`).toBeGreaterThanOrEqual(3);
+      expect(ratio(v("warn"), v("warn-bg")), `${theme}: the warning text`).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(css.body).toMatch(/overflow-wrap: anywhere/);
+    expect(css.body).toMatch(/\.warning, \.marker-note/);
+    expect(css.body).toMatch(/button\.secondary, button\.danger/);
+    expect((await env.app.inject({ method: "GET", url: "/favicon.ico" })).statusCode).toBe(204);
+    const signin = await env.app.inject({ method: "GET", url: "/signin" });
+    expect(signin.body).toContain('<link rel="stylesheet" href="/assets/witan.css">');
+    expect(signin.body).not.toMatch(/<style|\sstyle=/i);
+  });
+
+  it("the consent page shows each payload as text in client_name, with no markup, no javascript: link and one form", async () => {
+    const cookie = await signIn(env.app, "ana");
+    for (const [i, payload] of PAYLOADS.entries()) {
+      const clientId = `payload-${i}`;
+      await registerClient(db.pool, { clientId, name: payload, redirectUris: [REDIRECT_URI] });
+      const p = pkce();
+      const res = await env.app.inject({
+        method: "GET",
+        url: authorizeUrl({ client_id: clientId, redirect_uri: REDIRECT_URI, code_challenge: p.challenge, code_challenge_method: "S256" }),
+        headers: { cookie },
+      });
+      expect(res.statusCode, payload).toBe(200);
+      expect(res.body, payload).not.toMatch(/<script|<img|<a /i);
+      expect((res.body.match(/<form/g) ?? []).length, payload).toBe(1);
+      expect(res.body, payload).toContain('<form method="post" action="/authorize">');
+      expect(res.body, payload).not.toMatch(/href\s*=\s*"?\s*javascript:/i);
+      // The payload is on the page as escaped text.
+      expect(res.body, payload).toContain(payload.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`));
+    }
+  });
+
+  it("the consent page marks invisible code points in the client name and the document host (TC-POIS-046 consent half)", async () => {
+    const cookie = await signIn(env.app, "ana");
+    await registerClient(db.pool, { clientId: "helper", name: "Helper⁦", redirectUris: [REDIRECT_URI] });
+    const p = pkce();
+    const res = await env.app.inject({
+      method: "GET",
+      url: authorizeUrl({ client_id: "helper", redirect_uri: REDIRECT_URI, code_challenge: p.challenge, code_challenge_method: "S256" }),
+      headers: { cookie },
+    });
+    expect(res.body).toContain('Allow Helper<span class="marker">[U+2066]</span>?');
+    expect(res.body).not.toContain("⁦");
+  });
+
+  it("source rules: raw() is only in html.ts, no interpolation sits in an unquoted attribute, and only layout.ts sets an HTML content type", () => {
+    const files = walk(SRC);
+    const rawUsers = files.filter((f) => /\braw\(/.test(readFileSync(f, "utf8")) && !f.endsWith("web/html.ts"));
+    expect(rawUsers).toEqual([]);
+    for (const f of files.filter((f) => f.includes("/web/") || f.endsWith("oauth/authorize.ts"))) {
+      expect(readFileSync(f, "utf8"), f).not.toMatch(/<[^>`]*\s[\w-]+=\$\{/);
+    }
+    const htmlTypes = files.filter((f) => /text\/html/.test(readFileSync(f, "utf8")));
+    expect(htmlTypes.map((f) => f.slice(SRC.length))).toEqual(["/web/layout.ts"]);
+    // Every file that sends a page registers it through humanRoute, never app.get or app.post.
+    for (const f of files.filter((f) => /sendHtml\(/.test(readFileSync(f, "utf8")) && !f.endsWith("web/layout.ts"))) {
+      const src = readFileSync(f, "utf8");
+      expect(src, f).toContain("humanRoute(");
+      expect(src, f).not.toMatch(/\bapp\.(get|post)\(/);
+    }
+  });
+});

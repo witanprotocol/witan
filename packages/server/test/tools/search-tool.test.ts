@@ -226,5 +226,26 @@ describe("brain_search (REQ-TOOL-201, 202, 007, 009; REQ-RET-001 to 013)", () =>
       const alice = page(await search({ query: "ORG2 cites" }, e.w.alice)).results.find((r) => r.id === org2);
       expect(alice?.provenance.sources).toEqual([{ type: "item", item_id: f1 }, { type: "item", item_id: v }]);
     });
+
+    // TC-LEAK-014 failed once in five full runs of the conformance gate: bob's search showed a private version with F1's title and body. It was bob's own
+    // note, written by TC-LEAK-021 (a duplicate hint check) with F1's text. Every version a caller may read is a candidate, ranked, and ten fill a page
+    // (the matching rule), so the note shows up whenever it ranks in the first ten. This test pins both halves: it is the reader's own, and nobody else's is.
+    it("a note of bob's own that holds the text of a hidden version may show in his result; nobody else's private note and not the hidden version do", async () => {
+      const f1 = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "Finance forecast CANARY-F1-TITLE", content: "Finance forecast details. CANARY-F1-BODY" });
+      const v = await org("Visible source", "sourcething");
+      const org2 = await org("ORG2", "cites sourcething");
+      await e.cite(org2, [f1, v]);
+      await e.source(org2, f1, "declared", e.w.scopes.fin);
+      await e.source(org2, v, "declared", e.w.scopes.org);
+      const own = await e.put({ scope: e.w.scopes.priv.bob, kind: "private", writer: e.w.bob, title: "Finance forecast CANARY-F1-TITLE", content: "Finance forecast details. CANARY-F1-BODY" });
+      const theirs = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title: "Finance forecast CANARY-F1-TITLE", content: "Finance forecast details. CANARY-F1-BODY" });
+      const results = page(await search({ query: "ORG2 cites" }, e.w.bob)).results;
+      const withCanary = results.filter((r) => JSON.stringify(r).includes("CANARY-F1-"));
+      expect(withCanary.map((r) => r.id)).toEqual([own]);
+      expect(withCanary[0]).toMatchObject({ status: "private", scope: { type: "private" }, provenance: { writer: { id: e.w.bob } } });
+      expect(results.map((r) => r.id)).not.toContain(f1);
+      expect(results.map((r) => r.id)).not.toContain(theirs);
+      expect(results.find((r) => r.id === org2)?.provenance.sources).toEqual([{ type: "item", item_id: v }]);
+    });
   });
 });

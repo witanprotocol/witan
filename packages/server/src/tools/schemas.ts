@@ -7,7 +7,7 @@ import addFormats from "ajv-formats";
 import { BUNDLED_SCHEMAS } from "./bundled-schemas.js";
 
 /** The tools this server offers, in the order `tools/list` returns them to every caller (REQ-TOOL-002). */
-export const TOOL_NAMES = ["brain_remember", "brain_search", "brain_get"] as const;
+export const TOOL_NAMES = ["brain_remember", "brain_search", "brain_get", "brain_propose"] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
 /** REQ-TOOL-001 annotations. */
@@ -15,6 +15,7 @@ export const ANNOTATIONS: Record<ToolName, { readOnlyHint: boolean; destructiveH
   brain_remember: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   brain_search: { readOnlyHint: true, openWorldHint: false },
   brain_get: { readOnlyHint: true, openWorldHint: false },
+  brain_propose: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 };
 
 type Json = Record<string, unknown>;

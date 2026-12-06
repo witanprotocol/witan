@@ -3,14 +3,16 @@
 // What the three tools share: their dependencies, the request context step (REQ-TOOL-009, 013), and the rendering of permitted, opened versions as
 // wire items. Rendering is where REQ-RET-007 happens: every version a result links to is checked by the enforcement point in one pass, and a link
 // to a version the caller may not see is dropped without a trace.
+import type { Pool } from "pg";
 import { establishContext, ContextRejected, failureClass, type ContextDeps, type Needs, type RequestCtx } from "../authz/context.js";
 import { checkVersions } from "../authz/pep.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
+import type { TransitionDeps } from "../items/transition.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, wrapsAuthenticate, type IntegrityReason, type ItemBody, type OpenContext } from "../items/sealing.js";
-import { loadSealedRows, type VersionLinks, type VersionMeta } from "../items/store.js";
+import { loadSealedRows, type SealedRow, type VersionLinks, type VersionMeta } from "../items/store.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import type { Embedder } from "../search/embedder.js";
 import type { SearchAlarm } from "../search/query.js";
@@ -26,6 +28,13 @@ export interface ToolDeps {
   labels: Config["labels"];
   /** An enforcement-point deny on a version the search had already filtered in: an invariant violation, raised for the operator (never to the caller). */
   alarm: (a: SearchAlarm) => void;
+  /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`; approve and reject later). Absent: those answer `unavailable`. */
+  transition?: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs" | "report">;
+  /**
+   * The pool of the change check (`unchangedOf`): its own small pool, so a request that holds a connection of the main pool never waits for a second one
+   * of it to ask whether its row moved (Cass R3-1). Absent: the main pool is used (tests that build no pool of their own).
+   */
+  changePool?: Pick<Pool, "query">;
   /** Starts a rebuild of the search projection (the embedder's vectors no longer match the stored ones). */
   rebuild?: () => void;
   /** Content-free operator log (a tool name and a fixed phrase, never an argument, an ID or a result). */
@@ -39,7 +48,23 @@ export interface ToolDeps {
  */
 export const reporterOf = (d: ToolDeps, ctx: Pick<RequestCtx, "afterRelease">) => {
   const write = makeIntegrityReporter({ pool: d.context.pool, ring: d.ring, clock: d.clock });
-  return async (reason: IntegrityReason, keyId: string): Promise<void> => ctx.afterRelease(() => write(reason, keyId));
+  return async (reason: IntegrityReason, keyId: string): Promise<void> => ctx.afterRelease(async () => write(reason, keyId));
+};
+
+/**
+ * REQ-CRYPT-032 item 3, the first half: whether the version is still as this request's snapshot read it, asked on the change pool, outside the snapshot and without a second connection of the main pool. A version
+ * that moved on is left out with a content-free log line and no alert (fix round 1, item 6). A failure to ask counts as unchanged: an alert is raised,
+ * never silently dropped. The second half, the second wrap lookup, is in `reopenAfterMiss`.
+ */
+export const unchangedOf = (d: ToolDeps) => async (row: SealedRow): Promise<boolean> => {
+  try {
+    const { rows } = await (d.changePool ?? d.context.pool).query<{ u: boolean }>("select witan_version_unchanged($1, $2, $3, $4, $5, $6) as u", [row.id, row.status, row.scopeId, row.writerHandle, row.targetScopeId, row.dekId]);
+    if (rows[0]?.u === true) return true;
+    d.log?.("integrity: a read overlapped a state change");
+    return false;
+  } catch {
+    return true;
+  }
 };
 
 /**
@@ -79,16 +104,22 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
   // Once per version in this request (`permitted` has each ID once). A failure is reported as its class only, then the version counts as not visible.
   const report = reporterOf(d, ctx);
   const checks = await wrapsAuthenticate(rows, d.keys, d.ring);
+  const unchanged = unchangedOf(d);
   const visible = new Set<string>();
   for (const r of rows) {
-    const check = checks.get(r.id);
+    let check = checks.get(r.id);
+    if (check && !check.ok && check.reason === "missing_data_key") {
+      // The same two steps as `openVersions`: is the row as read, and if so one more lookup, back to back with that check.
+      if (!(await unchanged(r))) continue;
+      check = (await wrapsAuthenticate([r], d.keys, d.ring)).get(r.id);
+    }
     if (check?.ok) visible.add(r.id);
     else if (check) await report(check.reason, r.dekId);
   }
   const scopeIds = new Set<string>();
   for (const i of items) {
     if (i.meta.scopeKind !== "private") scopeIds.add(i.meta.scopeId);
-    if (i.meta.status === "pending" && i.meta.targetScopeId !== null && i.meta.writerHandle === ctx.person) scopeIds.add(i.meta.targetScopeId);
+    if (i.meta.status === "pending" && i.meta.targetScopeId !== null) scopeIds.add(i.meta.targetScopeId);
   }
   const scopeNames = await openScopeNames(d.keys, ctx.client, [...scopeIds]);
   return items.map((i) =>

@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { pageActor } from "../../src/audit/actor.js";
 import { changeObservationWindow, ObservationWindowRefused } from "../../src/audit/actions/setting.js";
-import { freshAdminFor, FRESHNESS_WINDOW_MS, type FreshAdmin } from "../../src/audit/fresh-admin.js";
+import { freshAdminFor, FreshAdminRefused, FRESHNESS_WINDOW_MS, recheckFreshAdmin, type FreshAdmin } from "../../src/audit/fresh-admin.js";
+import { adminViewerFor } from "../../src/audit/view.js";
 import { withAuditedTx } from "../../src/audit/tx.js";
 import { verifyChain, verifyKeysFromService } from "../../src/audit/verify.js";
 import { AuditInputRefused } from "../../src/audit/vocabulary.js";
@@ -261,8 +262,13 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
       handle,
       createdAt: new Date(k.clock.now().getTime() - 3600_000),
       secondFactorAt: ageMs === null ? null : new Date(k.clock.now().getTime() - ageMs),
+      kind: "full" as const,
+      factorKind: ageMs === null ? null : ("totp" as const),
+      passwordLongEnough: true,
+      factorUnheld: false,
+      binding: false,
     });
-    const mint = (s: ReturnType<typeof session>) => freshAdminFor({ pool: k.db.app, directory: directory(), clock: k.clock }, s);
+    const mint = (s: Parameters<typeof freshAdminFor>[1]) => freshAdminFor({ pool: k.db.app, directory: directory(), clock: k.clock }, s);
 
     it("an admin whose second factor was verified within 10 minutes is minted; 11 minutes, none, or a time in the future is not", async () => {
       const boss = await person("boss2", { admin: true });
@@ -294,6 +300,21 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
       const casts = all.filter((f) => /\bas FreshAdmin\b/.test(readFileSync(f, "utf8"))).map((f) => f.slice(SRC.length + 1));
       expect(casts).toEqual(["audit/fresh-admin.ts"]);
       expect(all.filter((f) => /unsafeMint/.test(readFileSync(f, "utf8")))).toEqual([]);
+    });
+
+    it("a recovery session is never a fresh admin or a viewer, at the mint and at the use (REQ-SEC-077)", async () => {
+      const boss = await person("boss5", { admin: true });
+      const recovery = { ...session(boss, 1000), kind: "recovery" as const };
+      expect(await mint(recovery)).toBeNull();
+      expect(await adminViewerFor({ pool: k.db.app, directory: directory() }, recovery)).toBeNull();
+      const admin = (await mint(session(boss, 1000)))!;
+      const client = await k.db.app.connect();
+      try {
+        // The recheck itself also refuses a session that is not a full one.
+        await expect(recheckFreshAdmin({ directory: directory(), clock: k.clock }, { ...admin, session: recovery } as FreshAdmin, client)).rejects.toBeInstanceOf(FreshAdminRefused);
+      } finally {
+        client.release();
+      }
     });
 
     it("the test build's helper still needs a live admin: a person who is not one is refused", async () => {

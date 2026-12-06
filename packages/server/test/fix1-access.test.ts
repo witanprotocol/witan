@@ -49,6 +49,8 @@ describe("fix round 1: access control", () => {
       db,
       (d) => ({
         authenticate: (u, p) => d.authenticate(u, p),
+        lookupAccount: (u) => d.lookupAccount(u),
+        verifyPassword: (h, p) => d.verifyPassword(h, p),
         facts: (h) => (directoryDown ? Promise.reject(new Error("directory down")) : d.facts(h)),
       }),
       { lookup: async () => ["93.184.216.34"], transport },

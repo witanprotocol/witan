@@ -4,7 +4,7 @@ import type { AppendedHead } from "./append.js";
 
 /**
  * Pause points for the test harness (TC-AUD-001 (b) and (c), TC-AUD-002 (a)). Both are `undefined` in the release entry point: only the test seam
- * (`src/test-seam/`) passes hooks to `createServer`, and the release image check (`scripts/check-release-image.sh`) fails the build when the seam's
+ * (the test build's own entry point) passes hooks to `createServer`, and the release image check (`scripts/check-release-image.sh`) fails the build when the seam's
  * routes or files are in the image. The two property names themselves are read by the append path and so are in the release code; what the check
  * guarantees is that nothing in the image can set them.
  */

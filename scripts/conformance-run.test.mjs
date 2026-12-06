@@ -44,3 +44,14 @@ test("the 033 case recreates D3 with the same changed values as D4, then checks 
   assert.match(body, /conformance-app\.sh", \.\.\.changed/);
   assert.match(body, /D3's org after one environment value changed"\)\.toBe\(org3\)/);
 });
+
+// TC-POIS-046 renders pages in a real headless browser: the run installs Chromium from the pinned playwright package before the suite starts.
+test("the headless browser is installed before the suite runs, from the conformance package's own playwright", () => {
+  const install = run.indexOf("playwright install");
+  const suite = run.indexOf("run:local");
+  assert.ok(install > 0, "the run script installs the browser");
+  assert.ok(install < suite, "and does so before the suite starts");
+  assert.match(run, /pnpm --filter conformance exec playwright install chromium/);
+  const pkg = JSON.parse(read("../packages/conformance/package.json"));
+  assert.match(pkg.devDependencies.playwright, /^\d+\.\d+\.\d+$/, "playwright is pinned exactly");
+});

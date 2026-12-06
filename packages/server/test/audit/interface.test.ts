@@ -30,6 +30,9 @@ const page = pageActor({
   handle: alice,
   createdAt: new Date(0),
   secondFactorAt: new Date(0),
+  kind: "full",
+  factorKind: "totp",
+  passwordLongEnough: true,
 });
 const factor = newFactorRef();
 const act = "act_0123456789abcdef" as ActionId;

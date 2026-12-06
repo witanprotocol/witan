@@ -11,7 +11,7 @@ import { appendFileSync } from "node:fs";
 import { expect, it } from "vitest";
 
 /** An id: a test or requirement id and optionally a short lowercase qualifier. No newline can match. */
-export const NOT_BUILT_ID = /^(TC|REQ)-[A-Z]+-[0-9]{3}[a-z0-9 ()-]*$/;
+export const NOT_BUILT_ID = /^(TC|REQ)-[A-Z]+-[0-9]{3}[a-z0-9 (),-]*$/;
 
 /** The name of the todo case (the last part of its full test name). */
 export const notBuiltTitle = (id: string, reason: string): string => `${id} [not built yet: ${reason}]`;

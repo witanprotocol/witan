@@ -7,6 +7,7 @@ import { McpServer, type StandardSchemaWithJSON } from "@modelcontextprotocol/se
 import { ContextRejected } from "../authz/context.js";
 import type { TokenContext } from "../oauth/tokens.js";
 import { brainGet } from "./get.js";
+import { brainPropose } from "./propose.js";
 import { brainRemember } from "./remember.js";
 import { UNAVAILABLE, toCallToolResult, type ToolOutcome } from "./result.js";
 import { brainSearch } from "./search.js";
@@ -27,6 +28,7 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_remember: brainRemember,
   brain_search: brainSearch,
   brain_get: brainGet,
+  brain_propose: brainPropose,
 };
 
 /**
@@ -43,7 +45,7 @@ const isRelease = (): boolean => process.env["NODE_ENV"] === "production";
 export const SERVER_INFO = { name: "witan", version: "0.0.0" } as const;
 export const CAPABILITIES = { tools: {}, extensions: { [EXTENSION_ID]: EXTENSION_SETTINGS } } as const;
 
-/** A fresh server for one request, with the three tools bound to this request's caller. */
+/** A fresh server for one request, with the tools bound to this request's caller. */
 export function newToolServer(d: ToolDeps, state: RequestState): McpServer {
   const server = new McpServer(SERVER_INFO, { capabilities: CAPABILITIES as never });
   for (const name of TOOL_NAMES) {

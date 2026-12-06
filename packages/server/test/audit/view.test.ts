@@ -322,6 +322,8 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     let calls = 0;
     const flaky: Directory = {
       authenticate: (u, p) => w.directory.authenticate(u, p),
+      lookupAccount: (u) => w.directory.lookupAccount(u),
+      verifyPassword: (h, p) => w.directory.verifyPassword(h, p),
       facts: async (handle, within) => {
         calls += 1;
         if (calls > 1) throw new Error("directory down"); // the admin check passes, the decision point's own lookup fails

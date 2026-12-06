@@ -42,6 +42,20 @@ describe("health", () => {
     expect(res.json()).toEqual({ status: "ok" });
   });
 
+  it("a request that matches no route answers 404 with the headers of every page and does not echo the path", async () => {
+    const app = buildApp({ cfg, pool });
+    for (const [method, url] of [["GET", "/no-such-page-CANARY-PATH"], ["POST", "/no-such-page-CANARY-PATH?x=1"]] as const) {
+      const res = await app.inject({ method, url });
+      expect(res.statusCode).toBe(404);
+      expect(res.headers["content-security-policy"]).toMatch(/default-src 'self'.*frame-ancestors 'none'/);
+      expect(res.headers["x-frame-options"]).toBe("DENY");
+      expect(res.headers["x-content-type-options"]).toBe("nosniff");
+      expect(res.headers["referrer-policy"]).toBe("no-referrer");
+      expect(res.headers["cache-control"]).toBe("no-store");
+      expect(res.body).not.toContain("CANARY-PATH");
+    }
+  });
+
   it("healthz returns 503 when db is stopped", async () => {
     const app = buildApp({ cfg, pool });
     await pg.stop();

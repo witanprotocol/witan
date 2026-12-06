@@ -20,6 +20,8 @@ import { groupId, personOf, type Q } from "./lookup.js";
 import { Faults, registerFaults } from "./faults.js";
 import { auditInspector, registerAuditSeam, type AuditSeamDeps } from "./audit-seam.js";
 import { registerInspect } from "./inspect.js";
+import { registerLimits, type LimitsDeps } from "./limits.js";
+import { DEFAULT_WAITS_SECONDS, type ThrottleConfig } from "../accounts/waits.js";
 import { registerSeeding } from "./seed.js";
 import type { Embedder } from "../search/embedder.js";
 
@@ -90,6 +92,10 @@ export function registerTestSeam(
     faults?: Faults;
     hookToken?: string;
     keyringPool?: Pool;
+    /** The throttle values of this test build and of the release configuration, for `GET /__test/limits`. */
+    limits?: LimitsDeps;
+    /** One pass of the stale wrap sweep, with its three guards (`POST /__test/sweep`). */
+    sweep?: () => Promise<number>;
     /** The audit log's collaborators (Task 11): without them the audit routes are not registered. */
     audit?: AuditSeamDeps;
   },
@@ -121,6 +127,14 @@ export function registerTestSeam(
   registerInspect(app, { pool, keyring: deps.keyringPool, ...(deps.audit && deps.keys ? { audit: auditInspector({ ...deps.audit, pool, keys: deps.keys }) } : {}) });
   if (deps.audit && deps.keys) registerAuditSeam(app, { ...deps.audit, pool, keys: deps.keys, clock });
   registerFaults(app, { pool, faults: deps.faults ?? new Faults() });
+  const fallback: ThrottleConfig = { waitsSeconds: DEFAULT_WAITS_SECONDS, maxFailures: 10, sourceFailureLimit: 20, counterWindowSeconds: 86_400, trustedProxies: [] };
+  registerLimits(app, deps.limits ?? { throttle: fallback, productionThrottle: fallback });
+  // One pass of the sweep, as the server's own hourly one runs it (REQ-CRYPT-032 item 4): never throws, so 204 whatever it found.
+  app.post("/__test/sweep", async (_req, reply) => {
+    if (!deps.sweep) return reply.code(501).send({ error: "not_available" });
+    await deps.sweep();
+    return reply.code(204).send();
+  });
   if (deps.keys && deps.embedder) registerSeeding(app, { pool, keys: deps.keys, ring: deps.ring, embedder: deps.embedder, clock });
 
   // Replaces the whole directory (and everything that hangs off it). The built-in directory has flat
@@ -187,7 +201,28 @@ export function registerTestSeam(
     const p = await personOf(pool, (req.params as { username: string }).username);
     if (!p) return reply.code(404).send({ error: "not_found" });
     await sessions.revokeSessionsFor(p.handle as PersonHandle);
-    await pool.query("delete" + " from persons where id = $1", [p.id]);
+    // The rows that name the person without a cascade go first (a user who bound a factor, has a notice or started a sign-in would otherwise end in a
+    // 500 and block the harness's cleanup; Kai N3). Their challenges go with the attempts.
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      for (const sql of [
+        "delete" + " from notices where person_handle = $1 or subject_handle = $1",
+        "delete" + " from passkey_state where person_handle = $1",
+        "delete" + " from signin_attempts where person_handle = $1",
+        "delete" + " from account_guard where subject = $1",
+        "delete" + " from account_records where person_handle = $1",
+      ]) {
+        await client.query(sql, [p.handle]);
+      }
+      await client.query("delete" + " from persons where id = $1", [p.id]);
+      await client.query("commit");
+    } catch (e) {
+      await client.query("rollback").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
     return reply.code(204).send();
   });
 
@@ -195,6 +230,13 @@ export function registerTestSeam(
     const p = await personOf(pool, (req.params as { username: string }).username);
     if (!p) return reply.code(404).send({ error: "not_found" });
     await pool.query("update users set status = 'disabled' where person_id = $1", [p.id]);
+    return reply.code(204).send();
+  });
+
+  app.post("/__test/users/:username/enable", async (req, reply) => {
+    const p = await personOf(pool, (req.params as { username: string }).username);
+    if (!p) return reply.code(404).send({ error: "not_found" });
+    await pool.query("update users set status = 'active' where person_id = $1", [p.id]);
     return reply.code(204).send();
   });
 

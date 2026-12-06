@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// A world for the second-factor tests (BP-26 Task 6): a keyed database, the app with the sealed person records and a guard, a browser that keeps cookies,
+// and a way to bind a TOTP factor from test code only (never through a route).
+import { randomUUID } from "node:crypto";
+import { newFactorRef } from "../../src/audit/index.js";
+import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import type { Pool } from "pg";
+import { Guard } from "../../src/accounts/guard.js";
+import type { Gate } from "../../src/util/gate.js";
+import type { PersonRecord } from "../../src/accounts/record.js";
+import { AccountRecordStore } from "../../src/accounts/store.js";
+import { codeFor, newSecret, stepAt } from "../../src/accounts/totp.js";
+import type { ThrottleConfig } from "../../src/accounts/waits.js";
+import { createSessions, type Sessions } from "../../src/auth/sessions.js";
+import type { Clock } from "../../src/clock.js";
+import { runtimeConfig } from "../../src/db/roles.js";
+import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.js";
+import type { Directory, PersonHandle } from "../../src/directory/types.js";
+import { buildApp } from "../../src/http/app.js";
+import { makeIntegrityReporter } from "../../src/items/integrity.js";
+import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
+import { ensureUserId, relyingParty, verifyRegistration } from "../../src/accounts/webauthn.js";
+import type { SoftAuthenticator } from "./authenticator.js";
+import { startAuditForTest, type AuditHarness } from "./audit.js";
+import { startKeyed, type Keyed } from "./keys.js";
+
+export class SecClock implements Clock {
+  private t = new Date("2026-12-05T10:00:00Z").getTime();
+  now(): Date {
+    return new Date(this.t);
+  }
+  advance(seconds: number): void {
+    this.t += seconds * 1000;
+  }
+}
+
+export const BASE_THROTTLE: ThrottleConfig = { waitsSeconds: [30, 60, 3600], maxFailures: 100, sourceFailureLimit: 100000, counterWindowSeconds: 86_400, trustedProxies: [] };
+export const NO_WAIT: ThrottleConfig = { ...BASE_THROTTLE, waitsSeconds: [0] };
+export const PASSWORD = "a long enough passphrase";
+
+export class Browser {
+  readonly jar = new Map<string, string>();
+  readonly seenCookies: string[] = [];
+  private csrf = "";
+  constructor(
+    private readonly getApp: () => FastifyInstance,
+    private readonly remoteAddress = "10.9.9.9",
+  ) {}
+  cookieHeader(): string {
+    return [...this.jar].map(([k, v]) => `${k}=${v}`).join("; ");
+  }
+  async req(method: "GET" | "POST", url: string, form?: Record<string, string>): Promise<LightMyRequestResponse> {
+    const res = await this.getApp().inject({
+      method,
+      url,
+      remoteAddress: this.remoteAddress,
+      headers: { cookie: this.cookieHeader(), ...(form ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
+      ...(form ? { payload: new URLSearchParams({ csrf: this.csrf, ...form }).toString() } : {}),
+    });
+    return this.absorb(res);
+  }
+  private absorb(res: LightMyRequestResponse): LightMyRequestResponse {
+    for (const c of res.cookies) {
+      this.seenCookies.push(c.name);
+      if (c.value === "") this.jar.delete(c.name);
+      else this.jar.set(c.name, c.value);
+    }
+    const token = /name="csrf" value="([^"]+)"/.exec(res.body)?.[1];
+    if (token) this.csrf = token;
+    return res;
+  }
+  /** A JSON POST as the page script makes it: the anti-CSRF token from the cookie in a header. */
+  async json(url: string, body: unknown, over: { csrf?: string } = {}): Promise<LightMyRequestResponse> {
+    const res = await this.getApp().inject({
+      method: "POST",
+      url,
+      remoteAddress: this.remoteAddress,
+      headers: { cookie: this.cookieHeader(), "content-type": "application/json", "x-csrf-token": over.csrf ?? this.jar.get("__Host-witan_csrf") ?? "" },
+      payload: JSON.stringify(body),
+    });
+    return this.absorb(res);
+  }
+  /** Loads the sign-in page (for the anti-CSRF pair), then posts the form. */
+  async signin(username: string, password: string, extra: Record<string, string> = {}): Promise<LightMyRequestResponse> {
+    await this.req("GET", `/signin${extra["return_to"] ? `?return_to=${encodeURIComponent(extra["return_to"])}` : ""}`);
+    return this.req("POST", "/signin", { username, password, ...extra });
+  }
+  session(): string | undefined {
+    return this.jar.get("__Host-witan_session");
+  }
+}
+
+export interface FactorWorld {
+  k: Keyed;
+  /** The audit log's append path on the serving role (Task 3R and later: the cap disable and the factor actions write their records through it). */
+  audit: AuditHarness;
+  store: AccountRecordStore;
+  ring: KeyringStore;
+  clock: SecClock;
+  sessions: Sessions;
+  app: FastifyInstance;
+  guard: Guard;
+  /** The length of every password the directory was asked to verify (the dummy hash of an unknown name included). */
+  verified: number[];
+  /** The length of every password checked against a real stored hash (the dummy hash of an unknown or refused attempt is not counted). */
+  realVerified: number[];
+  /** An error that `directory.facts` rejects with while set. */
+  factsFail: { current: Error | undefined };
+  /** The operator log lines of the app. */
+  logs: string[];
+  /** Runs inside each password verification, to hold it. */
+  verifyHook: { current: ((password: string) => Promise<void>) | undefined };
+  boot(over?: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void }): Promise<void>;
+  mkUser(name: string, opts?: { admin?: boolean; status?: string }): Promise<PersonHandle>;
+  bindTotp(handle: PersonHandle): Promise<string>;
+  bindPasskey(handle: PersonHandle, auth: SoftAuthenticator, name?: string): Promise<void>;
+  code(secret: string, offsetSteps?: number): string;
+  browser(address?: string): Browser;
+  guardRow(handle: string): Promise<Record<string, unknown> | undefined>;
+  liveSessions(handle: string): Promise<number>;
+  stop(): Promise<void>;
+}
+
+export async function startFactorWorld(): Promise<FactorWorld> {
+  const k = await startKeyed();
+  const audit = await startAuditForTest(k);
+  const ring = createKeyringStore(runtimeConfig(k.db.cfg));
+  const clock = new SecClock();
+  const store = new AccountRecordStore({ pool: k.db.app, keys: k.keys, ring, clock, report: makeIntegrityReporter({ pool: k.db.app, ring, clock }) });
+  const w = {
+    k,
+    audit,
+    store,
+    ring,
+    clock,
+    sessions: createSessions(k.db.app, clock),
+    app: undefined as unknown as FastifyInstance,
+    guard: undefined as unknown as Guard,
+    verified: [] as number[],
+    realVerified: [] as number[],
+    factsFail: { current: undefined as Error | undefined },
+    logs: [] as string[],
+    verifyHook: { current: undefined as ((password: string) => Promise<void>) | undefined },
+    async boot(over: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void } = {}) {
+      await w.app?.close();
+      const throttle = over.throttle ?? BASE_THROTTLE;
+      const inner = new BuiltinDirectory(k.db.app, {
+        verify: async (h, p) => {
+          w.verified.push(p.length);
+          if (h.startsWith("h:")) w.realVerified.push(p.length);
+          await w.verifyHook.current?.(p);
+          return h === `h:${p}`;
+        },
+      });
+      const directory: Directory = {
+        authenticate: (u, p) => inner.authenticate(u, p),
+        lookupAccount: (u) => inner.lookupAccount(u),
+        verifyPassword: (h, p) => inner.verifyPassword(h, p),
+        credentialUnchanged: (h, hash, tx) => inner.credentialUnchanged(h, hash, tx),
+        facts: (h, within) => {
+          if (w.factsFail.current) return Promise.reject(w.factsFail.current);
+          return inner.facts(h, within);
+        },
+      };
+      w.guard = new Guard({ pool: over.guardPool ?? k.db.app, clock, keys: k.keys, throttle, audit: audit.audit, ...(over.step ? { step: over.step } : {}) });
+      w.sessions = createSessions(k.db.app, clock);
+      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
+      await w.app.ready();
+    },
+    async mkUser(name: string, opts: { admin?: boolean; status?: string } = {}) {
+      const h = newPersonHandle();
+      const p = await k.db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [h]);
+      await k.db.pool.query("insert into users (person_id, username, password_hash, is_admin, status) values ($1, $2, $3, $4, $5)", [
+        p.rows[0]?.id,
+        name,
+        `h:${PASSWORD}`,
+        opts.admin ?? false,
+        opts.status ?? "active",
+      ]);
+      return h;
+    },
+    async bindTotp(handle: PersonHandle) {
+      const secret = newSecret();
+      const r = await store.changeRecord(handle, (rec: PersonRecord) => void (rec.totp = { secret }));
+      if (r.kind !== "ok") throw new Error(`could not bind: ${r.kind}`);
+      return secret;
+    },
+    async bindPasskey(handle: PersonHandle, auth: SoftAuthenticator, name = "key") {
+      const userId = await ensureUserId(store, handle);
+      if (!userId) throw new Error("no user id");
+      const challenge = "bind-" + randomUUID();
+      const reg = await verifyRegistration(relyingParty(k.db.cfg.publicBaseUrl), auth.register(challenge), challenge);
+      if (!reg.ok) throw new Error("registration refused");
+      const r = await store.changeRecord(handle, (rec) => {
+        rec.passkeys.push({ ref: newFactorRef(), credentialId: reg.credentialId, publicKey: reg.publicKey, alg: reg.alg, backupEligible: reg.backupEligible, name, addedAt: clock.now().toISOString() });
+      });
+      if (r.kind !== "ok") throw new Error(`could not bind: ${r.kind}`);
+    },
+    code(secret: string, offsetSteps = 0) {
+      return codeFor(Buffer.from(secret, "base64url"), stepAt(clock.now().getTime()) + offsetSteps);
+    },
+    browser: (address?: string) => new Browser(() => w.app, address),
+    async guardRow(handle: string) {
+      return (await k.db.pool.query("select * from account_guard where subject = $1", [handle])).rows[0];
+    },
+    async liveSessions(handle: string) {
+      const r = await k.db.pool.query<{ n: string }>(
+        "select count(*) as n from page_sessions s join persons p on p.id = s.person_id where p.person_handle = $1 and s.revoked_at is null",
+        [handle],
+      );
+      return Number(r.rows[0]?.n);
+    },
+    async stop() {
+      await w.app?.close();
+      await ring.close();
+      await audit.stop();
+      await k.stop();
+    },
+  };
+  await w.boot();
+  return w as FactorWorld;
+}
+

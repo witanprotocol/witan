@@ -12,6 +12,7 @@ docker run -d --name "$D3_NAME" --network "$D3_NET" -p "$PORT:3000" \
   -e DATABASE_URL=postgres://witan:conf@db:5432/witan \
   -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" \
   -e WITAN_ENV=test \
+  -e WITAN_TRUSTED_PROXIES="${WITAN_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,127.0.0.0/8}" \
   -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" \
   -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
   -v "$D3_KEY_DIR:/run/secrets:ro" \

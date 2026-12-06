@@ -43,8 +43,8 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
 
   describe("TC-AUTH", () => {
     beforeAll(() => reseed());
-    beforeEach(() => get().setClock(NOW()));
-    afterEach(() => get().setClock(NOW()));
+    beforeEach(() => get().setClock(NOW(), { force: true }));
+    afterEach(() => get().setClock(NOW(), { force: true }));
 
     const env = makeEnv(get, harness);
     tokenCases(env);
@@ -86,7 +86,7 @@ export function authCases(get: () => ServerAdapter, harness: () => HarnessListen
       // REQ-SEC-008, REQ-SEC-001
       const t = await get().signIn("alice", DEFAULT_CLIENT);
       expect((await callMcp(t.access_token)).status).toBe(200);
-      await get().setClock(new Date(Date.now() + MINUTES(16)));
+      await get().setClock(new Date(Date.now() + MINUTES(16)), { force: true });
       const res = await callMcp(t.access_token);
       expect(res.status).toBe(401);
       expect(await res.text()).not.toContain("tools");

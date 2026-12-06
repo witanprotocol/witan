@@ -82,3 +82,24 @@ describe("test hooks", () => {
     }
   });
 });
+
+describe("slice 2b seam methods", () => {
+  it("each calls its one route with the body the plan names", async () => {
+    const { a, seen } = await fake((s) => (s.url === "/__test/limits" ? [200, { N: 3, M: 5, L: 8 }] : [204, undefined]));
+    expect(await a.limits()).toMatchObject({ N: 3, M: 5, L: 8 });
+    await a.sweepOnce();
+    await a.faultTransition({ step: "after_new_wrap", mode: "exit" });
+    await a.releaseHold("after_factor_verified");
+    await a.tamper({ store: "keyring", versionId: "iv_1", wrapAgeSeconds: 1000 });
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(["GET /__test/limits", "POST /__test/sweep", "POST /__test/faults", "POST /__test/faults/release", "POST /__test/tamper"]);
+    expect(JSON.parse(seen[2]?.body ?? "")).toEqual({ target: "transition_step", step: "after_new_wrap", mode: "exit" });
+    expect(JSON.parse(seen[4]?.body ?? "")).toEqual({ store: "keyring", versionId: "iv_1", wrapAgeSeconds: 1000 });
+    expect(seen.every((s) => s.hook === "tok")).toBe(true);
+  });
+  it("serverNow follows setClock and the account driver uses it to move a TOTP step", async () => {
+    const { a } = await fake(() => [204, undefined]);
+    const t = new Date(Date.now() + 3 * 3600_000);
+    await a.setClock(t);
+    expect(Math.abs(a.serverNow().getTime() - t.getTime())).toBeLessThan(2000);
+  });
+});

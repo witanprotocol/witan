@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { takeRestoreLock } from "../src/audit/serving-lock.js";
 import { createServer } from "../src/bootstrap.js";
 import { OffsetClock } from "../src/clock.js";
@@ -47,6 +47,40 @@ describe("createServer startup", () => {
     await srv.pool.end();
   });
 
+  it("serves the human routes of slice 2b (factors, approvals, declassifications, recovery): none answers 404 (BP-26 Task 17)", async () => {
+    const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: () => undefined });
+    try {
+      for (const [method, url] of [
+        ["GET", "/account/factors"],
+        ["POST", "/account/factors/totp/start"],
+        ["GET", "/approvals/none"],
+        ["GET", "/declassifications/none"],
+      ] as const) {
+        const res = await srv.app.inject({ method, url });
+        expect(res.statusCode, `${method} ${url}`).not.toBe(404);
+      }
+    } finally {
+      await srv.app.close();
+      await srv.pool.end();
+    }
+  });
+
+  it("warns at startup when no trusted proxy is set, and says nothing when one is (fix round 1, item 10, Sol 1)", async () => {
+    const lines: string[] = [];
+    const bare = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
+    await bare.app.close();
+    await bare.pool.end();
+    expect(lines.filter((l) => l.includes("transaction_timeout"))).toEqual([]); // Postgres 18: nothing to say
+    const warning = lines.filter((l) => l.includes("WITAN_TRUSTED_PROXIES"));
+    expect(warning).toHaveLength(1);
+    expect(warning[0]).toMatch(/every client|one address|X-Forwarded-For/);
+    lines.length = 0;
+    const proxied = await createServer({ ...env(container.getConnectionUri()), WITAN_TRUSTED_PROXIES: "10.0.0.0/8" }, new OffsetClock(), { log: (m) => lines.push(m) });
+    await proxied.app.close();
+    await proxied.pool.end();
+    expect(lines.filter((l) => l.includes("WITAN_TRUSTED_PROXIES"))).toEqual([]);
+  });
+
   it("a running server holds the serving lock, so the restore command refuses it even when it is idle (call 26)", async () => {
     const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: () => undefined });
     expect(await takeRestoreLock(container.getConnectionUri())).toBeNull();
@@ -72,6 +106,8 @@ describe("createServer startup", () => {
     // Exercise the pool, the key service and the signer once so every connection the server will use is open.
     await srv.pool.query("select 1");
     await srv.keys.tick();
+    // The transition pool is lazy too: open a connection on it, so the check below covers it (a transition runs as the app role, fix round 1 item 1).
+    expect((await srv.transitionPool.query<{ u: string }>("select current_user as u")).rows[0]?.u).toBe("witan_app");
     const admin = new pg.Client({ connectionString: container.getConnectionUri(), application_name: "test-admin" });
     await admin.connect();
     try {
@@ -120,8 +156,9 @@ describe("createServer startup", () => {
     const owner = createPool(srv.cfg);
     await runSetup(owner, { admin: "ana", password: "a long enough passphrase" }, { cfg: srv.cfg, clock, log: () => undefined });
     await owner.end();
-    await srv.keys.tick();
-    expect(srv.keys.setupPending()).toBe(false);
+    // No tick is called here: the server's own timer finds the key within a few seconds, not at the 30 second tick (final review Q1).
+    await vi.waitFor(() => expect(srv.keys.setupPending()).toBe(false), { timeout: 8000, interval: 250 });
+    expect(srv.keys.serving()).toBe(true);
     const jws = await srv.signer.sign({}, { sub: "x" });
     expect(jws.split(".")).toHaveLength(3);
     const jwks = (await srv.app.inject({ method: "GET", url: "/.well-known/jwks.json" })).json<{ keys: { kid: string; d?: string }[] }>();

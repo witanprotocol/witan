@@ -35,6 +35,7 @@ import type { PersonHandle } from "../directory/types.js";
 import type { AuditRef, RefType } from "./record.js";
 
 export { withAuditedTx } from "./tx.js";
+export { withAuditRetries } from "./retries.js";
 export type { AuditedTxOptions, TxAudit } from "./tx.js";
 export type { Audit, AppendedHead, FloorRead } from "./append.js";
 export { AuditUnavailable, AuditOrderViolation } from "./errors.js";
@@ -82,6 +83,9 @@ export const actions = {
     built({ ...idOf(i), action: "version.declassify", actor: i.actor, refs: [ref("version", "pending", i.pending), ref("scope", "source", i.sourceScope)] }),
   versionReject: (i: Acting & { returned: string; targetScope: string }): AuditEntry =>
     built({ ...idOf(i), action: "version.reject", actor: i.actor, refs: [ref("version", "returned", i.returned), ref("scope", "target", i.targetScope)] }),
+  /** The rejection of a declassification by a source steward: names the source scope, never the target (REQ-AUD-071). */
+  versionDeclassifyReject: (i: Acting & { returned: string; sourceScope: string }): AuditEntry =>
+    built({ ...idOf(i), action: "version.declassify_reject", actor: i.actor, refs: [ref("version", "returned", i.returned), ref("scope", "source", i.sourceScope)] }),
 
   /** `factor` is the random reference of the factor row (`newFactorRef`), never a credential ID or nickname. */
   factorBind: (i: Acting & { subject: PersonHandle; factor: FactorRef; kind: "totp" | "passkey" }): AuditEntry =>
@@ -107,7 +111,7 @@ export const actions = {
   /** The server disables password sign-in after too many failures (actor `system`). */
   accountPasswordDisable: (i: { actionId?: ActionId; subject: PersonHandle }): AuditEntry =>
     built({ ...idOf(i), action: "account.password_disable", actor: actors.systemActor(), refs: [subjectRef(i.subject)] }),
-  /** `witan reenable-signin` and the admin page; it has no attribute and no free-text reason (REQ-SEC-062 item 4). */
+  /** `witan reenable` and the admin page; it has no attribute and no free-text reason (REQ-SEC-062 item 4). */
   accountPasswordReenable: (i: Acting & { subject: PersonHandle }): AuditEntry => built({ ...idOf(i), action: "account.password_reenable", actor: i.actor, refs: [subjectRef(i.subject)] }),
   /** First-run setup creates the first admin (OI-35); the actor is the local operator. */
   accountCreateFirstAdmin: (i: Acting & { subject: PersonHandle }): AuditEntry =>

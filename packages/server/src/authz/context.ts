@@ -5,8 +5,9 @@
 // (user AND agent). It then holds one REPEATABLE READ transaction that the tool's own queries run in, with the row-level security settings applied.
 import pg, { type Pool, type PoolClient } from "pg";
 import type { Clock } from "../clock.js";
-import type { KeyService } from "../crypto/key-service.js";
+import { KeyServiceUnavailable, type KeyService } from "../crypto/key-service.js";
 import { getOrgId } from "../directory/org.js";
+import { stewardScopesOf } from "../directory/stewards.js";
 import type { Directory } from "../directory/types.js";
 import { ensurePrivateScope } from "../items/store.js";
 import type { TokenContext } from "../oauth/tokens.js";
@@ -28,6 +29,7 @@ export class ContextUnavailable extends Error {
 /** The class of a failure for the operator's log: a decision of this module, a database error code, a pool that gave no connection, or `error`. */
 export function failureClass(e: unknown): string {
   if (e instanceof ContextUnavailable) return e.reason;
+  if (e instanceof KeyServiceUnavailable) return "key_service_unavailable";
   if (e instanceof Error) {
     const code = (e as { code?: unknown }).code;
     if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return `db_${code}`;
@@ -67,6 +69,8 @@ export interface RequestCtx extends PepContext {
   /** The request's transaction. The tool's own queries, including its read log and write inserts, run on it. */
   client: PoolClient;
   readable: ReadableScopes;
+  /** The settings this request's transaction runs under, for a transition that opens its own transaction as the same person. */
+  rlsSettings: Readonly<Record<string, string>>;
   /** Commits the request's transaction (the read log entry is in it, so this happens before the result is sent) and releases the connection. */
   commit(): Promise<void>;
   /** Rolls back and releases. Safe to call after `commit`. */
@@ -78,19 +82,38 @@ export interface RequestCtx extends PepContext {
   afterRelease(job: () => Promise<void>): void;
 }
 
+/** The row-level security settings of one request (REQ-AUTHZ-021), as the names and values `set_config` takes. */
+export interface RlsSettingsInput {
+  person: string;
+  ownScope: string;
+  readScopes: string[];
+  privateReadable: boolean;
+  stewardScopes?: string[];
+  declassScope?: string;
+}
+export function rlsSettingsOf(s: RlsSettingsInput): Record<string, string> {
+  return {
+    "witan.person": s.person,
+    "witan.own_scope": s.ownScope,
+    "witan.read_scopes": s.readScopes.join(","),
+    "witan.private_scope": s.privateReadable ? s.ownScope : "",
+    "witan.steward_scopes": (s.stewardScopes ?? []).join(","),
+    "witan.declass_scope": s.declassScope ?? "",
+  };
+}
+
 /** The row-level security settings of this request, in the current transaction only (REQ-AUTHZ-021). */
-export async function applyRlsSettings(
-  client: Pick<PoolClient, "query">,
-  s: { person: string; ownScope: string; readScopes: string[]; privateReadable: boolean },
-): Promise<void> {
+export async function applyRlsSettings(client: Pick<PoolClient, "query">, s: RlsSettingsInput): Promise<void> {
+  const v = rlsSettingsOf(s);
   await client.query(
     `select set_config('witan.person', $1, true), set_config('witan.own_scope', $2, true),
-            set_config('witan.read_scopes', $3, true), set_config('witan.private_scope', $4, true)`,
-    [s.person, s.ownScope, s.readScopes.join(","), s.privateReadable ? s.ownScope : ""],
+            set_config('witan.read_scopes', $3, true), set_config('witan.private_scope', $4, true),
+            set_config('witan.steward_scopes', $5, true), set_config('witan.declass_scope', $6, true)`,
+    [v["witan.person"], v["witan.own_scope"], v["witan.read_scopes"], v["witan.private_scope"], v["witan.steward_scopes"], v["witan.declass_scope"]],
   );
 }
 
-async function privateScopeOf(pool: Pool, orgId: string, handle: string): Promise<string> {
+export async function privateScopeOf(pool: Pool, orgId: string, handle: string): Promise<string> {
   const found = await pool.query<{ id: string }>("select id from scopes where owner_handle = $1", [handle]);
   if (found.rows[0]) return found.rows[0].id;
   const c = await pool.connect();
@@ -188,8 +211,13 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
       },
     };
     const readable = await readableScopes(ctx);
-    await applyRlsSettings(client, { person: token.handle, ownScope: privateScopeId, readScopes: readable.scopeIds, privateReadable: readable.privateReadable });
-    return { ...ctx, client, readable, commit: () => finish("commit"), abort: () => finish("rollback"), afterRelease: (job) => void later.push(job) };
+    // The scopes this person stewards now, from live facts, narrowed to what the user AND the agent may read: a steward's agent that may not read the
+    // target scope sees none of its pending versions (Kai PI9). `witan.declass_scope` is never set here (Kai PI11).
+    const readableSet = new Set(readable.scopeIds);
+    const stewardScopes = (await stewardScopesOf(client, token.handle, orgId)).filter((id) => readableSet.has(id));
+    const settings: RlsSettingsInput = { person: token.handle, ownScope: privateScopeId, readScopes: readable.scopeIds, privateReadable: readable.privateReadable, stewardScopes };
+    await applyRlsSettings(client, settings);
+    return { ...ctx, client, readable, rlsSettings: rlsSettingsOf(settings), commit: () => finish("commit"), abort: () => finish("rollback"), afterRelease: (job) => void later.push(job) };
   } catch (e) {
     await finish("rollback").catch(() => undefined);
     throw e instanceof ContextRejected || e instanceof ContextUnavailable ? e : new ContextUnavailable(failureClass(e));

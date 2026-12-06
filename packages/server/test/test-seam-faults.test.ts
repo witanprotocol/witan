@@ -103,7 +103,7 @@ describe("test seam: fault wrappers", () => {
   });
 
   it("directory: fails from the call named, or answers with the given facts; sign-in is left alone", async () => {
-    const real: Directory = { authenticate: async () => "ph_x" as PersonHandle, facts: async () => ({ status: "active", groupIds: [] }) };
+    const real: Directory = { authenticate: async () => "ph_x" as PersonHandle, lookupAccount: async () => null, verifyPassword: async () => false, facts: async () => ({ status: "active", groupIds: [] }) };
     const d = wrapDirectory(faults)(real);
     fault({ target: "directory", mode: "error", failFromCall: 2 });
     await expect(d.facts("ph_a" as PersonHandle)).resolves.toEqual({ status: "active", groupIds: [] });

@@ -17,6 +17,26 @@ import { createOAuthStore } from "../oauth/refresh.js";
 import { registerToken } from "../oauth/token.js";
 import { createTokenService, type TokenService } from "../oauth/tokens.js";
 import { lazySigner, type Signer } from "../oauth/signer.js";
+import { isDbUnavailable } from "../db/unavailable.js";
+import type { Gate } from "../util/gate.js";
+import type { Audit } from "../audit/index.js";
+import { Guard } from "../accounts/guard.js";
+import { Notices } from "../accounts/notices.js";
+import { trustedMatcher } from "../accounts/source.js";
+import type { ThrottleConfig } from "../accounts/waits.js";
+import { registerAssets } from "../web/assets.js";
+import { failurePage, notFoundPage } from "../web/layout.js";
+import { HUMAN_PAGES } from "../web/pages.js";
+import { registerApprovals } from "../web/approval.js";
+import { registerDeclassifications } from "../web/declassify.js";
+import { isPrivilegedAccount } from "../accounts/hold.js";
+import { registerEnrol } from "../web/enrol.js";
+import { registerRecover } from "../web/recover.js";
+import { registerStepup } from "../web/stepup.js";
+import { registerWebauthn } from "../web/webauthn-routes.js";
+import { SigninAttempts } from "../accounts/signin.js";
+import type { AccountRecordStore } from "../accounts/store.js";
+import { registerNotices } from "../web/notices.js";
 import { registerSignin } from "../web/signin.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { registerHealth } from "./health.js";
@@ -37,33 +57,28 @@ export interface AppDeps {
   cimd?: CimdDeps;
   /** The three tools. Without it /mcp serves an empty tool list (the slice 1 tests of the OAuth layer). */
   tools?: ToolDeps;
+  /** The sealed person records (Task 6): present whenever the server has keys. Without it a sign-in is password only (slice 1 route tests). */
+  accounts?: AccountRecordStore;
+  /** A guard to use instead of the one built from `keys` and `throttle`; only tests pass one (to hold a verification at a named point). */
+  guard?: Guard;
+  /** The audit append path, for the guard built here when none is given (the cap disable writes its record, Task 3R). Without a guard and without it, sign-in is not throttled. */
+  audit?: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
+  /** Sign-in throttle values. The server passes none (production configuration, `cfg.signin`); only the test entry point passes short values. */
+  throttle?: ThrottleConfig;
   /** A line the sign-in page shows above the form (the test build says there that it is a test build). */
   notice?: string;
   /** The operational log (REQ-CRYPT-070): one content-free line per request. Absent in most tests. */
   log?: (msg: string) => void;
+  /** Bounds the password hashing of the sign-in page (item 7). Default: `defaultHashGate()`; tests pass a small one. */
+  hashGate?: Gate;
+  /** Makes the stored form of a new password for the factor page (Task 12). Default: Argon2id; tests pass a cheap one. */
+  hash?: (password: string) => Promise<string>;
 }
 
-/** Postgres connection-level failures: the request cannot be answered, so 503 and no body content. */
-export function isDbUnavailable(err: unknown): boolean {
-  if (typeof err !== "object" || err === null) return false;
-  const e = err as { code?: unknown; message?: unknown };
-  const code = typeof e.code === "string" ? e.code : "";
-  return (
-    code.startsWith("08") ||
-    code === "57P01" ||
-    code === "57P02" ||
-    code === "57P03" ||
-    code === "57014" || // statement_timeout: the server cancelled a stalled statement
-    ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EPIPE"].includes(code) ||
-    (typeof e.message === "string" &&
-      /Query read timeout|Connection terminated|timeout exceeded when trying to connect|Client has encountered a connection error/.test(
-        e.message,
-      ))
-  );
-}
+export { isDbUnavailable };
 
 export function buildApp(deps: AppDeps): FastifyInstance {
-  const app = Fastify({ logger: false, trustProxy: true });
+  const app = Fastify({ logger: false, trustProxy: false });
   // Fail closed: an unhandled error never leaks detail; a database outage is 503.
   // One line per request: method, the route's template (never the URL, its query or its parameters; a request that matched no route is `unmatched`), the
   // status and the time. The health probe is not logged, because compose and the platform poll it every few seconds.
@@ -81,15 +96,22 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       log(`request ${req.method} ${route ?? "unmatched"} ${String(reply.statusCode)} ${String(ms)}ms`);
     });
   }
-  app.setErrorHandler((err, _req, reply) => {
+  // A request that matches no route: the page of every other 404, with the same security headers, and nothing of the request (the framework's own answer
+  // names the path it was asked for).
+  app.setNotFoundHandler((_req, reply) => notFoundPage(reply));
+  app.setErrorHandler((err, req, reply) => {
     // The class of failure only: never the error's message, which can carry a statement, a value or a path.
     deps.log?.(`request failed: ${isDbUnavailable(err) ? "database unavailable" : err instanceof KeyServiceUnavailable ? "key service unavailable" : "unexpected error"}`);
-    if (isDbUnavailable(err) || err instanceof KeyServiceUnavailable) return reply.code(503).send({ error: "unavailable" });
-    const status =
-      typeof (err as { statusCode?: unknown }).statusCode === "number"
-        ? (err as { statusCode: number }).statusCode
-        : 500;
-    return reply.code(status >= 400 && status < 500 ? status : 500).send({ error: status < 500 ? "bad_request" : "internal" });
+    const unavailable = isDbUnavailable(err) || err instanceof KeyServiceUnavailable;
+    const status = unavailable
+      ? 503
+      : (() => {
+          const s = typeof (err as { statusCode?: unknown }).statusCode === "number" ? (err as { statusCode: number }).statusCode : 500;
+          return s >= 400 && s < 500 ? s : 500;
+        })();
+    // A human page answers with a human page, the same status (final review Q2); the JSON routes keep their JSON.
+    if (HUMAN_PAGES.has(`${req.method} ${req.routeOptions.url ?? ""}`)) return failurePage(reply, status, unavailable);
+    return reply.code(status).send({ error: unavailable ? "unavailable" : status < 500 ? "bad_request" : "internal" });
   });
   registerHealth(app, deps.pool, deps.keys);
   if (deps.directory && deps.sessions) {
@@ -111,9 +133,30 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       );
     });
     void app.register(async (scope) => {
-      registerSignin(scope, { cfg, directory, sessions, ...(deps.notice ? { notice: deps.notice } : {}) });
+      const signinThrottle = deps.keys ? { cfg: deps.throttle ?? cfg.signin, keys: deps.keys } : undefined;
+      const guard = deps.guard ?? (signinThrottle && deps.audit ? new Guard({ pool, clock, keys: signinThrottle.keys, throttle: signinThrottle.cfg, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) }) : undefined);
+      const throttle = signinThrottle && guard
+        ? {
+            guard,
+            keysServing: () => signinThrottle.keys.serving(),
+            isTrusted: trustedMatcher(signinThrottle.cfg.trustedProxies),
+          }
+        : undefined;
+      const notices = new Notices(pool, clock);
+      registerAssets(scope);
+      registerNotices(scope, { cfg, sessions, notices });
+      const attempts = new SigninAttempts(pool, clock);
+      if (throttle && deps.accounts && deps.tools && deps.audit) registerApprovals(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
+      if (throttle && deps.accounts && deps.tools && deps.audit) registerDeclassifications(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
+      if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
+      const enrol = deps.accounts && deps.audit ? { store: deps.accounts, sessions, audit: deps.audit, clock } : undefined;
+      if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted, ...(enrol ? { enrol } : {}), ...(deps.log ? { log: deps.log } : {}) });
+      if (enrol && deps.accounts) registerEnrol(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, ...(deps.hash ? { hash: deps.hash } : {}), ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
+      if (enrol && deps.accounts) registerRecover(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, clock, ...(deps.hash ? { hash: deps.hash } : {}), ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
+      const recover = throttle && enrol && deps.accounts ? { store: deps.accounts, guard: throttle.guard, sessions, attempts, audit: enrol.audit, clock } : undefined;
+      registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(recover ? { recover } : {}), isPrivileged: (h) => isPrivilegedAccount(pool, h), ...(deps.log ? { log: deps.log } : {}), ...(deps.hashGate ? { hashGate: deps.hashGate } : {}), ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
       registerMetadata(scope, cfg, tokens);
-      registerAuthorize(scope, { cfg, pool, clock, sessions, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
+      registerAuthorize(scope, { cfg, pool, clock, sessions, notices, ...(deps.accounts ? { accounts: deps.accounts } : {}), ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       mountMcp(scope, { cfg, tokens, directory, store, ...(deps.tools ? { tools: deps.tools } : {}) });
     });

@@ -3,11 +3,23 @@
 // The conformance run: `pnpm --filter conformance run:local` (WITAN_CONFORMANCE_URL, default http://localhost:3000).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HttpAdapter, DEFAULT_CLIENT, type ServerAdapter } from "./adapter.js";
+import { accountSecurityCases } from "./cases/account-security.js";
+import { approvalCases } from "./cases/approval.js";
 import { authCases } from "./cases/auth.js";
 import { authItemCases } from "./cases/auth-items.js";
+import { crypt033Cases } from "./cases/crypt-033.js";
+import { crypt2bCases } from "./cases/crypt-2b.js";
+import { cryptAuthnCases } from "./cases/crypt-authn.js";
 import { cryptCases } from "./cases/crypt.js";
+import { declassificationCases } from "./cases/declassification.js";
+import { factorAuditCases } from "./cases/factor-audit.js";
+import { holdCases } from "./cases/hold.js";
+import { passkeyButtonCases } from "./cases/passkey-buttons.js";
+import { factorCases } from "./cases/factors.js";
 import { leakCases } from "./cases/leak.js";
 import { poisCases } from "./cases/pois.js";
+import { scriptSafetyCases } from "./cases/script-safety.js";
+import { throttleCases } from "./cases/throttle.js";
 import { World } from "./cases/world.js";
 import { FIXTURE_DIRECTORY } from "./fixture.js";
 import { startHarnessFromEnv, type HarnessListener } from "./harness.js";
@@ -28,7 +40,7 @@ afterAll(async () => {
 describe("adapter smoke (slice 1)", () => {
   beforeAll(() => adapter.seedDirectory(FIXTURE_DIRECTORY));
 
-  it("signs alice in and lists the three slice 2a tools", async () => {
+  it("signs alice in and lists the slice 2b tools", async () => {
     const t = await adapter.signIn("alice", DEFAULT_CLIENT);
     const res = await fetch(new URL("/mcp", adapter.baseUrl), {
       method: "POST",
@@ -54,7 +66,7 @@ describe("adapter smoke (slice 1)", () => {
     });
     expect(res.status).toBe(200);
     const tools = ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools;
-    expect(tools.map((t) => t.name).sort()).toEqual(["brain_get", "brain_remember", "brain_search"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["brain_get", "brain_propose", "brain_remember", "brain_search"]);
   });
 });
 
@@ -69,5 +81,18 @@ leakCases(world);
 poisCases(world);
 cryptCases(world);
 authItemCases(world);
+// Slice 2b: the cases that need pages, factors and the approval flow. The ones that restart the server or move the clock a long way run last.
+approvalCases(world);
+declassificationCases(world);
+factorCases(world);
+accountSecurityCases(world);
+factorAuditCases(world);
+holdCases(world);
+passkeyButtonCases(world);
+cryptAuthnCases(world);
+crypt2bCases(world);
+scriptSafetyCases(world, getHarness);
+throttleCases(world);
+crypt033Cases(world);
 
 authCases(get, getHarness);

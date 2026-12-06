@@ -57,11 +57,12 @@ describe("decrypt and permit structure", () => {
     ]);
   });
 
-  it("only the sealing module, the key provider and the signer import the AEAD open primitive", () => {
+  it("only the sealing module, the key provider, the signer, the cursor and the sealed person record import the AEAD open primitive", () => {
     // `items/sealing.ts` is the only one that touches item data. The provider unwraps the org key, the signer opens its own sealed signing key and
-    // the cursor module opens its own sealed pagination cursor (a position and an expiry, no item content).
+    // the cursor module opens its own sealed pagination cursor (a position and an expiry, no item content), and
+    // `accounts/store.ts` opens the sealed person record that holds a person's second factors (REQ-CRYPT-111): no item content either.
     // The audit log opens its own sealed detail (`audit/detail.ts`) and its own sealed view cursor (`audit/view.ts`); neither holds item content.
-    expect(importersOf("crypto/aead.js", "open")).toEqual(["audit/detail.ts", "audit/view.ts", "crypto/local-provider.ts", "items/sealing.ts", "oauth/signer.ts", "search/cursor.ts"]);
+    expect(importersOf("crypto/aead.js", "open")).toEqual(["accounts/store.ts", "audit/detail.ts", "audit/view.ts", "crypto/local-provider.ts", "items/sealing.ts", "oauth/signer.ts", "search/cursor.ts"]);
   });
 
   it("no module outside authz/pep.ts imports issuePermit, so no other module can make a Permit", () => {
@@ -71,6 +72,17 @@ describe("decrypt and permit structure", () => {
   it("no module casts to Permit but the one that defines it", () => {
     const casters = FILES.filter((f) => /\bas\s+(?:unknown\s+as\s+)?Permit\b|<Permit>/.test(f.text)).map((f) => f.path);
     expect(casters).toEqual(["authz/permit.ts"]);
+  });
+
+  it("only authz/page.ts makes a PagePermit, and no module casts to it but the one that defines it", () => {
+    expect(importersOf("authz/permit.js", "issuePagePermit")).toEqual(["authz/page.ts"]);
+    const casters = FILES.filter((f) => /\bas\s+(?:unknown\s+as\s+)?PagePermit\b|<PagePermit>/.test(f.text)).map((f) => f.path);
+    expect(casters).toEqual(["authz/permit.ts"]);
+  });
+
+  it("no tool module imports the page permit or the page read path", () => {
+    const tools = FILES.filter((f) => f.path.startsWith("tools/")).filter((f) => importsOf(f.text).some((i) => /authz\/page\.js$/.test(i.from) || i.names.includes("PagePermit")));
+    expect(tools.map((f) => f.path)).toEqual([]);
   });
 
   it("only search/projection.ts imports openForIndex, and it never touches the read log (REQ-CRYPT-126 items 1 and 2)", () => {
@@ -84,7 +96,7 @@ describe("decrypt and permit structure", () => {
 
   it("only the listed modules import the keyring store", () => {
     const allowed = new Set([
-      "bootstrap.ts", "crypto/key-service.ts", "items/sealing.ts", "items/integrity.ts", "items/write.ts", "oauth/signer.ts", "search/projection.ts",
+      "accounts/store.ts", "bootstrap.ts", "crypto/key-service.ts", "items/sealing.ts", "items/integrity.ts", "items/write.ts", "items/transition.ts", "items/approve.ts", "items/reject.ts", "oauth/signer.ts", "search/projection.ts",
       "test-seam/audit-seam.ts", "test-seam/index.ts", "test-seam/main.ts", "test-seam/sign-hook.ts", "cli/setup.ts", "cli/kek-init.ts",
       // The audit log reads its keys, floor and start marker from the keyring (BP-27).
       "cli/audit.ts", "cli/restore.ts", "audit/append.ts", "audit/floor.ts", "audit/gate.ts", "audit/restore.ts", "audit/scheduled-verify.ts", "audit/setup.ts", "audit/verify.ts",

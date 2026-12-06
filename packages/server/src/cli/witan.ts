@@ -13,6 +13,7 @@ export const COMMANDS = {
   setup: { module: "setup.js", usage: "setup --admin <name> [--org-name <name>]   first-run setup, password on standard input; `setup client --id <id> ...` registers an OAuth client" },
   audit: { module: "audit.js", usage: "audit finish-setup | verify | head | export   the audit log: finish a stopped setup, verify the chain, print the head, write the records" },
   restore: { module: "restore.js", usage: "restore --backup-time <RFC 3339>   put a restored backup into service, with the server stopped" },
+  reenable: { module: "reenable.js", usage: "reenable --user <name>   clear a disabled password sign-in (REQ-SEC-062 item 4); it does nothing else" },
   "kek-init": { module: "kek-init.js", usage: "kek-init   create the key file once (the compose service of that name runs it)" },
 } as const satisfies Record<string, { module: string; usage: string }>;
 

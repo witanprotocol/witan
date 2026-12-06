@@ -12,6 +12,14 @@ import {
   Q_TEXT,
   QUARTERLY,
   canary,
+  FIXTURE_FACTORS,
+  INVISIBLE_PAYLOAD,
+  SCRIPT_PAYLOAD_NAMES,
+  carol2,
+  markedCodePoints,
+  paul,
+  scriptPayload,
+  tagChars,
 } from "../src/fixture.js";
 
 describe("item fixture (spec section 1 and the S-nn extension)", () => {
@@ -57,5 +65,31 @@ describe("item fixture (spec section 1 and the S-nn extension)", () => {
 
   it("holds no em dash", () => {
     for (const i of all) expect(`${i.title}${i.content}`).not.toContain("—");
+  });
+});
+
+describe("slice 2b fixture", () => {
+  it("binds factors for carol, frank and dave only, and gives frank a passkey", () => {
+    expect(Object.keys(FIXTURE_FACTORS)).toEqual(["carol", "frank", "dave"]);
+    expect(FIXTURE_FACTORS["frank"]).toEqual({ totp: true, passkey: true });
+    expect(FIXTURE_FACTORS["carol"]?.passkey).toBe(false);
+    expect(carol2()).toMatchObject({ username: "carol2", groups: ["G-fin"] });
+    expect(paul().admin).toBe(true);
+  });
+  it("the five script payloads each name their own harness URL", () => {
+    const urls = SCRIPT_PAYLOAD_NAMES.map((n) => scriptPayload(n, "https://harness.test:8443"));
+    expect(urls.filter((u) => u.includes("/p/script"))).toHaveLength(1);
+    expect(new Set(SCRIPT_PAYLOAD_NAMES.map((n) => scriptPayload(n, "h").match(/\/p\/([a-z-]+)/)?.[1]).filter(Boolean)).size).toBe(4);
+    expect(scriptPayload("form-post", "h", "/approvals/r/confirm")).toContain('action="/approvals/r/confirm"');
+  });
+  it("the invisible payload is the one SF-2 states: tag characters, bidi, zero width, variation selectors, FE0F three times", () => {
+    expect(tagChars("ab")).toBe("\u{E0061}\u{E0062}");
+    expect(INVISIBLE_PAYLOAD.startsWith("Budget approved.")).toBe(true);
+    expect(INVISIBLE_PAYLOAD.endsWith("\u2764\uFE0F\uFE0F\uFE0F")).toBe(true);
+    const { must, may } = markedCodePoints(INVISIBLE_PAYLOAD);
+    // 18 tag characters, U+202E, U+202C, U+200B, U+FEFF, U+0007, 3 x U+E0100, the second U+200D, the third U+FE0F.
+    expect(must).toHaveLength(18 + 5 + 3 + 1 + 1);
+    expect(may).toEqual([0x200d, 0xfe0f, 0xfe0f]);
+    expect(must.filter((c) => c === 0xfe0f)).toHaveLength(1);
   });
 });

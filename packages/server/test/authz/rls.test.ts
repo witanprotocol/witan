@@ -108,8 +108,12 @@ describe("row-level security", () => {
       );
       expect(r.rows).toHaveLength(TABLES.length);
       for (const row of r.rows) {
-        // item_versions also carries the indexer's select policy.
-        expect(row.cmds, row.rel).toBe(row.rel === "item_versions" ? "arr" : "ar");
+        // item_versions also carries the indexer's select policy and the steward and declassification select policies (Task 9); the child tables follow it.
+        // The transition's update policies (fix round 1, item 1) add one `w` to item_versions, proposals and declassifications.
+        // Task 11 (migration 0051) adds a steward select policy and a confirm update policy to declassifications.
+        // Approve (Task 10, migration 0050) adds a second update policy to item_versions and to proposals, and a second insert policy to version_events.
+        const expected: Record<string, string> = { item_versions: "arrrrww", proposals: "arww", declassifications: "arrww", version_events: "aar" };
+        expect(row.cmds, row.rel).toBe(expected[row.rel] ?? "ar");
       }
     });
 
@@ -121,9 +125,9 @@ describe("row-level security", () => {
       expect(r.rows).toEqual([{ polname: "item_versions_indexer_select", role: "witan_indexer", rel: "item_versions", cmd: "r" }]);
     });
 
-    it("the app role has no update, delete or truncate on the item tables", async () => {
+    it("the app role has no update beyond the proposal columns, no delete and no truncate on the item tables", async () => {
       await asApp(aliceSettings(), async (c) => {
-        await expect(c.query("update item_versions set status = status")).rejects.toThrow(/permission denied/);
+        await expect(c.query("update item_versions set body = body")).rejects.toThrow(/permission denied/);
       });
       await asApp(aliceSettings(), async (c) => {
         await expect(c.query("delete from item_versions")).rejects.toThrow(/permission denied/);

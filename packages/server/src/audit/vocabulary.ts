@@ -252,6 +252,8 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
   },
   "version.declassify": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "pending"), rd("scope", "source")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
   "version.reject": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "returned"), rd("scope", "target")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  // A source steward rejects a declassification (REQ-SEC-037, REQ-WRT-040): it never names the target scope (REQ-AUD-071, REQ-AUD-051).
+  "version.declassify_reject": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "returned"), rd("scope", "source")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
   "version.withhold": { actors: ["system"], sessions: [], refs: [rd("version", "withheld", "+")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
 };
 

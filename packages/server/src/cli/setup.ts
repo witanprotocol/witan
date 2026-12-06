@@ -30,6 +30,10 @@ const USER_EXISTS = `setup refused: a user already exists, so setup is already c
 export class SetupRefused extends Error {}
 
 /** Printed on its own screen after the success line (REQ-CRYPT-063, REQ-CRYPT-120 item 5). Wording from BP-23; no key byte and no key ID. */
+/** REQ-SEC-062 item 4: with no out-of-band channel, a notice about a change to an account waits for the next sign-in. Printed by `witan setup`. */
+export const NO_CHANNEL_WARNING =
+  "warning: no out-of-band channel (such as email) is configured. A notice about a change to an account (a factor added or removed, a password sign-in turned back on, a recovery code used) is shown only at the next sign-in of each recipient.";
+
 export function recoveryReminder(keyFileHostPath = "deploy/compose/secrets/witan-kek"): string {
   return [
     "Your brain is set up.",
@@ -112,6 +116,9 @@ async function sealOrgName(pool: Pool, keys: SetupKeys, orgId: string, name: str
     await service.close();
   }
 }
+
+/** The last thing setup tells the first admin (REQ-SEC-017 item 3): the account has no second factor yet, and where to add one. */
+export const FIRST_FACTOR_NOTICE = `Next: sign in at ${"/signin"} and add a second factor now (an authenticator app or a passkey) at ${"/account/factors"}. The sign-in asks again at every visit until you have one, and shows your recovery codes once.`;
 
 /** Creates the first admin. Refuses if any user exists. */
 export async function runSetup(
@@ -280,6 +287,22 @@ export function parseClientArgs(argv: string[]): ClientArgs {
   };
 }
 
+/** The numbers the server declares for sign-in throttling (REQ-SEC-062 item 1, TC-AUTH-030): printed by `witan setup --limits`. */
+export function describeLimits(cfg: Config): string[] {
+  const t = cfg.signin;
+  return [
+    "sign-in throttling (REQ-SEC-062):",
+    `  wait after the first failed password attempt on an account: ${String(t.waitsSeconds[0])} seconds`,
+    `  longest wait: ${String(t.waitsSeconds[t.waitsSeconds.length - 1])} seconds (waits: ${t.waitsSeconds.join(", ")})`,
+    `  consecutive failures after which password sign-in is disabled for the account: ${String(t.maxFailures)}`,
+    `  consecutive wrong second-factor codes after which the account's TOTP factor is disabled: ${String(t.factorMaxFailures ?? t.maxFailures)}`,
+    "  password sign-in that was disabled is turned back on, on this host, with: witan reenable --user <name>",
+    `  failed attempts from one source, across all accounts, per ${String(t.counterWindowSeconds)} seconds: ${String(t.sourceFailureLimit)}`,
+    `  trusted proxies: ${t.trustedProxies.length === 0 ? "none" : t.trustedProxies.join(", ")}`,
+    "  device token failures: not applicable, no device token is issued",
+  ];
+}
+
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const c of process.stdin) chunks.push(c as Buffer);
@@ -300,6 +323,10 @@ async function main(): Promise<void> {
     }
     return;
   }
+  if (process.argv.includes("--limits")) {
+    for (const line of describeLimits(loadConfig(process.env))) console.log(line);
+    return;
+  }
   const i = process.argv.indexOf("--admin");
   const admin = i >= 0 ? process.argv[i + 1] : undefined;
   if (!admin) throw new SetupRefused("usage: witan setup --admin <username> [--org-name <name>]  (password on stdin)");
@@ -312,6 +339,8 @@ async function main(): Promise<void> {
   try {
     await runSetup(pool, { admin, password: await readStdin(), ...(orgName ? { orgName } : {}) }, { cfg, clock: systemClock, log: (m) => console.log(m) });
     console.log(`admin "${admin}" created`);
+    console.log(NO_CHANNEL_WARNING);
+    console.log(FIRST_FACTOR_NOTICE);
   } finally {
     await pool.end();
   }

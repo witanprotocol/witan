@@ -24,6 +24,8 @@ describe("refresh tokens", () => {
     facts = undefined;
     env = await setupOAuth(db, (d) => ({
       authenticate: (u, p) => d.authenticate(u, p),
+      lookupAccount: (u) => d.lookupAccount(u),
+      verifyPassword: (h, p) => d.verifyPassword(h, p),
       facts: (h) => (facts ? facts(h) : d.facts(h)),
     }));
     tok = await fullFlow(env);

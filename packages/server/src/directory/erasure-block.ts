@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import type { Pool, PoolClient } from "pg";
-import type { Directory, DirectoryFacts, PersonHandle } from "./types.js";
+import type { AccountLookup, Directory, DirectoryFacts, PersonHandle } from "./types.js";
 
 type Queryable = Pick<PoolClient, "query"> | Pick<Pool, "query">;
 
@@ -33,6 +33,17 @@ export function withErasureBlock(inner: Directory, pool: Pick<Pool, "query">): D
       const handle = await inner.authenticate(username, password);
       if (handle === null) return null;
       return (await blocked(handle, pool)) ? null : handle;
+    },
+    async lookupAccount(username: string): Promise<AccountLookup | null> {
+      const account = await inner.lookupAccount(username);
+      if (account === null) return null;
+      // The sign-in does the same password work for a disabled account and answers as it does for a wrong password.
+      return (await blocked(account.handle, pool)) ? { ...account, status: "disabled" } : account;
+    },
+    verifyPassword: (passwordHash: string | null, password: string): Promise<boolean> => inner.verifyPassword(passwordHash, password),
+    async credentialUnchanged(handle: PersonHandle, passwordHash: string, within: Pick<PoolClient, "query">): Promise<boolean> {
+      if (await blocked(handle, within)) return false;
+      return inner.credentialUnchanged ? inner.credentialUnchanged(handle, passwordHash, within) : true;
     },
     async facts(handle: PersonHandle, within?: Pick<PoolClient, "query">): Promise<DirectoryFacts> {
       if (await blocked(handle, within ?? pool)) return { status: "disabled", groupIds: [] };

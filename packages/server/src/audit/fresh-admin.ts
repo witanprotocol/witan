@@ -45,6 +45,7 @@ export function isFreshAdmin(value: unknown): value is FreshAdmin {
  * directory that cannot answer throws (fail closed).
  */
 export async function freshAdminFor(deps: Pick<AuditViewDeps, "pool" | "directory"> & { clock: Pick<Clock, "now"> }, session: FullPageSession): Promise<FreshAdmin | null> {
+  if (session.kind !== "full") return null; // a recovery session is never a fresh admin (REQ-SEC-077)
   if (!("secondFactorAt" in session) || session.secondFactorAt === null) return null;
   const age = deps.clock.now().getTime() - session.secondFactorAt.getTime();
   if (age < 0 || age > FRESHNESS_WINDOW_MS) return null;
@@ -64,6 +65,7 @@ export class FreshAdminRefused extends Error {
  * directory that cannot answer throws. The refusal leaves the transaction to roll back.
  */
 export async function recheckFreshAdmin(deps: { directory: Pick<Directory, "facts">; clock: Pick<Clock, "now"> }, admin: FreshAdmin, client: Pick<PoolClient, "query">): Promise<void> {
+  if (admin.session.kind !== "full") throw new FreshAdminRefused("not_admin");
   const age = deps.clock.now().getTime() - admin.secondFactorAt.getTime();
   if (age < 0 || age > FRESHNESS_WINDOW_MS) throw new FreshAdminRefused("expired");
   if ((await deps.directory.facts(admin.handle as never, client)).status !== "active" || !(await isOrgAdmin(client, admin.handle))) throw new FreshAdminRefused("not_admin");

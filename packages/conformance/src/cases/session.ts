@@ -135,12 +135,12 @@ export function sessionCases(env: CaseEnv, reseed: () => Promise<void>): void {
       const steps = [4, 8, 12, 16, 20].map((h) => t0 + h * HOUR);
       steps.push(t0 + 23 * HOUR + MINUTES(59));
       for (const at of steps) {
-        await get().setClock(new Date(at));
+        await get().setClock(new Date(at), { force: true });
         const r = await env.refresh(current);
         expect(r.status, `refresh at +${Math.round((at - t0) / HOUR)}h inside the lifetime`).toBe(200);
         current = ((await r.json()) as Tokens).refresh_token;
       }
-      await get().setClock(new Date(t0 + 24 * HOUR + MINUTES(2)));
+      await get().setClock(new Date(t0 + 24 * HOUR + MINUTES(2)), { force: true });
       const late = await env.refresh(current);
       expect(late.status).toBeGreaterThanOrEqual(400);
       expect(await late.text()).not.toContain("access_token");

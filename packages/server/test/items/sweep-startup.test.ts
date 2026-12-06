@@ -18,7 +18,7 @@ describe("the stale-wrap sweep and the write pause", () => {
     const log: string[] = [];
     let queried = false;
     const n = await guardedSweep({
-      ring: { wrapsOlderThan: async () => ((queried = true), []), wrapsOf: async () => [], deleteWraps: async () => undefined },
+      ring: { wrapsOlderThan: async () => ((queried = true), []), wrapsOf: async () => [], deleteStaleWraps: async () => 0 },
       db: { query: async () => ({ rows: [{ org_id: "org_1" }] }) },
       keys: { serving: () => true, currentOrgId: "org_1" },
       writesPaused: async () => true,

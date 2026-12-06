@@ -30,7 +30,8 @@ export interface SweepWrap {
 export interface SweepRing {
   wrapsOlderThan(minAgeSeconds: number, afterWrapId: number, limit: number): Promise<SweepWrap[]>;
   wrapsOf(dekIds: readonly string[]): Promise<SweepWrap[]>;
-  deleteWraps(wrapIds: readonly number[]): Promise<void>;
+  /** Removes the wraps that are still older than the grace period at the moment of the delete (the age is re-checked in the same statement). */
+  deleteStaleWraps(wrapIds: readonly number[], graceSeconds: number): Promise<number>;
 }
 
 /** The committed state of the version that holds a data key, or nothing when no item row holds it. */
@@ -48,6 +49,8 @@ export interface SweepOptions {
   maxOrphans?: number;
   /** Called once when a pass found more orphans than it may remove: the count, and nothing else. */
   onOrphansHeld?: (count: number) => void;
+  /** Test hook, undefined in the release entry point: called after a batch's wraps and states were read and before anything is deleted. */
+  step?: (name: "sweep_after_read") => void | Promise<void>;
 }
 
 export async function sweepStaleWraps(ring: SweepRing, resolve: ResolveStates, opts: SweepOptions = {}): Promise<number> {
@@ -62,8 +65,7 @@ export async function sweepStaleWraps(ring: SweepRing, resolve: ResolveStates, o
     if (batch.length === 0) {
       if (orphanCount > maxOrphans) opts.onOrphansHeld?.(orphanCount);
       else {
-        await ring.deleteWraps(orphans);
-        removed += orphans.length;
+        removed += await ring.deleteStaleWraps(orphans, graceSeconds);
       }
       return removed;
     }
@@ -71,6 +73,7 @@ export async function sweepStaleWraps(ring: SweepRing, resolve: ResolveStates, o
     const deks = [...new Set(batch.map((w) => w.dekId))];
     const states = await resolve(deks);
     const all = await ring.wrapsOf(deks);
+    await opts.step?.("sweep_after_read");
     const doomed: number[] = [];
     for (const dek of deks) {
       const wraps = all.filter((w) => w.dekId === dek);
@@ -89,8 +92,7 @@ export async function sweepStaleWraps(ring: SweepRing, resolve: ResolveStates, o
       if (!wraps.some(matches)) continue;
       doomed.push(...wraps.filter((w) => !matches(w) && w.ageSeconds > graceSeconds).map((w) => w.wrapId));
     }
-    await ring.deleteWraps(doomed);
-    removed += doomed.length;
+    removed += await ring.deleteStaleWraps(doomed, graceSeconds);
   }
 }
 
