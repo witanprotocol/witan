@@ -150,7 +150,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       const counts = JSON.parse((await a.sql("item", "select counts::text from audit_records where action = 'deployment.upgrade'")).trim()) as { accounts: number; groups: number };
       expect(counts, "the counts of accounts and groups").toEqual({ accounts: seed.accounts, groups: seed.groups });
       const id = (await a.sql("item", "select action_id from audit_records where action = 'deployment.upgrade'")).trim();
-      expect(await count("keyring", `select count(*) from key_log where id > ${maxLog} and action_id is distinct from ${lit(id)}`), "every key lifecycle log entry the upgrade wrote carries its action_id").toBe(0);
+      expect(await count("keyring", `select count(*) from key_log where id > ${maxLog} and trigger = 'upgrade' and action_id is distinct from ${lit(id)}`), "every key log entry of trigger upgrade (the entries the upgrade writes; start-up unwraps are not its own, REQ-CRYPT-072) carries its action_id").toBe(0);
       expect(await count("keyring", `select count(*) from key_log where action_id = ${lit(id)}`), "and at least one does").toBeGreaterThan(0);
       expect((await a.auditVerify()).result, "verify reports intact").toBe("intact");
       expect(await mapping(), "the mappings of scopes to groups are unchanged").toBe(seed.mapping);
@@ -195,14 +195,14 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       const k = Math.max(1, Math.floor(seed.accounts / 2));
       const first = await a.startWith({ fault: `upgrade_after_accounts:${k}` });
       expect(first.listening, "the server stopped at the fault point").toBe(false);
-      expect(await count("item", "select count(*) from account_records"), `exactly the k = ${k} accounts of the first run are sealed (the stop was at the fault point, not before it)`).toBe(k);
+      expect(await count("item", "select accounts from directory_upgrade"), `exactly the k = ${k} accounts of the first run are sealed (the stop was at the fault point, not before it)`).toBe(k);
       expect(await upgradeCount(), "no deployment.upgrade record after the first run").toBe(0);
-      expect(await count("keyring", `select count(*) from key_log where id > ${maxLog} and action_id is not null`), "the first run's key log entries carry an action ID").toBeGreaterThan(0);
+      expect(await count("keyring", `select count(*) from key_log where id > ${maxLog} and trigger = 'upgrade' and action_id is not null`), "the first run's key log entries carry an action ID").toBeGreaterThan(0);
       const second = await started("(c) second start");
       expect(await generationMap(), "no account is sealed twice: each generation is the one a single upgrade gives (read before any sign-in)").toBe(generations);
       expect(await upgradeCount(), "one deployment.upgrade record").toBe(1);
       const id = (await a.sql("item", "select action_id from audit_records where action = 'deployment.upgrade'")).trim();
-      expect(await count("keyring", `select count(*) from key_log where id > ${maxLog} and action_id is distinct from ${lit(id)}`), "the entries of both runs carry that record's action_id").toBe(0);
+      expect(await count("keyring", `select count(*) from key_log where id > ${maxLog} and trigger = 'upgrade' and action_id is distinct from ${lit(id)}`), "the entries of both runs carry that record's action_id").toBe(0);
       await noDirectoryStrings("(c)");
       const logs = await a.logs(logMark);
       noLeak("(c)", `${first.output}\n${second.output}\n${logs.server}\n${logs.database}`);

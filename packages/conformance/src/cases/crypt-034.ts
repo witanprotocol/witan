@@ -182,13 +182,11 @@ export function crypt034Cases(w: World): void {
       const age = (seconds: number): Promise<string> => a.sql("keyring", `update builtin_lookup set created_at = now() - interval '${seconds} seconds' where mac = decode(${lit(oscarEntry)}, 'hex')`);
       await age(GRACE_S - 120);
       await attempt();
-      await D.stopped();
-      await D.started();
+      await a.sweepOnce(); // the test build's sweep route also runs the orphan entry sweep (docs/test-only-components.md)
       expect(await has(oscarEntry), "the orphan entry is still there before the grace has passed").toBe(true);
       await age(GRACE_S + 120);
       await attempt();
-      await D.stopped();
-      await D.started();
+      await a.sweepOnce(); // the test build's sweep route also runs the orphan entry sweep (docs/test-only-components.md)
       expect(await has(oscarEntry), "the orphan entry is removed after the grace").toBe(false);
       expect(await tryCreate(oscar), "afterwards an account named oscar can be created").toBe(true);
       expect(await has(olgaEntry), "the entry that maps to carol's record is not removed").toBe(true);
