@@ -42,6 +42,25 @@ export const queueOf = async (b: Browser): Promise<Pg> => {
   return q;
 };
 
+/**
+ * Rejects every version the steward's queue lists, until it lists none. The queue shows the oldest 100 pending versions (the server's QUEUE_LIMIT), so a run that leaves
+ * proposals pending in a scope ends up with a queue that no longer lists a new one: a case that needs its proposal listed first empties the queue of what earlier cases left.
+ */
+export async function drainQueue(b: Browser): Promise<number> {
+  let rejected = 0;
+  for (let round = 0; round < 10; round++) {
+    const queue = await queueOf(b);
+    const links = queue.links().filter((l) => /^\/approvals\/[^/]+$/.test(new URL(l.href, queue.url).pathname));
+    if (links.length === 0) return rejected;
+    for (const l of links) {
+      const page = await b.get(new URL(l.href, queue.url));
+      await b.submit(page, { action: /reject/ });
+      rejected++;
+    }
+  }
+  return rejected;
+}
+
 /** The page of the version whose title carries `marker`, found through the queue; undefined when the queue does not list it. */
 export async function versionPage(b: Browser, marker: string): Promise<{ queue: Pg; page: Pg } | undefined> {
   const queue = await queueOf(b);

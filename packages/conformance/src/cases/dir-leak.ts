@@ -8,7 +8,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { grep, grepDirectory } from "../grep.js";
 import { directoryStrings } from "../fixture.js";
 import type { Browser } from "../pages.js";
-import { confirmOnPage, propose, stateOf, stepUpAccepted, versionPage } from "./approval-support.js";
+import { confirmOnPage, drainQueue, propose, stateOf, stepUpAccepted, versionPage } from "./approval-support.js";
 import { dirSupport } from "./dir-support.js";
 import { canaryBody, expectNxEq, resultIds, type World } from "./world.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
@@ -85,8 +85,9 @@ export function dirLeakCases(w: World): void {
       expect(bobSearch.text, `${label}: and lists nothing of S-fin`).not.toContain(sid("S-fin"));
       bodies.push(bobGet.text, bobSearch.text);
       // carol confirms a version alice proposed to S-fin.
-      const p = await propose(w, "alice", "S-fin");
       const b = await stewardSession("carol");
+      await drainQueue(b); // proposals earlier cases left pending would fill the queue (it lists 100) before this one
+      const p = await propose(w, "alice", "S-fin");
       await confirmOnPage(b, p.marker);
       expect(await stateOf(w, p), `${label}: carol's confirm succeeds`).not.toBe("pending");
       // No name, ciphertext (as bytes and as its hex) or hash of a group name appears in any tool result, log line, audit record or read log entry of the run.
@@ -128,6 +129,7 @@ export function dirLeakCases(w: World): void {
       const mark = await a.markLogs();
       const alertCount = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
       const alertsBefore = await alertCount();
+      await drainQueue(await stewardSession("carol")); // proposals earlier cases left pending would fill the queue (it lists 100) before this one
       const w2 = await propose(w, "alice", "S-fin");
       const b = await stewardSession("carol");
       const first = await versionPage(b, w2.marker);
