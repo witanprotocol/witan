@@ -115,17 +115,29 @@ describe("grepDirectory (the directory strings, TC-CRYPT-001)", () => {
     }
   });
 
-  it("finds a short name as a whole word in a text target and not inside another word", () => {
+  it("finds a short name as a whole value in a text target, in each form, and not inside another word", () => {
     expect(grepDirectory(Buffer.from("INSERT INTO t VALUES ('bob', 1);"), dir(["bob"]))).toEqual(["bob as raw"]);
-    expect(grepDirectory(Buffer.from("bobbin and a-bob_x and abob"), dir(["bob"]))).toEqual([]);
-    expect(grepDirectory(Buffer.from("{bob}"), dir(["bob"]))).toEqual(["bob as raw"]);
+    expect(grepDirectory(Buffer.from("bobbin and abob and bobx"), dir(["bob"]))).toEqual([]);
+    expect(grepDirectory(Buffer.from("{bob} guard_bob"), dir(["bob"]))).toEqual(["bob as raw"]);
+    expect(grepDirectory(Buffer.from("guard_bob"), dir(["bob"]))).toEqual(["bob as raw"]);
+    expect(grepDirectory(Buffer.from(`('${Buffer.from("bob").toString("base64")}')`), dir(["bob"]))).toEqual(["bob as base64"]);
+    expect(grepDirectory(Buffer.from(`'\\x${Buffer.from("bob").toString("hex")}'`), dir(["bob"]))).toEqual(["bob as hex"]);
+    expect(grepDirectory(Buffer.from(`0x${Buffer.from("bob").toString("hex")}`), dir(["bob"]))).toEqual(["bob as hex"]);
+    expect(grepDirectory(Buffer.from("xx626f62xx"), dir(["bob"]))).toEqual([]);
   });
 
   it("finds a short name after its length header in a binary target and not at random", () => {
-    const header = Buffer.from([((3 + 1) << 1) | 1]);
-    const page = Buffer.concat([Buffer.alloc(100, 0xff), header, Buffer.from("bob"), Buffer.alloc(100, 0xff)]);
-    expect(grepDirectory(page, dir(["bob"]), { binary: true })).toEqual(["bob as raw"]);
+    const one = Buffer.from([((3 + 1) << 1) | 1]);
+    const page = (head: Buffer, v: string): Buffer => Buffer.concat([Buffer.alloc(100, 0xff), head, Buffer.from(v), Buffer.alloc(100, 0xff)]);
+    expect(grepDirectory(page(one, "bob"), dir(["bob"]), { binary: true })).toEqual(["bob as raw"]);
+    const four = Buffer.alloc(4);
+    four.writeUInt32LE((3 + 4) << 2);
+    expect(grepDirectory(page(four, "bob"), dir(["bob"]), { binary: true })).toEqual(["bob as raw"]);
     expect(grepDirectory(Buffer.concat([Buffer.alloc(10, 0xff), Buffer.from("\x00bob\x00"), Buffer.alloc(10, 0xff)]), dir(["bob"]), { binary: true })).toEqual([]);
+    // a name of 4 bytes or more bounded by non-alphanumeric bytes counts without a header; one under 3 bytes is not searched in a binary copy
+    expect(grepDirectory(Buffer.concat([Buffer.alloc(10, 0xff), Buffer.from("\x00erin\x00"), Buffer.alloc(10, 0xff)]), dir(["erin"]), { binary: true })).toEqual(["erin as raw"]);
+    expect(grepDirectory(page(Buffer.from([((2 + 1) << 1) | 1]), "al"), dir(["al"]), { binary: true })).toEqual([]);
+    expect(grepDirectory(Buffer.from("('al')"), dir(["al"]))).toEqual(["al as raw"]);
     // the hex of a ciphertext that happens to hold the bytes of a short name is not a hit
     expect(grepDirectory(Buffer.from(`\\x00ff${Buffer.from("bob").toString("hex")}00ff`), dir(["bob"]))).toEqual([]);
   });
