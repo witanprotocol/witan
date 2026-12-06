@@ -71,6 +71,7 @@ const refusalText = (why: Why, until?: Date): string => {
 export const PASSWORD_REQUESTS: readonly { method: "POST"; path: string; field: string }[] = [
   { method: "POST", path: "/account/factors/:ref/remove", field: "new_password" },
   { method: "POST", path: "/recover/:ref/remove", field: "new_password" },
+  { method: "POST", path: "/account/password", field: "new_password" },
 ];
 
 /** Where a set of factor routes is mounted: the account's own page, or the limited recovery session's page (Task 13, `web/recover.ts`). */
@@ -147,7 +148,9 @@ ${record?.totp ? html`<p class="muted">The new app replaces the current one once
 ${bound && !recovery && !binding ? html`<h2>Recovery codes</h2>
 <form method="post" action="/account/recovery-codes"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Make a new set of recovery codes</button></form>
 <p class="muted">A new set ends the earlier one at once.</p>` : ""}
-${recovery ? html`<form method="post" action="/recover/end"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Finish and sign out</button></form>` : binding ? signOutForm(csrf) : html`<p><a href="/">Back</a></p>`}`;
+${!recovery && !binding && bound ? html`<h2>Password</h2>
+<p><a href="/account/password">Change your password</a></p>
+` : ""}${recovery ? html`<form method="post" action="/recover/end"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Finish and sign out</button></form>` : binding ? signOutForm(csrf) : html`<p><a href="/">Back</a></p>`}`;
     return sendHtml(reply, opts.status ?? 200, page(recovery ? "Recover your account" : "Second factors", body, { registerScript: true }));
   }
 

@@ -346,6 +346,32 @@ export class Guard {
     return rows[0]?.n ?? 0;
   }
 
+  /** Whether password sign-in is disabled for the account at the failure cap (REQ-SEC-062 item 3). Read by the password change page, which refuses while it is. */
+  async passwordDisabled(handle: PersonHandle): Promise<boolean> {
+    return this.tx(async (c) => {
+      const { rows } = await c.query<{ pw_disabled: boolean }>("select pw_disabled from account_guard where subject = $1", [handle]);
+      return rows[0]?.pw_disabled ?? false;
+    });
+  }
+
+  /**
+   * The check of the current password before a password change (REQ-SEC-081 item 2): the same reservation as a sign-in, so the same wait, the same count on
+   * the person's counter and the same cap, which at 100 disables password sign-in as it does there. A request during a wait or at a cap is `refused` without
+   * `check` being called and without counting. A correct password resets the count and gives back its source count, and does not end the longest-wait mode
+   * of a re-enable: only a completed sign-in does (REQ-SEC-062 item 3), so `signinCompleted` is not called here. No device token exists, so the exemption
+   * clause of REQ-SEC-062 item 1 is a known skip.
+   */
+  async checkPasswordForChange(handle: PersonHandle, source: string, check: () => Promise<boolean>): Promise<"ok" | "wrong" | "refused"> {
+    const r = await this.reservePassword({ kind: "person", key: handle }, source);
+    if (!r.ok) return "refused";
+    if (!(await check())) {
+      await this.passwordFailed(r);
+      return "wrong";
+    }
+    await this.passwordSucceeded(r);
+    return "ok";
+  }
+
   /** Whether TOTP is disabled for the account (written by Task 14, read here and by the freshness guard). */
   async totpDisabled(handle: PersonHandle): Promise<boolean> {
     return this.tx(async (c) => {

@@ -72,6 +72,7 @@ const DONE: Record<string, string> = {
   declass_returned: "Returned to the writer. Nothing was declassified.",
   factor_removed: "The second factor was removed.",
   passkey_added: "Passkey added.",
+  password_changed: "Your password was changed. Every other session of yours has ended.",
 };
 
 /** The status line for `?done=<key>`, or nothing for a key this server did not make. */

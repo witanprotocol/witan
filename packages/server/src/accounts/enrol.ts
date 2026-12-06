@@ -49,6 +49,10 @@ export type Why =
   | "no_pending" // no pending TOTP secret (none made, or it expired)
   | "wrong_code"
   | "not_found" // no such factor
+  | "password_wrong" // the current password of a change did not match
+  | "password_wait" // a wait or the cap refuses a check of the current password: nothing was checked or counted
+  | "password_disabled" // password sign-in is disabled for the account, so no change is accepted (REQ-SEC-062 item 3)
+  | "password_stale" // the password changed after the current one was checked: nothing was changed
   | "password_short" // the new password is shorter than the rule allows for an account that will have no factor
   | "password_blocklisted" // the new password is on the blocklist or is a context word (REQ-SEC-064)
   | "password_needed" // removing the last factor with a short password needs a new one of at least 15 code points
@@ -61,7 +65,7 @@ export type Why =
 /** `until` is the time the hold of a refused password change ends (REQ-SEC-080 item 4: the page SHOULD say when). */
 export type Outcome<T> = { kind: "ok"; value: T } | { kind: "refused"; why: Why; until?: Date } | { kind: "unavailable" };
 
-class Refused extends Error {
+export class Refused extends Error {
   constructor(
     readonly why: Why,
     readonly until?: Date,
@@ -71,12 +75,12 @@ class Refused extends Error {
 }
 
 /** What one attempt of `mutate` returns: the value for the caller and the audit entries of exactly that attempt. */
-interface Done<T> {
+export interface Done<T> {
   out: T;
   audit: AuditEntry[];
 }
 
-interface LiveSession {
+export interface LiveSession {
   createdAt: Date;
   secondFactorAt: Date | null;
   /** The factor the sign-in verified; null for a password-only session. */
@@ -97,7 +101,7 @@ async function liveSession(tx: Pick<PoolClient, "query">, id: string, now: Date,
 }
 
 /** REQ-SEC-076 item 2, from the session row and the record, both read under the lock. Throws `Refused`. */
-async function requireGate(tx: Pick<PoolClient, "query">, session: PageSession, record: PersonRecord, now: Date): Promise<LiveSession> {
+export async function requireGate(tx: Pick<PoolClient, "query">, session: PageSession, record: PersonRecord, now: Date): Promise<LiveSession> {
   const row = await liveSession(tx, session.id, now, session.kind);
   if (!row) throw new Refused("session_gone");
   // A recovery session binds and removes factors without a window or a first-binding rule, for as long as it lives (REQ-SEC-077 item 4).
@@ -153,7 +157,7 @@ async function announceBinding(tx: PoolClient, handle: PersonHandle, first: bool
   }
 }
 
-async function run<T>(d: EnrolDeps, session: PageSession, mutate: (record: PersonRecord, tx: PoolClient, now: Date) => Promise<Done<T>>): Promise<Outcome<T>> {
+export async function run<T>(d: EnrolDeps, session: PageSession, mutate: (record: PersonRecord, tx: PoolClient, now: Date) => Promise<Done<T>>): Promise<Outcome<T>> {
   try {
     const r = await d.store.changeRecord(session.handle, (record, tx) => mutate(record, tx, d.clock.now()), { audit: d.audit, entries: (v) => v.audit });
     return r.kind === "ok" ? { kind: "ok", value: r.value.out } : { kind: "unavailable" };
@@ -294,7 +298,7 @@ export function setPassword(record: PersonRecord, hash: string, long: boolean): 
 }
 
 /** The latest end of a password hold that still runs on any bound factor of the record, for the page to say when a refused change can be made. */
-function latestPasswordHoldEnd(record: PersonRecord, now: Date): Date | undefined {
+export function latestPasswordHoldEnd(record: PersonRecord, now: Date): Date | undefined {
   const ends = [record.totp?.passwordHoldEndsAt, ...record.passkeys.map((p) => p.passwordHoldEndsAt)].filter((e): e is string => e !== undefined).map((e) => Date.parse(e)).filter((t) => t > now.getTime());
   return ends.length === 0 ? undefined : new Date(Math.max(...ends));
 }
