@@ -120,6 +120,24 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       expect(await passwordHash(a.h)).toBe(before);
     });
 
+    it("the same pair sent together, five times over: a short password never loses both factors; a password of at least 15 code points may, as item 2 allows (a2)", async () => {
+      for (let i = 0; i < 5; i++) {
+        const a = await account({ passkey: new SoftAuthenticator() });
+        const b = await recovered(a);
+        const ref = (await rec(a.h))?.passkeys[0]?.ref as string;
+        const out = await Promise.all([b.req("POST", "/recover/totp/remove", {}), b.req("POST", `/recover/${ref}/remove`, {})]);
+        expect(out.map((r) => r.statusCode).sort(), `short password, run ${i}`).toEqual([303, 400]);
+        const r = await rec(a.h);
+        expect((r?.totp ? 1 : 0) + (r?.passkeys.length ?? 0), `short password, run ${i}`).toBe(1);
+      }
+      // A password of at least 15 code points: the removal of the last factor needs no new password and stays allowed, so both removals may be applied.
+      const long = await account({ password: PASSWORD, passkey: new SoftAuthenticator() });
+      const c = await recovered(long);
+      const ref = (await rec(long.h))?.passkeys[0]?.ref as string;
+      const both = await Promise.all([c.req("POST", "/recover/totp/remove", {}), c.req("POST", `/recover/${ref}/remove`, {})]);
+      expect(both.map((r) => r.statusCode)).toEqual([303, 303]);
+    });
+
     it("a removal that leaves another factor bound stays allowed, and so does the last factor of a password of at least 15 code points (item 2)", async () => {
       const auth = new SoftAuthenticator();
       const a = await account({ passkey: auth });

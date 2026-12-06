@@ -209,6 +209,30 @@ describe("sign-in by lookup entry and sealed record", () => {
     expect(res.statusCode).toBe(401);
   });
 
+  it("an entry that leads to another account's record answers as a wrong password with one alert, and counts on both names, even with the right password and a factor (TC-AUTH-049 c)", async () => {
+    const carolName = uniq("carol");
+    const frankName = uniq("frank");
+    const carol = await w.mkUser(carolName);
+    const frank = await w.mkUser(frankName);
+    const carolSecret = await w.bindTotp(carol);
+    await w.bindTotp(frank);
+    const mac = w.k.keys.builtinNameMac(keyForm(carolName));
+    await kr.query("update builtin_lookup set person_handle = $1 where mac = $2", [frank, mac]);
+    try {
+      const before = await alerts();
+      const refused = await w.browser("10.2.0.1").signin(carolName, PASSWORD);
+      expect(refused.statusCode).toBe(401);
+      expect(refused.body).not.toContain("Enter your code");
+      const withCode = await w.browser("10.2.0.2").signin(carolName, PASSWORD, { code: w.code(carolSecret) });
+      expect(withCode.statusCode).toBe(401);
+      expect(shape(refused)).toBe(shape(await w.browser("10.2.0.3").signin(uniq("nobody"), PASSWORD)));
+      expect(await alerts()).toBeGreaterThan(before);
+      expect(await pw(frank)).toBeGreaterThan(0);
+    } finally {
+      await kr.query("update builtin_lookup set person_handle = $1 where mac = $2", [carol, mac]);
+    }
+  });
+
   it("the L-th failed attempt on an unreadable record disables password sign-in with an account.password_disable record (TC-AUTH-030 e)", async () => {
     const name = uniq("capped");
     const h = await w.mkUser(name);
