@@ -59,7 +59,8 @@ export function dirLeakCases(w: World): void {
         await D.started();
       };
       const logMark = await a.markLogs();
-      const auditMark = (await a.auditExport({ openDetails: true })).records.length;
+      const auditSeq = async (): Promise<number> => Number((await a.sql("item", "select coalesce(max(seq), 0) from audit_records")).trim());
+      const auditMark = await auditSeq();
       await D.stopped();
       try {
         await change(gFin, gSales, original);
@@ -96,7 +97,8 @@ export function dirLeakCases(w: World): void {
       const logs = await a.logs(logMark);
       expect(grep(Buffer.from(`${logs.server}\n${logs.database}`, "utf8"), names), `${label}: no group name or sealed name in a log line of the run`).toEqual([]);
       const exported = await a.auditExport({ openDetails: true });
-      expect(exported.records.length, "control: the run wrote audit records").toBeGreaterThan(auditMark);
+      expect(await auditSeq(), "control: the run wrote audit records").toBeGreaterThan(auditMark);
+      expect(exported.exitCode, `control: the audit export ran (${exported.records.length} records of ${await auditSeq()}; ${JSON.stringify(exported.verify)})`).toBe(0);
       expect(grep(Buffer.from(exported.text, "utf8"), names), `${label}: no group name or sealed name in an audit record`).toEqual([]);
       expect(grep((await a.dumps()).readLog, names), `${label}: no group name or sealed name in a read log entry`).toEqual([]);
     };
