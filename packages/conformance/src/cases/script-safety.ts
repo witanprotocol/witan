@@ -15,6 +15,7 @@ import { INVISIBLE_CLIENT_NAME, INVISIBLE_PAYLOAD, INVISIBLE_TITLE, SCRIPT_PAYLO
 import type { HarnessListener } from "../harness.js";
 import type { Browser } from "../pages.js";
 import { cspViolations, stepUpAccepted, uniq } from "./approval-support.js";
+import { signedInContext } from "./playwright-support.js";
 import { fixtureSanity, getItem } from "./leak.js";
 import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
@@ -51,31 +52,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
   /** A browser context signed in as the person: the cookies of the harness's page session carried over with the attributes the server sent. */
   const context = async (b: Browser): Promise<BrowserContext> => {
     pw ??= await chromium.launch();
-    const ctx = await pw.newContext({ ignoreHTTPSErrors: true, javaScriptEnabled: true });
-    const latest = new Map<string, string>();
-    for (const line of b.jar.seen) latest.set(line.split("=")[0] as string, line);
-    const cookies = (
-      [...latest.values()].filter((line) => !/^[^=]*=;|max-age=0|expires=thu, 01 jan 1970/i.test(line)).map((line) => {
-        const [pair, ...attrs] = line.split(";").map((x) => x.trim());
-        const eq = (pair as string).indexOf("=");
-        const lower = attrs.map((x) => x.toLowerCase());
-        const sameSite = /^samesite=(strict|lax|none)$/.exec(lower.find((x) => x.startsWith("samesite=")) ?? "")?.[1];
-        return {
-          name: (pair as string).slice(0, eq),
-          value: (pair as string).slice(eq + 1),
-          // `domain` and `path`, not `url`: Chromium refuses a Secure cookie given with an http URL, and accepts it for the host name `localhost`.
-          domain: pub.hostname,
-          path: "/",
-          httpOnly: lower.includes("httponly"),
-          // A __Host- cookie is refused unless Secure: Chromium accepts a Secure cookie for http://localhost, so the flag is kept as the server sent it.
-          secure: lower.includes("secure"),
-          ...(sameSite ? { sameSite: (sameSite[0]?.toUpperCase() + sameSite.slice(1)) as "Strict" | "Lax" | "None" } : {}),
-        };
-      })
-    );
-    // One at a time, so a refusal names the cookie.
-    for (const c of cookies) await ctx.addCookies([c]).catch((e: unknown) => { throw new Error(`cookie ${c.name} (secure ${c.secure}, httpOnly ${c.httpOnly}, sameSite ${c.sameSite ?? "none"}) refused: ${String(e).slice(0, 200)}`); });
-    return ctx;
+    return signedInContext(pw, pub, b);
   };
   /** Opens a path, records every response's CSP, waits `HOLD_MS` with the page open, and returns what the page showed, which markers are set and the element counts. */
   const open = async (ctx: BrowserContext, path: string, csps: { csp: string; consent?: boolean }[], consent = false): Promise<{ page: Page; text: string; schemes: string[]; markers: string[]; counts: Counts; links: { href: string; text: string }[] }> => {
