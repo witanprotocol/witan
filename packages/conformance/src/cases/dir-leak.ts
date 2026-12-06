@@ -34,6 +34,20 @@ export function dirLeakCases(w: World): void {
     return s.browser;
   };
 
+  /**
+   * The queue lists a proposal only once the server has computed its requirements (`proposals.requirements_computed_at`): wait for it, up to 30 s, and say what the server held
+   * when it never came (the proposal row, the pending count of the scope, the clock as the harness knows it).
+   */
+  const queued = async (b: Browser, p: { marker: string; versionId: string }, label: string): Promise<void> => {
+    for (let i = 0; i < 10; i++) {
+      if ((await versionPage(b, p.marker)) !== undefined) return;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    const row = (await a.sql("item", `select p.state || ' computed=' || coalesce(p.requirements_computed_at::text, 'null') || ' status=' || v.status || ' target=' || coalesce(v.target_scope_id, '') from proposals p join item_versions v on v.id = p.version_id where p.version_id = ${lit(p.versionId)}`)).trim();
+    const pending = (await a.sql("item", "select count(*) || ' pending, ' || count(*) filter (where p.requirements_computed_at is null) || ' with no computed requirements' from item_versions v left join proposals p on p.version_id = v.id where v.status = 'pending'")).trim();
+    throw new Error(`${label}: the queue does not list ${p.marker} after 30 s (the proposal: ${row}; ${pending}; harness clock ${a.serverNow().toISOString()}, real ${new Date().toISOString()})`);
+  };
+
   describe("TC-LEAK-085 a group's name does not decide access", () => {
     beforeAll(async () => {
       await w.ensure();
@@ -89,6 +103,7 @@ export function dirLeakCases(w: World): void {
       const b = await stewardSession("carol");
       await drainQueue(b); // proposals earlier cases left pending would fill the queue (it lists 100) before this one
       const p = await propose(w, "alice", "S-fin");
+      await queued(b, p, label);
       await confirmOnPage(b, p.marker);
       expect(await stateOf(w, p), `${label}: carol's confirm succeeds`).not.toBe("pending");
       // No name, ciphertext (as bytes and as its hex) or hash of a group name appears in any tool result, log line, audit record or read log entry of the run.
@@ -134,6 +149,7 @@ export function dirLeakCases(w: World): void {
       await drainQueue(await stewardSession("carol")); // proposals earlier cases left pending would fill the queue (it lists 100) before this one
       const w2 = await propose(w, "alice", "S-fin");
       const b = await stewardSession("carol");
+      await queued(b, w2, "(a)");
       const first = await versionPage(b, w2.marker);
       expect(first, "(a) carol's queue lists W2").toBeDefined();
       expect(first?.page.text, "(a) the page shows alice's account name").toMatch(/\balice\b/i);

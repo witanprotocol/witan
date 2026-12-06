@@ -505,16 +505,19 @@ export function account2cCases(w: World): void {
       const { user, p0 } = await erin("e48o");
       const t = acc.holder(user).totp as NonNullable<ReturnType<typeof acc.holder>["totp"]>;
       await acc.settle(user);
-      const one = async (k: number): Promise<Browser> => {
+      const one = async (k: number): Promise<{ br: Browser; answer: string }> => {
         const br = acc.newBrowser();
         const page = await br.get("/signin");
-        await br.submit(page, { field: "password" }, { username: user, password: p0 }, [[CONTRACT.codeField, totpAt(t.secret, a.serverNow(), k)]], { headers: via(nextSource()) });
-        return br;
+        const sent = Date.now();
+        const r = await br.submit(page, { field: "password" }, { username: user, password: p0 }, [[CONTRACT.codeField, totpAt(t.secret, a.serverNow(), k)]], { headers: via(nextSource()) });
+        return { br, answer: `${r.status} ${r.url.pathname}, sent at +${sent - t0} ms, answered at +${Date.now() - t0} ms` };
       };
       const b = await session(user, p0);
+      const t0 = Date.now();
       const attempts = Array.from({ length: 20 }, (_, i) => one((i % 3) - 1));
-      const [browsers] = await Promise.all([Promise.all(attempts), change(b, p0, LONG_PASSWORD("one"))]);
-      for (const [i, br] of browsers.entries()) expect(await acc.signedIn(br), `sign-in ${i}: any session it got is refused at its first use after the commit`).toBe(false);
+      let committed = 0;
+      const [results] = await Promise.all([Promise.all(attempts), change(b, p0, LONG_PASSWORD("one")).then(() => { committed = Date.now() - t0; })]);
+      for (const [i, r] of results.entries()) expect(await acc.signedIn(r.br), `sign-in ${i}: any session it got is refused at its first use after the commit (the change answered at +${committed} ms; this sign-in: ${r.answer}; code offset ${(i % 3) - 1})`).toBe(false);
     });
 
     it("TC-AUTH-031 (a) to (d) and (f) on the holder's own change path (REQ-SEC-081): 14 characters, 14 code points of 15 units and 7 characters are refused, 15 are accepted, the account name and a shipped entry are refused with the blocklist reason", { timeout: 900_000 }, async () => {
