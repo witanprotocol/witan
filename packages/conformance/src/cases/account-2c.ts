@@ -10,8 +10,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Limits } from "../adapter.js";
 import { nextSource } from "../accounts.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
-import { grep } from "../grep.js";
-import { auditReader } from "./audit-read.js";
+import { directoryStrings } from "../fixture.js";
+import { grep, grepDirectory } from "../grep.js";
+import { auditReader, type AuditRec } from "./audit-read.js";
 import { shape, uniq } from "./approval-support.js";
 import { AFTER_HOLD_MS, HOLD_MS, LONG_PASSWORD, dirSupport } from "./dir-support.js";
 import { fixtureSanity } from "./leak.js";
@@ -51,7 +52,7 @@ export function account2cCases(w: World): void {
     return s.browser;
   };
   const change = (b: Browser, current: string, next: string, extra: [string, string][] = []) => acc.changePassword(b, { current, next, extra });
-  const changeRecords = async (m: number, handle: string): Promise<{ action: string; attrs: Record<string, string> }[]> =>
+  const changeRecords = async (m: number, handle: string): Promise<AuditRec[]> =>
     (await since(m)).filter((r) => r.action === "account.password_change" && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject"));
   const exportText = async (): Promise<Buffer> => Buffer.from(await a.sql("item", "select row_to_json(r)::text from audit_records r"), "utf8");
 
@@ -79,6 +80,7 @@ export function account2cCases(w: World): void {
       const token = await w.token(user, "claude").catch(() => undefined);
       const mine = await session(user, p0);
       const m = await mark();
+      const logMark = await a.markLogs();
       const out = await change(mine, p0, p1);
       expect(out.offered, "the password page offers the change").toBe(true);
       expect(await acc.signedIn(mine), "the session that made the change goes on").toBe(true);
@@ -89,7 +91,15 @@ export function account2cCases(w: World): void {
       const recs = await changeRecords(m, handle);
       expect(recs, "export holds one account.password_change record").toHaveLength(1);
       expect(recs[0]?.attrs["cause"], "with cause holder").toBe("holder");
+      // TC-AUD-004 (REQ-AUD-070): actor kind person, the actor the holder, `cause` the only attribute, no counts, and the record names no password, hash or length.
+      expect(recs[0]?.actorKind, "TC-AUD-004: actor kind person").toBe("person");
+      expect(Object.keys(recs[0]?.attrs ?? {}), "TC-AUD-004: cause is the only attribute").toEqual(["cause"]);
       expect(grep(await exportText(), [p0, p1, user]), "Grep of the export for P0, P1 and the account name passes").toEqual([]);
+      // TC-CRYPT-011 (directory mode): the logs and the server's messages during a password change hold no directory string and no password the run used.
+      const logs = await a.logs(logMark);
+      const text = Buffer.from(`${logs.server}\n${logs.database}`, "utf8");
+      expect(grep(text, [p0, p1]), "TC-CRYPT-011: no password in any log").toEqual([]);
+      expect(grepDirectory(text, directoryStrings([user, "alice", "carol", "erin"], ["G-fin", "G-sales"])), "TC-CRYPT-011: no directory string in any log").toEqual([]);
     });
     notBuilt("TC-AUTH-048 (a) notices", "the notice of the change at the mail sink, and at the next sign-in where no channel is configured, need a mail sink and a notice reader the harness does not have yet (REQ-SEC-081 item 6)");
 
