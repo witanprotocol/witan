@@ -209,12 +209,51 @@ describe("sign-in by lookup entry and sealed record", () => {
     expect(res.statusCode).toBe(401);
   });
 
+  it("an entry that leads to another account's record answers as a wrong password with one alert, and counts on both names, even with the right password and a factor (TC-AUTH-049 c)", async () => {
+    const carolName = uniq("carol");
+    const frankName = uniq("frank");
+    const carol = await w.mkUser(carolName);
+    const frank = await w.mkUser(frankName);
+    const carolSecret = await w.bindTotp(carol);
+    await w.bindTotp(frank);
+    const mac = w.k.keys.builtinNameMac(keyForm(carolName));
+    await kr.query("update builtin_lookup set person_handle = $1 where mac = $2", [frank, mac]);
+    try {
+      const before = await alerts();
+      const refused = await w.browser("10.2.0.1").signin(carolName, PASSWORD);
+      expect(refused.statusCode).toBe(401);
+      expect(refused.body).not.toContain("Enter your code");
+      const withCode = await w.browser("10.2.0.2").signin(carolName, PASSWORD, { code: w.code(carolSecret) });
+      expect(withCode.statusCode).toBe(401);
+      expect(shape(refused)).toBe(shape(await w.browser("10.2.0.3").signin(uniq("nobody"), PASSWORD)));
+      expect(await alerts()).toBeGreaterThan(before);
+      expect(await pw(frank)).toBeGreaterThan(0);
+    } finally {
+      await kr.query("update builtin_lookup set person_handle = $1 where mac = $2", [carol, mac]);
+    }
+  });
+
   it("the L-th failed attempt on an unreadable record disables password sign-in with an account.password_disable record (TC-AUTH-030 e)", async () => {
     const name = uniq("capped");
     const h = await w.mkUser(name);
     await w.boot({ throttle: { ...NO_WAIT, maxFailures: 3 } });
     await w.k.db.pool.query("delete from account_records where person_handle = $1", [h]);
     for (let i = 1; i <= 3; i++) expect((await w.browser(`10.9.0.${i}`).signin(name, PASSWORD)).statusCode).toBe(401);
+    expect((await w.guardRow(h))?.["pw_disabled"]).toBe(true);
+    const recs = await w.k.db.pool.query("select 1 from audit_records where action = 'account.password_disable' and refs::text like $1", [`%${h}%`]);
+    expect(recs.rowCount).toBe(1);
+    await w.boot({ throttle: NO_WAIT });
+  });
+
+  it("the same with one byte of the sealed record changed: each correct-password attempt counts, the L-th disables with one account.password_disable record (TC-AUTH-030 e)", async () => {
+    const name = uniq("flipped");
+    const h = await w.mkUser(name);
+    await w.boot({ throttle: { ...NO_WAIT, maxFailures: 3 } });
+    await w.k.db.pool.query("update account_records set sealed = set_byte(sealed, 20, get_byte(sealed, 20) # 255) where person_handle = $1", [h]);
+    for (let i = 1; i <= 3; i++) {
+      expect((await w.browser(`10.9.1.${i}`).signin(name, PASSWORD)).statusCode, `attempt ${i}`).toBe(401);
+      expect((await w.guardRow(h))?.["pw_failures"], `count after attempt ${i}`).toBe(i);
+    }
     expect((await w.guardRow(h))?.["pw_disabled"]).toBe(true);
     const recs = await w.k.db.pool.query("select 1 from audit_records where action = 'account.password_disable' and refs::text like $1", [`%${h}%`]);
     expect(recs.rowCount).toBe(1);
