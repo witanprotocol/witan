@@ -15,7 +15,7 @@ import { directoryStrings, FIXTURE_DIRECTORY, FIXTURE_SCOPES } from "../fixture.
 import { binaryControl, grep, grepDirectory } from "../grep.js";
 import { auditReader } from "./audit-read.js";
 import { phc } from "./account-2c.js";
-import { LONG_PASSWORD, dirSupport, membershipRows, withoutTable } from "./dir-support.js";
+import { LONG_PASSWORD, dirSupport, firstDifference, membershipRows, withoutTable } from "./dir-support.js";
 import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
@@ -327,7 +327,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         noLeak(`(i) ${label}`, `${r.output}\n${logs.server}\n${logs.database}`);
         const after = await state();
         expect(withoutAudit(after.item), `${label}: the item store is unchanged apart from the integrity alert record`).toBe(withoutAudit(before.item));
-        expect(withoutAudit(after.keyring), `${label}: the keyring is unchanged (the audit chain floor left out)`).toBe(withoutAudit(before.keyring));
+        expect(withoutAudit(after.keyring), `${label}: the keyring is unchanged (the audit chain floor left out)\n${firstDifference(withoutAudit(before.keyring), withoutAudit(after.keyring))}`).toBe(withoutAudit(before.keyring));
         expect(await upgradeCount(), `${label}: export holds no deployment.upgrade record`).toBe(0);
         expect(grepDirectory(Buffer.from(await a.sql("item", "select row_to_json(r)::text from integrity_alerts r"), "utf8"), dirStrings()), `${label}: any alert row the refusal added holds no directory string`).toEqual([]);
       }

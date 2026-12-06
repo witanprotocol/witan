@@ -8,7 +8,7 @@
 import { argon2Sync, randomBytes } from "node:crypto";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, type Limits } from "../adapter.js";
-import { nextSource } from "../accounts.js";
+import { nextSource, recoveryCodesIn } from "../accounts.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { directoryStrings } from "../fixture.js";
 import { grep, grepDirectory } from "../grep.js";
@@ -206,9 +206,13 @@ export function account2cCases(w: World): void {
       acc.waitsOut = false;
       const b = await session(user, p0);
       const m = await mark();
-      for (let i = 0; i < lim.N; i++) await change(b, `wrong-${i}-${uniq("c")}`, LONG_PASSWORD("x"));
+      const wrongOuts: string[] = [];
+      for (let i = 0; i < lim.N; i++) {
+        const o = await change(b, `wrong-${i}-${uniq("c")}`, LONG_PASSWORD("x"));
+        wrongOuts.push(`${o.page.status} ${o.page.text.replace(/\s+/g, " ").slice(0, 200)}`);
+      }
       const during = await acc.signIn(user, { password: p0, headers: via(nextSource()) });
-      expect(during.askedForCode, `P0 with a correct code from another source is refused until the wait has passed: no code is asked for. Her handle is ${handle}; N = ${lim.N}, L = ${lim.L}; ${await a.guardState()}`).toBe(false);
+      expect(during.askedForCode, `P0 with a correct code from another source is refused until the wait has passed: no code is asked for. The wrong change answered: ${wrongOuts.join(' | ')}. Her handle is ${handle}; N = ${lim.N}, L = ${lim.L}; ${await a.guardState()}`).toBe(false);
       expect(await acc.signedIn(during.browser)).toBe(false);
       D.expectSameResponse(during.page, await D.unknownName(user), "the response equals the response for a wrong password");
       await change(b, p0, LONG_PASSWORD("two"));
@@ -294,7 +298,9 @@ export function account2cCases(w: World): void {
       const factors = await viaPasskey.browser.get("/account/factors");
       const regenerate = await viaPasskey.browser.submit(factors, { action: /recovery/ });
       expect(regenerate.status, "a new set of recovery codes is requested").toBeLessThan(400);
-      expect(acc.absorbRecoverySet(user, regenerate), `the page shows a new set of codes (${regenerate.status}: ${regenerate.text.replace(/\s+/g, " ").slice(0, 400)})`).toBe(true);
+      const issued = recoveryCodesIn(regenerate.text);
+      expect(issued.length, `the page shows a new set of codes (${regenerate.status})`).toBeGreaterThan(0);
+      acc.holder(user).recoveryCodes = issued;
       expect((acc.holder(user).recoveryCodes ?? []).join(",") !== before, "a different set is issued at once (the hold does not touch the freshness window)").toBe(true);
       await D.jump(H.afterFirst);
       const p1 = LONG_PASSWORD("three");
@@ -662,13 +668,15 @@ export function account2cCases(w: World): void {
       // The entry is moved with the server stopped, so a cached entry cannot hide the check of the record's name.
       await D.stopped();
       await D.pointEntry(entry, frank);
+      const pointedTo = (await a.sql("keyring", `select person_handle from builtin_lookup where mac = decode('${entry}', 'hex')`)).trim();
+      const carolRows = (await a.sql("keyring", `select count(*) from builtin_lookup where person_handle = '${carol}'`)).trim();
       await D.started();
       try {
         const redirected = (await acc.signIn("carol", { password: D.pwOf("frank"), factor: "none" })).page;
         D.expectSameResponse(redirected, unknown, "carol's name with frank's password answers like an unknown name");
         const own = await acc.signIn("carol", { password: D.pwOf("carol"), factor: "none" });
         expect(await acc.signedIn(own.browser), "carol's own password reaches frank's record, whose name differs: no session").toBe(false);
-        D.expectSameResponse(own.page, unknown, `and the response is the one for an unknown name (carol has ${await D.entryCount()} entries in all; the page: ${own.page.text.replace(/\s+/g, " ").slice(0, 300)})`);
+        D.expectSameResponse(own.page, unknown, `and the response is the one for an unknown name (the entry points at ${pointedTo === frank ? "frank" : pointedTo === carol ? "carol" : "another"} before the start; carol has ${carolRows} entries left; the page: ${own.page.text.replace(/\s+/g, " ").slice(0, 300)})`);
         expect((await alerts()) - entryAlerts, "the integrity alert is raised for carol's entry").toBeGreaterThanOrEqual(1);
         expect(grep(Buffer.from(await alertRows(), "utf8"), ["carol", await w.handle("carol"), await w.handle("frank")]), "the alert is content-free").toEqual([]);
       } finally {
@@ -717,9 +725,9 @@ export function account2cCases(w: World): void {
       const p1 = LONG_PASSWORD("p1");
       const m = await mark();
       const b1 = await session(user, p0);
-      await removeFactor(b1, "totp", p1);
-      expect(await signsIn(user, p0), "refused before r + H and nothing changes: P0 and a later code still sign her in").toBe(true);
-      expect((await since(m)).filter((x) => x.action === "factor.remove"), "no factor.remove record").toHaveLength(0);
+      const early = await removeFactor(b1, "totp", p1);
+      expect(await signsIn(user, p0), `refused before r + H (the page: ${early?.out.text.replace(/\s+/g, " ").slice(0, 300)}) and nothing changes: P0 and a later code still sign her in`).toBe(true);
+      expect((await since(m)).filter((x) => x.action === "factor.remove"), `no factor.remove record (the page: ${early?.out.text.replace(/\s+/g, " ").slice(0, 300)})`).toHaveLength(0);
       await D.jump(H.afterRecovery);
       const b2 = await session(user, p0);
       await removeFactor(b2, "totp", p1);
@@ -777,6 +785,10 @@ export function account2cCases(w: World): void {
       expect(await signsIn(user, p1), "S2, a sign-in with the password and a code, makes the same change").toBe(true);
     });
 
+    const signIn47 = async (user: string, password: string): Promise<{ ok: boolean; text: string }> => {
+      const r = await acc.signIn(user, { password, factor: "none" });
+      return { ok: await acc.signedIn(r.browser), text: `${r.page.status}: ${r.page.text.replace(/\s+/g, " ").slice(0, 200)}; ${await a.guardState()}` };
+    };
     it("TC-AUTH-047 (e) a factor bound before the recovery: both removals are accepted at once before r + H", { timeout: 1_200_000 }, async () => {
       const { user, p0 } = await erin("e47e", { passkey: true });
       const p1 = LONG_PASSWORD("p1");
@@ -787,7 +799,8 @@ export function account2cCases(w: World): void {
       expect(viaPasskey.refused, "she signs in with P0 and her passkey").toBe(false);
       expect((await removeFactor(viaPasskey.browser, "totp"))?.out.status ?? 500, "the new TOTP factor is removed").toBeLessThan(400);
       expect((await removeFactor(viaPasskey.browser, "passkey", p1))?.out.status ?? 500, "then the passkey, giving P1 as the new password").toBeLessThan(400);
-      expect(await signsIn(user, p1, { factor: "none" }), "afterwards P1 alone signs her in").toBe(true);
+      const lastOut = await signIn47(user, p1);
+      expect(lastOut.ok, `afterwards P1 alone signs her in (${lastOut.text})`).toBe(true);
     });
     it.skip("TC-AUTH-047 (f) after a reset, no factor", () => undefined);
     notBuilt("TC-AUTH-047 (a), (d1), (d2), (g)", "(a) sends every request of the server's declaration of REQ-SEC-080 item 1, which is not listed inline for the harness to read (plan Task 14); (d1) and (g) first part need the admin reset (slice 3); (d2) and (g) second part need the local operator command of REQ-SEC-079 (BP-30)");
