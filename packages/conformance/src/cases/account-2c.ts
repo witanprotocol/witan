@@ -502,22 +502,45 @@ export function account2cCases(w: World): void {
       expect(shape(after, [user]) === shape(await D.wrongPassword(user), [user]), "the response of a wrong password").toBe(true);
     });
     it("TC-AUTH-048 (n) one form: 20 sign-ins with the password and a code in one request, timed around the commit, leave no session that works after it", { timeout: 900_000 }, async () => {
-      const { user, p0 } = await erin("e48o");
-      const t = acc.holder(user).totp as NonNullable<ReturnType<typeof acc.holder>["totp"]>;
-      await acc.settle(user);
-      const one = async (k: number): Promise<{ br: Browser; answer: string }> => {
-        const br = acc.newBrowser();
-        const page = await br.get("/signin");
-        const sent = Date.now();
-        const r = await br.submit(page, { field: "password" }, { username: user, password: p0 }, [[CONTRACT.codeField, totpAt(t.secret, a.serverNow(), k)]], { headers: via(nextSource()) });
-        return { br, answer: `${r.status} ${r.url.pathname}, sent at +${sent - t0} ms, answered at +${Date.now() - t0} ms` };
-      };
-      const b = await session(user, p0);
-      const t0 = Date.now();
-      const attempts = Array.from({ length: 20 }, (_, i) => one((i % 3) - 1));
-      let committed = 0;
-      const [results] = await Promise.all([Promise.all(attempts), change(b, p0, LONG_PASSWORD("one")).then(() => { committed = Date.now() - t0; })]);
-      for (const [i, r] of results.entries()) expect(await acc.signedIn(r.br), `sign-in ${i}: any session it got is refused at its first use after the commit (the change answered at +${committed} ms; this sign-in: ${r.answer}; code offset ${(i % 3) - 1})`).toBe(false);
+      // The sign-ins in flight reserve the account's password wait (REQ-SEC-062 item 5), so the change's own check of the current password can be refused unchecked, and then
+      // nothing changed and nothing is revoked. A round counts only where the change was applied (one record); where a wait refused it, the round is run again on a new
+      // account, up to five times, and the case fails if no round applied the change.
+      const notes: string[] = [];
+      for (let round = 0; round < 5; round++) {
+        const { user, p0, handle } = await erin("e48o");
+        const t = acc.holder(user).totp as NonNullable<ReturnType<typeof acc.holder>["totp"]>;
+        await acc.settle(user);
+        const one = async (k: number): Promise<{ br: Browser; answer: string }> => {
+          const br = acc.newBrowser();
+          const page = await br.get("/signin");
+          const sent = Date.now();
+          const r = await br.submit(page, { field: "password" }, { username: user, password: p0 }, [[CONTRACT.codeField, totpAt(t.secret, a.serverNow(), k)]], { headers: via(nextSource()) });
+          return { br, answer: `${r.status} ${r.url.pathname}, sent at +${sent - t0} ms, answered at +${Date.now() - t0} ms` };
+        };
+        const b = await session(user, p0);
+        const m = await mark();
+        const t0 = Date.now();
+        const attempts = Array.from({ length: 20 }, (_, i) => one((i % 3) - 1));
+        let committed = 0;
+        let changeAnswer = "";
+        const [results] = await Promise.all([
+          Promise.all(attempts),
+          change(b, p0, LONG_PASSWORD("one")).then((r) => {
+            committed = Date.now() - t0;
+            changeAnswer = `${r.page.status} ${r.page.url.pathname}: ${r.page.text.replace(/\s+/g, " ").slice(0, 160)}`;
+          }),
+        ]);
+        const records = await changeRecords(m, handle);
+        if (records.length !== 1) {
+          notes.push(`round ${round + 1}: the change was not applied (${records.length} records; ${changeAnswer})`);
+          continue;
+        }
+        for (const [i, r] of results.entries()) {
+          expect(await acc.signedIn(r.br), `sign-in ${i}: any session it got is refused at its first use after the commit (the change was applied, one record, answered at +${committed} ms; this sign-in: ${r.answer}; code offset ${(i % 3) - 1}; the record: ${JSON.stringify(records[0])})`).toBe(false);
+        }
+        return;
+      }
+      throw new Error(`no round applied the change, so no round tested the sessions: ${notes.join("; ")}`);
     });
 
     it("TC-AUTH-031 (a) to (d) and (f) on the holder's own change path (REQ-SEC-081): 14 characters, 14 code points of 15 units and 7 characters are refused, 15 are accepted, the account name and a shipped entry are refused with the blocklist reason", { timeout: 900_000 }, async () => {
