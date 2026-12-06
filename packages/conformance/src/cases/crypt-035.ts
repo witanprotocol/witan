@@ -112,7 +112,8 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         await a.setClock(new Date(a.serverNow().getTime() + (lim.longestWaitSeconds + 1) * 1000));
       }
       acc.waitsOut = true;
-      expect(await acc.signedIn((await acc.signIn("hana", { factor: "none" })).browser), `control: on the earlier release hana's password sign-in is disabled after ${lim.L} failures (${await a.guardState()})`).toBe(false);
+      const hanaHandle = (await a.sql("item", "select p.person_handle from users u join persons p on p.id = u.person_id where u.username = 'hana'")).trim(); // the earlier release has no handle route
+      expect((await a.sql("item", `select pw_disabled from account_guard where subject = '${hanaHandle}'`)).trim(), `control: on the earlier release hana's password sign-in is disabled after ${lim.L} failures (${await a.guardState(hanaHandle)})`).toBe("t");
       for (const n of [...FIXTURE_NAMES, LONG_NAME]) seed.handles[n] = (await a.sql("item", `select p.person_handle from users u join persons p on p.id = u.person_id where u.username = ${lit(n)}`)).trim(); // the earlier release has no handle route: its layout holds the name in the clear
       // The spec copies every person record row at the Setup; each is kept as an insert statement.
       for (const n of Object.keys(seed.handles)) seed.rows[n] = await insertOf(seed.handles[n] as string);
@@ -360,7 +361,8 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       expect(r.exitCode, `the restore refuses (${r.output.slice(0, 300)})`).not.toBe(0);
       expect(r.output, "its message names that cause (the upgrade, the sealed directory or its marker)").toMatch(cause);
       const after = await state();
-      expect(after.item === before.item && after.keyring === before.keyring, "neither store changed").toBe(true);
+      const noLogJ = (x: string): string => withoutTable(Buffer.from(x, "latin1"), "key_log").toString("latin1"); // a start logs its key unwraps
+      expect(after.item === before.item && noLogJ(after.keyring) === noLogJ(before.keyring), `neither store changed\n${firstDifference(before.item, after.item)}\n${firstDifference(noLogJ(before.keyring), noLogJ(after.keyring))}`).toBe(true);
     });
   });
 }

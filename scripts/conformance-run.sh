@@ -262,7 +262,7 @@ printf 'conformance-setup-password' | docker run --rm -i --network "$NET9" --use
   -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" \
   -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT9" -e WITAN_ENV=test \
   -v "$KEY_DIR/d9.key:/run/secrets/witan_kek:ro" "$IMG_2B" node dist/cli/setup.js --admin conformance-setup-admin >/dev/null
-IMG="$IMG_2B" NAME="$APP9" DEP_NET="$NET9" HOST_PORT="$PORT9" PUBLIC_URL="http://localhost:$PORT9" KEY_FILE_HOST="$KEY_DIR/d9.key" bash scripts/conformance-deployment.sh
+IMG="$IMG_2B" NAME="$APP9" DEP_NET="$NET9" HOST_PORT="$PORT9" PUBLIC_URL="http://localhost:$PORT9" KEY_FILE_HOST="$KEY_DIR/d9.key" bash scripts/conformance-deployment.sh -e WITAN_TRUSTED_PROXIES="${WITAN_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,127.0.0.0/8}"
 
 docker run -d --name "$PEER" --network "$PUBNET" --ip "$PEER_IP" -p "127.0.0.1:$PEER_STATS_PORT:8445" \
   -v "$PWD/scripts/conformance-peer.mjs:/peer.mjs:ro" -v "$HARNESS_DIR/leaf.pem:/peer-cert.pem:ro" -v "$HARNESS_DIR/leaf.key:/peer-key.pem:ro" \
