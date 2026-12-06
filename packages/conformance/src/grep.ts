@@ -4,6 +4,8 @@
 // for each string in UTF-8, UTF-16 (both byte orders), and base64 and hex of its UTF-8 bytes. Base64 is searched at all
 // three byte alignments (the string can start at any offset in the encoded stream), as base64 and base64url.
 
+import { expect } from "vitest";
+
 export interface Needle {
   encoding: string;
   bytes: Buffer;
@@ -133,7 +135,7 @@ function shortForms(s: string): Needle[] {
 }
 
 /** Whether `bytes` appears in `target` as a whole stored value: in text, bounded by non-alphanumeric bytes (a `\x` or `0x` prefix bounds a hex form); in a binary copy, right after a length header. */
-function foundAsValue(target: Buffer, bytes: Buffer, binary: boolean): boolean {
+function foundAsValue(target: Buffer, bytes: Buffer, binary: boolean, headerOnly = false): boolean {
   const n = bytes.length;
   const short1 = Buffer.from([((n + 1) << 1) | 1]);
   const long4 = Buffer.alloc(4);
@@ -148,7 +150,7 @@ function foundAsValue(target: Buffer, bytes: Buffer, binary: boolean): boolean {
       if (n < 3) return false;
       if (before === short1[0]) return true;
       if (i >= 4 && target.subarray(i - 4, i).equals(long4)) return true;
-      if (n >= 4 && !alnum(before) && !alnum(after)) return true;
+      if (n >= 4 && !headerOnly && !alnum(before) && !alnum(after)) return true;
     } else {
       const prefixed = before === 0x78 && i >= 2 && (target[i - 2] === 0x5c || target[i - 2] === 0x30);
       if ((!alnum(before) || prefixed) && !alnum(after)) return true;
@@ -163,9 +165,11 @@ function foundAsValue(target: Buffer, bytes: Buffer, binary: boolean): boolean {
  * not a letter or digit (an underscore delimits; a `\x` or `0x` prefix bounds a hex form); in a binary copy (`binary`) right after a length header (the one-byte header
  * of a short value, or the four-byte header of a long one), or, for a form of 4 bytes or more, bounded by non-alphanumeric bytes as in text. A form shorter than 3 bytes is
  * not searched in a binary copy (dumps and text targets still search it). UTF-16 forms are searched anywhere (their zero bytes make a chance match impossible). The hash
- * format prefixes are searched as plain text wherever they occur. These limits are stated in the report of every run that uses it.
+ * format prefixes are searched as plain text wherever they occur. Each call states its limits (`grepLimits`) on the console of the running case, which the verbose
+ * reporter prints with the case, once per case and set of strings (spec section 1: the report of each case that uses Grep states them).
  */
-export function grepDirectory(target: Buffer, dir: { strings: string[]; plainPrefixes: string[] }, o: { binary?: boolean } = {}): string[] {
+export function grepDirectory(target: Buffer, dir: { strings: string[]; plainPrefixes: string[] }, o: { binary?: boolean; headerOnly?: boolean } = {}): string[] {
+  stateLimits(dir, o.binary === true);
   const hits: string[] = [];
   for (const s of dir.strings) {
     if (Buffer.byteLength(s, "utf8") >= 8) {
@@ -176,7 +180,7 @@ export function grepDirectory(target: Buffer, dir: { strings: string[]; plainPre
       if ((n.encoding === "utf16le" || n.encoding === "utf16be") && target.includes(n.bytes)) hits.push(`${s} as ${n.encoding}`);
     }
     for (const f of shortForms(s)) {
-      if (f.bytes.length > 0 && foundAsValue(target, f.bytes, o.binary === true)) {
+      if (f.bytes.length > 0 && foundAsValue(target, f.bytes, o.binary === true, o.headerOnly === true)) {
         hits.push(`${s} as ${f.encoding}`);
         break;
       }
@@ -186,10 +190,34 @@ export function grepDirectory(target: Buffer, dir: { strings: string[]; plainPre
   return hits;
 }
 
+/** The limits of `grepDirectory` for these strings, as the report states them: each string under 8 bytes, and each encoding under 3 bytes in a binary copy. */
+export function grepLimits(dir: { strings: string[] }, binary: boolean): string[] {
+  const out: string[] = [];
+  for (const s of dir.strings) {
+    const n = Buffer.byteLength(s, "utf8");
+    if (n >= 8) continue;
+    out.push(`Grep searched "${s}" (${n} bytes) only as a whole stored value (bounded by delimiters in text, after a length header in a binary copy), not as every occurrence`);
+    if (binary) for (const f of shortForms(s)) if (f.bytes.length < 3) out.push(`Grep did not search the ${f.encoding} form of "${s}" (${f.bytes.length} bytes) in a binary copy`);
+  }
+  return out;
+}
+const stated = new Set<string>();
+function stateLimits(dir: { strings: string[] }, binary: boolean): void {
+  const test = expect.getState().currentTestName ?? "";
+  for (const line of grepLimits(dir, binary)) {
+    const key = `${test}\u0000${line}`;
+    if (stated.has(key)) continue;
+    stated.add(key);
+    console.log(`[grep limit] ${line}`);
+  }
+}
+
 /**
- * Positive control for the binary mode of `grepDirectory`: a short class M text value the stores hold (a status such as `active`, `pending` or `draft`) must be found in the
- * same physical copy. If none is, the header model does not fit this cluster and every binary check of the run would pass silently. Returns the values found.
+ * Positive control for the binary mode of `grepDirectory`: a short class M text value the stores hold (a scope kind or a status) must be found in the same physical copy
+ * THROUGH THE LENGTH HEADER ALONE (a match bounded by non-alphanumerics does not count, since the cluster's catalogue text gives such matches on its own). If none is, the
+ * header model does not fit this cluster and every binary check of the run would pass silently. Returns the values found. The four-byte header is covered by the unit
+ * tests only: no stored value of a fixture is long enough to be written with it uncompressed.
  */
 export function binaryControl(physical: Buffer): string[] {
-  return ["active", "pending", "draft", "confirmed", "admin"].filter((v) => grepDirectory(physical, { strings: [v], plainPrefixes: [] }, { binary: true }).length > 0);
+  return ["org", "group", "active", "pending", "draft", "confirmed", "admin"].filter((v) => grepDirectory(physical, { strings: [v], plainPrefixes: [] }, { binary: true, headerOnly: true }).length > 0);
 }

@@ -40,6 +40,8 @@ export const FIXTURE_DIRECTORY: DirectoryFixture = {
     { username: "frank", password: pw("frank"), groups: ["G-sales"] },
     // hana: the ordinary S-fin reader (flat G-fin member; not a steward, not the writer).
     { username: "hana", password: pw("hana"), groups: ["G-fin"] },
+    // seed-long-name: no group, no role, a name of 8 bytes or more, so the seed path writes a name that the full Grep encodings can find (spec section 1, short strings).
+    { username: "seed-long-name", password: pw("seed-long-name"), groups: [] },
     // carol and frank are stewards of S-fin and S-sales once scopes exist; the seam refuses `steward` until then
     // rather than drop the role silently, so the fixture leaves it out.
   ],

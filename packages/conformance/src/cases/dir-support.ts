@@ -41,6 +41,18 @@ export async function membershipRows(a: World["adapter"]): Promise<string> {
   return (await a.sql("item", `select group_id || ':' || ${column} from ${table} order by 1`)).trim();
 }
 
+/** A logical dump without the data rows of the named tables (their COPY blocks, for which a line filter on the table name is no use: the rows do not carry it). */
+export function withoutTable(dump: Buffer, ...tables: string[]): Buffer {
+  const out: string[] = [];
+  let skipping = false;
+  for (const line of dump.toString("latin1").split("\n")) {
+    if (!skipping && tables.some((t) => new RegExp(`^COPY public\\.${t} `).test(line))) skipping = true;
+    else if (skipping && line === "\\.") skipping = false;
+    else if (!skipping) out.push(line);
+  }
+  return Buffer.from(out.join("\n"), "latin1");
+}
+
 export function dirSupport(w: World) {
   const a = w.adapter;
   const acc = a.accounts;

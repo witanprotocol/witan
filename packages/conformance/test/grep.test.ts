@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { grep, grepDirectory, grepNear } from "../src/grep.js";
+import { binaryControl, grep, grepDirectory, grepLimits, grepNear } from "../src/grep.js";
 import { base32Encode } from "../src/totp.js";
 
 const SECRET = "CANARY-F1-BODY";
@@ -151,5 +151,22 @@ describe("grepDirectory (the directory strings, TC-CRYPT-001)", () => {
     expect(grepDirectory(Buffer.from("x $2b$12$abc y"), dir([]))).toEqual(["$2b$ as raw"]);
     expect(grepDirectory(Buffer.from(Buffer.from("$argon2id$").toString("base64")), dir([]))).toEqual([]);
     expect(grepDirectory(Buffer.from(Buffer.from("$argon2id$").toString("hex")), dir([]))).toEqual([]);
+  });
+
+  it("states the limits of a short string and of an encoding under 3 bytes in a binary copy", () => {
+    const lines = grepLimits({ strings: ["bob", "alice-long-name"] }, true);
+    expect(lines.some((l) => /"bob" \(3 bytes\) only as a whole stored value/.test(l))).toBe(true);
+    expect(lines.some((l) => /alice-long-name/.test(l))).toBe(false);
+    expect(grepLimits({ strings: ["al"] }, true).some((l) => /did not search the raw form of "al" \(2 bytes\) in a binary copy/.test(l))).toBe(true);
+    expect(grepLimits({ strings: ["al"] }, false).some((l) => /did not search/.test(l))).toBe(false);
+  });
+  it("the binary control counts only a match through the length header", () => {
+    const dir = { strings: ["admin"], plainPrefixes: [] };
+    const bounded = Buffer.concat([Buffer.from([0, 0]), Buffer.from(" admin "), Buffer.from([0, 0])]);
+    expect(grepDirectory(bounded, dir, { binary: true })).not.toEqual([]);
+    expect(grepDirectory(bounded, dir, { binary: true, headerOnly: true })).toEqual([]);
+    const headed = Buffer.concat([Buffer.from([0xff, ((5 + 1) << 1) | 1]), Buffer.from("admin"), Buffer.from([0xff])]);
+    expect(grepDirectory(headed, dir, { binary: true, headerOnly: true })).not.toEqual([]);
+    expect(binaryControl(Buffer.concat([Buffer.from([((3 + 1) << 1) | 1]), Buffer.from("org")]))).toEqual(["org"]);
   });
 });

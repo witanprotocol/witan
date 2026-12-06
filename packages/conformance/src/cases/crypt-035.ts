@@ -15,7 +15,7 @@ import { directoryStrings, FIXTURE_DIRECTORY, FIXTURE_SCOPES } from "../fixture.
 import { binaryControl, grep, grepDirectory } from "../grep.js";
 import { auditReader } from "./audit-read.js";
 import { phc } from "./account-2c.js";
-import { LONG_PASSWORD, dirSupport, membershipRows } from "./dir-support.js";
+import { LONG_PASSWORD, dirSupport, membershipRows, withoutTable } from "./dir-support.js";
 import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
@@ -27,7 +27,7 @@ const SETUP_PASSWORD = "conformance-setup-password";
 const NAMES = [...FIXTURE_NAMES, LONG_NAME, SETUP_ADMIN];
 const GROUPS = FIXTURE_DIRECTORY.groups.map((g) => g.name);
 /** The passwords this deployment used: the fixture's, the long-name account's and the setup admin's. */
-const PASSWORDS = [...FIXTURE_DIRECTORY.users.map((u) => u.password), `${LONG_NAME}-conformance-pw`, SETUP_PASSWORD];
+const PASSWORDS = [...FIXTURE_DIRECTORY.users.map((u) => u.password), `${LONG_NAME}-conformance-pw`, SETUP_PASSWORD, "c1-conformance-pw", "c2-conformance-pw"];
 
 export function crypt035Cases(a: ServerAdapter, w: World): void {
   const D = dirSupport(w);
@@ -44,8 +44,8 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
     const d = await a.dumps();
     return { item: d.itemStore.toString("latin1"), keyring: d.keyring.toString("latin1") };
   };
-  /** The dumps with the audit records left out: an integrity alert record may be appended, and the audit chain floor of the keyring may move with it. */
-  const withoutAudit = (s: string): string => s.split("\n").filter((l) => !/audit/.test(l)).join("\n");
+  /** The dumps without the data rows of the audit records, the integrity alerts and the keyring's chain floor: the one alert of a refused upgrade may append to them. */
+  const withoutAudit = (s: string): string => withoutTable(Buffer.from(s, "latin1"), "audit_records", "integrity_alerts", "audit_chain_floor").toString("latin1");
   const started = async (label: string, o: { fault?: string } = {}): Promise<{ output: string }> => {
     const r = await a.startWith(o);
     expect(r.listening, `${label}: the server starts and serves (${r.output.slice(-400)})`).toBe(true);
@@ -329,6 +329,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         expect(withoutAudit(after.item), `${label}: the item store is unchanged apart from the integrity alert record`).toBe(withoutAudit(before.item));
         expect(withoutAudit(after.keyring), `${label}: the keyring is unchanged (the audit chain floor left out)`).toBe(withoutAudit(before.keyring));
         expect(await upgradeCount(), `${label}: export holds no deployment.upgrade record`).toBe(0);
+        expect(grepDirectory(Buffer.from(await a.sql("item", "select row_to_json(r)::text from integrity_alerts r"), "utf8"), dirStrings()), `${label}: any alert row the refusal added holds no directory string`).toEqual([]);
       }
     });
     notBuilt("TC-CRYPT-035 (i) alert", "the one content-free integrity alert where a record fails to open is read on the admin page (slice 3); the item store comparison leaves audit records out so the alert record is allowed");
@@ -338,7 +339,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       // Control: the same restore on a matching pair (everything from the upgraded snapshot) gets past the check of the upgrade.
       await a.resetTo("upgraded");
       const ok = await a.runRestore(new Date());
-      expect(ok.output, `control: the restore on a matching pair does not refuse for the upgrade (${ok.output.slice(0, 300)})`).not.toMatch(cause);
+      expect(ok.exitCode, `control: the restore on a matching pair succeeds (${ok.output.slice(0, 300)})`).toBe(0);
       await a.resetTo("upgraded");
       await a.loadSplit("seeded", "upgraded");
       const before = await state();

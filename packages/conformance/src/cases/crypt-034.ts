@@ -8,12 +8,12 @@
 // plan decision 3), compared on the keyring's own clock: entries are aged with owner SQL, never by the seam clock. Grep limits of this file (spec section 1, short strings):
 // a name under 8 bytes counts as a whole stored value only; the seam and setup paths carry names of 8 bytes or more (the scratch names with a run suffix, the setup admin), the
 // fixture seed path carries short names only.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { directoryStrings, keyForm } from "../fixture.js";
 import { binaryControl, grep, grepDirectory } from "../grep.js";
 import { uniq } from "./approval-support.js";
-import { dirSupport, membershipRows } from "./dir-support.js";
+import { dirSupport, membershipRows, withoutTable } from "./dir-support.js";
 import { getItem, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNxEq, type World } from "./world.js";
@@ -101,19 +101,44 @@ export function crypt034Cases(w: World): void {
       expect(grepDirectory(dumps.keyring, dir), "the logical dump of the keyring holds no account name").toEqual([]);
       expect(grepDirectory(dumps.physical ?? Buffer.alloc(0), dir, { binary: true }), "a physical copy holds no account name").toEqual([]);
       expect(binaryControl(dumps.physical ?? Buffer.alloc(0)), "control: a short class M text value is found in the same physical copy").not.toEqual([]);
-      // Every unique index and constraint of the item store is listed; only the ID and handle columns the schema is allowed to make unique pass (a `name_digest`, `login` or
-      // `display_name` column that is unique fails here, whatever it is called). Extend the allow-list only with a column that holds no name-derived value.
-      const uniqueColumns = (
-        await a.sql(
-          "item",
-          "select distinct c.relname || '.' || at.attname from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace join pg_attribute at on at.attrelid = c.oid and at.attnum = any(i.indkey) where n.nspname = 'public' and (i.indisunique or i.indisprimary)",
+      // No unique or primary key column of the item store (nor of the keyring) holds a value derived from a name WITHOUT a key: for every text or bytea column in a unique index,
+      // each value is compared with the key form of every account the run created, its lower case and its raw bytes, and with the SHA-256, SHA-1 and MD5 of them (raw bytes and
+      // hex, either case). Whatever the column is called, a unique `name_digest` of an unkeyed hash fails here. A unique index on an expression cannot be read generically, so
+      // any such index fails (a keyed lookup entry sits in the keyring's `builtin_lookup`, which is a column, not an expression).
+      const candidates = new Set<string>();
+      const addCandidate = (b: Buffer): void => {
+        candidates.add(b.toString("hex"));
+        candidates.add(Buffer.from(b.toString("hex")).toString("hex"));
+        candidates.add(Buffer.from(b.toString("hex").toUpperCase()).toString("hex"));
+      };
+      for (const n of new Set(names)) {
+        for (const text of [n, keyForm(n), n.toLowerCase(), keyForm(n).toLowerCase()]) {
+          const raw = Buffer.from(text, "utf8");
+          addCandidate(raw);
+          for (const h of ["sha256", "sha1", "md5"]) addCandidate(createHash(h).update(raw).digest());
+        }
+      }
+      for (const [db, label] of [["item", "item store"], ["keyring", "keyring"]] as const) {
+        const expressions = (await a.sql(db, "select c.relname || ': ' || pg_get_indexdef(i.indexrelid) from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and i.indisunique and 0 = any(i.indkey::int2[])")).trim();
+        expect(expressions, `no unique index of the ${label} on an expression (a name-derived expression cannot be read here)`).toBe("");
+        const columns = (
+          await a.sql(
+            db,
+            "select distinct c.relname || ' ' || at.attname || ' ' || format_type(at.atttypid, at.atttypmod) from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace join pg_attribute at on at.attrelid = c.oid and at.attnum = any(i.indkey::int2[]) where n.nspname = 'public' and (i.indisunique or i.indisprimary) and at.attnum > 0 and (format_type(at.atttypid, at.atttypmod) in ('text', 'bytea') or format_type(at.atttypid, at.atttypmod) like 'character varying%')",
+          )
         )
-      )
-        .trim()
-        .split("\n")
-        .filter((x) => x !== "");
-      const allowed = /\.(id|seq|epoch|version|generation|person_handle|handle)$|_id$|_handle$|_ref$/;
-      expect(uniqueColumns.filter((c) => !allowed.test(c)), "no unique index or constraint of the item store on a column that is not an ID or a handle").toEqual([]);
+          .trim()
+          .split("\n")
+          .filter((x) => x !== "");
+        expect(columns.length, `control: the ${label} has unique text or bytea columns to read`).toBeGreaterThan(0);
+        for (const col of columns) {
+          const [table, column, type] = col.split(" ") as [string, string, string];
+          const expr = type === "bytea" ? `encode("${column}", 'hex')` : `encode(convert_to("${column}", 'UTF8'), 'hex')`;
+          const values = (await a.sql(db, `select ${expr} from "${table}" where "${column}" is not null`)).trim().split("\n").filter((x) => x !== "");
+          const bad = values.filter((v) => candidates.has(v.toLowerCase()));
+          expect(bad.length, `${db} ${table}.${column} (unique): no value equals the key form of a run account or its SHA-256, SHA-1 or MD5 (raw or hex)`).toBe(0);
+        }
+      }
       // Counters of an unknown name: failed sign-ins as quinn, dumps of both stores taken BEFORE quinn is created, then create quinn: no counter row of the earlier dumps holds
       // quinn's entry value (a server that keys the counters by the entry and deletes the row at the creation fails here).
       const quinn = `quinn${sfx}`;
@@ -123,17 +148,6 @@ export function crypt034Cases(w: World): void {
       const entry = await D.entryOf(await w.handle(quinn));
       expect(entry, "control: quinn has an entry").toMatch(/^[0-9a-f]{64}$/);
       const later = await a.dumps();
-      /** A logical dump without the rows of one table (its COPY block). */
-      const withoutTable = (dump: Buffer, table: string): Buffer => {
-        const out: string[] = [];
-        let skipping = false;
-        for (const line of dump.toString("latin1").split("\n")) {
-          if (!skipping && new RegExp(`^COPY public\\.${table} `).test(line)) skipping = true;
-          else if (skipping && line === "\\.") skipping = false;
-          else if (!skipping) out.push(line);
-        }
-        return Buffer.from(out.join("\n"), "latin1");
-      };
       const value = Buffer.from(entry, "hex");
       for (const [label, store] of [["the earlier dump of the item store", earlier.itemStore], ["the earlier dump of the keyring outside its entry table", withoutTable(earlier.keyring, "builtin_lookup")], ["the later dump of the item store", later.itemStore], ["the later dump of the keyring outside its entry table", withoutTable(later.keyring, "builtin_lookup")]] as const) {
         expect(grep(store, [value]), `${label} holds no counter row with quinn's entry value`).toEqual([]);
@@ -241,8 +255,9 @@ export function crypt034Cases(w: World): void {
         }
         try {
           await reads(label, scopeNameFails);
-          // The alert is readable from the integrity alert table: at least one, content-free (no name and no sealed name in a row of it).
-          expect((await alerts()) - before.alerts, `${label}: the integrity alert is raised`).toBeGreaterThanOrEqual(1);
+          // The alert is readable from the integrity alert table, content-free (no name and no sealed name in a row of it). It is required where the run opens a name that fails
+          // (a scope name: the read of F1 checks it); where only a group name fails, nothing in the run needs to open it (a group's name does not decide access), so none is required.
+          if (scopeNameFails) expect((await alerts()) - before.alerts, `${label}: the integrity alert is raised (the scope's name fails to open on the read)`).toBeGreaterThanOrEqual(1);
           const rows = Buffer.from((await a.sql("item", "select row_to_json(r)::text from integrity_alerts r")), "utf8");
           expect(grep(rows, ["G-fin", "G-sales", "S-fin", "S-sales", ...[original.gFin, original.gSales, original.sFin, original.sSales].map((h) => Buffer.from(h, "hex"))]), `${label}: the alert is content-free`).toEqual([]);
         } finally {
