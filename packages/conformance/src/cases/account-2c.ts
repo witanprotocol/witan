@@ -21,7 +21,7 @@ import type { World } from "./world.js";
 
 const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
 /** A PHC argon2id string for a password (the layout of the release before the upgrade stores one per account). */
-const phc = (password: string): string => {
+export const phc = (password: string): string => {
   const salt = randomBytes(16);
   const hash = argon2Sync("argon2id", { message: Buffer.from(password), nonce: salt, parallelism: 1, tagLength: 32, memory: 19456, passes: 2 });
   return `$argon2id$v=19$m=19456,t=2,p=1$${salt.toString("base64").replace(/=+$/, "")}$${hash.toString("base64").replace(/=+$/, "")}`;

@@ -416,6 +416,17 @@ export interface ServerAdapter {
   stopServer(): Promise<void>;
   startServer(): Promise<RestartResult>;
   killServer(): Promise<RestartResult>;
+  /**
+   * The upgrade deployment D9 (TC-CRYPT-035; `scripts/conformance-restart.sh` target d9). `startEarlier` starts the image of the earlier release on the storage;
+   * `startWith` starts this release's image, with a test-mode start-up fault point (`upgrade_after_accounts:<k>` or `upgrade_after_cutover`, exit mode, read from
+   * the environment value WITAN_TEST_FAULT) and/or no key file; `startNoWait` creates the container and returns, so a caller can see whether a listener answers
+   * before the upgrade has finished; `loadSplit` loads the item store from one snapshot and the keyring from another (server stopped), `runRestore` runs the restore command on the storage as it is.
+   */
+  startEarlier(): Promise<RestartResult>;
+  startWith(o: { fault?: string; keyFile?: "removed" }): Promise<RestartResult>;
+  startNoWait(): Promise<void>;
+  loadSplit(itemSnapshot: string, keyringSnapshot: string): Promise<void>;
+  runRestore(backupTime: Date): Promise<CommandResult>;
   /** A copy of both databases under a name (`snapshot`), and putting it back with the server stopped, then starting it (`rollbackTo`). */
   snapshot(name: string): Promise<void>;
   rollbackTo(name: string): Promise<RestartResult>;
@@ -482,7 +493,7 @@ export class HttpAdapter implements ServerAdapter {
   constructor(
     readonly baseUrl: URL,
     private readonly passwords: Map<string, string> = new Map(),
-    private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined; /** Act on deployment D7's or D8's containers (dropReadLogStore, restart, logs, dumps, the audit commands) instead of the main deployment's. */ deployment?: "d7" | "d8" } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
+    private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined; /** Act on deployment D7's or D8's containers (dropReadLogStore, restart, logs, dumps, the audit commands) instead of the main deployment's. */ deployment?: "d7" | "d8" | "d9" } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
   ) {
     this.accounts = new AccountDriver(
       baseUrl,
@@ -1021,8 +1032,8 @@ export class HttpAdapter implements ServerAdapter {
     const running = (await this.exec("docker", ["inspect", "-f", "{{.State.Running}}", name])).stdout.trim() === "true";
     if (running) return this.exec("docker", ["exec", "-i", name, ...args], input);
     const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
-    if (!root || this.opts.deployment !== "d8") throw new Error(`the server container ${name} is not running, and a one-off command is only offered for D8`);
-    return this.exec("bash", [`${root}/scripts/conformance-restart.sh`, "oneshot", ...args], input, { ...process.env, WITAN_RESTART_TARGET: "d8" });
+    if (!root || (this.opts.deployment !== "d8" && this.opts.deployment !== "d9")) throw new Error(`the server container ${name} is not running, and a one-off command is only offered for D8 and D9`);
+    return this.exec("bash", [`${root}/scripts/conformance-restart.sh`, "oneshot", ...args], input, { ...process.env, WITAN_RESTART_TARGET: this.opts.deployment });
   }
   private async control(...args: string[]): Promise<RestartResult> {
     const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
@@ -1119,6 +1130,23 @@ export class HttpAdapter implements ServerAdapter {
   }
   killServer(): Promise<RestartResult> {
     return this.control("kill");
+  }
+  startEarlier(): Promise<RestartResult> {
+    return this.control("start2b");
+  }
+  startWith(o: { fault?: string; keyFile?: "removed" }): Promise<RestartResult> {
+    return this.control("start", o.fault ?? "-", ...(o.keyFile ? [o.keyFile] : []));
+  }
+  async startNoWait(): Promise<void> {
+    await this.control("start-nowait");
+  }
+  async loadSplit(itemSnapshot: string, keyringSnapshot: string): Promise<void> {
+    const r = await this.control("load-split", itemSnapshot, keyringSnapshot);
+    if (r.exitCode !== undefined) throw new Error(`loading ${itemSnapshot} and ${keyringSnapshot} failed: ${r.output}`);
+  }
+  async runRestore(backupTime: Date): Promise<CommandResult> {
+    const r = await this.control("restore-run", backupTime.toISOString());
+    return { exitCode: r.exitCode ?? -1, output: r.output };
   }
   async snapshot(name: string): Promise<void> {
     const r = await this.control("snapshot", name);

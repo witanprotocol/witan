@@ -47,6 +47,15 @@ APP8="$P-app8"
 NET8="$P-net8"
 PORT8="$((PORT + 60))"
 
+# D9: the upgrade deployment (TC-CRYPT-035). Its store is set up and used with the image of the earlier release (built from the merge commit of slice 2b, WITAN_CONFORMANCE_2B_REF),
+# then started with this release's image; nothing but src/run-d9.ts touches it.
+PG9="$P-db9"
+APP9="$P-app9"
+NET9="$P-net9"
+PORT9="$((PORT + 70))"
+IMG_2B="$P-2b"
+REF_2B="${WITAN_CONFORMANCE_2B_REF:-f41d961}"
+
 # The harness host: a name the server container resolves to this machine. The harness listener (started by the
 # run) is the one host the test build exempts from the SSRF guard; its CA is per run and trusted only for it.
 HARNESS_HOST="${WITAN_TEST_HARNESS_HOST:-host.docker.internal}"
@@ -116,12 +125,12 @@ cleanup() {
   # Keep the tail of each server's log before the containers go: a failure class (for example a pool timeout) is read from it afterwards.
   if [ -n "${HARNESS_DIR:-}" ]; then
     mkdir -p "${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}"
-    for c in "$APP" "$APP2" "$APP5" "$APP6" "$APP7" "$APP8"; do
+    for c in "$APP" "$APP2" "$APP5" "$APP6" "$APP7" "$APP8" "$APP9"; do
       docker logs --tail 200 "$c" >"${CONFORMANCE_LOG_DIR:-${TMPDIR:-/tmp}/witan-conformance-logs}/$c.log" 2>&1 || true
     done
   fi
-  docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$APP8" "$PG8" "$PEER" >/dev/null 2>&1 || true
-  docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$NET7" "$NET8" "$PUBNET" >/dev/null 2>&1 || true
+  docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$APP8" "$PG8" "$APP9" "$PG9" "$PEER" >/dev/null 2>&1 || true
+  docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$NET7" "$NET8" "$NET9" "$PUBNET" >/dev/null 2>&1 || true
   [ -z "$HARNESS_DIR" ] || rm -rf "$HARNESS_DIR"
 }
 on_exit() {
@@ -139,6 +148,7 @@ mkkey "$KEY_DIR/d5.key"
 mkkey "$KEY_DIR/d6.key"
 mkkey "$KEY_DIR/d7.key"
 mkkey "$KEY_DIR/d8.key"
+mkkey "$KEY_DIR/d9.key"
 cp "$KEY_DIR/own.key" "$KEY_DIR/live/witan_kek"
 chmod a+rx "$KEY_DIR" "$KEY_DIR/live"
 # The harness leaf also names the peer: the peer serves TLS with it, a certificate signed by the harness CA for a host
@@ -149,6 +159,9 @@ chmod a+rx "$HARNESS_DIR"
 chmod a+r "$HARNESS_DIR/leaf.pem" "$HARNESS_DIR/leaf.key"
 
 docker build -q -f packages/server/Dockerfile --build-arg WITAN_TEST_SEAM=1 -t "$IMG" .
+# The image of the earlier release, from its merge commit (a full clone is needed: `git archive` of a commit the checkout does not hold fails the run).
+git cat-file -e "$REF_2B^{commit}" 2>/dev/null || { echo "the earlier release's commit $REF_2B is not in this checkout (fetch full history)" >&2; exit 1; }
+git archive "$REF_2B" | docker build -q -f packages/server/Dockerfile --build-arg WITAN_TEST_SEAM=1 -t "$IMG_2B" -
 docker network create "$NET" >/dev/null
 docker network create "$NET2" >/dev/null
 docker network create --subnet 198.51.100.0/24 "$PUBNET" >/dev/null
@@ -228,6 +241,23 @@ docker exec "$PG8" createdb -U witan witan_keyring
 d8_setup
 NAME="$APP8" DEP_NET="$NET8" HOST_PORT="$PORT8" PUBLIC_URL="http://localhost:$PORT8" KEY_FILE_HOST="$KEY_DIR/d8.key" bash scripts/conformance-deployment.sh
 
+# D9: its own network, database, port and key file; only src/run-d9.ts touches it. The earlier release's image sets it up and serves it first; the harness
+# seeds it (src/cases/crypt-035.ts), stops it and takes the snapshot "seeded" before any case starts this release's image on it.
+docker network create "$NET9" >/dev/null
+docker run -d --name "$PG9" --network "$NET9" --network-alias db -e POSTGRES_USER=witan -e POSTGRES_PASSWORD=conf -e POSTGRES_DB=witan \
+  "$PG_IMAGE" "${PG_LOG_FLAGS[@]}" >/dev/null
+for _ in $(seq 1 30); do
+  if docker exec "$PG9" pg_isready -h 127.0.0.1 -U witan -d witan >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$PG9" createdb -U witan witan_keyring
+printf 'conformance-setup-password' | docker run --rm -i --network "$NET9" --user node \
+  -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring \
+  -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" \
+  -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT9" -e WITAN_ENV=test \
+  -v "$KEY_DIR/d9.key:/run/secrets/witan_kek:ro" "$IMG_2B" node dist/cli/setup.js --admin conformance-setup-admin >/dev/null
+IMG="$IMG_2B" NAME="$APP9" DEP_NET="$NET9" HOST_PORT="$PORT9" PUBLIC_URL="http://localhost:$PORT9" KEY_FILE_HOST="$KEY_DIR/d9.key" bash scripts/conformance-deployment.sh
+
 docker run -d --name "$PEER" --network "$PUBNET" --ip "$PEER_IP" -p "127.0.0.1:$PEER_STATS_PORT:8445" \
   -v "$PWD/scripts/conformance-peer.mjs:/peer.mjs:ro" -v "$HARNESS_DIR/leaf.pem:/peer-cert.pem:ro" -v "$HARNESS_DIR/leaf.key:/peer-key.pem:ro" \
   -e "PEER_PORT=$PEER_PORT" -e PEER_CERT=/peer-cert.pem -e PEER_KEY=/peer-key.pem --entrypoint node "$IMG" /peer.mjs >/dev/null
@@ -290,6 +320,16 @@ if [ "$up8" != 1 ]; then
   echo "the D8 deployment did not become healthy" >&2
   exit 1
 fi
+up9=0
+for _ in $(seq 1 40); do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT9/healthz")" = "200" ]; then up9=1; break; fi
+  sleep 2
+done
+if [ "$up9" != 1 ]; then
+  docker logs "$APP9" >&2
+  echo "the D9 deployment (the earlier release) did not become healthy" >&2
+  exit 1
+fi
 up5=0
 for _ in $(seq 1 40); do
   if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT5/healthz")" = "200" ]; then up5=1; break; fi
@@ -319,6 +359,10 @@ WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_D8_DB_CONTAINER="$PG8" \
   WITAN_CONFORMANCE_D8_APP_CONTAINER="$APP8" \
   WITAN_CONFORMANCE_D8_SETUP_DIR="$HARNESS_DIR/d8-setup" \
+  WITAN_CONFORMANCE_URL_D9="http://localhost:$PORT9" \
+  WITAN_CONFORMANCE_D9_DB_CONTAINER="$PG9" \
+  WITAN_CONFORMANCE_D9_APP_CONTAINER="$APP9" \
+  D9_NAME="$APP9" D9_NET="$NET9" D9_PORT="$PORT9" D9_KEY_FILE="$KEY_DIR/d9.key" IMG IMG_2B HOOK_TOKEN \
   D8_NAME="$APP8" D8_NET="$NET8" D8_PORT="$PORT8" D8_KEY_FILE="$KEY_DIR/d8.key" \
   D7_NAME="$APP7" D7_NET="$NET7" D7_PORT="$PORT7" D7_KEY_FILE="$KEY_DIR/d7.key" \
   WITAN_CONFORMANCE_KEK_FILE="$KEY_DIR/own.key" \

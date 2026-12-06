@@ -104,6 +104,90 @@ if [ "${WITAN_RESTART_TARGET:-}" = d8 ]; then
   esac
   exit 0
 fi
+# WITAN_RESTART_TARGET=d9: the upgrade deployment (TC-CRYPT-035). Its store is set up and used with the image of the earlier release (IMG_2B, built from the merge
+# commit of slice 2b) and then started with this release's image (IMG). Same JSON output as d8. Commands:
+#   stop | kill | snapshot <name> | rollback <name> | reset <name>   as for d8 (rollback and reset load both databases from the snapshot; reset leaves the server stopped)
+#   start [<fault> [removed]]    start this release's image; <fault> is `point` or `point:k` (the test-mode start-up fault point, exit mode) or `-`; `removed` mounts no key file
+#   start-nowait                 create this release's container and return at once (the caller watches whether a listener answers before the upgrade has finished)
+#   start2b                      start the image of the earlier release on the same storage
+#   load-split <item snap> <keyring snap>   load the item store from one snapshot and the keyring from another (server stays stopped)
+#   restore-run <backup-time>    run the restore command on the storage as it is
+#   oneshot <command...>         a command of this release's image against the storage, for a stopped server
+if [ "${WITAN_RESTART_TARGET:-}" = d9 ]; then
+  : "${D9_NAME:?}" "${D9_NET:?}" "${D9_PORT:?}" "${D9_KEY_FILE:?}" "${WITAN_CONFORMANCE_D9_DB_CONTAINER:?}" "${IMG:?}" "${IMG_2B:?}" "${HOOK_TOKEN:?}"
+  APP="$D9_NAME"
+  PG="$WITAN_CONFORMANCE_D9_DB_CONTAINER"
+  PORT="$D9_PORT"
+  emit9() { python3 -c 'import json,sys; l=sys.argv[1]=="true"; c=sys.argv[2]; o={"listening":l,"output":sys.argv[3]}; o.update({"exitCode":int(c)} if c else {}); print(json.dumps(o))' "$1" "$2" "$3"; }
+  wait9() {
+    for _ in $(seq 1 90); do
+      state="$(docker inspect -f '{{.State.Status}}' "$APP" 2>/dev/null || echo gone)"
+      if [ "$state" = exited ] || [ "$state" = gone ]; then return 1; fi
+      if curl -s -o /dev/null --max-time 2 "http://localhost:$PORT/healthz"; then return 0; fi
+      sleep 1
+    done
+    return 2
+  }
+  report9() {
+    wait9
+    rc=$?
+    out="$(docker logs "$APP" 2>&1 | tail -c 20000)"
+    if [ "$rc" = 0 ]; then emit9 true "" "$out"; else emit9 false "$(docker inspect -f '{{.State.ExitCode}}' "$APP" 2>/dev/null || true)" "$out"; fi
+  }
+  # (Re)creates the server container: $1 image, $2 fault (point[:k] or -), $3 key (mounted or removed).
+  run9() {
+    docker rm -f "$APP" >/dev/null 2>&1 || true
+    local keyarg=(-v "$D9_KEY_FILE:/run/secrets/witan_kek:ro") faultarg=()
+    [ "${3:-}" = removed ] && keyarg=()
+    [ -n "${2:-}" ] && [ "$2" != - ] && faultarg=(-e "WITAN_TEST_FAULT=$2")
+    docker run -d --name "$APP" --network "$D9_NET" -p "$PORT:3000" \
+      -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" -e WITAN_ENV=test \
+      -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
+      -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
+      "${keyarg[@]}" "${faultarg[@]}" "$1" node dist/test-seam/main.js >/dev/null
+  }
+  load9() { # $1 item snapshot, $2 keyring snapshot (default: $1)
+    docker stop -t 5 "$APP" >/dev/null 2>&1 || true
+    for pair in "witan:$1" "witan_keyring:${2:-$1}"; do
+      db="${pair%%:*}"; dump="/tmp/snap-${pair#*:}-$db.dump"
+      docker exec "$PG" test -f "$dump" || return 1
+      docker exec "$PG" dropdb -U witan --force --if-exists "$db" || return 1
+      docker exec "$PG" createdb -U witan "$db" || return 1
+      docker exec "$PG" pg_restore -U witan -d "$db" --no-owner "$dump" >/dev/null 2>&1 || return 1
+    done
+  }
+  case "${1:-}" in
+  stop) docker stop -t 5 "$APP" >/dev/null 2>&1; emit9 false "" "stopped" ;;
+  start) run9 "$IMG" "${2:--}" "${3:-}"; report9 ;;
+  start-nowait) run9 "$IMG" - ""; emit9 false "" "created" ;;
+  start2b) run9 "$IMG_2B" - ""; report9 ;;
+  kill) docker kill "$APP" >/dev/null 2>&1; run9 "$IMG" - ""; report9 ;;
+  snapshot)
+    for db in witan witan_keyring; do docker exec "$PG" pg_dump -U witan -Fc -d "$db" -f "/tmp/snap-$2-$db.dump" || { emit9 false 2 "snapshot failed"; exit 0; }; done
+    emit9 true "" "snapshot $2" ;;
+  rollback) load9 "$2" || { emit9 false 2 "rollback failed"; exit 0; }; run9 "$IMG" - ""; report9 ;;
+  reset) load9 "$2" || { emit9 false 2 "reset failed"; exit 0; }; emit9 false "" "reset to $2" ;;
+  load-split) load9 "$2" "$3" || { emit9 false 2 "loading the backups failed"; exit 0; }; emit9 false "" "loaded $2 and $3" ;;
+  restore-run)
+    out="$(docker run --rm --network "$D9_NET" --user node \
+      -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring \
+      -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
+      -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" -e WITAN_ENV=test -v "$D9_KEY_FILE:/run/secrets/witan_kek:ro" \
+      "$IMG" node dist/cli/restore.js --backup-time "$2" 2>&1)"
+    code=$?
+    emit9 false "$code" "$out" ;;
+  oneshot)
+    shift
+    docker run --rm -i --network "$D9_NET" --user node \
+      -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring \
+      -e WITAN_APP_DB_PASSWORD="${WITAN_APP_DB_PASSWORD:-conformance-app-password}" -e WITAN_INDEXER_DB_PASSWORD="${WITAN_INDEXER_DB_PASSWORD:-conformance-indexer-password}" \
+      -e WITAN_PUBLIC_BASE_URL="http://localhost:$PORT" -e WITAN_ENV=test -v "$D9_KEY_FILE:/run/secrets/witan_kek:ro" \
+      "$IMG" "$@"
+    exit $? ;;
+  *) emit9 false 2 "usage (d9): stop | start [fault [removed]] | start-nowait | start2b | kill | snapshot <name> | rollback <name> | reset <name> | load-split <item> <keyring> | restore-run <time> | oneshot <command...>" ;;
+  esac
+  exit 0
+fi
 LIVE="$WITAN_CONFORMANCE_KEY_DIR/live"
 KEYS="$WITAN_CONFORMANCE_KEY_DIR"
 
