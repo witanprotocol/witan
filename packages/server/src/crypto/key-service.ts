@@ -324,6 +324,18 @@ export class KeyService {
   lookupKey(orgKeyVersion = this.orgKeyVersion): KeyObject {
     return this.key("witan/v1/lookup", this.currentOrgId, orgKeyVersion);
   }
+  /**
+   * The built-in lookup entry of an account name (REQ-CRYPT-111 item 2): HMAC-SHA-256 under the lookup key over `lp("witan/v1/builtin-name") || lp(N)`,
+   * its full 32 bytes, with N the key form of the name (REQ-PRIN-027). It finds an account at sign-in and is the uniqueness rule for names. Never an
+   * identifier, a counter key, a log field or an audit field.
+   */
+  builtinNameMac(keyForm: string): Buffer {
+    return createHmac("sha256", this.lookupKey()).update(lp("witan/v1/builtin-name")).update(lp(keyForm)).digest();
+  }
+  /** The counter key of a name that leads to no account (REQ-CRYPT-111 item 3): its own label, so no counter row joins to an entry (hex, 32 bytes). */
+  guardMac(keyForm: string): string {
+    return createHmac("sha256", this.lookupKey()).update(lp("witan/v1/builtin-name-guard")).update(lp(keyForm)).digest("hex");
+  }
   paginationKey(day: number): KeyObject {
     return this.key("witan/v1/page", this.currentOrgId, day);
   }

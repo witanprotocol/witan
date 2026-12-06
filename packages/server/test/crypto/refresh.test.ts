@@ -32,7 +32,7 @@ describe("key refresh", () => {
     await db.pool.query("truncate org, users, persons, audit_records cascade");
     const ring = new pg.Client({ connectionString: db.cfg.keyringDatabaseUrl });
     await ring.connect();
-    await ring.query("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
+    await ring.query("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, builtin_lookup, record_floors, sealed_directory_marker, person_keys, item_data_keys, signing_keys, key_log cascade");
     await ring.end();
   });
 

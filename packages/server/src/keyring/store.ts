@@ -424,6 +424,88 @@ export class KeyringStore {
     await this.pool.query("delete from item_data_keys where dek_id = $1", [dekId]);
   }
 
+  // The sealed directory (REQ-CRYPT-111, 128, 129). Every statement below is parameterised and returns no value of a lookup entry in an error.
+
+  /**
+   * Inserts the lookup entry of an account name. `on conflict do nothing` and the row count decide the answer: a unique violation would make the
+   * database server log, and return to the client, `Key (...)=(\x...)` with the entry's value (Cass N4). The MAC is checked here, because a check
+   * or NOT NULL violation would print `Failing row contains (...)` with it (Cass N10); the constraint stays as a backstop.
+   */
+  async insertLookupEntry(mac: Buffer, handle: string): Promise<"inserted" | "exists"> {
+    if (!Buffer.isBuffer(mac) || mac.length !== 32) throw new TypeError("a lookup entry is 32 bytes");
+    if (typeof handle !== "string" || handle === "") throw new TypeError("a lookup entry names a person handle");
+    const r = await this.pool.query("insert into builtin_lookup (mac, person_handle) values ($1, $2) on conflict do nothing", [mac, handle]);
+    return (r.rowCount ?? 0) === 1 ? "inserted" : "exists";
+  }
+
+  /** The person handle an entry maps to, or null when the keyring holds no such entry. */
+  async findLookupEntry(mac: Buffer): Promise<string | null> {
+    const { rows } = await this.pool.query<{ person_handle: string }>("select person_handle from builtin_lookup where mac = $1", [mac]);
+    return rows[0]?.person_handle ?? null;
+  }
+
+  /** Removes one entry, only when it still maps to that handle. Returns whether a row was removed. */
+  async removeLookupEntry(mac: Buffer, handle: string): Promise<boolean> {
+    const r = await this.pool.query("delete from builtin_lookup where mac = $1 and person_handle = $2", [mac, handle]);
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  /**
+   * The entries older than `ageSeconds`, oldest first, at most `limit`: the orphan sweep's candidates. The age is compared in SQL on this database's
+   * clock, never the server's clock against a database timestamp. `ageSeconds` of each row is returned for the caller's own checks.
+   */
+  async lookupEntriesOlderThan(ageSeconds: number, limit: number): Promise<Array<{ mac: Buffer; handle: string; ageSeconds: number }>> {
+    const { rows } = await this.pool.query<{ mac: Buffer; person_handle: string; age: string }>(
+      `select mac, person_handle, extract(epoch from clock_timestamp() - created_at) as age from builtin_lookup
+        where created_at < clock_timestamp() - make_interval(secs => $1) order by created_at, mac limit $2`,
+      [ageSeconds, limit],
+    );
+    return rows.map((r) => ({ mac: r.mac, handle: r.person_handle, ageSeconds: Number(r.age) }));
+  }
+
+  /** How many entries the keyring holds (a count, never a value). */
+  async lookupEntryCount(): Promise<number> {
+    const { rows } = await this.pool.query<{ n: string }>("select count(*) as n from builtin_lookup");
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  /** The generation floor of a person's record; a person with no floor row has floor 0. */
+  async floorOf(handle: string): Promise<number> {
+    const { rows } = await this.pool.query<{ floor: string }>("select floor from record_floors where person_handle = $1", [handle]);
+    return Number(rows[0]?.floor ?? 0);
+  }
+
+  /** Raises the floor through the definer function (it creates a missing floor and never lowers one) and returns the floor after. */
+  async raiseFloor(handle: string, generation: number): Promise<number> {
+    const { rows } = await this.pool.query<{ floor: string }>("select public.witan_record_floor_raise($1, $2) as floor", [handle, generation]);
+    return Number(rows[0]?.floor);
+  }
+
+  /**
+   * The person key and the floor in one statement (F3): a floor read apart from the key read could fall on the other side of a commit and its floor
+   * raise. Null when the person has no key.
+   */
+  async personKeyAndFloor(handle: string, version?: number): Promise<{ key: PersonKeyRecord; floor: number } | null> {
+    const { rows } = await this.pool.query<{ person_handle: string; version: number; wrapped: Buffer; org_key_version: number; wrap_count: string; floor: string }>(
+      `select k.person_handle, k.version, k.wrapped, k.org_key_version, k.wrap_count,
+              coalesce((select f.floor from record_floors f where f.person_handle = k.person_handle), 0) as floor
+         from person_keys k where k.person_handle = $1 ${version === undefined ? "" : "and k.version = $2"} order by k.version desc limit 1`,
+      version === undefined ? [handle] : [handle, version],
+    );
+    const r = rows[0];
+    if (!r) return null;
+    return {
+      key: { handle: r.person_handle, version: r.version, wrapped: r.wrapped, orgKeyVersion: r.org_key_version, wrapCount: Number(r.wrap_count) },
+      floor: Number(r.floor),
+    };
+  }
+
+  /** Whether the sealed directory marker is present (REQ-CRYPT-129 item 7). */
+  async marker(): Promise<boolean> {
+    const { rows } = await this.pool.query<{ present: boolean }>("select exists (select 1 from sealed_directory_marker) as present");
+    return rows[0]?.present === true;
+  }
+
   async log(entry: KeyLogEntry): Promise<void> {
     await writeKeyLog(this.pool, entry);
   }
@@ -485,6 +567,9 @@ export class KeyringOwner extends KeyringStore {
       await client.query("insert into shared_epochs (epoch, org_key_version, created_at) values (1, $1, $2)", [rec.version, entry.at]);
       await client.query("insert into audit_epochs (epoch, org_key_version, created_at) values (1, $1, $2)", [rec.version, entry.at]);
       await client.query("insert into audit_start_marker (org_id, tag, created_at) values ($1, $2, $3)", [rec.orgId, Buffer.from(marker.tag), entry.at]);
+      // The directory sealed marker (REQ-CRYPT-129 item 7): a store whose org key is created here has never held plaintext directory columns that a
+      // later start could find, so the marker is written in the same transaction and no org key exists without it. No option skips it.
+      await client.query("insert into sealed_directory_marker (created_at) values ($1)", [entry.at]);
       await writeKeyLog(client, entry);
       await client.query("commit");
       return { created: true, record: toRecord(ins.rows[0] as OrgKeyDbRow) };
@@ -513,6 +598,19 @@ export class KeyringOwner extends KeyringStore {
     } finally {
       client.release();
     }
+  }
+
+  /** Writes the sealed directory marker (REQ-CRYPT-129 item 7), once. Only first-run setup and the upgrade call it, after the storage rewrite. */
+  async writeMarker(): Promise<void> {
+    await this.pool.query("insert into sealed_directory_marker default values on conflict do nothing");
+  }
+
+  /** Sets a record floor to exactly `generation`, lowering it or creating it. Only the restore procedure calls it (REQ-CRYPT-128 item 7). */
+  async lowerFloor(handle: string, generation: number): Promise<void> {
+    await this.pool.query(
+      `insert into record_floors (person_handle, floor) values ($1, $2) on conflict (person_handle) do update set floor = excluded.floor`,
+      [handle, generation],
+    );
   }
 
   /** Sets the chain floor to a record, possibly lower than the one held, or creating it. Only the restore procedure calls it (REQ-AUD-063). */

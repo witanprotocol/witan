@@ -90,7 +90,7 @@ async function rewindToAuditStart(db: TestDb, keys: KeyService): Promise<void> {
 }
 
 /** A migrated database with setup done and the keys unlocked: the starting point for every test that needs the real key hierarchy. */
-export async function startKeyed(extraEnv: Record<string, string> = {}, setup: { orgName?: string } = {}, dbOpts: { hostPort?: number } = {}): Promise<Keyed> {
+export async function startKeyed(extraEnv: Record<string, string> = {}, setup: { orgName?: string } = {}, dbOpts: { hostPort?: number; verboseLog?: boolean } = {}): Promise<Keyed> {
   const kf = makeKeyFile();
   const db = await startTestDb({ WITAN_KEK_FILE: kf.path, ...extraEnv }, dbOpts);
   const clock = new ManualClock();

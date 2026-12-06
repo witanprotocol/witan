@@ -41,7 +41,7 @@ describe("startup key state", () => {
     await db.pool.query("delete from scopes");
     const ring = new pg.Client({ connectionString: db.cfg.keyringDatabaseUrl });
     await ring.connect();
-    await ring.query("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
+    await ring.query("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, builtin_lookup, record_floors, sealed_directory_marker, person_keys, item_data_keys, signing_keys, key_log cascade");
     await ring.end();
     spyOut = vi.spyOn(process.stdout, "write").mockImplementation((c: string | Uint8Array) => (written.push(String(c)), true));
     spyErr = vi.spyOn(process.stderr, "write").mockImplementation((c: string | Uint8Array) => (written.push(String(c)), true));
@@ -205,7 +205,7 @@ describe("startup key state", () => {
 
   it("TC-CRYPT-013 (n), fifth run: the keyring's keys, floor and every audit record deleted, users kept: the server refuses, setup refuses, nothing is created", async () => {
     await setup();
-    await ringSql("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
+    await ringSql("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, builtin_lookup, record_floors, sealed_directory_marker, person_keys, item_data_keys, signing_keys, key_log cascade");
     await db.pool.query("truncate audit_records");
     const users = Number((await db.pool.query("select count(*) as n from users")).rows[0]?.n);
     expect(users).toBe(1);
@@ -228,7 +228,7 @@ describe("startup key state", () => {
 
   it("an audit record alone (no org row, no user, no sealed data) is existing data too", async () => {
     await setup();
-    await ringSql("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
+    await ringSql("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, builtin_lookup, record_floors, sealed_directory_marker, person_keys, item_data_keys, signing_keys, key_log cascade");
     await db.pool.query("truncate org, users, persons cascade"); // leaves audit.start and the account.create record
     expect(Number((await db.pool.query("select count(*) as n from audit_records")).rows[0]?.n)).toBeGreaterThan(0);
     await refuses(/no org key/);

@@ -48,7 +48,7 @@ export type Subject = { kind: "person" | "unknown"; key: string };
 export interface GuardDeps {
   pool: Pool;
   clock: Clock;
-  keys: Pick<KeyService, "lookupKey" | "serving">;
+  keys: Pick<KeyService, "lookupKey" | "serving" | "guardMac">;
   throttle: ThrottleConfig;
   /** The audit log's append path: the cap disable writes its record through it (Task 3R). */
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
@@ -112,8 +112,7 @@ export class Guard {
   /** A real account's subject is its person handle; a name that matches no account is keyed by an HMAC under the lookup key, never by the name. */
   subjectFor(name: string, handle: PersonHandle | null): Subject {
     if (handle !== null) return { kind: "person", key: handle };
-    const mac = createHmac("sha256", this.d.keys.lookupKey()).update(lp("witan/v1/builtin-name-guard")).update(lp(keyForm(name))).digest("hex");
-    return { kind: "unknown", key: mac };
+    return { kind: "unknown", key: this.d.keys.guardMac(keyForm(name)) };
   }
 
   sourceKey(address: string): string {

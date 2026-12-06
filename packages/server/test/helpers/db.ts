@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 
@@ -22,8 +23,19 @@ export const POSTGRES_SAFE_FLAGS = [
   "archive_mode=off",
 ];
 
-export async function startPostgres(hostPort?: number): Promise<StartedPostgreSqlContainer> {
-  const c = new PostgreSqlContainer(PGVECTOR_IMAGE).withCommand(["postgres", ...POSTGRES_SAFE_FLAGS.flatMap((f) => ["-c", f])]);
+/**
+ * `verboseLog` starts the server with Postgres's own default logging (Testcontainers' default verbosity) instead of the safe flags, so a test can
+ * read the container log and prove that no entry value or row is ever printed by an error message (REQ-CRYPT-111 item 2, Cass N4 and N10).
+ */
+export async function startPostgres(hostPort?: number, opts: { verboseLog?: boolean } = {}): Promise<StartedPostgreSqlContainer> {
+  const base = new PostgreSqlContainer(PGVECTOR_IMAGE);
+  const c = opts.verboseLog ? base : base.withCommand(["postgres", ...POSTGRES_SAFE_FLAGS.flatMap((f) => ["-c", f])]);
   // A fixed host port survives `docker kill` and `docker start`, so a crash test can reconnect to the same address.
   return (hostPort === undefined ? c : c.withExposedPorts({ container: 5432, host: hostPort })).start();
+}
+
+/** The whole log of a started container, stdout and stderr, as text. */
+export function containerLogText(container: StartedPostgreSqlContainer): string {
+  const r = spawnSync("docker", ["logs", container.getId()], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return `${r.stdout}${r.stderr}`;
 }
