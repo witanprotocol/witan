@@ -15,6 +15,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import { testSeamFreshAdmin } from "../../src/test-seam/fresh-admin.js";
 import { allRows, sampleEntry, startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
+import { createTestAccount } from "../helpers/accounts.js";
 
 const SRC = join(__dirname, "..", "..", "src");
 const files = (dir: string): string[] =>
@@ -35,9 +36,7 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
   const deps = () => ({ audit: h.audit, pool: k.db.app, directory: new BuiltinDirectory(k.db.app), clock: k.clock });
 
   async function person(username: string, o: { admin?: boolean; status?: string } = {}): Promise<PersonHandle> {
-    const handle = newPersonHandle();
-    const p = await q("insert into persons (person_handle) values ($1) returning id", [handle]);
-    await q("insert into users (person_id, username, password_hash, status, is_admin) values ($1, $2, 'x', $3, $4)", [p.rows[0]?.id, username, o.status ?? "active", o.admin ?? false]);
+    const handle = await createTestAccount({ pool: k.db.pool, ring: k.ring, keys: k.keys, clock: k.clock }, { name: username, isAdmin: o.admin ?? false, status: (o.status as "active" | "disabled" | undefined) ?? "active" });
     return handle;
   }
 

@@ -85,7 +85,7 @@ describe("lookup entries, floors and the marker", () => {
       expect(log).not.toContain("Failing row contains");
     });
 
-    it("the entries older than the age are found on the database clock, oldest first, at most the limit", async () => {
+    it("the entries older than the age are found on the database clock, in MAC order, at most the limit", async () => {
       const old = mac();
       const fresh = mac();
       await ownerSql.query("insert into builtin_lookup (mac, person_handle, created_at) values ($1, 'per_old', now() - interval '1000 seconds')", [old]);

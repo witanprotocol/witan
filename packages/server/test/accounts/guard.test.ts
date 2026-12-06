@@ -16,6 +16,7 @@ import { buildApp } from "../../src/http/app.js";
 import { Gate } from "../../src/util/gate.js";
 import { startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
+import { createTestAccount } from "../helpers/accounts.js";
 
 class SecClock implements Clock {
   private t = new Date("2026-12-05T10:00:00Z").getTime();
@@ -51,10 +52,7 @@ describe("sign-in throttling", () => {
   });
 
   async function mkUser(name: string, pw: string, status = "active"): Promise<PersonHandle> {
-    const h = newPersonHandle();
-    const p = await k.db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [h]);
-    await k.db.pool.query("insert into users (person_id, username, password_hash, status) values ($1, $2, $3, $4)", [p.rows[0]?.id, name, `h:${pw}`, status]);
-    return h;
+    return createTestAccount({ pool: k.db.pool, ring: k.ring, keys: k.keys, clock: k.clock }, { name, password: pw, status: status as "active" | "disabled" });
   }
 
   /** Builds the app with a given throttle; the directory spies on every verification against a real hash. */

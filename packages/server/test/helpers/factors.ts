@@ -25,6 +25,7 @@ import { ensureUserId, relyingParty, verifyRegistration } from "../../src/accoun
 import type { SoftAuthenticator } from "./authenticator.js";
 import { startAuditForTest, type AuditHarness } from "./audit.js";
 import { startKeyed, type Keyed } from "./keys.js";
+import { createTestAccount } from "./accounts.js";
 
 export class SecClock implements Clock {
   private t = new Date("2026-12-05T10:00:00Z").getTime();
@@ -170,27 +171,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       await w.app.ready();
     },
     async mkUser(name: string, opts: { admin?: boolean; status?: string } = {}) {
-      const h = newPersonHandle();
-      const p = await k.db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [h]);
-      await k.db.pool.query("insert into users (person_id, username, password_hash, is_admin, status) values ($1, $2, $3, $4, $5)", [
-        p.rows[0]?.id,
-        name,
-        `h:${PASSWORD}`,
-        opts.admin ?? false,
-        opts.status ?? "active",
-      ]);
-      // The record that account creation leaves (Task 5 replaces this by `createBuiltinAccount`): a person key, the record at generation 1 and a floor of 1.
-      await personKeyFor(k.keys, ring, h);
-      const c = await k.db.pool.connect();
-      try {
-        await c.query("begin");
-        await store.createRecord(h, { name, passwordHash: `h:${PASSWORD}`, passwordLong: true }, c);
-        await c.query("commit");
-      } finally {
-        c.release();
-      }
-      await store.raiseFloorAfterCommit(h, 1);
-      return h;
+      return createTestAccount({ pool: k.db.pool, ring, keys: k.keys, clock }, { name, password: PASSWORD, isAdmin: opts.admin ?? false, status: (opts.status ?? "active") as "active" | "disabled" });
     },
     async bindTotp(handle: PersonHandle) {
       const secret = newSecret();

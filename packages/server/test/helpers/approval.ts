@@ -17,6 +17,7 @@ import { openProposal } from "../../src/items/declass.js";
 import { Browser, NO_WAIT } from "./factors.js";
 import { startAuditForTest, type AuditHarness } from "./audit.js";
 import { startToolEnv, type ToolEnv } from "./tools.js";
+import { createTestAccount } from "./accounts.js";
 
 export interface ApprovalEnv {
   e: ToolEnv;
@@ -47,9 +48,8 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
   const pool = e.k.db.pool;
   const audit = await startAuditForTest(e.k);
   const mk = async (name: string, group: string): Promise<string> => {
-    const h = newPersonHandle();
-    const id = (await pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [h])).rows[0]?.id;
-    await pool.query("insert into users (person_id, username, password_hash, status) values ($1, $2, 'x', 'active')", [id, name]);
+    const h = await createTestAccount({ pool, ring: e.ring, keys: e.k.keys, clock: e.k.clock }, { name });
+    const id = (await pool.query<{ id: string }>("select id from persons where person_handle = $1", [h])).rows[0]?.id;
     await pool.query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.name = $2", [id, group]);
     return h;
   };

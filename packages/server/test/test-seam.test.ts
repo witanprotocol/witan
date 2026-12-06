@@ -2,6 +2,9 @@
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Fastify from "fastify";
+import pg from "pg";
+import { keyForm } from "../src/accounts/name.js";
+import { keyedOrg, type KeyedOrg } from "./helpers/keyed-org.js";
 import { createSessions } from "../src/auth/sessions.js";
 import { OffsetClock } from "../src/clock.js";
 import { BuiltinDirectory } from "../src/directory/builtin.js";
@@ -15,15 +18,26 @@ describe("test seam", () => {
   let db: TestDb;
   let signer: Signer;
   let ring: KeyringStore;
+  let org: KeyedOrg;
+  let kr: pg.Pool;
   beforeAll(async () => {
     db = await startTestDb();
     signer = await memorySigner();
     ring = createKeyringStore(db.cfg);
+    org = await keyedOrg(db);
+    kr = new pg.Pool({ connectionString: db.cfg.keyringDatabaseUrl, max: 2 });
   });
   afterAll(async () => {
+    await kr.end();
     await ring.close();
     await db.stop();
   });
+  /** The handle of an account, found as sign-in finds it: the lookup entry of the key form of the name. */
+  const handleOf = async (name: string): Promise<string | undefined> => (await org.ring.findLookupEntry(org.keys.builtinNameMac(keyForm(name)))) ?? undefined;
+  const personIdOf = async (name: string): Promise<string | undefined> => {
+    const h = await handleOf(name);
+    return h ? (await db.pool.query<{ id: string }>("select id from persons where person_handle = $1", [h])).rows[0]?.id : undefined;
+  };
 
   const body = {
     groups: [{ name: "G-fin" }, { name: "G-fin-sub" }],
@@ -36,7 +50,7 @@ describe("test seam", () => {
   function build(env: string | undefined) {
     const app = Fastify();
     const clock = new OffsetClock();
-    registerTestSeam(app, { pool: db.pool, clock, env, sessions: createSessions(db.pool, clock), signer, ring });
+    registerTestSeam(app, { pool: db.pool, clock, env, sessions: createSessions(db.pool, clock), signer, ring: org.ring, keys: org.keys, keyringPool: kr });
     return { app, clock };
   }
 
@@ -118,9 +132,8 @@ describe("test seam", () => {
       return { app };
     };
     const facts = async (username: string) => {
-      const dir = new BuiltinDirectory(db.pool);
-      const h = await dir.authenticate(username, `${username}-test-password`);
-      return h ? dir.facts(h) : null;
+      const h = await handleOf(username);
+      return h ? new BuiltinDirectory(db.pool).facts(h as never) : null;
     };
 
     it("creates a user without touching the others, and refuses a duplicate or an unknown group", async () => {
@@ -145,8 +158,7 @@ describe("test seam", () => {
 
     it("deletes a user who has factor, notice, attempt and guard rows, and takes them with it (Kai N3)", async () => {
       const { app } = await seeded();
-      const { rows } = await db.pool.query<{ person_handle: string }>("select p.person_handle from users u join persons p on p.id = u.person_id where u.username = 'alice'");
-      const h = rows[0]?.person_handle ?? "";
+      const h = (await handleOf("alice")) ?? "";
       await db.pool.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at) values ($1, $1, 'factor_bound', 'holder', now())", [h]);
       await db.pool.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at) values ($2, $1, 'factor_bound', 'admin', now())", [h, (await db.pool.query<{ person_handle: string }>("select person_handle from persons where person_handle <> $1 limit 1", [h])).rows[0]?.person_handle]);
       await db.pool.query("insert into passkey_state (credential_ref, person_handle) values ('ref-1', $1)", [h]);
@@ -163,7 +175,7 @@ describe("test seam", () => {
     it("disables a user", async () => {
       const { app } = await seeded();
       expect((await post(app, "/__test/users/alice/disable")).statusCode).toBe(204);
-      const { rows } = await db.pool.query("select status from users where username = 'alice'");
+      const { rows } = await db.pool.query("select status from users where person_id = $1", [await personIdOf("alice")]);
       expect(rows[0].status).toBe("disabled");
       expect((await facts("dave"))?.status).toBe("active");
       expect((await post(app, "/__test/users/nobody/disable")).statusCode).toBe(404);
@@ -181,10 +193,8 @@ describe("test seam", () => {
 
     it("revokes the sessions of one user only", async () => {
       const { app } = await seeded();
-      const people = await db.pool.query<{ id: string; username: string }>("select person_id as id, username from users");
-      const id = (u: string) => people.rows.find((r) => r.username === u)?.id;
       for (const u of ["alice", "dave"]) {
-        await db.pool.query("insert into page_sessions (token_hash, person_id, created_at) values ($1, $2, now())", [`h-${u}`, id(u)]);
+        await db.pool.query("insert into page_sessions (token_hash, person_id, created_at) values ($1, $2, now())", [`h-${u}`, await personIdOf(u)]);
       }
       expect((await post(app, "/__test/users/alice/revoke-sessions")).statusCode).toBe(204);
       const { rows } = await db.pool.query<{ token_hash: string; revoked_at: Date | null }>(

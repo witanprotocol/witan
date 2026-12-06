@@ -4,7 +4,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { OffsetClock } from "../../src/clock.js";
-import { runSetup } from "../../src/cli/setup.js";
+import { ensureOrgId } from "../../src/directory/org.js";
+import { createSignInAccount, keyedOrg, wipeAccounts } from "./keyed-org.js";
 import { createSessions, SESSION_COOKIE, type Sessions } from "../../src/auth/sessions.js";
 import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { buildApp } from "../../src/http/app.js";
@@ -35,16 +36,17 @@ export async function setupOAuth(
   directoryOverride?: (d: Directory) => Directory,
   cimd?: CimdDeps,
 ): Promise<OAuthEnv> {
-  await db.pool.query(
-    "truncate oauth_refresh_tokens, oauth_codes, oauth_sessions, oauth_clients, page_sessions, users, persons cascade",
-  );
+  const org = await keyedOrg(db);
+  await db.pool.query("truncate oauth_refresh_tokens, oauth_codes, oauth_sessions, oauth_clients cascade");
+  await wipeAccounts(db);
+  await ensureOrgId(db.pool, org.keys.currentOrgId);
   const clock = new OffsetClock();
   const sessions = createSessions(db.pool, clock);
   const directory = directoryOverride ? directoryOverride(new BuiltinDirectory(db.pool)) : new BuiltinDirectory(db.pool);
   const signer = await memorySigner();
   const tokens = createTokenService({ cfg: db.cfg, pool: db.pool, clock, signer });
   const app = buildApp({ cfg: db.cfg, pool: db.pool, directory, sessions, clock, tokens, ...(cimd ? { cimd } : {}) });
-  await runSetup(db.pool, { admin: "ana", password: PASSWORD });
+  await createSignInAccount(db, { name: "ana", password: PASSWORD, isAdmin: true });
   await registerClient(db.pool, { clientId: CLIENT_ID, name: "Test Client", redirectUris: [REDIRECT_URI] });
   return { app, clock, sessions, directory, tokens, signer };
 }

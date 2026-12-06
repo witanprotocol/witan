@@ -5,7 +5,9 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import type { Sessions } from "../auth/sessions.js";
 import type { OffsetClock } from "../clock.js";
-import { hashPassword, newPersonHandle } from "../directory/builtin.js";
+import { AccountRecordStore } from "../accounts/store.js";
+import { keyForm } from "../accounts/name.js";
+import { createBuiltinAccount, type AccountDeps } from "../directory/accounts.js";
 import { ensureOrgId } from "../directory/org.js";
 import { ensureOrgScope } from "../items/store.js";
 import type { PersonHandle } from "../directory/types.js";
@@ -61,15 +63,10 @@ function parseSeed(b: unknown): SeedBody | null {
   return okGroups && o.users.every(validUser) ? (o as SeedBody) : null;
 }
 
-async function insertUser(db: Q, u: SeedUser, hash: string, groupIds: (name: string) => Promise<string | undefined>): Promise<void> {
-  const p = await db.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [newPersonHandle()]);
-  const personId = p.rows[0]?.id;
-  await db.query("insert into users (person_id, username, password_hash, is_admin) values ($1, $2, $3, $4)", [
-    personId,
-    u.username,
-    hash,
-    u.admin === true,
-  ]);
+async function insertUser(db: Q, accountDeps: AccountDeps, u: SeedUser, groupIds: (name: string) => Promise<string | undefined>): Promise<void> {
+  const made = await createBuiltinAccount(accountDeps, { name: u.username, password: u.password, isAdmin: u.admin === true });
+  if ("refused" in made) throw new SeamRefused(`account refused: ${made.refused}`);
+  const personId = (await db.query<{ id: string }>("select id from persons where person_handle = $1", [made.handle])).rows[0]?.id;
   for (const g of u.groups) {
     const gid = await groupIds(g);
     if (!gid) throw new SeamRefused(`unknown group ${g}`);
@@ -102,6 +99,11 @@ export function registerTestSeam(
 ): void {
   if (deps.env !== "test") throw new SeamRefused("the test seam starts only with WITAN_ENV=test");
   const { pool, clock, sessions } = deps;
+  /** How every route finds an account by name: through the key form and the lookup entry, as sign-in does. */
+  const ident = { pool, keys: deps.keys, ring: deps.ring };
+  /** Account creation, as the server does it. Absent without the key service (the account routes then answer 501). */
+  const accountDeps = (): AccountDeps | null =>
+    deps.keys ? { pool, ring: deps.ring, keys: deps.keys, clock, accounts: new AccountRecordStore({ pool, keys: deps.keys, ring: deps.ring, clock, report: async () => undefined }) } : null;
   // Every seam route, present and future, answers only to loopback or to the per-run credential (REQ-SEC-068 item 2; Cass I-9b-3). The hook is added
   // before any route, and the sign hook keeps its own check so it can record a refused use.
   // The decision uses the raw path, the decoded path and the matched route: the router decodes percent-encoded characters before matching, so the raw URL
@@ -150,27 +152,33 @@ export function registerTestSeam(
     if (seed.users.some((u) => u.steward !== undefined)) {
       return reply.code(400).send({ error: "stewards_unsupported" });
     }
-    const hashes = await Promise.all(seed.users.map((u) => hashPassword(u.password)));
-    const client = await pool.connect();
+    const account = accountDeps();
+    if (!account || !deps.keyringPool) return reply.code(501).send({ error: "not_available" });
     try {
-      await client.query("begin");
-      await client.query("truncate persons, groups, oauth_clients cascade");
+      // The old accounts go with their lookup entries and floors, so a name can be made again (the keyring is emptied of them first: an entry with no
+      // account is only ever an orphan, and the creation below writes its own).
+      await deps.keyringPool.query("truncate builtin_lookup, record_floors");
+      const client = await pool.connect();
       const groupIds = new Map<string, string>();
-      for (const g of seed.groups) {
-        const r = await client.query<{ id: string }>("insert into groups (name) values ($1) returning id", [g.name]);
-        groupIds.set(g.name, r.rows[0]?.id ?? "");
+      try {
+        await client.query("begin");
+        await client.query("truncate persons, groups, oauth_clients cascade");
+        for (const g of seed.groups) {
+          const r = await client.query<{ id: string }>("insert into groups (name) values ($1) returning id", [g.name]);
+          groupIds.set(g.name, r.rows[0]?.id ?? "");
+        }
+        await ensureOrgScope(client, await ensureOrgId(client, deps.keys?.currentOrgId));
+        await client.query("commit");
+      } catch (e) {
+        await client.query("rollback").catch(() => undefined);
+        throw e;
+      } finally {
+        client.release();
       }
-      for (const [i, u] of seed.users.entries()) {
-        await insertUser(client, u, hashes[i] ?? "", async (g) => groupIds.get(g));
-      }
-      await ensureOrgScope(client, await ensureOrgId(client));
-      await client.query("commit");
+      for (const u of seed.users) await insertUser(pool, account, u, async (g) => groupIds.get(g));
     } catch (e) {
-      await client.query("rollback").catch(() => undefined);
       if (e instanceof SeamRefused) return reply.code(400).send({ error: "bad_request" });
       throw e;
-    } finally {
-      client.release();
     }
     await registerClient(pool, { clientId: SEAM_CLIENT_ID, name: "Conformance client", redirectUris: [SEAM_REDIRECT_URI] });
     return reply.code(204).send();
@@ -180,25 +188,20 @@ export function registerTestSeam(
   app.post("/__test/users", async (req, reply) => {
     const u = req.body;
     if (!validUser(u) || u.steward !== undefined) return reply.code(400).send({ error: "bad_request" });
-    if (await personOf(pool, u.username)) return reply.code(409).send({ error: "exists" });
-    const hash = await hashPassword(u.password);
-    const client = await pool.connect();
+    if (await personOf(ident, u.username)) return reply.code(409).send({ error: "exists" });
+    const account = accountDeps();
+    if (!account) return reply.code(501).send({ error: "not_available" });
     try {
-      await client.query("begin");
-      await insertUser(client, u, hash, (g) => groupId(client, g));
-      await client.query("commit");
+      await insertUser(pool, account, u, (g) => groupId(pool, g));
     } catch (e) {
-      await client.query("rollback").catch(() => undefined);
       if (e instanceof SeamRefused) return reply.code(400).send({ error: "bad_request" });
       throw e;
-    } finally {
-      client.release();
     }
     return reply.code(204).send();
   });
 
   app.delete("/__test/users/:username", async (req, reply) => {
-    const p = await personOf(pool, (req.params as { username: string }).username);
+    const p = await personOf(ident, (req.params as { username: string }).username);
     if (!p) return reply.code(404).send({ error: "not_found" });
     await sessions.revokeSessionsFor(p.handle as PersonHandle);
     // The rows that name the person without a cascade go first (a user who bound a factor, has a notice or started a sign-in would otherwise end in a
@@ -217,6 +220,7 @@ export function registerTestSeam(
       }
       await client.query("delete" + " from persons where id = $1", [p.id]);
       await client.query("commit");
+      if (deps.keys) await deps.ring.removeLookupEntry(deps.keys.builtinNameMac(keyForm((req.params as { username: string }).username)), p.handle);
     } catch (e) {
       await client.query("rollback").catch(() => undefined);
       throw e;
@@ -227,21 +231,21 @@ export function registerTestSeam(
   });
 
   app.post("/__test/users/:username/disable", async (req, reply) => {
-    const p = await personOf(pool, (req.params as { username: string }).username);
+    const p = await personOf(ident, (req.params as { username: string }).username);
     if (!p) return reply.code(404).send({ error: "not_found" });
     await pool.query("update users set status = 'disabled' where person_id = $1", [p.id]);
     return reply.code(204).send();
   });
 
   app.post("/__test/users/:username/enable", async (req, reply) => {
-    const p = await personOf(pool, (req.params as { username: string }).username);
+    const p = await personOf(ident, (req.params as { username: string }).username);
     if (!p) return reply.code(404).send({ error: "not_found" });
     await pool.query("update users set status = 'active' where person_id = $1", [p.id]);
     return reply.code(204).send();
   });
 
   app.post("/__test/users/:username/revoke-sessions", async (req, reply) => {
-    const p = await personOf(pool, (req.params as { username: string }).username);
+    const p = await personOf(ident, (req.params as { username: string }).username);
     if (!p) return reply.code(404).send({ error: "not_found" });
     await sessions.revokeSessionsFor(p.handle as PersonHandle);
     return reply.code(204).send();
@@ -250,7 +254,7 @@ export function registerTestSeam(
   app.post("/__test/groups/:group/members", async (req, reply) => {
     const username = (req.body as { username?: unknown } | null)?.username;
     if (typeof username !== "string") return reply.code(400).send({ error: "bad_request" });
-    const [gid, p] = [await groupId(pool, (req.params as { group: string }).group), await personOf(pool, username)];
+    const [gid, p] = [await groupId(pool, (req.params as { group: string }).group), await personOf(ident, username)];
     if (!gid || !p) return reply.code(404).send({ error: "not_found" });
     await pool.query("insert into group_members (group_id, person_id) values ($1, $2) on conflict do nothing", [gid, p.id]);
     return reply.code(204).send();
@@ -258,7 +262,7 @@ export function registerTestSeam(
 
   app.delete("/__test/groups/:group/members/:username", async (req, reply) => {
     const { group, username } = req.params as { group: string; username: string };
-    const [gid, p] = [await groupId(pool, group), await personOf(pool, username)];
+    const [gid, p] = [await groupId(pool, group), await personOf(ident, username)];
     if (!gid || !p) return reply.code(404).send({ error: "not_found" });
     await pool.query("delete" + " from group_members where group_id = $1 and person_id = $2", [gid, p.id]);
     return reply.code(204).send();

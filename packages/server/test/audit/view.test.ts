@@ -15,6 +15,7 @@ import { InvalidCursor } from "../../src/search/cursor.js";
 import { startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { makeWorld, type World } from "../helpers/authz.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
+import { createTestAccount } from "../helpers/accounts.js";
 
 const SRC = join(__dirname, "..", "..", "src");
 
@@ -35,10 +36,8 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
   };
 
   async function makePerson(username: string, opts: { admin?: boolean; groups?: string[]; status?: string } = {}): Promise<string> {
-    const handle = newPersonHandle();
-    const p = await k.db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [handle]);
-    const id = p.rows[0]?.id;
-    await k.db.pool.query("insert into users (person_id, username, password_hash, status, is_admin) values ($1, $2, 'x', $3, $4)", [id, username, opts.status ?? "active", opts.admin ?? false]);
+    const handle = await createTestAccount({ pool: k.db.pool, ring: k.ring, keys: k.keys, clock: k.clock }, { name: username, isAdmin: opts.admin ?? false, status: (opts.status as "active" | "disabled" | undefined) ?? "active" });
+    const id = (await k.db.pool.query<{ id: string }>("select id from persons where person_handle = $1", [handle])).rows[0]?.id;
     for (const g of opts.groups ?? []) await k.db.pool.query("insert into group_members (group_id, person_id) values ($1, $2)", [g, id]);
     return handle;
   }

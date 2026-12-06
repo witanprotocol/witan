@@ -451,14 +451,15 @@ export class KeyringStore {
   }
 
   /**
-   * The entries older than `ageSeconds`, oldest first, at most `limit`: the orphan sweep's candidates. The age is compared in SQL on this database's
-   * clock, never the server's clock against a database timestamp. `ageSeconds` of each row is returned for the caller's own checks.
+   * The entries older than `ageSeconds`, in MAC order, at most `limit`, after `afterMac` when given: the orphan sweep's candidates, read page by page
+   * so a sweep reaches every entry however many accounts there are. The age is compared in SQL on this database's clock, never the server's clock
+   * against a database timestamp. `ageSeconds` of each row is returned for the caller's own checks.
    */
-  async lookupEntriesOlderThan(ageSeconds: number, limit: number): Promise<Array<{ mac: Buffer; handle: string; ageSeconds: number }>> {
+  async lookupEntriesOlderThan(ageSeconds: number, limit: number, afterMac?: Buffer): Promise<Array<{ mac: Buffer; handle: string; ageSeconds: number }>> {
     const { rows } = await this.pool.query<{ mac: Buffer; person_handle: string; age: string }>(
       `select mac, person_handle, extract(epoch from clock_timestamp() - created_at) as age from builtin_lookup
-        where created_at < clock_timestamp() - make_interval(secs => $1) order by created_at, mac limit $2`,
-      [ageSeconds, limit],
+        where created_at < clock_timestamp() - make_interval(secs => $1) and ($3::bytea is null or mac > $3) order by mac limit $2`,
+      [ageSeconds, limit, afterMac ?? null],
     );
     return rows.map((r) => ({ mac: r.mac, handle: r.person_handle, ageSeconds: Number(r.age) }));
   }

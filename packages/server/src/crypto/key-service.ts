@@ -463,6 +463,8 @@ export class KeyService {
 }
 
 export interface UnlockOptions {
+  /** First-run setup only: the org ID the item store will hold once setup commits, so the service serves before the org row exists. */
+  assumeOrgId?: string;
   log?: (msg: string) => void;
   provider?: KeyProvider;
 }
@@ -556,7 +558,7 @@ export async function unlockKeys(cfg: Config, clock: Clock, opts: UnlockOptions 
   const ownerRing = await createKeyringOwner(cfg);
   try {
     const orgRow = await item.query<{ org_id: string }>("select org_id from org");
-    const orgId = orgRow.rows[0]?.org_id ?? null;
+    const orgId = orgRow.rows[0]?.org_id ?? opts.assumeOrgId ?? null;
     const record = await ownerRing.getOrgKey();
     const common = { provider, ring: ownerRing, clock, kekFile: cfg.kekFile };
     if (record === null) {

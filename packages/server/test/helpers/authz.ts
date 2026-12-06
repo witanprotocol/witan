@@ -7,6 +7,7 @@ import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.j
 import { ensureOrgId } from "../../src/directory/org.js";
 import { ensureOrgScope, ensurePrivateScope } from "../../src/items/store.js";
 import { ID_PREFIXES, mintId } from "../../src/ids.js";
+import { insertBareUser } from "./accounts.js";
 
 export interface World {
   orgId: string;
@@ -21,9 +22,8 @@ export interface World {
 
 async function person(pool: Pool, username: string, groups: string[], status = "active"): Promise<string> {
   const handle = newPersonHandle();
-  const p = await pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [handle]);
-  const id = p.rows[0]?.id;
-  await pool.query("insert into users (person_id, username, password_hash, status) values ($1, $2, 'x', $3)", [id, username, status]);
+  void username;
+  const id = await insertBareUser(pool, handle, { status });
   for (const g of groups) await pool.query("insert into group_members (group_id, person_id) values ($1, $2)", [g, id]);
   return handle;
 }

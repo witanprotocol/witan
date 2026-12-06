@@ -8,6 +8,7 @@ import { parseReenableArgs, ReenableUsage, runReenable } from "../../src/cli/ree
 import { runtimeConfig } from "../../src/db/roles.js";
 import { startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
+import { createTestAccount } from "../helpers/accounts.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const WAITS = [30, 60, 3600];
@@ -31,9 +32,7 @@ describe("witan reenable (BP-26 Task 14)", () => {
   /** An account, optionally with its password sign-in disabled and other counters in a state the command must not touch. */
   async function account(over: { disabled?: boolean; admin?: boolean; name?: string } = {}) {
     const name = over.name ?? uniq("op");
-    const handle = `p_${randomUUID().replace(/-/g, "").slice(0, 26)}`;
-    const person = await pool().query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [handle]);
-    await pool().query("insert into users (person_id, username, password_hash, is_admin) values ($1, $2, 'h:unchanged', $3)", [person.rows[0]?.id, name, over.admin ?? false]);
+    const handle = await createTestAccount({ pool: pool(), ring: k.ring, keys: k.keys, clock: k.clock }, { name, password: "unchanged", isAdmin: over.admin ?? false });
     if (over.disabled) {
       await pool().query(
         `insert into account_guard (subject, kind, window_started, pw_failures, pw_wait_until, pw_disabled, pw_longest_wait, pw_cap_reservation, pw_cap_at,

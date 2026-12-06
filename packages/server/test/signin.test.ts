@@ -3,8 +3,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { OffsetClock } from "../src/clock.js";
-import { runSetup } from "../src/cli/setup.js";
-import { BuiltinDirectory, hashPassword, newPersonHandle } from "../src/directory/builtin.js";
+import { createTestAccount } from "./helpers/accounts.js";
+import { createSignInAccount, keyedOrg, wipeAccounts } from "./helpers/keyed-org.js";
+import { BuiltinDirectory, hashPassword } from "../src/directory/builtin.js";
 import { createSessions, type Sessions } from "../src/auth/sessions.js";
 import { buildApp } from "../src/http/app.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
@@ -25,12 +26,12 @@ describe("sign-in page and sessions", () => {
     await db.stop();
   });
   beforeEach(async () => {
-    await db.pool.query("truncate page_sessions, users, persons cascade");
+    await wipeAccounts(db);
     clock = new OffsetClock();
     sessions = createSessions(db.pool, clock);
     const directory = new BuiltinDirectory(db.pool);
     app = buildApp({ cfg: db.cfg, pool: db.pool, directory, sessions });
-    await runSetup(db.pool, { admin: "ana", password: PASSWORD });
+    await createSignInAccount(db, { name: "ana", password: PASSWORD, isAdmin: true });
   });
 
   /** GET /signin and return the csrf cookie header value and the hidden field value. */
@@ -134,13 +135,7 @@ describe("sign-in page and sessions", () => {
   });
 
   it("disabled user cannot sign in", async () => {
-    const p = await db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [
-      newPersonHandle(),
-    ]);
-    await db.pool.query(
-      "insert into users (person_id, username, password_hash, status) values ($1,'dis',$2,'disabled')",
-      [p.rows[0]?.id, await hashPassword(PASSWORD)],
-    );
+    await createTestAccount((await keyedOrg(db)).world({ hash: hashPassword }), { name: "dis", password: PASSWORD, status: "disabled" });
     const a = await csrf();
     const res = await post({ username: "dis", password: PASSWORD, csrf: a.token }, a.cookie);
     expect(res.statusCode).toBe(401);

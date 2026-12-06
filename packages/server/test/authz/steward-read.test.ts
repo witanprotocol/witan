@@ -15,6 +15,7 @@ import { validOutput } from "../../src/tools/schemas.js";
 import type { WireItem } from "../../src/tools/wire.js";
 import { addAgent, addGrant, contextFor } from "../helpers/authz.js";
 import { startToolEnv, type ToolEnv } from "../helpers/tools.js";
+import { createTestAccount } from "../helpers/accounts.js";
 
 const handle = (h: string): PersonHandle => h as PersonHandle;
 
@@ -29,9 +30,8 @@ describe("a steward reads a ready pending version", () => {
     e = await startToolEnv();
     const pool = e.k.db.pool;
     const mk = async (name: string, group: string): Promise<string> => {
-      const h = newPersonHandle();
-      const id = (await pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [h])).rows[0]?.id;
-      await pool.query("insert into users (person_id, username, password_hash, status) values ($1, $2, 'x', 'active')", [id, name]);
+      const h = await createTestAccount({ pool, ring: e.ring, keys: e.k.keys, clock: e.k.clock }, { name });
+      const id = (await pool.query<{ id: string }>("select id from persons where person_handle = $1", [h])).rows[0]?.id;
       await pool.query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.name = $2", [id, group]);
       return h;
     };

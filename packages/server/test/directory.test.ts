@@ -4,6 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { BuiltinDirectory, hashPassword, newPersonHandle } from "../src/directory/builtin.js";
 import type { PersonHandle } from "../src/directory/types.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
+import { createTestAccount } from "./helpers/accounts.js";
+import { keyedOrg, wipeAccounts } from "./helpers/keyed-org.js";
 
 describe("builtin directory", () => {
   let db: TestDb;
@@ -14,22 +16,12 @@ describe("builtin directory", () => {
     await db.stop();
   });
   beforeEach(async () => {
-    await db.pool.query("truncate group_members, groups, users, persons cascade");
+    await db.pool.query("truncate group_members, groups cascade");
+    await wipeAccounts(db);
   });
 
   async function addUser(username: string, password: string, status = "active"): Promise<PersonHandle> {
-    const handle = newPersonHandle();
-    const p = await db.pool.query<{ id: string }>(
-      "insert into persons (person_handle) values ($1) returning id",
-      [handle],
-    );
-    await db.pool.query("insert into users (person_id, username, password_hash, status) values ($1,$2,$3,$4)", [
-      p.rows[0]?.id,
-      username,
-      await hashPassword(password),
-      status,
-    ]);
-    return handle;
+    return createTestAccount((await keyedOrg(db)).world({ hash: hashPassword }), { name: username, password, status: status as "active" | "disabled" });
   }
 
   it("authenticate returns handle for right password", async () => {

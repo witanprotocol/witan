@@ -6,6 +6,7 @@ import { newPersonHandle } from "../../src/directory/builtin.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import type { Browser } from "../helpers/factors.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { insertBareUser } from "../helpers/accounts.js";
 
 const CSP = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
@@ -255,8 +256,7 @@ describe("the approval page", () => {
       const id = await a.proposal({ target: a.e.w.scopes.other });
       // A steward of People with no factor bound (made here: the others of this file have theirs).
       const solo$ = newPersonHandle();
-      const pid = (await pool().query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [solo$])).rows[0]?.id;
-      await pool().query("insert into users (person_id, username, password_hash, status) values ($1, 'ivan', 'x', 'active')", [pid]);
+      const pid = await insertBareUser(pool(), solo$);
       await pool().query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.name = 'G-hr'", [pid]);
       await pool().query("insert into scope_stewards (scope_id, person_id) values ($1, $2)", [a.e.w.scopes.other, pid]);
       const solo = await a.browserFor(solo$, { factor: false });
