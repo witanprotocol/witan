@@ -51,7 +51,7 @@ describe("human pages", () => {
     await env.app.ready();
   });
 
-  const NOT_HTML = [/^\/token$/, /^\/mcp/, /^\/\.well-known\//, /^\/assets\//, /^\/health/, /^\/jwks/, /^\/register/, /^\/revoke$/, /^\/webauthn\//];
+  const NOT_HTML = [/^\/token$/, /^\/mcp/, /^\/\.well-known\//, /^\/assets\//, /^\/favicon\.ico$/, /^\/health/, /^\/jwks/, /^\/register/, /^\/revoke$/, /^\/webauthn\//];
 
   it("every route that returns HTML is in HUMAN_PAGES, and every HUMAN_PAGES entry is a registered route", () => {
     const routes = registered.filter((r) => (r.method === "GET" || r.method === "POST") && !NOT_HTML.some((re) => re.test(r.url)));

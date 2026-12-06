@@ -85,3 +85,11 @@ export function doneLine(query: unknown): Html {
 export function steppedLine(query: unknown, what: string): Html {
   return (query as Record<string, unknown> | undefined)?.["stepped"] === "1" ? html`<p class="success" role="status">You confirmed it is you. ${what}</p>\n` : html``;
 }
+
+/** The page of an unexpected failure of a human page: the same status as the JSON answer would have had, and no detail of the failure (final review Q2). */
+export function failurePage(reply: FastifyReply, status: number, unavailable: boolean): FastifyReply {
+  const body = unavailable
+    ? html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`
+    : html`<h1>That did not work</h1><p>The action could not be completed. Go back, check the page and try again. If it keeps happening, tell an administrator.</p>`;
+  return sendHtml(reply, status, page(unavailable ? "Unavailable" : "Something went wrong", html`${body}${WAY_BACK}`));
+}

@@ -25,7 +25,7 @@ import { doneLine, forbiddenPage, notFoundPage, page, sendHtml } from "./layout.
 import { humanRoute } from "./pages.js";
 import { qrSvg } from "./qr.js";
 import { oneValue } from "./refs.js";
-import { csrfOk, issueCsrf, MAX_PASSWORD_LENGTH, rotateCsrf, safeReturnTo } from "./signin.js";
+import { csrfOk, issueCsrf, MAX_PASSWORD_LENGTH, safeReturnTo } from "./signin.js";
 import { whenText } from "./time.js";
 
 export interface EnrolPageDeps {
@@ -115,8 +115,6 @@ export function mountFactorRoutes(app: FastifyInstance, deps: EnrolPageDeps, m: 
       return r.html;
     };
     const bound = record !== null && hasFactors(record);
-    const count = record ? (record.totp !== null ? 1 : 0) + record.passkeys.length : 0;
-    const needsPassword = count === 1 && !session.passwordLongEnough;
     const turnedOff = record?.totp ? ((await deps.totpDisabled?.(session.handle)) ?? false) : false;
     // Removing is two steps: this link opens a page that says what the removal does, and only its button removes (final review U12).
     const removeLink = (ref: string, what: Html | string): Html => html`<a href="${`${base}/${encodeURIComponent(ref)}/remove`}">Remove ${what}</a>`;

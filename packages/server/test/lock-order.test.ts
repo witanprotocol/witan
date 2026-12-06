@@ -143,8 +143,8 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     expect(runs.length).toBeGreaterThanOrEqual(3);
     for (const locks of runs) {
       expect(locks.slice(0, 2)).toEqual(["persons", "account_records"]);
-      expect(["account_guard", "page_sessions"]).toContain(locks[2]); // sign-in counts on the account row, step-up on the page session
-      if (locks[2] === "account_guard") expect(locks[3]).toBe("signin_attempts");
+      // A passkey's failures count on the sign-in attempt, never on the account (S3, REQ-SEC-075 item 3); a step-up counts on the page session.
+      expect(["signin_attempts", "page_sessions"]).toContain(locks[2]);
       expect(locks).toContain("source_guard");
       expect(locks.indexOf("source_guard")).toBeLessThan(locks.indexOf("webauthn_challenges"));
       expect(outOfOrder(locks)).toEqual([]);

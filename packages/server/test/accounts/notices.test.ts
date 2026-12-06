@@ -75,7 +75,7 @@ describe("next-sign-in notices", () => {
     const cookie = cookieOf(res);
     const list = await get("/notices?return_to=%2Fsomewhere", cookie);
     expect(list.statusCode).toBe(200);
-    expect(list.body).toContain("A second factor was removed. Account: your account. Done by an administrator");
+    expect(list.body).toContain("A second factor was removed from your account, by an administrator, on ");
     expect(list.body).toContain('<a href="/somewhere">Continue</a>');
     // Continue goes on without dismissing; the session is not sent back to the notice page again.
     expect((await env.app.inject({ method: "GET", url: "/notices?return_to=%2Fsomewhere", headers: { cookie } })).statusCode).toBe(200);
@@ -90,8 +90,9 @@ describe("next-sign-in notices", () => {
     const list = await get("/notices", cookie);
     expect(list.statusCode).toBe(200);
     expect((list.body.match(/<li>/g) ?? []).length).toBe(NOTICE_KINDS.length);
-    expect(list.body).toContain("Account: another account. Done by the person who runs this server");
-    expect(list.body).not.toContain("Account: your account");
+    expect(list.body).toContain("of another account");
+    expect(list.body).toContain("by the person who runs this server, on ");
+    expect(list.body).not.toContain("your account");
   });
 
   it("the notice is shown after an OAuth sign-in, before the consent page, and consent follows once", async () => {

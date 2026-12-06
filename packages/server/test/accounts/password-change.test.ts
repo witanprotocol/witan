@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { whenText } from "../../src/web/time.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { newRecoverySet } from "../../src/accounts/recovery.js";
@@ -191,7 +192,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       expect(first.res.statusCode).toBe(303);
       const held = await first.b.req("POST", "/account/factors/totp/remove", { new_password: P1 });
       expect(held.statusCode).toBe(400);
-      expect(held.body).toContain(new Date(r.getTime() + 24 * HOUR * 1000).toISOString());
+      expect(held.body).toContain(whenText(new Date(r.getTime() + 24 * HOUR * 1000)));
       expect((await rec(a.h))?.totp).not.toBeNull();
       expect(await passwordHash(a.h)).toBe(`h:${P0}`);
       expect((await signinTotp(a, secret)).res.statusCode).toBe(303); // P0 and the new factor still sign her in
