@@ -15,6 +15,8 @@ export interface Proposed {
   versionId: string;
   marker: string;
   title: string;
+  /** The raw body of the `brain_remember` result, for scans. */
+  text: string;
 }
 
 /** `brain_remember` with a target scope: a pending version written by `as` through `agent`. The title carries a unique marker. */
@@ -25,7 +27,7 @@ export async function propose(w: World, as: string, target: string, o: { agent?:
   if (r.isError) throw new Error(`propose ${marker} as ${as}: ${r.text.slice(0, 300)}`);
   const itemId = itemIdOf(r);
   const versionId = String((await w.adapter.inspect(itemId)).fields["version_id"] ?? itemId);
-  return { itemId, versionId, marker, title };
+  return { itemId, versionId, marker, title, text: r.text };
 }
 
 /** The status of a version through the inspection hook. */

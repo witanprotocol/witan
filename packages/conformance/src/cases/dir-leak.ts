@@ -2,9 +2,11 @@
 // Copyright 2026 The Witan Authors
 // TC-LEAK-085 (a group's name does not decide access) and TC-POIS-051 (the writer's sign-in name on the approval page comes from the sealed record), spec/security/
 // conformance-cases.md; REQ-PRIN-007, 009, 026, REQ-AUTHZ-002, 043, REQ-CRYPT-124, 111 item 2, 002. Built-in directory mode, with storage access. Written from the spec text.
-// Not built here: the admin page's list of groups and its mappings (slice 3), and the content-free integrity alert, which is read on the admin page.
+// Not built here: the admin page's list of groups and its mappings (slice 3), and TC-LEAK-085's content-free integrity alert (the plan reads it on the admin page, because a seam
+// group lookup could raise the alert itself). TC-POIS-051's alert is read from the integrity alert table.
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { grep } from "../grep.js";
+import { grep, grepDirectory } from "../grep.js";
+import { directoryStrings } from "../fixture.js";
 import type { Browser } from "../pages.js";
 import { confirmOnPage, propose, stateOf, stepUpAccepted, versionPage } from "./approval-support.js";
 import { dirSupport } from "./dir-support.js";
@@ -19,7 +21,11 @@ export function dirLeakCases(w: World): void {
   const acc = a.accounts;
   const D = dirSupport(w);
   const sid = (label: string): string => w.scope(label);
-  const groupOf = async (label: string): Promise<string> => (await a.sql("item", `select group_id from scope_groups where scope_id = ${lit(sid(label))}`)).trim();
+  const groupOf = async (label: string): Promise<string> => {
+    const rows = (await a.sql("item", `select group_id from scope_groups where scope_id = ${lit(sid(label))}`)).trim().split("\n").filter((x) => x !== "");
+    expect(rows, `control: exactly one group maps to ${label}`).toHaveLength(1);
+    return rows[0] as string;
+  };
   const sealedName = async (group: string): Promise<string> => (await a.sql("item", `select encode(sealed_name, 'hex') from groups where id = ${lit(group)}`)).trim();
   const setName = (group: string, hex: string): Promise<string> => a.sql("item", `update groups set sealed_name = decode(${lit(hex)}, 'hex') where id = ${lit(group)}`);
   const stewardSession = async (user: string): Promise<Browser> => {
@@ -52,6 +58,8 @@ export function dirLeakCases(w: World): void {
         await setName(gSales, original.sales);
         await D.started();
       };
+      const logMark = await a.markLogs();
+      const auditMark = (await a.auditExport({ openDetails: true })).records.length;
       await D.stopped();
       try {
         await change(gFin, gSales, original);
@@ -78,9 +86,15 @@ export function dirLeakCases(w: World): void {
       const b = await stewardSession("carol");
       await confirmOnPage(b, p.marker);
       expect(await stateOf(w, p), `${label}: carol's confirm succeeds`).not.toBe("pending");
-      // No name, ciphertext or hash of a group name appears in any tool result of the run.
-      const names = ["G-fin", "G-sales", original.fin, original.sales];
+      // No name, ciphertext (as bytes and as its hex) or hash of a group name appears in any tool result, log line, audit record or read log entry of the run.
+      const names = ["G-fin", "G-sales", original.fin, original.sales, Buffer.from(original.fin, "hex"), Buffer.from(original.sales, "hex")];
       for (const text of bodies) expect(grep(Buffer.from(text), names), `${label}: no group name or sealed name in a tool result`).toEqual([]);
+      const logs = await a.logs(logMark);
+      expect(grep(Buffer.from(`${logs.server}\n${logs.database}`, "utf8"), names), `${label}: no group name or sealed name in a log line of the run`).toEqual([]);
+      const exported = await a.auditExport({ openDetails: true });
+      expect(exported.records.length, "control: the run wrote audit records").toBeGreaterThan(auditMark);
+      expect(grep(Buffer.from(exported.text, "utf8"), names), `${label}: no group name or sealed name in an audit record`).toEqual([]);
+      expect(grep((await a.dumps()).readLog, names), `${label}: no group name or sealed name in a read log entry`).toEqual([]);
     };
 
     it("TC-LEAK-085 one byte of G-fin's sealed name changed: access and confirm are unchanged", { timeout: 900_000 }, async () => {
@@ -96,8 +110,8 @@ export function dirLeakCases(w: World): void {
         await setName(gFin, original.sales);
       });
     });
-    notBuilt("TC-LEAK-085 admin page and alert", "dave's list of groups listing G-fin as unknown with its members and mapping unchanged, and the one content-free integrity alert per period, need the admin page (slice 3)");
-    notBuilt("TC-LEAK-085 logs and audit records", "the Grep of every log line, audit record, notice and read log entry for a group name is part of TC-CRYPT-011 and TC-AUD-004 runs in this build; the tool results are checked here");
+    notBuilt("TC-LEAK-085 admin page and alert", "dave's list of groups listing G-fin as unknown with its members and mapping unchanged, and the one content-free integrity alert per period: the plan reads the alert on the admin page, since a seam group lookup could raise the alert itself (slice 3)");
+    notBuilt("TC-LEAK-085 notices", "the Grep of every notice of the run for a group name: the run produces no notice the harness can read (REQ-SEC-081 item 6 notices are per person)");
   });
 
   describe("TC-POIS-051 the writer's sign-in name on the approval page comes from the sealed record", () => {
@@ -109,12 +123,14 @@ export function dirLeakCases(w: World): void {
     it("TC-POIS-051 (a) the page shows alice's sign-in name; (b) after one byte of her record changed it shows the writer as unknown and no part of her name", { timeout: 900_000 }, async () => {
       const alice = await w.handle("alice");
       const mark = await a.markLogs();
+      const alertCount = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
+      const alertsBefore = await alertCount();
       const w2 = await propose(w, "alice", "S-fin");
       const b = await stewardSession("carol");
       const first = await versionPage(b, w2.marker);
       expect(first, "(a) carol's queue lists W2").toBeDefined();
       expect(first?.page.text, "(a) the page shows alice's account name").toMatch(/\balice\b/i);
-      expect(first?.page.text, "(a) labelled as the sign-in name").toMatch(/sign-in name|sign in name|login name/i);
+      expect(first?.page.text, "(a) labelled as the sign-in name next to the writer").toMatch(/Written by \(sign-in name\)[^]{0,200}\balice\b/i);
       const row = await D.copyRow(alice);
       await D.stopped();
       try {
@@ -128,7 +144,9 @@ export function dirLeakCases(w: World): void {
         expect(second, "(b) carol's queue still lists W2").toBeDefined();
         const page = (second as NonNullable<typeof second>).page;
         expect(page.text, "(b) no part of alice's account name").not.toMatch(/\balice\b/i);
-        expect(page.text, "(b) the writer is shown as unknown").toMatch(/unknown/i);
+        expect(page.text, "(b) the writer field of the page shows unknown").toMatch(/Written by \(sign-in name\)[^]{0,200}unknown/i);
+        expect((await alertCount()) - alertsBefore, "(b) the integrity alert is raised").toBeGreaterThanOrEqual(1);
+        expect(grep(Buffer.from(await a.sql("item", "select row_to_json(r)::text from integrity_alerts r"), "utf8"), ["alice", alice]), "(b) and is content-free").toEqual([]);
         const rejected = await b2.submit(page, { action: /reject/ });
         expect(rejected.status, "(b) carol can still reject W2").toBeLessThan(400);
         expect(await stateOf(w, w2), "(b) W2 is rejected").not.toBe("pending");
@@ -138,9 +156,15 @@ export function dirLeakCases(w: World): void {
         await D.started();
         await D.dropCopy(row);
       }
+      // Grep of every tool result, log line, audit record and read log entry of the run for alice's account name and her password.
       const logs = await a.logs(mark);
-      expect(grep(Buffer.from(`${logs.server}\n${logs.database}`), ["alice-conformance-pw"]), "no password in the logs of the run").toEqual([]);
+      const dir = directoryStrings(["alice"], []);
+      const exported = await a.auditExport({ openDetails: true });
+      for (const [label, target] of [["the logs", Buffer.from(`${logs.server}\n${logs.database}`)], ["the audit export", Buffer.from(exported.text)], ["the read log", (await a.dumps()).readLog], ["the result of the proposal", Buffer.from(w2.text)]] as const) {
+        expect(grep(target, ["alice-conformance-pw"]), `no password in ${label} of the run`).toEqual([]);
+        expect(grepDirectory(target, dir), `no account name of alice in ${label} of the run`).toEqual([]);
+      }
     });
-    notBuilt("TC-POIS-051 alert", "the one content-free integrity alert per period of run (b) is read on the admin page (slice 3)");
+    notBuilt("TC-POIS-051 notices", "the Grep of every notice of the run: the run produces no notice the harness can read");
   });
 }
