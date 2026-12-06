@@ -94,6 +94,8 @@ export function crypt034Cases(w: World): void {
     it("TC-CRYPT-034 (c) entries: one entry per account, no name in either store, no unique name constraint, no counter row holds an entry", { timeout: 600_000 }, async () => {
       expect(await D.entryCount(), "the number of builtin-name entries equals the number of accounts").toBe(await countAccounts());
       const names = [...created, ...a.accountNames(), "conformance-setup-admin", "alice", "bob", "carol", "dave", "erin", "frank", "hana"];
+      // The planner statistics (sampled column values) are part of a physical copy and autovacuum writes them whenever it likes: gather them now, so the copy is the same on every run.
+      for (const db of ["item", "keyring"] as const) await a.sql(db, "analyze");
       const dumps = await a.dumps({ physical: true });
       const dir = directoryStrings(names, ["G-fin", "G-sales"]);
       expect(grepDirectory(dumps.itemStore, dir), "the logical dump of the item store holds no account name").toEqual([]);
@@ -101,7 +103,24 @@ export function crypt034Cases(w: World): void {
       const physicalHits = grepDirectory(dumps.physical ?? Buffer.alloc(0), dir, { binary: true });
       // Where it is: the members of the copy (files of the cluster) whose own bytes hold the value.
       const where = physicalHits.length === 0 ? "" : tarMembers(dumps.physical ?? Buffer.alloc(0)).filter((m) => grepDirectory(m.data, dir, { binary: true, headerOnly: false }).length > 0).map((m) => `${m.name} (${m.data.length} bytes)`).slice(0, 8).join("; ");
-      expect(physicalHits, `a physical copy holds no account name (found in: ${where})`).toEqual([]);
+      let stats = "";
+      if (physicalHits.length > 0) {
+        // Diagnosis: which statistics hold a name now (any schema), and whether the copy still holds one after the dead statistics rows are gone.
+        const names = ["alice", "bob", "carol", "dave", "erin", "frank", "hana", "gina"].join("|");
+        for (const db of ["item", "keyring"] as const) {
+          const q = `select string_agg(schemaname || '.' || tablename || '.' || attname || ' = ' || left(coalesce(most_common_vals::text, '') || ' ' || coalesce(histogram_bounds::text, ''), 120), '; ') from pg_stats where (coalesce(most_common_vals::text, '') || coalesce(histogram_bounds::text, '')) ~* '${names}'`;
+          stats += ` | ${db} live statistics: ${(await a.sql(db, q)).trim() || "none"}`;
+          const e = `select string_agg(distinct s.stxname, '; ') from pg_statistic_ext_data d join pg_statistic_ext s on s.oid = d.stxoid where d::text ~* '${names}'`;
+          stats += ` | ${db} extended statistics: ${(await a.sql(db, e).catch(() => "?")).trim() || "none"}`;
+          stats += ` | ${db} toast file of pg_statistic: ${(await a.sql(db, "select pg_relation_filepath('pg_toast.pg_toast_2619')")).trim()}`;
+        }
+        for (const db of ["item", "keyring"] as const) await a.sql(db, "vacuum full pg_statistic");
+        const again = await a.dumps({ physical: true });
+        const hitsAgain = grepDirectory(again.physical ?? Buffer.alloc(0), dir, { binary: true });
+        const whereAgain = tarMembers(again.physical ?? Buffer.alloc(0)).filter((m) => grepDirectory(m.data, dir, { binary: true, headerOnly: false }).length > 0).map((m) => `${m.name} (${m.data.length} bytes)`).slice(0, 8).join("; ");
+        stats += ` | after VACUUM FULL pg_statistic: ${hitsAgain.length === 0 ? "no name" : `${hitsAgain.join(", ")} in ${whereAgain}`}`;
+      }
+      expect(physicalHits, `a physical copy holds no account name (found in: ${where}${stats})`).toEqual([]);
       expect(binaryControl(dumps.physical ?? Buffer.alloc(0)), "control: a short class M text value is found in the same physical copy").not.toEqual([]);
       // No unique or primary key column of the item store (nor of the keyring) holds a value derived from a name WITHOUT a key: for every text or bytea column in a unique index,
       // each value is compared with the key form of every account the run created, its lower case and its raw bytes, and with the SHA-256, SHA-1 and MD5 of them (raw bytes and

@@ -141,6 +141,10 @@ export function throttleCases(w: World): void {
       it(`TC-AUTH-030 (e) a record that fails to open (${damage}): the correct password gets the response for a wrong password, each attempt counts, L of them disable the account`, { timeout: 900_000 }, async () => {
         // REQ-SEC-062 item 5 with the C4 ruling (REQ-CRYPT-111 item 5, REQ-CRYPT-128 item 4): never "unavailable", and the attempt is counted on the account.
         const D = dirSupport(w);
+        // A restart puts the server clock back to real time. The waits of this case are set on the clock before the restart, so the case starts on real time: a wait set by an
+        // earlier case's clock jumps would otherwise lie ahead of the clock after the restart and refuse (uncounted) every attempt.
+        await a.resetTime();
+        w.forget();
         const { mark, since } = auditReader(a);
         const user = await account("the2");
         const handle = await w.handle(user);
