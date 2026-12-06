@@ -5,6 +5,7 @@ import { createServer } from "../bootstrap.js";
 import { loadConfig } from "../config.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { guardedSweep } from "../items/wrap-sweep.js";
+import { sweepOrphanEntries } from "../directory/entry-sweep.js";
 import { writesPausedUntil } from "../items/read-log.js";
 import { OffsetClock } from "../clock.js";
 import pg from "pg";
@@ -97,6 +98,7 @@ async function main(): Promise<void> {
     );
   registerTestSeam(app, {
     pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, sweep,
+    entrySweep: () => sweepOrphanEntries({ pool, ring, keys, writesPaused: async () => (await writesPausedUntil(pool, clock)) !== null, log: operationalLog }),
     limits: { throttle, productionThrottle: production, firstBindingHoldSeconds },
     audit: { audit, control, appPool, ring, gate, directory: withErasureBlock(new BuiltinDirectory(appPool, { keys, ring, accounts: new AccountRecordStore({ pool: appPool, keys, ring, clock, report: makeIntegrityReporter({ pool: appPool, ring, clock }) }) }), appPool) },
     ...(hookToken ? { hookToken } : {}),
