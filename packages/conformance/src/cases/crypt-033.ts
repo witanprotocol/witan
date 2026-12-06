@@ -226,11 +226,18 @@ export function crypt033Cases(w: World): void {
         else delete holder.authenticator;
       }
     };
+    /** The removal link of the passkey this case bound (the account may hold others from earlier cases: the removal must take this one). */
+    let ours: string | undefined;
+    const passkeyLinks = async (b: Browser): Promise<string[]> => acc.removalLinks(await b.get("/account/factors"), "passkey").map((l) => l.href);
     const bindPasskey = async (user: string): Promise<void> => {
       const b = (await acc.pageSession(user)).browser;
       expect(stepUpAccepted(await acc.stepUpTotp(b, user)), `${user} steps up before the binding`).toBe(true);
+      const known = await passkeyLinks(b);
       const bound = await acc.enrolPasskey(b, user);
       expect(bound.status, `${user} binds a passkey (${bound.text.slice(0, 160)})`).toBe(200);
+      const now = await passkeyLinks(b);
+      ours = now.find((h) => !known.includes(h));
+      expect(ours, `control: the factors page lists the new passkey (before: ${known.join(", ")}; after: ${now.join(", ")})`).toBeDefined();
     };
     /**
      * The removal of the person's passkey in a fresh session, prepared: a step-up and the removal page of REQ-SEC-076 are in hand and nothing is sent yet, so a fault point
@@ -239,7 +246,7 @@ export function crypt033Cases(w: World): void {
     const removePasskeyRequest = async (user: string): Promise<{ send: () => Promise<Pg | undefined> }> => {
       const b = (await acc.pageSession(user)).browser;
       expect(stepUpAccepted(await acc.stepUpTotp(b, user)), `${user} steps up before the removal`).toBe(true);
-      const removal = await acc.removalPage(b, await b.get("/account/factors"), "passkey");
+      const removal = ours === undefined ? await acc.removalPage(b, await b.get("/account/factors"), "passkey") : await b.get(ours);
       expect(removal, "the factors page offers the removal of the passkey").toBeDefined();
       return { send: () => b.submit(removal as NonNullable<typeof removal>, { action: /remove/ }).catch(() => undefined) };
     };
