@@ -11,7 +11,7 @@ import { createSessions } from "../../src/auth/sessions.js";
 import type { Clock } from "../../src/clock.js";
 import { describeLimits } from "../../src/cli/setup.js";
 import { loadConfig } from "../../src/config.js";
-import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.js";
+import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import type { Directory } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { Gate } from "../../src/util/gate.js";

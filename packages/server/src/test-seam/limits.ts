@@ -14,6 +14,8 @@ export interface LimitsDeps {
   throttle: ThrottleConfig;
   /** What the release configuration would run on (the longest wait of REQ-SEC-062 item 1, read from the declared configuration). */
   productionThrottle: ThrottleConfig;
+  /** The hold after the first binding in this build, in seconds (the recovery hold is always 24 hours). Absent: 24 hours. */
+  firstBindingHoldSeconds?: number;
 }
 
 /** The answer. `N` is 1: a wait applies from the first failure on one account (the schedule's first entry). The factor counter shares the schedule. */
@@ -32,10 +34,10 @@ export function limitsOf(d: LimitsDeps) {
     pendingTotpSeconds: PENDING_TOTP_SECONDS,
     recoverySessionSeconds: RECOVERY_SESSION_SECONDS,
     freshnessSeconds: FRESH_WINDOW_MS / 1000,
-    // The two holds on a password change after a factor is bound (REQ-SEC-080 item 4): after a recovery, and after the first binding. Neither is shortened by a
-    // test setting; the harness moves the seam clock past them.
+    // The two holds on a password change after a factor is bound (REQ-SEC-080 items 4 and 5): after a recovery (always 24 hours) and after the first binding
+    // (shortened in the test build, below the 24 hour page session, so a case can cross it with the seam clock and the two differ).
     recoveryHoldSeconds: HOLD_MS / 1000,
-    firstBindingHoldSeconds: HOLD_MS / 1000,
+    firstBindingHoldSeconds: d.firstBindingHoldSeconds ?? HOLD_MS / 1000,
     challengeSeconds: CHALLENGE_SECONDS,
     productionLongestWaitSeconds: longestWait(d.productionThrottle.waitsSeconds),
     // The factor counter's own values, only when they differ from the password counter's (it runs on the same wait schedule).

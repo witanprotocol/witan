@@ -10,7 +10,7 @@ import { LocalOperatorUnavailable } from "../audit/actor.js";
 import { AuditSetupRefused, openSetupAudit, RESTORE_HINT, startAuditAtSetup } from "../audit/setup.js";
 import { createOrgKey, itemStoreHoldsData, unlockKeys, type KeyService, type OwnerAuditKeys } from "../crypto/key-service.js";
 import { assertScopeNameAllowed, ReservedScopeName } from "../items/scope-names.js";
-import { ensureOrgScope, ensurePrivateScope, setOrgScopeName } from "../items/store.js";
+import { ensureOrgScope, setOrgScopeName } from "../items/store.js";
 import { createKeyringOwner, type KeyringOwner } from "../keyring/store.js";
 import { createPool } from "../db/pool.js";
 import { provisionAppRole } from "../db/roles.js";

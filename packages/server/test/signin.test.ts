@@ -5,7 +5,7 @@ import type { FastifyInstance } from "fastify";
 import { OffsetClock } from "../src/clock.js";
 import { createTestAccount } from "./helpers/accounts.js";
 import { createSignInAccount, keyedOrg, wipeAccounts } from "./helpers/keyed-org.js";
-import { BuiltinDirectory, hashPassword } from "../src/directory/builtin.js";
+import { hashPassword } from "../src/directory/builtin.js";
 import { createSessions, type Sessions } from "../src/auth/sessions.js";
 import { buildApp } from "../src/http/app.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";

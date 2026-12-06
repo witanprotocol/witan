@@ -40,6 +40,8 @@ export interface EnrolDeps {
   clock: Clock;
   /** How long a factor bound after a recovery is held (REQ-SEC-077 item 4). Production: 24 hours; only a test configuration, declared by the server, shortens it. */
   holdMs?: number;
+  /** How long the hold after the first binding runs (REQ-SEC-080 item 5). Production: 24 hours; only the test build shortens it, and declares it. */
+  firstBindingHoldMs?: number;
   /** The organisation name, a context word of every new password (REQ-SEC-064); null when none was set. Absent: no organisation name is known. */
   orgName?: () => Promise<string | null>;
 }
@@ -213,7 +215,7 @@ export async function confirmTotp(d: EnrolDeps, session: PageSession, code: stri
     const replaced = record.totp;
     const ref = newFactorRef();
     const holdEndsAt = holdEndForNewFactor(record, now, d.holdMs);
-    const passwordHoldEndsAt = passwordHoldEndForNewFactor(record, now, first, d.holdMs);
+    const passwordHoldEndsAt = passwordHoldEndForNewFactor(record, now, first, d.holdMs, d.firstBindingHoldMs);
     if (first) record.firstBindingAt = now.toISOString();
     record.totp = { secret: pending.secret, ref, ...(holdEndsAt ? { holdEndsAt } : {}), ...(passwordHoldEndsAt ? { passwordHoldEndsAt } : {}) };
     record.pendingTotp = null;
@@ -258,7 +260,7 @@ export async function bindPasskey(d: EnrolDeps, session: PageSession, reg: Regis
     const first = !hasFactors(record);
     const ref = newFactorRef();
     const holdEndsAt = holdEndForNewFactor(record, now, d.holdMs);
-    const passwordHoldEndsAt = passwordHoldEndForNewFactor(record, now, first, d.holdMs);
+    const passwordHoldEndsAt = passwordHoldEndForNewFactor(record, now, first, d.holdMs, d.firstBindingHoldMs);
     if (first) record.firstBindingAt = now.toISOString();
     record.passkeys.push({
       ref,

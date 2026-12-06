@@ -9,7 +9,6 @@ import { Guard } from "../../src/accounts/guard.js";
 import { AccountRecordStore } from "../../src/accounts/store.js";
 import { newSecret } from "../../src/accounts/totp.js";
 import { createSessions, SESSION_COOKIE, type Sessions } from "../../src/auth/sessions.js";
-import { newPersonHandle } from "../../src/directory/builtin.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";

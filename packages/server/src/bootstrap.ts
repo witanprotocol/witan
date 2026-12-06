@@ -99,6 +99,8 @@ export async function createServer(
     notice?: string;
     /** Sign-in throttle values: only the test entry point passes any (short waits). The release entry point builds from `cfg.signin` alone. */
     throttle?: ThrottleConfig;
+    /** Test build only: the hold after the first binding, in milliseconds. */
+    firstBindingHoldMs?: number;
     /** Registers the resumers of actions in progress before the startup resume runs (slice 5 passes its own; the startup test passes a synthetic one). */
     registerResumers?: (inProgress: InProgress) => void;
     /** The test build's pause points and faults of the append path. The release entry point passes none. */
@@ -262,6 +264,7 @@ export async function createServer(
     ...(extra.cimd ? { cimd: extra.cimd } : {}),
     ...(extra.notice ? { notice: extra.notice } : {}),
     ...(extra.throttle ? { throttle: extra.throttle } : {}),
+    ...(extra.firstBindingHoldMs !== undefined ? { firstBindingHoldMs: extra.firstBindingHoldMs } : {}),
     ...(extra.log ? { log: extra.log } : {}),
   });
   // Counters of unknown names and of sources leave with their counting window (REQ-CRYPT-111 item 3).

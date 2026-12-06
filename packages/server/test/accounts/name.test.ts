@@ -33,6 +33,7 @@ describe("key form (REQ-PRIN-027 item 2), known answers of key-management.md sec
   it("trims leading and trailing White_Space only, for U+0020, U+00A0 and U+3000, and never an inner space", () => {
     for (const sp of [U(0x20), U(0xa0), U(0x3000), U(0x2003), "\t", "\n"]) expect(keyForm(`${sp}carol${sp}`)).toBe("carol");
     expect(keyForm(" ca rol ")).toBe("ca rol");
+    // eslint-disable-next-line no-irregular-whitespace
     expect(trimWhiteSpace(`  x　 `)).toBe("x");
     expect(trimWhiteSpace("a b")).toBe("a b");
   });

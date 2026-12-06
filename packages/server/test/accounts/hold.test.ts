@@ -42,6 +42,15 @@ describe("the password hold fields (pure)", () => {
     expect(passwordHoldEndForNewFactor({ holdEventAt: at(-1), firstBindingAt: null }, now, false)).toBe(at(23));
   });
 
+  it("a shortened first-binding hold applies to the first binding only; the recovery hold keeps its own length (REQ-SEC-080 item 5)", () => {
+    const hour = 3600_000;
+    expect(passwordHoldEndForNewFactor(base, now, true, HOLD_MS, hour)).toBe(at(1));
+    expect(passwordHoldEndForNewFactor({ ...base, firstBindingAt: at(-2) }, now, false, HOLD_MS, hour)).toBeUndefined();
+    const both = { holdEventAt: at(-2), firstBindingAt: at(-0.5) };
+    expect(passwordHoldEndForNewFactor(both, now, false, HOLD_MS, hour)).toBe(at(22)); // the recovery end is the later one
+    expect(passwordHoldEndForNewFactor({ holdEventAt: null, firstBindingAt: at(-0.5) }, now, false, HOLD_MS, hour)).toBe(at(0.5));
+  });
+
   it("passwordHeldNow reads passwordHoldEndsAt of that exact factor and never holdEndsAt", () => {
     const record = { totp: { secret: "s", holdEndsAt: at(5) }, passkeys: [{ ref: "p1", passwordHoldEndsAt: at(5) }, { ref: "p2" }] } as unknown as PersonRecord;
     expect(passwordHeldNow(record, { kind: "totp" }, now)).toBe(false);

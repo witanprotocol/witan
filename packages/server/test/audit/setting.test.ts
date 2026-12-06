@@ -10,7 +10,7 @@ import { adminViewerFor } from "../../src/audit/view.js";
 import { withAuditedTx } from "../../src/audit/tx.js";
 import { verifyChain, verifyKeysFromService } from "../../src/audit/verify.js";
 import { AuditInputRefused } from "../../src/audit/vocabulary.js";
-import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.js";
+import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { testSeamFreshAdmin } from "../../src/test-seam/fresh-admin.js";
 import { allRows, sampleEntry, startAuditForTest, type AuditHarness } from "../helpers/audit.js";

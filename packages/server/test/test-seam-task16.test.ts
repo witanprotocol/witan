@@ -109,6 +109,12 @@ describe("GET /__test/limits", () => {
     await app.close();
   });
 
+  it("declares a first-binding hold of its own when the test build shortens it, and the recovery hold stays 24 hours", () => {
+    const l = limitsOf({ throttle, productionThrottle: production, firstBindingHoldSeconds: 3600 });
+    expect(l.firstBindingHoldSeconds).toBe(3600);
+    expect(l.recoveryHoldSeconds).toBe(86_400);
+  });
+
   it("test values: the second wait is shorter than the longest and the third is longer than the second; L is above N + 1", () => {
     const l = limitsOf({ throttle, productionThrottle: production });
     expect(l.secondWaitSeconds as number).toBeLessThan(l.longestWaitSeconds);

@@ -53,11 +53,15 @@ async function main(): Promise<void> {
   const faults = new Faults();
   const production = loadConfig(env).signin;
   const throttle = testThrottle(env, production);
+  // The hold after the first binding (REQ-SEC-080 item 5): 3600 seconds in the test build, so it is shorter than the 24 hour page session and differs from the
+  // recovery hold, which no setting shortens. Declared by `/__test/limits`.
+  const firstBindingHoldSeconds = Math.max(60, Number(env["WITAN_TEST_FIRST_BINDING_HOLD_SECONDS"] ?? 3600) || 3600);
   const step = (name: StepName): Promise<void> => faults.steps.hook(name);
   const control = new AuditSeamControl();
   const upgradeFaults = upgradeFaultsFromEnv(env);
   const { cfg, app, sessions, signer, keys, embedder, audit, gate, pool: appPool } = await createServer(env, clock, {
     throttle,
+    firstBindingHoldMs: firstBindingHoldSeconds * 1000,
     transitionStep: step,
     guardStep: step,
     accountStep: (name) => (name === "after_commit_before_floor" ? step(name) : undefined),
@@ -93,7 +97,7 @@ async function main(): Promise<void> {
     );
   registerTestSeam(app, {
     pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, sweep,
-    limits: { throttle, productionThrottle: production },
+    limits: { throttle, productionThrottle: production, firstBindingHoldSeconds },
     audit: { audit, control, appPool, ring, gate, directory: withErasureBlock(new BuiltinDirectory(appPool, { keys, ring, accounts: new AccountRecordStore({ pool: appPool, keys, ring, clock, report: makeIntegrityReporter({ pool: appPool, ring, clock }) }) }), appPool) },
     ...(hookToken ? { hookToken } : {}),
   });

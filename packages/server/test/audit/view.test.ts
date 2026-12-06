@@ -8,7 +8,6 @@ import { MAX_REFS_PER_RECORD } from "../../src/audit/append.js";
 import { withAuditedTx } from "../../src/audit/tx.js";
 import { adminViewerFor, auditEntriesFor, AuditViewUnavailable, openAuditCursor, sealAuditCursor, type AdminViewer, type AuditViewDeps, type ViewEntry } from "../../src/audit/view.js";
 import type { AuditEntry } from "../../src/audit/vocabulary.js";
-import { newPersonHandle } from "../../src/directory/builtin.js";
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
 import { ID_PREFIXES, mintId } from "../../src/ids.js";
 import { InvalidCursor } from "../../src/search/cursor.js";

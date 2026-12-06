@@ -5,7 +5,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ContextRejected, applyRlsSettings } from "../../src/authz/context.js";
 import { checkVersionForPage, commitPageReads, establishPageContext } from "../../src/authz/page.js";
 import { createPdp } from "../../src/authz/pdp.js";
-import { newPersonHandle } from "../../src/directory/builtin.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { openProposal } from "../../src/items/declass.js";
 import { openVersions } from "../../src/items/sealing.js";

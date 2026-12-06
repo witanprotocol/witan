@@ -4,7 +4,6 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { verify as argonVerify } from "@node-rs/argon2";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { withErasureBlock } from "../../src/directory/erasure-block.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { CLIENT_ID, decide, fullFlow, openConsent, PASSWORD, pkce, REDIRECT_URI, setupOAuth, signIn, tokenRequest, type OAuthEnv } from "../helpers/oauth.js";

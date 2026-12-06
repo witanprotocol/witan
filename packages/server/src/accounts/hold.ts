@@ -27,9 +27,18 @@ export type VerifiedFactor = { kind: "totp" } | { kind: "passkey"; entry: Passke
  * the first-binding hold, or none when neither runs. `first` says this binding is the account's first, which starts the first-binding hold now. This is a
  * field of its own, apart from the freshness hold above, so that a first binding never holds an admin's or a steward's freshness window (TC-AUTH-048 f2).
  */
-export function passwordHoldEndForNewFactor(record: Pick<PersonRecord, "holdEventAt" | "firstBindingAt">, now: Date, first: boolean, holdMs: number = HOLD_MS): string | undefined {
-  const events = [record.holdEventAt, first ? now.toISOString() : record.firstBindingAt].filter((e): e is string => e !== null && e !== undefined);
-  const ends = events.map((e) => Date.parse(e) + holdMs).filter((end) => end > now.getTime());
+export function passwordHoldEndForNewFactor(
+  record: Pick<PersonRecord, "holdEventAt" | "firstBindingAt">,
+  now: Date,
+  first: boolean,
+  holdMs: number = HOLD_MS,
+  firstBindingMs: number = holdMs,
+): string | undefined {
+  const events: Array<[string, number]> = [];
+  if (record.holdEventAt) events.push([record.holdEventAt, holdMs]);
+  const binding = first ? now.toISOString() : record.firstBindingAt;
+  if (binding) events.push([binding, firstBindingMs]);
+  const ends = events.map(([e, ms]) => Date.parse(e) + ms).filter((end) => end > now.getTime());
   return ends.length === 0 ? undefined : new Date(Math.max(...ends)).toISOString();
 }
 

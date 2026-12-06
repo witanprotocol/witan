@@ -7,7 +7,6 @@ import { OffsetClock } from "../../src/clock.js";
 import { ensureOrgId } from "../../src/directory/org.js";
 import { createSignInAccount, keyedOrg, wipeAccounts } from "./keyed-org.js";
 import { createSessions, SESSION_COOKIE, type Sessions } from "../../src/auth/sessions.js";
-import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { buildApp } from "../../src/http/app.js";
 import { registerClient } from "../../src/oauth/clients.js";
 import { createTokenService, type TokenService } from "../../src/oauth/tokens.js";

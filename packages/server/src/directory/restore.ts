@@ -38,11 +38,12 @@ export interface RestoreDirectoryResult {
  * columns, so a column left behind with only nulls does not refuse. A restore of such a store refuses before anything is written.
  */
 export async function plaintextHeld(db: Pick<Pool, "query">): Promise<boolean> {
-  const has = async (table: string, column: string): Promise<boolean> =>
-    (await db.query("select 1 from information_schema.columns where table_schema = current_schema() and table_name = $1 and column_name = $2", [table, column])).rows.length > 0;
-  if ((await has("users", "username")) && (await db.query("select 1 from users where username is not null limit 1")).rows.length > 0) return true;
-  if ((await has("users", "password_hash")) && (await db.query("select 1 from users where password_hash is not null limit 1")).rows.length > 0) return true;
-  if ((await has("groups", "name")) && (await db.query("select 1 from groups where name is not null limit 1")).rows.length > 0) return true;
+  // The earlier layout's three columns; the identifiers are these constants, never input.
+  for (const [table, column] of [["users", "username"], ["users", "password_hash"], ["groups", "name"]] as const) {
+    const there = await db.query("select 1 from information_schema.columns where table_schema = current_schema() and table_name = $1 and column_name = $2", [table, column]);
+    if (there.rows.length === 0) continue;
+    if ((await db.query(`select 1 from ${table} t where t.${column} is not null limit 1`)).rows.length > 0) return true;
+  }
   return false;
 }
 

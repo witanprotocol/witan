@@ -29,7 +29,7 @@ import { failureClass } from "../authz/context.js";
 import { KeyServiceUnavailable, personRecordKey, type KeyService } from "../crypto/key-service.js";
 import { isDbUnavailable } from "../db/unavailable.js";
 import type { IntegrityReason } from "../items/sealing.js";
-import { personKeyFor, unwrapPersonKey } from "../items/sealing.js";
+import { unwrapPersonKey } from "../items/sealing.js";
 import type { KeyringStore, PersonKeyRecord } from "../keyring/store.js";
 import { withAuditRetries, type AuditEntry } from "../audit/index.js";
 import type { Audit, AppendedHead } from "../audit/index.js";

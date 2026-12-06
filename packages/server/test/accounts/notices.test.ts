@@ -3,7 +3,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { adminHandles, notify, NOTICE_KINDS } from "../../src/accounts/notices.js";
 import { NO_CHANNEL_WARNING } from "../../src/cli/setup.js";
-import { newPersonHandle } from "../../src/directory/builtin.js";
 import { CLIENT_ID, PASSWORD, REDIRECT_URI, authorizeUrl, openConsent, pkce, setupOAuth, signIn, type OAuthEnv } from "../helpers/oauth.js";
 import { createSignInAccount, keyedOrg } from "../helpers/keyed-org.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";

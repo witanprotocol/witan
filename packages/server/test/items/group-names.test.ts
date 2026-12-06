@@ -73,7 +73,8 @@ describe("sealed group names", () => {
     const SRC = new URL("../../src/", import.meta.url).pathname;
     const walk = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : f.endsWith(".ts") ? [join(d, f)] : []));
     const users = walk(SRC).filter((p) => /openGroupNames/.test(readFileSync(p, "utf8"))).map((p) => relative(SRC, p));
-    expect(users.sort()).toEqual(["items/sealing.ts", "test-seam/lookup.ts"]);
+    // The one-time upgrade opens every group name to check its seal against the plaintext before it drops the column; nothing on the access path does.
+    expect(users.sort()).toEqual(["items/sealing.ts", "test-seam/lookup.ts", "upgrade/cutover.ts", "upgrade/seal.ts"]);
   });
 
   it("the key form comparison refuses `Sales` after `sales`, and finds the group by any spelling it is typed in", async () => {
