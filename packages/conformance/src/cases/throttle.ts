@@ -158,15 +158,17 @@ export function throttleCases(w: World): void {
         }
         const m = await mark();
         try {
+          const trail: string[] = [];
           for (let i = 0; i < lim.L; i++) {
             const r = await attempt(user, pwOf(user), source());
+            trail.push(`#${i + 1}: ${r.page.status}; ${(await a.guardState()).replace(/^.*?now\): /, "")}`);
             expect(await acc.signedIn(r.browser), `attempt ${i + 1}: no page session`).toBe(false);
             expect(shape(r.page, [user]), `attempt ${i + 1}: the response is the response for a wrong password, not "unavailable"`).toBe(shape(wrongRef.page, [user]));
             expect(shape(r.page, [user]), `attempt ${i + 1}: and for an unknown account name`).toBe(shape(unknownRef.page, [user]));
             await waitOut();
           }
           const disabled = (await since(m)).filter((x) => x.action === "account.password_disable" && x.refs.some(([t, id]) => t === "person" && id === handle));
-          expect(disabled, `after L such attempts password sign-in is disabled: one account.password_disable record (each attempt counted on her account); the records of the run: ${(await since(m)).map((x) => x.action).join(", ")}; ${await a.guardState()}`).toHaveLength(1);
+          expect(disabled, `after L such attempts password sign-in is disabled: one account.password_disable record (each attempt counted on her account); her handle is ${handle}; the records of the run: ${(await since(m)).map((x) => x.action).join(", ")}; per attempt: ${trail.join(" || ")}; ${await a.guardState()}`).toHaveLength(1);
           expect((await alertCount()) - alertsBefore, "the integrity alert is raised").toBeGreaterThanOrEqual(1);
           expect(grep(Buffer.from(await a.sql("item", "select row_to_json(r)::text from integrity_alerts r"), "utf8"), [user, handle]), "and is content-free").toEqual([]);
         } finally {

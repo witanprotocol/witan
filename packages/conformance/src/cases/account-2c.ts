@@ -208,7 +208,7 @@ export function account2cCases(w: World): void {
       const m = await mark();
       for (let i = 0; i < lim.N; i++) await change(b, `wrong-${i}-${uniq("c")}`, LONG_PASSWORD("x"));
       const during = await acc.signIn(user, { password: p0, headers: via(nextSource()) });
-      expect(during.askedForCode, `P0 with a correct code from another source is refused until the wait has passed: no code is asked for. ${await a.guardState()}`).toBe(false);
+      expect(during.askedForCode, `P0 with a correct code from another source is refused until the wait has passed: no code is asked for. Her handle is ${handle}; N = ${lim.N}, L = ${lim.L}; ${await a.guardState()}`).toBe(false);
       expect(await acc.signedIn(during.browser)).toBe(false);
       D.expectSameResponse(during.page, await D.unknownName(user), "the response equals the response for a wrong password");
       await change(b, p0, LONG_PASSWORD("two"));
