@@ -24,12 +24,12 @@ RUN ONNXRUNTIME_NODE_INSTALL=skip pnpm install --frozen-lockfile --filter server
 COPY packages/server packages/server
 RUN pnpm --filter server build
 # Release contents: package metadata without its scripts (the image runs `node dist/index.js` and no script, and the build script names the test
-# build's switch, which TC-AUTH-034 forbids anywhere in the image), production node_modules, dist and both migration folders. No src, no test, no tsconfig.
+# build's switch, which TC-AUTH-034 forbids anywhere in the image), production node_modules, dist, both migration folders and the data folder (the password blocklist and its licence). No src, no test, no tsconfig.
 RUN pnpm --filter server deploy --prod --legacy /deploy \
  && mkdir /out \
  && cp -r /deploy/node_modules /out/ \
  && node -e 'const fs = require("fs"); const p = JSON.parse(fs.readFileSync("/deploy/package.json", "utf8")); delete p.scripts; fs.writeFileSync("/out/package.json", JSON.stringify(p, null, 2) + "\n");' \
- && cp -r packages/server/dist packages/server/migrations packages/server/migrations-keyring /out/
+ && cp -r packages/server/dist packages/server/migrations packages/server/migrations-keyring packages/server/data /out/
 # The onnxruntime-node package bundles the binaries of every platform (Windows DirectML included); keep only this image's own.
 RUN case "$(dpkg --print-architecture)" in amd64) ort=x64 ;; arm64) ort=arm64 ;; *) echo "unsupported architecture" >&2; exit 1 ;; esac \
  && for d in $(find /out/node_modules -type d -path '*/onnxruntime-node/bin/napi-v6'); do \

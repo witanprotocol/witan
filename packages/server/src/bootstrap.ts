@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { configureBlocklist } from "./accounts/blocklist.js";
 import { sweepChallenges } from "./accounts/webauthn.js";
 import { failureClass } from "./authz/context.js";
 import type { FastifyInstance } from "fastify";
@@ -97,6 +98,8 @@ export async function createServer(
   } = {},
 ): Promise<Server> {
   const cfg = loadConfig(env);
+  // The password blocklist (REQ-SEC-064) is read once, here: an operator file that cannot be read stops the start rather than weakening the list.
+  configureBlocklist(cfg.passwordBlocklistFile);
   refuseDebugOptions(env, process.execArgv);
   await refuseOrdinaryOwner(ownerUrls(cfg));
   await runItemMigrations(cfg);
