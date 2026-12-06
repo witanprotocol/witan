@@ -957,7 +957,7 @@ export class HttpAdapter implements ServerAdapter {
   private async waitForIndex(mark: number | null): Promise<void> {
     if (mark === null) return;
     const GRACE_MS = 15_000;
-    const TIMEOUT_MS = 180_000;
+    const TIMEOUT_MS = 25_000; // well inside a case timeout, so this message is the one that is seen
     const begun = Date.now();
     for (;;) {
       const last = (
@@ -966,7 +966,6 @@ export class HttpAdapter implements ServerAdapter {
       const [start, end] = last.split(" ").map(Number) as [number, number];
       if (start > 0 && end > start) return;
       const waited = Date.now() - begun;
-      if (start === 0 && end > 0) return;
       if (start === 0 && waited > GRACE_MS) return;
       if (waited > TIMEOUT_MS) throw new Error(`the server was restarted and its search index rebuild had not ended after ${String(TIMEOUT_MS / 1000)} s (key log after id ${String(mark)}: rebuild_start id ${String(start)}, rebuild_end id ${String(end)})`);
       await new Promise((r) => setTimeout(r, 500));

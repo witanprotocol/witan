@@ -9,13 +9,12 @@ export const isClosedSocket = (e: unknown): boolean => (e as { cause?: { code?: 
 const IDEMPOTENT = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /**
- * `fetch`, and once more when a read (GET, HEAD, OPTIONS) fails on a closed socket. A write is never repeated: it may have been applied. Calls to the test seam
- * are sent on a connection of their own (`connection: close`), so a seam write never meets a stale pooled socket; the seam is not what the cases test.
+ * `fetch`, and once more when a read (GET, HEAD, OPTIONS) fails on a closed socket. A write is never repeated: it may have been applied. Every request is sent
+ * with `connection: close`, so no socket is pooled and none can be stale when the next request is made after a long pause.
  */
 export async function harnessFetch(url: URL | string, init: RequestInit = {}): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
-  const seam = new URL(url).pathname.startsWith("/__test/");
-  const withClose = seam ? { ...init, headers: { ...(init.headers as Record<string, string> | undefined), connection: "close" } } : init;
+  const withClose = { ...init, headers: { ...(init.headers as Record<string, string> | undefined), connection: "close" } };
   try {
     return await fetch(url, withClose);
   } catch (e) {

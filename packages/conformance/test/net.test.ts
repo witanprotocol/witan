@@ -25,7 +25,7 @@ const flaky = async (): Promise<{ base: string; seen: () => number }> => {
 describe("harnessFetch", () => {
   it("repeats a read once when the socket was closed", async () => {
     const s = await flaky();
-    expect(await (await harnessFetch(`${s.base}/x`)).text()).toBe("GET keep-alive");
+    expect(await (await harnessFetch(`${s.base}/x`)).text()).toBe("GET close");
     expect(s.seen()).toBe(2);
   });
   it("never repeats a write", async () => {
@@ -33,9 +33,24 @@ describe("harnessFetch", () => {
     await expect(harnessFetch(`${s.base}/x`, { method: "POST", body: "{}" })).rejects.toThrow("fetch failed");
     expect(s.seen()).toBe(1);
   });
-  it("sends a seam call on a connection of its own", async () => {
-    const s = await flaky();
-    await expect(harnessFetch(`${s.base}/__test/x`, { method: "POST" })).rejects.toThrow();
-    expect(await (await harnessFetch(`${s.base}/__test/x`, { method: "POST" })).text()).toBe("POST close");
+  it("sends every request on a connection of its own", async () => {
+    const ports: number[] = [];
+    server = createServer((req, res) => {
+      ports.push(req.socket.remotePort ?? 0);
+      res.end(String(req.headers["connection"]));
+    });
+    await new Promise<void>((r) => server?.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+    // Without the header, undici would pool the first socket and the second request would ride it (a plain fetch does: same port twice).
+    await (await fetch(`${base}/x`)).text();
+    await new Promise((r) => setTimeout(r, 50));
+    await (await fetch(`${base}/x`)).text();
+    expect(ports[1], "control: two plain fetches share a socket").toBe(ports[0]);
+    ports.length = 0;
+    for (const [path, method] of [["/x", "GET"], ["/__test/x", "POST"], ["/x", "DELETE"]] as const) {
+      expect(await (await harnessFetch(`${base}${path}`, { method })).text()).toBe("close");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(new Set(ports).size, "three harness requests after an earlier GET, three sockets").toBe(3);
   });
 });
