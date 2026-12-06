@@ -7,7 +7,8 @@
 
 -- The people who may confirm the declassification of recorded scope `recorded` for this proposal: a steward of that scope who is also a member of every
 -- other recorded scope with a requirement of the same proposal (the content may carry any of them). Admins are the stewards of the org scope, and every
--- active person is a member of it. Void requirements do not count. It returns handles only.
+-- active person is a member of it. Void requirements do not count. A steward of the recorded scope qualifies only while a member of it (REQ-PRIN-016: a steward
+-- who has left the scope is not one for any purpose; final review S8). It returns handles only.
 create function witan_declass_qualifying(vid text, recorded text) returns setof text language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select p.person_handle
     from public.persons p
@@ -15,6 +16,13 @@ create function witan_declass_qualifying(vid text, recorded text) returns setof 
    where (
            exists (select 1 from public.scopes s where s.id = recorded and s.kind = 'org') and u.is_admin
            or exists (select 1 from public.scope_stewards st where st.scope_id = recorded and st.person_id = p.id)
+         )
+     and (
+           exists (select 1 from public.scopes s where s.id = recorded and s.kind = 'org')
+           or exists (
+                select 1 from public.scope_groups sg join public.group_members gm on gm.group_id = sg.group_id
+                 where sg.scope_id = recorded and gm.person_id = p.id
+              )
          )
      and not exists (
            select 1

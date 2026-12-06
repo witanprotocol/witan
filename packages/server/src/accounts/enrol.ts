@@ -123,11 +123,23 @@ export function preCheck(session: PageSession, record: PersonRecord | null, now:
   return age === null || age < 0 || age > FRESH_WINDOW_MS ? "not_fresh" : null;
 }
 
-/** A TOTP activation or removal makes the guard row's TOTP state fresh: not disabled, no last accepted step (Cass PI7). Lock order: after the record row. */
-async function resetTotpGuard(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<void> {
+/**
+ * A TOTP activation or removal makes the guard row's TOTP state fresh: not disabled, no pending cap (Cass PI7). An activation also starts the factor counter
+ * again, because the disable "ends when the holder binds a new TOTP factor" (REQ-SEC-075 item 2; S4), and records the step of the code that confirmed it as
+ * the last accepted one, so that the same code cannot sign in afterwards (REQ-SEC-073 item 2; S7). Lock order: after the record row.
+ */
+async function resetTotpGuard(tx: Pick<PoolClient, "query">, handle: PersonHandle, activated?: { step: number }): Promise<void> {
   // The guard table's policy admits a row change only where the transaction says it is the guard's business (the setting is local to this transaction).
   await tx.query("select set_config('witan.guard', '1', true)");
-  await tx.query("update account_guard set totp_disabled = false, totp_last_step = null where subject = $1", [handle]);
+  if (activated) {
+    await tx.query(
+      `update account_guard set totp_disabled = false, totp_last_step = $2, factor_failures = 0, factor_wait_until = null, factor_cap_pending_at = null
+        where subject = $1`,
+      [handle, activated.step],
+    );
+    return;
+  }
+  await tx.query("update account_guard set totp_disabled = false, totp_last_step = null, factor_cap_pending_at = null where subject = $1", [handle]);
 }
 
 /** Who is told of a binding: the holder, and every admin when the first binding is by an admin or a steward (REQ-SEC-076 item 5). */
@@ -186,7 +198,8 @@ export async function confirmTotp(d: EnrolDeps, session: PageSession, code: stri
     await requireGate(tx, session, record, now);
     const pending = record.pendingTotp;
     if (!pending) throw new Refused("no_pending");
-    if (matchTotp(pending.secret, code, now.getTime(), null) === null) throw new Refused("wrong_code");
+    const step = matchTotp(pending.secret, code, now.getTime(), null);
+    if (step === null) throw new Refused("wrong_code");
     const first = !hasFactors(record);
     const replaced = record.totp;
     const ref = newFactorRef();
@@ -197,7 +210,7 @@ export async function confirmTotp(d: EnrolDeps, session: PageSession, code: stri
     const set = first && session.kind === "full" ? newRecoverySet(handle) : null;
     if (set) record.recoveryHashes = set.hashes;
     // Lock order: the guard row after the record row, then the sessions, then the notices.
-    await resetTotpGuard(tx, handle);
+    await resetTotpGuard(tx, handle, { step });
     if (replaced) await d.sessions.revokeOtherSessions(handle, session.id, tx);
     await announceBinding(tx, handle, first, now);
     const actor = pageActor(session);
@@ -316,6 +329,8 @@ export async function removeFactor(d: EnrolDeps, session: PageSession, input: Re
     if (kind === "totp") await resetTotpGuard(tx, handle);
     if (needsPassword) {
       await tx.query("update users set password_hash = $2 where person_id = (select id from persons where person_handle = $1)", [handle, input.newPasswordHash]);
+      // A sign-in attempt that a password made correct before this change ends with it: its code page no longer belongs to the account's password.
+      await tx.query("update signin_attempts set used_at = $2 where person_handle = $1 and used_at is null", [handle, now]);
     }
     await d.sessions.revokeOtherSessions(handle, session.id, tx);
     if (kind === "passkey") await tx.query("delete from passkey_state where credential_ref = $1 and person_handle = $2", [input.factor, handle]);

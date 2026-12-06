@@ -28,7 +28,7 @@ import type { WrapState } from "./wrap-spec.js";
 export interface RejectDeps {
   keys: KeyService;
   ring: KeyringStore;
-  transition: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs">;
+  transition: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs" | "report">;
   directory: Directory;
   clock: Clock;
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
@@ -102,7 +102,21 @@ export async function systemRejectCascade(
 
 // ---- T4 by a steward of the target -------------------------------------------------------------------------------------------------------------
 
-export const rejectVersion = (deps: RejectDeps, input: RejectInput): Promise<RejectResult> => withAuditRetries(() => attemptReject(deps, input));
+/**
+ * Runs a reject again once after PostgreSQL ended it as the victim of a deadlock (40P01): two cascades, or a cascade and a proposal, locking rows in
+ * different orders. A reject is incident response (REQ-SEC-051), so it is not left to the person to click again. A second deadlock is the error it is:
+ * the page answers 503 and nothing changed (final review, Kai N3).
+ */
+export async function retryOnDeadlock<T>(attempt: () => Promise<T>): Promise<T> {
+  try {
+    return await attempt();
+  } catch (e) {
+    if ((e as { code?: string } | null)?.code !== "40P01") throw e;
+    return attempt();
+  }
+}
+
+export const rejectVersion = (deps: RejectDeps, input: RejectInput): Promise<RejectResult> => retryOnDeadlock(() => withAuditRetries(() => attemptReject(deps, input)));
 
 async function attemptReject(deps: RejectDeps, input: RejectInput): Promise<RejectResult> {
   const { session } = input;
@@ -155,7 +169,8 @@ async function attemptReject(deps: RejectDeps, input: RejectInput): Promise<Reje
 
 // ---- The rejection of a declassification by a source steward ------------------------------------------------------------------------------------
 
-export const rejectDeclassification = (deps: RejectDeps, input: RejectDeclassificationInput): Promise<RejectResult> => withAuditRetries(() => attemptRejectDeclassification(deps, input));
+export const rejectDeclassification = (deps: RejectDeps, input: RejectDeclassificationInput): Promise<RejectResult> =>
+  retryOnDeadlock(() => withAuditRetries(() => attemptRejectDeclassification(deps, input)));
 
 async function attemptRejectDeclassification(deps: RejectDeps, input: RejectDeclassificationInput): Promise<RejectResult> {
   const { session } = input;

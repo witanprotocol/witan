@@ -87,7 +87,8 @@ begin
   end if;
   update public.declassifications set state = 'rejected' where id = rid and state = 'required';
   update public.declassifications set state = 'void', confirmed_by = null, confirmed_at = null where proposal_version_id = vid and id <> rid and state in ('required', 'confirmed');
-  update public.proposals set state = 'rejected', decided_at = at, decided_by = person where version_id = vid and state = 'open';
+  -- The proposal's `decided_by` is read by the writer: a source steward's handle stays out of it (REQ-SEC-037, the writer sees only the return to private; S9).
+  update public.proposals set state = 'rejected', decided_at = at, decided_by = null where version_id = vid and state = 'open';
   return vid;
 end
 $$;
@@ -146,8 +147,10 @@ declare
   seen text[] := '{}';
   now_set text[];
 begin
+  -- A caller that got the order wrong, or a later savepoint (which gives the subtransaction its own xid), must fail closed: an empty plan would leave every
+  -- dependant pending with a source that is now private, which then counts as ready (final review, Cass N1, Kai N2).
   if not public.witan_changed_in_this_transaction(root) then
-    return;
+    raise exception 'system reject: the root did not change in this transaction' using errcode = '42501';
   end if;
   loop
     select coalesce(array_agg(c order by c), '{}') into now_set from public.witan_system_reject_closure(root) as c;
@@ -174,6 +177,10 @@ begin
   end if;
   if exists (select 1 from unnest(ids) as t(i) where i not in (select c from public.witan_system_reject_closure(root) as c)) then
     raise exception 'system reject: a version is not a dependant of the root' using errcode = '42501';
+  end if;
+  -- The whole closure or nothing: a caller cannot leave a dependant pending (final review, Kai N2).
+  if exists (select 1 from public.witan_system_reject_closure(root) as c where c <> all (ids)) then
+    raise exception 'system reject: the set does not hold every dependant of the root' using errcode = '42501';
   end if;
   update public.item_versions set status = 'private', target_scope_id = null, target_scope_kind = null where id = any (ids) and status = 'pending';
   get diagnostics moved = row_count;

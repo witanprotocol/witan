@@ -4,7 +4,8 @@ import type { PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { rlsSettingsOf } from "../../src/authz/context.js";
 import { openProposal } from "../../src/items/declass.js";
-import { rejectDeclassification, rejectVersion, type RejectDeps } from "../../src/items/reject.js";
+import { makeIntegrityReporter } from "../../src/items/integrity.js";
+import { rejectDeclassification, rejectVersion, retryOnDeadlock, type RejectDeps } from "../../src/items/reject.js";
 import type { Browser } from "../helpers/factors.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 
@@ -203,7 +204,7 @@ describe("reject, system reject and declassification reject", () => {
       const req = await requirement(id, fin());
       expect((await rejectRequirement(carol, req.id)).statusCode).toBe(303);
       expect(await a.stateOf(id)).toMatchObject({ status: "private", scope_id: priv.alice(), target_scope_id: null });
-      expect(await proposalOf(id)).toMatchObject({ state: "rejected", decided_by: a.e.w.carol });
+      expect(await proposalOf(id)).toMatchObject({ state: "rejected", decided_by: null });
       expect((await requirement(id, fin())).state).toBe("rejected");
       expect((await requirement(id, people())).state).toBe("void");
       expect(await events(id)).toEqual([]); // no history entry of any kind (REQ-WRT-040)
@@ -400,7 +401,89 @@ describe("reject, system reject and declassification reject", () => {
 
   // ---- Races (Cass PI6): 20 repetitions each ------------------------------------------------------------------------------------------------------
 
+  describe("a wrap that is missing or does not open, found in a transition (final review, Cass N3)", () => {
+    const alerts = async () => Number((await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'missing_data_key'")).rows[0]?.n);
+    it("raises the integrity alert with the data key ID and still fails closed: the reject of the root and of a dependant", async () => {
+      const p2 = await a.proposal({ writer: bob(), title: "P2 from bob" });
+      const z7 = await pendingOf(a.e.w.carol, priv.carol(), org(), "org", "Z7 from carol");
+      await a.e.source(z7, p2, "observed", fin());
+      const d = deps();
+      const reporting: RejectDeps = { ...d, transition: { ...d.transition, report: makeIntegrityReporter({ pool: pool(), ring: a.e.kr as never, clock: a.e.k.clock }) } };
+      const session = await sessionOf(a.e.w.carol);
+      const before = await alerts();
+      // The dependant's wrap is gone: the cascade cannot move it, the whole reject fails and nothing changed, and the loss is reported.
+      const dek = (await pool().query<{ dek_id: string }>("select dek_id from item_versions where id = $1", [z7])).rows[0]?.dek_id as string;
+      await a.e.kr.query("delete from item_data_keys where dek_id = $1", [dek]);
+      await expect(rejectVersion(reporting, { versionId: p2, proposalRef: await a.refOf(p2), session, orgId: a.e.w.orgId, privateScopeId: privOf(a.e.w.carol) })).rejects.toThrow();
+      expect(await alerts()).toBe(before + 1);
+      expect((await a.stateOf(p2)).status).toBe("pending");
+      expect((await a.stateOf(z7)).status).toBe("pending");
+    });
+  });
+
+  describe("a deadlock between cascades (final review, Kai N3)", () => {
+    const deadlock = () => Object.assign(new Error("deadlock detected"), { code: "40P01" });
+    it("is run again once, and a second one is the error it is", async () => {
+      let calls = 0;
+      expect(await retryOnDeadlock(async () => (++calls === 1 ? Promise.reject(deadlock()) : "done"))).toBe("done");
+      expect(calls).toBe(2);
+      calls = 0;
+      await expect(retryOnDeadlock(async () => Promise.reject(deadlock()).finally(() => calls++))).rejects.toMatchObject({ code: "40P01" });
+      expect(calls).toBe(2);
+      // Any other error is not retried.
+      calls = 0;
+      await expect(retryOnDeadlock(async () => Promise.reject(new Error("other")).finally(() => calls++))).rejects.toThrow("other");
+      expect(calls).toBe(1);
+    });
+  });
+
   describe("races", () => {
+    /** The proposal of `z7` as `brain_propose` makes it, up to its commit: the version pending, its proposal open, the sources locked (migration 0056). */
+    async function proposeUncommitted(z7: string) {
+      const x = await pool().connect();
+      await x.query("begin");
+      await x.query("update item_versions set status = 'pending', target_scope_id = $2, target_scope_kind = 'org' where id = $1", [z7, org()]);
+      await openProposal(x, { versionId: z7, writerHandle: a.e.w.carol, targetScopeId: org(), scopeIds: [], at: a.e.k.clock.now() });
+      await x.query("select set_config('witan.person', $1, true)", [a.e.w.carol]);
+      await x.query("select witan_lock_proposal_sources($1)", [z7]);
+      return { x };
+    }
+    const settleWithin = async (p: Promise<unknown>, ms: number): Promise<boolean> => Promise.race([p.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
+
+    it("a proposal of a dependant that is still uncommitted when its source is rejected is found by the cascade: the reject waits for it, then returns it to private (final review S5)", async () => {
+      const p2 = await a.proposal({ writer: bob(), title: "P2 from bob" });
+      // Z7 as the transition leaves it before its state commit: the item row still private, the data key already wrapped for `pending` (REQ-CRYPT-032).
+      const z7 = await a.e.put({ scope: priv.carol(), kind: "private", status: "pending", writer: a.e.w.carol, title: "Z7 from carol", content: "z7 content", target: { id: org(), kind: "org" } });
+      await pool().query("update item_versions set status = 'private', target_scope_id = null, target_scope_kind = null where id = $1", [z7]);
+      await a.e.source(z7, p2, "observed", fin());
+      const { x } = await proposeUncommitted(z7);
+      try {
+        const rejecting = reject(carol, p2);
+        // The reject cannot take its row while the proposal holds its source: it does not finish before the proposal commits.
+        expect(await settleWithin(rejecting, 700)).toBe(false);
+        await x.query("commit");
+        expect((await rejecting).statusCode).toBe(303);
+      } finally {
+        x.release();
+      }
+      expect((await a.stateOf(z7)).status).toBe("private");
+      expect(await proposalOf(z7)).toMatchObject({ state: "rejected", decided_by: null });
+      expect(await audited("version.system_reject", z7)).toHaveLength(1);
+    }, 60_000);
+
+    it("the function answers only for a version of the caller: a source or another person's version is refused, and nothing is locked", async () => {
+      const p2 = await a.proposal({ writer: bob(), title: "P2 from bob" });
+      const x = await pool().connect();
+      try {
+        await x.query("begin");
+        await x.query("select set_config('witan.person', $1, true)", [a.e.w.carol]);
+        await expect(x.query("select witan_lock_proposal_sources($1)", [p2])).rejects.toThrow(/not a version of the caller/);
+      } finally {
+        await x.query("rollback");
+        x.release();
+      }
+    });
+
     it("a declassification confirm racing the system reject of its proposal never confirms, and the proposal never reaches the org steward's queue (20 repetitions)", async () => {
       const hana = await a.browserFor(a.hana);
       expect((await hana.req("GET", "/account/factors")).body).toContain("csrf");
@@ -509,19 +592,41 @@ describe("reject, system reject and declassification reject", () => {
       expect((await a.stateOf(id)).status).toBe("private");
     });
 
-    it("the system reject functions answer only for a root this transaction moved: for any other version the plan is empty and an apply is refused", async () => {
+    it("the system reject functions answer only for a root this transaction moved: for any other version the plan raises and an apply is refused, and neither changes a thing (Cass N1, Kai N2)", async () => {
       const p2 = await a.proposal({ writer: bob(), title: "P2" });
       const z7 = await pendingOf(a.e.w.carol, priv.carol(), org(), "org", "Z7");
       await a.e.source(z7, p2, "observed", fin());
+      // Not an empty plan: a caller that got the order wrong fails, so the dependants cannot be left pending by a silent no-op.
       await statementsAs(settingsOf(a.e.w.alice, []), async (c) => {
-        expect((await c.query("select * from witan_system_reject_plan($1)", [p2])).rows).toEqual([]);
+        await expect(c.query("select * from witan_system_reject_plan($1)", [p2])).rejects.toThrow(/did not change in this transaction/);
+      });
+      await statementsAs(settingsOf(a.e.w.alice, []), async (c) => {
         await expect(c.query("select witan_system_reject_apply($1, $2, now())", [p2, [z7]])).rejects.toThrow();
       });
       await pool().query("update item_versions set status = 'private', target_scope_id = null, target_scope_kind = null where id = $1", [p2]);
       await statementsAs(settingsOf(a.e.w.alice, []), async (c) => {
-        expect((await c.query("select * from witan_system_reject_plan($1)", [p2])).rows).toEqual([]);
+        await expect(c.query("select * from witan_system_reject_plan($1)", [p2])).rejects.toThrow(/did not change in this transaction/);
       });
       expect((await a.stateOf(z7)).status).toBe("pending");
+    });
+
+    it("an apply that is given part of the closure is refused, so a dependant cannot be left pending (Kai N2)", async () => {
+      const p2 = await a.proposal({ writer: bob(), title: "P2" });
+      const z7 = await pendingOf(a.e.w.carol, priv.carol(), org(), "org", "Z7");
+      const y8 = await pendingOf(a.e.w.alice, priv.alice(), org(), "org", "Y8");
+      await a.e.source(z7, p2, "observed", fin());
+      await a.e.source(y8, p2, "observed", fin());
+      const x = await pool().connect();
+      try {
+        await x.query("begin");
+        await x.query("update item_versions set status = 'private', target_scope_id = null, target_scope_kind = null where id = $1", [p2]);
+        await expect(x.query("select witan_system_reject_apply($1, $2, now())", [p2, [z7]])).rejects.toThrow(/does not hold every dependant/);
+      } finally {
+        await x.query("rollback");
+        x.release();
+      }
+      expect((await a.stateOf(z7)).status).toBe("pending");
+      expect((await a.stateOf(y8)).status).toBe("pending");
     });
   });
 });

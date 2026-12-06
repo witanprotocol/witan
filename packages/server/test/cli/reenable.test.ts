@@ -29,8 +29,8 @@ describe("witan reenable (BP-26 Task 14)", () => {
   const pool = () => k.db.pool;
 
   /** An account, optionally with its password sign-in disabled and other counters in a state the command must not touch. */
-  async function account(over: { disabled?: boolean; admin?: boolean } = {}) {
-    const name = uniq("op");
+  async function account(over: { disabled?: boolean; admin?: boolean; name?: string } = {}) {
+    const name = over.name ?? uniq("op");
     const handle = `p_${randomUUID().replace(/-/g, "").slice(0, 26)}`;
     const person = await pool().query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [handle]);
     await pool().query("insert into users (person_id, username, password_hash, is_admin) values ($1, $2, 'h:unchanged', $3)", [person.rows[0]?.id, name, over.admin ?? false]);
@@ -90,6 +90,24 @@ describe("witan reenable (BP-26 Task 14)", () => {
     expect(notices.map((n) => n.person_handle).sort()).toEqual([...new Set([erin.handle, ...admins])].sort());
     expect(admins).toContain(admin.handle);
     expect(notices.every((n) => n.actor_role === "local_operator")).toBe(true);
+  });
+
+  // Final review S10 (Remy N1, Kai N1): the name is matched as the sign-in form matches it.
+  it("matches the name exactly as the sign-in does: case-insensitive, and neither trimmed nor Unicode-normalised", async () => {
+    const stem = uniq("Adm");
+    const composed = `Jos\u00e9-${stem}`;
+    const erin = await account({ disabled: true, name: composed });
+    // A trailing space or a decomposed form names no account at the sign-in, so it names none here, and nothing changes.
+    for (const typed of [`${composed} `, ` ${composed}`, `Jose\u0301-${stem}`]) {
+      const r = await run(["--user", typed]);
+      expect(r.code, JSON.stringify(typed)).toBe(EXIT.failed);
+      expect(r.err).toMatch(/no account has that name/);
+    }
+    expect((await guardRow(erin.handle)).pw_disabled).toBe(true);
+    // The same name in another case is the same account at the sign-in (the ASCII part), and so here.
+    const r = await run(["--user", composed.replace(stem, stem.toUpperCase())]);
+    expect(r.code).toBe(EXIT.ok);
+    expect((await guardRow(erin.handle)).pw_disabled).toBe(false);
   });
 
   it("the password signs in again, with every wait at the longest until the next success (TC-AUTH-030 j)", async () => {

@@ -29,7 +29,7 @@ export interface ToolDeps {
   /** An enforcement-point deny on a version the search had already filtered in: an invariant violation, raised for the operator (never to the caller). */
   alarm: (a: SearchAlarm) => void;
   /** The transition pool and bounds, for the tools that change a version's state (`brain_propose`; approve and reject later). Absent: those answer `unavailable`. */
-  transition?: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs">;
+  transition?: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs" | "report">;
   /**
    * The pool of the change check (`unchangedOf`): its own small pool, so a request that holds a connection of the main pool never waits for a second one
    * of it to ask whether its row moved (Cass R3-1). Absent: the main pool is used (tests that build no pool of their own).

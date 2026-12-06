@@ -198,7 +198,7 @@ export async function createServer(
   const changePool = createPool(runtime, { max: 2, connectionTimeoutMs: 1000, statementTimeoutMs: 2000 });
   const tools: ToolDeps = {
     changePool,
-    transition: { pool: transitionPool, bounds: cfg.transition, ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
+    transition: { pool: transitionPool, bounds: cfg.transition, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
     context: {
       pool,
       // Sign-in keeps the real directory; only the tools' request context reads through the test build's wrapper.
@@ -255,8 +255,8 @@ export async function createServer(
   const sweepTimer = setInterval(() => {
     void sweep();
     void guard.expire().catch((e: unknown) => extra.log?.(`guard expiry failed: ${failureClass(e)}`));
-    // A cap reservation whose disable never committed is tried again (Task 3R): the hourly tick of the account guard.
-    void guard.retryStaleCaps().catch((e: unknown) => extra.log?.(`password cap retry failed: ${failureClass(e)}`));
+    // A cap (password or factor) whose disable never committed is tried again (Task 3R, S2): the hourly tick of the account guard.
+    void guard.retryStaleCaps({ accounts, sessions }).catch((e: unknown) => extra.log?.(`cap retry failed: ${failureClass(e)}`));
     void sweepChallenges(pool, clock).catch((e: unknown) => extra.log?.(`challenge sweep failed: ${failureClass(e)}`));
   }, SWEEP_INTERVAL_MS);
   sweepTimer.unref();

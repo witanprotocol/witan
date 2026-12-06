@@ -3,6 +3,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { availableParallelism } from "node:os";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { PoolClient } from "pg";
 import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
 import { failureClass } from "../authz/context.js";
 import { clientAddress } from "../accounts/source.js";
@@ -135,6 +136,9 @@ export async function establishSession(reply: FastifyReply, session: PageSession
 export const MAX_USERNAME_LENGTH = 256;
 export const MAX_PASSWORD_LENGTH = 1024;
 
+/** A password-only session of an account whose password is shorter than 15 code points is the binding session of REQ-SEC-063: it ends after 10 minutes. */
+const BINDING_SESSION_MS = 10 * 60 * 1000;
+
 /** How many password checks run at once (Argon2 takes tens of megabytes each) and how many more wait; beyond that the page answers 429. */
 export function defaultHashGate(): Gate {
   // One source holds at most two places, running or waiting, so a single source cannot fill the gate (fix round 3, item 3). Behind a proxy that is not
@@ -174,6 +178,10 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   const hashGate = deps.hashGate ?? defaultHashGate();
 
   const clock = deps.clock ?? { now: () => new Date() };
+
+  /** True when, on this transaction, the account still has the password hash that was verified and is still active (S1). */
+  const credentialUnchanged = async (tx: PoolClient, account: AccountLookup): Promise<boolean> =>
+    directory.credentialUnchanged ? directory.credentialUnchanged(account.handle, account.passwordHash, tx) : true;
 
   /** Sets the session cookie and goes on: through the notice page first when this session has unread notices. */
   async function finish(reply: FastifyReply, session: PageSession & { cookie: string }, returnTo: string): Promise<FastifyReply> {
@@ -260,10 +268,9 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         }
         // A recovery code (16 Crockford characters, never a 6-digit code) goes the changeRecord way, never the `for share` path of a TOTP check (Cass R3).
         if (deps.recover && normaliseRecoveryCode(code) !== null) {
-          const rec = await recoverSignin(deps.recover, account.handle, code, { passwordLongEnough: longEnough });
+          const rec = await recoverSignin(deps.recover, account.handle, code, { passwordLongEnough: longEnough, credentialUnchanged: (tx) => credentialUnchanged(tx, account) });
           if (rec.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
           if (rec.kind !== "ok") return failed();
-          await throttle.guard.signinCompleted(subject);
           return recoveredPage(reply, rec);
         }
         // The code came with the password: it is checked only now, after the password was right, and counts only on the factor counter.
@@ -271,12 +278,33 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
           accounts,
           sessions,
           // A held factor (bound after a recovery, REQ-SEC-077 item 4) signs in but leaves the freshness window closed.
-          onSuccess: (tx, v) => sessions.createPageSession(account.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", factorUnheld: !v.factorHeld, passwordLongEnough: longEnough }, tx),
+          onSuccess: async (tx, v) => {
+            // The hash and the status are checked again on the transaction that holds the person row (S1).
+            if (!(await credentialUnchanged(tx, account))) return null;
+            return sessions.createPageSession(account.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", factorUnheld: !v.factorHeld, passwordLongEnough: longEnough }, tx);
+          },
         });
         if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
         if (out.kind !== "ok") return failed();
         await throttle.guard.signinCompleted(subject);
         return finish(reply, out.value, returnTo);
+      }
+      if (accounts) {
+        // The session of a password alone is made under the person lock that a factor removal and a password change take (S1): the hash and the status are
+        // checked again, and the factor state is read, on that transaction, so a sign-in that verified a hash read before a change never gets a session.
+        // A password shorter than 15 code points opens only a binding session, which ends after 10 minutes (REQ-SEC-063).
+        const made = await accounts.withPersonShare(account.handle, async (tx) => {
+          if (!(await credentialUnchanged(tx, account))) return "changed" as const;
+          const again = await accounts.openRecord(account.handle, { tx, lock: "share" });
+          if (again.kind === "unavailable" || again.kind === "unreadable") return "unavailable" as const;
+          if (again.kind === "ok" && hasFactors(again.record)) return "changed" as const;
+          return sessions.createPageSession(account.handle, { passwordLongEnough: longEnough, ...(longEnough ? {} : { expiresAt: new Date(clock.now().getTime() + BINDING_SESSION_MS) }) }, tx);
+        });
+        if (made === "unavailable") return sendHtml(reply, 503, unavailablePage());
+        if (made === "changed") return failed();
+        await throttle.guard.signinCompleted(subject);
+        const prompt = deps.isPrivileged && (await deps.isPrivileged(account.handle));
+        return finish(reply, made, prompt ? `/account/factors?prompt=1&return_to=${encodeURIComponent(returnTo)}` : returnTo);
       }
       await throttle.guard.signinCompleted(subject);
       handle = account.handle;
@@ -314,7 +342,6 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       const rec = await recoverSignin(deps.recover, attempt.handle, code, { attemptId: attempt.id, passwordLongEnough: attempt.passwordLongEnough });
       if (rec.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
       if (rec.kind !== "ok") return failedStep(attempt.returnTo);
-      await throttle.guard.signinCompleted(throttle.guard.subjectFor("", attempt.handle));
       reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
       return recoveredPage(reply, rec);
     }
