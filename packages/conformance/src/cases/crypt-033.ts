@@ -107,6 +107,7 @@ export function crypt033Cases(w: World): void {
         expect(await acc.signedIn((await acc.signIn("frank")).browser), `${label}: control: frank signs in with his TOTP code`).toBe(true);
         const signed = await acc.signIn("carol");
         expect(await acc.signedIn(signed.browser), `${label}: carol's sign-in with her own code fails`).toBe(false);
+        await D.expectLikeWrongPassword(label, "carol");
         expect(stepUpAccepted(await acc.stepUpTotp(session, "carol")), `${label}: her step-up in the earlier page session fails`).toBe(false);
         await noFirstFactorOffer(session, label);
         await noFirstFactorOffer(signed.browser, label, signed.page);
@@ -118,6 +119,7 @@ export function crypt033Cases(w: World): void {
         await restoreRow(carol, carolRow);
         await started();
       }
+      expect(stepUpAccepted(await acc.stepUpTotp(session, "carol")), `${label}: control: with her row put back, the page session made before the stop steps up as before`).toBe(true);
       await control(label);
     };
 
@@ -247,7 +249,7 @@ export function crypt033Cases(w: World): void {
     /**
      * What every run of (e) to (g) and (j) expects of a record that fails to open (REQ-CRYPT-111 item 5, REQ-CRYPT-128 item 4): the sign-in with the password and the
      * code, and with the password and the passkey, gets the response for a wrong password; the page session made before the stop does not step up; no page offers the
-     * binding of a first factor. `alsoUnknown`: the response also equals the response for an unknown account name (run (f)).
+     * binding of a first factor. The response also equals the response for an unknown account name (TC-AUTH-030 (e); Cass B1).
      */
     const expectFailsClosed = async (label: string, session: Browser, o: { alsoUnknown?: boolean; passkey?: boolean } = {}): Promise<void> => {
       await D.expectLikeWrongPassword(label, "carol", o.alsoUnknown === true ? { alsoUnknown: true } : {});
@@ -282,6 +284,7 @@ export function crypt033Cases(w: World): void {
             await D.putBack(carol, current);
             await D.started();
           }
+          expect(stepUpAccepted(await acc.stepUpTotp(session, "carol")), "(e) control: with the current row back, the same page session steps up as before").toBe(true);
           await control("(e)");
         } finally {
           for (const c of copies) await D.dropCopy(c);
@@ -310,6 +313,7 @@ export function crypt033Cases(w: World): void {
         await D.started();
         await D.dropCopy(copy);
       }
+      expect((await a.codeIssued(session.jar.header(), w.client("claude"))).issued, "(f) control: with the row back, the same page session gets an authorization code again").toBe(true);
       await control("(f)");
     });
 
@@ -321,8 +325,8 @@ export function crypt033Cases(w: World): void {
         const before = await D.copyRow(carol);
         const copies = [before];
         try {
-          const floorBefore = await D.floorOf(carol);
           const removal = await removePasskeyRequest("carol");
+          const floorBefore = await D.floorOf(carol);
           await a.faultTransition({ step: "after_commit_before_floor", mode: "exit" });
           const res = await removal.send();
           expect(res === undefined || res.status >= 500, "the server stopped at the fault point: the removal's answer is a connection failure or an error").toBe(true);
@@ -331,7 +335,9 @@ export function crypt033Cases(w: World): void {
           w.forget();
           expect(await D.generationOf(carol), "the removal committed: the record is one generation above the copy").toBeGreaterThan(Number((await a.sql("item", `select generation from ${before}`)).trim()));
           expect(await D.floorOf(carol), "and the floor was not raised").toBe(floorBefore);
+          const generationBefore = await D.generationOf(carol);
           expect(await acc.signedIn((await acc.signIn("carol")).browser), "carol signs in once: the record opens above its floor").toBe(true);
+          expect(await D.generationOf(carol), "the sign-in wrote no record, so the floor's catch-up is the server's own (REQ-CRYPT-128 item 6)").toBe(generationBefore);
           expect(await D.floorOf(carol), "and the floor has caught up").toBe(await D.generationOf(carol));
           const session = await D.fresh("carol");
           await D.stopped();
@@ -349,6 +355,7 @@ export function crypt033Cases(w: World): void {
             await D.putBack(carol, current);
             await D.started();
           }
+          expect(stepUpAccepted(await acc.stepUpTotp(session, "carol")), "(g) control: with the current row back, the same page session steps up as before").toBe(true);
           await control("(g)");
         } finally {
           for (const c of copies) await D.dropCopy(c);
@@ -363,7 +370,10 @@ export function crypt033Cases(w: World): void {
       const entry = await D.entryOf(carol);
       expect(entry, "control: carol has one lookup entry").toMatch(/^[0-9a-f]{64}$/);
       const entriesBefore = await D.entryCount();
+      // The entry is changed with the server stopped, so no cached entry can hide the check of the name inside the record.
+      await D.stopped();
       await D.pointEntry(entry, frank);
+      await D.started();
       try {
         const asCarol = await acc.signIn("carol", { password: D.pwOf("frank"), factor: "none" });
         expect(await acc.signedIn(asCarol.browser), "(h) frank's password under carol's name signs no one in").toBe(false);
@@ -372,7 +382,9 @@ export function crypt033Cases(w: World): void {
         expect(await acc.signedIn((await acc.signIn("frank")).browser), "(h) frank still signs in as frank").toBe(true);
         expect(await D.entryCount(), "(h) nothing was added to the keyring").toBe(entriesBefore);
       } finally {
+        await D.stopped();
         await D.pointEntry(entry, carol);
+        await D.started();
       }
       await control("(h)");
     });
@@ -389,13 +401,18 @@ export function crypt033Cases(w: World): void {
         `update record_floors set floor = ${floor - 1} where person_handle = '${carol}'`,
         `delete from record_floors where person_handle = '${carol}'`,
         `insert into record_floors (person_handle, floor) values ('${carol}', 0) on conflict (person_handle) do update set floor = 0`,
-        `insert into record_floors (person_handle, floor) values ('hndl_tc033i_${uniq("x")}', 0)`,
         `delete from sealed_directory_marker`,
         `insert into sealed_directory_marker default values`,
       ];
+      // Control: the serving login reaches the keyring and holds EXECUTE on the raise function, so a refusal below is a refusal of rights and not of the connection.
+      const raised = await a.sqlAsServing(`select witan_record_floor_raise('${carol}', ${floor})`, "keyring");
+      expect(raised.ok, `(i) control: the serving login calls the raise function (${raised.output.trim().slice(0, 160)})`).toBe(true);
       for (const text of attempts) {
         const r = await a.sqlAsServing(text, "keyring");
-        expect(r.ok, `(i) refused: ${text} (${r.output.trim().slice(0, 160)})`).toBe(false);
+        const refusedByRights = !r.ok && /permission denied|row-level security|must be owner/i.test(r.output);
+        const noRows = r.ok && /\b(UPDATE|DELETE) 0\b/.test(r.output);
+        expect(refusedByRights || noRows, `(i) refused for want of rights (or no row under row security): ${text} (${r.output.trim().slice(0, 160)})`).toBe(true);
+        expect(await D.floorOf(carol), `(i) the floor is unchanged after: ${text}`).toBe(floor);
       }
       await a.sqlAsServing(`select witan_record_floor_raise('${carol}', 0)`, "keyring");
       expect(await D.floorOf(carol), "(i) the floor is unchanged (the definer function never lowers)").toBe(floor);
@@ -432,6 +449,7 @@ export function crypt033Cases(w: World): void {
         try {
           await D.expectLikeWrongPassword("(j) P1", user, { password: p1 });
           await D.expectLikeWrongPassword("(j) P0", user, { password: p0 });
+          expect((await since(m)).filter((r) => r.action === "account.password_change" && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject")), "(j) the export still holds the password change record after the rollback").toHaveLength(1);
         } finally {
           await D.stopped();
           await D.putBack(handle, current);

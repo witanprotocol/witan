@@ -79,14 +79,15 @@ export function dirSupport(w: World) {
   };
   /**
    * The account's correct password (and, where it has one, its code) answers as a wrong password does: no code is asked for, no page session, and the response equals the
-   * response to a wrong password for the same account. Where `alsoUnknown` the response also equals the response to an unknown account name.
+   * response to a wrong password for the same account, and the response to an unknown account name (TC-AUTH-030 (e) makes the two equal, so a server that answers "unavailable"
+   * for a record that fails to open cannot match both through the broken account alone). `alsoUnknown: false` skips the second comparison.
    */
   const expectLikeWrongPassword = async (label: string, user: string, o: { alsoUnknown?: boolean; password?: string } = {}): Promise<void> => {
     const attempt = await acc.signIn(user, { ...(o.password === undefined ? {} : { password: o.password }) });
     expect(attempt.askedForCode, `${label}: no code is asked for`).toBe(false);
     expect(await acc.signedIn(attempt.browser), `${label}: no page session`).toBe(false);
     expectSameResponse(attempt.page, await wrongPassword(user), `${label}: the response equals the response for a wrong password`);
-    if (o.alsoUnknown === true) expectSameResponse(attempt.page, await unknownName(user), `${label}: and the response for an unknown account name`);
+    if (o.alsoUnknown !== false) expectSameResponse(attempt.page, await unknownName(user), `${label}: and the response for an unknown account name`);
   };
 
   // ---- scratch accounts ----------------------------------------------------------------------------------------------------------------------
