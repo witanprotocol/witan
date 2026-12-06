@@ -34,7 +34,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
   const acc = a.accounts;
   const { since } = auditReader(a);
   const base = new URL(process.env["WITAN_CONFORMANCE_URL_D9"] ?? "http://localhost:3170");
-  const seed: { handles: Record<string, string>; rows: Record<string, string>; accounts: number; groups: number; mapping: string; members: string } = { handles: {}, rows: {}, accounts: 0, groups: 0, mapping: "", members: "" };
+  const seed: { handles: Record<string, string>; rows: Record<string, string>; accounts: number; groups: number; mapping: string; members: string; guard: string } = { handles: {}, rows: {}, accounts: 0, groups: 0, mapping: "", members: "", guard: "" };
   let generations: string | undefined;
 
   const count = async (db: "item" | "keyring", q: string): Promise<number> => Number((await a.sql(db, q)).trim());
@@ -116,6 +116,8 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       for (const n of [...FIXTURE_NAMES, LONG_NAME]) seed.handles[n] = (await a.sql("item", `select p.person_handle from users u join persons p on p.id = u.person_id where u.username = ${lit(n)}`)).trim(); // the earlier release has no handle route: its layout holds the name in the clear
       // The spec copies every person record row at the Setup; each is kept as an insert statement.
       for (const n of Object.keys(seed.handles)) seed.rows[n] = await insertOf(seed.handles[n] as string);
+      const guardRows = (): Promise<string> => a.sql("item", "select subject, kind, pw_failures, pw_disabled, pw_cap_reservation is not null as cap from account_guard where pw_failures > 0 or pw_disabled").then((t) => t.trim().replace(/\n/g, " ; "));
+      seed.guard = `hana's handle before the upgrade ${seed.handles["hana"]}; guard rows of the earlier release after her L failures: ${await guardRows()}`;
       seed.accounts = await count("item", "select count(*) from users");
       seed.groups = await count("item", "select count(*) from groups");
       seed.mapping = await mapping();
@@ -178,7 +180,10 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       noLeak("(a)", `${logs.server}\n${logs.database}`);
       await a.snapshot("upgraded");
       // Last, so the snapshot the later cases start from exists even where this fails.
-      expect(await acc.signedIn((await acc.signIn("hana", { factor: "none" })).browser), "the account whose password sign-in the cap disabled still cannot").toBe(false);
+      const hanaIn = await acc.signIn("hana", { factor: "none" });
+      const guardAfter = (await a.sql("item", "select subject, kind, pw_failures, pw_disabled, pw_cap_reservation is not null as cap from account_guard where pw_failures > 0 or pw_disabled")).trim().replace(/\n/g, " ; ");
+      const hanaHandle = (await a.sql("item", "select person_handle from persons where person_handle = '" + String(seed.handles["hana"]) + "'")).trim();
+      expect(await acc.signedIn(hanaIn.browser), `the account whose password sign-in the cap disabled still cannot (${seed.guard}; after the upgrade: ${guardAfter}; her person row after: ${hanaHandle || "none"}; page ${hanaIn.page.status}; ${await a.guardState(seed.handles["hana"])})`).toBe(false);
     });
     notBuilt("TC-CRYPT-035 (a) alert", "no integrity alert is expected in (a); the clause that the alert is content-free applies to (e) and (i), whose alerts are read on the admin page (slice 3)");
 
