@@ -67,6 +67,7 @@ async function main(): Promise<void> {
     wrapEmbedder: wrapEmbedder(faults),
     wrapProvider: wrapProvider(faults),
     ...(upgradeFaults.afterAccount ? { upgradeFault: upgradeFaults.afterAccount } : {}),
+    ...(upgradeFaults.afterCutover ? { upgradeAfterCutover: upgradeFaults.afterCutover } : {}),
     wrapHealth: wrapHealth(faults),
     log: operationalLog,
     notice: "Test build: this server has test-only routes and is not for production use.",

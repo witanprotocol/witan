@@ -48,7 +48,7 @@ describe("the upgrade of an earlier release's directory: gate and seal phase", (
   it("seals every account and group, keeps the plaintext, and carries one action ID on every key log entry (TC-CRYPT-035 a)", async () => {
     l = await startLegacy2b({ accounts: base, groups: [{ name: "Finance", members: ["ana"] }, { name: "Mgmt", members: ["ana", "off"] }] });
     const keys = await prepare(l);
-    const res = await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys });
+    const res = await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys, sealOnly: true });
     expect(res.sealed).toMatchObject({ accounts: 5, groups: 2 });
     const { ring, store: s } = await store(l, keys);
     for (const a of base) {
@@ -73,9 +73,9 @@ describe("the upgrade of an earlier release's directory: gate and seal phase", (
     expect([...names.values()].sort()).toEqual(["Finance", "Mgmt"]);
     expect((await l.owner.query("select count(*)::int as n from users where username <> ''")).rows[0].n).toBe(5);
     // One action ID, in the progress row and on every key log entry the upgrade wrote.
-    const row = (await l.owner.query("select action_id::text as id, step, accounts, groups from directory_upgrade")).rows[0];
+    const row = (await l.owner.query("select action_id as id, step, accounts, groups from directory_upgrade")).rows[0];
     expect(row).toMatchObject({ step: "sealed", accounts: 5, groups: 2 });
-    const entries = (await l.ringPool.query("select action_id::text as id from key_log where trigger = 'upgrade'")).rows;
+    const entries = (await l.ringPool.query("select action_id as id from key_log where trigger = 'upgrade'")).rows;
     expect(entries.length).toBeGreaterThan(0);
     expect(new Set(entries.map((e) => e.id))).toEqual(new Set([row.id]));
     expect(logs.join("\n")).not.toMatch(/ana|Finance|Mgmt|h:/);
@@ -96,11 +96,11 @@ describe("the upgrade of an earlier release's directory: gate and seal phase", (
         },
       }),
     ).rejects.toThrow("stop");
-    const first = (await l.owner.query("select action_id::text as id, accounts from directory_upgrade")).rows[0];
+    const first = (await l.owner.query("select action_id as id, accounts from directory_upgrade")).rows[0];
     expect(first.accounts).toBe(2);
     const gens = async () => (await l!.owner.query("select person_handle, generation from account_records order by person_handle")).rows.map((r) => `${r.person_handle}:${r.generation}`);
-    await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys });
-    const second = (await l.owner.query("select action_id::text as id, step, accounts from directory_upgrade")).rows[0];
+    await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys, sealOnly: true });
+    const second = (await l.owner.query("select action_id as id, step, accounts from directory_upgrade")).rows[0];
     expect(second).toMatchObject({ id: first.id, step: "sealed", accounts: 5 });
     // Every record is at generation 4 (one seal on top of the earlier release's 3): no account was sealed twice at different generations.
     const done = await gens();
@@ -108,10 +108,10 @@ describe("the upgrade of an earlier release's directory: gate and seal phase", (
     const empty = l.handles.get("norecord") as string;
     expect(new Set(done.filter((g) => !g.startsWith(`${empty}:`)).map((g) => g.split(":")[1]))).toEqual(new Set(["4"]));
     expect(done).toContain(`${empty}:1`);
-    const ids = (await l.ringPool.query("select distinct action_id::text as id from key_log where trigger = 'upgrade'")).rows;
+    const ids = (await l.ringPool.query("select distinct action_id as id from key_log where trigger = 'upgrade'")).rows;
     expect(ids).toEqual([{ id: first.id }]);
     // Run it a third time: nothing changes.
-    await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys });
+    await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys, sealOnly: true });
     expect(await gens()).toEqual(done);
   });
 
@@ -169,10 +169,10 @@ describe("the upgrade of an earlier release's directory: gate and seal phase", (
   it("a record that is already format 2 with another name is never changed: the phase stops with a refusal", async () => {
     l = await startLegacy2b({ accounts: base });
     const keys = await prepare(l);
-    await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys });
+    await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys, sealOnly: true });
     // Another name in the plaintext now: the sealed record disagrees.
     await l.owner.query("update users set username = 'changed' where person_id = (select id from persons where person_handle = $1)", [l.handles.get("ana")]);
-    const err = await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys }).catch((e: unknown) => e);
+    const err = await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys, sealOnly: true }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UpgradeRefusal);
     expect((err as Error).message).toContain(l.handles.get("ana") as string);
     expect((err as Error).message).not.toContain("changed");

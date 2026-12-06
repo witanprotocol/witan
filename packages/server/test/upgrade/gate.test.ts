@@ -43,15 +43,17 @@ describe("the directory gate", () => {
     expect((await l.owner.query("select to_regclass('public.directory_upgrade') as t")).rows[0].t).toBeNull();
   });
 
-  it("a fresh store (no plaintext columns, no keys) passes both entry points and writes nothing", async () => {
+  it("a store with an org key, no marker and no plaintext column reaches the marker without sealing anything (REQ-CRYPT-129 item 1)", async () => {
     l = await startLegacy2b({ accounts: [] });
-    await runMigrations(l.cfg);
-    // The 2c migrations drop the columns of an empty store: nothing to upgrade.
+    await runMigrations(l.cfg); // the migrations drop the columns of an empty store
     const keys = await unlockKeys(l.cfg, l.clock, { log });
-    const before = await l.dump();
+    const steps: string[] = [];
     await checkBeforeMigrations({ cfg: l.cfg, clock: l.clock, log, unlock: async () => keys });
-    const res = await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys });
+    const res = await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys, onStep: (s) => steps.push(s) });
     expect(res.sealed).toBeUndefined();
-    expect(await l.dump()).toBe(before);
+    expect(steps).toEqual(["rewrite", "marker"]);
+    expect((await l.ringPool.query("select exists (select 1 from sealed_directory_marker) as p")).rows[0].p).toBe(true);
+    expect((await l.owner.query("select count(*)::int as n from audit_records where action = 'deployment.upgrade'")).rows[0].n).toBe(0);
+    expect((await l.owner.query("select count(*)::int as n from directory_upgrade")).rows[0].n).toBe(0);
   });
 });

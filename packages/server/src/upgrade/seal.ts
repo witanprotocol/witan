@@ -7,8 +7,8 @@
 // Every write is made as the owner role, through the same code that seals every other record (`AccountRecordStore.upgradeRecord`, `sealGroupName`). The
 // keyring is written before the item store, and never while an item-store row lock is held. No log line, message or progress row carries a name, hash or
 // group name; the person handle may appear.
-import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
+import { newActionId } from "../audit/action-id.js";
 import { keyForm } from "../accounts/name.js";
 import { RECORD_FORMAT, type PersonRecord, type PersonRecordV1 } from "../accounts/record.js";
 import type { AccountRecordStore } from "../accounts/store.js";
@@ -64,7 +64,7 @@ function toV2(legacy: Legacy, v1: PersonRecordV1 | null): PersonRecord {
 async function actionIdOf(d: SealDeps): Promise<string> {
   const made = await d.owner.query<{ action_id: string }>(
     "insert into directory_upgrade (action_id, step, started_at) values ($1, 'sealing', $2) on conflict (singleton) do nothing returning action_id",
-    [randomUUID(), d.clock.now()],
+    [newActionId(), d.clock.now()],
   );
   if (made.rows[0]) return made.rows[0].action_id;
   const { rows } = await d.owner.query<{ action_id: string }>("select action_id from directory_upgrade");

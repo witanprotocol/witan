@@ -19,6 +19,10 @@ import { makeIntegrityReporter } from "../items/integrity.js";
 import { createKeyringOwner } from "../keyring/store.js";
 import { planUpgrade, UPGRADE_LOCK, UpgradeRefusal } from "./plan.js";
 import { precheckUpgrade } from "./precheck.js";
+import { openSetupAudit } from "../audit/setup.js";
+import { ownerAuditKeys } from "../crypto/key-service.js";
+import { runCutover } from "./cutover.js";
+import { rewriteRightsMissing, rewriteStorage } from "./physical.js";
 import { runSealPhase, type SealResult } from "./seal.js";
 
 /** The marker of a keyring that has not run the migration that creates the marker table yet: absent. */
@@ -48,6 +52,11 @@ export async function checkBeforeMigrations(d: PreCheckDeps): Promise<void> {
     const ring = await createKeyringOwner(d.cfg);
     try {
       if (await markerPresent(ring)) return;
+      // The rights the storage rewrite needs, before anything is written (Cass B2): a refusal names the missing right.
+      const missing = await rewriteRightsMissing(owner);
+      if (missing !== null) {
+        throw new UpgradeRefusal("rewrite_rights", `witan: cannot start. The owner role of the database lacks ${missing}. Nothing was changed. Grant it, or run the server with a database owner role that has it.`);
+      }
       const keys = await d.unlock();
       try {
         if (!keys.serving()) return;
@@ -70,6 +79,15 @@ export interface GateDeps {
   keys: KeyService;
   /** Test build only: stops the seal phase after k accounts (see `src/test-seam/faults.ts`). */
   afterAccount?: (sealedInThisRun: number) => void | Promise<void>;
+  /** Test build only: runs after the cutover commits and before the storage rewrite (a stop here resumes at the rewrite). */
+  afterCutover?: () => void | Promise<void>;
+  /** Test hooks of the cutover and the rewrite (see `cutover.ts` and `physical.ts`). Absent in the release entry point. */
+  cutoverBeforeAppend?: () => void | Promise<void>;
+  rewriteRun?: (sql: string) => Promise<void>;
+  /** Test hook: stop after the seal phase, with the plaintext still in place (the state a stopped upgrade leaves). Absent in the release entry point. */
+  sealOnly?: boolean;
+  /** Test hook: called with the name of each step in order (`cutover`, `rewrite`, `marker`). */
+  onStep?: (step: "cutover" | "rewrite" | "marker") => void;
 }
 
 export interface GateResult {
@@ -86,13 +104,37 @@ export async function directoryGate(d: GateDeps): Promise<GateResult> {
     if (!(await lock.query<{ ok: boolean }>("select pg_try_advisory_lock($1) as ok", [UPGRADE_LOCK])).rows[0]?.ok) {
       throw new UpgradeRefusal("upgrade_running", "witan: cannot start. Another start is upgrading the account directory right now. Wait for it to finish, then start again.");
     }
-    if (await markerPresent(ring)) return { kind: "serve" };
     const plan = await planUpgrade(owner);
-    if (!plan.plaintext || !d.keys.serving()) return { kind: "serve" };
     const report = makeIntegrityReporter({ pool: owner, ring, clock: d.clock });
-    const store = new AccountRecordStore({ pool: owner, keys: d.keys, ring, clock: d.clock, report, log: d.log });
-    const sealed = await runSealPhase({ owner, ring, keys: d.keys, store, clock: d.clock, log: d.log, report, ...(d.afterAccount ? { afterAccount: d.afterAccount } : {}) });
-    return { kind: "serve", sealed };
+    if (await markerPresent(ring)) {
+      // REQ-CRYPT-129 item 9: with the marker the sealed directory is authoritative; a plaintext column found again (restored, or put back with storage
+      // access) is ignored, one content-free alert is raised and the server serves.
+      if (plan.plaintext) await report("bad_person_record", "directory-plaintext").catch(() => undefined);
+      return { kind: "serve" };
+    }
+    if (!d.keys.serving()) return { kind: "serve" };
+    let sealed: SealResult | undefined;
+    if (plan.plaintext) {
+      const store = new AccountRecordStore({ pool: owner, keys: d.keys, ring, clock: d.clock, report, log: d.log });
+      sealed = await runSealPhase({ owner, ring, keys: d.keys, store, clock: d.clock, log: d.log, report, ...(d.afterAccount ? { afterAccount: d.afterAccount } : {}) });
+      if (d.sealOnly) return { kind: "serve", sealed };
+      const auditKeys = await ownerAuditKeys(d.cfg, d.clock, { log: d.log });
+      if (!auditKeys) throw new UpgradeRefusal("audit_keys", "witan: cannot start. The keyring holds no audit key for this brain, so the upgrade cannot be recorded. Nothing was removed.");
+      const opened = openSetupAudit({ cfg: d.cfg, clock: d.clock, log: d.log, pool: owner }, auditKeys);
+      try {
+        d.onStep?.("cutover");
+        await runCutover({ owner, keys: d.keys, store, audit: opened.audit, actionId: sealed.actionId, log: d.log, ...(d.cutoverBeforeAppend ? { beforeAppend: d.cutoverBeforeAppend } : {}) });
+      } finally {
+        await opened.close();
+      }
+      await d.afterCutover?.();
+    }
+    // The cutover is committed (now, or by an earlier start that stopped here): the storage rewrite, then the marker. Each is safe to repeat.
+    d.onStep?.("rewrite");
+    await rewriteStorage({ owner, ...(d.rewriteRun ? { run: d.rewriteRun } : {}) });
+    d.onStep?.("marker");
+    await ring.writeMarker();
+    return { kind: "serve", ...(sealed ? { sealed } : {}) };
   } finally {
     await lock.query("select pg_advisory_unlock($1)", [UPGRADE_LOCK]).catch(() => undefined);
     lock.release();

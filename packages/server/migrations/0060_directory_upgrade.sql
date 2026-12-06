@@ -7,7 +7,7 @@
 -- The serving role has no privilege on this table (no grant): only the owner role, which the upgrade runs as, can read or write it.
 create table directory_upgrade (
   singleton boolean primary key default true check (singleton),
-  action_id uuid not null,
+  action_id text not null,
   step text not null check (step in ('sealing', 'sealed', 'cut_over')),
   started_at timestamptz not null,
   accounts int not null default 0,

@@ -90,6 +90,8 @@ export async function createServer(
     wrapProvider?: (p: KeyProvider) => KeyProvider;
     /** Test build only: called after each account the one-time directory upgrade seals; it may throw to stop the start (see `src/test-seam/faults.ts`). */
     upgradeFault?: (sealedInThisRun: number) => void | Promise<void>;
+    /** Test build only: called after the upgrade's cutover commits and before its storage rewrite (see `src/test-seam/faults.ts`). */
+    upgradeAfterCutover?: () => void | Promise<void>;
     wrapHealth?: <H extends { projection?: () => boolean | Promise<boolean> }>(h: H) => H;
     /** The sign-in page's line saying this is a test build. */
     notice?: string;
@@ -141,7 +143,7 @@ export async function createServer(
     ...(extra.wrapProvider ? { provider: extra.wrapProvider(new LocalKeyProvider(cfg.kekFile, (m) => (extra.log ?? (() => undefined))(m))) } : {}),
   });
   // The sealed directory (REQ-CRYPT-129): an earlier release's accounts and group names are sealed here, before the first request is served.
-  await directoryGate({ cfg, clock, log: extra.log ?? (() => undefined), keys, ...(extra.upgradeFault ? { afterAccount: extra.upgradeFault } : {}) });
+  await directoryGate({ cfg, clock, log: extra.log ?? (() => undefined), keys, ...(extra.upgradeFault ? { afterAccount: extra.upgradeFault } : {}), ...(extra.upgradeAfterCutover ? { afterCutover: extra.upgradeAfterCutover } : {}) });
   const pool = createPool(runtime);
   const sessions = createSessions(pool, clock);
   // The signing key is created or loaded as soon as the keys are unlocked: now, or at pickup once setup has run (Task 1 pickup).
