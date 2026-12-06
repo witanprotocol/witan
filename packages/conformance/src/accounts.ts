@@ -43,8 +43,6 @@ export interface Enrolled {
 
 /** Recovery codes: 10 distinct codes of 16 Crockford base32 characters (REQ-SEC-077; TC-AUTH-043 (a)). */
 /** A recovery code as the page shows it: 16 Crockford base32 characters in four groups of four (REQ-SEC-077 item 2). */
-/** Longer than the longest wait of the test build's schedule (8 s). */
-const WAIT_OUT_SECONDS = 12;
 export const RECOVERY_CODE = /\b[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}\b/g;
 export const recoveryCodesIn = (text: string): string[] => [...new Set(text.toUpperCase().match(RECOVERY_CODE) ?? [])];
 

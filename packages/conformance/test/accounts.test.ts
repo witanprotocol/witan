@@ -11,7 +11,8 @@ import { base32Encode, stepOf, totpAt } from "../src/totp.js";
 let server: Server | undefined;
 afterEach(() => new Promise<void>((r) => (server ? server.close(() => r()) : r())));
 const SECRET = Buffer.from("12345678901234567890");
-const CODES = Array.from({ length: 10 }, (_, i) => `${String(i)}ABCDEFGH${"J".repeat(7)}`);
+/** The page shows a code in four groups of four (REQ-SEC-077 item 2). */
+const CODES = Array.from({ length: 10 }, (_, i) => `${String(i)}ABC-DEFG-HJJJ-JJJJ`);
 
 const start = async (clock: { now: Date }): Promise<{ d: AccountDriver; accepted: string[] }> => {
   const accepted: string[] = [];
@@ -88,7 +89,7 @@ describe("account driver against the page contract", () => {
 });
 
 describe("recoveryCodesIn", () => {
-  it("finds distinct 16-character Crockford codes and nothing else", () => {
-    expect(recoveryCodesIn("a 7GQZ0M2VX9HT4KD8 b 7gqz0m2vx9ht4kd8 c 1234567890123456 d ILOU")).toEqual(["7GQZ0M2VX9HT4KD8", "1234567890123456"]);
+  it("finds distinct 16-character Crockford codes in four groups of four and nothing else", () => {
+    expect(recoveryCodesIn("a 7GQZ-0M2V-X9HT-4KD8 b 7gqz-0m2v-x9ht-4kd8 c 1234-5678-9012-3456 d ILOU 7GQZ0M2VX9HT4KD8")).toEqual(["7GQZ-0M2V-X9HT-4KD8", "1234-5678-9012-3456"]);
   });
 });

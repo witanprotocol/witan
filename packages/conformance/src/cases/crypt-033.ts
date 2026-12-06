@@ -73,7 +73,7 @@ export function crypt033Cases(w: World): void {
       await a.restartClean().catch(() => undefined);
       await a.setClock(new Date(Math.max(Date.now(), a.serverNow().getTime())));
       w.forget();
-    });
+    }, 180_000); // a restart takes longer than the default hook timeout (10 s) on a loaded host: the run must not fail on the cleanup
     afterAll(async () => {
       await a.restartClean().catch(() => undefined);
       await fixtureSanity(w, "end");

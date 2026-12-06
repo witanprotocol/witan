@@ -392,7 +392,7 @@ export function declassificationCases(w: World): void {
         const cutOut = (v: unknown): unknown => {
           if (Array.isArray(v)) return v.filter((x) => !(x && typeof x === "object" && knownOwnNotes.has(String((x as { id?: unknown }).id)))).map(cutOut);
           if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cutOut(x)]));
-          if (typeof v === "string" && /^[\[{]/.test(v.trim())) {
+          if (typeof v === "string" && /^[[{]/.test(v.trim())) {
             try {
               return JSON.stringify(cutOut(JSON.parse(v)));
             } catch {

@@ -11,7 +11,7 @@ import { grep } from "../grep.js";
 import { totpAt, base32Encode } from "../totp.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { otpauthUris, parseOtpauth } from "../totp.js";
-import { cspViolations, propose, queueLists, shape, stateOf, stepUpAccepted, uniq, versionPage } from "./approval-support.js";
+import { cspViolations, propose, shape, stateOf, stepUpAccepted, uniq, versionPage } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
 import { notBuilt } from "./support.js";
 import type { World } from "./world.js";

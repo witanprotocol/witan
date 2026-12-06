@@ -10,7 +10,7 @@ import { grep } from "../grep.js";
 import { loadedResources } from "../forms.js";
 import { parseOtpauth, base32Encode, stepOf, totpAt } from "../totp.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
-import { differ, expectConfirmSucceeds, expectFreshHolds, queueLists, shape, stepUpAccepted, uniq } from "./approval-support.js";
+import { differ, expectConfirmSucceeds, expectFreshHolds, shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
 import type { World } from "./world.js";
 

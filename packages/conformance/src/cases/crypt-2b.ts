@@ -7,7 +7,7 @@
 // TC-CRYPT-033 (a) to (c) change `account_records` by storage access and need the table layout of the server branch: they are written after the merge (Task 17 step 3).
 import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser } from "../pages.js";
-import { confirmOnPage, propose, queueLists, rejectOnPage, stateOf, stepUpAccepted, versionPage, type Proposed } from "./approval-support.js";
+import { propose, queueLists, rejectOnPage, stateOf, stepUpAccepted, versionPage, type Proposed } from "./approval-support.js";
 import { fixtureSanity, getItem, randomId } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { expectNxEq, type World } from "./world.js";
@@ -89,7 +89,7 @@ export function crypt2bCases(w: World): void {
           // The version page is loaded outside the try: an exception here is a failure of the case, not "the fault fired".
           const vp = await versionPage(b, p.marker);
           expect(vp, "carol's queue lists the version").toBeDefined();
-          let failed = false;
+          let failed: boolean;
           try {
             const res = await b.submit((vp as NonNullable<typeof vp>).page, { action: /confirm/ });
             failed = res.status >= 500;

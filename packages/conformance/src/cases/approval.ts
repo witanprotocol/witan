@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser, Pg } from "../pages.js";
 import { canary } from "../fixture.js";
 import { fixtureSanity } from "./leak.js";
-import { confirmOnPage, propose, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed, cspViolations, expectConfirmSucceeds, expectFreshHolds, shape } from "./approval-support.js";
+import { confirmOnPage, propose, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed, cspViolations, expectFreshHolds, shape } from "./approval-support.js";
 import { expectNxEq, type World } from "./world.js";
 import { notBuilt } from "./support.js";
 
@@ -107,7 +107,7 @@ export function approvalCases(w: World): void {
       await b.get(new URL(form.action, page.url));
       expect(await finOf(p), "a GET to the confirm URL changes nothing").toBe("pending");
       const token = csrfName(page);
-      const noToken = await b.submit(page, { action: /confirm/ }, token === undefined ? {} : { [token]: null });
+      await b.submit(page, { action: /confirm/ }, token === undefined ? {} : { [token]: null });
       expect(await finOf(p), "a POST without the anti-CSRF token changes nothing").toBe("pending");
       await b.submit(page, { action: /confirm/ });
       expect(await finOf(p), "control: the proper form confirms").toBe("published");
