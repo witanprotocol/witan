@@ -147,6 +147,24 @@ describe("the requirement over the stored snapshot, stewards and readiness", () 
       await open(id, e.w.scopes.org, [e.w.scopes.fin]);
       expect(await qualifyingStewards(db(), id, e.w.scopes.fin)).toEqual([e.w.carol]);
     });
+    it("a steward of the recorded scope who is no longer a member of it does not qualify (REQ-PRIN-016; final review S8)", async () => {
+      const id = await pending(e.w.scopes.org, "org");
+      await open(id, e.w.scopes.org, [e.w.scopes.fin]);
+      await db().query("insert into scope_stewards (scope_id, person_id) values ($1, $2)", [e.w.scopes.fin, await personId(e.w.carol)]);
+      expect(await qualifyingStewards(db(), id, e.w.scopes.fin)).toEqual([e.w.carol]);
+      const left = await db().query<{ group_id: string }>(
+        "delete from group_members where person_id = $1 and group_id in (select group_id from scope_groups where scope_id = $2) returning group_id",
+        [await personId(e.w.carol), e.w.scopes.fin],
+      );
+      try {
+        expect(left.rowCount).toBeGreaterThan(0);
+        expect(await qualifyingStewards(db(), id, e.w.scopes.fin)).toEqual([]);
+        // The page of the requirement is not offered to them either: the confirm function answers for nobody who does not qualify.
+        expect((await db().query<{ ok: boolean }>("select witan_declass_open($1, $2) as ok", [id, e.w.scopes.fin])).rows[0]?.ok).toBe(true);
+      } finally {
+        for (const r of left.rows) await db().query("insert into group_members (group_id, person_id) values ($1, $2) on conflict do nothing", [r.group_id, await personId(e.w.carol)]);
+      }
+    });
     it("a disabled person never qualifies, and the stewards of the org scope are the active admins", async () => {
       const id = await pending(e.w.scopes.org, "org");
       await open(id, e.w.scopes.org, [e.w.scopes.fin]);

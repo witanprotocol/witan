@@ -19,7 +19,7 @@ import type { Config } from "../config.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { failureClass } from "../authz/context.js";
 import { csrfHeaderOk, establishSession, safeReturnTo } from "./signin.js";
-import { openWindow } from "./stepup.js";
+import { afterStepup, openWindow } from "./stepup.js";
 
 export interface WebauthnDeps {
   cfg: Config;
@@ -41,7 +41,8 @@ export interface WebauthnDeps {
 /** Who the ceremony is for: the sign-in attempt after a correct password, or the signed-in page session. */
 type CeremonySubject = { owner: ChallengeOwner; handle: PersonHandle; purpose: "signin" | "stepup"; attemptPasswordLong?: boolean; attemptReturnTo?: string };
 
-const failed = (reply: FastifyReply): FastifyReply => reply.code(401).header("cache-control", "no-store").send({ error: "failed" });
+// Every answer of these routes is private: not cached and never sent on as a referrer (REQ-CRYPT-111 item 6; the answer of a first binding carries recovery codes).
+const failed = (reply: FastifyReply): FastifyReply => reply.code(401).header("cache-control", "no-store").header("referrer-policy", "no-referrer").send({ error: "failed" });
 /**
  * A refused assertion at sign-in ends the attempt and sends the browser to the page of a wrong password (REQ-SEC-074 item 5). The answer is the same for
  * every cause. At step-up there is no such page: the answer stays the plain `failed`.
@@ -51,9 +52,9 @@ const refusal = async (deps: WebauthnDeps, reply: FastifyReply, purpose: unknown
   if (who) await deps.attempts.consume(deps.pool, who.owner.id).catch(() => false);
   reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
   const next = who?.attemptReturnTo && who.attemptReturnTo !== "/" ? `/signin/refused?return_to=${encodeURIComponent(who.attemptReturnTo)}` : "/signin/refused";
-  return reply.code(401).header("cache-control", "no-store").send({ error: "failed", next });
+  return reply.code(401).header("cache-control", "no-store").header("referrer-policy", "no-referrer").send({ error: "failed", next });
 };
-const json = (reply: FastifyReply, status: number, body: unknown): FastifyReply => reply.code(status).header("cache-control", "no-store").send(body);
+const json = (reply: FastifyReply, status: number, body: unknown): FastifyReply => reply.code(status).header("cache-control", "no-store").header("referrer-policy", "no-referrer").send(body);
 
 export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void {
   const { cfg, directory, sessions, guard, accounts, attempts, clock } = deps;
@@ -87,7 +88,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
   /** A passkey is registered from a full page session or from the limited recovery session (REQ-SEC-077 item 4): this purpose is the one place that reads both. */
   const registrar = async (req: FastifyRequest) => {
     const cookie = req.cookies[SESSION_COOKIE] ?? "";
-    return (await sessions.getPageSession(cookie)) ?? (await sessions.getRecoverySession(cookie));
+    return (await sessions.getPageOrBindingSession(cookie)) ?? (await sessions.getRecoverySession(cookie));
   };
 
   async function registerOptions(req: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
@@ -127,7 +128,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     if (body["purpose"] === "register") return registerOptions(req, reply);
     const who = await subjectOf(req, body["purpose"]);
     if (!who) return failed(reply);
-    if (!(await guard.assertionAllowed(who.owner, sourceOf(req), who.handle))) return json(reply, 429, { error: "wait" });
+    if (!(await guard.assertionAllowed(who.owner, sourceOf(req)))) return json(reply, 429, { error: "wait" });
     // The list is the account's own credentials, taken from its opened record. A record that cannot be read is an outage, never "no credentials".
     const rec = await accounts.openRecord(who.handle);
     if (rec.kind === "unavailable" || rec.kind === "unreadable") return json(reply, 503, { error: "unavailable" });
@@ -165,7 +166,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
         // A held passkey (bound after a recovery, REQ-SEC-077 item 4) verifies but leaves the freshness window closed; at step-up the page then says until when.
         if (who.purpose === "stepup") {
           if (v.heldUntil) return { next: `/stepup/held?until=${encodeURIComponent(v.heldUntil.toISOString())}` };
-          return (await openWindow(tx, who.owner.id, now, !v.factorHeld)) ? { next: safeReturnTo(body["return_to"], cfg.publicBaseUrl) } : null;
+          return (await openWindow(tx, who.owner.id, now, !v.factorHeld)) ? { next: afterStepup(safeReturnTo(body["return_to"], cfg.publicBaseUrl)) } : null;
         }
         if (!(await attempts.consume(tx, who.owner.id))) return null;
         const session = await sessions.createPageSession(who.handle, { ...(v.heldUntil ? {} : { secondFactorAt: now }), factorKind: "passkey", factorUnheld: !v.factorHeld, passwordLongEnough: who.attemptPasswordLong === true }, tx);

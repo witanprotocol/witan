@@ -62,6 +62,14 @@ export class BuiltinDirectory implements Directory {
     return row ? { handle: row.person_handle as PersonHandle, passwordHash: row.password_hash, status: row.status === "active" ? "active" : "disabled" } : null;
   }
 
+  async credentialUnchanged(handle: PersonHandle, passwordHash: string, within: Pick<PoolClient, "query">): Promise<boolean> {
+    const { rows } = await within.query<{ password_hash: string; status: string }>(
+      "select u.password_hash, u.status from users u join persons p on p.id = u.person_id where p.person_handle = $1",
+      [handle],
+    );
+    return rows[0]?.password_hash === passwordHash && rows[0]?.status === "active";
+  }
+
   async verifyPassword(passwordHash: string | null, password: string): Promise<boolean> {
     // Same work for known and unknown users, so timing does not reveal which usernames exist.
     return this.verifyFn(passwordHash ?? (await this.dummy()), password).catch(() => false);

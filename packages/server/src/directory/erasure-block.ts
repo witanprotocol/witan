@@ -41,6 +41,10 @@ export function withErasureBlock(inner: Directory, pool: Pick<Pool, "query">): D
       return (await blocked(account.handle, pool)) ? { ...account, status: "disabled" } : account;
     },
     verifyPassword: (passwordHash: string | null, password: string): Promise<boolean> => inner.verifyPassword(passwordHash, password),
+    async credentialUnchanged(handle: PersonHandle, passwordHash: string, within: Pick<PoolClient, "query">): Promise<boolean> {
+      if (await blocked(handle, within)) return false;
+      return inner.credentialUnchanged ? inner.credentialUnchanged(handle, passwordHash, within) : true;
+    },
     async facts(handle: PersonHandle, within?: Pick<PoolClient, "query">): Promise<DirectoryFacts> {
       if (await blocked(handle, within ?? pool)) return { status: "disabled", groupIds: [] };
       return inner.facts(handle, within);

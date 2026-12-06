@@ -83,13 +83,15 @@ describe("passkeys", () => {
     const code = await b.signin(uniq("x"), "y").catch(() => null);
     void code;
     const page = await w.browser().signin((await atCodePage("script2")).name, PASSWORD);
-    expect(page.body).toContain('<script src="/assets/webauthn.js"></script>');
+    expect(page.body).toContain('<script src="/assets/webauthn.js" defer></script>');
     expect(page.body).toContain('data-passkey="signin"');
     expect((page.body.match(/<script/g) ?? []).length).toBe(1);
     expect(page.headers["content-security-policy"]).toContain("script-src 'self'");
     const { b: s } = await signedIn("script3");
     const step = await s.req("GET", "/stepup");
-    expect(step.body).toContain('<script src="/assets/webauthn.js"></script>');
+    expect(step.body).toContain('<script src="/assets/webauthn.js" defer></script>');
+    // Final review U1: a script in <head> runs before the body exists and finds no button. Every script tag of every page is deferred.
+    for (const res of [page, step]) for (const tag of res.body.match(/<script[^>]*>/g) ?? []) expect(tag).toMatch(/\sdefer[\s>]/);
     for (const path of ["/signin", "/", "/notices"]) expect((await s.req("GET", path)).body, path).not.toContain("<script");
     const js = await w.browser().req("GET", "/assets/webauthn.js");
     expect(js.statusCode).toBe(200);
@@ -345,6 +347,19 @@ describe("passkeys", () => {
   });
 
   describe("options rows and the failure count across attempts (fix round 1, item 12, Sol I5, I6)", () => {
+    it("every answer of the passkey routes, the options, a verified assertion and a refused one, carries no-store and Referrer-Policy no-referrer (final review, Cass N4)", async () => {
+      await w.boot({ throttle: NO_WAIT });
+      const { auth, b } = await atCodePage("headers");
+      const o = await b.json("/webauthn/options", { purpose: "signin" });
+      expect(o.statusCode).toBe(200);
+      const refused = await verify(b, "signin", auth.assert(o.json<Opts>().challenge, { badSignature: true }));
+      expect(refused.statusCode).toBe(401);
+      for (const res of [o, refused]) {
+        expect(res.headers["cache-control"]).toBe("no-store");
+        expect(res.headers["referrer-policy"]).toBe("no-referrer");
+      }
+    });
+
     it("a second options call replaces the first: one live challenge per owner, and the old one is refused", async () => {
       await w.boot({ throttle: NO_WAIT });
       const { h, auth, b } = await atCodePage("onelive");
@@ -373,25 +388,32 @@ describe("passkeys", () => {
       expect(await rows()).toBe(0);
     });
 
-    it("the failures of a sign-in passkey are counted on the account, so a new sign-in attempt goes on from them", async () => {
+    it("the failures of a sign-in passkey are counted on the sign-in attempt, never on the account: a new attempt starts from none (REQ-SEC-075 item 3)", async () => {
       await w.boot({ throttle: BASE_THROTTLE });
       const { name, h, auth, b } = await atCodePage("carry");
-      const countOf = async () =>
+      const accountCount = async () =>
         (await w.k.db.pool.query<{ f: number; w: Date | null }>("select assertion_failures as f, assertion_wait_until as w from account_guard where subject = $1", [h])).rows[0];
       const o = await options(b, "signin");
       expect((await verify(b, "signin", auth.assert(o.challenge, { badSignature: true }))).statusCode).toBe(401);
-      expect((await countOf())?.f).toBe(1);
-      // The password again: a new attempt, which finds the one failure and the wait that came with it.
+      // Nothing about the failure is on the account: whoever knows the password cannot keep the holder's passkey path waiting.
+      expect(Number((await accountCount())?.f ?? 0)).toBe(0);
+      expect((await accountCount())?.w ?? null).toBeNull();
+      // The holder signs in with the password: a new attempt, whose passkey is not refused by the wait of the attacker's failed assertion.
       const b2 = w.browser();
       expect((await b2.signin(name, PASSWORD)).statusCode).toBe(200);
-      const carried = await countOf();
-      expect(carried?.f).toBe(1);
-      expect(carried?.w).not.toBeNull();
-      expect((await b2.json("/webauthn/options", { purpose: "signin" })).statusCode).toBe(429);
-      w.clock.advance(31);
       const o2 = await options(b2, "signin");
-      expect((await verify(b2, "signin", auth.assert(o2.challenge, { badSignature: true }))).statusCode).toBe(401);
-      expect((await countOf())?.f).toBe(2); // counted on, not started again
+      expect((await verify(b2, "signin", auth.assert(o2.challenge, { counter: 1 }))).statusCode).toBe(200);
+      await w.boot({ throttle: NO_WAIT });
+    });
+
+    it("the failures on one sign-in attempt still wait on that attempt (REQ-SEC-075 item 3: per attempt)", async () => {
+      await w.boot({ throttle: BASE_THROTTLE });
+      const { h, auth, b } = await atCodePage("perattempt");
+      const o = await options(b, "signin");
+      expect((await verify(b, "signin", auth.assert(o.challenge, { badSignature: true }))).statusCode).toBe(401);
+      const row = (await w.k.db.pool.query<{ f: number; w: Date | null }>("select assertion_failures as f, assertion_wait_until as w from signin_attempts where person_handle = $1 order by created_at desc limit 1", [h])).rows[0];
+      expect(row?.f).toBe(1);
+      expect(row?.w).not.toBeNull();
       await w.boot({ throttle: NO_WAIT });
     });
   });

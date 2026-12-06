@@ -26,7 +26,7 @@ import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import { lp } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
-import { actions, AuditUnavailable, factorRefFromStore, newFactorRef, withAuditedTx, withAuditRetries, type Audit, type AuditEntry } from "../audit/index.js";
+import { actions, AuditUnavailable, factorRefFromStore, newFactorRef, withAuditedTx, withAuditRetries, type Audit, type AuditEntry, type AppendedHead } from "../audit/index.js";
 import type { Sessions } from "../auth/sessions.js";
 import { failureClass } from "../authz/context.js";
 import { bumpIntegrityAlert } from "../items/store.js";
@@ -288,7 +288,7 @@ export class Guard {
    * The hourly tick: runs the disable again for every cap reservation older than 60 seconds (a process that stopped between the reservation and the
    * check, or an append that was unavailable). Returns how many disables committed.
    */
-  async retryStaleCaps(): Promise<number> {
+  async retryStaleCaps(factor?: { accounts: AccountRecordStore; sessions: Pick<Sessions, "revokeSessionsFor"> }): Promise<number> {
     const cutoff = new Date(this.d.clock.now().getTime() - CAP_RETRY_AFTER_MS);
     const rows = await this.tx(
       async (c) =>
@@ -299,11 +299,25 @@ export class Guard {
     );
     let n = 0;
     for (const row of rows) if (await this.disableAtCap({ kind: row.kind, key: row.subject }, row.pw_cap_reservation)) n++;
+    if (factor) {
+      // The same for a factor cap whose disable did not commit (S2): the account's next attempt would do it, the tick does it for one that never comes.
+      const pending = await this.tx(
+        async (c) =>
+          (await c.query<{ subject: string }>("select subject from account_guard where factor_cap_pending_at is not null and factor_cap_pending_at <= $1 and kind = 'person' order by factor_cap_pending_at limit 100", [cutoff])).rows,
+      );
+      for (const row of pending) if (await this.retryFactorCap(row.subject as PersonHandle, factor)) n++;
+    }
     return n;
   }
 
   /** The whole sign-in completed (password and, where one is bound, the factor): the longest-wait flag of a re-enable ends (REQ-SEC-062 item 3). */
-  async signinCompleted(subject: Subject): Promise<void> {
+  async signinCompleted(subject: Subject, within?: Pick<PoolClient, "query">): Promise<void> {
+    // On a transaction the caller owns (the recovery sign-in, S6) the update commits or rolls back with it.
+    if (within) {
+      await within.query("select set_config('witan.guard', '1', true)");
+      await within.query("update account_guard set pw_longest_wait = false where subject = $1", [subject.key]);
+      return;
+    }
     await this.tx(async (c) => {
       await c.query("update account_guard set pw_longest_wait = false where subject = $1", [subject.key]);
     });
@@ -330,13 +344,20 @@ export class Guard {
    * update`, the next lock in the order, and says whether an attempt may be checked now. An attempt made during a wait is refused without being checked and
    * without counting. TOTP being disabled does not stop a recovery code (REQ-SEC-017 item 1).
    */
-  async factorGate(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<{ ok: true; failures: number; totpDisabled: boolean } | { ok: false }> {
+  async factorGate(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<{ ok: true; failures: number; totpDisabled: boolean } | { ok: false; pendingCap: boolean }> {
     const now = this.d.clock.now();
     await tx.query("select set_config('witan.guard', '1', true)");
     await tx.query("insert into account_guard (subject, kind, window_started) values ($1, 'person', $2) on conflict do nothing", [handle, now]);
-    const row = (await tx.query<{ factor_failures: number; factor_wait_until: Date | null; totp_disabled: boolean }>("select factor_failures, factor_wait_until, totp_disabled from account_guard where subject = $1 for update", [handle])).rows[0];
+    const row = (
+      await tx.query<{ factor_failures: number; factor_wait_until: Date | null; totp_disabled: boolean; factor_cap_pending_at: Date | null }>(
+        "select factor_failures, factor_wait_until, totp_disabled, factor_cap_pending_at from account_guard where subject = $1 for update",
+        [handle],
+      )
+    ).rows[0];
     if (!row) throw new Error("guard row missing");
-    if (row.factor_wait_until !== null && row.factor_wait_until.getTime() > now.getTime()) return { ok: false };
+    // A cap whose disable has not committed refuses every attempt unchecked (REQ-AUD-023), whatever the wait.
+    if (row.factor_cap_pending_at !== null) return { ok: false, pendingCap: true };
+    if (row.factor_wait_until !== null && row.factor_wait_until.getTime() > now.getTime()) return { ok: false, pendingCap: false };
     return { ok: true, failures: row.factor_failures, totpDisabled: row.totp_disabled };
   }
 
@@ -361,7 +382,7 @@ export class Guard {
     const cap = this.d.throttle.factorMaxFailures ?? this.d.throttle.maxFailures;
     const totp = record.totp;
     const disable = n >= cap && totp !== null && !before.totpDisabled;
-    await tx.query("update account_guard set factor_failures = $2, factor_wait_until = $3, totp_disabled = totp_disabled or $5, updated_at = $4 where subject = $1", [
+    await tx.query("update account_guard set factor_failures = $2, factor_wait_until = $3, totp_disabled = totp_disabled or $5, factor_cap_pending_at = case when $5 then null else factor_cap_pending_at end, updated_at = $4 where subject = $1", [
       handle,
       n,
       new Date(now.getTime() + wait * 1000),
@@ -372,6 +393,90 @@ export class Guard {
     await sessions.revokeSessionsFor(handle, tx);
     await notify(tx, { recipients: [handle], subject: handle, kind: "factor_disabled", actorRole: "system", at: now });
     return [actions.factorDisable({ subject: handle, factor: totp.ref ? factorRefFromStore(totp.ref) : newFactorRef(), kind: "totp" })];
+  }
+
+  /** True when a wrong code on this counter now would reach the cap and so disable the TOTP factor (the record has one that is not disabled yet). */
+  factorWouldDisable(failures: number, totpDisabled: boolean, record: Pick<PersonRecord, "totp">): boolean {
+    return failures + 1 >= (this.d.throttle.factorMaxFailures ?? this.d.throttle.maxFailures) && record.totp !== null && !totpDisabled;
+  }
+
+  /**
+   * Sets the pending cap of the factor counter on the caller's transaction (REQ-AUD-023): the disable and its record did not commit, so every later attempt
+   * is refused unchecked until a transaction that commits both has committed. Idempotent.
+   */
+  async markFactorCapPending(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<void> {
+    // The setting of the guard's own business may have been undone with the savepoint that this runs after.
+    await tx.query("select set_config('witan.guard', '1', true)");
+    await tx.query("update account_guard set factor_cap_pending_at = coalesce(factor_cap_pending_at, $2), updated_at = $2 where subject = $1", [handle, this.d.clock.now()]);
+  }
+
+  /**
+   * Runs the disable of the factor cap, with its record, inside a savepoint of the caller's transaction. The record is the last statement. Anything that
+   * goes wrong, the audit log being unreachable or the revocation or the notice failing, undoes the whole disable and gives `null`: the caller then
+   * commits a pending cap instead (the logged class is the only trace; the failure never reaches the person who made the attempt).
+   */
+  private async inCapSavepoint(c: PoolClient, apply: () => Promise<AuditEntry[]>): Promise<{ head: AppendedHead | undefined } | null> {
+    await c.query("savepoint factor_cap");
+    try {
+      const entries = await apply();
+      // Only the failure that reaches the cap needs the keyring, so every other wrong code stays free of it (as `changeRecord` reads its floor before its append).
+      return { head: entries.length > 0 ? await this.d.audit.append(c, await this.d.audit.beginFloor(), entries) : undefined };
+    } catch (e) {
+      await c.query("rollback to savepoint factor_cap");
+      this.d.log?.(`factor cap disable did not commit: ${failureClass(e)}`);
+      return null;
+    }
+  }
+
+  /** The disable of a TOTP factor that a pending cap waits for: the same effects as `factorFailed` at the cap, with the count at the cap. */
+  private async applyFactorDisable(tx: Pick<PoolClient, "query">, handle: PersonHandle, record: Pick<PersonRecord, "totp">, sessions: Pick<Sessions, "revokeSessionsFor">): Promise<AuditEntry[]> {
+    const now = this.d.clock.now();
+    const totp = record.totp;
+    if (totp === null) return [];
+    const cap = this.d.throttle.factorMaxFailures ?? this.d.throttle.maxFailures;
+    await tx.query("update account_guard set factor_failures = greatest(factor_failures, $2), totp_disabled = true, factor_cap_pending_at = null, updated_at = $3 where subject = $1", [handle, cap, now]);
+    await sessions.revokeSessionsFor(handle, tx);
+    await notify(tx, { recipients: [handle], subject: handle, kind: "factor_disabled", actorRole: "system", at: now });
+    return [actions.factorDisable({ subject: handle, factor: totp.ref ? factorRefFromStore(totp.ref) : newFactorRef(), kind: "totp" })];
+  }
+
+  /**
+   * Tries again the disable that a pending cap waits for, in a transaction of its own and without checking any code (the next attempt, after a refused
+   * recovery code, or the hourly tick). Returns true when the disable and its record committed.
+   */
+  async retryFactorCap(handle: PersonHandle, deps: { accounts: AccountRecordStore; sessions: Pick<Sessions, "revokeSessionsFor"> }): Promise<boolean> {
+    return withAuditRetries(() => this.retryFactorCapOnce(handle, deps)).catch((e: unknown) => {
+      if (e instanceof AuditUnavailable) return false;
+      throw e;
+    });
+  }
+
+  private async retryFactorCapOnce(handle: PersonHandle, deps: { accounts: AccountRecordStore; sessions: Pick<Sessions, "revokeSessionsFor"> }): Promise<boolean> {
+    const c = await this.d.pool.connect();
+    let committed = false;
+    try {
+      await c.query("begin");
+      await c.query("select set_config('witan.guard', '1', true)");
+      await c.query("select 1 from persons where person_handle = $1 for share", [handle]);
+      const opened = await deps.accounts.openRecord(handle, { tx: c, lock: "share" });
+      if (opened.kind !== "ok") return false;
+      const row = (await c.query<{ totp_disabled: boolean; factor_cap_pending_at: Date | null }>("select totp_disabled, factor_cap_pending_at from account_guard where subject = $1 for update", [handle])).rows[0];
+      if (!row || row.factor_cap_pending_at === null) return false;
+      if (opened.record.totp === null || row.totp_disabled) {
+        // Nothing is left to disable (the factor was replaced or removed): the pending cap ends.
+        await c.query("update account_guard set factor_cap_pending_at = null where subject = $1", [handle]);
+        await c.query("commit");
+        committed = true;
+        return false;
+      }
+      const done = await this.inCapSavepoint(c, () => this.applyFactorDisable(c, handle, opened.record, deps.sessions));
+      await c.query("commit");
+      committed = true;
+      if (done?.head) await this.d.audit.afterCommit(done.head);
+      return done !== null;
+    } finally {
+      await rollbackAndRelease(c, committed);
+    }
   }
 
   /** A successful recovery resets the factor counter (REQ-SEC-075 item 1). */
@@ -422,12 +527,24 @@ export class Guard {
       // An account with no TOTP secret can never match, but its attempts are counted like any other so the response and the counters look the same.
       await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'person', $2) on conflict do nothing", [handle, now]);
       const row = (
-        await c.query<{ factor_failures: number; factor_wait_until: Date | null; totp_disabled: boolean; totp_last_step: string | null }>(
-          "select factor_failures, factor_wait_until, totp_disabled, totp_last_step from account_guard where subject = $1 for update",
+        await c.query<{ factor_failures: number; factor_wait_until: Date | null; totp_disabled: boolean; totp_last_step: string | null; factor_cap_pending_at: Date | null }>(
+          "select factor_failures, factor_wait_until, totp_disabled, totp_last_step, factor_cap_pending_at from account_guard where subject = $1 for update",
           [handle],
         )
       ).rows[0];
       if (!row) throw new Error("guard row missing");
+      if (row.factor_cap_pending_at !== null) {
+        if (opened.record.totp !== null && !row.totp_disabled) {
+          // A cap whose disable did not commit: this attempt runs the disable again and checks no code (REQ-AUD-023). Whatever comes of it, it is refused.
+          const done = await this.inCapSavepoint(c, () => this.applyFactorDisable(c, handle, opened.record, deps.sessions));
+          await c.query("commit");
+          committed = true;
+          if (done?.head) await this.d.audit.afterCommit(done.head);
+          return { kind: "refused" };
+        }
+        // Nothing is left to disable (the factor is gone or already disabled): the pending cap ends and the attempt goes on as any other.
+        await c.query("update account_guard set factor_cap_pending_at = null where subject = $1", [handle]);
+      }
       if (row.totp_disabled || (row.factor_wait_until !== null && row.factor_wait_until.getTime() > now.getTime())) return { kind: "refused" };
       const last = row.totp_last_step === null ? null : Number(row.totp_last_step);
       const step = opened.record.totp ? matchTotp(opened.record.totp.secret, code, now.getTime(), last) : null;
@@ -443,13 +560,20 @@ export class Guard {
         }
         return { kind: "wrong" };
       }
-      const entries = await this.factorFailed(c, handle, { failures: row.factor_failures, totpDisabled: row.totp_disabled }, opened.record, deps.sessions);
-      // The audit record is the last statement of the transaction. The chain floor is read just before it (as `changeRecord` reads it before its own
-      // append): only the failure that reaches the cap needs the keyring, so every other wrong code stays free of it.
-      const head = entries.length > 0 ? await this.d.audit.append(c, await this.d.audit.beginFloor(), entries) : undefined;
+      const before = { failures: row.factor_failures, totpDisabled: row.totp_disabled };
+      if (!this.factorWouldDisable(before.failures, before.totpDisabled, opened.record)) {
+        await this.factorFailed(c, handle, before, opened.record, deps.sessions);
+        await c.query("commit");
+        committed = true;
+        return { kind: "wrong" };
+      }
+      // The failure that reaches the cap: the count, the disable and `factor.disable` commit in one transaction or not at all. When they cannot, the attempt
+      // is answered as a failed one and the cap stays pending, so that nothing is checked until the disable has committed (REQ-AUD-023).
+      const done = await this.inCapSavepoint(c, () => this.factorFailed(c, handle, before, opened.record, deps.sessions));
+      if (!done) await this.markFactorCapPending(c, handle);
       await c.query("commit");
       committed = true;
-      if (head) await this.d.audit.afterCommit(head);
+      if (done?.head) await this.d.audit.afterCommit(done.head);
       return { kind: "wrong" };
     } finally {
       await rollbackAndRelease(c, committed);
@@ -457,15 +581,16 @@ export class Guard {
   }
 
   /** Whether an assertion ceremony may start now for this owner and source (no wait in force, the source under its limit). Counts nothing. */
-  async assertionAllowed(owner: ChallengeOwner, source: string, handle: PersonHandle): Promise<boolean> {
+  async assertionAllowed(owner: ChallengeOwner, source: string): Promise<boolean> {
     const now = this.d.clock.now();
     const o = OWNER_SQL[owner.kind];
     return this.tx(async (c) => {
       const { rows } = await c.query<{ assertion_wait_until: Date | null }>(`select assertion_wait_until from ${o.table} where id = $1 and ${o.live}`, [owner.id, now]);
       const row = rows[0];
       if (!row) return false;
-      // At sign-in the count and the wait are the account's (they outlast the attempt); at step-up they are the page session's.
-      const waitUntil = owner.kind === "attempt" ? ((await c.query<{ w: Date | null }>("select assertion_wait_until as w from account_guard where subject = $1", [handle])).rows[0]?.w ?? null) : row.assertion_wait_until;
+      // The count and the wait are the owner's, the sign-in attempt or the page session, never the account's (REQ-SEC-075 item 3): whoever knows the
+      // password must not be able to keep the holder's passkey waiting. A new attempt costs a correct password, which is throttled and source-limited.
+      const waitUntil = row.assertion_wait_until;
       if (waitUntil !== null && waitUntil.getTime() > now.getTime()) return false;
       const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
       const expired = !src || src.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 <= now.getTime();
@@ -476,8 +601,8 @@ export class Guard {
   /**
    * One passkey assertion for an account, in one transaction with the locks in the server's order (person share, record share, then the owner row and the
    * source row for update). The challenge is used up first, whether or not the assertion then verifies; the credential must be one of this account's own
-   * whatever the client sent. A failure is counted on the owner (the page session or sign-in attempt that holds the challenge) and on the source as a
-   * wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises the content-free alert in the same transaction.
+   * whatever the client sent. A failure is counted on the owner (the page session or sign-in attempt that holds the challenge), never on the account, and on
+   * the source as a wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises the content-free alert in the same transaction.
    */
   async attemptAssertion<T>(handle: PersonHandle, a: AssertionAttempt<T>): Promise<FactorOutcome<T>> {
     const now = this.d.clock.now();
@@ -494,17 +619,9 @@ export class Guard {
       const opened = await a.accounts.openRecord(handle, { tx: c, lock: "share" });
       if (opened.kind === "none") return { kind: "nofactor" };
       if (opened.kind !== "ok") return { kind: "unavailable" };
-      // At sign-in the failures are counted on the account's guard row, locked here (the order is persons, record, guard, owner, source), so that a new
-      // attempt goes on from them (Sol I6). At step-up they are counted on the page session, as before.
-      const onAccount = a.owner.kind === "attempt";
-      let account: { assertion_failures: number; assertion_wait_until: Date | null } | undefined;
-      if (onAccount) {
-        await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'person', $2) on conflict do nothing", [handle, now]);
-        account = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>("select assertion_failures, assertion_wait_until from account_guard where subject = $1 for update", [handle])).rows[0];
-      }
       const ownerRow = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>(`select assertion_failures, assertion_wait_until from ${o.table} where id = $1 and ${o.live} for update`, [a.owner.id, now])).rows[0];
       if (!ownerRow) return { kind: "refused" };
-      const owner = account ?? ownerRow;
+      const owner = ownerRow;
       await c.query("insert into source_guard (source, window_started) values ($1, $2) on conflict do nothing", [a.source, now]);
       const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1 for update", [a.source])).rows[0];
       if (!src) throw new Error("guard row missing");
@@ -529,8 +646,7 @@ export class Guard {
           await this.d.step?.("after_factor_verified");
           const value = await a.onSuccess(c, { heldUntil: await heldUntil(c, handle, opened.record, { kind: "passkey", entry }, now), factorHeld: factorHeldNow(opened.record, { kind: "passkey", entry }, now) });
           if (value === null) return { kind: "wrong" };
-          if (onAccount) await c.query("update account_guard set assertion_failures = 0, assertion_wait_until = null where subject = $1", [handle]);
-          else await c.query(`update ${o.table} set assertion_failures = 0, assertion_wait_until = null where id = $1`, [a.owner.id]);
+          await c.query(`update ${o.table} set assertion_failures = 0, assertion_wait_until = null where id = $1`, [a.owner.id]);
           verified = true;
           outcome = { kind: "ok", value };
         }
@@ -538,8 +654,7 @@ export class Guard {
       if (!verified) {
         const n = owner.assertion_failures + 1;
         const wait = waitAfter(n, this.d.throttle.waitsSeconds, false);
-        if (onAccount) await c.query("update account_guard set assertion_failures = $2, assertion_wait_until = $3 where subject = $1", [handle, n, new Date(now.getTime() + wait * 1000)]);
-        else await c.query(`update ${o.table} set assertion_failures = $2, assertion_wait_until = $3 where id = $1`, [a.owner.id, n, new Date(now.getTime() + wait * 1000)]);
+        await c.query(`update ${o.table} set assertion_failures = $2, assertion_wait_until = $3 where id = $1`, [a.owner.id, n, new Date(now.getTime() + wait * 1000)]);
         await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [a.source, srcFailures + 1, srcExpired, now]);
       }
       // The alert of a regression is content-free and is written on this transaction: it commits with the bookkeeping of the failure, or neither does, so it

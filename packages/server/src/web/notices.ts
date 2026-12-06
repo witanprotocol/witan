@@ -9,20 +9,50 @@ import { html } from "./html.js";
 import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
 import { humanRoute } from "./pages.js";
 import { csrfOk, issueCsrf, safeReturnTo } from "./signin.js";
+import { whenText } from "./time.js";
 
-const WHAT: Record<NoticeKind, string> = {
-  password_reenabled: "Password sign-in was turned back on",
-  factor_bound: "A second factor was added",
-  factor_removed: "A second factor was removed",
-  factor_disabled: "A second factor was turned off after too many wrong codes",
-  factors_reset: "All second factors were reset",
-  recovery_used: "A recovery code was used to sign in",
-  recovery_codes_reissued: "A new set of recovery codes was issued",
-  first_factor_privileged: "A second factor was added to an account that holds extra access",
+/** What happened, as the person it happened to reads it (REQ-PRIN-026: a notice about another account never names it). */
+const WHAT_OWN: Record<NoticeKind, string> = {
+  password_reenabled: "Password sign-in was turned back on for your account",
+  factor_bound: "A second factor was added to your account",
+  factor_removed: "A second factor was removed from your account",
+  factor_disabled: "Your authenticator app was turned off because of too many wrong codes after a correct password",
+  factors_reset: "All second factors of your account were reset",
+  recovery_used: "A recovery code was used to sign in to your account",
+  recovery_codes_reissued: "A new set of recovery codes was issued for your account",
+  first_factor_privileged: "A second factor was added to your account, which holds extra access",
 };
-const WHO = { holder: "the account holder", admin: "an administrator", local_operator: "the person who runs this server", system: "the server" } as const;
+const WHAT_OTHER: Record<NoticeKind, string> = {
+  password_reenabled: "Password sign-in was turned back on for another account",
+  factor_bound: "A second factor was added to another account",
+  factor_removed: "A second factor was removed from another account",
+  factor_disabled: "An authenticator app of another account was turned off after too many wrong codes",
+  factors_reset: "All second factors of another account were reset",
+  recovery_used: "A recovery code was used to sign in to another account",
+  recovery_codes_reissued: "A new set of recovery codes was issued for another account",
+  first_factor_privileged: "A second factor was added to another account that holds extra access",
+};
+/** The button name for a screen reader: each notice is told apart from the next. */
+const SHORT: Record<NoticeKind, string> = {
+  password_reenabled: "password sign-in turned back on",
+  factor_bound: "second factor added",
+  factor_removed: "second factor removed",
+  factor_disabled: "authenticator app turned off",
+  factors_reset: "second factors reset",
+  recovery_used: "recovery code used",
+  recovery_codes_reissued: "new recovery codes",
+  first_factor_privileged: "first second factor added",
+};
+const BY = { holder: "you", admin: "an administrator", local_operator: "the person who runs this server", system: "the server" } as const;
 
-const describe = (n: Notice): string => `${WHAT[n.kind]}. Account: ${n.aboutSelf ? "your account" : "another account"}. Done by ${WHO[n.actorRole]} on ${n.createdAt.toISOString().slice(0, 10)}.`;
+/** One whole sentence set per notice, with the time of day and what to do if it was not expected (final review U7). */
+export function describe(n: Notice): string {
+  const when = whenText(n.createdAt);
+  if (!n.aboutSelf) return `${WHAT_OTHER[n.kind]}, by ${n.actorRole === "holder" ? "its holder" : BY[n.actorRole]}, on ${when}.`;
+  if (n.kind === "factor_disabled") return `${WHAT_OWN[n.kind]}, on ${when}. Someone may know your password. Add a new authenticator app and tell an administrator.`;
+  const advice = n.actorRole === "holder" ? "If this was not you, tell an administrator now." : "If you did not expect this, tell an administrator now.";
+  return `${WHAT_OWN[n.kind]}, by ${BY[n.actorRole]}, on ${when}. ${advice}`;
+}
 
 export function registerNotices(app: FastifyInstance, deps: { cfg: Config; sessions: Sessions; notices: Notices }): void {
   const { cfg, sessions, notices } = deps;
@@ -37,7 +67,7 @@ export function registerNotices(app: FastifyInstance, deps: { cfg: Config; sessi
     const csrf = issueCsrf(reply);
     const items = unread.map(
       (n) => html`<li>${describe(n)}
-<form method="post" action="/notices/${n.id}/dismiss"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="return_to" value="${returnTo}"><button type="submit">Dismiss</button></form></li>`,
+<form method="post" action="/notices/${n.id}/dismiss"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="return_to" value="${returnTo}"><button type="submit" class="secondary" aria-label="${`Dismiss notice: ${SHORT[n.kind]}`}">Dismiss</button></form></li>`,
     );
     return sendHtml(reply, 200, page("Notices", html`<h1>Notices</h1>
 <ul>

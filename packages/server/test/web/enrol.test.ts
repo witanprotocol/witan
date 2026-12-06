@@ -300,12 +300,17 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       expect(actions).toEqual(["factor.bind", "factor.remove"]);
       // The old secret no longer signs in; the new one does.
       expect((await w.browser().signin(name, PASSWORD, { code: w.code(secret) })).statusCode).toBe(401);
-      expect((await w.browser().signin(name, PASSWORD, { code: w.code(out.secret.toString("base64url")) })).statusCode).toBe(303);
+      // The code that confirmed the binding is used up (final review S7): the next step's code signs in.
+      expect((await w.browser().signin(name, PASSWORD, { code: w.code(out.secret.toString("base64url")) })).statusCode).toBe(401);
+      expect((await w.browser().signin(name, PASSWORD, { code: w.code(out.secret.toString("base64url"), 1) })).statusCode).toBe(303);
     });
 
-    it("a new TOTP bound after the cap disabled the old one is not disabled and has no last step (Cass PI7)", async () => {
+    it("a new TOTP bound after the cap disabled the old one is not disabled, starts its counter and wait again, and takes the step of its confirming code as the last one (Cass PI7; final review S4, S7)", async () => {
       const { name, h } = await withTotp();
-      await pool().query("update account_guard set totp_disabled = true, totp_last_step = 12345 where subject = $1", [h]);
+      await pool().query(
+        "update account_guard set totp_disabled = true, totp_last_step = 12345, factor_failures = 100, factor_wait_until = $2, factor_cap_pending_at = $3 where subject = $1",
+        [h, new Date(w.clock.now().getTime() + 3600_000), w.clock.now()],
+      );
       const s = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true });
       const b = w.browser();
       b.jar.set("__Host-witan_session", s.cookie);
@@ -314,8 +319,15 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       expect(out.done.statusCode).toBe(200);
       const g = await w.guardRow(h);
       expect(g?.["totp_disabled"]).toBe(false);
-      expect(g?.["totp_last_step"]).toBeNull();
-      expect((await w.browser().signin(name, PASSWORD, { code: w.code(out.secret.toString("base64url")) })).statusCode).toBe(303);
+      // The new factor is not under the old one's counter or wait (S4).
+      expect(g?.["factor_failures"]).toBe(0);
+      expect(g?.["factor_wait_until"]).toBeNull();
+      expect(g?.["factor_cap_pending_at"]).toBeNull();
+      // The code that confirmed the binding is the last one accepted: the same code does not sign in (S7), the next step's does.
+      expect(Number(g?.["totp_last_step"])).toBe(Math.floor(w.clock.now().getTime() / 1000 / 30));
+      const secret = out.secret.toString("base64url");
+      expect((await w.browser().signin(name, PASSWORD, { code: w.code(secret) })).statusCode).toBe(401);
+      expect((await w.browser().signin(name, PASSWORD, { code: w.code(secret, 1) })).statusCode).toBe(303);
     });
   });
 
@@ -453,9 +465,10 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       const secret = await w.bindTotp(h);
       const b = w.browser();
       expect((await b.signin(name, "short-pw", { code: w.code(secret) })).statusCode).toBe(303);
-      const page = await b.req("GET", FACTORS);
+      const page = await b.req("GET", `${FACTORS}/totp/remove`);
       expect((await sessionRow(b)).passwordLongEnough).toBe(false);
       expect(page.body).toContain("New password, at least 15 characters");
+      expect(page.body).toContain("This is your last second factor");
       const noPassword = await b.req("POST", `${FACTORS}/totp/remove`, {});
       expect(noPassword.statusCode).toBe(400);
       expect(noPassword.body).toContain("new password of at least 15");

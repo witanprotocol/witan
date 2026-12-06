@@ -22,6 +22,9 @@ import { createPool, createTransitionPool, serverSupportsTransactionTimeout } fr
 import { indexerConfig, provisionAppRole, provisionIndexerRoles, runtimeConfig } from "./db/roles.js";
 import { createKeyringStore } from "./keyring/store.js";
 import { guardedSweep, SWEEP_INTERVAL_MS } from "./items/wrap-sweep.js";
+
+/** How often a server still waiting for setup looks for the org key (final review Q1). */
+const PICKUP_INTERVAL_MS = 2000;
 import { readLogStartup, startReadLogMaintenance, writesPausedUntil, type PauseHooks } from "./items/read-log.js";
 import { createSigner, lazySigner, type Signer } from "./oauth/signer.js";
 import { BuiltinDirectory } from "./directory/builtin.js";
@@ -198,7 +201,7 @@ export async function createServer(
   const changePool = createPool(runtime, { max: 2, connectionTimeoutMs: 1000, statementTimeoutMs: 2000 });
   const tools: ToolDeps = {
     changePool,
-    transition: { pool: transitionPool, bounds: cfg.transition, ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
+    transition: { pool: transitionPool, bounds: cfg.transition, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.transitionStep ? { step: extra.transitionStep } : {}) },
     context: {
       pool,
       // Sign-in keeps the real directory; only the tools' request context reads through the test build's wrapper.
@@ -240,6 +243,12 @@ export async function createServer(
     // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.
   const timer = setInterval(() => void keys.tick().catch(() => undefined), 30_000);
   timer.unref();
+  // While no org key exists yet, setup can finish at any moment and sign-in answers 503 until the key is picked up: look every few seconds then, so the first
+  // sign-in after `witan setup` does not wait for the 30 second tick (final review Q1). The look is two small reads and stops once the key is adopted.
+  const pickupTimer = setInterval(() => {
+    if (keys.setupPending()) void keys.tick().catch(() => undefined);
+  }, PICKUP_INTERVAL_MS);
+  pickupTimer.unref();
   // REQ-CRYPT-032 item 4: wraps that match no committed state are resolved at startup and then every hour, only against a verified item store (Cass B-9b-1).
   // Every pass asks whether writes are paused (REQ-SEC-071). The first pass runs here, after `readLogStartup` above has made the check of REQ-SEC-071
   // item 4 and the read log store check, so a pause that this start begins is already in force when the pass looks for one (REQ-CRYPT-032 item 4).
@@ -255,8 +264,8 @@ export async function createServer(
   const sweepTimer = setInterval(() => {
     void sweep();
     void guard.expire().catch((e: unknown) => extra.log?.(`guard expiry failed: ${failureClass(e)}`));
-    // A cap reservation whose disable never committed is tried again (Task 3R): the hourly tick of the account guard.
-    void guard.retryStaleCaps().catch((e: unknown) => extra.log?.(`password cap retry failed: ${failureClass(e)}`));
+    // A cap (password or factor) whose disable never committed is tried again (Task 3R, S2): the hourly tick of the account guard.
+    void guard.retryStaleCaps({ accounts, sessions }).catch((e: unknown) => extra.log?.(`cap retry failed: ${failureClass(e)}`));
     void sweepChallenges(pool, clock).catch((e: unknown) => extra.log?.(`challenge sweep failed: ${failureClass(e)}`));
   }, SWEEP_INTERVAL_MS);
   sweepTimer.unref();
@@ -268,6 +277,7 @@ export async function createServer(
   app.addHook("onClose", async () => {
     await servingLock.close();
     clearInterval(timer);
+    clearInterval(pickupTimer);
     clearInterval(sweepTimer);
     clearInterval(gateTimer);
     maintenance.stop();

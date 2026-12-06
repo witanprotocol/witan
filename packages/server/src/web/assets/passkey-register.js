@@ -12,8 +12,16 @@
 
   const field = (name) => document.querySelector('input[name="' + name + '"]');
   const csrf = () => (field("csrf") ? field("csrf").value : "");
-  const say = (text) => {
+  // The message is text; `kind` picks its style ("error" or "success"), never its markup.
+  const say = (text, kind) => {
     status.textContent = text;
+    status.className = text ? kind || "error" : "";
+    if (text && kind === "error") status.setAttribute("role", "alert");
+    else status.setAttribute("role", "status");
+  };
+  const show = (id) => {
+    const el = document.getElementById(id);
+    if (el) el.hidden = false;
   };
   const toBytes = (b64url) => {
     const b64 = b64url.replace(/-/g, "+").replace(/_/g, "/");
@@ -38,8 +46,11 @@
     button.disabled = true;
     try {
       const optRes = await post("/webauthn/options", { purpose: "register" });
-      if (optRes.status === 409) return say("Confirm it is you with your authenticator, then try again.");
-      if (!optRes.ok) return say("The passkey could not be added.");
+      if (optRes.status === 409) {
+        say("Confirm it is you first, then add the passkey.", "error");
+        return show("register-stepup");
+      }
+      if (!optRes.ok) return say("The passkey could not be added.", "error");
       const o = await optRes.json();
       const publicKey = {
         challenge: toBytes(o.challenge),
@@ -52,7 +63,7 @@
         excludeCredentials: (o.excludeCredentials || []).map((c) => ({ type: "public-key", id: toBytes(c.id), transports: c.transports })),
       };
       const cred = await navigator.credentials.create({ publicKey });
-      if (!cred) return say("The passkey could not be added.");
+      if (!cred) return say("The passkey could not be added.", "error");
       const r = cred.response;
       const response = {
         id: cred.id,
@@ -68,17 +79,19 @@
       const name = field("passkey_name") ? field("passkey_name").value : "";
       const res = await post("/webauthn/verify", { purpose: "register", response, name });
       const done = await res.json().catch(() => ({}));
-      if (!res.ok) return say("The passkey could not be added.");
+      if (!res.ok) return say(done.error === "duplicate" ? "This passkey is already added." : done.error === "stale" ? "Confirm it is you first, then add the passkey." : "The passkey could not be added.", "error");
       // A first binding shows its recovery codes here, once; nothing else of them is kept anywhere.
       if (done.recoveryCodes && codes) {
         codes.textContent = done.recoveryCodes.join("\n");
         codes.hidden = false;
-        say("Passkey added. Save these recovery codes now: they are shown only once.");
+        say("Passkey added. Save these recovery codes now: they are shown only once.", "success");
+        for (const el of document.querySelectorAll("[data-stale]")) el.hidden = true;
+        show("register-continue");
         return;
       }
-      window.location.assign(done.next || "/account/factors");
+      window.location.assign((done.next || "/account/factors") + "?done=passkey_added");
     } catch {
-      say("The passkey could not be added.");
+      say("The passkey could not be added.", "error");
     } finally {
       button.disabled = false;
     }

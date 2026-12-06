@@ -3,6 +3,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { availableParallelism } from "node:os";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { PoolClient } from "pg";
 import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
 import { failureClass } from "../authz/context.js";
 import { clientAddress } from "../accounts/source.js";
@@ -16,7 +17,7 @@ import type { Config } from "../config.js";
 import type { AccountLookup, Directory, PersonHandle } from "../directory/types.js";
 import { Gate } from "../util/gate.js";
 import { html, type Html } from "./html.js";
-import { forbiddenPage, page, sendHtml } from "./layout.js";
+import { forbiddenPage, page, sendHtml, signOutForm } from "./layout.js";
 import { humanRoute } from "./pages.js";
 
 export const CSRF_COOKIE = "__Host-witan_csrf";
@@ -66,10 +67,13 @@ export function csrfHeaderOk(req: FastifyRequest): boolean {
 }
 
 /** The control of a page that offers a passkey; `webauthn.js` finds it by the attribute and reports in the status line (as text). */
-export function passkeyControl(purpose: "signin" | "stepup"): Html {
-  return html`<p><button type="button" data-passkey="${purpose}" hidden>Use a passkey</button></p>
+export function passkeyControl(purpose: "signin" | "stepup", alone = false): Html {
+  return html`<p><button type="button" class="${alone ? "" : "secondary"}" data-passkey="${purpose}" hidden>${alone ? "Use your passkey" : "Or use your passkey"}</button></p>
 <p class="error" id="passkey-status" role="alert"></p>`;
 }
+
+/** The one line of every failed sign-in, whatever failed (REQ-SEC-062 item 5): static guidance only, so it says nothing about the cause (final review I5). */
+const FAILED = "Sign-in failed. Check your username, password and code, then try again. If your authenticator app keeps failing, sign in with a recovery code instead.";
 
 function form(csrf: string, returnTo: string, error?: string, notice?: string): Html {
   return html`<h1>Sign in to Witan</h1>
@@ -90,7 +94,7 @@ function codeForm(csrf: string): Html {
   return html`<h1>Enter your code</h1>
 <form method="post" action="/signin/code" autocomplete="off">
 <input type="hidden" name="csrf" value="${csrf}">
-<label>Code from your authenticator app, or a recovery code <input type="text" name="code" autocomplete="one-time-code" pattern="[0-9A-Za-z -]*" required autofocus></label>
+<label>6-digit code from your authenticator app, or a recovery code <input type="text" name="code" autocomplete="one-time-code" pattern="[0-9A-Za-z -]*" required autofocus></label>
 <button type="submit">Continue</button>
 </form>
 ${passkeyControl("signin")}`;
@@ -118,10 +122,22 @@ function recoveredPage(reply: FastifyReply, out: Extract<RecoverOutcome, { kind:
   );
 }
 
+const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * The anti-CSRF token of this browser: the one it already holds, so that a form in an older tab or after Back still works; a new one only when it has none.
+ * It is replaced when the session changes, at sign-in and at sign-out (`establishSession`, `rotateCsrf`); a step-up changes no session, so it keeps it. Not on every page view (final review U2).
+ */
 export function issueCsrf(reply: FastifyReply): string {
-  const token = randomBytes(32).toString("base64url");
+  const held = reply.request.cookies[CSRF_COOKIE];
+  const token = typeof held === "string" && TOKEN_SHAPE.test(held) ? held : randomBytes(32).toString("base64url");
   reply.setCookie(CSRF_COOKIE, token, COOKIE_OPTS);
   return token;
+}
+
+/** Ends the token the browser holds: the next page makes a new one (privilege changes). */
+export function rotateCsrf(reply: FastifyReply): void {
+  reply.clearCookie(CSRF_COOKIE, { path: "/", secure: true });
 }
 
 /** Sets the session cookie and returns where to go next: through the notice page first when this session has unread notices. Shared with the passkey route. */
@@ -134,6 +150,9 @@ export async function establishSession(reply: FastifyReply, session: PageSession
 /** The longest name and password the sign-in form takes, in characters (item 7): anything longer is the page of a wrong password, before any work. */
 export const MAX_USERNAME_LENGTH = 256;
 export const MAX_PASSWORD_LENGTH = 1024;
+
+/** A password-only session of an account whose password is shorter than 15 code points is the binding session of REQ-SEC-063: it ends after 10 minutes. */
+const BINDING_SESSION_MS = 10 * 60 * 1000;
 
 /** How many password checks run at once (Argon2 takes tens of megabytes each) and how many more wait; beyond that the page answers 429. */
 export function defaultHashGate(): Gate {
@@ -175,6 +194,10 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
 
   const clock = deps.clock ?? { now: () => new Date() };
 
+  /** True when, on this transaction, the account still has the password hash that was verified and is still active (S1). */
+  const credentialUnchanged = async (tx: PoolClient, account: AccountLookup): Promise<boolean> =>
+    directory.credentialUnchanged ? directory.credentialUnchanged(account.handle, account.passwordHash, tx) : true;
+
   /** Sets the session cookie and goes on: through the notice page first when this session has unread notices. */
   async function finish(reply: FastifyReply, session: PageSession & { cookie: string }, returnTo: string): Promise<FastifyReply> {
     return reply.code(303).header("location", await establishSession(reply, session, returnTo, notices)).send();
@@ -191,7 +214,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   humanRoute(app, { method: "GET", path: "/signin/refused", session: "none" }, async (req, reply) => {
     const returnTo = safeReturnTo((req.query as Record<string, unknown>)["return_to"], cfg.publicBaseUrl);
     // No cookie is cleared here: the refusal cleared the attempt cookie when it was answered, and the response of this page sets what a wrong password's does.
-    return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.", notice)));
+    return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, FAILED, notice)));
   });
 
   humanRoute(app, { method: "POST", path: "/signin", session: "none" }, async (req, reply) => {
@@ -204,7 +227,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const oversize = rawUser.length > MAX_USERNAME_LENGTH || rawPassword.length > MAX_PASSWORD_LENGTH;
     const username = oversize ? "" : rawUser;
     const password = oversize ? "" : rawPassword;
-    const failed = () => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.", notice)));
+    const failed = () => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, FAILED, notice)));
     let handle: PersonHandle | null;
     let longPassword = false;
     if (!throttle) {
@@ -260,10 +283,9 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         }
         // A recovery code (16 Crockford characters, never a 6-digit code) goes the changeRecord way, never the `for share` path of a TOTP check (Cass R3).
         if (deps.recover && normaliseRecoveryCode(code) !== null) {
-          const rec = await recoverSignin(deps.recover, account.handle, code, { passwordLongEnough: longEnough });
+          const rec = await recoverSignin(deps.recover, account.handle, code, { passwordLongEnough: longEnough, credentialUnchanged: (tx) => credentialUnchanged(tx, account) });
           if (rec.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
           if (rec.kind !== "ok") return failed();
-          await throttle.guard.signinCompleted(subject);
           return recoveredPage(reply, rec);
         }
         // The code came with the password: it is checked only now, after the password was right, and counts only on the factor counter.
@@ -271,12 +293,37 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
           accounts,
           sessions,
           // A held factor (bound after a recovery, REQ-SEC-077 item 4) signs in but leaves the freshness window closed.
-          onSuccess: (tx, v) => sessions.createPageSession(account.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", factorUnheld: !v.factorHeld, passwordLongEnough: longEnough }, tx),
+          onSuccess: async (tx, v) => {
+            // The hash and the status are checked again on the transaction that holds the person row (S1).
+            if (!(await credentialUnchanged(tx, account))) return null;
+            return sessions.createPageSession(account.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", factorUnheld: !v.factorHeld, passwordLongEnough: longEnough }, tx);
+          },
         });
         if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
         if (out.kind !== "ok") return failed();
         await throttle.guard.signinCompleted(subject);
         return finish(reply, out.value, returnTo);
+      }
+      if (accounts) {
+        // The session of a password alone is made under the person lock that a factor removal and a password change take (S1): the hash and the status are
+        // checked again, and the factor state is read, on that transaction, so a sign-in that verified a hash read before a change never gets a session.
+        // A password shorter than 15 code points opens only a binding session, which ends after 10 minutes (REQ-SEC-063).
+        const made = await accounts.withPersonShare(account.handle, async (tx) => {
+          if (!(await credentialUnchanged(tx, account))) return "changed" as const;
+          const again = await accounts.openRecord(account.handle, { tx, lock: "share" });
+          if (again.kind === "unavailable" || again.kind === "unreadable") return "unavailable" as const;
+          if (again.kind === "ok" && hasFactors(again.record)) return "changed" as const;
+          return sessions.createPageSession(account.handle, { passwordLongEnough: longEnough, ...(longEnough ? {} : { expiresAt: new Date(clock.now().getTime() + BINDING_SESSION_MS) }) }, tx);
+        });
+        if (made === "unavailable") return sendHtml(reply, 503, unavailablePage());
+        if (made === "changed") return failed();
+        await throttle.guard.signinCompleted(subject);
+        if (!longEnough) {
+          // A binding session goes only to the page that binds a factor: no return address, no notices page (neither is open to it; REQ-SEC-063).
+          return reply.code(303).header("location", await establishSession(reply, made, "/account/factors", undefined)).send();
+        }
+        const prompt = deps.isPrivileged && (await deps.isPrivileged(account.handle));
+        return finish(reply, made, prompt ? `/account/factors?prompt=1&return_to=${encodeURIComponent(returnTo)}` : returnTo);
       }
       await throttle.guard.signinCompleted(subject);
       handle = account.handle;
@@ -296,11 +343,11 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const code = typeof body["code"] === "string" ? body["code"] : "";
     // The answer to a wrong code is the answer to a wrong password, byte for byte: the sign-in form with the one failure line (REQ-SEC-062 item 5, TC-AUTH-030 (e),
     // TC-AUTH-042 (a)). It carries the return address of the attempt, as the form of a wrong password carries the one it was posted with.
-    const failedStep = (returnTo = "/") => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, "Sign-in failed.", notice)));
+    const failedStep = (returnTo = "/") => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, FAILED, notice)));
     if (!throttle || !accounts || !attempts) return failedStep();
     if (!throttle.keysServing()) return sendHtml(reply, 503, unavailablePage());
     const attempt = await attempts.find(req.cookies[ATTEMPT_COOKIE] ?? "");
-    if (!attempt) return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), "/", "Sign-in failed.", notice)));
+    if (!attempt) return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), "/", FAILED, notice)));
     // The account's enabled state is read again here: a disabled account never gets a session from an attempt made while it was enabled (Kai PN6).
     let facts;
     try {
@@ -314,7 +361,6 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       const rec = await recoverSignin(deps.recover, attempt.handle, code, { attemptId: attempt.id, passwordLongEnough: attempt.passwordLongEnough });
       if (rec.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
       if (rec.kind !== "ok") return failedStep(attempt.returnTo);
-      await throttle.guard.signinCompleted(throttle.guard.subjectFor("", attempt.handle));
       reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
       return recoveredPage(reply, rec);
     }
@@ -335,9 +381,11 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
 
   humanRoute(app, { method: "POST", path: "/signout", session: "page" }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
-    const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+    // A binding session may sign out: it ends itself and nothing else (REQ-SEC-063).
+    const session = await sessions.getPageOrBindingSession(req.cookies[SESSION_COOKIE] ?? "");
     if (session) await sessions.revokeSessionsFor(session.handle);
     reply.clearCookie(SESSION_COOKIE, { path: "/", secure: true });
+    rotateCsrf(reply);
     return reply.code(303).header("location", "/signin").send();
   });
 
@@ -347,13 +395,20 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       return sendHtml(reply, 200, page("Witan", html`<h1>Witan</h1><p><a href="/signin">Sign in</a></p>`));
     }
     const csrf = issueCsrf(reply);
+    // The lists of a steward are offered to an admin or a steward only; the second factors to everyone who is signed in (final review U4).
+    const steward = deps.isPrivileged ? await deps.isPrivileged(session.handle) : false;
     return sendHtml(
       reply,
       200,
       page(
         "Witan",
         html`<h1>Witan</h1><p class="muted">You are signed in.</p>
-<form method="post" action="/signout"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Sign out</button></form>`,
+<ul>
+${steward ? html`<li><a href="/approvals">Waiting for approval</a></li>
+<li><a href="/declassifications">Requests to declassify</a></li>
+` : ""}<li><a href="/account/factors">Second factors and recovery codes</a></li>
+</ul>
+${signOutForm(csrf)}`,
       ),
     );
   });

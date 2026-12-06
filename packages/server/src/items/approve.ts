@@ -28,7 +28,7 @@ import { transitionVersion, type TransitionDeps } from "./transition.js";
 export interface ApproveDeps {
   keys: KeyService;
   ring: KeyringStore;
-  transition: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs">;
+  transition: Pick<TransitionDeps, "pool" | "bounds" | "step" | "monotonicMs" | "report">;
   directory: Directory;
   clock: Clock;
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit">;

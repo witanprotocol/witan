@@ -13,7 +13,8 @@
 import type { Pool, PoolClient } from "pg";
 import type { KeyService } from "../crypto/key-service.js";
 import type { KeyringStore } from "../keyring/store.js";
-import { rewrapForState, type Rewrapped } from "./sealing.js";
+import type { IntegrityReason } from "./sealing.js";
+import { IntegrityFailure, rewrapForState, type Rewrapped } from "./sealing.js";
 import { loadSealedRows, type SealedRow } from "./store.js";
 import { STALE_WRAP_GRACE_SECONDS } from "./wrap-sweep.js";
 import type { WrapState } from "./wrap-spec.js";
@@ -43,6 +44,11 @@ export interface TransitionDeps {
   pool: Pool;
   bounds: TransitionBounds;
   step?: (name: TransitionStep) => void | Promise<void>;
+  /**
+   * Reports a wrap that is missing or does not open, found during a transition (of the version or of a dependant of a system reject), as the read path does:
+   * an integrity alert with the data key ID, never content (final review, Cass N3). The transition still fails closed with the error.
+   */
+  report?: (reason: IntegrityReason, keyId: string) => Promise<void>;
   /** Milliseconds on a monotonic clock. Default: `performance.now`. A test passes its own to cross the bound without waiting. */
   monotonicMs?: () => number;
 }
@@ -113,12 +119,20 @@ export async function transitionVersion(deps: TransitionDeps, spec: TransitionSp
       await client.query("rollback");
       return { kind: "stale" };
     }
-    const rewrapped = await rewrapForState(deps.keys, deps.ring, row, to);
+    const rewrap = async (r: SealedRow, state: WrapState): Promise<Rewrapped> => {
+      try {
+        return await rewrapForState(deps.keys, deps.ring, r, state);
+      } catch (e) {
+        if (e instanceof IntegrityFailure) await deps.report?.(e.reason, r.dekId);
+        throw e;
+      }
+    };
+    const rewrapped = await rewrap(row, to);
     await deps.step?.("after_new_wrap");
     const others: Rewrapped[] = [];
     await spec.apply(client, row, to, {
       async rewrapOther(other, otherTo) {
-        others.push(await rewrapForState(deps.keys, deps.ring, other, otherTo));
+        others.push(await rewrap(other, otherTo));
       },
     });
     if (overBound()) throw new TransitionTimedOut();

@@ -32,7 +32,12 @@ import type { Audit, AppendedHead } from "../audit/index.js";
 import { emptyRecord, encodeRecord, parseRecord, type PersonRecord } from "./record.js";
 
 export type OpenOutcome = { kind: "ok"; record: PersonRecord } | { kind: "none" } | { kind: "unavailable" } | { kind: "unreadable" };
-export type ChangeOutcome<T> = { kind: "ok"; record: PersonRecord; value: T } | { kind: "unavailable" } | { kind: "unreadable" };
+export type ChangeOutcome<T> =
+  | { kind: "ok"; record: PersonRecord; value: T }
+  /** The record could not be appended and `deferOnRefusal` named what to commit instead: the change itself was not made (REQ-AUD-023). */
+  | { kind: "deferred"; value: T }
+  | { kind: "unavailable" }
+  | { kind: "unreadable" };
 
 /**
  * The audit record of a change (REQ-AUD-020, REQ-AUD-022): read-the-floor, change, seal, append as the last statement, commit, raise the floor, all in
@@ -42,6 +47,12 @@ export type ChangeOutcome<T> = { kind: "ok"; record: PersonRecord; value: T } | 
 export interface ChangeAudit<T> {
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit">;
   entries(value: T, record: PersonRecord): AuditEntry | readonly AuditEntry[];
+  /**
+   * Called when the append of this attempt's records does not succeed. A function answers that the change is not made but this write is committed in its
+   * place, on the same transaction after the change was undone (the pending cap of the factor counter, REQ-AUD-023); null lets the failure end the
+   * attempt as before.
+   */
+  deferOnRefusal?(value: T): ((tx: PoolClient) => Promise<void>) | null;
 }
 
 export interface AccountRecordDeps {
@@ -157,6 +168,26 @@ export class AccountRecordStore {
   }
 
   /**
+   * Runs `fn` on a transaction that holds the person row `for share`, the lock that a factor removal and a password change (`changeRecord`, `for update`)
+   * cannot be taken against: what `fn` reads of the account is as it stands while it runs (the lock order of `src/db/lock-order.ts`: persons first).
+   * It commits when `fn` returns and rolls back when it throws.
+   */
+  async withPersonShare<T>(handle: PersonHandle, fn: (tx: PoolClient) => Promise<T>): Promise<T> {
+    const tx = await this.d.pool.connect();
+    let done = false;
+    try {
+      await tx.query("begin");
+      await tx.query("select 1 from persons where person_handle = $1 for share", [handle]);
+      const out = await fn(tx);
+      await tx.query("commit");
+      done = true;
+      return out;
+    } finally {
+      await rollbackAndRelease(tx, done);
+    }
+  }
+
+  /**
    * Reads, changes and seals the record again in one transaction with the person and record rows locked (REQ-CRYPT-111 item 1, 5). The person key
    * is created first, in the keyring, if the person never wrote (keyring first, then item store). `mutate` receives the plaintext to change in
    * place and the transaction, so the caller's own writes (audit record, notice, session revocation) commit or roll back with the change; a throw
@@ -208,6 +239,7 @@ export class AccountRecordStore {
       }
       // A pending secret that has expired is dropped by the next change (Cass PN4).
       if (record.pendingTotp && Date.parse(record.pendingTotp.expiresAt) <= this.d.clock.now().getTime()) record.pendingTotp = null;
+      if (audited?.deferOnRefusal) await tx.query("savepoint change_record");
       const value = await mutate(record, tx);
       const next = row ? Number(row.generation) + 1 : 1;
       record.generation = next;
@@ -228,7 +260,19 @@ export class AccountRecordStore {
       // The last statement of the change on the client: nothing but the commit may follow (the interface refuses it).
       // An action that has nothing to record (a pending secret is not a binding) commits without an audit record.
       const entries = audited && floorRead ? ([] as AuditEntry[]).concat(audited.entries(value, record)) : [];
-      if (audited && floorRead && entries.length > 0) head = await audited.audit.append(tx, floorRead, entries);
+      if (audited && floorRead && entries.length > 0) {
+        try {
+          head = await audited.audit.append(tx, floorRead, entries);
+        } catch (e) {
+          const instead = audited.deferOnRefusal?.(value);
+          if (!instead) throw e;
+          await tx.query("rollback to savepoint change_record");
+          await instead(tx);
+          await tx.query("commit");
+          done = true;
+          return { kind: "deferred", value };
+        }
+      }
       await tx.query("commit");
       done = true;
       if (head && audited) await audited.audit.afterCommit(head);

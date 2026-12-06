@@ -103,6 +103,10 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
       const at = d.clock.now();
       // The proposal and its requirements are written while the version is still private: once it is pending, the writer's connection cannot change
       // either (migration 0047). The requirement is computed from the snapshot stored with the version, never from what the caller sends now (REQ-WRT-035, 037).
+      // Serialised with the reject of a source (migration 0056, final review S5): the sources of another writer are held for share before anything is computed
+      // from them, so that a reject that commits first is seen by the requirements and one that has not is made to wait and then finds this proposal in its
+      // cascade (REQ-SEC-051).
+      await tx.query("select witan_lock_proposal_sources($1)", [itemId]);
       const scopes = await requirementScopes(tx, { rows: await storedSnapshot(tx, itemId), targetScopeId: targetId, ownPrivateScopeId: ctx.privateScopeId });
       await openProposal(tx, { versionId: itemId, writerHandle: ctx.person, targetScopeId: targetId, scopeIds: scopes, at });
       await tx.query("update item_versions set status = 'pending', target_scope_id = $2, target_scope_kind = $3 where id = $1 and status = 'private'", [itemId, targetId, targetKind]);

@@ -157,6 +157,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
         authenticate: (u, p) => inner.authenticate(u, p),
         lookupAccount: (u) => inner.lookupAccount(u),
         verifyPassword: (h, p) => inner.verifyPassword(h, p),
+        credentialUnchanged: (h, hash, tx) => inner.credentialUnchanged(h, hash, tx),
         facts: (h, within) => {
           if (w.factsFail.current) return Promise.reject(w.factsFail.current);
           return inner.facts(h, within);

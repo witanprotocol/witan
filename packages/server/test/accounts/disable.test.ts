@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Guard } from "../../src/accounts/guard.js";
 import { AuditUnavailable } from "../../src/audit/errors.js";
 import { newRecoverySet } from "../../src/accounts/recovery.js";
+import { recoverSignin } from "../../src/accounts/recover.js";
 import type { PersonRecord } from "../../src/accounts/record.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import type { Browser } from "../helpers/factors.js";
@@ -186,42 +187,110 @@ describe("a TOTP factor is disabled at the failure cap (BP-26 Task 14)", () => {
       expect((await w.guardRow(a.h))?.["factor_failures"]).toBe(L);
     });
 
-    it("an audit log that cannot be appended to leaves the failure uncounted and everything as it was: no disable, no notice, no revocation, no record", async () => {
+    const brokenAppend = () =>
+      ({ beginFloor: w.audit.audit.beginFloor, afterCommit: w.audit.audit.afterCommit, newActionId: w.audit.audit.newActionId, append: () => Promise.reject(new Error("injected fault at the audit append")) }) as unknown as typeof w.audit.audit;
+    const pendingAt = async (h: string) => (await w.guardRow(h))?.["factor_cap_pending_at"] ?? null;
+
+    // Final review S2 (Rex B2, Sol I2; REQ-AUD-023): the attempt that reaches the cap answers as a failed attempt even when its disable cannot be recorded, and
+    // every later attempt on the counter is refused unchecked until a transaction that commits the disable and its record has committed.
+    it("an audit log that cannot be appended to: the cap-reaching attempt is a failed attempt, the disable is undone whole and the cap is pending", async () => {
       const a = await account();
       const g0 = guardOf();
       for (let i = 1; i < L; i++) expect((await attempt(g0, a.h)).kind).toBe("wrong");
-      const broken = { beginFloor: w.audit.audit.beginFloor, afterCommit: w.audit.audit.afterCommit, newActionId: w.audit.audit.newActionId, append: () => Promise.reject(new Error("injected fault at the audit append")) } as unknown as typeof w.audit.audit;
-      await expect(attempt(guardOf(broken), a.h)).rejects.toThrow("injected fault");
+      expect((await attempt(guardOf(brokenAppend()), a.h)).kind).toBe("wrong"); // not an error, and not `unavailable`: the answer of a wrong code
       expect(await disabled(a.h)).toBe(false);
       expect((await w.guardRow(a.h))?.["factor_failures"]).toBe(L - 1);
+      expect(await pendingAt(a.h)).not.toBeNull();
       expect(await live(a.h)).toBe(2);
       expect(await notices(a.h)).toHaveLength(0);
       expect(await disableRecords(a.h)).toHaveLength(0);
-      // With the log back, the next wrong code reaches the cap and disables.
-      expect((await attempt(g0, a.h)).kind).toBe("wrong");
-      expect(await disabled(a.h)).toBe(true);
-      expect(await disableRecords(a.h)).toHaveLength(1);
     });
 
-    it("an audit log that is unavailable gives `unavailable`, which the pages answer with their 503, and changes nothing", async () => {
+    it("while the cap is pending a correct TOTP code is refused unchecked, with the log still down, and no session starts", async () => {
       const a = await account();
       const g0 = guardOf();
       for (let i = 1; i < L; i++) await attempt(g0, a.h);
-      const down = { beginFloor: () => Promise.reject(new AuditUnavailable("store")), afterCommit: w.audit.audit.afterCommit, newActionId: w.audit.audit.newActionId, append: w.audit.audit.append } as unknown as typeof w.audit.audit;
-      expect((await attempt(guardOf(down), a.h)).kind).toBe("unavailable");
+      const gb = guardOf(brokenAppend());
+      expect((await attempt(gb, a.h)).kind).toBe("wrong");
+      const good = (g: Guard) => g.attemptTotp(a.h, w.code(a.secret, 0), { accounts: w.store, sessions: w.sessions, onSuccess: async () => true });
+      expect((await good(gb)).kind).toBe("refused");
+      expect((await w.guardRow(a.h))?.["totp_last_step"] ?? null).toBeNull(); // the code was not checked, so no step was taken
       expect(await disabled(a.h)).toBe(false);
-      expect((await w.guardRow(a.h))?.["factor_failures"]).toBe(L - 1);
+      expect(await pendingAt(a.h)).not.toBeNull();
     });
 
-    it("the disable and the failure that causes it are one transaction: a fault at the revocation leaves the counter where it was", async () => {
+    it("with the log back, the next attempt of any code runs the disable and its record, refuses that attempt, and a correct code is refused after it", async () => {
+      const a = await account();
+      const g0 = guardOf();
+      for (let i = 1; i < L; i++) await attempt(g0, a.h);
+      expect((await attempt(guardOf(brokenAppend()), a.h)).kind).toBe("wrong");
+      const good = () => g0.attemptTotp(a.h, w.code(a.secret, 0), { accounts: w.store, sessions: w.sessions, onSuccess: async () => true });
+      expect((await good()).kind).toBe("refused"); // the retry: the disable commits, the code is still not checked
+      expect(await disabled(a.h)).toBe(true);
+      expect(await pendingAt(a.h)).toBeNull();
+      expect(await disableRecords(a.h)).toHaveLength(1);
+      expect(await notices(a.h)).toHaveLength(1);
+      expect(await live(a.h)).toBe(0);
+      expect((await good()).kind).toBe("refused"); // a disabled factor accepts no code
+    });
+
+    it("a fault at the revocation is the same: a failed attempt, the disable undone whole, the cap pending", async () => {
       const a = await account();
       const g0 = guardOf();
       for (let i = 1; i < L; i++) await attempt(g0, a.h);
       const failing = { ...w.sessions, revokeSessionsFor: () => Promise.reject(new Error("injected fault at the revocation")) } as unknown as typeof w.sessions;
-      await expect(g0.attemptTotp(a.h, WRONG, { accounts: w.store, sessions: failing, onSuccess: async () => true })).rejects.toThrow("injected fault");
+      expect((await g0.attemptTotp(a.h, WRONG, { accounts: w.store, sessions: failing, onSuccess: async () => true })).kind).toBe("wrong");
       expect(await disabled(a.h)).toBe(false);
       expect((await w.guardRow(a.h))?.["factor_failures"]).toBe(L - 1);
+      expect(await pendingAt(a.h)).not.toBeNull();
       expect(await live(a.h)).toBe(2);
+    });
+
+    it("an audit log that is unavailable before the first wrong code of the account changes nothing and answers `unavailable` (no cap in sight)", async () => {
+      const a = await account();
+      const down = { beginFloor: () => Promise.reject(new AuditUnavailable("store")), afterCommit: w.audit.audit.afterCommit, newActionId: w.audit.audit.newActionId, append: w.audit.audit.append } as unknown as typeof w.audit.audit;
+      // Far from the cap the failure needs no record and no keyring: it is counted as ever.
+      expect((await attempt(guardOf(down), a.h)).kind).toBe("wrong");
+      expect((await w.guardRow(a.h))?.["factor_failures"]).toBe(1);
+      expect(await pendingAt(a.h)).toBeNull();
+    });
+
+    describe("a recovery code shares the pending cap", () => {
+      const deps = (g: Guard, audit = w.audit.audit) => ({ store: w.store, guard: g, sessions: w.sessions, audit, clock: w.clock });
+
+      it("a wrong recovery code reaches the cap while the record cannot be appended: a wrong code, the cap pending; the next attempt, correct or not, is refused and runs the disable", async () => {
+        const a = await account();
+        const g0 = guardOf();
+        for (let i = 1; i < L; i++) await attempt(g0, a.h);
+        const gb = guardOf(brokenAppend());
+        expect((await recoverSignin(deps(gb, brokenAppend()), a.h, "ABCD-EFGH-JKMN-PQRS", { passwordLongEnough: true })).kind).toBe("wrong");
+        expect(await disabled(a.h)).toBe(false);
+        expect((await w.guardRow(a.h))?.["factor_failures"]).toBe(L - 1);
+        expect(await pendingAt(a.h)).not.toBeNull();
+        expect((await rec(a.h))?.recoveryHashes).toHaveLength(10);
+        // The correct code, with the log still down: refused, not checked, the set untouched.
+        expect((await recoverSignin(deps(gb, brokenAppend()), a.h, a.codes[0] as string, { passwordLongEnough: true })).kind).toBe("refused");
+        expect((await rec(a.h))?.recoveryHashes).toHaveLength(10);
+        // With the log back: the correct code is refused once more, and the disable it ran has committed with its record.
+        expect((await recoverSignin(deps(g0), a.h, a.codes[0] as string, { passwordLongEnough: true })).kind).toBe("refused");
+        expect(await disabled(a.h)).toBe(true);
+        expect(await pendingAt(a.h)).toBeNull();
+        expect(await disableRecords(a.h)).toHaveLength(1);
+        // The recovery code still works after the disable (REQ-SEC-017 item 1).
+        expect((await recoverSignin(deps(g0), a.h, a.codes[0] as string, { passwordLongEnough: true })).kind).toBe("ok");
+      });
+    });
+
+    it("a faulting guard row write in the recovery transaction leaves the old code usable: the longest-wait flag is part of it (final review S6)", async () => {
+      const a = await account();
+      const g0 = guardOf();
+      const deps0 = (g: Guard) => ({ store: w.store, guard: g, sessions: w.sessions, audit: w.audit.audit, clock: w.clock });
+      const before = (await rec(a.h))?.recoveryHashes;
+      const failing = Object.assign(Object.create(g0) as Guard, { signinCompleted: () => Promise.reject(new Error("injected fault at the guard update")) });
+      await expect(recoverSignin(deps0(failing), a.h, a.codes[0] as string, { passwordLongEnough: true })).rejects.toThrow("injected fault");
+      expect((await rec(a.h))?.recoveryHashes).toEqual(before);
+      expect(await live(a.h)).toBe(2);
+      expect((await recoverSignin(deps0(g0), a.h, a.codes[0] as string, { passwordLongEnough: true })).kind).toBe("ok");
     });
   });
 });

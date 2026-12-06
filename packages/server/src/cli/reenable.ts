@@ -14,7 +14,6 @@
 // the admin page of slice 3 ever set `pw_disabled` back to false.
 import { pathToFileURL } from "node:url";
 import { adminHandles, notify } from "../accounts/notices.js";
-import { normaliseName } from "../accounts/guard.js";
 import { actions, AuditUnavailable, localOperatorActor, withAuditedTx } from "../audit/index.js";
 import { LocalOperatorUnavailable } from "../audit/actor.js";
 import { openSetupAudit } from "../audit/setup.js";
@@ -89,7 +88,9 @@ export async function runReenable(argv: readonly string[], deps: ReenableDeps): 
     closeAudit = opened.close;
     const now = deps.clock.now();
     await withAuditedTx(opened.audit, pool, async (c, tx) => {
-      const found = await c.query<{ handle: string }>("select p.person_handle as handle from users u join persons p on p.id = u.person_id where lower(u.username) = $1", [normaliseName(user)]);
+      // The name is matched exactly as the sign-in matches it (`BuiltinDirectory.lookupAccount`): `lower()` of both, no trimming and no normalisation, so the
+      // command can never name an account that the sign-in form would not (final review S10).
+      const found = await c.query<{ handle: string }>("select p.person_handle as handle from users u join persons p on p.id = u.person_id where lower(u.username) = lower($1)", [user]);
       const handle = found.rows[0]?.handle as PersonHandle | undefined;
       if (!handle) throw new Refused("no account has that name");
       const guard = await c.query<{ pw_disabled: boolean }>("select pw_disabled from account_guard where subject = $1 for update", [handle]);

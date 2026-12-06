@@ -25,7 +25,8 @@ import { Notices } from "../accounts/notices.js";
 import { trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { registerAssets } from "../web/assets.js";
-import { notFoundPage } from "../web/layout.js";
+import { failurePage, notFoundPage } from "../web/layout.js";
+import { HUMAN_PAGES } from "../web/pages.js";
 import { registerApprovals } from "../web/approval.js";
 import { registerDeclassifications } from "../web/declassify.js";
 import { isPrivilegedAccount } from "../accounts/hold.js";
@@ -98,15 +99,19 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   // A request that matches no route: the page of every other 404, with the same security headers, and nothing of the request (the framework's own answer
   // names the path it was asked for).
   app.setNotFoundHandler((_req, reply) => notFoundPage(reply));
-  app.setErrorHandler((err, _req, reply) => {
+  app.setErrorHandler((err, req, reply) => {
     // The class of failure only: never the error's message, which can carry a statement, a value or a path.
     deps.log?.(`request failed: ${isDbUnavailable(err) ? "database unavailable" : err instanceof KeyServiceUnavailable ? "key service unavailable" : "unexpected error"}`);
-    if (isDbUnavailable(err) || err instanceof KeyServiceUnavailable) return reply.code(503).send({ error: "unavailable" });
-    const status =
-      typeof (err as { statusCode?: unknown }).statusCode === "number"
-        ? (err as { statusCode: number }).statusCode
-        : 500;
-    return reply.code(status >= 400 && status < 500 ? status : 500).send({ error: status < 500 ? "bad_request" : "internal" });
+    const unavailable = isDbUnavailable(err) || err instanceof KeyServiceUnavailable;
+    const status = unavailable
+      ? 503
+      : (() => {
+          const s = typeof (err as { statusCode?: unknown }).statusCode === "number" ? (err as { statusCode: number }).statusCode : 500;
+          return s >= 400 && s < 500 ? s : 500;
+        })();
+    // A human page answers with a human page, the same status (final review Q2); the JSON routes keep their JSON.
+    if (HUMAN_PAGES.has(`${req.method} ${req.routeOptions.url ?? ""}`)) return failurePage(reply, status, unavailable);
+    return reply.code(status).send({ error: unavailable ? "unavailable" : status < 500 ? "bad_request" : "internal" });
   });
   registerHealth(app, deps.pool, deps.keys);
   if (deps.directory && deps.sessions) {
@@ -146,8 +151,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
       const enrol = deps.accounts && deps.audit ? { store: deps.accounts, sessions, audit: deps.audit, clock } : undefined;
       if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted, ...(enrol ? { enrol } : {}), ...(deps.log ? { log: deps.log } : {}) });
-      if (enrol && deps.accounts) registerEnrol(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, ...(deps.hash ? { hash: deps.hash } : {}) });
-      if (enrol && deps.accounts) registerRecover(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, clock, ...(deps.hash ? { hash: deps.hash } : {}) });
+      if (enrol && deps.accounts) registerEnrol(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, ...(deps.hash ? { hash: deps.hash } : {}), ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
+      if (enrol && deps.accounts) registerRecover(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, clock, ...(deps.hash ? { hash: deps.hash } : {}), ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
       const recover = throttle && enrol && deps.accounts ? { store: deps.accounts, guard: throttle.guard, sessions, attempts, audit: enrol.audit, clock } : undefined;
       registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(recover ? { recover } : {}), isPrivileged: (h) => isPrivilegedAccount(pool, h), ...(deps.log ? { log: deps.log } : {}), ...(deps.hashGate ? { hashGate: deps.hashGate } : {}), ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
       registerMetadata(scope, cfg, tokens);

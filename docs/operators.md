@@ -15,7 +15,7 @@ Every failed password attempt makes the next attempt on that account wait longer
 | `WITAN_SIGNIN_SOURCE_FAILURE_LIMIT` | `200` | The failed attempts from one source address, across all accounts, that are tolerated within a day. |
 | `WITAN_TRUSTED_PROXIES` | none | The address of each reverse proxy whose `X-Forwarded-For` the server believes (below). |
 
-Disabled password sign-in is re-enabled by another admin, by the account holder after signing in with another authenticator, or on the host by the operator command, which only clears the disable: `witan reenable --user <name>`. Every re-enable is recorded in the audit log.
+In this release disabled password sign-in is re-enabled on the host only, by the operator command, which only clears the disable: `witan reenable --user <name>`. The name is matched as the sign-in form matches it: upper and lower case do not matter, and spaces and accents count. Every re-enable is recorded in the audit log. Re-enabling by another admin or by the holder is planned for a later slice.
 
 ### Behind a proxy
 
@@ -27,9 +27,13 @@ The optional tunnel profile connects from another address that is not trusted, s
 
 A passkey is tied to the host name of `WITAN_PUBLIC_BASE_URL`. Browsers offer passkeys only on `http://localhost` and on HTTPS. If the host name changes, every registered passkey stops working, and each holder signs in with an authenticator app code or a recovery code (recovery, REQ-SEC-077) and registers the passkey again. Decide the host name before people register passkeys; the quickstart stays on `localhost` until HTTPS is set up.
 
+## Which browser on plain `http://localhost`
+
+The session and anti-forgery cookies are `Secure` and use the `__Host-` prefix. On plain `http://localhost` use Chrome, Edge or Firefox: they accept those cookies on localhost. Safari may refuse a `Secure` cookie there, and then sign-in appears to do nothing. To use Safari, or any other browser, serve the server over HTTPS: set `WITAN_HOSTNAME` and `WITAN_PUBLIC_BASE_URL` to an `https://` address and let the Caddy service of the compose file terminate TLS (`https://localhost` works with Caddy's own local certificate). The cookie attributes stay as they are; they are not relaxed for any browser.
+
 ## Recovery codes and the hold after a recovery (REQ-SEC-077, 080)
 
-Recovery codes are shown once, when a holder binds the first second factor. Keep them where a person can reach them and an agent cannot, not in a password manager that an agent can use together with the password (R15). A recovery session can only remove second factors, bind a new one and show the new codes; it cannot set or change the password. For 24 hours after a recovery, an admin reset or a removal by the local operator command, a factor bound after that event cannot approve, step up or change the password, and the recovery notice goes to the holder and to every admin of the org. A person who has lost both the factors and the codes needs another admin, or on a server with a single admin, the local operator command of REQ-SEC-079 (the open issue OI-25 covers what remains).
+Recovery codes are shown once, when a holder binds the first second factor. Keep them where a person can reach them and an agent cannot, not in a password manager that an agent can use together with the password (R15). A recovery session can only remove second factors, bind a new one and show the new codes; it cannot set or change the password. For 24 hours after a recovery, an admin reset or a removal by the local operator command, a factor bound after that event cannot approve, step up or change the password, and the recovery notice goes to the holder and to every admin of the org. An admin reset and the local operator command of REQ-SEC-079 are planned for a later slice and are not in this release, so a person who has lost both the factors and the codes cannot get the account back yet (the open issue OI-25 covers what remains). In this release only `witan setup` creates accounts and there is no admin page, so a sole admin who loses every second factor and every recovery code has no way back in through the server: the host owner can restore a backup taken before the loss, and nothing else is offered. Keep the codes where they will be found, in more than one place.
 
 ## After a restore (R16)
 

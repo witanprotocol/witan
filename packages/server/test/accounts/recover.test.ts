@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { whenText } from "../../src/web/time.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -331,6 +332,8 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
       expect((await b.req("POST", "/recover/totp/start", {})).statusCode).toBe(200);
       const pending = (await rec(a.h))?.pendingTotp?.secret ?? "";
       expect((await b.req("POST", "/recover/totp/confirm", { code: w.code(pending) })).statusCode).toBe(200);
+      // The confirming code is used up (REQ-SEC-073 item 2): the next sign-in code is the next step.
+      w.clock.advance(31);
       return Buffer.from(pending, "base64url");
     }
     const signinWith = async (a: Account, code: string) => {
@@ -356,7 +359,7 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
       await first.b.req("GET", "/stepup");
       const step = await first.b.req("POST", "/stepup", { code: code(1) });
       expect(step.statusCode).toBe(200);
-      expect(step.body).toContain(new Date(eventAt.getTime() + 24 * HOUR * 1000).toISOString());
+      expect(step.body).toContain(whenText(new Date(eventAt.getTime() + 24 * HOUR * 1000)));
       expect((await w.sessions.getPageSession(first.b.session() as string))?.secondFactorAt).toBeNull();
       // After the hold the next verification opens the window; the one made during the hold did not.
       w.clock.advance(24 * HOUR + 1);

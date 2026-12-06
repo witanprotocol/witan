@@ -29,7 +29,7 @@ import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, showText, type Html } from "./html.js";
-import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
+import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
 import { pageOpener } from "./page-open.js";
 import { humanRoute } from "./pages.js";
 import { declassPath, isProposalRef, isVersionId, oneValue, versionPath } from "./refs.js";
@@ -47,6 +47,17 @@ export interface ApprovalDeps {
 }
 
 const QUEUE_LIMIT = 100;
+
+/** Plain words for the codes of the registry and the item (final review U11). A value not listed is shown as it is, as text. */
+const LEVELS: Record<string, string> = {
+  A1: "A1: proved its identity with a key or secret",
+  A2: "A2: its identity is tied to its own website",
+  A3: "A3: runs on a computer you may share with other programs, so another program could claim to be it",
+  A4: "A4: registered by itself, so its name is not checked",
+};
+const TRUST: Record<string, string> = { unreviewed: "Not yet reviewed by a steward", reviewed: "Reviewed by a steward" };
+const AGENT_STATUS: Record<string, string> = { approved: "approved", new: "new, not yet approved", blocked: "blocked" };
+const SOURCE_KINDS: Record<string, string> = { observed: "Read by the agent before writing", cited: "Cited by the writer" };
 
 const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
 const noLongerPage = (reply: FastifyReply): FastifyReply =>
@@ -111,7 +122,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
         return html`<li><a href="${versionPath(r.id)}">${show(body.title)}</a> <span class="muted">for ${show(names.get(r.targetScopeId as string) ?? "a scope")}</span></li>`;
       });
       sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval</h1>
-${markerNote(markers)}${items.length === 0 ? html`<p>Nothing is waiting for you.</p>` : html`<ul>
+${doneLine(req.query)}${markerNote(markers)}${items.length === 0 ? html`<p>Nothing is waiting for you.</p>` : html`<ul>
 ${items}
 </ul>`}${
         requests.length === 0
@@ -154,7 +165,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
       const view = await versionView(ctx, meta, body);
       await commitPageReads(ctx, [ref]);
       const csrf = issueCsrf(reply);
-      return sendHtml(reply, 200, page("Approval", view(csrf, proposal.ref)));
+      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, "Now choose Confirm and publish, or Reject.")}${view(csrf, proposal.ref)}`));
     } catch (e) {
       deps.log?.(`approval page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);
@@ -192,7 +203,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
     const agentLine =
       meta.agentClientId === null
         ? html`<dd>None: written by a person.</dd>`
-        : html`<dd>${show(meta.agentName ?? "unnamed")} <span class="muted">(${show(meta.agentLevel ?? "?")} when it wrote this; status now: ${show(agent ?? "unknown")})</span></dd>`;
+        : html`<dd>${show(meta.agentName ?? "unnamed")} <span class="muted">(${show(LEVELS[meta.agentLevel ?? ""] ?? meta.agentLevel ?? "unknown level")} when it wrote this; status now: ${show(AGENT_STATUS[agent ?? ""] ?? agent ?? "unknown")})</span></dd>`;
     const external = body.external.map((c) => html`<li>${externalLink(c.uri)}${c.title ? html` <span class="muted">${show(c.title)}</span>` : ""}</li>`);
     const note = markerNote(markers);
     const blocked = agent === "blocked";
@@ -202,14 +213,14 @@ ${note}<dl>
 <dt>Target scope</dt><dd>${target}</dd>
 <dt>Written by (sign-in name)</dt><dd>${who}</dd>
 <dt>Agent</dt>${agentLine}
-<dt>Trust level</dt><dd>${meta.trustLevel}</dd>
+<dt>Review status</dt><dd>${show(TRUST[meta.trustLevel] ?? meta.trustLevel)}</dd>
 ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}</dl>
 <h2>Content</h2>
 <pre class="content">${content}</pre>
-${external.length > 0 ? html`<h2>External citations</h2>\n<ul>\n${external}\n</ul>\n` : ""}${sources.length > 0 ? html`<h2>Sources you can read</h2>\n<ul>\n${sources.map((s) => html`<li>${s.kind}: ${s.id}</li>`)}\n</ul>\n` : ""}${
+${external.length > 0 ? html`<h2>External citations</h2>\n<ul>\n${external}\n</ul>\n` : ""}${sources.length > 0 ? html`<h2>Sources you can read</h2>\n<ul>\n${sources.map((s) => html`<li>${show(SOURCE_KINDS[s.kind] ?? s.kind)}: <span class="muted">${s.id}</span></li>`)}\n</ul>\n` : ""}${
       blocked
         ? html`<p class="error" role="alert">The agent that wrote this is blocked, so it cannot be confirmed now. It can be confirmed again once the agent is unblocked.</p>`
-        : html`${reset ? html`<p class="warning" role="alert">The agent that wrote this has not been approved since it was reset.</p>\n` : ""}<form method="post" action="${versionPath(meta.id)}/confirm">
+        : html`${reset ? html`<p class="warning" role="note"><strong>Warning.</strong> The agent that wrote this has not been approved since it was reset.</p>\n` : ""}<form method="post" action="${versionPath(meta.id)}/confirm">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="version" value="${meta.id}">
 <input type="hidden" name="proposal" value="${proposalRef}">
@@ -220,7 +231,7 @@ ${external.length > 0 ? html`<h2>External citations</h2>\n<ul>\n${external}\n</u
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="version" value="${meta.id}">
 <input type="hidden" name="proposal" value="${proposalRef}">
-<button type="submit">Reject and return to the writer</button>
+<button type="submit" class="danger">Reject and return to the writer</button>
 </form>
 <p><a href="/approvals">Back to the queue</a></p>`;
   }
@@ -259,7 +270,7 @@ ${external.length > 0 ? html`<h2>External citations</h2>\n<ul>\n${external}\n</u
         { keys: tools.keys, ring: tools.ring, transition: tools.transition, directory: tools.context.directory, clock, audit: deps.audit },
         { versionId: id, proposalRef: formRef, session, orgId: org, privateScopeId },
       );
-      if (out.kind === "rejected") return reply.code(303).header("location", "/approvals").send();
+      if (out.kind === "rejected") return reply.code(303).header("location", "/approvals?done=returned").send();
       return noLongerPage(reply);
     } catch (e) {
       deps.log?.(`approval reject unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
@@ -311,7 +322,7 @@ ${external.length > 0 ? html`<h2>External citations</h2>\n<ul>\n${external}\n</u
         { keys: tools.keys, ring: tools.ring, transition: tools.transition, directory: tools.context.directory, clock, audit: deps.audit },
         { versionId: id, proposalRef: formRef, session, orgId: org, privateScopeId },
       );
-      if (out.kind === "published") return reply.code(303).header("location", "/approvals").send();
+      if (out.kind === "published") return reply.code(303).header("location", "/approvals?done=published").send();
       if (out.why === "not_fresh") return reply.code(303).header("location", `/stepup?return_to=${encodeURIComponent(versionPath(id))}`).send();
       return noLongerPage(reply);
     } catch (e) {

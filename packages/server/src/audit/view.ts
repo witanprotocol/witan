@@ -100,7 +100,7 @@ async function stillAdmin(deps: Pick<AuditViewDeps, "pool" | "directory">, handl
 /** The one constructor of an `AdminViewer`: a full page session of an active person who is an admin now, else null. */
 export async function adminViewerFor(deps: Pick<AuditViewDeps, "pool" | "directory">, session: FullPageSession): Promise<AdminViewer | null> {
   // A recovery session is limited to recovering the account and never views the log (REQ-SEC-077): the kind is checked here as well as by the type.
-  if ("kind" in session && session.kind !== "full") return null;
+  if (session.kind !== "full") return null;
   return (await stillAdmin(deps, session.handle)) ? makeViewer(session.handle) : null;
 }
 
