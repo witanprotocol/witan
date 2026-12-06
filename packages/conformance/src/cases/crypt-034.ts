@@ -13,7 +13,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { directoryStrings, keyForm } from "../fixture.js";
 import { binaryControl, grep, grepDirectory } from "../grep.js";
 import { uniq } from "./approval-support.js";
-import { dirSupport } from "./dir-support.js";
+import { dirSupport, membershipRows } from "./dir-support.js";
 import { getItem, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNxEq, type World } from "./world.js";
@@ -190,20 +190,7 @@ export function crypt034Cases(w: World): void {
     const sealedOf = async (table: "groups" | "scopes", key: string): Promise<string> => (await a.sql("item", `select encode(sealed_name, 'hex') from ${table} where id = ${lit(key)}`)).trim();
     const setSealed = (table: "groups" | "scopes", key: string, hex: string): Promise<string> => a.sql("item", `update ${table} set sealed_name = decode(${lit(hex)}, 'hex') where id = ${lit(key)}`);
     const mapping = async (): Promise<string> => (await a.sql("item", "select scope_id || ':' || group_id from scope_groups order by 1")).trim();
-    /** The membership rows by group ID and person ID, compared as rows and not as a count (the table is found by its columns). */
-    const memberships = async (): Promise<string> => {
-      const found = (
-        await a.sql(
-          "item",
-          "select table_name || ' ' || (array_agg(column_name order by column_name) filter (where column_name in ('person_id','person_handle','user_id')))[1] from information_schema.columns where table_schema = 'public' and table_name in (select table_name from information_schema.columns where table_schema = 'public' and column_name = 'group_id') and column_name in ('group_id','person_id','person_handle','user_id') group by table_name having bool_or(column_name = 'group_id') and bool_or(column_name in ('person_id','person_handle','user_id')) and table_name <> 'scope_groups'",
-        )
-      )
-        .trim()
-        .split("\n")[0];
-      expect(found, "control: the item store has a membership table (a table with a group ID and a person column)").toBeTruthy();
-      const [table, column] = (found as string).split(" ");
-      return (await a.sql("item", `select group_id || ':' || ${column} from ${table} order by 1`)).trim();
-    };
+    const memberships = (): Promise<string> => membershipRows(a);
     const alerts = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
 
     it("TC-CRYPT-007 group runs: G-sales's name in G-fin's row; then G-fin's name in S-fin's row and S-sales's name in G-sales's row", { timeout: 900_000 }, async () => {

@@ -149,6 +149,7 @@ mkkey "$KEY_DIR/d6.key"
 mkkey "$KEY_DIR/d7.key"
 mkkey "$KEY_DIR/d8.key"
 mkkey "$KEY_DIR/d9.key"
+mkdir -p "$KEY_DIR/d9-snaps"
 cp "$KEY_DIR/own.key" "$KEY_DIR/live/witan_kek"
 chmod a+rx "$KEY_DIR" "$KEY_DIR/live"
 # The harness leaf also names the peer: the peer serves TLS with it, a certificate signed by the harness CA for a host
@@ -362,7 +363,7 @@ WITAN_CONFORMANCE_URL="http://localhost:$PORT" \
   WITAN_CONFORMANCE_URL_D9="http://localhost:$PORT9" \
   WITAN_CONFORMANCE_D9_DB_CONTAINER="$PG9" \
   WITAN_CONFORMANCE_D9_APP_CONTAINER="$APP9" \
-  D9_NAME="$APP9" D9_NET="$NET9" D9_PORT="$PORT9" D9_KEY_FILE="$KEY_DIR/d9.key" IMG IMG_2B HOOK_TOKEN \
+  D9_NAME="$APP9" D9_NET="$NET9" D9_PORT="$PORT9" D9_KEY_FILE="$KEY_DIR/d9.key" D9_SNAP_DIR="$KEY_DIR/d9-snaps" PG_IMAGE="$PG_IMAGE" IMG="$IMG" IMG_2B="$IMG_2B" HOOK_TOKEN="$HOOK_TOKEN" \
   D8_NAME="$APP8" D8_NET="$NET8" D8_PORT="$PORT8" D8_KEY_FILE="$KEY_DIR/d8.key" \
   D7_NAME="$APP7" D7_NET="$NET7" D7_PORT="$PORT7" D7_KEY_FILE="$KEY_DIR/d7.key" \
   WITAN_CONFORMANCE_KEK_FILE="$KEY_DIR/own.key" \

@@ -26,6 +26,21 @@ export const holdsOf = (lim: { firstBindingHoldSeconds?: number; recoveryHoldSec
 
 const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
 
+/** The membership rows (group ID and person column), compared as rows and not as a count; the table is found by its columns, so it works on the earlier release's layout too. */
+export async function membershipRows(a: World["adapter"]): Promise<string> {
+  const found = (
+    await a.sql(
+      "item",
+      "select table_name || ' ' || (array_agg(column_name order by column_name) filter (where column_name in ('person_id','person_handle','user_id')))[1] from information_schema.columns where table_schema = 'public' and table_name in (select table_name from information_schema.columns where table_schema = 'public' and column_name = 'group_id') and column_name in ('group_id','person_id','person_handle','user_id') group by table_name having bool_or(column_name = 'group_id') and bool_or(column_name in ('person_id','person_handle','user_id')) and table_name <> 'scope_groups'",
+    )
+  )
+    .trim()
+    .split("\n")[0];
+  expect(found, "control: the item store has a membership table (a table with a group ID and a person column)").toBeTruthy();
+  const [table, column] = (found as string).split(" ");
+  return (await a.sql("item", `select group_id || ':' || ${column} from ${table} order by 1`)).trim();
+}
+
 export function dirSupport(w: World) {
   const a = w.adapter;
   const acc = a.accounts;

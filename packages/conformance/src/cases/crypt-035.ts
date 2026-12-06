@@ -2,30 +2,39 @@
 // Copyright 2026 The Witan Authors
 // TC-CRYPT-035 (upgrade of a store that held directory data in plaintext), spec/security/crypto/conformance-cases.md; REQ-CRYPT-129, 120 item 8, 128 item 9, 111, 124,
 // 062; REQ-AUD-020, 070. Runs on deployment D9 (src/run-d9.ts): the store is set up and used with the image of the earlier release (slice 2b, built from its merge
-// commit by scripts/conformance-run.sh), seeded here, stopped and snapshotted as "seeded"; each case puts that snapshot back and starts this release's image on it.
+// commit by scripts/conformance-run.sh), seeded here, stopped and snapshotted as "seeded" (a FILE-LEVEL copy of the stopped cluster, so planner statistics, dead tuples and
+// free space of a used earlier-release volume survive; decision D2); each case puts that snapshot back and starts this release's image on it.
 // Written from the spec text. Start-up fault points (read from the environment value WITAN_TEST_FAULT, exit mode): `upgrade_after_accounts:<k>` stops after k accounts
-// are sealed (run (c)); `upgrade_after_cutover` stops after the cutover commits and before the storage rewrite completes (run (h)). Not built here: the integrity
-// alerts (admin page, slice 3) and the erasure in progress of the setup (the earlier release offers no erasure).
+// are sealed (run (c)); `upgrade_after_cutover` stops after the cutover commits and before the storage rewrite completes (run (h)). Grep limits (spec section 1): a name
+// under 8 bytes counts as a whole stored value only, and the seeded store carries one account with a name of 8 bytes or more (`upgrade-source-long-name`) and the setup
+// admin, so the full encodings run on the upgrade path too. Not built here: the integrity alerts (admin page, slice 3). Not applicable: an account with a personal-data
+// erasure in progress (the earlier release offers no erasure).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ServerAdapter } from "../adapter.js";
 import { directoryStrings, FIXTURE_DIRECTORY, FIXTURE_SCOPES } from "../fixture.js";
-import { grepDirectory } from "../grep.js";
+import { binaryControl, grep, grepDirectory } from "../grep.js";
 import { auditReader } from "./audit-read.js";
 import { phc } from "./account-2c.js";
-import { LONG_PASSWORD, dirSupport } from "./dir-support.js";
+import { LONG_PASSWORD, dirSupport, membershipRows } from "./dir-support.js";
 import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
-const NAMES = FIXTURE_DIRECTORY.users.map((u) => u.username);
+const FIXTURE_NAMES = FIXTURE_DIRECTORY.users.map((u) => u.username);
+const LONG_NAME = "upgrade-source-long-name";
+const SETUP_ADMIN = "conformance-setup-admin";
+const SETUP_PASSWORD = "conformance-setup-password";
+const NAMES = [...FIXTURE_NAMES, LONG_NAME, SETUP_ADMIN];
 const GROUPS = FIXTURE_DIRECTORY.groups.map((g) => g.name);
+/** The passwords this deployment used: the fixture's, the long-name account's and the setup admin's. */
+const PASSWORDS = [...FIXTURE_DIRECTORY.users.map((u) => u.password), `${LONG_NAME}-conformance-pw`, SETUP_PASSWORD];
 
 export function crypt035Cases(a: ServerAdapter, w: World): void {
   const D = dirSupport(w);
   const acc = a.accounts;
   const { since } = auditReader(a);
   const base = new URL(process.env["WITAN_CONFORMANCE_URL_D9"] ?? "http://localhost:3170");
-  const seed: { handles: Record<string, string>; rows: Record<string, string>; accounts: number; groups: number } = { handles: {}, rows: {}, accounts: 0, groups: 0 };
+  const seed: { handles: Record<string, string>; rows: Record<string, string>; accounts: number; groups: number; mapping: string; members: string } = { handles: {}, rows: {}, accounts: 0, groups: 0, mapping: "", members: "" };
   let generations: string | undefined;
 
   const count = async (db: "item" | "keyring", q: string): Promise<number> => Number((await a.sql(db, q)).trim());
@@ -35,21 +44,23 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
     const d = await a.dumps();
     return { item: d.itemStore.toString("latin1"), keyring: d.keyring.toString("latin1") };
   };
-  /** The dumps with the integrity alert records left out (run (i): unchanged apart from the alert). */
-  const withoutAudit = (s: string): string => s.split("\n").filter((l) => !/audit_records/.test(l)).join("\n");
-  const started = async (label: string, o: { fault?: string } = {}): Promise<void> => {
+  /** The dumps with the audit records left out: an integrity alert record may be appended, and the audit chain floor of the keyring may move with it. */
+  const withoutAudit = (s: string): string => s.split("\n").filter((l) => !/audit/.test(l)).join("\n");
+  const started = async (label: string, o: { fault?: string } = {}): Promise<{ output: string }> => {
     const r = await a.startWith(o);
     expect(r.listening, `${label}: the server starts and serves (${r.output.slice(-400)})`).toBe(true);
+    return r;
   };
   const upgraded = async (label: string): Promise<void> => {
     await a.resetTo("seeded");
     await started(label);
   };
-  /** First response to /healthz of a container just created: the moment a listener answers. */
+  /** The first response of ANY kind to a request on the port of a container just created: the moment a listener answers (an answer of 503 counts as a listener). */
   const firstListener = async (): Promise<void> => {
     for (let i = 0; i < 1200; i++) {
       try {
-        if ((await fetch(new URL("/healthz", base))).status === 200) return;
+        await fetch(new URL("/healthz", base));
+        return;
       } catch {
         /* not listening yet */
       }
@@ -57,14 +68,23 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
     }
     throw new Error("no listener answered within 120 seconds");
   };
-  const noDirectoryStrings = async (label: string): Promise<void> => {
+  const dirStrings = (extra: string[] = []): { strings: string[]; plainPrefixes: string[] } => directoryStrings([...NAMES, ...extra], GROUPS);
+  const noDirectoryStrings = async (label: string, extra: string[] = []): Promise<void> => {
     const d = await a.dumps({ physical: true });
-    const dir = directoryStrings(NAMES, GROUPS);
+    const dir = dirStrings(extra);
     expect(grepDirectory(d.itemStore, dir), `${label}: the logical dump of the item store`).toEqual([]);
     expect(grepDirectory(d.keyring, dir), `${label}: the logical dump of the keyring`).toEqual([]);
     expect(grepDirectory(d.physical as Buffer, dir, { binary: true }), `${label}: the physical copy`).toEqual([]);
+    expect(binaryControl(d.physical as Buffer), `${label}: control: a short class M text value is found in the same physical copy`).not.toEqual([]);
+  };
+  /** TC-CRYPT-011 for the run: the logs and the server's messages hold no directory string and no password the deployment used. */
+  const noLeak = (label: string, text: string, extra: string[] = []): void => {
+    const target = Buffer.from(text, "utf8");
+    expect(grep(target, PASSWORDS), `${label}: no password in the logs and messages`).toEqual([]);
+    expect(grepDirectory(target, dirStrings(extra)), `${label}: no directory string in the logs and messages`).toEqual([]);
   };
   const generationMap = async (): Promise<string> => (await a.sql("item", "select person_handle || ':' || generation from account_records order by 1")).trim();
+  const mapping = async (): Promise<string> => (await a.sql("item", "select scope_id || ':' || group_id from scope_groups order by 1")).trim();
   /** An insert statement that puts the row back as it was (the columns the row had, the rest by default). */
   const insertOf = async (handle: string): Promise<string> =>
     (
@@ -79,6 +99,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       // The earlier release is serving D9 (the run script started it). Seed what the Setup of the case lists, then stop it and keep the snapshot.
       await a.seedDirectory(FIXTURE_DIRECTORY);
       await a.seedScopes(FIXTURE_SCOPES);
+      await a.addUser({ username: LONG_NAME, password: `${LONG_NAME}-conformance-pw`, groups: [] });
       for (const user of ["carol", "frank"]) {
         await acc.enrolTotp((await acc.pageSession(user)).browser, user);
         await acc.settle(user);
@@ -91,11 +112,18 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         await a.setClock(new Date(a.serverNow().getTime() + (lim.longestWaitSeconds + 1) * 1000));
       }
       acc.waitsOut = true;
-      for (const n of NAMES) seed.handles[n] = await a.handleOf(n);
-      for (const n of ["carol", "frank"]) seed.rows[n] = await insertOf(seed.handles[n] as string);
+      for (const n of [...FIXTURE_NAMES, LONG_NAME]) seed.handles[n] = await a.handleOf(n);
+      // The spec copies every person record row at the Setup; each is kept as an insert statement.
+      for (const n of Object.keys(seed.handles)) seed.rows[n] = await insertOf(seed.handles[n] as string);
       seed.accounts = await count("item", "select count(*) from users");
       seed.groups = await count("item", "select count(*) from groups");
+      seed.mapping = await mapping();
+      seed.members = await membershipRows(a);
       await a.sql("item", "analyze"); // the planner statistics hold sample values of the earlier release's columns
+      expect(
+        await count("item", "select count(*) from pg_stats where schemaname = 'public' and tablename = 'users' and attname = 'username' and (most_common_vals::text like '%carol%' or histogram_bounds::text like '%carol%')"),
+        "control: the planner statistics of users.username hold a fixture name before the upgrade (so the physical copy checks of (b) and (h) can find a statistics residue)",
+      ).toBeGreaterThan(0);
       await a.stopServer();
       await a.snapshot("seeded");
     }, 900_000);
@@ -103,13 +131,18 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       await a.stopServer().catch(() => undefined);
     }, 60_000);
 
-    it("TC-CRYPT-035 (a) upgrade: no listener before it has finished; every account signs in as before; one deployment.upgrade record; verify intact; marker", { timeout: 900_000 }, async () => {
+    it("TC-CRYPT-035 (a) upgrade: no listener before it has finished; every account signs in as before with its factors; mappings and memberships unchanged; one deployment.upgrade record; verify intact; marker", { timeout: 900_000 }, async () => {
       await a.resetTo("seeded");
+      // Control: before the upgrade the physical copy of the seeded store shows directory strings (so the checks after it can fail).
+      const before = await a.dumps({ physical: true });
+      expect(grepDirectory(before.physical as Buffer, dirStrings(), { binary: true }), "control: the seeded store's physical copy holds directory strings").not.toEqual([]);
       const maxLog = await count("keyring", "select coalesce(max(id), 0) from key_log");
+      const logMark = await a.markLogs();
       await a.startNoWait();
       await firstListener();
-      expect(await upgradeCount(), "no listener answered before the upgrade finished: its record exists when the first one does").toBe(1);
-      expect(await markerCount(), "the keyring holds the sealed directory marker").toBe(1);
+      expect(await upgradeCount(), "no listener answered (of any kind) before the upgrade finished: its record exists when the first one does").toBe(1);
+      expect(await markerCount(), "the keyring holds the sealed directory marker when the first listener answers").toBe(1);
+      generations = await generationMap(); // before any sign-in: a sign-in sets the length flag, a record change that raises the generation
       const m = (await since(0)).filter((r) => r.action === "deployment.upgrade");
       expect(m).toHaveLength(1);
       expect(m[0]?.actorKind, "actor_kind system").toBe("system");
@@ -120,18 +153,34 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       expect(await count("keyring", `select count(*) from key_log where id > ${maxLog} and action_id is distinct from ${lit(id)}`), "every key lifecycle log entry the upgrade wrote carries its action_id").toBe(0);
       expect(await count("keyring", `select count(*) from key_log where action_id = ${lit(id)}`), "and at least one does").toBeGreaterThan(0);
       expect((await a.auditVerify()).result, "verify reports intact").toBe("intact");
-      for (const user of NAMES.filter((n) => !["erin", "hana"].includes(n))) {
-        expect(await acc.signedIn((await acc.signIn(user)).browser), `${user} signs in by name with the same password and factors`).toBe(true);
+      expect(await mapping(), "the mappings of scopes to groups are unchanged").toBe(seed.mapping);
+      expect(await membershipRows(a), "the membership rows (group ID and person ID) are unchanged").toBe(seed.members);
+      // Factors: carol and frank keep their TOTP factor (a sign-in without a code does not issue a session and asks for one); every other account signs in with no code asked.
+      for (const user of ["carol", "frank"]) {
+        const half = await acc.signIn(user, { factor: "none" });
+        expect(half.askedForCode, `${user}: the sign-in with the password alone asks for the code (the factor was kept)`).toBe(true);
+        expect(await acc.signedIn(half.browser), `${user}: the password alone does not sign her in`).toBe(false);
+        expect(await acc.signedIn((await acc.signIn(user)).browser), `${user} signs in by name with the same password and her code`).toBe(true);
       }
+      for (const user of FIXTURE_NAMES.filter((n) => !["erin", "hana", "carol", "frank"].includes(n))) {
+        const r = await acc.signIn(user);
+        expect(r.askedForCode, `${user}: no code is asked for (no factor appeared)`).toBe(false);
+        expect(await acc.signedIn(r.browser), `${user} signs in by name with the same password`).toBe(true);
+      }
+      expect(await acc.signedIn((await acc.signIn(LONG_NAME, { factor: "none" })).browser), `${LONG_NAME} signs in`).toBe(true);
+      expect(await acc.signedIn((await acc.signIn(SETUP_ADMIN, { password: SETUP_PASSWORD, factor: "none" })).browser), "the setup admin signs in").toBe(true);
       expect(await acc.signedIn((await acc.signIn("erin", { factor: "none" })).browser), "the disabled account still cannot sign in").toBe(false);
       expect(await acc.signedIn((await acc.signIn("hana", { factor: "none" })).browser), "the account whose password sign-in the cap disabled still cannot").toBe(false);
-      generations = await generationMap();
+      const logs = await a.logs(logMark);
+      noLeak("(a)", `${logs.server}\n${logs.database}`);
       await a.snapshot("upgraded");
     });
-    notBuilt("TC-CRYPT-035 (a) erasure in progress", "the account with a personal-data erasure in progress needs an earlier release that offers erasure (slice 5); the other statuses and the mappings are checked here by sign-in");
+    notBuilt("TC-CRYPT-035 (a) alert", "no integrity alert is expected in (a); the clause that the alert is content-free applies to (e) and (i), whose alerts are read on the admin page (slice 3)");
 
-    it("TC-CRYPT-035 (b) no plaintext left: no directory string in the dumps and the physical copy after the upgrade", { timeout: 900_000 }, async () => {
-      await upgraded("(b)");
+    it("TC-CRYPT-035 (b) no plaintext left: no directory string in the dumps and the physical copy after the upgrade, the planner statistics included", { timeout: 900_000 }, async () => {
+      await a.resetTo("seeded");
+      expect(grepDirectory(((await a.dumps({ physical: true })).physical as Buffer), dirStrings(), { binary: true }), "control: the physical copy of the seeded store (statistics, dead tuples and free space as the earlier release left them) holds directory strings").not.toEqual([]);
+      await started("(b)");
       await noDirectoryStrings("(b)");
     });
 
@@ -142,19 +191,25 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       }
       await a.resetTo("seeded");
       const maxLog = await count("keyring", "select coalesce(max(id), 0) from key_log");
+      const logMark = await a.markLogs();
       const k = Math.max(1, Math.floor(seed.accounts / 2));
       const first = await a.startWith({ fault: `upgrade_after_accounts:${k}` });
       expect(first.listening, "the server stopped at the fault point").toBe(false);
-      await started("(c) second start");
+      expect(await count("item", "select count(*) from account_records"), `exactly the k = ${k} accounts of the first run are sealed (the stop was at the fault point, not before it)`).toBe(k);
+      expect(await upgradeCount(), "no deployment.upgrade record after the first run").toBe(0);
+      expect(await count("keyring", `select count(*) from key_log where id > ${maxLog} and action_id is not null`), "the first run's key log entries carry an action ID").toBeGreaterThan(0);
+      const second = await started("(c) second start");
+      expect(await generationMap(), "no account is sealed twice: each generation is the one a single upgrade gives (read before any sign-in)").toBe(generations);
       expect(await upgradeCount(), "one deployment.upgrade record").toBe(1);
       const id = (await a.sql("item", "select action_id from audit_records where action = 'deployment.upgrade'")).trim();
       expect(await count("keyring", `select count(*) from key_log where id > ${maxLog} and action_id is distinct from ${lit(id)}`), "the entries of both runs carry that record's action_id").toBe(0);
-      expect(await generationMap(), "no account is sealed twice: each generation is the one a single upgrade gives").toBe(generations);
       await noDirectoryStrings("(c)");
+      const logs = await a.logs(logMark);
+      noLeak("(c)", `${first.output}\n${second.output}\n${logs.server}\n${logs.database}`);
     });
 
-    it("TC-CRYPT-035 (d) collision: two names with one key form stop the upgrade, naming two handles and no name; after a rename it completes", { timeout: 1_200_000 }, async () => {
-      for (const [first, second] of [["josé", "josé"], ["Straße", "strasse"]] as const) {
+    it("TC-CRYPT-035 (d) collision: two names with one key form stop the upgrade, naming two handles and no name; after a rename by handle it completes and both sign in", { timeout: 1_200_000 }, async () => {
+      for (const [first, second] of [["josé", "josé"], ["Straße", "strasse"]] as const) {
         await a.resetTo("seeded");
         const e = await a.startEarlier();
         expect(e.listening, "the earlier release serves").toBe(true);
@@ -164,61 +219,89 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         const h2 = (await a.sql("item", `select person_handle from persons where id = (select person_id from users where username = ${lit(second)})`)).trim();
         await a.stopServer();
         const before = await state();
+        const logMark = await a.markLogs();
         const r = await a.startWith({});
         expect(r.listening, "the server refuses to serve").toBe(false);
         expect(r.output, "its message names the two person handles").toContain(h1);
         expect(r.output).toContain(h2);
         expect(r.output.includes(first) || r.output.includes(second), "and no name").toBe(false);
+        const logs = await a.logs(logMark);
+        noLeak("(d)", `${r.output}\n${logs.server}\n${logs.database}`, [first, second]);
         const after = await state();
         expect(after.item === before.item && after.keyring === before.keyring, "a logical dump of the item store and the keyring is unchanged").toBe(true);
         expect(await upgradeCount(), "export holds no deployment.upgrade record").toBe(0);
         await a.startEarlier();
-        await a.sql("item", `update users set username = ${lit(`${second}-renamed`)} where username = ${lit(second)}`);
+        // Keyed by person handle, as the operators' guide says (a name is sealed once the upgrade has run, and not before it only by habit).
+        await a.sql("item", `update users set username = ${lit(`${second}-renamed`)} where person_id = (select id from persons where person_handle = ${lit(h2)})`);
         await a.stopServer();
         await started(`(d) after the rename of ${second}`);
         expect(await upgradeCount(), "after the rename the upgrade completes: one record").toBe(1);
+        expect(await acc.signedIn((await acc.signIn(first, { password: D.pwOf("c1"), factor: "none" })).browser), `${first} signs in`).toBe(true);
+        expect(await acc.signedIn((await acc.signIn(second, { username: `${second}-renamed`, password: D.pwOf("c2"), factor: "none" })).browser), `${second} signs in by its new name`).toBe(true);
       }
     });
 
-    it("TC-CRYPT-035 (e) earlier copies: a person record row copied at Setup and put back fails to open", { timeout: 900_000 }, async () => {
+    it("TC-CRYPT-035 (e) earlier copies: every person record row copied at Setup and put back fails to open", { timeout: 900_000 }, async () => {
       await a.resetTo("upgraded");
       await started("(e) from the upgraded snapshot");
       await a.stopServer();
-      await a.sql("item", `delete from account_records where person_handle = ${lit(seed.handles["carol"] as string)}`);
-      await a.sql("item", seed.rows["carol"] as string);
-      await started("(e) with the copy put back");
+      for (const n of ["carol", "frank"]) {
+        await a.sql("item", `delete from account_records where person_handle = ${lit(seed.handles[n] as string)}`);
+        await a.sql("item", seed.rows[n] as string);
+      }
+      await started("(e) with the copies put back");
       await D.expectLikeWrongPassword("(e) carol", "carol");
+      await D.expectLikeWrongPassword("(e) frank", "frank");
     });
     notBuilt("TC-CRYPT-035 (e) alert", "the one content-free integrity alert of run (e) is read on the admin page (slice 3)");
 
     it("TC-CRYPT-035 (f) keys missing: the server does not serve, writes nothing, and names the failed check", { timeout: 600_000 }, async () => {
       await a.resetTo("seeded");
       const before = await state();
+      const logMark = await a.markLogs();
       const r = await a.startWith({ keyFile: "removed" });
       expect(r.listening, "it does not serve").toBe(false);
-      expect(r.output, "its message names the failed check").toMatch(/key file|key service|kek|key/i);
+      expect(r.output, "its message names the failed check (the key file or the key service)").toMatch(/key file|key service|\bKEK\b/i);
+      const logs = await a.logs(logMark);
+      noLeak("(f)", `${r.output}\n${logs.server}\n${logs.database}`);
       const after = await state();
       expect(after.item === before.item && after.keyring === before.keyring, "it writes nothing to either store").toBe(true);
     });
 
-    it("TC-CRYPT-035 (g) once only: a plaintext name and hash added after the upgrade sign no one in and write no second record", { timeout: 900_000 }, async () => {
+    it("TC-CRYPT-035 (g) once only: a plaintext name and hash added after the upgrade in the earlier layout sign no one in and write no second record", { timeout: 900_000 }, async () => {
       await a.resetTo("upgraded");
       const q = LONG_PASSWORD("attacker");
-      await a.sql("item", `alter table users add column if not exists username text; alter table users add column if not exists password_hash text; create table if not exists legacy_accounts (username text, password_hash text); insert into legacy_accounts values ('alice', ${lit(phc(q))})`);
+      const alice = seed.handles["alice"] as string;
+      const ghost = `hndl_mallory_${Date.now().toString(16)}`;
+      // The earlier release's layout: a name and a hash on alice's users row, and a new persons and users row (an admin) with a name and a hash.
+      await a.sql(
+        "item",
+        `alter table users add column if not exists username text; alter table users add column if not exists password_hash text;
+         update users set username = 'alice', password_hash = ${lit(phc(q))} where person_id = (select id from persons where person_handle = ${lit(alice)});
+         with p as (insert into persons (person_handle) values (${lit(ghost)}) returning id) insert into users (person_id, username, password_hash, is_admin) select id, 'mallory-conformance', ${lit(phc(q))}, true from p`,
+      );
       await started("(g)");
       expect(await upgradeCount(), "no second deployment.upgrade record").toBe(1);
-      expect(await acc.signedIn((await acc.signIn("alice", { password: q, factor: "none" })).browser), "the added values sign no one in").toBe(false);
+      expect(await acc.signedIn((await acc.signIn("alice", { password: q, factor: "none" })).browser), "the added value signs no one in as alice").toBe(false);
+      expect(await acc.signedIn((await acc.signIn("mallory-conformance", { password: q, factor: "none" })).browser), "nor as the added admin").toBe(false);
       expect(await acc.signedIn((await acc.signIn("alice")).browser), "alice's own password still does").toBe(true);
     });
 
-    it("TC-CRYPT-035 (h) rewrite resumed: stopped after the cutover, started again, no listener until the rewrite has completed", { timeout: 1_200_000 }, async () => {
+    it("TC-CRYPT-035 (h) rewrite resumed: stopped after the cutover, started again, no listener until the rewrite has completed; the serving login cannot create the marker", { timeout: 1_200_000 }, async () => {
       await a.resetTo("seeded");
       const first = await a.startWith({ fault: "upgrade_after_cutover" });
       expect(first.listening, "the server stopped at the fault point").toBe(false);
+      expect(await upgradeCount(), "one upgrade record after the cutover").toBe(1);
+      expect(await markerCount(), "no marker yet: the rewrite has not completed").toBe(0);
+      expect(grepDirectory(((await a.dumps({ physical: true })).physical as Buffer), dirStrings(), { binary: true }), "control: the physical copy still holds a directory string (the rewrite is not done)").not.toEqual([]);
+      // REQ-CRYPT-129 item 7: on a deployment without a marker the serving credentials cannot create one.
+      const create = await a.sqlAsServing("insert into sealed_directory_marker default values", "keyring");
+      expect(!create.ok && /permission denied/i.test(create.output), `the serving login cannot create the marker (${create.output.trim().slice(0, 160)})`).toBe(true);
+      expect(await markerCount(), "and it is still absent").toBe(0);
       await a.startNoWait();
       await firstListener();
+      expect(await markerCount(), "the keyring holds the marker when the first listener answers").toBe(1);
       await noDirectoryStrings("(h)");
-      expect(await markerCount(), "the keyring holds the marker").toBe(1);
     });
 
     it("TC-CRYPT-035 (i) unreadable earlier record: each of three damages stops the upgrade, naming carol's handle and a restore and no name", { timeout: 1_800_000 }, async () => {
@@ -233,27 +316,35 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         await a.resetTo("seeded");
         await damage();
         const before = await state();
+        const logMark = await a.markLogs();
         const r = await a.startWith({});
         expect(r.listening, `${label}: it refuses to serve`).toBe(false);
         expect(r.output, `${label}: its message names carol's person handle`).toContain(carol);
         expect(r.output, `${label}: and a restore`).toMatch(/restore/i);
         const message = r.output.split(carol).join("").split(frank).join("");
-        for (const n of NAMES) expect(new RegExp(`\\b${n}\\b`, "i").test(message), `${label}: no account name (${n}) in the message`).toBe(false);
+        for (const n of NAMES) expect(new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(message), `${label}: no account name (${n}) in the message`).toBe(false);
+        const logs = await a.logs(logMark);
+        noLeak(`(i) ${label}`, `${r.output}\n${logs.server}\n${logs.database}`);
         const after = await state();
         expect(withoutAudit(after.item), `${label}: the item store is unchanged apart from the integrity alert record`).toBe(withoutAudit(before.item));
-        expect(after.keyring === before.keyring, `${label}: the keyring is unchanged`).toBe(true);
+        expect(withoutAudit(after.keyring), `${label}: the keyring is unchanged (the audit chain floor left out)`).toBe(withoutAudit(before.keyring));
         expect(await upgradeCount(), `${label}: export holds no deployment.upgrade record`).toBe(0);
       }
     });
     notBuilt("TC-CRYPT-035 (i) alert", "the one content-free integrity alert where a record fails to open is read on the admin page (slice 3); the item store comparison leaves audit records out so the alert record is allowed");
 
-    it("TC-CRYPT-035 (j) restore across the upgrade: the item store before it with a keyring after it is refused before either store changes", { timeout: 900_000 }, async () => {
+    it("TC-CRYPT-035 (j) restore across the upgrade: the item store before it with a keyring after it is refused before either store changes; a matching pair passes the check", { timeout: 900_000 }, async () => {
+      const cause = /upgrade|sealed directory|directory marker/i;
+      // Control: the same restore on a matching pair (everything from the upgraded snapshot) gets past the check of the upgrade.
+      await a.resetTo("upgraded");
+      const ok = await a.runRestore(new Date());
+      expect(ok.output, `control: the restore on a matching pair does not refuse for the upgrade (${ok.output.slice(0, 300)})`).not.toMatch(cause);
       await a.resetTo("upgraded");
       await a.loadSplit("seeded", "upgraded");
       const before = await state();
       const r = await a.runRestore(new Date());
       expect(r.exitCode, `the restore refuses (${r.output.slice(0, 300)})`).not.toBe(0);
-      expect(r.output, "its message names that cause").toMatch(/upgrade|sealed|marker|directory/i);
+      expect(r.output, "its message names that cause (the upgrade, the sealed directory or its marker)").toMatch(cause);
       const after = await state();
       expect(after.item === before.item && after.keyring === before.keyring, "neither store changed").toBe(true);
     });

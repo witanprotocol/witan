@@ -106,7 +106,8 @@ if [ "${WITAN_RESTART_TARGET:-}" = d8 ]; then
 fi
 # WITAN_RESTART_TARGET=d9: the upgrade deployment (TC-CRYPT-035). Its store is set up and used with the image of the earlier release (IMG_2B, built from the merge
 # commit of slice 2b) and then started with this release's image (IMG). Same JSON output as d8. Commands:
-#   stop | kill | snapshot <name> | rollback <name> | reset <name>   as for d8 (rollback and reset load both databases from the snapshot; reset leaves the server stopped)
+#   stop | kill | snapshot <name> | rollback <name> | reset <name>   as for d8, except that a snapshot is a FILE-LEVEL copy of the stopped cluster (planner statistics, dead tuples and free
+#                                space survive, as in a used earlier-release volume; Cass B2, decision D2 option A), plus a logical dump of each database for `load-split`; reset leaves the server stopped
 #   start [<fault> [removed]]    start this release's image; <fault> is `point` or `point:k` (the test-mode start-up fault point, exit mode) or `-`; `removed` mounts no key file
 #   start-nowait                 create this release's container and return at once (the caller watches whether a listener answers before the upgrade has finished)
 #   start2b                      start the image of the earlier release on the same storage
@@ -114,7 +115,7 @@ fi
 #   restore-run <backup-time>    run the restore command on the storage as it is
 #   oneshot <command...>         a command of this release's image against the storage, for a stopped server
 if [ "${WITAN_RESTART_TARGET:-}" = d9 ]; then
-  : "${D9_NAME:?}" "${D9_NET:?}" "${D9_PORT:?}" "${D9_KEY_FILE:?}" "${WITAN_CONFORMANCE_D9_DB_CONTAINER:?}" "${IMG:?}" "${IMG_2B:?}" "${HOOK_TOKEN:?}"
+  : "${D9_NAME:?}" "${D9_NET:?}" "${D9_PORT:?}" "${D9_KEY_FILE:?}" "${WITAN_CONFORMANCE_D9_DB_CONTAINER:?}" "${IMG:?}" "${IMG_2B:?}" "${HOOK_TOKEN:?}" "${D9_SNAP_DIR:?}" "${PG_IMAGE:?}"
   APP="$D9_NAME"
   PG="$WITAN_CONFORMANCE_D9_DB_CONTAINER"
   PORT="$D9_PORT"
@@ -146,9 +147,24 @@ if [ "${WITAN_RESTART_TARGET:-}" = d9 ]; then
       -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring -e WITAN_TEST_HOOK_TOKEN="$HOOK_TOKEN" \
       "${keyarg[@]}" "${faultarg[@]}" "$1" node dist/test-seam/main.js >/dev/null
   }
-  load9() { # $1 item snapshot, $2 keyring snapshot (default: $1)
+  pgready9() { for _ in $(seq 1 60); do docker exec "$PG" pg_isready -h 127.0.0.1 -U witan -d postgres >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+  # A file-level copy of the whole cluster directory of the stopped database container into $D9_SNAP_DIR/<name>, and back.
+  copy9() { # $1 "to" or "from", $2 name
+    docker stop -t 30 "$PG" >/dev/null 2>&1 || return 1
+    if [ "$1" = to ]; then
+      docker run --rm --volumes-from "$PG" -v "$D9_SNAP_DIR:/snap" "$PG_IMAGE" sh -c "rm -rf /snap/$2 && mkdir -p /snap/$2 && cp -a /var/lib/postgresql/. /snap/$2/" || { docker start "$PG" >/dev/null; return 1; }
+    else
+      docker run --rm --volumes-from "$PG" -v "$D9_SNAP_DIR:/snap" "$PG_IMAGE" sh -c "test -d /snap/$2 && find /var/lib/postgresql -mindepth 1 -delete && cp -a /snap/$2/. /var/lib/postgresql/" || { docker start "$PG" >/dev/null; return 1; }
+    fi
+    docker start "$PG" >/dev/null && pgready9
+  }
+  load9() { # $1 snapshot: the whole cluster comes back from the file-level copy
     docker stop -t 5 "$APP" >/dev/null 2>&1 || true
-    for pair in "witan:$1" "witan_keyring:${2:-$1}"; do
+    copy9 from "$1"
+  }
+  loadsplit9() { # $1 item snapshot, $2 keyring snapshot: logical dumps, one database from each
+    docker stop -t 5 "$APP" >/dev/null 2>&1 || true
+    for pair in "witan:$1" "witan_keyring:$2"; do
       db="${pair%%:*}"; dump="/tmp/snap-${pair#*:}-$db.dump"
       docker exec "$PG" test -f "$dump" || return 1
       docker exec "$PG" dropdb -U witan --force --if-exists "$db" || return 1
@@ -163,11 +179,13 @@ if [ "${WITAN_RESTART_TARGET:-}" = d9 ]; then
   start2b) run9 "$IMG_2B" - ""; report9 ;;
   kill) docker kill "$APP" >/dev/null 2>&1; run9 "$IMG" - ""; report9 ;;
   snapshot)
+    docker stop -t 5 "$APP" >/dev/null 2>&1 || true
     for db in witan witan_keyring; do docker exec "$PG" pg_dump -U witan -Fc -d "$db" -f "/tmp/snap-$2-$db.dump" || { emit9 false 2 "snapshot failed"; exit 0; }; done
+    copy9 to "$2" || { emit9 false 2 "snapshot failed"; exit 0; }
     emit9 true "" "snapshot $2" ;;
   rollback) load9 "$2" || { emit9 false 2 "rollback failed"; exit 0; }; run9 "$IMG" - ""; report9 ;;
   reset) load9 "$2" || { emit9 false 2 "reset failed"; exit 0; }; emit9 false "" "reset to $2" ;;
-  load-split) load9 "$2" "$3" || { emit9 false 2 "loading the backups failed"; exit 0; }; emit9 false "" "loaded $2 and $3" ;;
+  load-split) loadsplit9 "$2" "$3" || { emit9 false 2 "loading the backups failed"; exit 0; }; emit9 false "" "loaded $2 and $3" ;;
   restore-run)
     out="$(docker run --rm --network "$D9_NET" --user node \
       -e DATABASE_URL=postgres://witan:conf@db:5432/witan -e WITAN_KEYRING_DATABASE_URL=postgres://witan:conf@db:5432/witan_keyring \
