@@ -104,6 +104,8 @@ d8_setup() {
   mkdir -p "$D8_SETUP_DIR"
   # Migrations only (the setup CLI runs them first too; running them twice is a no-op). `witan audit verify` reads as the owner, so no serving role login is needed.
   d8_cli "" node --input-type=module -e "import {loadConfig} from './dist/config.js'; import {runMigrations} from './dist/db/migrate.js'; await runMigrations(loadConfig(process.env));" >/dev/null
+  # The empty, migrated store: TC-CRYPT-034 (a) runs first-run setup on it with a name of its own (src/cases/crypt-034-setup.ts).
+  for db in witan witan_keyring; do docker exec "$PG8" pg_dump -U witan -Fc -d "$db" -f "/tmp/snap-migrated-$db.dump"; done
   docker exec "$PG8" psql -U witan -d witan -v ON_ERROR_STOP=1 -q -c \
     "create function conf_block_audit() returns trigger language plpgsql as \$\$ begin raise exception 'conformance: audit insert refused'; end \$\$; create trigger conf_block_audit before insert on audit_records for each row execute function conf_block_audit();" >/dev/null
   if d8_cli 'conformance-setup-password' node dist/cli/setup.js --admin conformance-setup-admin >"$D8_SETUP_DIR/stopped.txt" 2>&1; then

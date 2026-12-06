@@ -3,11 +3,10 @@
 // TC-CRYPT-034 (account names are found without a plaintext name) and the group name runs of TC-CRYPT-007 (spec/security/crypto/conformance-cases.md); REQ-CRYPT-111
 // items 1 to 3, REQ-CRYPT-124, REQ-PRIN-027. Built-in directory mode, with storage access. Written from the spec text and the plan's table names only. The harness cannot
 // compute a `builtin-name` MAC (the lookup key is in the key service), so the orphan runs make the entry through the server's own account creation and then move it in
-// the keyring. Not built here: first-run setup and the admin page as paths that create accounts (they need a fresh deployment and slice 3), the content-free integrity
-// alert, and the display of a failed name on the admin page. Run (d)'s grace is the one the server documents (`WITAN_CONFORMANCE_ORPHAN_GRACE_SECONDS`, default 900,
+// the keyring. First-run setup is built in crypt-034-setup.ts (on D8, which has a reset command); not built here: the admin page as a path that creates accounts (slice 3) and
+// the display of a failed name on the admin page. Run (d)'s grace is the one the server documents (`WITAN_CONFORMANCE_ORPHAN_GRACE_SECONDS`, default 900,
 // plan decision 3), compared on the keyring's own clock: entries are aged with owner SQL, never by the seam clock. Grep limits of this file (spec section 1, short strings):
-// a name under 8 bytes counts as a whole stored value only; the seam and setup paths carry names of 8 bytes or more (the scratch names with a run suffix, the setup admin), the
-// fixture seed path carries short names only.
+// a name under 8 bytes counts as a whole stored value only; the seam, setup and seed paths each carry a name of 8 bytes or more (the scratch names with a run suffix, the setup admin, the fixture's `seed-long-name`).
 import { createHash, randomBytes } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { directoryStrings, keyForm } from "../fixture.js";
@@ -195,7 +194,6 @@ export function crypt034Cases(w: World): void {
       await D.pointEntry(olgaEntry, olgaHandle);
     });
 
-    notBuilt("TC-CRYPT-034 (a) first-run setup and the admin page", "first-run setup with `--admin Straße` needs an empty store, which only a deployment with a reset command has (D8, the audit deployment); this case runs on the shared deployment, so the setup path is covered by the setup admin account in the grep of (c), and the admin page is slice 3");
   });
 
   describe("TC-CRYPT-007 group name runs: a moved group or scope name fails to open and changes no decision", () => {

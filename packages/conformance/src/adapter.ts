@@ -399,6 +399,8 @@ export interface ServerAdapter {
   auditVerifyViaSeam(o?: { expectHeads?: AuditHead[] }): Promise<AuditVerify>;
   /** `witan setup` run again in the server container, with a password on standard input (REQ-AUD-025). */
   rerunSetup(): Promise<CommandResult>;
+  /** First-run setup (`setup.js --admin <name>`, the password on standard input) on the stopped, empty store of D8. */
+  runSetup(admin: string, password: string): Promise<CommandResult>;
   /** `witan audit finish-setup`. */
   finishSetup(): Promise<CommandResult>;
   /**
@@ -1089,6 +1091,10 @@ export class HttpAdapter implements ServerAdapter {
   }
   async rerunSetup(): Promise<CommandResult> {
     const r = await this.inServer(["node", "dist/cli/setup.js", "--admin", "conformance-setup-admin"], "conformance-setup-password");
+    return { exitCode: r.code, output: `${r.stdout}${r.stderr}` };
+  }
+  async runSetup(admin: string, password: string): Promise<CommandResult> {
+    const r = await this.inServer(["node", "dist/cli/setup.js", "--admin", admin], password);
     return { exitCode: r.code, output: `${r.stdout}${r.stderr}` };
   }
   async finishSetup(): Promise<CommandResult> {
