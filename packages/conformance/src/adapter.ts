@@ -288,6 +288,8 @@ export interface ServerAdapter {
   setClock(at: Date, o?: { force?: boolean }): Promise<void>;
   /** Single changes (the seam routes): each touches one thing and leaves the rest of the directory alone. */
   addUser(u: FixtureUser): Promise<void>;
+  /** Every account name this adapter created or seeded in the run (the directory strings of TC-CRYPT-001 and 034 (c) cover them all). */
+  accountNames(): string[];
   deleteUser(username: string): Promise<void>;
   disableUser(username: string): Promise<void>;
   /** `POST /__test/users/:name/enable`: the reverse of `disableUser`, same person and handle (a seam route the server branch adds). */
@@ -560,6 +562,9 @@ export class HttpAdapter implements ServerAdapter {
   async setPassword(username: string, password: string): Promise<void> {
     await this.seamOk(`/__test/users/${encodeURIComponent(username)}/password`, "POST", { password });
     this.passwords.set(username, password);
+  }
+  accountNames(): string[] {
+    return [...this.passwords.keys()];
   }
   async addUser(u: FixtureUser): Promise<void> {
     await this.seamOk("/__test/users", "POST", u);
