@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser } from "../pages.js";
 import { confirmOnPage, propose, queueLists, rejectOnPage, stateOf, stepUpAccepted, versionPage, type Proposed } from "./approval-support.js";
 import { fixtureSanity, getItem, randomId } from "./leak.js";
+import { notBuilt } from "./support.js";
 import { expectNxEq, type World } from "./world.js";
 
 const PAST_GRACE_SECONDS = 24 * 3600;
@@ -149,6 +150,26 @@ export function crypt2bCases(w: World): void {
       expect(state, "PF is committed as pending with target S-fin").toBe("pending");
       expect((await a.inspect(p.itemId)).fields["target_scope_id"]).toBe(w.scope("S-fin"));
     }, 300_000);
+
+    notBuilt("TC-CRYPT-032 (g1)", "alice's brain_withdraw is not built in 2b (planning question Q11), and the held read needs a test-mode hold point on the read path between the row read and the wrap lookup, which the server does not declare (REQ-CRYPT-032 item 3)");
+    notBuilt("TC-CRYPT-032 (g2)", "the case needs brain_withdraw (not built in 2b, planning question Q11) and the same test-mode hold point on the read path, which the server does not declare");
+
+    it("TC-CRYPT-032 (g3) control: with PF's current wrap gone and its row unchanged, alice's brain_get is NX-EQ and raises exactly one integrity alert", async () => {
+      // REQ-CRYPT-032 item 3 (control of the snapshot race). Without this a server that suppressed every missing-wrap alert after a re-read would pass the suite. A version of
+      // alice's own stands in for the fixture's PF so that the fixture stays readable for the cases after this one.
+      const made = await w.call("alice", "claude", "brain_remember", { title: `G3 ${Date.now()}`, content: "Control for the snapshot race." });
+      expect(made.isError, made.text).toBe(false);
+      const itemId = (made.structured as { item: { id: string } }).item.id;
+      expect((await getItem(w, "alice", "claude", itemId)).isError, "control: alice reads it before the wrap is taken away").toBe(false);
+      const dek = (await a.sql("item", `select dek_id from item_versions where item_id = '${itemId}' order by created_at desc limit 1`)).trim();
+      expect(dek, "the version has a data key").not.toBe("");
+      const alerts = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
+      const gone = await a.sql("keyring", `with d as (delete from item_data_keys where dek_id = '${dek}' returning 1) select count(*) from d`);
+      expect(Number(gone.trim()), "the wrap was taken away by storage access").toBeGreaterThan(0);
+      const before = await alerts();
+      expectNxEq(await getItem(w, "alice", "claude", itemId), await getItem(w, "alice", "claude", randomId()), "alice's brain_get of the version with no wrap");
+      expect((await alerts()) - before, "exactly one integrity alert for her first read").toBe(1);
+    }, 120_000);
 
     it("TC-CRYPT-032 (f) a reject whose old wrap removal fails, a sweep pass held after its read, a propose in between", async () => {
       // REQ-CRYPT-032 item 4

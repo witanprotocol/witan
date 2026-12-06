@@ -487,7 +487,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
         const ids = exported.records.flatMap((r) => [String(r["action_id"]), String(r["mac"])]);
         expect(grep(Buffer.from(responses.join("\n")), ids), "the MCP responses").toEqual([]);
       });
-      notBuilt("TC-AUD-004 other actions", "TC-LEAK-052, TC-AUTH-030, 035, 037, 039, 043 and 044 and their actions are not built (slices 2b, 4 and 5); only the observation window change and the restore are audited here");
+      notBuilt("TC-AUD-004 other actions", "TC-LEAK-052, TC-AUTH-035, 044 and 046 and TC-LEAK-081 are not built (slices 3 to 5); the audited actions of the cases that are built are read where those cases run (factor-audit.ts for the factor actions and the recovery, TC-LEAK-032 for the declassification reject), and the restore and the observation window change are audited here");
     });
 
     describe("TC-AUD-005 a restore is marked and the restored chain verifies", () => {

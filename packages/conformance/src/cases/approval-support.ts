@@ -70,6 +70,11 @@ export function expectLive(p: Pg, path: RegExp, label: string): void {
 /** The scope a person stewards and the person who proposes into it, for the FRESH probes: carol in S-fin by alice, frank in S-sales by bob, dave in org by erin. */
 const STEWARDED: Record<string, { target: string; writer: string }> = { carol: { target: "S-fin", writer: "alice" }, carol2: { target: "S-fin", writer: "alice" }, frank: { target: "S-sales", writer: "bob" }, dave: { target: "org", writer: "erin" } };
 
+/** Registers an account the case created as a steward of `target`, for `confirmAttempt` (the proposal is written by `writer`). */
+export function registerSteward(user: string, target: string, writer: string): void {
+  STEWARDED[user] = { target, writer };
+}
+
 /**
  * FRESH probe (REQ-SEC-027, 048): a throwaway proposal into the scope the person stewards, then the confirm as the browser's person. The queue must be live and list
  * the version (otherwise this throws, so a dead session can never read as "FRESH holds"). Returns the state after the attempt (`pending` or `published`, read through the
@@ -203,3 +208,10 @@ export function cspViolations(csp: string, o: { redirectUri?: string } = {}): st
   if (!has("frame-ancestors", "'none'")) out.push("frame-ancestors 'none' is missing");
   return out;
 }
+
+/** Where two shapes first differ, with the text around it: the message of a comparison that fails. */
+export const differ = (x: string, y: string): string => {
+  let i = 0;
+  while (i < x.length && i < y.length && x[i] === y[i]) i++;
+  return `first difference at ${i}: "${x.slice(Math.max(0, i - 60), i + 140)}" against "${y.slice(Math.max(0, i - 60), i + 140)}"`;
+};

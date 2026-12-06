@@ -3,16 +3,16 @@
 // The laundering and declassification cases of slice 2b (spec/security/conformance-cases.md section 1, plan Task 17): TC-LEAK-010 and 011 (get and search; the
 // `brain_list_pending` calls are declared not built in notbuilt.ts), 030 to 035, 037 (a) and (b), 071 (a) to (c) with the reject run, and 083 (a), (b), (d).
 // Written from the spec text. A case reads F1 as alice, then writes into org or S-sales within the observation window W (set short by `quiesceReads`), so
-// the server must route the proposal through carol's declassification (REQ-SEC-035 to 037). The audit log is not read here (it needs BP-27's interface):
-// the audit clause of TC-LEAK-032 is listed in builder-conf.md. The history clause of TC-LEAK-032 is checked where the server returns
-// `provenance.history` (REQ-EXT-007), which is the case's own condition.
+// the server must route the proposal through carol's declassification (REQ-SEC-035 to 037). The audit clause of TC-LEAK-032 reads the item store's audit
+// records (`audit-read.ts`). The history clause of TC-LEAK-032 is checked where the server returns `provenance.history` (REQ-EXT-007), which is the case's own condition.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser } from "../pages.js";
-import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, queueLists, queueOf, rejectDeclass, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
+import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, queueLists, queueOf, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
 import { FIXTURE_AGENT_GRANTS, canary } from "../fixture.js";
 import { notBuilt } from "./support.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
-import { canaryBody, expectNoCanary, expectNxEq, resultIds, type World } from "./world.js";
+import { auditReader } from "./audit-read.js";
+import { canaryBody, expectNoCanary, expectNxEq, knownOwnNotes, resultIds, type World } from "./world.js";
 
 export function declassificationCases(w: World): void {
   const a = w.adapter;
@@ -39,7 +39,7 @@ export function declassificationCases(w: World): void {
   };
 
   describe("TC-LEAK declassification and laundering", () => {
-    notBuilt("TC-LEAK-082 (c), (d)", "the clauses read the audit log (BP-27) and the admin page (slice 3)");
+    notBuilt("TC-LEAK-082 (c), (d)", "the clauses need the admin page (slice 3)");
     it.skip("TC-LEAK-083 brain_list_pending calls", () => undefined);
     beforeAll(async () => {
       await w.ensure();
@@ -123,8 +123,22 @@ export function declassificationCases(w: World): void {
       await w.quiesceReads(600);
       const z1 = await launder("org");
       const carol = await session("carol");
+      const audit = auditReader(a);
+      const m = await audit.mark();
       expect((await rejectDeclass(carol, z1.marker)).status).toBeLessThan(400);
       expect(await stateOf(w, z1), "STATE(Z1) = private (alice)").toBe("private");
+      // REQ-AUD-071: exactly one version.declassify_reject record, by carol, naming Z1 as returned and S-fin as the source; no version.reject for Z1; no record of the
+      // rejection references the scope org (the target's stewards must not learn through the audit view that a declassification was refused).
+      const recs = await audit.since(m);
+      const rejects = recs.filter((r) => r.action === "version.declassify_reject");
+      expect(rejects.length, `exactly one version.declassify_reject record (the records since the rejection: ${recs.map((r) => r.action).join(", ")})`).toBe(1);
+      const rec = rejects[0] as NonNullable<(typeof rejects)[0]>;
+      expect(rec.actorKind, "the actor kind is person").toBe("person");
+      expect(rec.actor, "the actor is carol's handle").toBe(await w.handle("carol"));
+      expect(rec.refs.some(([t, id, role]) => t === "version" && id === z1.versionId && role === "returned"), `the record references version:returned Z1 (${JSON.stringify(rec.refs)})`).toBe(true);
+      expect(rec.refs.some(([t, id, role]) => t === "scope" && id === w.scope("S-fin") && role === "source"), `and scope:source S-fin (${JSON.stringify(rec.refs)})`).toBe(true);
+      expect(recs.some((r) => r.action === "version.reject" && r.refs.some(([t, id]) => t === "version" && id === z1.versionId)), "no version.reject record for Z1").toBe(false);
+      expect(recs.filter((r) => r.refs.some(([t, id]) => t === "scope" && id === w.scope("org"))), "no record of the rejection references the scope org").toEqual([]);
       await hiddenFrom("dave", z1, "dave: Z1 never appeared to him");
       const own = await historyOf(w, "alice", z1.itemId);
       if (own.events) expect(own.events.map((e) => e.activity), "alice's brain_get of Z1 carries no reject event").not.toContain("reject");
@@ -139,6 +153,36 @@ export function declassificationCases(w: World): void {
       expect(erin.text, "erin's result names carol's handle nowhere").not.toContain(await w.handle("carol"));
       expect(erin.text.toLowerCase(), "nor the name carol").not.toContain("carol");
     });
+
+    for (const action of ["confirm", "reject"] as const) {
+      it(`TC-POIS-012 (c) a steward removed from G-fin cannot ${action} a declassification on the form she loaded`, async () => {
+        // REQ-PRIN-016, REQ-SEC-028 item 5, 030, 037; REQ-WRT-023, 024. Z1 as in TC-LEAK-030: alice reads F1 and writes a summary to org.
+        await w.quiesceReads(600);
+        const z1 = await launder("org");
+        const carol = await session("carol");
+        const loaded = await declassPage(carol, z1.marker);
+        expect(loaded, "carol is offered the declassification request for Z1").toBeDefined();
+        const { page } = loaded as NonNullable<typeof loaded>;
+        const before = (await a.inspect(z1.itemId)).fields;
+        await a.removeMember("G-fin", "carol");
+        try {
+          await a.setClock(new Date(a.serverNow().getTime() + 120_000));
+          w.forget();
+          const reference = page.url.pathname.split("/").at(-1) as string;
+          const again = await carol.get(page.url);
+          const random = await carol.get(new URL(page.url.pathname.replace(reference, randomId()), page.url));
+          expect(shape(again), `the page of the request gets exactly the response for a random reference (${differ(shape(again), shape(random))})`).toBe(shape(random));
+          await carol.submit(page, { action: new RegExp(action) });
+          expect(await stateOf(w, z1), `the ${action} changes nothing: STATE(Z1) = pending`).toBe("pending");
+          expect((await a.inspect(z1.itemId)).fields, "and no field of the version changed").toEqual(before);
+          const approvals = await carol.get("/approvals");
+          expect(approvals.links().some((l) => l.href.includes(reference)), "the approval page's list does not offer carol the declassification request").toBe(false);
+        } finally {
+          await a.addMember("G-fin", "carol");
+          w.forget();
+        }
+      });
+    }
 
     it("TC-LEAK-033 observation spans agents", async () => {
       // REQ-SEC-035
@@ -314,11 +358,10 @@ export function declassificationCases(w: World): void {
       }
     });
 
-    notBuilt("TC-LEAK-032 history", "the history feature is off in 2b (planning question Q6), so the history clauses (no reject event, no actor) have nothing to read; the audit-log clause waits for BP-27");
+    notBuilt("TC-LEAK-032 history", "the history feature is off in 2b (planning question Q6), so the history clauses (no reject event, no actor) have nothing to read");
     notBuilt("TC-LEAK-071 second run (withdraw)", "brain_withdraw is not built in 2b (planning question Q11)");
     notBuilt("TC-LEAK-037 (c)", "the removed-source clause needs deletion and erasure (slice 5)");
     notBuilt("TC-LEAK-083 (c)", "the clause needs the admin page's count of pending versions in scopes with no steward (slice 3)");
-    notBuilt("TC-LEAK-084 audit", "the audit-log clause waits for BP-27's interface");
 
     it("TC-LEAK-014 citations of hidden items are omitted completely", async () => {
       // REQ-AUTHZ-033; REQ-RET-007
@@ -340,20 +383,38 @@ export function declassificationCases(w: World): void {
           if (v && typeof v === "object") return Object.entries(v).map(([k, x]) => pathOf(x, needle, `${path}.${k}`)).find((x) => x !== undefined);
           return undefined;
         };
-        // bob's own private notes are his to read, and an earlier case (TC-LEAK-021) leaves one with F1's exact title and body; a search ranks every version he may
-        // read, so it can show that note. What is checked is everything else in the result: the records of any scope but bob's own private scope.
-        const ownScope = w.scope("private:bob");
-        const search = found.structured as { results?: { id: string }[] } | undefined;
-        const others: { id: string }[] = [];
-        for (const entry of search?.results ?? []) if ((await a.inspect(entry.id)).fields["scope_id"] !== ownScope) others.push(entry);
-        expect(found.text, "no F1 ID anywhere in the search result").not.toContain(w.id("F1"));
-        const foundOthers = { ...found, text: JSON.stringify({ ...search, results: others }) };
-        for (const [name, r] of [["brain_get", got], ["brain_search", foundOthers]] as const) {
-          expect(r.text, "no F1 ID").not.toContain(w.id("F1"));
-          const at = r.text.indexOf("CANARY-F1-");
-          expect(at, `${name} (negotiated extension: ${caps === ext}) holds no canary of F1: it is at ${pathOf(r.structured, "CANARY-F1-") ?? "(not in the structured result)"}; the text around it: ${at < 0 ? "" : r.text.slice(Math.max(0, at - 300), at + 120)}`).toBe(-1);
-          expectNoCanary([r.text], ["F1"]);
-          expect(r.text, "no placeholder or redaction marker").not.toMatch(/redacted|hidden source|\[source\]/i);
+        // The whole wire response is scanned (the content block and the structured content alike). bob's own private notes are his to read, and an earlier case
+        // (TC-LEAK-021) leaves one with F1's exact title and body, which a search that ranks everything he may read can show: exactly that note, by its known ID,
+        // is cut out of the response before the scan, and nothing else is.
+        expect(found.http, `${caps === ext ? "with" : "without"} the extension the search answers 200`).toBe(200);
+        expect(found.isError, found.text.slice(0, 300)).toBe(false);
+        expect(resultIds(found), "a successful search returns ORG2").toContain(org2.itemId);
+        const cutOut = (v: unknown): unknown => {
+          if (Array.isArray(v)) return v.filter((x) => !(x && typeof x === "object" && knownOwnNotes.has(String((x as { id?: unknown }).id)))).map(cutOut);
+          if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cutOut(x)]));
+          if (typeof v === "string" && /^[\[{]/.test(v.trim())) {
+            try {
+              return JSON.stringify(cutOut(JSON.parse(v)));
+            } catch {
+              return v;
+            }
+          }
+          return v;
+        };
+        let wire: string;
+        try {
+          wire = JSON.stringify(cutOut(JSON.parse(found.text)));
+        } catch {
+          wire = found.text;
+          expect(knownOwnNotes.size, "the search response is not JSON, so bob's known note cannot be cut out of it").toBe(0);
+        }
+        expect(found.text, "no F1 ID anywhere in the search response").not.toContain(w.id("F1"));
+        for (const [name, text, structured] of [["brain_get", got.text, got.structured], ["brain_search", wire, found.structured]] as const) {
+          expect(text, "no F1 ID").not.toContain(w.id("F1"));
+          const at = text.indexOf("CANARY-F1-");
+          expect(at, `${name} (negotiated extension: ${caps === ext}) holds no canary of F1: it is at ${pathOf(structured, "CANARY-F1-") ?? "(not in the structured result)"}; the text around it: ${at < 0 ? "" : text.slice(Math.max(0, at - 300), at + 120)}`).toBe(-1);
+          expectNoCanary([text], ["F1"]);
+          expect(text, "no placeholder or redaction marker").not.toMatch(/redacted|hidden source|\[source\]/i);
         }
       }
       const alice = await w.call("alice", "claude", "brain_get", { item_id: org2.itemId });

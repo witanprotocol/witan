@@ -10,7 +10,7 @@ import { grep } from "../grep.js";
 import { loadedResources } from "../forms.js";
 import { parseOtpauth, base32Encode, stepOf, totpAt } from "../totp.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
-import { expectConfirmSucceeds, expectFreshHolds, queueLists, shape, stepUpAccepted, uniq } from "./approval-support.js";
+import { differ, expectConfirmSucceeds, expectFreshHolds, queueLists, shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
 import type { World } from "./world.js";
 
@@ -42,12 +42,6 @@ export function factorCases(w: World): void {
   };
   const client = (): ReturnType<typeof w.client> => w.client("claude");
   /** The public origin the authenticator signs for (REQ-SEC-074 item 1), and the same origin on another port. */
-  /** Where two shapes first differ, with the text around it: the message of a comparison that fails. */
-  const differ = (x: string, y: string): string => {
-    let i = 0;
-    while (i < x.length && i < y.length && x[i] === y[i]) i++;
-    return `first difference at ${i}: "${x.slice(Math.max(0, i - 60), i + 140)}" against "${y.slice(Math.max(0, i - 60), i + 140)}"`;
-  };
   const pub = new URL(acc.origin);
   const pubPort = Number(pub.port || (pub.protocol === "https:" ? 443 : 80));
   const otherPort = `${pub.protocol}//${pub.hostname}:${pubPort + 1}`;
@@ -207,6 +201,12 @@ export function factorCases(w: World): void {
       const later = [e.confirmPage, await b.get("/account/factors"), await b.get("/stepup")];
       const text = later.map((p) => p.html + " " + p.text.replace(/[\s-]/g, "")).join("\n");
       expect(grep(Buffer.from(text), needles), "after the confirmation no page carries the secret, as shown or ungrouped").toEqual([]);
+      // Within the time step of the confirmation, a step-up or a sign-in with the code that confirmed the binding is refused (REQ-SEC-073 item 2); at the next step, that step's code is accepted.
+      const confirming = await acc.code(user, { reuse: true });
+      expect(stepUpAccepted(await acc.stepUpTotp(b, user, { code: confirming })), "a step-up with the code that confirmed the binding is refused").toBe(false);
+      expect(await acc.signedIn((await acc.signIn(user, { factor: "typed", code: confirming })).browser), "and so is a sign-in with it").toBe(false);
+      await acc.settle(user, { steps: true });
+      expect(stepUpAccepted(await acc.stepUpTotp(b, user)), "at the next time step that step's code is accepted").toBe(true);
     });
 
     it("TC-AUTH-038 (e) a pending enrolment verifies nothing, and expires", async () => {

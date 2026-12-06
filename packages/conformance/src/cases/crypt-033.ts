@@ -136,7 +136,7 @@ export function crypt033Cases(w: World): void {
       expect((await acc.enrolPasskey(s, scratch)).status, "the scratch account bound the harness passkey").toBe(200);
       const scratchHandle = await w.handle(scratch);
       // If the server keeps credential data outside the sealed record (a credential ID index, say), the change must reach it too: this case changes only the sealed record.
-      const credentialColumns = (await a.sql("item", "select table_name || '.' || column_name from information_schema.columns where table_schema = 'public' and table_name ilike '%credential%'")).trim();
+      const credentialColumns = (await a.sql("item", "select table_name || '.' || column_name from information_schema.columns where table_schema = 'public' and (table_name ilike '%credential%' or column_name ilike '%credential%') and not (table_name = 'passkey_state' and column_name = 'credential_ref')")).trim();
       expect(credentialColumns, "the server keeps no credential data outside the sealed record: otherwise (b) must plant the scratch credential there as well").toBe("");
       const harnessAuthenticator = acc.holder(scratch).authenticator;
       await run(

@@ -51,7 +51,7 @@ export function throttleCases(w: World): void {
     notBuilt("TC-AUTH-030 email address", "the email address safeguards (REQ-PRIN-024, 025) are not built");
     notBuilt("TC-AUTH-030 (i) no trusted proxy", "the first half of (i) needs a deployment with no trusted proxy; the run's deployment trusts the harness's proxy");
     it.skip("TC-AUTH-030 (h) device token", () => undefined);
-    notBuilt("TC-AUTH-030 (c), (g) account comparison and audit", "the comparison of erin's account before and after the re-enable (authenticators, groups, no user created, no session issued), the notice and the audit entry need the account read seam of slice 3 and BP-27's audit interface");
+    notBuilt("TC-AUTH-030 (c), (g) account comparison and audit", "the comparison of erin's account before and after the re-enable (authenticators, groups, no user created, no session issued) needs the account read seam of slice 3, and the notice of the re-enable needs the out-of-band channel (slice 3)");
     notBuilt("TC-AUTH-030 (h) run 3", "the third run needs the server's declared number of device-token failures, which the limits declaration does not carry yet");
     it.skip("TC-AUTH-030 (g) passkey path", () => undefined);
     // These cases test the waits themselves: the driver must not wait them out between attempts.

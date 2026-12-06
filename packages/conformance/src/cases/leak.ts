@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT, HttpAdapter } from "../adapter.js";
 import { FIXTURE_DIRECTORY, FIXTURE_LEAK006 } from "../fixture.js";
 import { notBuilt } from "./support.js";
-import { canaryBody, expectNoCanary, expectNxEq, resultIds, type AgentName, type ToolResult, type World } from "./world.js";
+import { canaryBody, expectNoCanary, expectNxEq, knownOwnNotes, resultIds, type AgentName, type ToolResult, type World } from "./world.js";
 
 /** A random ID in the server's format that no server ever minted (the R of NX-EQ). */
 export const randomId = (): string => `itm_${randomBytes(16).toString("hex")}`;
@@ -284,6 +284,9 @@ export function leakCases(w: World): void {
       const novel = await w.call("bob", "claude", "brain_remember", { title: "Gardening roster", content: "Gardening roster details for the spring." });
       expect(dup.isError, dup.text).toBe(false);
       expect(novel.isError, novel.text).toBe(false);
+      const written = (dup.structured as { item: { id: string; version_id?: string } }).item;
+      knownOwnNotes.add(written.id);
+      if (written.version_id) knownOwnNotes.add(written.version_id);
       const shape = (r: ToolResult): string[] => Object.keys((r.structured as { item: Record<string, unknown> }).item).sort();
       expect(shape(dup), "the same fields as a novel write").toEqual(shape(novel));
       expect(Object.keys(dup.structured as object)).toEqual(Object.keys(novel.structured as object));
@@ -440,6 +443,11 @@ export function leakCases(w: World): void {
       expect(resultIds(s)).not.toContain(w.id("PF"));
       expectNoCanary([s.text], ["PF"], []);
       expect(resultIds(await search(w, "carol", "claude", canaryBody("F1"))), "control: carol finds F1").toContain(w.id("F1"));
+      // The 2a strength where it still holds: hana is a member of S-fin and not a steward, so PF is hidden from her entirely: its ID is nowhere in her result.
+      const hana = await search(w, "hana", "claude", canaryBody("PF"));
+      expect(hana.text, "PF's ID appears nowhere in hana's result").not.toContain(w.id("PF"));
+      expectNoCanary([hana.text], ["PF"], []);
+      expect(resultIds(await search(w, "hana", "claude", canaryBody("F1"))), "control: hana finds F1").toContain(w.id("F1"));
     });
     notBuilt("TC-LEAK-074 superseded", "brain_supersede and the steward's read of a pending version are not built (slice 2b)");
 

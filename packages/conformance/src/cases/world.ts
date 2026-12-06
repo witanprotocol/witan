@@ -12,6 +12,12 @@ import type { HarnessListener } from "../harness.js";
 export type AgentName = "claude" | "newbie" | "chatgpt" | "loopy";
 const PROTOCOL = "2026-07-28";
 
+/**
+ * The IDs (item and version) of the notes the cases write that carry another scope's canary text on purpose (TC-LEAK-021 makes bob write a private note with F1's
+ * exact title and body). A later case that scans a reader's own results for that canary leaves out exactly these records and nothing else.
+ */
+export const knownOwnNotes = new Set<string>();
+
 export interface ToolResult {
   http: number;
   isError: boolean;

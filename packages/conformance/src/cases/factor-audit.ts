@@ -8,27 +8,15 @@ import { describe, expect, it, beforeAll } from "vitest";
 import { grep } from "../grep.js";
 import type { Browser } from "../pages.js";
 import { stepUpAccepted, uniq } from "./approval-support.js";
+import { auditReader, type AuditRec as Rec } from "./audit-read.js";
 import { fixtureSanity } from "./leak.js";
 import type { World } from "./world.js";
-
-interface Rec {
-  seq: number;
-  action: string;
-  actorKind: string;
-  actor: string;
-  attrs: Record<string, string>;
-  refs: [string, string, string][];
-}
 
 export function factorAuditCases(w: World): void {
   const a = w.adapter;
   const acc = a.accounts;
   const pwOf = (u: string): string => `${u}-conformance-pw`;
-  const mark = async (): Promise<number> => Number((await a.sql("item", "select coalesce(max(seq), 0) from audit_records")).trim());
-  const since = async (m: number): Promise<Rec[]> => {
-    const out = await a.sql("item", `select json_build_object('seq', seq, 'action', action, 'actorKind', actor_kind, 'actor', coalesce(actor, ''), 'attrs', attrs::jsonb, 'refs', refs::jsonb)::text from audit_records where seq > ${m} order by seq`);
-    return out.split("\n").map((l) => l.trim()).filter((l) => l !== "").map((l) => JSON.parse(l) as Rec);
-  };
+  const { mark, since } = auditReader(a);
   const account = async (prefix: string): Promise<{ user: string; handle: string; browser: Browser }> => {
     const user = uniq(prefix);
     await a.addUser({ username: user, password: pwOf(user), groups: ["G-fin"] });
