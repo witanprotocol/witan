@@ -18,11 +18,12 @@ import type { Audit } from "../audit/index.js";
 import { FRESH_WINDOW_MS, isBinding, SESSION_LIFETIME_MS, type PageSession, type Sessions } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { PersonHandle } from "../directory/types.js";
-import { holdEndForNewFactor, isPrivilegedAccount } from "./hold.js";
+import { holdEndForNewFactor, isPrivilegedAccount, passwordHoldEndForNewFactor } from "./hold.js";
+import { newPasswordAcceptable } from "./blocklist.js";
 import { adminHandles, notify } from "./notices.js";
 import type { PersonRecord } from "./record.js";
 import { newRecoverySet } from "./recovery.js";
-import { hasFactors, passwordLongEnough } from "./signin.js";
+import { hasFactors } from "./signin.js";
 import type { AccountRecordStore } from "./store.js";
 import { matchTotp, newSecret } from "./totp.js";
 
@@ -48,6 +49,8 @@ export type Why =
   | "no_pending" // no pending TOTP secret (none made, or it expired)
   | "wrong_code"
   | "not_found" // no such factor
+  | "password_short" // the new password is shorter than the rule allows for an account that will have no factor
+  | "password_blocklisted" // the new password is on the blocklist or is a context word (REQ-SEC-064)
   | "password_needed" // removing the last factor with a short password needs a new one of at least 15 code points
   | "recovery_password" // a recovery session never sets or changes the password, and may not remove the last factor of a short password (REQ-SEC-080 items 1 and 2)
   | "password_session" // a password change needs a session whose sign-in verified a factor (REQ-SEC-080 item 3)
@@ -78,19 +81,19 @@ interface LiveSession {
   secondFactorAt: Date | null;
   /** The factor the sign-in verified; null for a password-only session. */
   factorKind: string | null;
-  /** The sign-in or a later step-up verified a factor that was not held (REQ-SEC-080 item 4). */
-  factorUnheld: boolean;
+  /** The sign-in or a later step-up verified a factor that was outside its password hold at that time (REQ-SEC-080 item 4). */
+  passwordUnheld: boolean;
 }
 
 /** The live row of this session, read inside the lock: a revoked, expired or limited session has none. */
 async function liveSession(tx: Pick<PoolClient, "query">, id: string, now: Date, kind: "full" | "recovery"): Promise<LiveSession | null> {
-  const { rows } = await tx.query<{ created_at: Date; second_factor_at: Date | null; factor_kind: string | null; factor_unheld: boolean }>(
-    `select created_at, second_factor_at, factor_kind, factor_unheld from page_sessions
+  const { rows } = await tx.query<{ created_at: Date; second_factor_at: Date | null; factor_kind: string | null; password_unheld: boolean }>(
+    `select created_at, second_factor_at, factor_kind, password_unheld from page_sessions
       where id = $1 and revoked_at is null and session_kind = $4 and created_at > $2 and (expires_at is null or expires_at > $3)`,
     [id, new Date(now.getTime() - SESSION_LIFETIME_MS), now, kind],
   );
   const r = rows[0];
-  return r ? { createdAt: r.created_at, secondFactorAt: r.second_factor_at, factorKind: r.factor_kind, factorUnheld: r.factor_unheld } : null;
+  return r ? { createdAt: r.created_at, secondFactorAt: r.second_factor_at, factorKind: r.factor_kind, passwordUnheld: r.password_unheld } : null;
 }
 
 /** REQ-SEC-076 item 2, from the session row and the record, both read under the lock. Throws `Refused`. */
@@ -204,7 +207,9 @@ export async function confirmTotp(d: EnrolDeps, session: PageSession, code: stri
     const replaced = record.totp;
     const ref = newFactorRef();
     const holdEndsAt = holdEndForNewFactor(record, now, d.holdMs);
-    record.totp = { secret: pending.secret, ref, ...(holdEndsAt ? { holdEndsAt } : {}) };
+    const passwordHoldEndsAt = passwordHoldEndForNewFactor(record, now, first, d.holdMs);
+    if (first) record.firstBindingAt = now.toISOString();
+    record.totp = { secret: pending.secret, ref, ...(holdEndsAt ? { holdEndsAt } : {}), ...(passwordHoldEndsAt ? { passwordHoldEndsAt } : {}) };
     record.pendingTotp = null;
     // A recovery session already shows the new set that the recovery issued; a first binding there does not issue another.
     const set = first && session.kind === "full" ? newRecoverySet(handle) : null;
@@ -247,6 +252,8 @@ export async function bindPasskey(d: EnrolDeps, session: PageSession, reg: Regis
     const first = !hasFactors(record);
     const ref = newFactorRef();
     const holdEndsAt = holdEndForNewFactor(record, now, d.holdMs);
+    const passwordHoldEndsAt = passwordHoldEndForNewFactor(record, now, first, d.holdMs);
+    if (first) record.firstBindingAt = now.toISOString();
     record.passkeys.push({
       ref,
       credentialId: reg.credentialId,
@@ -256,6 +263,7 @@ export async function bindPasskey(d: EnrolDeps, session: PageSession, reg: Regis
       name: passkeyName(name),
       addedAt: now.toISOString(),
       ...(holdEndsAt ? { holdEndsAt } : {}),
+      ...(passwordHoldEndsAt ? { passwordHoldEndsAt } : {}),
     });
     const set = first && session.kind === "full" ? newRecoverySet(handle) : null;
     if (set) record.recoveryHashes = set.hashes;
@@ -274,8 +282,21 @@ export async function bindPasskey(d: EnrolDeps, session: PageSession, reg: Regis
 export interface RemoveInput {
   /** A passkey's reference, or the TOTP factor's reference, or the word `totp`. */
   factor: string;
-  /** The hash of the new password the holder typed, made by the route before the transaction (the hash is slow and holds no lock). */
-  newPasswordHash?: string;
+  /** The new password the holder typed and its hash, made by the route before the transaction (the hash is slow and holds no lock). */
+  newPassword?: { value: string; hash: string };
+}
+
+/** Sets the password of an opened record: the hash, the length flag and the epoch move together, so a sign-in that verified the old password is refused at its recheck. */
+export function setPassword(record: PersonRecord, hash: string, long: boolean): void {
+  record.passwordHash = hash;
+  record.passwordLong = long;
+  record.passwordEpoch += 1;
+}
+
+/** The latest end of a password hold that still runs on any bound factor of the record, for the page to say when a refused change can be made. */
+function latestPasswordHoldEnd(record: PersonRecord, now: Date): Date | undefined {
+  const ends = [record.totp?.passwordHoldEndsAt, ...record.passkeys.map((p) => p.passwordHoldEndsAt)].filter((e): e is string => e !== undefined).map((e) => Date.parse(e)).filter((t) => t > now.getTime());
+  return ends.length === 0 ? undefined : new Date(Math.max(...ends));
 }
 
 /**
@@ -303,23 +324,24 @@ export async function removeFactor(d: EnrolDeps, session: PageSession, input: Re
     }
     const remaining = (kind === "totp" ? 0 : record.totp ? 1 : 0) + record.passkeys.length - (kind === "passkey" ? 1 : 0);
     const last = remaining === 0;
-    // REQ-SEC-063: the last factor goes only with a password of at least 15 code points, when this sign-in's password was shorter.
-    const needsPassword = last && !session.passwordLongEnough;
+    // REQ-SEC-063: the last factor goes only with a password of at least 15 code points, when the record's password is not one. Read from the record in this
+    // locked step, with the count above, never from the session (REQ-SEC-063, TC-AUTH-048 j).
+    const needsPassword = last && !record.passwordLong;
     // REQ-SEC-080 item 1: a recovery session sets or changes no password, so a request that carries one is refused whole; item 2: and the last factor of a
     // short password is not removed in it at all, because REQ-SEC-076 item 3 would pair the removal with a new password. Counted and removed in this one
     // transaction, under the record's lock (REQ-SEC-076 item 3), so removals sent together cannot together take the last factor.
-    if (session.kind === "recovery" && (needsPassword || input.newPasswordHash !== undefined)) throw new Refused("recovery_password");
+    if (session.kind === "recovery" && (needsPassword || input.newPassword !== undefined)) throw new Refused("recovery_password");
     if (needsPassword) {
       // Item 3: only a session whose sign-in verified a factor of the account (a password-only session is one made before the account bound its first).
       if (live.factorKind !== "totp" && live.factorKind !== "passkey") throw new Refused("password_session");
-      // Item 4: once the account has had a hold after a recovery, whatever the role, only a session whose sign-in or step-up verified a factor that was
-      // not held at that time. Read literally, a verification made while its factor was held does not authorise a change after the hold ends either: the
-      // person signs in or steps up again after r + H (the flag is per verification, so that new verification sets it).
-      if (record.holdEventAt && !live.factorUnheld) {
-        const holdEnd = holdEndForNewFactor(record, now, d.holdMs);
-        throw new Refused("password_held", holdEnd === undefined ? undefined : new Date(holdEnd));
-      }
-      if (!input.newPasswordHash) throw new Refused("password_needed");
+      // Item 4: only a session whose sign-in or step-up verified a factor that was outside its password hold at that time. The bit is decided at every
+      // verification, never here, so a verification made while its factor was held does not authorise a change after the hold ends either: the person
+      // signs in or steps up again after the end, and that verification sets the bit.
+      if (!live.passwordUnheld) throw new Refused("password_held", latestPasswordHoldEnd(record, now));
+      if (!input.newPassword) throw new Refused("password_needed");
+      // Item 5 of REQ-SEC-063 and REQ-SEC-064: the account will have no factor after this, so the long rule applies, and the name is the opened record's.
+      const verdict = newPasswordAcceptable(input.newPassword.value, { hasFactor: false, accountName: record.name, orgName: null });
+      if (!verdict.ok) throw new Refused(verdict.reason === "too_short" ? "password_short" : "password_blocklisted");
     }
     if (kind === "totp") {
       record.totp = null;
@@ -332,9 +354,7 @@ export async function removeFactor(d: EnrolDeps, session: PageSession, input: Re
     if (needsPassword) {
       // The new hash is part of the sealed record this transaction rewrites (REQ-CRYPT-111 item 1): the record's hash, its length flag (the route checks 15
       // code points before it hashes) and its epoch move together, so a sign-in that verified the old password is refused at its recheck.
-      record.passwordHash = input.newPasswordHash as string;
-      record.passwordLong = true;
-      record.passwordEpoch += 1;
+      setPassword(record, (input.newPassword as { hash: string }).hash, true);
       // A sign-in attempt that a password made correct before this change ends with it: its code page no longer belongs to the account's password.
       await tx.query("update signin_attempts set used_at = $2 where person_handle = $1 and used_at is null", [handle, now]);
     }
@@ -348,7 +368,13 @@ export async function removeFactor(d: EnrolDeps, session: PageSession, input: Re
     } catch {
       factor = newFactorRef(); // a reference made before Task 12 does not have the audit shape
     }
-    return { out: { removed: kind, passwordChanged: needsPassword }, audit: [actions.factorRemove({ actor, subject: handle, factor, kind })] };
+    const entries = [actions.factorRemove({ actor, subject: handle, factor, kind })];
+    if (needsPassword) {
+      // REQ-SEC-076 item 3: the removal paired with a new password is a password change, in the same transaction and its audit record, and the holder is told.
+      entries.push(actions.passwordChange({ actor, subject: handle, cause: "last_factor_removed" }));
+      await notify(tx, { recipients: [handle], subject: handle, kind: "password_changed", actorRole: "holder", at: now });
+    }
+    return { out: { removed: kind, passwordChanged: needsPassword }, audit: entries };
   });
 }
 
@@ -367,5 +393,3 @@ export async function issueRecoveryCodes(d: EnrolDeps, session: PageSession): Pr
   });
 }
 
-/** True when a password may be set by a removal: at least 15 code points (the blocklist of REQ-SEC-064 joins when BP-22 lands). */
-export const newPasswordAcceptable = (password: string): boolean => passwordLongEnough(password);

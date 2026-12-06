@@ -19,6 +19,7 @@ import type { Config } from "../config.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { failureClass } from "../authz/context.js";
 import { csrfHeaderOk, establishSession, safeReturnTo } from "./signin.js";
+import { issueAfterPassword } from "../accounts/issue.js";
 import { afterStepup, openWindow } from "./stepup.js";
 
 export interface WebauthnDeps {
@@ -39,7 +40,7 @@ export interface WebauthnDeps {
 }
 
 /** Who the ceremony is for: the sign-in attempt after a correct password, or the signed-in page session. */
-type CeremonySubject = { owner: ChallengeOwner; handle: PersonHandle; purpose: "signin" | "stepup"; attemptPasswordLong?: boolean; attemptReturnTo?: string };
+type CeremonySubject = { owner: ChallengeOwner; handle: PersonHandle; purpose: "signin" | "stepup"; attemptEpoch?: number | null; attemptReturnTo?: string };
 
 // Every answer of these routes is private: not cached and never sent on as a referrer (REQ-CRYPT-111 item 6; the answer of a first binding carries recovery codes).
 const failed = (reply: FastifyReply): FastifyReply => reply.code(401).header("cache-control", "no-store").header("referrer-policy", "no-referrer").send({ error: "failed" });
@@ -63,7 +64,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
   async function subjectOf(req: FastifyRequest, purpose: unknown): Promise<CeremonySubject | null> {
     if (purpose === "signin") {
       const a = await attempts.find(req.cookies[ATTEMPT_COOKIE] ?? "");
-      return a ? { owner: { kind: "attempt", id: a.id }, handle: a.handle, purpose, attemptPasswordLong: a.passwordLongEnough, attemptReturnTo: a.returnTo } : null;
+      return a ? { owner: { kind: "attempt", id: a.id }, handle: a.handle, purpose, attemptEpoch: a.passwordEpoch, attemptReturnTo: a.returnTo } : null;
     }
     if (purpose === "stepup") {
       const s = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
@@ -166,11 +167,14 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
         // A held passkey (bound after a recovery, REQ-SEC-077 item 4) verifies but leaves the freshness window closed; at step-up the page then says until when.
         if (who.purpose === "stepup") {
           if (v.heldUntil) return { next: `/stepup/held?until=${encodeURIComponent(v.heldUntil.toISOString())}` };
-          return (await openWindow(tx, who.owner.id, now, !v.factorHeld)) ? { next: afterStepup(safeReturnTo(body["return_to"], cfg.publicBaseUrl)) } : null;
+          return (await openWindow(tx, who.owner.id, now, !v.passwordHeld)) ? { next: afterStepup(safeReturnTo(body["return_to"], cfg.publicBaseUrl)) } : null;
         }
         if (!(await attempts.consume(tx, who.owner.id))) return null;
-        const session = await sessions.createPageSession(who.handle, { ...(v.heldUntil ? {} : { secondFactorAt: now }), factorKind: "passkey", factorUnheld: !v.factorHeld, passwordLongEnough: who.attemptPasswordLong === true }, tx);
-        return { session, next: who.attemptReturnTo ?? "/" };
+        // The epoch the attempt's password was verified at must still be the record's (REQ-CRYPT-111 item 11); an attempt with none answers as a wrong password.
+        const made = await issueAfterPassword(accounts, tx, who.handle, who.attemptEpoch ?? null, () =>
+          sessions.createPageSession(who.handle, { ...(v.heldUntil ? {} : { secondFactorAt: now }), factorKind: "passkey", passwordUnheld: !v.passwordHeld }, tx),
+        );
+        return made === "wrong" || made === "unavailable" ? null : { session: made, next: who.attemptReturnTo ?? "/" };
       },
     });
     if (out.kind === "unavailable") return json(reply, 503, { error: "unavailable" });

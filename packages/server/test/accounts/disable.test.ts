@@ -41,7 +41,7 @@ describe("a TOTP factor is disabled at the failure cap (BP-26 Task 14)", () => {
     const secret = await w.bindTotp(h);
     const set = newRecoverySet(h);
     expect((await w.store.changeRecord(h, (x) => void (x.recoveryHashes = set.hashes))).kind).toBe("ok");
-    const sessions = [await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true }), await w.sessions.createPageSession(h, { passwordLongEnough: true })];
+    const sessions = [await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp" }), await w.sessions.createPageSession(h, {})];
     return { name, h, secret, codes: set.codes, sessions };
   }
   type Account = Awaited<ReturnType<typeof account>>;
@@ -263,21 +263,21 @@ describe("a TOTP factor is disabled at the failure cap (BP-26 Task 14)", () => {
         const g0 = guardOf();
         for (let i = 1; i < L; i++) await attempt(g0, a.h);
         const gb = guardOf(brokenAppend());
-        expect((await recoverSignin(deps(gb, brokenAppend()), a.h, "ABCD-EFGH-JKMN-PQRS", { passwordLongEnough: true })).kind).toBe("wrong");
+        expect((await recoverSignin(deps(gb, brokenAppend()), a.h, "ABCD-EFGH-JKMN-PQRS", { verifiedEpoch: 1 })).kind).toBe("wrong");
         expect(await disabled(a.h)).toBe(false);
         expect((await w.guardRow(a.h))?.["factor_failures"]).toBe(L - 1);
         expect(await pendingAt(a.h)).not.toBeNull();
         expect((await rec(a.h))?.recoveryHashes).toHaveLength(10);
         // The correct code, with the log still down: refused, not checked, the set untouched.
-        expect((await recoverSignin(deps(gb, brokenAppend()), a.h, a.codes[0] as string, { passwordLongEnough: true })).kind).toBe("refused");
+        expect((await recoverSignin(deps(gb, brokenAppend()), a.h, a.codes[0] as string, { verifiedEpoch: 1 })).kind).toBe("refused");
         expect((await rec(a.h))?.recoveryHashes).toHaveLength(10);
         // With the log back: the correct code is refused once more, and the disable it ran has committed with its record.
-        expect((await recoverSignin(deps(g0), a.h, a.codes[0] as string, { passwordLongEnough: true })).kind).toBe("refused");
+        expect((await recoverSignin(deps(g0), a.h, a.codes[0] as string, { verifiedEpoch: 1 })).kind).toBe("refused");
         expect(await disabled(a.h)).toBe(true);
         expect(await pendingAt(a.h)).toBeNull();
         expect(await disableRecords(a.h)).toHaveLength(1);
         // The recovery code still works after the disable (REQ-SEC-017 item 1).
-        expect((await recoverSignin(deps(g0), a.h, a.codes[0] as string, { passwordLongEnough: true })).kind).toBe("ok");
+        expect((await recoverSignin(deps(g0), a.h, a.codes[0] as string, { verifiedEpoch: 1 })).kind).toBe("ok");
       });
     });
 
@@ -287,10 +287,10 @@ describe("a TOTP factor is disabled at the failure cap (BP-26 Task 14)", () => {
       const deps0 = (g: Guard) => ({ store: w.store, guard: g, sessions: w.sessions, audit: w.audit.audit, clock: w.clock });
       const before = (await rec(a.h))?.recoveryHashes;
       const failing = Object.assign(Object.create(g0) as Guard, { signinCompleted: () => Promise.reject(new Error("injected fault at the guard update")) });
-      await expect(recoverSignin(deps0(failing), a.h, a.codes[0] as string, { passwordLongEnough: true })).rejects.toThrow("injected fault");
+      await expect(recoverSignin(deps0(failing), a.h, a.codes[0] as string, { verifiedEpoch: 1 })).rejects.toThrow("injected fault");
       expect((await rec(a.h))?.recoveryHashes).toEqual(before);
       expect(await live(a.h)).toBe(2);
-      expect((await recoverSignin(deps0(g0), a.h, a.codes[0] as string, { passwordLongEnough: true })).kind).toBe("ok");
+      expect((await recoverSignin(deps0(g0), a.h, a.codes[0] as string, { verifiedEpoch: 1 })).kind).toBe("ok");
     });
   });
 });

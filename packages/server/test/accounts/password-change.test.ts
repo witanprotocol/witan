@@ -168,13 +168,13 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
   describe("a full session: the sign-in must have verified a factor (item 3; TC-AUTH-047 c3)", () => {
     it("a session whose sign-in used the password alone cannot pair a removal with a new password; one that verified a factor can", async () => {
       const a = await account();
-      const passwordOnly = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now(), passwordLongEnough: false });
+      const passwordOnly = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now() });
       const bad = await holding(passwordOnly.cookie);
       const res = await bad.req("POST", "/account/factors/totp/remove", { new_password: P1 });
       expect(res.statusCode).toBe(400);
       expect((await rec(a.h))?.totp).not.toBeNull();
       expect(await passwordHash(a.h)).toBe(`h:${P0}`);
-      const good = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now(), factorKind: "totp", factorUnheld: true, passwordLongEnough: false });
+      const good = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordUnheld: true });
       const b = await holding(good.cookie);
       expect((await b.req("POST", "/account/factors/totp/remove", { new_password: P1 })).statusCode).toBe(303);
       expect(await passwordHash(a.h)).toBe(`h:${P1}`);

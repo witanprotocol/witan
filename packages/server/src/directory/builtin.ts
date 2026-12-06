@@ -57,7 +57,7 @@ export class BuiltinDirectory implements Directory {
     this.verifyFn = opts.verify ?? ((h, p) => verify(h, p));
     this.accounts = opts.accounts;
     if (opts.keys && opts.ring && opts.accounts) {
-      this.credentials = new Credentials({ pool, keys: opts.keys, ring: opts.ring, accounts: opts.accounts, verifyPassword: (h, p) => this.verifyPassword(h, p) });
+      this.credentials = new Credentials({ pool, keys: opts.keys, ring: opts.ring, accounts: opts.accounts, verifyPassword: (h, p) => this.verifyPassword(h, p), hashPassword });
     }
   }
 

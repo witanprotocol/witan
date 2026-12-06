@@ -36,7 +36,7 @@ describe("the binding session (REQ-SEC-063)", () => {
     expect(res.headers["location"]).toBe("/account/factors");
     const session = await w.sessions.getPageOrBindingSession(b.session() ?? "");
     expect(session?.factorKind).toBeNull();
-    expect(session?.passwordLongEnough).toBe(false);
+    expect(session?.binding).toBe(true); // the record's flag is unset: a short password opens only a binding session
     await b.req("GET", "/account/factors"); // the anti-forgery token
     return { name, h, b };
   }

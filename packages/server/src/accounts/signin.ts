@@ -16,7 +16,7 @@ export const LONG_PASSWORD_CODE_POINTS = 15;
 
 const hash = (t: string): string => createHash("sha256").update(t).digest("hex");
 
-/** Whether the password has at least 15 code points (recorded on the session server side, Kai PI13). */
+/** Whether a password has at least 15 code points; the answer is stored in the sealed record as `passwordLong` and read from there, never from a session. */
 export const passwordLongEnough = (password: string): boolean => [...password].length >= LONG_PASSWORD_CODE_POINTS;
 
 /** An account has a factor to present when its record holds an active TOTP secret or a passkey. Recovery codes alone are never a factor. */
@@ -26,7 +26,8 @@ export interface Attempt {
   id: string;
   handle: PersonHandle;
   returnTo: string;
-  passwordLongEnough: boolean;
+  /** The password epoch of the record when the password was verified; null (a row from before epochs) answers as a wrong password. */
+  passwordEpoch: number | null;
 }
 
 /** `signin_attempts`: a 256-bit random cookie token whose SHA-256 is stored, bound to the account and the place to go afterwards, 5 minutes, once. */
@@ -36,25 +37,25 @@ export class SigninAttempts {
     private readonly clock: Clock,
   ) {}
 
-  async create(handle: PersonHandle, returnTo: string, longEnough: boolean): Promise<string> {
+  async create(handle: PersonHandle, returnTo: string, passwordEpoch: number): Promise<string> {
     const token = randomBytes(32).toString("base64url");
     const now = this.clock.now();
     await this.pool.query("delete from signin_attempts where expires_at <= $1", [now]);
     await this.pool.query(
-      "insert into signin_attempts (token_hash, person_handle, return_to, password_long_enough, created_at, expires_at) values ($1, $2, $3, $4, $5, $6)",
-      [hash(token), handle, returnTo, longEnough, now, new Date(now.getTime() + ATTEMPT_LIFETIME_MS)],
+      "insert into signin_attempts (token_hash, person_handle, return_to, password_epoch, created_at, expires_at) values ($1, $2, $3, $4, $5, $6)",
+      [hash(token), handle, returnTo, passwordEpoch, now, new Date(now.getTime() + ATTEMPT_LIFETIME_MS)],
     );
     return token;
   }
 
   async find(token: string): Promise<Attempt | null> {
     if (!token) return null;
-    const { rows } = await this.pool.query<{ id: string; person_handle: string; return_to: string; password_long_enough: boolean }>(
-      "select id, person_handle, return_to, password_long_enough from signin_attempts where token_hash = $1 and used_at is null and expires_at > $2",
+    const { rows } = await this.pool.query<{ id: string; person_handle: string; return_to: string; password_epoch: number | null }>(
+      "select id, person_handle, return_to, password_epoch from signin_attempts where token_hash = $1 and used_at is null and expires_at > $2",
       [hash(token), this.clock.now()],
     );
     const r = rows[0];
-    return r ? { id: r.id, handle: r.person_handle as PersonHandle, returnTo: r.return_to, passwordLongEnough: r.password_long_enough } : null;
+    return r ? { id: r.id, handle: r.person_handle as PersonHandle, returnTo: r.return_to, passwordEpoch: r.password_epoch } : null;
   }
 
   /** Uses the attempt up on the caller's transaction, so using it and creating the session commit together. False when it was used or expired meanwhile. */

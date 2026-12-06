@@ -32,7 +32,7 @@ const page = pageActor({
   secondFactorAt: new Date(0),
   kind: "full",
   factorKind: "totp",
-  passwordLongEnough: true,
+  passwordUnheld: true,
 });
 const factor = newFactorRef();
 const act = "act_0123456789abcdef" as ActionId;

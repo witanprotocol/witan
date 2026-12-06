@@ -173,7 +173,7 @@ describe("test seam", () => {
       await db.pool.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at) values ($1, $1, 'factor_bound', 'holder', now())", [h]);
       await db.pool.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at) values ($2, $1, 'factor_bound', 'admin', now())", [h, (await db.pool.query<{ person_handle: string }>("select person_handle from persons where person_handle <> $1 limit 1", [h])).rows[0]?.person_handle]);
       await db.pool.query("insert into passkey_state (credential_ref, person_handle) values ('ref-1', $1)", [h]);
-      await db.pool.query("insert into signin_attempts (token_hash, person_handle, return_to, password_long_enough, created_at, expires_at) values ('th', $1, '/', true, now(), now() + interval '5 minutes')", [h]);
+      await db.pool.query("insert into signin_attempts (token_hash, person_handle, return_to, password_epoch, created_at, expires_at) values ('th', $1, '/', 1, now(), now() + interval '5 minutes')", [h]);
       await db.pool.query("insert into account_guard (subject, kind) values ($1, 'person')", [h]);
       // The account's sealed record exists already (the real creation made it), and so does its lookup entry.
       expect((await db.pool.query("select 1 from account_records where person_handle = $1", [h])).rowCount).toBe(1);

@@ -156,8 +156,8 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     const deps = { store, sessions: w.sessions, audit: w.audit.audit, clock: w.clock };
     const h = await w.mkUser(uniq("en"));
     await w.bindTotp(h);
-    const made = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true });
-    await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true }); // another session to revoke
+    const made = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp" });
+    await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp" }); // another session to revoke
     const session = (await w.sessions.getPageSession(made.cookie))!;
     const started = await startTotp(deps, session);
     expect(started.kind).toBe("ok");
@@ -221,9 +221,9 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     await w.bindTotp(h);
     const set = newRecoverySet(h);
     await w.store.changeRecord(h, (r) => void (r.recoveryHashes = set.hashes));
-    await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true }); // another session to revoke
-    expect((await recoverSignin(deps, h, "ABCD-EFGH-JKMN-PQRS", { passwordLongEnough: true })).kind).toBe("wrong");
-    expect((await recoverSignin(deps, h, set.codes[0] as string, { passwordLongEnough: true })).kind).toBe("ok");
+    await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp" }); // another session to revoke
+    expect((await recoverSignin(deps, h, "ABCD-EFGH-JKMN-PQRS", { verifiedEpoch: 1 })).kind).toBe("wrong");
+    expect((await recoverSignin(deps, h, set.codes[0] as string, { verifiedEpoch: 1 })).kind).toBe("ok");
     const runs = t.trace.transactions.map((x) => firstLocks(x)).filter((l) => l[0] === "persons");
     expect(runs).toHaveLength(2);
     for (const locks of runs) {
@@ -238,7 +238,7 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     const guard = new Guard({ pool: t.pool, clock: w.clock, keys: w.k.keys, throttle: { ...NO_WAIT, factorMaxFailures: 2 }, audit: w.audit.audit });
     const h = await w.mkUser(uniq("cap"));
     await w.bindTotp(h);
-    await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true });
+    await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp" });
     const deps = { accounts: w.store, sessions: w.sessions, onSuccess: async () => true };
     expect((await guard.attemptTotp(h, "000000", deps)).kind).toBe("wrong");
     expect((await guard.attemptTotp(h, "000000", deps)).kind).toBe("wrong");

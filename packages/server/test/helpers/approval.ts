@@ -100,7 +100,6 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
       }
       const s = await sessions.createPageSession(person as PersonHandle, {
         factorKind: "totp",
-        passwordLongEnough: true,
         ...((o.fresh ?? true) ? { secondFactorAt: e.k.clock.now() } : {}),
       });
       const b = new Browser(() => app, `10.1.${Math.floor(Math.random() * 200)}.${Math.floor(Math.random() * 200)}`);

@@ -21,6 +21,7 @@ import { adminHandles, notify } from "./notices.js";
 import { matchCode, newRecoverySet } from "./recovery.js";
 import type { SigninAttempts } from "./signin.js";
 import type { AccountRecordStore } from "./store.js";
+import { epochHolds, type VerifiedEpoch } from "./issue.js";
 
 /** A recovery session ends at most 10 minutes after it starts (REQ-SEC-077 item 4); `expires_at` is set once, here. */
 export const RECOVERY_SESSION_MS = 10 * 60 * 1000;
@@ -58,7 +59,8 @@ type Attempted = { won: false; audit: AuditEntry[] } | { won: true; session: Pag
 
 /**
  * One recovery-code attempt of an account whose password was just verified. `attemptId` is the sign-in attempt to use up, when the code came on the second
- * page; `passwordLongEnough` is what the password check found (the session records it, Kai PI13).
+ * page; `verifiedEpoch` is the password epoch the check saw: the record, locked here, must still hold it, or the attempt ends as a wrong password and no
+ * recovery session is issued (REQ-CRYPT-111 item 11, threat model AB66).
  */
 export async function recoverSignin(
   d: RecoverDeps,
@@ -66,7 +68,7 @@ export async function recoverSignin(
   code: string,
   ctx: {
     attemptId?: string;
-    passwordLongEnough: boolean;
+    verifiedEpoch: VerifiedEpoch;
     /** Says, on this transaction and under the person lock, that the password the sign-in verified is still the account's and the account is still active (S1). */
     credentialUnchanged?: (tx: PoolClient) => Promise<boolean>;
   },
@@ -77,6 +79,7 @@ export async function recoverSignin(
       async (record, tx: PoolClient): Promise<Attempted> => {
         const now = d.clock.now();
         // A password changed or an account disabled since the sign-in verified it ends the attempt before anything is checked or counted (S1).
+        if (!epochHolds(record, ctx.verifiedEpoch)) throw new Stop("wrong");
         if (ctx.credentialUnchanged && !(await ctx.credentialUnchanged(tx))) throw new Stop("wrong");
         // Lock order: persons, record (changeRecord), the guard row, the attempt, the sessions, the notices, then the audit append.
         const gate = await d.guard.factorGate(tx, handle);
@@ -96,7 +99,7 @@ export async function recoverSignin(
         // The sign-in is complete once this transaction commits: the longest-wait flag of a re-enable ends in it, so that a failure of that write cannot
         // come after the new codes were committed and the old ones are void (S6).
         await d.guard.signinCompleted({ kind: "person", key: handle }, tx);
-        const session = await d.sessions.createPageSession(handle, { kind: "recovery", expiresAt: new Date(now.getTime() + RECOVERY_SESSION_MS), passwordLongEnough: ctx.passwordLongEnough }, tx);
+        const session = await d.sessions.createPageSession(handle, { kind: "recovery", expiresAt: new Date(now.getTime() + RECOVERY_SESSION_MS) }, tx);
         await d.sessions.revokeOtherSessions(handle, session.id, tx);
         await notify(tx, { recipients: [handle, ...(await adminHandles(tx))], subject: handle, kind: "recovery_used", actorRole: "holder", at: now });
         const actor = pageActor(session);

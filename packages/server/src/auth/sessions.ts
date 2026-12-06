@@ -20,10 +20,8 @@ export interface PageSession {
   kind: "full" | "recovery";
   /** The factor verified when the session was established; null for a password-only session (an account with no factor then). */
   factorKind: FactorKind | null;
-  /** Whether the verified password had at least 15 code points; recorded at sign-in, server side. */
-  passwordLongEnough: boolean;
-  /** Whether the sign-in, or a later step-up, verified a second factor that was not held at that time (REQ-SEC-080 item 4). Only ever goes to true. */
-  factorUnheld: boolean;
+  /** Whether the sign-in, or a later step-up, verified a second factor that was outside its password hold at that time (REQ-SEC-080 item 4). Only ever goes to true. */
+  passwordUnheld: boolean;
   /** The binding session of REQ-SEC-063 (below): a full session that ends by itself (`expires_at`) and verified no second factor. Set only by the password-only sign-in of a short password. */
   binding: boolean;
 }
@@ -47,9 +45,8 @@ export function isFresh(session: Pick<PageSession, "secondFactorAt">, now: Date)
 export interface NewSessionOpts {
   secondFactorAt?: Date;
   factorKind?: FactorKind;
-  passwordLongEnough?: boolean;
-  /** The sign-in verified a factor that was not held (REQ-SEC-080 item 4). */
-  factorUnheld?: boolean;
+  /** The sign-in verified a factor that was outside its password hold (REQ-SEC-080 item 4). */
+  passwordUnheld?: boolean;
   kind?: "full" | "recovery";
   expiresAt?: Date;
 }
@@ -89,11 +86,10 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
       created_at: Date;
       second_factor_at: Date | null;
       factor_kind: FactorKind | null;
-      password_long_enough: boolean;
-      factor_unheld: boolean;
+      password_unheld: boolean;
       expires_at: Date | null;
     }>(
-      `select s.id, p.person_handle, s.created_at, s.second_factor_at, s.factor_kind, s.password_long_enough, s.factor_unheld, s.expires_at
+      `select s.id, p.person_handle, s.created_at, s.second_factor_at, s.factor_kind, s.password_unheld, s.expires_at
          from page_sessions s join persons p on p.id = s.person_id
         where s.token_hash = $1 and s.revoked_at is null and s.session_kind = $2`,
       [hashToken(cookie), kind],
@@ -110,9 +106,8 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
       secondFactorAt: row.second_factor_at,
       kind,
       factorKind: row.factor_kind,
-      passwordLongEnough: row.password_long_enough,
-      factorUnheld: row.factor_unheld,
-      binding: kind === "full" && row.expires_at !== null && row.factor_kind === null && !row.password_long_enough,
+      passwordUnheld: row.password_unheld,
+      binding: kind === "full" && row.expires_at !== null && row.factor_kind === null,
     };
   }
   return {
@@ -121,14 +116,14 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
       const now = clock.now();
       const kind = opts.kind ?? "full";
       const { rows } = await (db ?? pool).query<{ id: string }>(
-        `insert into page_sessions (token_hash, person_id, created_at, second_factor_at, session_kind, factor_kind, expires_at, password_long_enough, factor_unheld)
-         select $1, p.id, $3, $4, $5, $6, $7, $8, $9 from persons p where p.person_handle = $2
+        `insert into page_sessions (token_hash, person_id, created_at, second_factor_at, session_kind, factor_kind, expires_at, password_unheld)
+         select $1, p.id, $3, $4, $5, $6, $7, $8 from persons p where p.person_handle = $2
          returning id`,
-        [hashToken(cookie), handle, now, opts.secondFactorAt ?? null, kind, opts.factorKind ?? null, opts.expiresAt ?? null, opts.passwordLongEnough ?? false, opts.factorUnheld ?? false],
+        [hashToken(cookie), handle, now, opts.secondFactorAt ?? null, kind, opts.factorKind ?? null, opts.expiresAt ?? null, opts.passwordUnheld ?? false],
       );
       const row = rows[0];
       if (!row) throw new Error("unknown person");
-      return { id: row.id, handle, createdAt: now, secondFactorAt: opts.secondFactorAt ?? null, kind, factorKind: opts.factorKind ?? null, passwordLongEnough: opts.passwordLongEnough ?? false, factorUnheld: opts.factorUnheld ?? false, binding: kind === "full" && opts.expiresAt !== undefined && !opts.factorKind && !opts.passwordLongEnough, cookie };
+      return { id: row.id, handle, createdAt: now, secondFactorAt: opts.secondFactorAt ?? null, kind, factorKind: opts.factorKind ?? null, passwordUnheld: opts.passwordUnheld ?? false, binding: kind === "full" && opts.expiresAt !== undefined && !opts.factorKind, cookie };
     },
 
     async getPageSession(cookie) {

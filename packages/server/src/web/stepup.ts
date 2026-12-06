@@ -44,12 +44,12 @@ export function afterStepup(returnTo: string): string {
 }
 
 /** Starts the freshness window of one live session, on the caller's transaction. False when that session is revoked or past its lifetime. */
-export async function openWindow(tx: Pick<PoolClient, "query">, sessionId: string, now: Date, factorUnheld = false): Promise<boolean> {
-  // `factor_unheld` only goes to true: a later verification of a held factor never takes back what an unheld one gave (REQ-SEC-080 item 4).
+export async function openWindow(tx: Pick<PoolClient, "query">, sessionId: string, now: Date, passwordUnheld = false): Promise<boolean> {
+  // `password_unheld` only goes to true: a later verification of a held factor never takes back what an unheld one gave (REQ-SEC-080 item 4).
   const r = await tx.query(
-    `update page_sessions set second_factor_at = $2, factor_unheld = factor_unheld or $4
+    `update page_sessions set second_factor_at = $2, password_unheld = password_unheld or $4
       where id = $1 and revoked_at is null and session_kind = 'full' and created_at > $3 and (expires_at is null or expires_at > $2)`,
-    [sessionId, now, new Date(now.getTime() - SESSION_LIFETIME_MS), factorUnheld],
+    [sessionId, now, new Date(now.getTime() - SESSION_LIFETIME_MS), passwordUnheld],
   );
   return (r.rowCount ?? 0) === 1;
 }
@@ -85,7 +85,7 @@ export function registerStepup(app: FastifyInstance, deps: { cfg: Config; sessio
       onSuccess: async (tx, v) => {
         // A held factor of a privileged account opens no window (REQ-SEC-077 item 4); a factor that is not held, whatever the role, authorises a password change (REQ-SEC-080 item 4).
         if (v.heldUntil) return v.heldUntil;
-        return (await openWindow(tx, session.id, now, !v.factorHeld)) ? true : null;
+        return (await openWindow(tx, session.id, now, !v.passwordHeld)) ? true : null;
       },
     });
     if (out.kind === "unavailable") return sendHtml(reply, 503, page("Confirm it is you", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));

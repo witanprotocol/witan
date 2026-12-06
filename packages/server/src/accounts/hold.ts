@@ -22,9 +22,23 @@ export function holdEndForNewFactor(record: Pick<PersonRecord, "holdEventAt">, n
 
 export type VerifiedFactor = { kind: "totp" } | { kind: "passkey"; entry: PasskeyEntry };
 
-/** True while the hold of REQ-SEC-077 item 4 records an end for this factor that has not passed, whatever the account's role (REQ-SEC-080 item 4). */
-export function factorHeldNow(record: PersonRecord, factor: VerifiedFactor, now: Date): boolean {
-  const raw = factor.kind === "totp" ? record.totp?.holdEndsAt : factor.entry.holdEndsAt;
+/**
+ * The time a factor bound now is held back from password changes until (REQ-SEC-080 items 4 and 5): the later of the end of the recovery hold and the end of
+ * the first-binding hold, or none when neither runs. `first` says this binding is the account's first, which starts the first-binding hold now. This is a
+ * field of its own, apart from the freshness hold above, so that a first binding never holds an admin's or a steward's freshness window (TC-AUTH-048 f2).
+ */
+export function passwordHoldEndForNewFactor(record: Pick<PersonRecord, "holdEventAt" | "firstBindingAt">, now: Date, first: boolean, holdMs: number = HOLD_MS): string | undefined {
+  const events = [record.holdEventAt, first ? now.toISOString() : record.firstBindingAt].filter((e): e is string => e !== null && e !== undefined);
+  const ends = events.map((e) => Date.parse(e) + holdMs).filter((end) => end > now.getTime());
+  return ends.length === 0 ? undefined : new Date(Math.max(...ends)).toISOString();
+}
+
+/**
+ * True while the factor's password hold (`passwordHoldEndsAt`) has not passed, whatever the account's role. Decided at every verification, never at change time:
+ * the session records `password_unheld` when this is false and the change reads that bit (REQ-SEC-080 item 4).
+ */
+export function passwordHeldNow(record: PersonRecord, factor: VerifiedFactor, now: Date): boolean {
+  const raw = factor.kind === "totp" ? record.totp?.passwordHoldEndsAt : factor.entry.passwordHoldEndsAt;
   return raw !== undefined && new Date(raw).getTime() > now.getTime();
 }
 
@@ -39,10 +53,10 @@ export async function isPrivilegedAccount(tx: Pick<PoolClient, "query">, handle:
 }
 
 /**
- * When the factor just verified is held, the time its hold ends; otherwise null. A factor is held while its recorded end is in the future and the account
+ * When the factor just verified is held back from the freshness window (`holdEndsAt` only), the time its hold ends; otherwise null. A factor is held while its recorded end is in the future and the account
  * is an admin or a steward right now. Nothing here changes anything: the caller leaves the window closed when this is not null.
  */
-export async function heldUntil(tx: Pick<PoolClient, "query">, handle: PersonHandle, record: PersonRecord, factor: VerifiedFactor, now: Date): Promise<Date | null> {
+export async function freshnessHeldUntil(tx: Pick<PoolClient, "query">, handle: PersonHandle, record: PersonRecord, factor: VerifiedFactor, now: Date): Promise<Date | null> {
   const raw = factor.kind === "totp" ? record.totp?.holdEndsAt : factor.entry.holdEndsAt;
   if (raw === undefined) return null;
   const end = new Date(raw);

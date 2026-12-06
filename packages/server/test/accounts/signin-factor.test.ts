@@ -36,7 +36,6 @@ describe("sign-in with a TOTP factor", () => {
     const row = await sessionRow(h);
     expect(row.factor_kind).toBeNull();
     expect(row.second_factor_at).toBeNull();
-    expect(row.password_long_enough).toBe(true); // the password has at least 15 code points
   });
 
   it("the code sent with the password signs in, records the factor and starts the window", async () => {

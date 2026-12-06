@@ -94,7 +94,7 @@ describe("reject, system reject and declassification reject", () => {
     afterCommit: (h) => a.audit.audit.afterCommit(h),
     newActionId: () => a.audit.audit.newActionId(),
   });
-  const sessionOf = (person: string) => a.sessions.createPageSession(person as never, { factorKind: "totp", passwordLongEnough: true, secondFactorAt: a.e.k.clock.now() });
+  const sessionOf = (person: string) => a.sessions.createPageSession(person as never, { factorKind: "totp", secondFactorAt: a.e.k.clock.now() });
   const privOf = (person: string): string => ({ [a.e.w.alice]: a.e.w.scopes.priv.alice, [a.e.w.bob]: a.e.w.scopes.priv.bob, [a.e.w.carol]: a.e.w.scopes.priv.carol })[person] as string;
   const priv = { alice: () => a.e.w.scopes.priv.alice, carol: () => a.e.w.scopes.priv.carol };
 

@@ -13,7 +13,7 @@
 // a secret or a code is in the response to the POST that creates it and in no other response (a GET, a failed confirm, the confirm of a secret).
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import { confirmTotp, issueRecoveryCodes, newPasswordAcceptable, removeFactor, startTotp, type EnrolDeps, type Outcome, type Why } from "../accounts/enrol.js";
+import { confirmTotp, issueRecoveryCodes, removeFactor, startTotp, type EnrolDeps, type Outcome, type Why } from "../accounts/enrol.js";
 import { hasFactors } from "../accounts/signin.js";
 import type { AccountRecordStore } from "../accounts/store.js";
 import { otpauthUri, toBase32 } from "../accounts/totp.js";
@@ -48,6 +48,8 @@ const REFUSALS: Partial<Record<Why, string>> = {
   first_window: "Your password sign-in is too old to add your first second factor. Sign in again, then add it within 10 minutes.",
   no_pending: "There is no enrolment waiting, or it expired. Start again.",
   wrong_code: "That code did not match. Enter the current code from your authenticator app, or start again.",
+  password_short: "That password is too short. After your last second factor goes, your password needs at least 15 characters. Nothing was changed.",
+  password_blocklisted: "That password is too common or is made from your account name. Choose another. Nothing was changed.",
   password_needed: "Removing your last second factor needs a new password of at least 15 characters. Nothing was changed.",
   recovery_password: "A recovery page cannot change your password, and it cannot remove your last second factor while your password is shorter than 15 characters. Add a new second factor here, sign in with it, and change your password in a normal session. Nothing was changed.",
   password_session: "Your password can be changed only in a session that you started with a second factor. Sign in again with your second factor. Nothing was changed.",
@@ -259,12 +261,13 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
     const typed = oneValue(req.body, "new_password");
     // A recovery session sets no password (REQ-SEC-080 item 1): a request that carries one is refused before anything is hashed or read.
     if (recovery && typed !== null && typed !== "") return refused(reply, session, "recovery_password");
-    let newPasswordHash: string | undefined;
+    let newPassword: { value: string; hash: string } | undefined;
     if (typed !== null && typed !== "") {
-      if (typed.length > MAX_PASSWORD_LENGTH || !newPasswordAcceptable(typed)) return factorsPage(reply, session, { status: 400, message: refusalText("password_needed") });
-      newPasswordHash = await hash(typed);
+      // The length and the blocklist are decided inside the locked step, from the opened record (REQ-SEC-063, REQ-SEC-064); only the ceiling is checked here.
+      if (typed.length > MAX_PASSWORD_LENGTH) return factorsPage(reply, session, { status: 400, message: refusalText("password_short") });
+      newPassword = { value: typed, hash: await hash(typed) };
     }
-    const out = await removeFactor(deps.enrol, session, { factor, ...(newPasswordHash ? { newPasswordHash } : {}) });
+    const out = await removeFactor(deps.enrol, session, { factor, ...(newPassword ? { newPassword } : {}) });
     if (out.kind === "unavailable") return unavailablePage(reply);
     if (out.kind === "refused") return refused(reply, session, out.why, out.until);
     return reply.code(303).header("location", `${base}?done=factor_removed`).send();
@@ -285,7 +288,7 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
     if (!record || (!isApp && !key)) return notFoundPage(reply);
     const count = (record.totp !== null ? 1 : 0) + record.passkeys.length;
     const last = count === 1;
-    const needsPassword = last && !session.passwordLongEnough;
+    const needsPassword = last && !record.passwordLong;
     const csrf = issueCsrf(reply);
     let markers = 0;
     const what: Html = isApp ? html`authenticator app` : html`passkey ${(() => { const r = showText(key?.name ?? ""); markers += r.markers; return r.html; })()}`;

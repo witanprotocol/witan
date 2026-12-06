@@ -263,8 +263,7 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
       secondFactorAt: ageMs === null ? null : new Date(k.clock.now().getTime() - ageMs),
       kind: "full" as const,
       factorKind: ageMs === null ? null : ("totp" as const),
-      passwordLongEnough: true,
-      factorUnheld: false,
+      passwordUnheld: false,
       binding: false,
     });
     const mint = (s: Parameters<typeof freshAdminFor>[1]) => freshAdminFor({ pool: k.db.app, directory: directory(), clock: k.clock }, s);

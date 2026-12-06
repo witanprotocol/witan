@@ -13,6 +13,7 @@ import type { KeyService } from "../crypto/key-service.js";
 import type { PersonHandle } from "../directory/types.js";
 import type { KeyringStore } from "../keyring/store.js";
 import { keyForm } from "./name.js";
+import { phcParams, sameParams } from "./phc.js";
 import type { AccountRecordStore } from "./store.js";
 
 export interface CredentialDeps {
@@ -22,7 +23,16 @@ export interface CredentialDeps {
   accounts: AccountRecordStore;
   /** Checks a password against a hash, or against a dummy hash when `hash` is null (the same work, `false`). */
   verifyPassword: (hash: string | null, password: string) => Promise<boolean>;
+  /** Hashes a password with the parameters the server uses now (for the rehash after a sign-in). */
+  hashPassword: (password: string) => Promise<string>;
+  /** A test hook between the password check and the re-seal write, where a password change may land. */
+  step?: (name: "before_reseal") => Promise<void>;
 }
+
+const codePoints = (s: string): number => [...s].length;
+
+/** Dropped by the re-seal when the record no longer holds the hash that was verified. */
+class Dropped extends Error {}
 
 export type VerifyResult =
   /** `epoch` is the record's password epoch, for the in-flight check of a password change (Task 9). `long` is the record's flag. */
@@ -32,6 +42,8 @@ export type VerifyResult =
   | { kind: "unavailable" };
 
 export class Credentials {
+  private currentSample: Promise<string> | undefined;
+
   constructor(private readonly d: CredentialDeps) {}
 
   /**
@@ -75,6 +87,38 @@ export class Credentials {
       return { kind: "wrong", mismatch: true };
     }
     const ok = await this.d.verifyPassword(opened.record.passwordHash, password);
-    return ok ? { kind: "ok", epoch: opened.record.passwordEpoch, long: opened.record.passwordLong } : { kind: "wrong" };
+    if (!ok) return { kind: "wrong" };
+    await this.reSealAfterVerify(handle, opened.record.passwordHash, opened.record.passwordLong, password);
+    return { kind: "ok", epoch: opened.record.passwordEpoch, long: opened.record.passwordLong };
+  }
+
+  /**
+   * After a password verified (REQ-CRYPT-129 item 5, decision 4): when the record's length flag is unset and the password has 15 code points, or its hash was
+   * made with other parameters than the ones in use, the flag and any new hash are computed here, outside every lock, and one change seals them. The change
+   * checks under the record lock that the record still holds the exact hash that was verified, and drops the write when it does not (a password change
+   * landed in between). It never changes the epoch, never fails the sign-in and is skipped when the record cannot be written. An unparseable hash is left alone.
+   */
+  private async reSealAfterVerify(handle: PersonHandle, verifiedHash: string, flagSet: boolean, password: string): Promise<void> {
+    try {
+      const long = codePoints(password) >= 15;
+      const needsFlag = long && !flagSet;
+      const stale = phcParams(verifiedHash) !== null && !sameParams(verifiedHash, await this.sample());
+      if (!needsFlag && !stale) return;
+      const fresh = stale ? await this.d.hashPassword(password) : undefined;
+      await this.d.step?.("before_reseal");
+      await this.d.accounts.changeRecord(handle, (record) => {
+        if (record.passwordHash !== verifiedHash) throw new Dropped();
+        if (fresh) record.passwordHash = fresh;
+        if (long) record.passwordLong = true;
+      });
+    } catch {
+      // A dropped write, a paused or failed write: the sign-in goes on, and the flag stays as it was.
+    }
+  }
+
+  /** A hash made now, for its parameters. */
+  private sample(): Promise<string> {
+    this.currentSample ??= this.d.hashPassword("parameters");
+    return this.currentSample;
   }
 }
