@@ -176,14 +176,16 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       expect(await acc.signedIn((await acc.signIn(LONG_NAME, { factor: "none" })).browser), `${LONG_NAME} signs in`).toBe(true);
       // Not checked: the setup admin does not sign in on the earlier release either (a control of this case failed there with the setup password), so its sign-in says nothing about the upgrade.
       expect(await acc.signedIn((await acc.signIn("erin", { factor: "none" })).browser), "the disabled account still cannot sign in").toBe(false);
-      const logs = await a.logs(logMark);
-      noLeak("(a)", `${logs.server}\n${logs.database}`);
-      await a.snapshot("upgraded");
-      // Last, so the snapshot the later cases start from exists even where this fails.
       const hanaIn = await acc.signIn("hana", { factor: "none" });
       const guardAfter = (await a.sql("item", "select subject, kind, pw_failures, pw_disabled, pw_cap_reservation is not null as cap from account_guard where pw_failures > 0 or pw_disabled")).trim().replace(/\n/g, " ; ");
       const hanaHandle = (await a.sql("item", "select person_handle from persons where person_handle = '" + String(seed.handles["hana"]) + "'")).trim();
-      expect(await acc.signedIn(hanaIn.browser), `the account whose password sign-in the cap disabled still cannot (${seed.guard}; after the upgrade: ${guardAfter}; her person row after: ${hanaHandle || "none"}; page ${hanaIn.page.status}; ${await a.guardState(seed.handles["hana"])})`).toBe(false);
+      const hanaSignedIn = await acc.signedIn(hanaIn.browser);
+      const hanaMessage = `the account whose password sign-in the cap disabled still cannot (${seed.guard}; after the upgrade: ${guardAfter}; her person row after: ${hanaHandle || "none"}; page ${hanaIn.page.status}; ${await a.guardState(seed.handles["hana"])})`;
+      const logs = await a.logs(logMark);
+      noLeak("(a)", `${logs.server}\n${logs.database}`);
+      await a.snapshot("upgraded");
+      // Asserted last, so the snapshot the later cases start from exists even where this fails.
+      expect(hanaSignedIn, hanaMessage).toBe(false);
     });
     notBuilt("TC-CRYPT-035 (a) alert", "no integrity alert is expected in (a); the clause that the alert is content-free applies to (e) and (i), whose alerts are read on the admin page (slice 3)");
 
