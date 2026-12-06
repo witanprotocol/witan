@@ -8,6 +8,7 @@ import { approvalCases } from "./cases/approval.js";
 import { authCases } from "./cases/auth.js";
 import { authItemCases } from "./cases/auth-items.js";
 import { crypt033Cases } from "./cases/crypt-033.js";
+import { crypt034Cases } from "./cases/crypt-034.js";
 import { crypt2bCases } from "./cases/crypt-2b.js";
 import { cryptAuthnCases } from "./cases/crypt-authn.js";
 import { cryptCases } from "./cases/crypt.js";
@@ -94,5 +95,6 @@ crypt2bCases(world);
 scriptSafetyCases(world, getHarness);
 throttleCases(world);
 crypt033Cases(world);
+crypt034Cases(world);
 
 authCases(get, getHarness);
