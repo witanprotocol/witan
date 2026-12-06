@@ -8,7 +8,7 @@
 // earlier keyring has no floor table yet. A record of format 1 or 2 is accepted; its floor does not exist before the upgrade.
 import type { Pool } from "pg";
 import { keyForm } from "../accounts/name.js";
-import { parseRecord, parseRecordV1 } from "../accounts/record.js";
+import { parseRecord, parseRecordV1, type PersonRecord, type PersonRecordV1 } from "../accounts/record.js";
 import { recordAad, recordKeyId } from "../accounts/store.js";
 import { CryptoError, open } from "../crypto/aead.js";
 import { KeyServiceUnavailable, personRecordKey, type KeyService } from "../crypto/key-service.js";
@@ -37,28 +37,30 @@ export function collisions(accounts: ReadonlyArray<{ handle: string; name: strin
   return [...byForm.values()].filter((g) => g.length > 1);
 }
 
-/** Opens one account's record row: "none" (no row), "ok", "unreadable" or "unavailable". */
-async function openRow(d: PrecheckDeps, handle: string): Promise<"none" | "ok" | "unreadable" | "unavailable"> {
+export type PlainRecord = { kind: "ok"; record: PersonRecord | PersonRecordV1 } | { kind: "none" } | { kind: "unreadable" } | { kind: "unavailable" };
+
+/** Opens one account's record row without the generation floor: format 1 or 2, "none" (no row), "unreadable" or "unavailable" (the keys are away). */
+export async function openRecordPlain(d: Pick<PrecheckDeps, "owner" | "ring" | "keys">, handle: string): Promise<PlainRecord> {
   const { rows } = await d.owner.query<{ person_key_version: number; generation: string; sealed: Buffer }>(
     "select person_key_version, generation, sealed from account_records where person_handle = $1",
     [handle],
   );
   const row = rows[0];
-  if (!row) return "none";
+  if (!row) return { kind: "none" };
   const pk = await d.ring.getPersonKey(handle, row.person_key_version);
-  if (!pk) return "unreadable";
+  if (!pk) return { kind: "unreadable" };
   try {
     const subkey = personRecordKey(unwrapPersonKey(d.keys, pk));
     const plain = open(subkey, row.sealed, recordAad(d.keys.currentOrgId, handle as PersonHandle, row.person_key_version), recordKeyId(row.person_key_version));
     try {
       const rec = parseRecord(plain) ?? parseRecordV1(plain);
-      return rec && rec.generation === Number(row.generation) ? "ok" : "unreadable";
+      return rec && rec.generation === Number(row.generation) ? { kind: "ok", record: rec } : { kind: "unreadable" };
     } finally {
       plain.fill(0);
     }
   } catch (e) {
-    if (e instanceof CryptoError) return "unreadable";
-    if (e instanceof KeyServiceUnavailable) return "unavailable";
+    if (e instanceof CryptoError) return { kind: "unreadable" };
+    if (e instanceof KeyServiceUnavailable) return { kind: "unavailable" };
     throw e;
   }
 }
@@ -75,7 +77,7 @@ export async function precheckUpgrade(d: PrecheckDeps, plan: UpgradePlan): Promi
   }
   const unreadable: string[] = [];
   for (const a of plan.accounts) {
-    const r = await openRow(d, a.handle);
+    const r = (await openRecordPlain(d, a.handle)).kind;
     if (r === "unavailable") {
       throw new UpgradeRefusal("keys_unavailable", "witan: cannot start. The upgrade of the account directory cannot open the account records: the keys are not available (check the key file and the keyring). Nothing was changed.");
     }

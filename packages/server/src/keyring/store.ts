@@ -621,6 +621,34 @@ export class KeyringOwner extends KeyringStore {
     );
   }
 
+  /**
+   * The restore's last step for the directory (REQ-CRYPT-062, BP-33 Task 13), in one transaction: afterwards the `builtin-name` entries are exactly the
+   * `wanted` pairs (mac, handle), plus every entry of a handle in `keep` (a restored record that failed to authenticate keeps its entry). Returns how many
+   * entries were removed and how many added.
+   */
+  async replaceDirectoryEntries(wanted: ReadonlyArray<{ mac: Buffer; handle: string }>, keep: readonly string[]): Promise<{ removed: number; added: number }> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      const macs = wanted.map((w) => w.mac);
+      const handles = wanted.map((w) => w.handle);
+      const removed = await client.query(
+        `delete from builtin_lookup b
+          where not exists (select 1 from unnest($1::bytea[], $2::text[]) w(mac, h) where w.mac = b.mac and w.h = b.person_handle)
+            and b.person_handle <> all($3::text[])`,
+        [macs, handles, [...keep]],
+      );
+      const added = await client.query("insert into builtin_lookup (mac, person_handle) select mac, h from unnest($1::bytea[], $2::text[]) w(mac, h) on conflict do nothing", [macs, handles]);
+      await client.query("commit");
+      return { removed: removed.rowCount ?? 0, added: added.rowCount ?? 0 };
+    } catch (e) {
+      await client.query("rollback").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
   /** Sets the chain floor to a record, possibly lower than the one held, or creating it. Only the restore procedure calls it (REQ-AUD-063). */
   async lowerAuditFloor(f: { orgId: string; epoch: number; seq: number; mac: Uint8Array; tag: Uint8Array }): Promise<void> {
     await this.pool.query(
