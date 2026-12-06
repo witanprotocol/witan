@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { decodeJwt } from "jose";
-import { runSetup } from "../src/cli/setup.js";
+import { createSignInAccount, wipeAccounts } from "./helpers/keyed-org.js";
 import { ensureOrgId, getOrgId } from "../src/directory/org.js";
 import { fullFlow, setupOAuth, type OAuthEnv } from "./helpers/oauth.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
@@ -33,8 +33,8 @@ describe("organisation ID", () => {
   it("ensureOrgId keeps the existing id, also across a second setup", async () => {
     const first = await getOrgId(db.pool);
     expect(await ensureOrgId(db.pool)).toBe(first);
-    await db.pool.query("truncate users, persons cascade");
-    await runSetup(db.pool, { admin: "ana", password: "a long enough passphrase" });
+    await wipeAccounts(db);
+    await createSignInAccount(db, { name: "ana", password: "a long enough passphrase", isAdmin: true });
     expect(await getOrgId(db.pool)).toBe(first);
   });
 

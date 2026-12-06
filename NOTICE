@@ -2,3 +2,5 @@ Witan
 Copyright 2026 The Witan Authors
 
 This product's container image includes third-party components under their own licences; see THIRD_PARTY_NOTICES.md.
+
+This product includes a list of common passwords derived from the NCSC 100k most used passwords list, as distributed in SecLists (https://github.com/danielmiessler/SecLists). See THIRD_PARTY_NOTICES.md.

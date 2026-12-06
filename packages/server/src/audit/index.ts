@@ -116,6 +116,12 @@ export const actions = {
   /** First-run setup creates the first admin (OI-35); the actor is the local operator. */
   accountCreateFirstAdmin: (i: Acting & { subject: PersonHandle }): AuditEntry =>
     built({ ...idOf(i), action: "account.create", actor: i.actor, refs: [subjectRef(i.subject)], attrs: { role: "admin" } }),
+  /** The holder's own change on the page of REQ-SEC-081, or the new password paired with the removal of the last factor. No password, hash or length. */
+  passwordChange: (i: Acting & { subject: PersonHandle; cause: "holder" | "last_factor_removed" }): AuditEntry =>
+    built({ ...idOf(i), action: "account.password_change", actor: i.actor, refs: [subjectRef(i.subject)], attrs: { cause: i.cause } }),
+  /** The cutover of the one-time directory seal (REQ-CRYPT-129 item 7). The server runs it on its own, so the actor is `system`; `actionId` is the upgrade's. */
+  deploymentUpgrade: (i: { actionId?: ActionId; step: "seal_builtin_directory"; accounts: number; groups: number }): AuditEntry =>
+    built({ ...idOf(i), action: "deployment.upgrade", actor: actors.systemActor(), attrs: { step: i.step }, counts: { accounts: i.accounts, groups: i.groups } }),
   accountEmail: (i: Acting & { subject: PersonHandle; change: "set" | "changed" | "removed" | "confirmed" }): AuditEntry =>
     built({ ...idOf(i), action: "account.email", actor: i.actor, refs: [subjectRef(i.subject)], attrs: { change: i.change } }),
   accountDisplayName: (i: Acting & { subject: PersonHandle; change: "set" | "changed" | "removed" }): AuditEntry =>

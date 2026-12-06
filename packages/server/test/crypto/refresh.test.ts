@@ -32,7 +32,7 @@ describe("key refresh", () => {
     await db.pool.query("truncate org, users, persons, audit_records cascade");
     const ring = new pg.Client({ connectionString: db.cfg.keyringDatabaseUrl });
     await ring.connect();
-    await ring.query("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
+    await ring.query("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, builtin_lookup, record_floors, sealed_directory_marker, person_keys, item_data_keys, signing_keys, key_log cascade");
     await ring.end();
   });
 
@@ -145,7 +145,8 @@ describe("key refresh", () => {
     await ks.tick();
     clock.advanceMinutes(10);
     expect(ks.serving()).toBe(true);
-    expect(await events()).toEqual(["created:setup", "unwrap:cli", "unwrap:startup", "unwrap:periodic"]);
+    // Setup now unlocks the keys itself, with the org ID it is about to commit (Task 3A), so the log holds a startup unwrap for that and one for the server.
+    expect(await events()).toEqual(["created:setup", "unwrap:cli", "unwrap:startup", "unwrap:startup", "unwrap:periodic"]);
   });
 
   it("a server started before setup picks the key up after setup, and two later refreshes check the KCV with the bound org ID", async () => {

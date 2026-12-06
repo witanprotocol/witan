@@ -10,9 +10,11 @@ import type { VerifyResult } from "../audit/schema-types.js";
 import { isRfc3339 } from "../audit/vocabulary.js";
 import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
-import { ownerAuditKeys, StartupRefusal } from "../crypto/key-service.js";
+import { ownerAuditKeys, StartupRefusal, unlockKeys } from "../crypto/key-service.js";
 import { ownerUrls, refuseOrdinaryOwner } from "../db/owner-role.js";
 import { createPool } from "../db/pool.js";
+import { plaintextHeld, restoreDirectory } from "../directory/restore.js";
+import { makeIntegrityReporter } from "../items/integrity.js";
 import { startPause } from "../items/read-log.js";
 import { readLogStoreExists, recreateReadLogStore } from "../items/read-log-store.js";
 import { createKeyringOwner } from "../keyring/store.js";
@@ -136,10 +138,16 @@ async function restoreWithLock(backupTime: string, deps: RestoreCliDeps, hooks: 
   const pool = createPool(deps.cfg);
   const owner = await createKeyringOwner(deps.cfg);
   try {
+    // REQ-CRYPT-062: a restored item store that still holds a plaintext account name, password hash or group name is from before the sealed directory;
+    // restoring it would put the values back. Refused before anything is written (no pause, no floor, no entry).
+    if (await plaintextHeld(pool)) {
+      return refuse(
+        "the restored item store still holds plaintext account names, password hashes or group names (a backup from before the upgrade to the sealed directory). Restore a backup taken after the upgrade, or start the earlier release on it and let this release upgrade it",
+      );
+    }
     const tail = (await pool.query<{ epoch: number }>("select epoch from audit_records order by seq desc limit 1")).rows[0];
     if (!tail) return refuse("the restored log holds no record to chain to");
     if (tail.epoch > keys.epoch) return refuse("the restored log was written under a later audit epoch than the keyring holds");
-
     // Step (0): pause first, then empty, so that no order of stops leaves an emptied read log with writes allowed (Cass). A failure in a later step
     // leaves the pause in force.
     const c = new pg.Client({ connectionString: deps.cfg.databaseUrl });
@@ -165,6 +173,19 @@ async function restoreWithLock(backupTime: string, deps: RestoreCliDeps, hooks: 
       await c.end().catch(() => undefined);
     }
     await hooks.afterReadLog?.();
+
+    // The directory (REQ-CRYPT-062, REQ-CRYPT-128 item 7.1, REQ-CRYPT-111 item 4): floors set to the restored records, entries recomputed from them.
+    const unlocked = await unlockKeys(deps.cfg, deps.clock, { log: deps.err });
+    try {
+      const dir = await restoreDirectory({ pool, ring: owner, keys: unlocked, report: makeIntegrityReporter({ pool, ring: owner, clock: deps.clock }) });
+      deps.out(
+        `directory: ${dir.floorsSet} record floors set, ${dir.entriesAdded} name entries added, ${dir.entriesRemoved} removed` +
+          (dir.unreadable.length > 0 ? `; records that do not open (kept fail closed): ${dir.unreadable.join(", ")}` : "") +
+          (dir.collided.length > 0 ? `; accounts whose name another account holds (entry not kept): ${dir.collided.join(", ")}` : ""),
+      );
+    } finally {
+      await unlocked.close();
+    }
 
     const notifier = deps.notifier ?? noNoticeChannel;
     let result;

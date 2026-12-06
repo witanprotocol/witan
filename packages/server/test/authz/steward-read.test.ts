@@ -5,7 +5,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ContextRejected, applyRlsSettings } from "../../src/authz/context.js";
 import { checkVersionForPage, commitPageReads, establishPageContext } from "../../src/authz/page.js";
 import { createPdp } from "../../src/authz/pdp.js";
-import { newPersonHandle } from "../../src/directory/builtin.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { openProposal } from "../../src/items/declass.js";
 import { openVersions } from "../../src/items/sealing.js";
@@ -15,6 +14,7 @@ import { validOutput } from "../../src/tools/schemas.js";
 import type { WireItem } from "../../src/tools/wire.js";
 import { addAgent, addGrant, contextFor } from "../helpers/authz.js";
 import { startToolEnv, type ToolEnv } from "../helpers/tools.js";
+import { createTestAccount } from "../helpers/accounts.js";
 
 const handle = (h: string): PersonHandle => h as PersonHandle;
 
@@ -29,10 +29,9 @@ describe("a steward reads a ready pending version", () => {
     e = await startToolEnv();
     const pool = e.k.db.pool;
     const mk = async (name: string, group: string): Promise<string> => {
-      const h = newPersonHandle();
-      const id = (await pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [h])).rows[0]?.id;
-      await pool.query("insert into users (person_id, username, password_hash, status) values ($1, $2, 'x', 'active')", [id, name]);
-      await pool.query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.name = $2", [id, group]);
+      const h = await createTestAccount({ pool, ring: e.ring, keys: e.k.keys, clock: e.k.clock }, { name });
+      const id = (await pool.query<{ id: string }>("select id from persons where person_handle = $1", [h])).rows[0]?.id;
+      await pool.query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.id = md5($2)::uuid", [id, group]);
       return h;
     };
     erin = await mk("erin", "G-fin");
@@ -52,7 +51,7 @@ describe("a steward reads a ready pending version", () => {
     await e.k.db.pool.query("delete from declassifications");
     await e.k.db.pool.query("insert into scope_stewards (scope_id, person_id) values ($1, $2), ($3, $4)", [e.w.scopes.fin, await pid(e.w.carol), e.w.scopes.other, await pid(hana)]);
     // Back to a known state: carol is a member of Finance (one test removes her).
-    await e.k.db.pool.query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.name = 'G-fin' on conflict do nothing", [await pid(e.w.carol)]);
+    await e.k.db.pool.query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.id = md5('G-fin')::uuid on conflict do nothing", [await pid(e.w.carol)]);
   });
 
   const pool = () => e.k.db.pool;

@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// `witan restore` and the sealed directory (BP-33 Task 13): REQ-CRYPT-062, REQ-CRYPT-128 item 7.1, REQ-CRYPT-111 item 4, TC-CRYPT-036 (restore of floors and entries).
+import { hash } from "@node-rs/argon2";
+import { afterEach, describe, expect, it } from "vitest";
+import { keyForm } from "../../src/accounts/name.js";
+import { AccountRecordStore } from "../../src/accounts/store.js";
+import { runRestoreCli } from "../../src/cli/restore.js";
+import { unlockKeys, type KeyService } from "../../src/crypto/key-service.js";
+import { runMigrations } from "../../src/db/migrate.js";
+import { provisionAppRole } from "../../src/db/roles.js";
+import { BuiltinDirectory } from "../../src/directory/builtin.js";
+import { plaintextHeld } from "../../src/directory/restore.js";
+import { createKeyringOwner } from "../../src/keyring/store.js";
+import { checkBeforeMigrations, directoryGate } from "../../src/upgrade/gate.js";
+import { startLegacy2b, type Legacy2b } from "../helpers/legacy-2b.js";
+
+const log = () => undefined;
+
+describe("witan restore and the sealed directory", () => {
+  let l: Legacy2b | undefined;
+  afterEach(async () => {
+    await l?.stop();
+    l = undefined;
+  });
+
+  async function upgraded(upgrade = true): Promise<{ x: Legacy2b; keys: KeyService; ben: string }> {
+    const real = await hash("a long passphrase for ben");
+    const x = await startLegacy2b({ accounts: [{ name: "ana", password: "one", admin: true }, { name: "ben", hash: real }, { name: "cat", password: "three" }] });
+    l = x;
+    await checkBeforeMigrations({ cfg: x.cfg, clock: x.clock, log, unlock: () => unlockKeys(x.cfg, x.clock, { log }) });
+    await runMigrations(x.cfg);
+    await provisionAppRole(x.cfg);
+    const keys = await unlockKeys(x.cfg, x.clock, { log });
+    if (upgrade) await directoryGate({ cfg: x.cfg, clock: x.clock, log, keys });
+    return { x, keys, ben: x.handles.get("ben") as string };
+  }
+  async function restore(x: Legacy2b): Promise<{ code: number; out: string[]; err: string[] }> {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runRestoreCli(["--backup-time", "2026-12-03T09:00:00Z"], {
+      cfg: x.cfg,
+      clock: x.clock,
+      out: (m) => out.push(m),
+      err: (m) => err.push(m),
+      userInfo: () => ({ username: "operator" }),
+      hooks: { servingSessions: async () => 0 },
+    });
+    return { code, out, err };
+  }
+  const floors = async (x: Legacy2b): Promise<Map<string, number>> =>
+    new Map((await x.ringPool.query("select person_handle, floor from record_floors")).rows.map((r) => [r.person_handle as string, Number(r.floor)]));
+  const generations = async (x: Legacy2b): Promise<Map<string, number>> =>
+    new Map((await x.owner.query("select person_handle, generation from account_records")).rows.map((r) => [r.person_handle as string, Number(r.generation)]));
+  const entries = async (x: Legacy2b): Promise<Map<string, string>> =>
+    new Map((await x.ringPool.query("select encode(mac, 'hex') as mac, person_handle from builtin_lookup")).rows.map((r) => [r.mac as string, r.person_handle as string]));
+
+  it("refuses a store that still holds a plaintext name or hash, before any write; a column left with only nulls does not refuse (REQ-CRYPT-062)", async () => {
+    const { x, keys } = await upgraded(false);
+    expect(await plaintextHeld(x.owner)).toBe(true);
+    const before = await x.dump();
+    const r = await restore(x);
+    expect(r.code).toBe(1);
+    expect(r.err.join("\n")).toMatch(/plaintext account names/);
+    expect(await x.dump()).toBe(before);
+    // After the upgrade the columns are gone; put one back with only nulls: the test is on values, not on columns.
+    await directoryGate({ cfg: x.cfg, clock: x.clock, log, keys });
+    await x.owner.query("alter table users add column username text");
+    expect(await plaintextHeld(x.owner)).toBe(false);
+    await x.owner.query("update users set username = 'back'");
+    expect(await plaintextHeld(x.owner)).toBe(true);
+  });
+
+  it("sets every floor to its record, whatever it was, and recomputes the entries; the account signs in afterwards (TC-CRYPT-036)", async () => {
+    const { x, keys, ben } = await upgraded();
+    const ana = x.handles.get("ana") as string;
+    const gens = await generations(x);
+    // A floor above the record (a lockout), a floor that is missing, a stray entry, and a missing entry.
+    await x.ringPool.query("update record_floors set floor = 99 where person_handle = $1", [ben]);
+    await x.ringPool.query("delete from record_floors where person_handle = $1", [ana]);
+    const macOf = (name: string): Buffer => keys.builtinNameMac(keyForm(name));
+    await x.ringPool.query("insert into builtin_lookup (mac, person_handle) values ($1, $2)", [macOf("ghost"), ana]);
+    await x.ringPool.query("delete from builtin_lookup where mac = $1", [macOf("ben")]);
+    const r = await restore(x);
+    expect(r.code).not.toBe(1);
+    expect((await floors(x)).get(ben)).toBe(gens.get(ben));
+    expect((await floors(x)).get(ana)).toBe(gens.get(ana));
+    const e = await entries(x);
+    expect(e.get(macOf("ben").toString("hex"))).toBe(ben);
+    expect(e.get(macOf("ana").toString("hex"))).toBe(ana);
+    expect(e.has(macOf("ghost").toString("hex"))).toBe(false);
+    expect(e.size).toBe(3);
+    const ring = await createKeyringOwner(x.cfg);
+    const accounts = new AccountRecordStore({ pool: x.owner, keys, ring, clock: x.clock, report: async () => undefined });
+    const dir = new BuiltinDirectory(x.owner, { keys, ring, accounts });
+    expect(await dir.authenticate("ben", "a long passphrase for ben")).toBe(ben);
+    await ring.close();
+  });
+
+  it("a record that fails to authenticate keeps its floor and its entry and stays fail closed; the others are restored (REQ-CRYPT-111 item 4)", async () => {
+    const { x, keys } = await upgraded();
+    const cat = x.handles.get("cat") as string;
+    const before = await floors(x);
+    await x.owner.query("update account_records set sealed = sealed || '\\x00'::bytea where person_handle = $1", [cat]);
+    await x.ringPool.query("update record_floors set floor = 7 where person_handle = $1", [x.handles.get("ana")]);
+    const r = await restore(x);
+    expect(r.code).not.toBe(1);
+    expect(r.out.join("\n")).toContain(cat);
+    expect((await floors(x)).get(cat)).toBe(before.get(cat));
+    expect((await entries(x)).get(keys.builtinNameMac(keyForm("cat")).toString("hex"))).toBe(cat);
+    expect((await floors(x)).get(x.handles.get("ana") as string)).toBe((await generations(x)).get(x.handles.get("ana") as string));
+    expect(Number((await x.owner.query("select count(*)::int as n from integrity_alerts where key_id = 'person-record'")).rows[0].n)).toBeGreaterThan(0);
+  });
+
+  it("two restored records with one name: the entry the keyring held keeps its account, the other is named and loses its entry, one alert", async () => {
+    const { x, keys, ben } = await upgraded();
+    const ana = x.handles.get("ana") as string;
+    const ring = await createKeyringOwner(x.cfg);
+    const accounts = new AccountRecordStore({ pool: x.owner, keys, ring, clock: x.clock, report: async () => undefined });
+    // ben's record, as a backup of another day might hold it, carries ana's name.
+    await accounts.changeRecord(ben as never, (rec) => void (rec.name = "ANA"));
+    await ring.close();
+    const r = await restore(x);
+    expect(r.code).not.toBe(1);
+    expect(r.out.join("\n")).toContain(`entry not kept): ${ben}`);
+    const e = await entries(x);
+    expect(e.get(keys.builtinNameMac(keyForm("ana")).toString("hex"))).toBe(ana);
+    expect([...e.values()].filter((h) => h === ben)).toHaveLength(0);
+    expect(Number((await x.owner.query("select count(*)::int as n from integrity_alerts where key_id = 'person-record'")).rows[0].n)).toBeGreaterThan(0);
+  });
+});

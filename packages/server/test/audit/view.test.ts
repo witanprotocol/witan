@@ -8,13 +8,13 @@ import { MAX_REFS_PER_RECORD } from "../../src/audit/append.js";
 import { withAuditedTx } from "../../src/audit/tx.js";
 import { adminViewerFor, auditEntriesFor, AuditViewUnavailable, openAuditCursor, sealAuditCursor, type AdminViewer, type AuditViewDeps, type ViewEntry } from "../../src/audit/view.js";
 import type { AuditEntry } from "../../src/audit/vocabulary.js";
-import { newPersonHandle } from "../../src/directory/builtin.js";
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
 import { ID_PREFIXES, mintId } from "../../src/ids.js";
 import { InvalidCursor } from "../../src/search/cursor.js";
 import { startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { makeWorld, type World } from "../helpers/authz.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
+import { createTestAccount } from "../helpers/accounts.js";
 
 const SRC = join(__dirname, "..", "..", "src");
 
@@ -35,10 +35,8 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
   };
 
   async function makePerson(username: string, opts: { admin?: boolean; groups?: string[]; status?: string } = {}): Promise<string> {
-    const handle = newPersonHandle();
-    const p = await k.db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [handle]);
-    const id = p.rows[0]?.id;
-    await k.db.pool.query("insert into users (person_id, username, password_hash, status, is_admin) values ($1, $2, 'x', $3, $4)", [id, username, opts.status ?? "active", opts.admin ?? false]);
+    const handle = await createTestAccount({ pool: k.db.pool, ring: k.ring, keys: k.keys, clock: k.clock }, { name: username, isAdmin: opts.admin ?? false, status: (opts.status as "active" | "disabled" | undefined) ?? "active" });
+    const id = (await k.db.pool.query<{ id: string }>("select id from persons where person_handle = $1", [handle])).rows[0]?.id;
     for (const g of opts.groups ?? []) await k.db.pool.query("insert into group_members (group_id, person_id) values ($1, $2)", [g, id]);
     return handle;
   }
@@ -86,7 +84,7 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     k = await startKeyed();
     h = await startAuditForTest(k);
     w = await makeWorld(k.db.pool);
-    finGroup = (await k.db.pool.query<{ id: string }>("select id from groups where name = 'G-fin'")).rows[0]!.id;
+    finGroup = (await k.db.pool.query<{ id: string }>("select id from groups where id = md5('G-fin')::uuid")).rows[0]!.id;
     alicePriv = w.scopes.priv.alice;
     bobPriv = w.scopes.priv.bob;
     deps = { pool: k.db.app, directory: w.directory, keys: k.keys, clock: k.clock };
@@ -269,9 +267,9 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     const first = await auditEntriesFor(deps, viewer, { limit: 1 });
     expect(first.entries).toHaveLength(1);
     expect(first.next).toBeDefined();
-    await k.db.pool.query("update users set is_admin = false where username = 'hal'");
+    await k.db.pool.query("update users set is_admin = false where person_id = (select id from persons where person_handle = $1)", [hal]);
     expect(await auditEntriesFor(deps, viewer, { limit: 1, cursor: first.next! })).toEqual({ entries: [] });
-    await k.db.pool.query("update users set is_admin = true, status = 'disabled' where username = 'hal'");
+    await k.db.pool.query("update users set is_admin = true, status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [hal]);
     expect(await auditEntriesFor(deps, viewer, { limit: 1 })).toEqual({ entries: [] });
   });
 

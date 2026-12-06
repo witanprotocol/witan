@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import type { PoolClient } from "pg";
+import type { VerifyResult } from "../accounts/credentials.js";
 
 /** Opaque, random person identifier (REQ-PRIN-003). Never a username or email address. */
 export type PersonHandle = string & { readonly __brand: "PersonHandle" };
 
-/** What a sign-in needs from an account before its password is checked. `passwordHash` is for `verifyPassword` only and never leaves the sign-in code. */
+/** What a sign-in needs from an account before its password is checked: its handle and whether it may sign in. Class M; no hash, no name. */
 export interface AccountLookup {
   handle: PersonHandle;
   status: "active" | "disabled";
-  passwordHash: string;
 }
 
 export interface DirectoryFacts {
@@ -26,11 +26,16 @@ export interface Directory {
   /** Checks a password against a hash; with `null` it does the same work against a dummy hash and returns false (same time for an unknown name). */
   verifyPassword(passwordHash: string | null, password: string): Promise<boolean>;
   /**
-   * Whether the account still has this password hash and is still active, read on the caller's transaction (which holds the person row), so that a
-   * sign-in that verified a hash read earlier is refused when a password change or a disable committed in between (final review S1). A directory with
-   * no local password does not have it.
+   * Opens the sealed record of the account `handle` names (or, for `null`, does the same reads of a random one), compares the name in it with the typed
+   * name, and checks the password (REQ-CRYPT-111 items 2 and 5). A directory that keeps no sealed record does not have it.
    */
-  credentialUnchanged?(handle: PersonHandle, passwordHash: string, within: Pick<PoolClient, "query">): Promise<boolean>;
+  verifyAccount?(handle: PersonHandle | null, typedName: string, password: string): Promise<VerifyResult>;
+  /**
+   * Whether the account still has the password epoch that was verified and is still active, read on the caller's transaction (which holds the person
+   * row), so that a sign-in that verified a password read earlier is refused when a password change or a disable committed in between (final review
+   * S1). A directory with no local password does not have it.
+   */
+  credentialUnchanged?(handle: PersonHandle, passwordEpoch: number, within: Pick<PoolClient, "query">): Promise<boolean>;
   /**
    * Live facts, read on every call (REQ-SEC-014). An unknown handle reads as disabled with no groups. A request that already holds a database
    * connection passes it as `within`, so a directory that reads the local database does not take a second one while the request holds the first.

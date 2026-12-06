@@ -3,8 +3,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { OffsetClock } from "../src/clock.js";
-import { runSetup } from "../src/cli/setup.js";
-import { BuiltinDirectory, hashPassword, newPersonHandle } from "../src/directory/builtin.js";
+import { createTestAccount } from "./helpers/accounts.js";
+import { createSignInAccount, keyedOrg, wipeAccounts } from "./helpers/keyed-org.js";
+import { hashPassword } from "../src/directory/builtin.js";
 import { createSessions, type Sessions } from "../src/auth/sessions.js";
 import { buildApp } from "../src/http/app.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
@@ -25,12 +26,12 @@ describe("sign-in page and sessions", () => {
     await db.stop();
   });
   beforeEach(async () => {
-    await db.pool.query("truncate page_sessions, users, persons cascade");
+    await wipeAccounts(db);
     clock = new OffsetClock();
     sessions = createSessions(db.pool, clock);
-    const directory = new BuiltinDirectory(db.pool);
-    app = buildApp({ cfg: db.cfg, pool: db.pool, directory, sessions });
-    await runSetup(db.pool, { admin: "ana", password: PASSWORD });
+    const directory = (await keyedOrg(db)).directory();
+    app = buildApp({ cfg: db.cfg, pool: db.pool, directory, sessions, unthrottledSignin: true });
+    await createSignInAccount(db, { name: "ana", password: PASSWORD, isAdmin: true });
   });
 
   /** GET /signin and return the csrf cookie header value and the hidden field value. */
@@ -63,7 +64,7 @@ describe("sign-in page and sessions", () => {
   it("shows no notice on a normal build, and the notice it is given on the page and again after a failed sign-in (test build, REQ-SEC-068 item 2)", async () => {
     expect((await app.inject({ method: "GET", url: "/signin" })).body).not.toContain("Test build");
     const notice = "Test build: not for production. It has test-only routes.";
-    const testApp = buildApp({ cfg: db.cfg, pool: db.pool, directory: new BuiltinDirectory(db.pool), sessions, notice });
+    const testApp = buildApp({ cfg: db.cfg, pool: db.pool, directory: (await keyedOrg(db)).directory(), sessions, notice, unthrottledSignin: true });
     try {
       const res = await testApp.inject({ method: "GET", url: "/signin" });
       expect(res.body).toContain(`role="note">${notice}</p>`);
@@ -134,13 +135,7 @@ describe("sign-in page and sessions", () => {
   });
 
   it("disabled user cannot sign in", async () => {
-    const p = await db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [
-      newPersonHandle(),
-    ]);
-    await db.pool.query(
-      "insert into users (person_id, username, password_hash, status) values ($1,'dis',$2,'disabled')",
-      [p.rows[0]?.id, await hashPassword(PASSWORD)],
-    );
+    await createTestAccount((await keyedOrg(db)).world({ hash: hashPassword }), { name: "dis", password: PASSWORD, status: "disabled" });
     const a = await csrf();
     const res = await post({ username: "dis", password: PASSWORD, csrf: a.token }, a.cookie);
     expect(res.statusCode).toBe(401);

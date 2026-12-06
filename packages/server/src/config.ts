@@ -51,6 +51,11 @@ export interface Config {
   transition: { transactionTimeoutSeconds: number; elapsedSeconds: number };
   /** Sign-in throttling (REQ-SEC-062). Production configuration only: the loader refuses a longest wait under an hour. */
   signin: ThrottleConfig;
+  /**
+   * The operator's own password blocklist (WITAN_PASSWORD_BLOCKLIST_FILE, REQ-SEC-064): a mounted file, one entry per line, added to the shipped list.
+   * Unset: only the shipped list. A file that cannot be read stops the start.
+   */
+  passwordBlocklistFile: string | undefined;
 }
 
 /** A transition bound may be at most half of the stale-wrap grace (900 s): "well under" it. */
@@ -191,5 +196,5 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const trustedProxies = (env["WITAN_TRUSTED_PROXIES"] ?? "").split(",").map((p) => p.trim()).filter((p) => p !== "");
   trustedMatcher(trustedProxies); // throws on an entry that is not an address or a range
   const signin: ThrottleConfig = { waitsSeconds, maxFailures, sourceFailureLimit, counterWindowSeconds: 86_400, trustedProxies };
-  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, accessTokenTtlSeconds, allowedOrigins, transition, signin };
+  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, accessTokenTtlSeconds, allowedOrigins, transition, signin, passwordBlocklistFile: env["WITAN_PASSWORD_BLOCKLIST_FILE"] || undefined };
 }

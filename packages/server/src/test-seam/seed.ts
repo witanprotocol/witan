@@ -55,7 +55,7 @@ export function registerSeeding(app: FastifyInstance, d: SeedDeps): void {
     const orgId = await getOrgId(pool);
     if (kind === "private") {
       const owner = str(b["owner"]);
-      const person = owner === null ? undefined : await personOf(pool, owner);
+      const person = owner === null ? undefined : await personOf({ pool, keys, ring }, owner);
       if (!person) return reply.code(404).send(missing);
       return { id: await ensurePrivateScope(pool, orgId, person.handle) };
     }
@@ -67,7 +67,7 @@ export function registerSeeding(app: FastifyInstance, d: SeedDeps): void {
       }
       const ids: string[] = [];
       for (const g of groups as string[]) {
-        const id = await groupId(pool, g);
+        const id = await groupId({ pool, keys }, g);
         if (!id) return reply.code(400).send(bad);
         ids.push(id);
       }
@@ -83,7 +83,7 @@ export function registerSeeding(app: FastifyInstance, d: SeedDeps): void {
     const scopeId = isObject(b) && only(b, ["scope_id", "username"]) ? str(b["scope_id"]) : null;
     const username = isObject(b) ? str(b["username"]) : null;
     if (scopeId === null || username === null) return reply.code(400).send(bad);
-    const person = await personOf(pool, username);
+    const person = await personOf({ pool, keys, ring }, username);
     const scope = await pool.query("select 1 from scopes where id = $1", [scopeId]);
     if (!person || scope.rowCount !== 1) return reply.code(404).send(missing);
     await pool.query("insert into scope_stewards (scope_id, person_id) values ($1, $2) on conflict do nothing", [scopeId, person.id]);
@@ -92,7 +92,7 @@ export function registerSeeding(app: FastifyInstance, d: SeedDeps): void {
 
   app.delete("/__test/scopes/:id/groups/:group", async (req, reply) => {
     const { id, group } = req.params as { id: string; group: string };
-    const gid = await groupId(pool, group);
+    const gid = await groupId({ pool, keys }, group);
     const done = gid ? await pool.query("delete" + " from scope_groups where scope_id = $1 and group_id = $2", [id, gid]) : null;
     return done?.rowCount === 1 ? reply.code(204).send() : reply.code(404).send(missing);
   });
@@ -159,8 +159,8 @@ export function registerSeeding(app: FastifyInstance, d: SeedDeps): void {
     const approverName = b["approver"] === undefined ? null : str(b["approver"]);
     if (status === "published" && approverName === null) return reply.code(400).send(bad);
 
-    const writer = await personOf(pool, writerName);
-    const approver = approverName === null ? undefined : await personOf(pool, approverName);
+    const writer = await personOf({ pool, keys, ring }, writerName);
+    const approver = approverName === null ? undefined : await personOf({ pool, keys, ring }, approverName);
     const scope = (await pool.query<{ kind: "private" | "group" | "org" }>("select kind from scopes where id = $1", [scopeId])).rows[0];
     if (!writer || (approverName !== null && !approver) || !scope) return reply.code(404).send(missing);
     // A published version lives in a group or org scope, a private one in the writer's own private scope (the table's checks say the same).

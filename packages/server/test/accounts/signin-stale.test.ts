@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { newRecoverySet } from "../../src/accounts/recovery.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { setTestPassword } from "../helpers/accounts.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 
@@ -27,8 +28,7 @@ describe("a sign-in whose password was verified against a stale hash gets no ses
       await change();
     };
   };
-  const newHash = (h: string): Promise<unknown> =>
-    w.k.db.pool.query("update users set password_hash = 'h:rotated password for the test' where person_id = (select id from persons where person_handle = $1)", [h]);
+  const newHash = (h: string): Promise<unknown> => setTestPassword(w.store, h, "rotated password for the test");
 
   it("the last factor is removed and the password rotated while the old password is being verified: no password-only session (the review's scenario)", async () => {
     const name = uniq("stale");
@@ -90,7 +90,7 @@ describe("a sign-in whose password was verified against a stale hash gets no ses
   it("a sign-in with a short password and no factor opens a binding session that ends after 10 minutes (REQ-SEC-063)", async () => {
     const name = uniq("binding");
     const h = await w.mkUser(name);
-    await w.k.db.pool.query("update users set password_hash = 'h:short pass' where person_id = (select id from persons where person_handle = $1)", [h]);
+    await setTestPassword(w.store, h, "short pass");
     const b = w.browser();
     expect((await b.signin(name, "short pass")).statusCode).toBe(303);
     const row = (await w.k.db.pool.query("select s.created_at, s.expires_at from page_sessions s join persons p on p.id = s.person_id where p.person_handle = $1", [h])).rows[0];

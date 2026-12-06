@@ -14,6 +14,9 @@ import { limitsOf, registerLimits } from "../src/test-seam/limits.js";
 import { SEAM_ROUTES } from "../src/test-seam/routes.js";
 import { memorySigner } from "./helpers/signer.js";
 import { startToolEnv, type ToolEnv } from "./helpers/tools.js";
+import { AccountRecordStore } from "../src/accounts/store.js";
+import { hash as argonHash, verify as argonVerify } from "@node-rs/argon2";
+import { handleOfName } from "./helpers/accounts.js";
 
 // BP-26 Task 16, the parts that need no audit: step faults with a release call, the limits route, enabling an account, the wrap age tamper, the wrap
 // counts of the inspection hook and the sweep route (REQ-SEC-068; TC-CRYPT-032, TC-AUTH-030, 039 values).
@@ -100,9 +103,16 @@ describe("GET /__test/limits", () => {
     const r = await app.inject({ method: "GET", url: "/__test/limits" });
     expect(r.json()).toEqual({
       N: 1, M: 5, L: 6, firstWaitSeconds: 2, secondWaitSeconds: 4, thirdWaitSeconds: 6, longestWaitSeconds: 8,
-      pendingTotpSeconds: 600, recoverySessionSeconds: 600, freshnessSeconds: 600, challengeSeconds: 300, productionLongestWaitSeconds: 3600,
+      pendingTotpSeconds: 600, recoverySessionSeconds: 600, freshnessSeconds: 600, recoveryHoldSeconds: 86_400, firstBindingHoldSeconds: 86_400, challengeSeconds: 300,
+      productionLongestWaitSeconds: 3600,
     });
     await app.close();
+  });
+
+  it("declares a first-binding hold of its own when the test build shortens it, and the recovery hold stays 24 hours", () => {
+    const l = limitsOf({ throttle, productionThrottle: production, firstBindingHoldSeconds: 3600 });
+    expect(l.firstBindingHoldSeconds).toBe(3600);
+    expect(l.recoveryHoldSeconds).toBe(86_400);
   });
 
   it("test values: the second wait is shorter than the longest and the third is longer than the second; L is above N + 1", () => {
@@ -158,7 +168,7 @@ describe("the seam routes that need the database", () => {
   });
   const call = (method: "GET" | "POST", url: string, payload?: unknown) =>
     app.inject({ method, url, headers: { "x-witan-test-hook": TOKEN }, ...(payload !== undefined ? { payload: payload as never } : {}) });
-  const status = async (name: string) => (await e.k.db.pool.query<{ status: string }>("select u.status from users u where u.username = $1", [name])).rows[0]?.status;
+  const status = async (name: string) => (await e.k.db.pool.query<{ status: string }>("select u.status from users u join persons p on p.id = u.person_id where p.person_handle = $1", [await handleOfName(e.k, name)])).rows[0]?.status;
 
   it("POST /__test/users/:name/enable turns a disabled account back on, and answers 404 for an unknown name", async () => {
     expect(await status("dan")).toBe("disabled");
@@ -167,6 +177,49 @@ describe("the seam routes that need the database", () => {
     expect((await call("POST", "/__test/users/dan/disable")).statusCode).toBe(204);
     expect(await status("dan")).toBe("disabled");
     expect((await call("POST", "/__test/users/nobody/enable")).statusCode).toBe(404);
+  });
+
+  it("GET /__test/users/:name/handle answers the handle through the real lookup, and the same 404 for an unknown name and a record that does not open", async () => {
+    await call("POST", "/__test/users", { username: "handle-probe", password: "pw-one", groups: [] });
+    const handle = await handleOfName(e.k, "handle-probe");
+    const ok = await call("GET", "/__test/users/HANDLE-PROBE/handle");
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ handle });
+    const unknown = await call("GET", "/__test/users/nobody-here/handle");
+    await e.k.db.pool.query("delete from account_records where person_handle = $1", [handle]);
+    const unreadable = await call("GET", "/__test/users/handle-probe/handle");
+    expect([unknown.statusCode, unreadable.statusCode]).toEqual([404, 404]);
+    expect(unreadable.body).toBe(unknown.body);
+  });
+
+  it("POST /__test/users/:name/password sets the hash, the length flag and the epoch through the sealed change, raises the floor, and writes no audit record and no notice", async () => {
+    await call("POST", "/__test/users", { username: "pw-probe", password: "pw-one", groups: [] });
+    const handle = (await handleOfName(e.k, "pw-probe")) as string;
+    const store = new AccountRecordStore({ pool: e.k.db.pool, keys: e.k.keys, ring: e.ring, clock: e.k.clock, report: async () => undefined });
+    const count = async (table: string): Promise<number> => Number((await e.k.db.pool.query(`select count(*)::int as n from ${table}`)).rows[0].n);
+    const [audits, notices] = [await count("audit_records"), await count("notices")];
+    const before = await store.openRecord(handle as never);
+    if (before.kind !== "ok") throw new Error("no record");
+    const long = "a passphrase of fifteen or more";
+    expect((await call("POST", "/__test/users/pw-probe/password", { password: long })).statusCode).toBe(204);
+    const after = await store.openRecord(handle as never);
+    if (after.kind !== "ok") throw new Error("no record");
+    expect(after.record.passwordEpoch).toBe(before.record.passwordEpoch + 1);
+    expect(after.record.passwordLong).toBe(true);
+    expect(after.record.generation).toBe(before.record.generation + 1);
+    expect(await argonVerify(after.record.passwordHash, long)).toBe(true);
+    expect(Number((await e.kr.query("select floor from record_floors where person_handle = $1", [handle])).rows[0].floor)).toBe(after.record.generation);
+    expect((await call("POST", "/__test/users/pw-probe/password", { password: "short one" })).statusCode).toBe(204);
+    const short = await store.openRecord(handle as never);
+    expect(short.kind === "ok" && short.record.passwordLong).toBe(false);
+    expect([await count("audit_records"), await count("notices")]).toEqual([audits, notices]);
+    // The body is exactly one password; an unknown name is 404; a record that does not open is 404 and changes nothing.
+    expect((await call("POST", "/__test/users/pw-probe/password", { password: "x", extra: 1 })).statusCode).toBe(400);
+    expect((await call("POST", "/__test/users/pw-probe/password", {})).statusCode).toBe(400);
+    expect((await call("POST", "/__test/users/nobody-here/password", { password: "x" })).statusCode).toBe(404);
+    await e.k.db.pool.query("delete from account_records where person_handle = $1", [handle]);
+    expect((await call("POST", "/__test/users/pw-probe/password", { password: "x" })).statusCode).toBe(404);
+    void argonHash;
   });
 
   it("POST /__test/sweep runs one pass (204); without a sweep configured it is 501", async () => {
@@ -236,9 +289,19 @@ describe("what the seam must not do (REQ-SEC-068 item 7)", () => {
     for (const f of ["tamper.ts", "inspect.ts", "limits.ts"]) {
       const text = readFileSync(new URL(`../src/test-seam/${f}`, import.meta.url), "utf8");
       const imports = [...text.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1] as string);
-      const bad = imports.filter((i) => /\/crypto\//.test(i) || (/\/accounts\//.test(i) && !(f === "limits.ts" && /accounts\/(waits|lifetimes)\.js$/.test(i))));
+      const bad = imports.filter((i) => /\/crypto\//.test(i) || (/\/accounts\//.test(i) && !(f === "limits.ts" && /accounts\/(waits|lifetimes|hold)\.js$/.test(i))));
       expect(bad, f).toEqual([]);
       expect(/account_records|account_guard|passkey_state|signin_attempts|webauthn_challenges|source_guard|notices|second_factor_at|factor_kind|session_kind/.test(text), f).toBe(false);
     }
+  });
+  it("no seam module writes a name or a hash except through the real creation and password paths, and the release entry point names no fault hook (REQ-SEC-068 item 6)", () => {
+    const dir = new URL("../src/test-seam/", import.meta.url);
+    for (const f of readdirSync(dir).filter((n) => n.endsWith(".ts"))) {
+      const text = readFileSync(new URL(f, dir), "utf8");
+      expect(/password_hash|insert into users[^;]*username|update users set[^;]*(username|password)/i.test(text.replace(/\/\/.*$/gm, "")), `${f} writes a name or hash column`).toBe(false);
+      if (f !== "index.ts") expect(/\bsetPassword\b|\bhashPassword\b|\bpasswordHash\b/.test(text), `${f} sets a hash`).toBe(false);
+    }
+    const release = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+    expect(/accountStep|upgradeFault|upgradeAfterCutover|WITAN_TEST_FAULT/.test(release)).toBe(false);
   });
 });

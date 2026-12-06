@@ -59,10 +59,10 @@ describe("decrypt and permit structure", () => {
 
   it("only the sealing module, the key provider, the signer, the cursor and the sealed person record import the AEAD open primitive", () => {
     // `items/sealing.ts` is the only one that touches item data. The provider unwraps the org key, the signer opens its own sealed signing key and
-    // the cursor module opens its own sealed pagination cursor (a position and an expiry, no item content), and
+    // the cursor module opens its own sealed pagination cursor (a position and an expiry, no item content), the one-time upgrade (`upgrade/precheck.ts`) opens a person record before the serving store can, and
     // `accounts/store.ts` opens the sealed person record that holds a person's second factors (REQ-CRYPT-111): no item content either.
     // The audit log opens its own sealed detail (`audit/detail.ts`) and its own sealed view cursor (`audit/view.ts`); neither holds item content.
-    expect(importersOf("crypto/aead.js", "open")).toEqual(["accounts/store.ts", "audit/detail.ts", "audit/view.ts", "crypto/local-provider.ts", "items/sealing.ts", "oauth/signer.ts", "search/cursor.ts"]);
+    expect(importersOf("crypto/aead.js", "open")).toEqual(["accounts/store.ts", "audit/detail.ts", "audit/view.ts", "crypto/local-provider.ts", "items/sealing.ts", "oauth/signer.ts", "search/cursor.ts", "upgrade/precheck.ts"]);
   });
 
   it("no module outside authz/pep.ts imports issuePermit, so no other module can make a Permit", () => {
@@ -96,9 +96,11 @@ describe("decrypt and permit structure", () => {
 
   it("only the listed modules import the keyring store", () => {
     const allowed = new Set([
-      "accounts/store.ts", "bootstrap.ts", "crypto/key-service.ts", "items/sealing.ts", "items/integrity.ts", "items/write.ts", "items/transition.ts", "items/approve.ts", "items/reject.ts", "oauth/signer.ts", "search/projection.ts",
+      "accounts/store.ts", "accounts/credentials.ts", "cli/reenable.ts", "directory/accounts.ts", "directory/entry-sweep.ts", "bootstrap.ts", "crypto/key-service.ts", "items/sealing.ts", "items/integrity.ts", "items/write.ts", "items/transition.ts", "items/approve.ts", "items/reject.ts", "oauth/signer.ts", "search/projection.ts",
       "test-seam/audit-seam.ts", "test-seam/index.ts", "test-seam/main.ts", "test-seam/sign-hook.ts", "cli/setup.ts", "cli/kek-init.ts",
       // The audit log reads its keys, floor and start marker from the keyring (BP-27).
+      // The directory restore and the one-time upgrade set floors and entries and read the keyring as its owner (BP-33).
+      "directory/restore.ts", "upgrade/gate.ts", "upgrade/precheck.ts", "upgrade/seal.ts",
       "cli/audit.ts", "cli/restore.ts", "audit/append.ts", "audit/floor.ts", "audit/gate.ts", "audit/restore.ts", "audit/scheduled-verify.ts", "audit/setup.ts", "audit/verify.ts",
     ]);
     const importers = FILES.filter((f) => importsOf(f.text).some((i) => /(^|\/)keyring\/store\.js$/.test(i.from))).map((f) => f.path);

@@ -94,9 +94,9 @@ export interface SearchEnv {
 
 export async function startSearchEnv(dbOpts: { hostPort?: number } = {}): Promise<SearchEnv> {
   const k = await startKeyed({}, {}, dbOpts);
-  const w = await makeWorld(k.db.pool);
   const embedder = new FakeEmbedder();
   const ring = createKeyringStore(runtimeConfig(k.db.cfg));
+  const w = await makeWorld(k.db.pool, { pool: k.db.pool, ring: k.ring, keys: k.keys, clock: k.clock });
   const idxRing = createKeyringStore(k.db.indexerCfg);
   const kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
   kr.on("error", () => undefined);

@@ -4,6 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { BuiltinDirectory, hashPassword, newPersonHandle } from "../src/directory/builtin.js";
 import type { PersonHandle } from "../src/directory/types.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
+import { createTestAccount, insertGroup } from "./helpers/accounts.js";
+import { keyedOrg, wipeAccounts } from "./helpers/keyed-org.js";
 
 describe("builtin directory", () => {
   let db: TestDb;
@@ -14,27 +16,17 @@ describe("builtin directory", () => {
     await db.stop();
   });
   beforeEach(async () => {
-    await db.pool.query("truncate group_members, groups, users, persons cascade");
+    await db.pool.query("truncate group_members, groups cascade");
+    await wipeAccounts(db);
   });
 
   async function addUser(username: string, password: string, status = "active"): Promise<PersonHandle> {
-    const handle = newPersonHandle();
-    const p = await db.pool.query<{ id: string }>(
-      "insert into persons (person_handle) values ($1) returning id",
-      [handle],
-    );
-    await db.pool.query("insert into users (person_id, username, password_hash, status) values ($1,$2,$3,$4)", [
-      p.rows[0]?.id,
-      username,
-      await hashPassword(password),
-      status,
-    ]);
-    return handle;
+    return createTestAccount((await keyedOrg(db)).world({ hash: hashPassword }), { name: username, password, status: status as "active" | "disabled" });
   }
 
   it("authenticate returns handle for right password", async () => {
     const handle = await addUser("alice", "correct horse battery");
-    const dir = new BuiltinDirectory(db.pool);
+    const dir = (await keyedOrg(db)).directory();
     expect(await dir.authenticate("alice", "correct horse battery")).toBe(handle);
     expect(await dir.authenticate("ALICE", "correct horse battery")).toBe(handle);
   });
@@ -42,7 +34,7 @@ describe("builtin directory", () => {
   it("authenticate returns null for wrong password and for unknown user with equal timing class", async () => {
     await addUser("alice", "correct horse battery");
     const verify = vi.fn(async (_hash: string, _password: string) => false);
-    const dir = new BuiltinDirectory(db.pool, { verify });
+    const dir = (await keyedOrg(db)).directory(db.pool, { verify });
     expect(await dir.authenticate("alice", "wrong")).toBeNull();
     expect(verify).toHaveBeenCalledTimes(1);
     verify.mockClear();
@@ -54,8 +46,7 @@ describe("builtin directory", () => {
 
   it("facts reads live membership", async () => {
     const handle = await addUser("alice", "correct horse battery");
-    const g = await db.pool.query<{ id: string }>("insert into groups (name) values ('G-fin') returning id");
-    const gid = g.rows[0]?.id ?? "";
+    const gid = await insertGroup(db.pool, "G-fin");
     await db.pool.query(
       "insert into group_members (group_id, person_id) select $1, id from persons where person_handle = $2",
       [gid, handle],
@@ -68,7 +59,7 @@ describe("builtin directory", () => {
 
   it("disabled user facts status disabled", async () => {
     const handle = await addUser("dis", "correct horse battery", "disabled");
-    const dir = new BuiltinDirectory(db.pool);
+    const dir = (await keyedOrg(db)).directory();
     expect((await dir.facts(handle)).status).toBe("disabled");
     expect(await dir.authenticate("dis", "correct horse battery")).toBeNull();
     expect((await dir.facts("unknown" as PersonHandle)).status).toBe("disabled");
@@ -83,9 +74,12 @@ describe("builtin directory", () => {
     expect(handle).not.toContain("alice");
   });
 
-  it("stores passwords as Argon2id", async () => {
-    await addUser("alice", "correct horse battery");
-    const { rows } = await db.pool.query<{ password_hash: string }>("select password_hash from users");
-    expect(rows[0]?.password_hash.startsWith("$argon2id$")).toBe(true);
+  it("stores passwords as Argon2id, in the sealed record, and keeps no hash column", async () => {
+    const handle = await addUser("alice", "correct horse battery");
+    const org = await keyedOrg(db);
+    const opened = await org.directory().authenticate("alice", "correct horse battery");
+    expect(opened).toBe(handle);
+    const cols = await db.pool.query<{ column_name: string }>("select column_name from information_schema.columns where table_name = 'users' and column_name in ('password_hash', 'username')");
+    expect(cols.rows).toEqual([]);
   });
 });

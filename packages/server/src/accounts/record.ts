@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The plaintext of the sealed person record (REQ-CRYPT-111 item 1) and its validation. Every secret is held as text inside the sealed value only.
-// 2c adds the account name and the password hash to this shape (OI-28); the format number lets it do so.
+// Format 2 (slice 2c, OI-28 option B) adds the account name, the password hash, a flag for a password of 15 code points or more, a password epoch,
+// the time of a first binding and the password holds. Format 1 is the 2b shape: only the one-time upgrade reads it (`parseRecordV1`).
 
-export const RECORD_FORMAT = 1;
+export const RECORD_FORMAT = 2;
+const RECORD_FORMAT_V1 = 1;
 
 export interface PasskeyEntry {
   /** A random server-side reference; the only name of this credential outside the record (class M tables, audit records). */
@@ -23,14 +25,29 @@ export interface PasskeyEntry {
    * freshness window. Absent for a factor bound before the event or with no event.
    */
   holdEndsAt?: string;
+  /**
+   * The time this factor's hold on password changes ends (REQ-SEC-080 items 4 and 5). Kept apart from `holdEndsAt` (the freshness hold of REQ-SEC-077
+   * item 4): a first binding made with the password alone sets only this one.
+   */
+  passwordHoldEndsAt?: string;
 }
 
 export interface PersonRecord {
   format: number;
+  /** The account name as given at creation, in NFC (REQ-CRYPT-111 item 1). Sign-in compares its key form with the one typed. */
+  name: string;
+  /** The Argon2id hash of the password, a PHC string. */
+  passwordHash: string;
+  /** Whether the password has 15 code points or more, set when the hash is made and at sign-in for an upgraded account (REQ-SEC-063). A record with the flag unset counts as shorter. */
+  passwordLong: boolean;
+  /** 1 at creation and at the upgrade; raised by every password set (REQ-SEC-081) and by nothing else, never by a rehash or a flag set. */
+  passwordEpoch: number;
+  /** The latest binding made while no second factor was bound, which starts the hold of REQ-SEC-080 item 5; null when there was none. */
+  firstBindingAt: string | null;
   /** Compared with the row's generation on every open; `changeRecord` writes n + 1 to both. */
   generation: number;
   /** The active TOTP secret, base64url of at least 20 random bytes, with the random reference the audit log names it by (absent on a record made before Task 12). */
-  totp: { secret: string; ref?: string; holdEndsAt?: string } | null;
+  totp: { secret: string; ref?: string; holdEndsAt?: string; passwordHoldEndsAt?: string } | null;
   pendingTotp: { secret: string; expiresAt: string } | null;
   passkeys: PasskeyEntry[];
   /** base64url of 32 random bytes, made once per account. */
@@ -41,50 +58,116 @@ export interface PersonRecord {
   holdEventAt: string | null;
 }
 
-export const emptyRecord = (generation = 0): PersonRecord => ({ format: RECORD_FORMAT, generation, totp: null, pendingTotp: null, passkeys: [], webauthnUserId: null, recoveryHashes: [], holdEventAt: null });
+/** The record of a new account, at the given generation (1 at creation): no factor, the first epoch. */
+export const newRecord = (init: { name: string; passwordHash: string; passwordLong: boolean }, generation = 1): PersonRecord => ({
+  format: RECORD_FORMAT,
+  generation,
+  name: init.name,
+  passwordHash: init.passwordHash,
+  passwordLong: init.passwordLong,
+  passwordEpoch: 1,
+  firstBindingAt: null,
+  totp: null,
+  pendingTotp: null,
+  passkeys: [],
+  webauthnUserId: null,
+  recoveryHashes: [],
+  holdEventAt: null,
+});
+
+/** The record of format 1, as slice 2b sealed it: no name, no hash. Read by the one-time upgrade only, never by the serving store. */
+export interface PersonRecordV1 {
+  format: 1;
+  generation: number;
+  totp: { secret: string; ref?: string; holdEndsAt?: string } | null;
+  pendingTotp: { secret: string; expiresAt: string } | null;
+  passkeys: Array<Omit<PasskeyEntry, "passwordHoldEndsAt">>;
+  webauthnUserId: string | null;
+  recoveryHashes: string[];
+  holdEventAt: string | null;
+}
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === "string";
 
-/** Parses and validates a record plaintext. `null` for any deviation, unknown extra keys included: an unreadable record fails closed. */
-export function parseRecord(plain: Buffer): PersonRecord | null {
+const PASSKEY_KEYS = ["ref", "credentialId", "publicKey", "alg", "backupEligible", "name", "addedAt", "holdEndsAt", "passwordHoldEndsAt"];
+const MAX_NAME_UNITS = 4096;
+
+/** The checks the two formats share: the factors, the codes and the hold event. `null` for any deviation. */
+function parseFactors(v: Record<string, unknown>, format: 1 | 2): boolean {
+  const isTime = (x: unknown): x is string => isStr(x) && !Number.isNaN(Date.parse(x));
+  const totp = v["totp"];
+  if (totp !== null) {
+    if (!isObj(totp) || !isStr(totp["secret"]) || totp["secret"] === "") return false;
+    const keys = format === 2 ? ["secret", "ref", "holdEndsAt", "passwordHoldEndsAt"] : ["secret", "ref", "holdEndsAt"];
+    if (Object.keys(totp).some((k) => !keys.includes(k))) return false;
+    if (totp["ref"] !== undefined && !(isStr(totp["ref"]) && /^fac_[A-Za-z0-9_-]{22}$/.test(totp["ref"]))) return false;
+    if (totp["holdEndsAt"] !== undefined && !isTime(totp["holdEndsAt"])) return false;
+    if (totp["passwordHoldEndsAt"] !== undefined && !isTime(totp["passwordHoldEndsAt"])) return false;
+  }
+  const pending = v["pendingTotp"];
+  if (pending !== null && !(isObj(pending) && Object.keys(pending).length === 2 && isStr(pending["secret"]) && pending["secret"] !== "" && isStr(pending["expiresAt"]) && !Number.isNaN(Date.parse(pending["expiresAt"])))) return false;
+  const passkeys = v["passkeys"];
+  if (!Array.isArray(passkeys)) return false;
+  for (const p of passkeys) {
+    if (!isObj(p) || !isStr(p["ref"]) || !isStr(p["credentialId"]) || !isStr(p["publicKey"]) || !Number.isInteger(p["alg"]) || typeof p["backupEligible"] !== "boolean" || !isStr(p["name"]) || !isStr(p["addedAt"])) return false;
+    const keys = format === 2 ? PASSKEY_KEYS : PASSKEY_KEYS.filter((k) => k !== "passwordHoldEndsAt");
+    if (Object.keys(p).some((k) => !keys.includes(k))) return false;
+    if (p["holdEndsAt"] !== undefined && !isTime(p["holdEndsAt"])) return false;
+    if (p["passwordHoldEndsAt"] !== undefined && !isTime(p["passwordHoldEndsAt"])) return false;
+  }
+  const uid = v["webauthnUserId"];
+  if (uid !== null && !(isStr(uid) && uid !== "")) return false;
+  const hashes = v["recoveryHashes"];
+  if (!Array.isArray(hashes) || !hashes.every((h) => isStr(h) && /^[0-9a-f]{64}$/.test(h))) return false;
+  // A record sealed before the hold fields existed has no event.
+  const event = v["holdEventAt"] ?? null;
+  if (event !== null && !isTime(event)) return false;
+  v["holdEventAt"] = event;
+  return true;
+}
+
+function parseJson(plain: Buffer): Record<string, unknown> | null {
   let v: unknown;
   try {
     v = JSON.parse(plain.toString("utf8"));
   } catch {
     return null;
   }
-  if (!isObj(v) || v["format"] !== RECORD_FORMAT) return null;
+  return isObj(v) ? v : null;
+}
+
+const GENERATION_OK = (g: unknown): boolean => typeof g === "number" && Number.isSafeInteger(g) && g >= 1;
+
+/** Parses and validates a record plaintext of format 2. `null` for any deviation, unknown extra keys and format 1 included: an unreadable record fails closed. */
+export function parseRecord(plain: Buffer): PersonRecord | null {
+  const v = parseJson(plain);
+  if (!v || v["format"] !== RECORD_FORMAT) return null;
+  const allowed = new Set(["format", "generation", "name", "passwordHash", "passwordLong", "passwordEpoch", "firstBindingAt", "totp", "pendingTotp", "passkeys", "webauthnUserId", "recoveryHashes", "holdEventAt"]);
+  if (Object.keys(v).some((k) => !allowed.has(k))) return null;
+  if (!GENERATION_OK(v["generation"])) return null;
+  const name = v["name"];
+  if (!isStr(name) || name === "" || name.length > MAX_NAME_UNITS) return null;
+  const hash = v["passwordHash"];
+  if (!isStr(hash) || hash === "") return null;
+  if (typeof v["passwordLong"] !== "boolean") return null;
+  const epoch = v["passwordEpoch"];
+  if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 1) return null;
+  const first = v["firstBindingAt"];
+  if (first !== null && !(isStr(first) && !Number.isNaN(Date.parse(first)))) return null;
+  if (!parseFactors(v, 2)) return null;
+  return v as unknown as PersonRecord;
+}
+
+/** Parses a record of format 1 (slice 2b), for the one-time upgrade only. `null` for any deviation. */
+export function parseRecordV1(plain: Buffer): PersonRecordV1 | null {
+  const v = parseJson(plain);
+  if (!v || v["format"] !== RECORD_FORMAT_V1) return null;
   const allowed = new Set(["format", "generation", "totp", "pendingTotp", "passkeys", "webauthnUserId", "recoveryHashes", "holdEventAt"]);
   if (Object.keys(v).some((k) => !allowed.has(k))) return null;
-  const generation = v["generation"];
-  if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1) return null;
-  const totp = v["totp"];
-  const isTime = (x: unknown): x is string => isStr(x) && !Number.isNaN(Date.parse(x));
-  if (totp !== null) {
-    if (!isObj(totp) || !isStr(totp["secret"]) || totp["secret"] === "") return null;
-    if (Object.keys(totp).some((k) => !["secret", "ref", "holdEndsAt"].includes(k))) return null;
-    if (totp["ref"] !== undefined && !(isStr(totp["ref"]) && /^fac_[A-Za-z0-9_-]{22}$/.test(totp["ref"]))) return null;
-    if (totp["holdEndsAt"] !== undefined && !isTime(totp["holdEndsAt"])) return null;
-  }
-  const pending = v["pendingTotp"];
-  if (pending !== null && !(isObj(pending) && Object.keys(pending).length === 2 && isStr(pending["secret"]) && pending["secret"] !== "" && isStr(pending["expiresAt"]) && !Number.isNaN(Date.parse(pending["expiresAt"])))) return null;
-  const passkeys = v["passkeys"];
-  if (!Array.isArray(passkeys)) return null;
-  for (const p of passkeys) {
-    if (!isObj(p) || !isStr(p["ref"]) || !isStr(p["credentialId"]) || !isStr(p["publicKey"]) || !Number.isInteger(p["alg"]) || typeof p["backupEligible"] !== "boolean" || !isStr(p["name"]) || !isStr(p["addedAt"])) return null;
-    if (Object.keys(p).some((k) => !["ref", "credentialId", "publicKey", "alg", "backupEligible", "name", "addedAt", "holdEndsAt"].includes(k))) return null;
-    if (p["holdEndsAt"] !== undefined && !isTime(p["holdEndsAt"])) return null;
-  }
-  const uid = v["webauthnUserId"];
-  if (uid !== null && !(isStr(uid) && uid !== "")) return null;
-  const hashes = v["recoveryHashes"];
-  if (!Array.isArray(hashes) || !hashes.every((h) => isStr(h) && /^[0-9a-f]{64}$/.test(h))) return null;
-  // A record sealed before the hold fields existed has no event.
-  const event = v["holdEventAt"] ?? null;
-  if (event !== null && !isTime(event)) return null;
-  v["holdEventAt"] = event;
-  return v as unknown as PersonRecord;
+  if (!GENERATION_OK(v["generation"])) return null;
+  if (!parseFactors(v, 1)) return null;
+  return v as unknown as PersonRecordV1;
 }
 
 /**

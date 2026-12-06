@@ -13,6 +13,7 @@ import { ownerAuditKeys } from "../../src/crypto/key-service.js";
 import { createKeyringOwner, type KeyringOwner } from "../../src/keyring/store.js";
 import { makeKeyFile, ManualClock, type TempKeyFile } from "../helpers/keys.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
+import { insertBareUser } from "../helpers/accounts.js";
 
 const PW = "correct horse battery";
 const quiet = () => undefined;
@@ -227,8 +228,7 @@ describe("first-run setup of the audit log (REQ-AUD-025)", () => {
     it("(e) one user row and no other, hidden from the serving role by row-level security: setup still refuses (the check sees the whole store)", async () => {
       const r = await rig();
       await stopAfterFloor(r);
-      const person = (await r.db.pool.query<{ id: string }>("insert into persons (person_handle) values ('hndl_hidden') returning id")).rows[0] as { id: string };
-      await r.db.pool.query("insert into users (person_id, username, password_hash, status, is_admin) values ($1, 'ghost', 'x', 'active', false)", [person.id]);
+      await insertBareUser(r.db.pool, "hndl_hidden");
       await r.db.pool.query("alter table users enable row level security");
       await r.db.pool.query("create policy hide_all on users for select to witan_app using (false)");
       try {

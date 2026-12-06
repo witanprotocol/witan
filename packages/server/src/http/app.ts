@@ -32,6 +32,9 @@ import { registerDeclassifications } from "../web/declassify.js";
 import { isPrivilegedAccount } from "../accounts/hold.js";
 import { registerEnrol } from "../web/enrol.js";
 import { registerRecover } from "../web/recover.js";
+import { hashPassword } from "../directory/builtin.js";
+import { readOrgName } from "../items/sealing.js";
+import { registerPassword } from "../web/password.js";
 import { registerStepup } from "../web/stepup.js";
 import { registerWebauthn } from "../web/webauthn-routes.js";
 import { SigninAttempts } from "../accounts/signin.js";
@@ -67,6 +70,10 @@ export interface AppDeps {
   throttle?: ThrottleConfig;
   /** A line the sign-in page shows above the form (the test build says there that it is a test build). */
   notice?: string;
+  /** Test only: sign-in without the throttle (see `SigninDeps.unthrottled`). The server entry point never sets it. */
+  unthrottledSignin?: true;
+  /** Test build only: the hold after the first binding, in milliseconds (default 24 hours). */
+  firstBindingHoldMs?: number;
   /** The operational log (REQ-CRYPT-070): one content-free line per request. Absent in most tests. */
   log?: (msg: string) => void;
   /** Bounds the password hashing of the sign-in page (item 7). Default: `defaultHashGate()`; tests pass a small one. */
@@ -149,12 +156,29 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       if (throttle && deps.accounts && deps.tools && deps.audit) registerApprovals(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts && deps.tools && deps.audit) registerDeclassifications(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
-      const enrol = deps.accounts && deps.audit ? { store: deps.accounts, sessions, audit: deps.audit, clock } : undefined;
+      const enrol = deps.accounts && deps.audit ? { store: deps.accounts, sessions, audit: deps.audit, clock, ...(deps.firstBindingHoldMs !== undefined ? { firstBindingHoldMs: deps.firstBindingHoldMs } : {}), ...(deps.keys ? { orgName: () => readOrgName(deps.keys as KeyService, pool) } : {}) } : undefined;
       if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted, ...(enrol ? { enrol } : {}), ...(deps.log ? { log: deps.log } : {}) });
       if (enrol && deps.accounts) registerEnrol(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, ...(deps.hash ? { hash: deps.hash } : {}), ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
+      // The holder changes their own password (REQ-SEC-081): needs the guard (the current password is checked on the sign-in counter), the sealed records and the audit log.
+      if (throttle && enrol && deps.accounts) {
+        const gate = deps.hashGate;
+        registerPassword(scope, {
+          sessions,
+          guard: throttle.guard,
+          isTrusted: throttle.isTrusted,
+          password: {
+            enrol,
+            pool,
+            guard: throttle.guard,
+            verify: (h, p) => directory.verifyPassword(h, p),
+            hash: deps.hash ?? hashPassword,
+            ...(gate ? { slot: (source: string) => gate.acquire(source) } : {}),
+          },
+        });
+      }
       if (enrol && deps.accounts) registerRecover(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, clock, ...(deps.hash ? { hash: deps.hash } : {}), ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
       const recover = throttle && enrol && deps.accounts ? { store: deps.accounts, guard: throttle.guard, sessions, attempts, audit: enrol.audit, clock } : undefined;
-      registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(recover ? { recover } : {}), isPrivileged: (h) => isPrivilegedAccount(pool, h), ...(deps.log ? { log: deps.log } : {}), ...(deps.hashGate ? { hashGate: deps.hashGate } : {}), ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
+      registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(recover ? { recover } : {}), isPrivileged: (h) => isPrivilegedAccount(pool, h), ...(deps.log ? { log: deps.log } : {}), ...(deps.hashGate ? { hashGate: deps.hashGate } : {}), ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}), ...(deps.unthrottledSignin ? { unthrottled: true as const } : {}) });
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, notices, ...(deps.accounts ? { accounts: deps.accounts } : {}), ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });

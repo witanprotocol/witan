@@ -3,9 +3,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { adminHandles, notify, NOTICE_KINDS } from "../../src/accounts/notices.js";
 import { NO_CHANNEL_WARNING } from "../../src/cli/setup.js";
-import { newPersonHandle } from "../../src/directory/builtin.js";
 import { CLIENT_ID, PASSWORD, REDIRECT_URI, authorizeUrl, openConsent, pkce, setupOAuth, signIn, type OAuthEnv } from "../helpers/oauth.js";
+import { createSignInAccount, keyedOrg } from "../helpers/keyed-org.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
+import { handleOfName } from "../helpers/accounts.js";
 
 // Next-sign-in notices (BP-26 Task 4; REQ-SEC-062 item 4, REQ-SEC-075 item 2, REQ-SEC-076 item 5, REQ-SEC-077 item 5).
 describe("next-sign-in notices", () => {
@@ -23,11 +24,7 @@ describe("next-sign-in notices", () => {
   });
 
   async function addUser(name: string, admin: boolean): Promise<string> {
-    const h = newPersonHandle();
-    const p = await db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [h]);
-    const hash = (await db.pool.query<{ password_hash: string }>("select password_hash from users where username = 'ana'")).rows[0]?.password_hash;
-    await db.pool.query("insert into users (person_id, username, password_hash, is_admin) values ($1, $2, $3, $4)", [p.rows[0]?.id, name, hash, admin]);
-    return h;
+    return createSignInAccount(db, { name, password: PASSWORD, isAdmin: admin });
   }
   const write = async (recipients: string[], subject: string, kind: (typeof NOTICE_KINDS)[number] = "factor_bound", actorRole: "holder" | "admin" | "local_operator" = "holder") => {
     const c = await db.pool.connect();
@@ -45,7 +42,7 @@ describe("next-sign-in notices", () => {
     await env?.app.close();
     env = await setupOAuth(db);
     await db.pool.query("delete from notices");
-    ana = (await db.pool.query<{ person_handle: string }>("select p.person_handle from persons p join users u on u.person_id = p.id where u.username = 'ana'")).rows[0]?.person_handle ?? "";
+    ana = (await handleOfName(await keyedOrg(db), "ana")) ?? "";
     bea = await addUser("bea", false);
   });
 

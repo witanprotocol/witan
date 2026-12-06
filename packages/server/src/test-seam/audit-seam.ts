@@ -106,7 +106,7 @@ export interface AuditSeamDeps {
   control: AuditSeamControl;
   /** The item store as the serving role, as the server uses it. */
   appPool: Pool;
-  ring: Pick<KeyringStore, "auditFloor" | "auditStartMarker">;
+  ring: Pick<KeyringStore, "auditFloor" | "auditStartMarker" | "findLookupEntry">;
   gate: AuditGate;
   directory: Directory;
 }
@@ -166,7 +166,7 @@ export function registerAuditSeam(app: FastifyInstance, d: AuditSeamDeps & { poo
   app.post("/__test/audit/action", async (req, reply) => {
     const b = req.body;
     if (!isObject(b) || typeof b["username"] !== "string" || Object.keys(b).length !== 1) return reply.code(400).send(bad);
-    const person = await personOf(d.pool, b["username"]);
+    const person = await personOf({ pool: d.pool, keys: d.keys, ring: d.ring }, b["username"]);
     if (!person) return reply.code(404).send({ error: "not_found" });
     let admin;
     try {

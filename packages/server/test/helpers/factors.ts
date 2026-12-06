@@ -15,7 +15,7 @@ import type { ThrottleConfig } from "../../src/accounts/waits.js";
 import { createSessions, type Sessions } from "../../src/auth/sessions.js";
 import type { Clock } from "../../src/clock.js";
 import { runtimeConfig } from "../../src/db/roles.js";
-import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.js";
+import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
@@ -24,6 +24,7 @@ import { ensureUserId, relyingParty, verifyRegistration } from "../../src/accoun
 import type { SoftAuthenticator } from "./authenticator.js";
 import { startAuditForTest, type AuditHarness } from "./audit.js";
 import { startKeyed, type Keyed } from "./keys.js";
+import { createTestAccount } from "./accounts.js";
 
 export class SecClock implements Clock {
   private t = new Date("2026-12-05T10:00:00Z").getTime();
@@ -146,6 +147,9 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       await w.app?.close();
       const throttle = over.throttle ?? BASE_THROTTLE;
       const inner = new BuiltinDirectory(k.db.app, {
+        keys: k.keys,
+        ring,
+        accounts: store,
         verify: async (h, p) => {
           w.verified.push(p.length);
           if (h.startsWith("h:")) w.realVerified.push(p.length);
@@ -157,7 +161,8 @@ export async function startFactorWorld(): Promise<FactorWorld> {
         authenticate: (u, p) => inner.authenticate(u, p),
         lookupAccount: (u) => inner.lookupAccount(u),
         verifyPassword: (h, p) => inner.verifyPassword(h, p),
-        credentialUnchanged: (h, hash, tx) => inner.credentialUnchanged(h, hash, tx),
+        verifyAccount: (hd, n, p) => inner.verifyAccount(hd, n, p),
+        credentialUnchanged: (h, epoch, tx) => inner.credentialUnchanged(h, epoch, tx),
         facts: (h, within) => {
           if (w.factsFail.current) return Promise.reject(w.factsFail.current);
           return inner.facts(h, within);
@@ -169,16 +174,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       await w.app.ready();
     },
     async mkUser(name: string, opts: { admin?: boolean; status?: string } = {}) {
-      const h = newPersonHandle();
-      const p = await k.db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [h]);
-      await k.db.pool.query("insert into users (person_id, username, password_hash, is_admin, status) values ($1, $2, $3, $4, $5)", [
-        p.rows[0]?.id,
-        name,
-        `h:${PASSWORD}`,
-        opts.admin ?? false,
-        opts.status ?? "active",
-      ]);
-      return h;
+      return createTestAccount({ pool: k.db.pool, ring, keys: k.keys, clock }, { name, password: PASSWORD, isAdmin: opts.admin ?? false, status: (opts.status ?? "active") as "active" | "disabled" });
     },
     async bindTotp(handle: PersonHandle) {
       const secret = newSecret();

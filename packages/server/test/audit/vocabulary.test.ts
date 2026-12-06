@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { AuditActor } from "../../src/audit/actor.js";
 import type { ActorKind, AuditRef } from "../../src/audit/record.js";
+import { actions } from "../../src/audit/index.js";
 import { ACTIONS, AuditInputRefused, REASONS, VERIFY_REASONS, validateEntry, type AuditEntry } from "../../src/audit/vocabulary.js";
 
 interface SchemaDefs {
@@ -29,6 +30,7 @@ const ref = (type: AuditRef["type"], id: string, role = ""): AuditRef => ({ type
 // REQ-AUD-070 and 071, transcribed: actors, attributes (required and optional), counts and detail keys per action.
 const SPEC: Record<string, { actors: ActorKind[]; required: string[]; optional: string[]; counts: string[]; requiredCounts: string[]; detail: string[] }> = {
   "audit.start": { actors: ["system"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "deployment.upgrade": { actors: ["system"], required: ["step"], optional: [], counts: ["accounts", "groups"], requiredCounts: ["accounts", "groups"], detail: [] },
   "deployment.restore": { actors: ["local_operator"], required: ["backup_time"], optional: [], counts: ["restored_head_seq", "floor_seq_before"], requiredCounts: ["restored_head_seq", "floor_seq_before"], detail: [] },
   "action.failed": { actors: ["person", "local_operator", "provider_staff", "system"], required: ["failed_action"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.delete": { actors: ["person"], required: [], optional: [], counts: ["withheld"], requiredCounts: [], detail: [] },
@@ -40,6 +42,7 @@ const SPEC: Record<string, { actors: ActorKind[]; required: string[]; optional: 
   "account.create": { actors: ["local_operator"], required: ["role"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "account.email": { actors: ["person", "local_operator", "provider_staff", "system"], required: ["change"], optional: [], counts: [], requiredCounts: [], detail: ["request_ref"] },
   "account.display_name": { actors: ["person"], required: ["change"], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "account.password_change": { actors: ["person"], required: ["cause"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "account.password_disable": { actors: ["system"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   "account.password_reenable": { actors: ["person", "local_operator", "provider_staff"], required: [], optional: [], counts: [], requiredCounts: [], detail: ["request_ref"] },
   "factor.bind": { actors: ["person"], required: ["kind"], optional: [], counts: [], requiredCounts: [], detail: [] },
@@ -102,6 +105,7 @@ describe("the vocabulary table is the spec table", () => {
 
 const valid: Record<string, AuditEntry> = {
   "audit.start": { action: "audit.start", actor: system },
+  "deployment.upgrade": { action: "deployment.upgrade", actor: system, attrs: { step: "seal_builtin_directory" }, counts: { accounts: 3, groups: 2 } },
   "deployment.restore": { action: "deployment.restore", actor: local, attrs: { backup_time: "2026-12-04T09:58:02Z" }, counts: { restored_head_seq: 4, floor_seq_before: 6 } },
   "action.failed": { action: "action.failed", actor: person, attrs: { failed_action: "signing_key.revoke" } },
   "version.delete": { action: "version.delete", actor: personMcp, refs: [ref("version", "iv_1", "deleted"), ref("scope", "sc_1")], counts: { withheld: 2 } },
@@ -119,6 +123,7 @@ const valid: Record<string, AuditEntry> = {
   "account.create": { action: "account.create", actor: local, refs: [ref("person", "usr_alice", "subject")], attrs: { role: "admin" } },
   "account.email": { action: "account.email", actor: person, refs: [ref("person", "usr_alice", "subject")], attrs: { change: "set" } },
   "account.display_name": { action: "account.display_name", actor: person, refs: [ref("person", "usr_alice", "subject")], attrs: { change: "changed" } },
+  "account.password_change": { action: "account.password_change", actor: person, refs: [ref("person", "usr_alice", "subject")], attrs: { cause: "holder" } },
   "account.password_disable": { action: "account.password_disable", actor: system, refs: [ref("person", "usr_alice", "subject")] },
   "account.password_reenable": { action: "account.password_reenable", actor: local, refs: [ref("person", "usr_alice", "subject")] },
   "factor.bind": { action: "factor.bind", actor: person, refs: [ref("person", "usr_alice", "subject"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")], attrs: { kind: "totp" } },
@@ -307,5 +312,53 @@ describe("validateEntry", () => {
   it("every attribute and count key of the vocabulary is plain ASCII, so byte order and code unit order agree", () => {
     const keys = Object.values(ACTIONS).flatMap((a) => [...Object.keys(a.attrs), ...Object.keys(a.counts)]);
     for (const k of keys) expect(k).toMatch(/^[a-z_]{1,32}$/);
+  });
+});
+
+describe("the builders of slice 2c (REQ-AUD-070: account.password_change and deployment.upgrade)", () => {
+  const handle = "usr_alice" as never;
+
+  it("passwordChange builds a record the validator accepts, for both causes, and nothing else rides on it", () => {
+    for (const cause of ["holder", "last_factor_removed"] as const) {
+      const e = actions.passwordChange({ actor: person, subject: handle, cause });
+      expect(() => validateEntry(e)).not.toThrow();
+      expect(e).toMatchObject({ action: "account.password_change", attrs: { cause }, refs: [{ type: "person", role: "subject", id: "usr_alice" }] });
+      expect(Object.keys(e).sort()).toEqual(["action", "actor", "attrs", "refs"]);
+    }
+    expect(ACTIONS["account.password_change"]!.enabledInThisBuild).toBe(true);
+  });
+
+  it("passwordChange refuses a cause outside the two values, an MCP or recovery session and a missing subject", () => {
+    expect(() => actions.passwordChange({ actor: person, subject: handle, cause: "admin" as never })).toThrow(AuditInputRefused);
+    expect(() => actions.passwordChange({ actor: person, subject: handle, cause: undefined as never })).toThrow(AuditInputRefused);
+    expect(() => actions.passwordChange({ actor: personMcp, subject: handle, cause: "holder" })).toThrow(AuditInputRefused);
+    expect(() => actions.passwordChange({ actor: recovery, subject: handle, cause: "holder" })).toThrow(AuditInputRefused);
+    expect(() => actions.passwordChange({ actor: system, subject: handle, cause: "holder" })).toThrow(AuditInputRefused);
+  });
+
+  it("deploymentUpgrade builds a system record with the step and both counts and no reference", () => {
+    const e = actions.deploymentUpgrade({ step: "seal_builtin_directory", accounts: 3, groups: 0 });
+    expect(() => validateEntry(e)).not.toThrow();
+    expect(e).toMatchObject({ action: "deployment.upgrade", attrs: { step: "seal_builtin_directory" }, counts: { accounts: 3, groups: 0 } });
+    expect(e.refs ?? []).toEqual([]);
+    expect(e.actor.kind).toBe("system");
+    expect(ACTIONS["deployment.upgrade"]!.enabledInThisBuild).toBe(true);
+  });
+
+  it("deploymentUpgrade refuses a step outside the list, a missing count and a non-system actor", () => {
+    expect(() => actions.deploymentUpgrade({ step: "other" as never, accounts: 1, groups: 1 })).toThrow(AuditInputRefused);
+    expect(() => actions.deploymentUpgrade({ step: "seal_builtin_directory", accounts: undefined as never, groups: 1 })).toThrow(AuditInputRefused);
+    expect(() => actions.deploymentUpgrade({ step: "seal_builtin_directory", accounts: 1, groups: undefined as never })).toThrow(AuditInputRefused);
+    refused({ action: "deployment.upgrade", actor: local, attrs: { step: "seal_builtin_directory" }, counts: { accounts: 1, groups: 1 } }, "actor");
+    refused({ action: "deployment.upgrade", actor: system, attrs: { step: "seal_builtin_directory" }, counts: { accounts: 1, groups: 1 }, refs: [ref("person", "usr_alice", "subject")] }, "ref");
+    refused({ action: "deployment.upgrade", actor: system, attrs: { step: "seal_builtin_directory" }, counts: { accounts: 1, groups: 1, extra: 2 } }, "count_key");
+  });
+
+  it("neither record carries a name, a hash or a handle beyond the subject", () => {
+    const upgrade = JSON.stringify(actions.deploymentUpgrade({ step: "seal_builtin_directory", accounts: 3, groups: 2 }));
+    expect(upgrade).not.toMatch(/usr_|per_|\$argon2/);
+    const change = JSON.stringify(actions.passwordChange({ actor: person, subject: handle, cause: "holder" }));
+    expect(change.match(/usr_[a-z]+/g)).toEqual(["usr_alice", "usr_alice"]); // the actor and the one subject reference, nothing more
+    expect(change).not.toMatch(/\$argon2|password"|hash/);
   });
 });
