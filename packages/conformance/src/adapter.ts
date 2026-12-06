@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { harnessFetch } from "./net.js";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -567,7 +568,7 @@ export class HttpAdapter implements ServerAdapter {
     // The seam guard accepts a loopback socket or the per-run credential (REQ-SEC-068 item 4); the run reaches the
     // container through a published port, so it sends the credential on every seam call.
     const credential = path.startsWith("/__test/") ? this.hookHeaders() : {};
-    const res = await fetch(new URL(path, this.baseUrl), {
+    const res = await harnessFetch(new URL(path, this.baseUrl), {
       redirect: "manual",
       ...rest,
       headers: { ...credential, ...(headers as Record<string, string> | undefined), ...(jar ? { cookie: jar.header() } : {}) },
@@ -922,13 +923,53 @@ export class HttpAdapter implements ServerAdapter {
     if (!root) throw new Error("restart needs WITAN_CONFORMANCE_REPO_ROOT (the conformance run script sets it)");
     const args = "kill" in o ? ["kill"] : "stop" in o ? ["stop"] : ["start", o.keyFile ?? "correct", o.keyring ?? "correct"];
     this.clockOffsetMs = 0; // a restarted server clock is real time again (assumption 8)
+    // The server rebuilds the search index in the background at every start, and search is unavailable until it has finished: a case that searches right
+    // after a restart waits for it here. Only for the normal start (correct key file and keyring) and the kill; a start that is meant to fail or to run on a
+    // wrong store has no index to wait for.
+    const wait = "kill" in o || !("stop" in o) && (o.keyFile ?? "correct") === "correct" && (o.keyring ?? "correct") === "correct";
+    const mark = wait ? await this.keyLogMark() : undefined;
+    let result: RestartResult;
     try {
       const { stdout } = await run("bash", [`${root}/scripts/conformance-restart.sh`, ...args], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...(this.opts.deployment ? { WITAN_RESTART_TARGET: this.opts.deployment } : {}) } });
-      return JSON.parse(stdout) as RestartResult;
+      result = JSON.parse(stdout) as RestartResult;
     } catch (e) {
       const err = e as { stdout?: string };
-      if (err.stdout) return JSON.parse(err.stdout) as RestartResult;
-      throw e;
+      if (!err.stdout) throw e;
+      result = JSON.parse(err.stdout) as RestartResult;
+    }
+    if (mark !== undefined && result.listening) await this.waitForIndex(mark);
+    return result;
+  }
+
+  /** The newest key log id before a restart (null when the keyring cannot be read: then there is nothing to wait on). */
+  private async keyLogMark(): Promise<number | null> {
+    try {
+      return Number((await this.sql("keyring", "select coalesce(max(id), 0) from key_log")).trim());
+    } catch {
+      return null;
+    }
+  }
+  /**
+   * Waits until the rebuild of the search index that this start began has ended (`rebuild_end` in the key log, REQ-CRYPT-126), so a search that follows is answered.
+   * A start that begins no rebuild within `GRACE_MS` (a deployment with no indexer) is not waited for. A rebuild that has not ended after `TIMEOUT_MS` is an error
+   * that says what it was waiting for. A rebuild that ended without being ready is not waited for either: the server retries it on a later request.
+   */
+  private async waitForIndex(mark: number | null): Promise<void> {
+    if (mark === null) return;
+    const GRACE_MS = 15_000;
+    const TIMEOUT_MS = 180_000;
+    const begun = Date.now();
+    for (;;) {
+      const last = (
+        await this.sql("keyring", `select coalesce(max(id) filter (where event = 'rebuild_start'), 0) || ' ' || coalesce(max(id) filter (where event = 'rebuild_end'), 0) from key_log where id > ${String(mark)}`)
+      ).trim();
+      const [start, end] = last.split(" ").map(Number) as [number, number];
+      if (start > 0 && end > start) return;
+      const waited = Date.now() - begun;
+      if (start === 0 && end > 0) return;
+      if (start === 0 && waited > GRACE_MS) return;
+      if (waited > TIMEOUT_MS) throw new Error(`the server was restarted and its search index rebuild had not ended after ${String(TIMEOUT_MS / 1000)} s (key log after id ${String(mark)}: rebuild_start id ${String(start)}, rebuild_end id ${String(end)})`);
+      await new Promise((r) => setTimeout(r, 500));
     }
   }
   async restartClean(): Promise<void> {
@@ -996,9 +1037,13 @@ export class HttpAdapter implements ServerAdapter {
   private async control(...args: string[]): Promise<RestartResult> {
     const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
     if (!root) throw new Error("this needs WITAN_CONFORMANCE_REPO_ROOT (the conformance run script sets it)");
+    const wait = args[0] === "start" || args[0] === "kill";
+    const mark = wait ? await this.keyLogMark() : undefined;
     const r = await this.exec("bash", [`${root}/scripts/conformance-restart.sh`, ...args], undefined, { ...process.env, ...(this.opts.deployment ? { WITAN_RESTART_TARGET: this.opts.deployment } : {}) });
     this.clockOffsetMs = 0; // a restarted server clock is real time again (assumption 8)
-    return JSON.parse(r.stdout) as RestartResult;
+    const result = JSON.parse(r.stdout) as RestartResult;
+    if (mark !== undefined && result.listening) await this.waitForIndex(mark);
+    return result;
   }
   private async verifyCommand(args: string[], expectHeads: AuditHead[]): Promise<AuditVerify> {
     const files: string[] = [];
