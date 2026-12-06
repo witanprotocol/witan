@@ -74,7 +74,7 @@ export function crypt034Cases(w: World): void {
       const refused: [string, string][] = [
         ["U+0007", `a\u0007${sfx}`],
         ["U+202E", `a‮${sfx}`],
-        ["U+200B", `a​${sfx}`],
+        ["U+200B", `a\u200b${sfx}`],
         ["an unassigned code point", `a͸${sfx}`],
         ["a leading space", ` a${sfx}`],
         ["a trailing space", `a${sfx} `],
