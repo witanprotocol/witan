@@ -491,7 +491,9 @@ export function accountSecurityCases(w: World): void {
       expect(recs.filter((r) => r.action === "factor.remove" && r.refs.some(([t, id]) => t === "person" && id === handle)), "besides the factor.remove record").toHaveLength(1);
       const signedAgain = await acc.signIn(user, { password: "fifteen-chars-ok" });
       const notices = signedAgain.page.url.pathname === "/notices" ? signedAgain.page : await signedAgain.browser.get("/notices");
-      expect(notices.text, "erin receives the notice of the change at her next sign-in").toMatch(/password/i);
+      // With no unread notice the server sends the browser on to the home page, so the page read must be /notices itself, and its text must say a password was changed.
+      expect(notices.status === 200 && notices.url.pathname === "/notices", `erin's next sign-in shows the notices page (it ended on ${notices.url.pathname}, status ${notices.status})`).toBe(true);
+      expect(notices.text, "erin receives the notice of the change at her next sign-in").toMatch(/password[^.]*\b(changed|set)\b|\b(changed|set)\b[^.]*password/i);
       expect(await acc.signedIn((await acc.signIn(user, { password: "fifteen-chars-ok", factor: "none" })).browser), "the new password signs her in").toBe(true);
     });
   });

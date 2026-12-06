@@ -11,7 +11,7 @@ import type { Browser, Pg } from "../pages.js";
 import { shape, uniq } from "./approval-support.js";
 import type { World } from "./world.js";
 
-/** The hold of TC-AUTH-043 (h) and REQ-SEC-080 item 5, in the test build (24 hours, as the 2b hold cases assume), plus a margin. */
+/** The recovery hold H of TC-AUTH-043 (h) (and the first-binding hold Hb of REQ-SEC-080 item 5 in `holdsOf`), in the test build (24 hours, as the 2b hold cases assume), plus a margin. */
 export const HOLD_MS = 24 * 3600 * 1000;
 export const AFTER_HOLD_MS = HOLD_MS + 60_000;
 /** A password of at least 15 code points that is not on any list (REQ-SEC-064). */
