@@ -28,7 +28,7 @@ export interface Fault {
 }
 
 /** The named points at which a test may stop or fail a step of the server (transitions, the sweep, a verified factor). Each fires once. */
-export const STEP_NAMES = ["after_new_wrap", "after_state_commit", "before_old_wrap_removal", "sweep_after_read", "after_factor_verified"] as const;
+export const STEP_NAMES = ["after_new_wrap", "after_state_commit", "before_old_wrap_removal", "sweep_after_read", "after_factor_verified", "after_commit_before_floor"] as const;
 export type StepName = (typeof STEP_NAMES)[number];
 export const STEP_MODES = ["error", "exit", "hold"] as const;
 export type StepMode = (typeof STEP_MODES)[number];

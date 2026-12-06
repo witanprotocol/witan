@@ -6,6 +6,7 @@
 import type { FastifyInstance } from "fastify";
 import { CHALLENGE_SECONDS, PENDING_TOTP_SECONDS, RECOVERY_SESSION_SECONDS } from "../accounts/lifetimes.js";
 import { longestWait, type ThrottleConfig } from "../accounts/waits.js";
+import { HOLD_MS } from "../accounts/hold.js";
 import { FRESH_WINDOW_MS } from "../auth/sessions.js";
 
 export interface LimitsDeps {
@@ -31,6 +32,10 @@ export function limitsOf(d: LimitsDeps) {
     pendingTotpSeconds: PENDING_TOTP_SECONDS,
     recoverySessionSeconds: RECOVERY_SESSION_SECONDS,
     freshnessSeconds: FRESH_WINDOW_MS / 1000,
+    // The two holds on a password change after a factor is bound (REQ-SEC-080 item 4): after a recovery, and after the first binding. Neither is shortened by a
+    // test setting; the harness moves the seam clock past them.
+    recoveryHoldSeconds: HOLD_MS / 1000,
+    firstBindingHoldSeconds: HOLD_MS / 1000,
     challengeSeconds: CHALLENGE_SECONDS,
     productionLongestWaitSeconds: longestWait(d.productionThrottle.waitsSeconds),
     // The factor counter's own values, only when they differ from the password counter's (it runs on the same wait schedule).

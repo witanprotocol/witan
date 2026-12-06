@@ -7,6 +7,9 @@ import type { Sessions } from "../auth/sessions.js";
 import type { OffsetClock } from "../clock.js";
 import { AccountRecordStore } from "../accounts/store.js";
 import { keyForm } from "../accounts/name.js";
+import { Credentials } from "../accounts/credentials.js";
+import { setPassword } from "../accounts/enrol.js";
+import { hashPassword } from "../directory/builtin.js";
 import { createBuiltinAccount, type AccountDeps } from "../directory/accounts.js";
 import { ensureOrgId } from "../directory/org.js";
 import { ensureOrgScope } from "../items/store.js";
@@ -253,6 +256,41 @@ export function registerTestSeam(
     const p = await personOf(ident, (req.params as { username: string }).username);
     if (!p) return reply.code(404).send({ error: "not_found" });
     await pool.query("update users set status = 'active' where person_id = $1", [p.id]);
+    return reply.code(204).send();
+  });
+
+  /**
+   * The handle a typed name leads to through the real sign-in lookup: key form, lookup entry, the user row, then a record that opens and carries that name
+   * (REQ-PRIN-027 item 1). Only the handle is returned. An unknown name and a record that does not open (or holds another name) answer the same 404, so the
+   * route is no oracle for which of the two it was.
+   */
+  app.get("/__test/users/:username/handle", async (req, reply) => {
+    const account = accountDeps();
+    if (!account || !deps.keys) return reply.code(501).send({ error: "not_available" });
+    const typed = (req.params as { username: string }).username;
+    const found = await new Credentials({ pool, keys: deps.keys, ring: deps.ring, accounts: account.accounts, verifyPassword: async () => false, hashPassword: async () => "" }).find(typed);
+    const opened = found ? await account.accounts.openRecord(found.handle) : null;
+    if (opened?.kind === "unavailable") return reply.code(503).send({ error: "unavailable" });
+    if (!found || opened?.kind !== "ok" || keyForm(opened.record.name) !== keyForm(typed)) return reply.code(404).send({ error: "not_found" });
+    return { handle: found.handle };
+  });
+
+  /**
+   * Sets a password through the real change path: the hash, the length flag and `passwordEpoch` + 1 in one sealed change, the floor raised after the commit.
+   * It is not a holder change, so it writes no audit record and no notice; no other seam route sets a hash (REQ-SEC-068 item 6).
+   */
+  app.post("/__test/users/:username/password", async (req, reply) => {
+    const b = req.body;
+    const password = typeof b === "object" && b !== null && !Array.isArray(b) && Object.keys(b).length === 1 ? (b as Record<string, unknown>)["password"] : undefined;
+    if (typeof password !== "string" || password === "") return reply.code(400).send({ error: "bad_request" });
+    const account = accountDeps();
+    if (!account) return reply.code(501).send({ error: "not_available" });
+    const p = await personOf(ident, (req.params as { username: string }).username);
+    if (!p) return reply.code(404).send({ error: "not_found" });
+    const next = await hashPassword(password);
+    const out = await account.accounts.changeRecord(p.handle as PersonHandle, (record) => setPassword(record, next, [...password].length >= 15));
+    if (out.kind === "unavailable") return reply.code(503).send({ error: "unavailable" });
+    if (out.kind !== "ok") return reply.code(404).send({ error: "not_found" });
     return reply.code(204).send();
   });
 

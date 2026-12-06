@@ -60,6 +60,7 @@ async function main(): Promise<void> {
     throttle,
     transitionStep: step,
     guardStep: step,
+    accountStep: (name) => (name === "after_commit_before_floor" ? step(name) : undefined),
     auditHooks: auditHooks(faults, control),
     ...(cimd ? { cimd } : {}),
     wrapPdp: wrapPdp(faults),

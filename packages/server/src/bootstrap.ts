@@ -35,7 +35,7 @@ import { LocalKeyProvider } from "./crypto/local-provider.js";
 import type { KeyProvider } from "./crypto/provider.js";
 import type { Directory } from "./directory/types.js";
 import { Guard } from "./accounts/guard.js";
-import { AccountRecordStore } from "./accounts/store.js";
+import { AccountRecordStore, type StoreStep } from "./accounts/store.js";
 import { makeIntegrityReporter } from "./items/integrity.js";
 import type { ThrottleConfig } from "./accounts/waits.js";
 import { buildApp } from "./http/app.js";
@@ -88,9 +88,11 @@ export async function createServer(
     wrapDirectory?: (d: Directory) => Directory;
     wrapEmbedder?: (e: Embedder) => Embedder;
     wrapProvider?: (p: KeyProvider) => KeyProvider;
-    /** Test build only: called after each account the one-time directory upgrade seals; it may throw to stop the start (see `src/test-seam/faults.ts`). */
+    /** Test build only: called after each account the one-time directory upgrade seals; it may throw to stop the start. */
     upgradeFault?: (sealedInThisRun: number) => void | Promise<void>;
-    /** Test build only: called after the upgrade's cutover commits and before its storage rewrite (see `src/test-seam/faults.ts`). */
+    /** Test build only: called at the named points of the account record store (see `StoreStep`). */
+    accountStep?: (name: StoreStep) => Promise<void> | void;
+    /** Test build only: called after the upgrade's cutover commits and before its storage rewrite. */
     upgradeAfterCutover?: () => void | Promise<void>;
     wrapHealth?: <H extends { projection?: () => boolean | Promise<boolean> }>(h: H) => H;
     /** The sign-in page's line saying this is a test build. */
@@ -212,7 +214,7 @@ export async function createServer(
   const indexerRing = icfg ? createKeyringStore(icfg) : null;
   const projection = indexerPool && indexerRing ? createProjection({ indexer: indexerPool, app: pool, keys, ring: indexerRing, embedder, clock }) : null;
   // Every Directory is wrapped by the erasure sign-in block (REQ-CRYPT-053): the one place that makes a person being erased read as disabled.
-  const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.log ? { log: extra.log } : {}) });
+  const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.log ? { log: extra.log } : {}), ...(extra.accountStep ? { step: extra.accountStep } : {}) });
   const directory = withErasureBlock(new BuiltinDirectory(pool, { keys, ring, accounts }), pool);
   const health = { embedder: async () => (embedder.healthy ? embedder.healthy() : true), projection: async () => (projection ? projection.healthy() : false) };
   // The transition connection is the app role's, on its own pool (REQ-CRYPT-032): a version changes state only through it, under row-level security.

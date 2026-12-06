@@ -77,7 +77,7 @@ export interface GateDeps {
   clock: Clock;
   log: (msg: string) => void;
   keys: KeyService;
-  /** Test build only: stops the seal phase after k accounts (see `src/test-seam/faults.ts`). */
+  /** Test build only: stops the seal phase after k accounts. */
   afterAccount?: (sealedInThisRun: number) => void | Promise<void>;
   /** Test build only: runs after the cutover commits and before the storage rewrite (a stop here resumes at the rewrite). */
   afterCutover?: () => void | Promise<void>;
