@@ -88,7 +88,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
   /** A passkey is registered from a full page session or from the limited recovery session (REQ-SEC-077 item 4): this purpose is the one place that reads both. */
   const registrar = async (req: FastifyRequest) => {
     const cookie = req.cookies[SESSION_COOKIE] ?? "";
-    return (await sessions.getPageSession(cookie)) ?? (await sessions.getRecoverySession(cookie));
+    return (await sessions.getPageOrBindingSession(cookie)) ?? (await sessions.getRecoverySession(cookie));
   };
 
   async function registerOptions(req: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {

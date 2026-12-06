@@ -17,11 +17,11 @@ import { confirmTotp, issueRecoveryCodes, newPasswordAcceptable, removeFactor, s
 import { hasFactors } from "../accounts/signin.js";
 import type { AccountRecordStore } from "../accounts/store.js";
 import { otpauthUri, toBase32 } from "../accounts/totp.js";
-import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
+import { isBinding, SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
 import type { Config } from "../config.js";
 import { hashPassword } from "../directory/builtin.js";
 import { html, markerNote, showText, type Html } from "./html.js";
-import { doneLine, forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
+import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, signOutForm } from "./layout.js";
 import { humanRoute } from "./pages.js";
 import { qrSvg } from "./qr.js";
 import { oneValue } from "./refs.js";
@@ -81,7 +81,7 @@ export interface FactorMount {
 }
 
 export function registerEnrol(app: FastifyInstance, deps: EnrolPageDeps): void {
-  const getSession = (req: FastifyRequest): Promise<PageSession | null> => deps.sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+  const getSession = (req: FastifyRequest): Promise<PageSession | null> => deps.sessions.getPageOrBindingSession(req.cookies[SESSION_COOKIE] ?? "");
   mountFactorRoutes(app, deps, { base: FACTORS, session: "page", getSession });
 }
 
@@ -117,7 +117,8 @@ export function mountFactorRoutes(app: FastifyInstance, deps: EnrolPageDeps, m: 
     const bound = record !== null && hasFactors(record);
     const turnedOff = record?.totp ? ((await deps.totpDisabled?.(session.handle)) ?? false) : false;
     // Removing is two steps: this link opens a page that says what the removal does, and only its button removes (final review U12).
-    const removeLink = (ref: string, what: Html | string): Html => html`<a href="${`${base}/${encodeURIComponent(ref)}/remove`}">Remove ${what}</a>`;
+    const binding = isBinding(session);
+    const removeLink = (ref: string, what: Html | string): Html => binding ? html`` : html`<a href="${`${base}/${encodeURIComponent(ref)}/remove`}">Remove ${what}</a>`;
     const rows: Html[] = [];
     if (record?.totp) {
       rows.push(html`<li>Authenticator app${turnedOff ? html`: <strong>turned off after too many wrong codes.</strong> Add a new authenticator app to replace it.` : ""} ${removeLink(record.totp.ref ?? "totp", "authenticator app")}</li>`);
@@ -128,7 +129,7 @@ export function mountFactorRoutes(app: FastifyInstance, deps: EnrolPageDeps, m: 
     const recoveryLine = !bound ? "Recovery codes work only while you have a second factor." : unused > 0 ? `${unused} recovery ${unused === 1 ? "code" : "codes"} unused.` : "No recovery codes.";
     const stepupLink = recovery ? "" : html`<a href="/stepup?return_to=${encodeURIComponent(base)}">Confirm it is you first</a>`;
     const body = html`<h1>${recovery ? "Recover your account" : "Your second factors"}</h1>
-${opts.done ?? ""}${recovery ? html`<p class="notice" role="note">You signed in with a recovery code. Remove a factor you lost and add a new one. This page ends 10 minutes after you signed in, and it unlocks nothing else.</p>
+${opts.done ?? ""}${binding ? html`<p class="notice" role="note">Your password is shorter than 15 characters, so this page can only add your first second factor. Add one now, then sign in again with your password and a code from it. This page ends 10 minutes after you signed in.</p>\n` : ""}${recovery ? html`<p class="notice" role="note">You signed in with a recovery code. Remove a factor you lost and add a new one. This page ends 10 minutes after you signed in, and it unlocks nothing else.</p>
 <p class="notice" role="note">A factor you add now signs you in at once, but it cannot approve or administer until 24 hours after this recovery.</p>\n` : ""}${opts.prompt ? html`<p class="notice" role="note" data-stale>Your account can approve or administer, and it has no second factor yet. Add one now.${opts.returnTo ? html` <a href="${opts.returnTo}">Skip for now</a>` : ""}</p>\n` : ""}${opts.message ? html`<p class="error" role="alert">${opts.message}</p>\n` : ""}${note}${rows.length === 0 ? html`<p data-stale>No second factor is added.</p>` : html`<ul>\n${rows}\n</ul>`}
 <p class="muted">${recoveryLine}</p>
 <h2>${record?.totp ? "Replace your authenticator app" : "Add an authenticator app"}</h2>
@@ -141,10 +142,10 @@ ${record?.totp ? html`<p class="muted">The new app replaces the current one once
 <p id="register-stepup" hidden>${stepupLink}</p>
 <pre id="register-codes" class="codes" hidden></pre>
 <p id="register-continue" hidden><a href="${base}">Continue, I have saved the codes</a></p>
-${bound && !recovery ? html`<h2>Recovery codes</h2>
+${bound && !recovery && !binding ? html`<h2>Recovery codes</h2>
 <form method="post" action="/account/recovery-codes"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Make a new set of recovery codes</button></form>
 <p class="muted">A new set ends the earlier one at once.</p>` : ""}
-${recovery ? html`<form method="post" action="/recover/end"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Finish and sign out</button></form>` : html`<p><a href="/">Back</a></p>`}`;
+${recovery ? html`<form method="post" action="/recover/end"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Finish and sign out</button></form>` : binding ? signOutForm(csrf) : html`<p><a href="/">Back</a></p>`}`;
     return sendHtml(reply, opts.status ?? 200, page(recovery ? "Recover your account" : "Second factors", body, { registerScript: true }));
   }
 
@@ -247,6 +248,8 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
     if (!csrfOk(req)) return forbiddenPage(reply);
     const session = await sessionOf(req);
     if (!session) return forbiddenPage(reply);
+    // A binding session sets no password and removes nothing (REQ-SEC-063): refused before anything is hashed or read.
+    if (isBinding(session)) return forbiddenPage(reply);
     const factor = (req.params as { ref: string }).ref;
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(factor)) return notFoundPage(reply);
     // A new password, when one came: at least 15 characters, within the length the sign-in takes, hashed before the transaction (the hash is slow).
@@ -268,6 +271,7 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
   humanRoute(app, { method: "GET", path: `${base}/:ref/remove`, session: m.session }, async (req, reply) => {
     const session = await sessionOf(req);
     if (!session) return toSignin(req, reply);
+    if (isBinding(session)) return forbiddenPage(reply);
     const factor = (req.params as { ref: string }).ref;
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(factor)) return notFoundPage(reply);
     const rec = await accounts.openRecord(session.handle);

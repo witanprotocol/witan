@@ -318,6 +318,10 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         if (made === "unavailable") return sendHtml(reply, 503, unavailablePage());
         if (made === "changed") return failed();
         await throttle.guard.signinCompleted(subject);
+        if (!longEnough) {
+          // A binding session goes only to the page that binds a factor: no return address, no notices page (neither is open to it; REQ-SEC-063).
+          return reply.code(303).header("location", await establishSession(reply, made, "/account/factors", undefined)).send();
+        }
         const prompt = deps.isPrivileged && (await deps.isPrivileged(account.handle));
         return finish(reply, made, prompt ? `/account/factors?prompt=1&return_to=${encodeURIComponent(returnTo)}` : returnTo);
       }
@@ -377,7 +381,8 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
 
   humanRoute(app, { method: "POST", path: "/signout", session: "page" }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
-    const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
+    // A binding session may sign out: it ends itself and nothing else (REQ-SEC-063).
+    const session = await sessions.getPageOrBindingSession(req.cookies[SESSION_COOKIE] ?? "");
     if (session) await sessions.revokeSessionsFor(session.handle);
     reply.clearCookie(SESSION_COOKIE, { path: "/", secure: true });
     rotateCsrf(reply);

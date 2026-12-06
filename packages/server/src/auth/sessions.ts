@@ -24,7 +24,16 @@ export interface PageSession {
   passwordLongEnough: boolean;
   /** Whether the sign-in, or a later step-up, verified a second factor that was not held at that time (REQ-SEC-080 item 4). Only ever goes to true. */
   factorUnheld: boolean;
+  /** The binding session of REQ-SEC-063 (below): a full session that ends by itself (`expires_at`) and verified no second factor. Set only by the password-only sign-in of a short password. */
+  binding: boolean;
 }
+
+/**
+ * The binding session of REQ-SEC-063: a password-only session of an account with a password shorter than 15 code points (an account with no second factor).
+ * It may bind a first second factor and show that factor's recovery codes, and nothing else: `getPageSession` never returns it, so no page action and no
+ * authorization code can rest on it; only `getPageOrBindingSession`, asked by the binding routes and by sign-out, does.
+ */
+export const isBinding = (s: Pick<PageSession, "binding">): boolean => s.binding;
 
 /** The freshness window is absolute: 10 minutes from `second_factor_at`, never extended by activity (REQ-SEC-027 item 1). */
 export const FRESH_WINDOW_MS = 10 * 60 * 1000;
@@ -58,6 +67,8 @@ export interface Sessions {
   createPageSession(handle: PersonHandle, opts: NewSessionOpts, db?: Db): Promise<PageSession & { cookie: string }>;
   /** A full session only. The limited recovery session is never returned here (Kai PI7); only the recovery routes ask `getRecoverySession`. */
   getPageSession(cookie: string): Promise<PageSession | null>;
+  /** A full session, binding sessions included (REQ-SEC-063): for the routes that bind a first second factor, the passkey registration and sign-out only. */
+  getPageOrBindingSession(cookie: string): Promise<PageSession | null>;
   getRecoverySession(cookie: string): Promise<PageSession | null>;
   /** Revokes the person's page sessions other than `exceptSessionId`, and runs the OAuth family revokers (REQ-SEC-016). */
   revokeOtherSessions(handle: PersonHandle, exceptSessionId: string, db?: Pick<PoolClient, "query">): Promise<void>;
@@ -101,6 +112,7 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
       factorKind: row.factor_kind,
       passwordLongEnough: row.password_long_enough,
       factorUnheld: row.factor_unheld,
+      binding: kind === "full" && row.expires_at !== null && row.factor_kind === null && !row.password_long_enough,
     };
   }
   return {
@@ -116,10 +128,15 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
       );
       const row = rows[0];
       if (!row) throw new Error("unknown person");
-      return { id: row.id, handle, createdAt: now, secondFactorAt: opts.secondFactorAt ?? null, kind, factorKind: opts.factorKind ?? null, passwordLongEnough: opts.passwordLongEnough ?? false, factorUnheld: opts.factorUnheld ?? false, cookie };
+      return { id: row.id, handle, createdAt: now, secondFactorAt: opts.secondFactorAt ?? null, kind, factorKind: opts.factorKind ?? null, passwordLongEnough: opts.passwordLongEnough ?? false, factorUnheld: opts.factorUnheld ?? false, binding: kind === "full" && opts.expiresAt !== undefined && !opts.factorKind && !opts.passwordLongEnough, cookie };
     },
 
     async getPageSession(cookie) {
+      const s = await load(cookie, "full");
+      return s && !isBinding(s) ? s : null;
+    },
+
+    async getPageOrBindingSession(cookie) {
       return load(cookie, "full");
     },
 

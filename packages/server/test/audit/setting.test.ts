@@ -266,6 +266,7 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
       factorKind: ageMs === null ? null : ("totp" as const),
       passwordLongEnough: true,
       factorUnheld: false,
+      binding: false,
     });
     const mint = (s: Parameters<typeof freshAdminFor>[1]) => freshAdminFor({ pool: k.db.app, directory: directory(), clock: k.clock }, s);
 

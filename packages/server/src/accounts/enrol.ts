@@ -15,7 +15,7 @@
 import type { PoolClient } from "pg";
 import { actions, factorRefFromStore, newFactorRef, pageActor, type AuditEntry } from "../audit/index.js";
 import type { Audit } from "../audit/index.js";
-import { FRESH_WINDOW_MS, SESSION_LIFETIME_MS, type PageSession, type Sessions } from "../auth/sessions.js";
+import { FRESH_WINDOW_MS, isBinding, SESSION_LIFETIME_MS, type PageSession, type Sessions } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import type { PersonHandle } from "../directory/types.js";
 import { holdEndForNewFactor, isPrivilegedAccount } from "./hold.js";
@@ -286,6 +286,8 @@ export interface RemoveInput {
 export async function removeFactor(d: EnrolDeps, session: PageSession, input: RemoveInput): Promise<Outcome<{ removed: "totp" | "passkey"; passwordChanged: boolean }>> {
   const handle = session.handle;
   return run(d, session, async (record, tx, now) => {
+    // A binding session sets no password and removes nothing (REQ-SEC-063): the password change of a removal is refused with it.
+    if (isBinding(session)) throw new Refused("session_gone");
     const live = await requireGate(tx, session, record, now);
     let kind: "totp" | "passkey";
     let ref: string | undefined;
@@ -350,6 +352,7 @@ export async function removeFactor(d: EnrolDeps, session: PageSession, input: Re
 export async function issueRecoveryCodes(d: EnrolDeps, session: PageSession): Promise<Outcome<{ codes: string[] }>> {
   const handle = session.handle;
   return run(d, session, async (record, tx, now) => {
+    if (isBinding(session)) throw new Refused("session_gone"); // a binding session shows the codes of its binding and asks for no other set (REQ-SEC-063)
     await requireGate(tx, session, record, now);
     if (session.kind === "recovery") throw new Refused("session_gone"); // the recovery session shows the set its recovery issued, and asks for no other
     if (!hasFactors(record)) throw new Refused("no_factor");
