@@ -102,6 +102,12 @@ export function factorCases(w: World): void {
         const code = factor === "typed" ? (o.code ?? "") : factor === "recovery" ? (o.code ?? acc.nextRecoveryCode(user)) : (o.code ?? (await acc.code(user)));
         page = await b.submit(page, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: code }, [], stop);
       }
+      // Notices not yet read (a factor bound or removed by an earlier case) are shown once after the sign-in; the person reads them and goes on (REQ-SEC-076).
+      for (let i = 0; i < 3 && page.status === 200 && page.url.pathname === "/notices"; i++) {
+        const next = page.links().find((l) => /continue/i.test(l.text));
+        if (!next) break;
+        page = await b.get(new URL(next.href, page.url), stop);
+      }
       const consent = page.forms().find((f) => f.fields.some(([n]) => n === "decision") || /authorize/.test(f.action));
       if (consent && page.status === 200 && /decision|authorize/i.test(page.html) && !page.hasForm({ field: CONTRACT.codeField })) {
         page = await b.postForm(new URL(consent.action || "/authorize", page.url), [...consent.fields.filter(([n]) => n !== "decision"), ["decision", "approve"]], stop);
@@ -325,7 +331,7 @@ export function factorCases(w: World): void {
       const wrongPwOauth = await oauthSignIn("carol", { password: "not-her-password-0000", factor: "none" });
       expect(wrongPwOauth.issued, "a wrong password through the flow issues no code").toBe(false);
       const ok = await oauthSignIn("carol", { exchange: true });
-      expect(ok.issued, "a correct code issues an authorization code").toBe(true);
+      expect(ok.issued, `a correct code issues an authorization code (the last page: ${ok.page.status} ${ok.page.url.pathname}, trail ${JSON.stringify(ok.page.trail.map((t) => [t.status, t.location]))}, text: ${ok.page.text.slice(0, 300)})`).toBe(true);
       expect(ok.tokenStatus, "which the token endpoint exchanges").toBe(200);
     });
 

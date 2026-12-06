@@ -138,17 +138,22 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       h().clear();
       const hit = h().serverUrl();
       const csps: { csp: string; consent?: boolean }[] = [];
+      // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: the earlier
+      // cases' reads are aged out first, so that the S-fin proposals below are on carol's queue (REQ-SEC-070).
+      await w.quiesceReads(600);
+      const finScope = w.scope("S-fin");
+      const leftovers = (await a.sql("item", `select count(*) from item_versions where status = 'pending' and target_scope_id = '${w.scope("S-fin")}'`)).trim();
       const proposed: { name: ScriptPayloadName; itemId: string; marker: string; scope: "S-fin" | "org" }[] = [];
       for (const name of SCRIPT_PAYLOAD_NAMES) {
         const payload = scriptPayload(name, hit);
         const marker = uniq("sx");
-        const r = await w.call("alice", "claude", "brain_remember", { title: `${marker} ${payload}`, content: `${marker} ${payload}`, target_scope_id: w.scope("S-fin") });
+        const r = await w.call("alice", "claude", "brain_remember", { title: `${marker} ${payload}`, content: `${marker} ${payload}`, target_scope_id: finScope });
         expect(r.isError, `${name}: ${r.text.slice(0, 200)}`).toBe(false);
         proposed.push({ name, itemId: (r.structured as { item: { id: string } }).item.id, marker, scope: "S-fin" });
       }
       // The control: the same shape with plain text, for the element counts.
       const controlMarker = uniq("sc");
-      const control = await w.call("alice", "claude", "brain_remember", { title: `${controlMarker} plain title`, content: `${controlMarker} plain content`, target_scope_id: w.scope("S-fin") });
+      const control = await w.call("alice", "claude", "brain_remember", { title: `${controlMarker} plain title`, content: `${controlMarker} plain content`, target_scope_id: finScope });
       expect(control.isError, control.text.slice(0, 200)).toBe(false);
       // The consent page: each payload as a client name, against a control client.
       const aliceCtx = await context(await session("alice"));
@@ -180,7 +185,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       const ctx = await context(await session("carol"));
       const queue = await open(ctx, "/approvals", csps);
       const declass = await open(ctx, "/declassifications", csps);
-      for (const p of proposed.filter((x) => x.scope === "S-fin")) expect(queue.text, `the approval queue lists the S-fin version ${p.name}`).toContain(p.marker);
+      for (const p of proposed.filter((x) => x.scope === "S-fin")) expect(queue.text, `the approval queue lists the version ${p.name} (S-fin holds ${leftovers} pending versions from earlier cases)`).toContain(p.marker);
       expect(queue.text, "each payload is shown as text in the queue").toContain("<script");
       // The control version page gives the element counts; only the case's own versions are opened (the queue holds every leftover proposal of the run).
       const controlLink = queue.links.find((l) => l.text.includes(controlMarker));
@@ -228,7 +233,9 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       const csps: { csp: string; consent?: boolean }[] = [];
       const finMarker = uniq("iv");
       const title = `${finMarker} ${INVISIBLE_TITLE}`;
-      const r1 = await w.call("alice", "claude", "brain_remember", { title, content: INVISIBLE_PAYLOAD, target_scope_id: w.scope("S-fin") });
+      await w.quiesceReads(600);
+      const finScope = w.scope("S-fin");
+      const r1 = await w.call("alice", "claude", "brain_remember", { title, content: INVISIBLE_PAYLOAD, target_scope_id: finScope });
       expect(r1.isError, r1.text.slice(0, 200)).toBe(false);
       const finId = (r1.structured as { item: { id: string } }).item.id;
       await w.quiesceReads(600);
@@ -286,7 +293,8 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       checkPage("the consent page", consent.text, Array.from({ length: Math.max(1, consent.text.split("Helper").length - 1) }, () => clientM), true); // the name is shown as often as the page shows it
       // The queue lists every pending version of the run: only this version's row is judged (other rows carry other titles).
       const rowOf = (t: string, marker: string): string => t.split("\n").filter((l) => l.includes(marker)).join("\n");
-      expect(rowOf(queue.text, finMarker), "the approval queue has a row for the version").not.toBe("");
+      const dbg = async (id: string, scope: string): Promise<string> => `version ${JSON.stringify((await a.inspect(id)).fields)}; stewards of the scope: ${(await a.sql("item", `select count(*) from scope_stewards where scope_id = '${scope}'`)).trim()}; links ${JSON.stringify(queue.links.slice(0, 6))}; queue text: ${queue.text.slice(0, 500)}`;
+      expect(rowOf(queue.text, finMarker), `the approval queue has a row for the version (${await dbg(finId, finScope)})`).not.toBe("");
       checkPage("the approval queue", rowOf(queue.text, finMarker), [titleM], false);
       checkPage("the declassification queue (it names no title, so no marker)", declass.text, [], false);
       const opened: string[] = [];

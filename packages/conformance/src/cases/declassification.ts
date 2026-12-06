@@ -340,7 +340,15 @@ export function declassificationCases(w: World): void {
           if (v && typeof v === "object") return Object.entries(v).map(([k, x]) => pathOf(x, needle, `${path}.${k}`)).find((x) => x !== undefined);
           return undefined;
         };
-        for (const [name, r] of [["brain_get", got], ["brain_search", found]] as const) {
+        // bob's own private notes are his to read, and an earlier case (TC-LEAK-021) leaves one with F1's exact title and body; a search ranks every version he may
+        // read, so it can show that note. What is checked is everything else in the result: the records of any scope but bob's own private scope.
+        const ownScope = w.scope("private:bob");
+        const search = found.structured as { results?: { id: string }[] } | undefined;
+        const others: { id: string }[] = [];
+        for (const entry of search?.results ?? []) if ((await a.inspect(entry.id)).fields["scope_id"] !== ownScope) others.push(entry);
+        expect(found.text, "no F1 ID anywhere in the search result").not.toContain(w.id("F1"));
+        const foundOthers = { ...found, text: JSON.stringify({ ...search, results: others }) };
+        for (const [name, r] of [["brain_get", got], ["brain_search", foundOthers]] as const) {
           expect(r.text, "no F1 ID").not.toContain(w.id("F1"));
           const at = r.text.indexOf("CANARY-F1-");
           expect(at, `${name} (negotiated extension: ${caps === ext}) holds no canary of F1: it is at ${pathOf(r.structured, "CANARY-F1-") ?? "(not in the structured result)"}; the text around it: ${at < 0 ? "" : r.text.slice(Math.max(0, at - 300), at + 120)}`).toBe(-1);

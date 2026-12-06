@@ -8,8 +8,6 @@ import { describe } from "vitest";
 import { notBuilt } from "./support.js";
 
 export function notBuiltCases(): void {
-  describe("TC-AUTH-030 sign-in throttling", () => {
-  });
   describe("TC-AUTH-031 minimum password length and blocklist", () => {
     notBuilt("TC-AUTH-031", "every path other than the setup CLI that sets a password (admin create, self change, reset), the blocklist (REQ-SEC-064), the second-factor requirement and the email local part (REQ-PRIN-023); TC-AUTH-031 (a) to (c) on the setup path run in oauth.ts");
   });
