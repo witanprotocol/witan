@@ -146,8 +146,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
       const enrol = deps.accounts && deps.audit ? { store: deps.accounts, sessions, audit: deps.audit, clock } : undefined;
       if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted, ...(enrol ? { enrol } : {}), ...(deps.log ? { log: deps.log } : {}) });
-      if (enrol && deps.accounts) registerEnrol(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, ...(deps.hash ? { hash: deps.hash } : {}) });
-      if (enrol && deps.accounts) registerRecover(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, clock, ...(deps.hash ? { hash: deps.hash } : {}) });
+      if (enrol && deps.accounts) registerEnrol(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, ...(deps.hash ? { hash: deps.hash } : {}), ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
+      if (enrol && deps.accounts) registerRecover(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, clock, ...(deps.hash ? { hash: deps.hash } : {}), ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
       const recover = throttle && enrol && deps.accounts ? { store: deps.accounts, guard: throttle.guard, sessions, attempts, audit: enrol.audit, clock } : undefined;
       registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(recover ? { recover } : {}), isPrivileged: (h) => isPrivilegedAccount(pool, h), ...(deps.log ? { log: deps.log } : {}), ...(deps.hashGate ? { hashGate: deps.hashGate } : {}), ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}) });
       registerMetadata(scope, cfg, tokens);

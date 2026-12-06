@@ -3,10 +3,13 @@
 import type { FastifyReply } from "fastify";
 import { html, type Html } from "./html.js";
 
-/** The one first-party script: only the pages that offer a passkey load it (REQ-SEC-078 item 3). */
-const PASSKEY_SCRIPT = html`<script src="/assets/webauthn.js"></script>\n`;
+/**
+ * The one first-party script: only the pages that offer a passkey load it (REQ-SEC-078 item 3). It is deferred: it looks for its button at once, and in `<head>` the body
+ * has not been parsed, so without `defer` it finds nothing and no passkey button ever shows (final review U1).
+ */
+const PASSKEY_SCRIPT = html`<script src="/assets/webauthn.js" defer></script>\n`;
 /** The registration step of the enrolment page (its own first-party file, loaded by that page only). */
-const REGISTER_SCRIPT = html`<script src="/assets/passkey-register.js"></script>\n`;
+const REGISTER_SCRIPT = html`<script src="/assets/passkey-register.js" defer></script>\n`;
 
 /** A page shell. The body must be built with `html` (REQ-SEC-078); the stylesheet is a self-hosted file, never an inline style. */
 export function page(title: string, body: Html, opts: { passkeyScript?: boolean; registerScript?: boolean } = {}): string {
@@ -46,5 +49,39 @@ export function sendHtml(reply: FastifyReply, status: number, body: string, opts
     .send(body);
 }
 
-export const forbiddenPage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 403, page("Forbidden", html`<h1>Forbidden</h1>`));
-export const notFoundPage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 404, page("Not found", html`<h1>Not found</h1>`));
+/** What every refusal page ends with: where to go next (final review N7). */
+const WAY_BACK = html`<p><a href="/">Back to the start</a></p>`;
+
+/** A form from an older tab, a session that ended, or a request this person may not make: it says what happened and that nothing changed (final review U2). */
+export const forbiddenPage = (reply: FastifyReply): FastifyReply =>
+  sendHtml(reply, 403, page("Forbidden", html`<h1>This page was out of date</h1><p>Nothing was changed. Go back, reload the page and try again. If it keeps happening, sign in again.</p>${WAY_BACK}`));
+export const notFoundPage = (reply: FastifyReply): FastifyReply =>
+  sendHtml(reply, 404, page("Not found", html`<h1>Not found</h1><p>There is nothing at this address, or you may not see it.</p>${WAY_BACK}`));
+
+/** The sign-out form of a signed-in page (it needs the anti-CSRF token of the page). */
+export const signOutForm = (csrf: string): Html => html`<form method="post" action="/signout"><input type="hidden" name="csrf" value="${csrf}"><button type="submit" class="secondary">Sign out</button></form>`;
+
+/**
+ * What happened, shown on the page a person lands on after an action (final review U3). The key travels in the query and only picks one of these fixed texts:
+ * no name, title or free text is ever carried in a URL.
+ */
+const DONE: Record<string, string> = {
+  published: "Published. The version is now readable in its target scope.",
+  returned: "Returned to the writer. Nothing was published.",
+  declassified: "Declassification confirmed. The proposal can now be reviewed for its target scope.",
+  declass_returned: "Returned to the writer. Nothing was declassified.",
+  factor_removed: "The second factor was removed.",
+  passkey_added: "Passkey added.",
+};
+
+/** The status line for `?done=<key>`, or nothing for a key this server did not make. */
+export function doneLine(query: unknown): Html {
+  const key = (query as Record<string, unknown> | undefined)?.["done"];
+  const text = typeof key === "string" && Object.hasOwn(DONE, key) ? DONE[key] : undefined;
+  return text ? html`<p class="success" role="status">${text}</p>\n` : html``;
+}
+
+/** After a step-up the person lands back on the pending action: a line says that they did confirm and what is left to do (final review U3). */
+export function steppedLine(query: unknown, what: string): Html {
+  return (query as Record<string, unknown> | undefined)?.["stepped"] === "1" ? html`<p class="success" role="status">You confirmed it is you. ${what}</p>\n` : html``;
+}

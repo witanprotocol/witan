@@ -16,16 +16,17 @@ import type { Pool } from "pg";
 import { confirmTotp, issueRecoveryCodes, newPasswordAcceptable, removeFactor, startTotp, type EnrolDeps, type Outcome, type Why } from "../accounts/enrol.js";
 import { hasFactors } from "../accounts/signin.js";
 import type { AccountRecordStore } from "../accounts/store.js";
-import { otpauthUri } from "../accounts/totp.js";
+import { otpauthUri, toBase32 } from "../accounts/totp.js";
 import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
 import type { Config } from "../config.js";
 import { hashPassword } from "../directory/builtin.js";
 import { html, markerNote, showText, type Html } from "./html.js";
-import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
+import { doneLine, forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
 import { humanRoute } from "./pages.js";
 import { qrSvg } from "./qr.js";
 import { oneValue } from "./refs.js";
-import { csrfOk, issueCsrf, MAX_PASSWORD_LENGTH, safeReturnTo } from "./signin.js";
+import { csrfOk, issueCsrf, MAX_PASSWORD_LENGTH, rotateCsrf, safeReturnTo } from "./signin.js";
+import { whenText } from "./time.js";
 
 export interface EnrolPageDeps {
   cfg: Config;
@@ -35,6 +36,8 @@ export interface EnrolPageDeps {
   enrol: EnrolDeps;
   /** Makes the stored form of a new password (Argon2id by default; a test passes a cheap one). */
   hash?: (password: string) => Promise<string>;
+  /** Whether the account's authenticator app was turned off after too many wrong codes (the factors page says so to its authenticated holder). */
+  totpDisabled?: (handle: PageSession["handle"]) => Promise<boolean>;
 }
 
 const FACTORS = "/account/factors";
@@ -55,7 +58,7 @@ const REFUSALS: Partial<Record<Why, string>> = {
 const refusalText = (why: Why, until?: Date): string => {
   const text = REFUSALS[why] ?? "Nothing was changed.";
   // REQ-SEC-080 item 4: while a change is refused for the hold, the page says when the hold ends.
-  return until ? `${text} The hold ends at ${until.toISOString()}; a second factor you added before the recovery is not held.` : text;
+  return until ? `${text} The hold ends on ${whenText(until)}; a second factor you added before the recovery is not held.` : text;
 };
 
 /**
@@ -100,7 +103,7 @@ export function mountFactorRoutes(app: FastifyInstance, deps: EnrolPageDeps, m: 
   }
 
   /** The factors page, rendered from the record as it is now. It never shows a secret, a URI or a code. */
-  async function factorsPage(reply: FastifyReply, session: PageSession, opts: { status?: number; message?: string; prompt?: boolean; returnTo?: string } = {}): Promise<FastifyReply> {
+  async function factorsPage(reply: FastifyReply, session: PageSession, opts: { status?: number; message?: string; prompt?: boolean; returnTo?: string; done?: Html } = {}): Promise<FastifyReply> {
     const rec = await accounts.openRecord(session.handle);
     if (rec.kind === "unavailable" || rec.kind === "unreadable") return unavailablePage(reply);
     const record = rec.kind === "ok" ? rec.record : null;
@@ -114,26 +117,32 @@ export function mountFactorRoutes(app: FastifyInstance, deps: EnrolPageDeps, m: 
     const bound = record !== null && hasFactors(record);
     const count = record ? (record.totp !== null ? 1 : 0) + record.passkeys.length : 0;
     const needsPassword = count === 1 && !session.passwordLongEnough;
-    const removeForm = (ref: string): Html =>
-      html`<form method="post" action="${`${base}/${encodeURIComponent(ref)}/remove`}">
-<input type="hidden" name="csrf" value="${csrf}">
-${needsPassword && !recovery ? html`<label>New password, at least 15 characters (needed because this is your last second factor) <input type="password" name="new_password" autocomplete="new-password" required></label>\n` : ""}${needsPassword && recovery ? html`<p class="muted">Your last second factor stays while your password is shorter than 15 characters. Add a new one instead.</p>\n` : html`<button type="submit">Remove</button>\n`}</form>`;
+    const turnedOff = record?.totp ? ((await deps.totpDisabled?.(session.handle)) ?? false) : false;
+    // Removing is two steps: this link opens a page that says what the removal does, and only its button removes (final review U12).
+    const removeLink = (ref: string, what: Html | string): Html => html`<a href="${`${base}/${encodeURIComponent(ref)}/remove`}">Remove ${what}</a>`;
     const rows: Html[] = [];
-    if (record?.totp) rows.push(html`<li>Authenticator app ${removeForm(record.totp.ref ?? "totp")}</li>`);
-    for (const p of record?.passkeys ?? []) rows.push(html`<li>Passkey: ${show(p.name)} ${removeForm(p.ref)}</li>`);
+    if (record?.totp) {
+      rows.push(html`<li>Authenticator app${turnedOff ? html`: <strong>turned off after too many wrong codes.</strong> Add a new authenticator app to replace it.` : ""} ${removeLink(record.totp.ref ?? "totp", "authenticator app")}</li>`);
+    }
+    for (const p of record?.passkeys ?? []) rows.push(html`<li>Passkey: ${show(p.name)} ${removeLink(p.ref, html`passkey ${show(p.name)}`)}</li>`);
     const note = markerNote(markers);
     const unused = record?.recoveryHashes.length ?? 0;
+    const recoveryLine = !bound ? "Recovery codes work only while you have a second factor." : unused > 0 ? `${unused} recovery ${unused === 1 ? "code" : "codes"} unused.` : "No recovery codes.";
+    const stepupLink = recovery ? "" : html`<a href="/stepup?return_to=${encodeURIComponent(base)}">Confirm it is you first</a>`;
     const body = html`<h1>${recovery ? "Recover your account" : "Your second factors"}</h1>
-${recovery ? html`<p class="notice" role="note">You signed in with a recovery code. Remove a factor you lost and add a new one. This page ends 10 minutes after you signed in, and it unlocks nothing else.</p>\n` : ""}${opts.prompt ? html`<p class="notice" role="note">Your account can approve or administer, and it has no second factor yet. Add one now.${opts.returnTo ? html` <a href="${opts.returnTo}">Skip for now</a>` : ""}</p>\n` : ""}${opts.message ? html`<p class="error" role="alert">${opts.message}</p>\n` : ""}${note}${rows.length === 0 ? html`<p>No second factor is added.</p>` : html`<ul>\n${rows}\n</ul>`}
-<p class="muted">${unused > 0 ? `${unused} recovery codes unused.` : "No recovery codes."}</p>
-<h2>Add an authenticator app</h2>
-<form method="post" action="${base}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Add an authenticator app</button></form>
+${opts.done ?? ""}${recovery ? html`<p class="notice" role="note">You signed in with a recovery code. Remove a factor you lost and add a new one. This page ends 10 minutes after you signed in, and it unlocks nothing else.</p>
+<p class="notice" role="note">A factor you add now signs you in at once, but it cannot approve or administer until 24 hours after this recovery.</p>\n` : ""}${opts.prompt ? html`<p class="notice" role="note" data-stale>Your account can approve or administer, and it has no second factor yet. Add one now.${opts.returnTo ? html` <a href="${opts.returnTo}">Skip for now</a>` : ""}</p>\n` : ""}${opts.message ? html`<p class="error" role="alert">${opts.message}</p>\n` : ""}${note}${rows.length === 0 ? html`<p data-stale>No second factor is added.</p>` : html`<ul>\n${rows}\n</ul>`}
+<p class="muted">${recoveryLine}</p>
+<h2>${record?.totp ? "Replace your authenticator app" : "Add an authenticator app"}</h2>
+${record?.totp ? html`<p class="muted">The new app replaces the current one once you enter its first code.</p>\n` : ""}<form method="post" action="${base}/totp/start"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">${record?.totp ? "Replace your authenticator app" : "Add an authenticator app"}</button></form>
 <h2>Add a passkey</h2>
 <p><label>Name <input type="text" name="passkey_name" maxlength="64" autocomplete="off"></label>
 <input type="hidden" name="csrf" value="${csrf}">
 <button type="button" data-register hidden>Add a passkey</button></p>
-<p class="error" id="register-status" role="alert"></p>
-<pre id="register-codes" hidden></pre>
+<p id="register-status" role="status"></p>
+<p id="register-stepup" hidden>${stepupLink}</p>
+<pre id="register-codes" class="codes" hidden></pre>
+<p id="register-continue" hidden><a href="${base}">Continue, I have saved the codes</a></p>
 ${bound && !recovery ? html`<h2>Recovery codes</h2>
 <form method="post" action="/account/recovery-codes"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Make a new set of recovery codes</button></form>
 <p class="muted">A new set ends the earlier one at once.</p>` : ""}
@@ -146,7 +155,7 @@ ${recovery ? html`<form method="post" action="/recover/end"><input type="hidden"
     if (!session) return toSignin(req, reply);
     const q = req.query as Record<string, unknown>;
     const returnTo = q["return_to"] !== undefined ? safeReturnTo(q["return_to"], cfg.publicBaseUrl) : undefined;
-    return factorsPage(reply, session, { prompt: q["prompt"] === "1", ...(returnTo ? { returnTo } : {}) });
+    return factorsPage(reply, session, { prompt: q["prompt"] === "1", done: doneLine(q), ...(returnTo ? { returnTo } : {}) });
   });
 
   // ---- TOTP ------------------------------------------------------------------------------------------------------------------------------------
@@ -170,6 +179,7 @@ ${recovery ? html`<form method="post" action="/recover/end"><input type="hidden"
     const name = await accountName(session);
     if (!name) return unavailablePage(reply);
     const uri = otpauthUri(out.value.secret, name);
+    const setupKey = (toBase32(Buffer.from(out.value.secret, "base64url")).match(/.{1,4}/g) ?? []).join(" ");
     // The secret, its URI and its QR are in this response and no other (REQ-SEC-073 item 4).
     return sendHtml(
       reply,
@@ -177,9 +187,11 @@ ${recovery ? html`<form method="post" action="/recover/end"><input type="hidden"
       page(
         "Add an authenticator app",
         html`<h1>Add an authenticator app</h1>
-<p>Scan this code with your authenticator app, or enter the address below by hand. It is shown only once.</p>
+<p>Scan the QR code with your authenticator app. If you cannot scan it, enter the setup key instead. This page is shown only once.</p>
 <p>${qrSvg(uri, "QR code for your authenticator app")}</p>
-<p><code>${uri}</code></p>
+<p>Setup key: <code class="setup-key">${setupKey}</code></p>
+<p class="muted">Account: ${name}. Issuer: Witan. Time-based, 6 digits.</p>
+<details><summary>Setup address, for apps that ask for one</summary><p><code>${uri}</code></p></details>
 ${codeForm(issueCsrf(reply))}
 <p class="muted">This setup expires in 10 minutes.</p>`,
       ),
@@ -195,7 +207,7 @@ ${codeForm(issueCsrf(reply))}
         title,
         html`<h1>${title}</h1>
 ${lead}<p>Save these recovery codes now. They are shown only once and each one works once.</p>
-<pre class="content">${codes.join("\n")}</pre>
+<pre class="codes">${codes.join("\n")}</pre>
 <p><a href="${base}">Continue</a></p>`,
       ),
     );
@@ -251,7 +263,43 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
     const out = await removeFactor(deps.enrol, session, { factor, ...(newPasswordHash ? { newPasswordHash } : {}) });
     if (out.kind === "unavailable") return unavailablePage(reply);
     if (out.kind === "refused") return refused(reply, session, out.why, out.until);
-    return reply.code(303).header("location", base).send();
+    return reply.code(303).header("location", `${base}?done=factor_removed`).send();
+  });
+
+  // The page before a removal: what it does, the new password when the last factor of a short password goes, and a way out (final review U12).
+  humanRoute(app, { method: "GET", path: `${base}/:ref/remove`, session: m.session }, async (req, reply) => {
+    const session = await sessionOf(req);
+    if (!session) return toSignin(req, reply);
+    const factor = (req.params as { ref: string }).ref;
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(factor)) return notFoundPage(reply);
+    const rec = await accounts.openRecord(session.handle);
+    if (rec.kind === "unavailable" || rec.kind === "unreadable") return unavailablePage(reply);
+    const record = rec.kind === "ok" ? rec.record : null;
+    const isApp = record?.totp !== null && record?.totp !== undefined && (record.totp.ref ?? "totp") === factor;
+    const key = record?.passkeys.find((p) => p.ref === factor);
+    if (!record || (!isApp && !key)) return notFoundPage(reply);
+    const count = (record.totp !== null ? 1 : 0) + record.passkeys.length;
+    const last = count === 1;
+    const needsPassword = last && !session.passwordLongEnough;
+    const csrf = issueCsrf(reply);
+    let markers = 0;
+    const what: Html = isApp ? html`authenticator app` : html`passkey ${(() => { const r = showText(key?.name ?? ""); markers += r.markers; return r.html; })()}`;
+    return sendHtml(
+      reply,
+      200,
+      page(
+        "Remove a second factor",
+        html`<h1>Remove ${what}?</h1>
+${markerNote(markers)}${last ? html`<p class="warning" role="note"><strong>This is your last second factor.</strong> After you remove it you will sign in with your password only, and approving or administering will need a second factor again. This cannot be undone.</p>
+` : html`<p>You will no longer be able to use it to sign in or to confirm it is you.</p>
+`}${needsPassword && recovery ? html`<p class="muted">Your last second factor stays while your password is shorter than 15 characters. Add a new one instead.</p>
+` : html`<form method="post" action="${`${base}/${encodeURIComponent(factor)}/remove`}">
+<input type="hidden" name="csrf" value="${csrf}">
+${needsPassword ? html`<label>New password, at least 15 characters (needed because this is your last second factor) <input type="password" name="new_password" autocomplete="new-password" required></label>\n` : ""}<button type="submit" class="danger">Remove ${what}</button>
+</form>
+`}<p><a href="${base}">Cancel, keep it</a></p>`,
+      ),
+    );
   });
 
   // A new set of recovery codes is asked for in a full session only: a recovery session shows the set its recovery issued and asks for no other.

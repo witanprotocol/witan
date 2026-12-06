@@ -83,7 +83,7 @@ describe("human pages", () => {
         expect(res.headers["referrer-policy"], where).toBe("no-referrer");
         expect(res.headers["cache-control"], where).toBe("no-store");
         expect(res.headers["x-content-type-options"], where).toBe("nosniff");
-        expect(res.body.replace('<script src="/assets/webauthn.js"></script>', ''), where).not.toMatch(/<script|<style|\sstyle=|\son[a-z]+=/i);
+        expect(res.body.replace('<script src="/assets/webauthn.js" defer></script>', ''), where).not.toMatch(/<script|<style|\sstyle=|\son[a-z]+=/i);
       }
     }
   });
@@ -125,6 +125,21 @@ describe("human pages", () => {
       const res = await env.app.inject({ method: "GET", url: bad });
       expect(res.statusCode, bad).toBe(404);
     }
+    // The edge of a text field is 3:1 against the page in both themes (WCAG 1.4.11; final review V6), and success has its own colour apart from the error one (V5).
+    const lum = (hex: string): number => {
+      const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * (c[0] as number) + 0.7152 * (c[1] as number) + 0.0722 * (c[2] as number);
+    };
+    const ratio = (a: string, b: string): number => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+    const [light = "", dark = ""] = css.body.split("@media (prefers-color-scheme: dark)");
+    for (const [theme, block] of [["light", light], ["dark", dark]] as const) {
+      const v = (name: string) => new RegExp(`--${name}: (#[0-9a-f]{6})`).exec(block)?.[1] ?? "";
+      expect(ratio(v("field"), v("bg")), `${theme}: the field edge`).toBeGreaterThanOrEqual(3);
+      expect(ratio(v("warn"), v("warn-bg")), `${theme}: the warning text`).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(css.body).toMatch(/overflow-wrap: anywhere/);
+    expect(css.body).toMatch(/\.warning, \.marker-note/);
+    expect(css.body).toMatch(/button\.secondary, button\.danger/);
     const signin = await env.app.inject({ method: "GET", url: "/signin" });
     expect(signin.body).toContain('<link rel="stylesheet" href="/assets/witan.css">');
     expect(signin.body).not.toMatch(/<style|\sstyle=/i);

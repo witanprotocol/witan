@@ -30,7 +30,7 @@ import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, showText, type Html } from "./html.js";
-import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
+import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
 import { pageOpener } from "./page-open.js";
 import { humanRoute } from "./pages.js";
 import { declassPath, isProposalRef, isRequirementRef, oneValue } from "./refs.js";
@@ -100,7 +100,7 @@ export function registerDeclassifications(app: FastifyInstance, deps: Declassify
       );
       // Nothing of a version is read here, so nothing is recorded.
       sendHtml(reply, 200, page("Declassification requests", html`<h1>Requests to declassify</h1>
-${markerNote(markers)}${items.length === 0 ? html`<p>Nothing is waiting for you.</p>` : html`<ul>
+${doneLine(req.query)}${markerNote(markers)}${items.length === 0 ? html`<p>Nothing is waiting for you.</p>` : html`<ul>
 ${items}
 </ul>`}`));
     } catch (e) {
@@ -159,7 +159,7 @@ ${items}
         : html`<li>A source recorded in ${recorded} that is removed or that you cannot read. Its content is not shown.</li>`,
     );
     const note = markerNote(markers);
-    return html`<h1>Declassify content of ${recorded}</h1>
+    return html`<h1>Allow content of ${recorded} into ${target}?</h1>
 ${note}<p>The proposal below was written with content from ${recorded}. If you confirm, it may go on to be reviewed for <strong>${target}</strong>, where people who cannot read ${recorded} can read it.</p>
 <h2>${title}</h2>
 <pre class="content">${content}</pre>
@@ -175,7 +175,7 @@ ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul>\n${sourceI
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="requirement" value="${offered.id}">
 <input type="hidden" name="proposal" value="${offered.proposalRef}">
-<button type="submit">Reject and return to the writer</button>
+<button type="submit" class="danger">Reject and return to the writer</button>
 </form>
 <p><a href="/declassifications">Back to the requests</a></p>`;
   }
@@ -203,7 +203,7 @@ ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul>\n${sourceI
       // Recorded and committed before the first byte, each under its own scope: the proposal under its target scope, a source where it is (Task 9).
       await commitPageReads(ctx, [ref, ...sources.refs]);
       const csrf = issueCsrf(reply);
-      return sendHtml(reply, 200, page("Declassification", view(body, names, offered, sources.items, csrf)));
+      return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf)}`));
     } catch (e) {
       deps.log?.(`declassification page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);
@@ -242,7 +242,7 @@ ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul>\n${sourceI
         { keys: tools.keys, ring: tools.ring, transition: tools.transition, directory: tools.context.directory, clock, audit: deps.audit },
         { requirementId: id, proposalRef: formRef, session, privateScopeId },
       );
-      if (out.kind === "rejected") return reply.code(303).header("location", "/declassifications").send();
+      if (out.kind === "rejected") return reply.code(303).header("location", "/declassifications?done=declass_returned").send();
       return noLongerPage(reply);
     } catch (e) {
       deps.log?.(`declassification reject unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
@@ -288,7 +288,7 @@ ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul>\n${sourceI
     if (!tools.transition) return unavailablePage(reply);
     try {
       const out = await confirmDeclassification({ transition: tools.transition, clock, audit: deps.audit }, { requirementId: id, proposalRef: formRef, session, privateScopeId });
-      if (out.kind === "confirmed") return reply.code(303).header("location", "/declassifications").send();
+      if (out.kind === "confirmed") return reply.code(303).header("location", "/declassifications?done=declassified").send();
       if (out.why === "not_fresh") return reply.code(303).header("location", `/stepup?return_to=${encodeURIComponent(declassPath(id))}`).send();
       return noLongerPage(reply);
     } catch (e) {

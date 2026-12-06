@@ -83,13 +83,15 @@ describe("passkeys", () => {
     const code = await b.signin(uniq("x"), "y").catch(() => null);
     void code;
     const page = await w.browser().signin((await atCodePage("script2")).name, PASSWORD);
-    expect(page.body).toContain('<script src="/assets/webauthn.js"></script>');
+    expect(page.body).toContain('<script src="/assets/webauthn.js" defer></script>');
     expect(page.body).toContain('data-passkey="signin"');
     expect((page.body.match(/<script/g) ?? []).length).toBe(1);
     expect(page.headers["content-security-policy"]).toContain("script-src 'self'");
     const { b: s } = await signedIn("script3");
     const step = await s.req("GET", "/stepup");
-    expect(step.body).toContain('<script src="/assets/webauthn.js"></script>');
+    expect(step.body).toContain('<script src="/assets/webauthn.js" defer></script>');
+    // Final review U1: a script in <head> runs before the body exists and finds no button. Every script tag of every page is deferred.
+    for (const res of [page, step]) for (const tag of res.body.match(/<script[^>]*>/g) ?? []) expect(tag).toMatch(/\sdefer[\s>]/);
     for (const path of ["/signin", "/", "/notices"]) expect((await s.req("GET", path)).body, path).not.toContain("<script");
     const js = await w.browser().req("GET", "/assets/webauthn.js");
     expect(js.statusCode).toBe(200);

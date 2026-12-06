@@ -80,7 +80,7 @@ describe("the approval page", () => {
       const id = await a.proposal({ agent: "ag-all", external: [{ uri: "https://example.org/report", title: "Report" }, { uri: "javascript:alert(1)" }] });
       const res = await carol.req("GET", `/approvals/${id}`);
       expect(res.statusCode).toBe(200);
-      for (const text of ["Forecast note", "Numbers for the quarter", "Finance", "alice", "Test agent", "A3", "unreviewed", "approved"]) expect(res.body, text).toContain(text);
+      for (const text of ["Forecast note", "Numbers for the quarter", "Finance", "alice", "Test agent", "A3", "Not yet reviewed", "approved"]) expect(res.body, text).toContain(text);
       expect(res.body).toContain('<a href="https://example.org/report" rel="noopener noreferrer">');
       expect(res.body).not.toContain('href="javascript:');
       expect(res.headers["referrer-policy"]).toBe("no-referrer");

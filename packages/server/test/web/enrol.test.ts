@@ -465,9 +465,10 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       const secret = await w.bindTotp(h);
       const b = w.browser();
       expect((await b.signin(name, "short-pw", { code: w.code(secret) })).statusCode).toBe(303);
-      const page = await b.req("GET", FACTORS);
+      const page = await b.req("GET", `${FACTORS}/totp/remove`);
       expect((await sessionRow(b)).passwordLongEnough).toBe(false);
       expect(page.body).toContain("New password, at least 15 characters");
+      expect(page.body).toContain("This is your last second factor");
       const noPassword = await b.req("POST", `${FACTORS}/totp/remove`, {});
       expect(noPassword.statusCode).toBe(400);
       expect(noPassword.body).toContain("new password of at least 15");

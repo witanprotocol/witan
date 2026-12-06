@@ -4,6 +4,7 @@
 // code and a session cookie never do. A recovery session never reaches this route: `getPageSession` does not return one.
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { PoolClient } from "pg";
+import type { PersonHandle } from "../directory/types.js";
 import type { Guard } from "../accounts/guard.js";
 import type { AccountRecordStore } from "../accounts/store.js";
 import { SESSION_COOKIE, SESSION_LIFETIME_MS, type Sessions } from "../auth/sessions.js";
@@ -13,17 +14,33 @@ import { html, type Html } from "./html.js";
 import { forbiddenPage, page, sendHtml } from "./layout.js";
 import { humanRoute } from "./pages.js";
 import { csrfOk, issueCsrf, passkeyControl, safeReturnTo } from "./signin.js";
+import { whenText } from "./time.js";
 
-function form(csrf: string, returnTo: string, error?: string): Html {
+/**
+ * The wrong-code line is the same whatever the cause, a wait included (REQ-SEC-075 item 4), and says what to do next (final review U5). A person with no
+ * authenticator app is offered the passkey and no code field.
+ */
+const WRONG_CODE = "That code was not accepted. Wait for the next code in your app and try again. After several wrong codes you have to wait longer before you can try again.";
+
+function form(csrf: string, returnTo: string, opts: { error?: string; app: boolean }): Html {
+  const { error } = opts;
   return html`<h1>Confirm it is you</h1>
-<p class="muted">This action needs a fresh code from your authenticator app. The confirmation lasts 10 minutes in this browser.</p>
-${error ? html`<p class="error" role="alert">${error}</p>` : ""}<form method="post" action="/stepup" autocomplete="off">
+<p class="muted">${opts.app ? "Confirm it is you before you approve. Enter the 6-digit code from your authenticator app, or use your passkey." : "Confirm it is you before you approve. Use your passkey."} This lasts 10 minutes in this browser.</p>
+${error ? html`<p class="error" id="code-error" role="alert">${error}</p>` : ""}${opts.app ? html`<form method="post" action="/stepup" autocomplete="off">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="return_to" value="${returnTo}">
-<label>Code <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required autofocus></label>
+<label>6-digit code <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required autofocus${error ? html` aria-invalid="true" aria-describedby="code-error"` : ""}></label>
 <button type="submit">Confirm</button>
 </form>
-${passkeyControl("stepup")}`;
+` : html`<input type="hidden" name="csrf" value="${csrf}">
+<input type="hidden" name="return_to" value="${returnTo}">
+`}${passkeyControl("stepup", !opts.app)}`;
+}
+
+/** Where a person goes once the step-up has passed: back to the page they came from, which says that they did confirm and what is left to do (final review U3). */
+export function afterStepup(returnTo: string): string {
+  if (!/^\/(approvals|declassifications)\/[^?]+$/.test(returnTo)) return returnTo;
+  return `${returnTo}?stepped=1`;
 }
 
 /** Starts the freshness window of one live session, on the caller's transaction. False when that session is revoked or past its lifetime. */
@@ -39,12 +56,17 @@ export async function openWindow(tx: Pick<PoolClient, "query">, sessionId: strin
 
 export function registerStepup(app: FastifyInstance, deps: { cfg: Config; sessions: Sessions; guard: Guard; accounts: AccountRecordStore; clock: Clock }): void {
   const { cfg, sessions, guard, accounts, clock } = deps;
+  /** Whether the account has an authenticator app: a person with a passkey only is not asked for a code. An unreadable record shows the code form as before. */
+  const hasApp = async (handle: PersonHandle): Promise<boolean> => {
+    const rec = await accounts.openRecord(handle);
+    return rec.kind !== "ok" || rec.record.totp !== null;
+  };
 
   humanRoute(app, { method: "GET", path: "/stepup", session: "page" }, async (req, reply) => {
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
     const returnTo = safeReturnTo((req.query as Record<string, unknown>)["return_to"], cfg.publicBaseUrl);
-    return sendHtml(reply, 200, page("Confirm it is you", form(issueCsrf(reply), returnTo), { passkeyScript: true }));
+    return sendHtml(reply, 200, page("Confirm it is you", form(issueCsrf(reply), returnTo, { app: await hasApp(session.handle) }), { passkeyScript: true }));
   });
 
   humanRoute(app, { method: "POST", path: "/stepup", session: "page" }, async (req, reply) => {
@@ -67,9 +89,9 @@ export function registerStepup(app: FastifyInstance, deps: { cfg: Config; sessio
       },
     });
     if (out.kind === "unavailable") return sendHtml(reply, 503, page("Confirm it is you", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
-    if (out.kind !== "ok") return sendHtml(reply, 401, page("Confirm it is you", form(issueCsrf(reply), returnTo, "That code did not work."), { passkeyScript: true }));
+    if (out.kind !== "ok") return sendHtml(reply, 401, page("Confirm it is you", form(issueCsrf(reply), returnTo, { error: WRONG_CODE, app: true }), { passkeyScript: true }));
     if (out.value instanceof Date) return heldPage(reply, out.value);
-    return reply.code(303).header("location", returnTo).send();
+    return reply.code(303).header("location", afterStepup(returnTo)).send();
   });
 
   // Where a held verification at step-up ends (the passkey path reaches it by redirect, with the end time in the query).
@@ -88,7 +110,8 @@ function heldPage(reply: FastifyReply, until: Date): FastifyReply {
     page(
       "Confirm it is you",
       html`<h1>This factor cannot confirm yet</h1>
-<p>It was added after a recovery of this account, so for now it signs you in but does not unlock approvals or administration. It can do so from <time datetime="${until.toISOString()}">${until.toISOString()}</time>. A factor you added before the recovery still can.</p>
+<p>It was added after a recovery of this account, so for now it signs you in but does not unlock approvals or administration. It can do so from <time datetime="${until.toISOString()}">${whenText(until)}</time>.</p>
+<p>Until then, another steward of the scope can approve, or you can use a factor you added before the recovery.</p>
 <p><a href="/">Back</a></p>`,
     ),
   );
