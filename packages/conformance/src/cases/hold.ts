@@ -56,7 +56,7 @@ export function holdCases(w: World): void {
     notBuilt("TC-AUTH-043 (h3)", "dave's rotation of the brain token signing key and the revocation of erin's sessions happen on the admin page (slice 3); the run's steward half is covered by (h1)");
     notBuilt("TC-AUTH-043 (h6)", "setting every class M time value of an account and of its factors through the test seam needs a seam route the server does not have (REQ-SEC-068; the sealed hold times are class M, REQ-CRYPT-111 item 11)");
     notBuilt("TC-AUTH-046", "the local operator command of REQ-SEC-079 (removing the factors of an admin no other admin can reset) is not built in 2b (BP-30)");
-    notBuilt("TC-AUTH-047", "every run needs the server's declaration of its password requests (REQ-SEC-080 item 1: no route or document the harness can read in 2b) and a 10-character password set through the test seam on an account that already has factors (the seam has no such route); (d1) and (g) need the admin reset or the REQ-SEC-079 command; (c3) and (f) apply to a server with a second way to change a password, which 2b has not");
+    notBuilt("TC-AUTH-047 (a), (a2), (b), (c1), (c2), (d), (e), (g)", "each run needs the server's declaration of its password requests (REQ-SEC-080 item 1: no route or document the harness can read in 2b); (d1) and (g) also need the admin reset or the REQ-SEC-079 command; (c3) runs in account-2c.ts; (f) applies to a server that offers an admin reset");
 
     beforeAll(async () => {
       await w.ensure();
