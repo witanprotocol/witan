@@ -105,6 +105,8 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         await acc.settle(user);
       }
       await a.disableUser("erin");
+      const adminBefore = await acc.signIn(SETUP_ADMIN, { password: SETUP_PASSWORD, factor: "none" });
+      expect(await acc.signedIn(adminBefore.browser), `control: on the earlier release the setup admin signs in (${adminBefore.page.status}: ${adminBefore.page.text.replace(/\s+/g, " ").slice(0, 200)})`).toBe(true);
       const lim = await a.limits();
       acc.waitsOut = false;
       for (let i = 0; i < lim.L; i++) {

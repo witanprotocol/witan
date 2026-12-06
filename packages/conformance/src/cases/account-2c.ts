@@ -209,7 +209,7 @@ export function account2cCases(w: World): void {
       const m = await mark();
       const wrongOuts: string[] = [];
       for (let i = 0; i < lim.N; i++) {
-        const o = await change(b, `wrong-${i}-${uniq("c")}`, LONG_PASSWORD("x"));
+        const o = await acc.changePassword(b, { current: `wrong-${i}-${uniq("c")}`, next: LONG_PASSWORD("x"), headers: via(nextSource()) }); // each from its own source: one source is refused after M failures
         wrongOuts.push(`${o.page.status} ${o.page.text.replace(/\s+/g, " ").slice(0, 200)}`);
       }
       const afterWrong = await a.guardState(handle);
@@ -224,7 +224,7 @@ export function account2cCases(w: World): void {
       // One session, L wrong changes in all: each wait is waited out and the freshness window restored with a step-up, never with a password sign-in (which would reset the count).
       for (let i = lim.N; i < lim.L; i++) {
         expect(stepUpAccepted(await acc.stepUpTotp(b, user)), "the session stays fresh").toBe(true);
-        await change(b, `wrong-${i}-${uniq("c")}`, LONG_PASSWORD("x"));
+        await acc.changePassword(b, { current: `wrong-${i}-${uniq("c")}`, next: LONG_PASSWORD("x"), headers: via(nextSource()) });
         await wait();
       }
       const recs = (await since(m)).filter((r) => r.action === "account.password_disable" && r.refs.some(([t, id]) => t === "person" && id === handle));
