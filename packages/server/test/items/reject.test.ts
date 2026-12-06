@@ -27,9 +27,9 @@ describe("reject, system reject and declassification reject", () => {
   const people = () => a.e.w.scopes.other;
   const bob = () => a.e.w.bob;
   const member = (person: string, group: string) =>
-    pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.name = $2 and p.person_handle = $1 on conflict do nothing", [person, group]);
+    pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.id = md5($2)::uuid and p.person_handle = $1 on conflict do nothing", [person, group]);
   const unmember = (person: string, group: string) =>
-    pool().query("delete from group_members where group_id = (select id from groups where name = $2) and person_id = (select id from persons where person_handle = $1)", [person, group]);
+    pool().query("delete from group_members where group_id = (select id from groups where id = md5($2)::uuid) and person_id = (select id from persons where person_handle = $1)", [person, group]);
   const steward = (person: string, scope: string) => pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2 on conflict do nothing", [scope, person]);
 
   beforeEach(async () => {

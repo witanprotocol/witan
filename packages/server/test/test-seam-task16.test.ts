@@ -14,6 +14,7 @@ import { limitsOf, registerLimits } from "../src/test-seam/limits.js";
 import { SEAM_ROUTES } from "../src/test-seam/routes.js";
 import { memorySigner } from "./helpers/signer.js";
 import { startToolEnv, type ToolEnv } from "./helpers/tools.js";
+import { handleOfName } from "./helpers/accounts.js";
 
 // BP-26 Task 16, the parts that need no audit: step faults with a release call, the limits route, enabling an account, the wrap age tamper, the wrap
 // counts of the inspection hook and the sweep route (REQ-SEC-068; TC-CRYPT-032, TC-AUTH-030, 039 values).
@@ -158,7 +159,7 @@ describe("the seam routes that need the database", () => {
   });
   const call = (method: "GET" | "POST", url: string, payload?: unknown) =>
     app.inject({ method, url, headers: { "x-witan-test-hook": TOKEN }, ...(payload !== undefined ? { payload: payload as never } : {}) });
-  const status = async (name: string) => (await e.k.db.pool.query<{ status: string }>("select u.status from users u where u.username = $1", [name])).rows[0]?.status;
+  const status = async (name: string) => (await e.k.db.pool.query<{ status: string }>("select u.status from users u join persons p on p.id = u.person_id where p.person_handle = $1", [await handleOfName(e.k, name)])).rows[0]?.status;
 
   it("POST /__test/users/:name/enable turns a disabled account back on, and answers 404 for an unknown name", async () => {
     expect(await status("dan")).toBe("disabled");

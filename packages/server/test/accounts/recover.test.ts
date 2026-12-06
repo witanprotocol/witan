@@ -11,6 +11,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { BASE_THROTTLE, Browser, NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { setTestPassword } from "../helpers/accounts.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const HOUR = 3600;
@@ -38,7 +39,7 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
   async function account(over: { admin?: boolean; password?: string } = {}) {
     const name = uniq("rc");
     const h = await w.mkUser(name, over.admin ? { admin: true } : {});
-    if (over.password) await pool().query("update users set password_hash = $2 where person_id = (select id from persons where person_handle = $1)", [h, `h:${over.password}`]);
+    if (over.password) await setTestPassword(w.store, h, over.password);
     const secret = await w.bindTotp(h);
     const set = newRecoverySet(h);
     const r = await w.store.changeRecord(h, (x) => void (x.recoveryHashes = set.hashes));

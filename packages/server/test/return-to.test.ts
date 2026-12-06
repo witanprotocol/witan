@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { safeReturnTo } from "../src/web/signin.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "./helpers/factors.js";
+import { handleOfName } from "./helpers/accounts.js";
 
 const BASE = new URL("http://localhost:3000");
 
@@ -71,7 +72,7 @@ describe("a return_to outside printable ASCII does not break sign-in, step-up or
     const a = await w.browser().signin(plain, PASSWORD, { return_to: euro });
     expect(a.statusCode).toBe(303);
     expect(a.headers["location"]).toBe("/%E2%82%AC?x=%E2%82%AC");
-    expect(await w.liveSessions((await w.k.db.pool.query("select p.person_handle from users u join persons p on p.id = u.person_id where u.username = $1", [plain])).rows[0].person_handle)).toBe(1);
+    expect(await w.liveSessions((await handleOfName(w.k, plain)) as string)).toBe(1);
 
     const name = `totp-${randomUUID().slice(0, 8)}`;
     const h = await w.mkUser(name);

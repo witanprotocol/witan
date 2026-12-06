@@ -282,7 +282,7 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
       const plain = await person("plain");
       const demoted = await person("demoted", { admin: true });
       const disabled = await person("disabled", { admin: true, status: "disabled" });
-      await q("update users set is_admin = false where username = 'demoted'");
+      await q("update users set is_admin = false where person_id = (select id from persons where person_handle = $1)", [demoted]);
       for (const who of [plain, demoted, disabled]) expect(await mint(session(who, 1000))).toBeNull();
       const boss = await person("boss3", { admin: true });
       expect(await freshAdminFor({ pool: k.db.app, directory: directory(), clock: k.clock }, { handle: boss, kind: "full" })).toBeNull();

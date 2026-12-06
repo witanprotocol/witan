@@ -9,6 +9,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import { PASSWORD_REQUESTS } from "../../src/web/enrol.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { Browser, NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { setTestPassword, hashOf } from "../helpers/accounts.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const HOUR = 3600;
@@ -24,8 +25,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
     const r = await w.store.openRecord(h);
     return r.kind === "ok" ? r.record : null;
   };
-  const passwordHash = async (h: string): Promise<string> =>
-    (await pool().query("select u.password_hash from users u join persons p on p.id = u.person_id where p.person_handle = $1", [h])).rows[0].password_hash;
+  const passwordHash = (h: string): Promise<string> => hashOf(w.store, h);
   const removeRecords = async (h: string): Promise<number> =>
     (await pool().query("select count(*)::int as n from audit_records where action = 'factor.remove' and refs::text like $1", [`%${h}%`])).rows[0].n;
 
@@ -42,7 +42,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
     const name = uniq("pc");
     const h = await w.mkUser(name, over.admin ? { admin: true } : {});
     const password = over.password ?? P0;
-    await pool().query("update users set password_hash = $2 where person_id = (select id from persons where person_handle = $1)", [h, `h:${password}`]);
+    await setTestPassword(w.store, h, password);
     const secret = await w.bindTotp(h);
     if (over.passkey) await w.bindPasskey(h, over.passkey);
     const set = newRecoverySet(h);

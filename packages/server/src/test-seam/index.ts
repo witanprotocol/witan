@@ -18,7 +18,9 @@ import { retimeReadLog } from "./clock-jump.js";
 import type { Signer } from "../oauth/signer.js";
 import { registerSignHook, seamAllowed } from "./sign-hook.js";
 import { registerTamper } from "./tamper.js";
-import { groupId, personOf, type Q } from "./lookup.js";
+import { groupId, lockGroupNames, personOf, type Q } from "./lookup.js";
+import { randomUUID } from "node:crypto";
+import { sealGroupName } from "../items/sealing.js";
 import { Faults, registerFaults } from "./faults.js";
 import { auditInspector, registerAuditSeam, type AuditSeamDeps } from "./audit-seam.js";
 import { registerInspect } from "./inspect.js";
@@ -64,14 +66,17 @@ function parseSeed(b: unknown): SeedBody | null {
 }
 
 async function insertUser(db: Q, accountDeps: AccountDeps, u: SeedUser, groupIds: (name: string) => Promise<string | undefined>): Promise<void> {
-  const made = await createBuiltinAccount(accountDeps, { name: u.username, password: u.password, isAdmin: u.admin === true });
-  if ("refused" in made) throw new SeamRefused(`account refused: ${made.refused}`);
-  const personId = (await db.query<{ id: string }>("select id from persons where person_handle = $1", [made.handle])).rows[0]?.id;
+  // Every group is found before anything is made, so a request with an unknown group leaves no account behind.
+  const gids: string[] = [];
   for (const g of u.groups) {
     const gid = await groupIds(g);
     if (!gid) throw new SeamRefused(`unknown group ${g}`);
-    await db.query("insert into group_members (group_id, person_id) values ($1, $2)", [gid, personId]);
+    gids.push(gid);
   }
+  const made = await createBuiltinAccount(accountDeps, { name: u.username, password: u.password, isAdmin: u.admin === true });
+  if ("refused" in made) throw new SeamRefused(`account refused: ${made.refused}`);
+  const personId = (await db.query<{ id: string }>("select id from persons where person_handle = $1", [made.handle])).rows[0]?.id;
+  for (const gid of gids) await db.query("insert into group_members (group_id, person_id) values ($1, $2)", [gid, personId]);
 }
 
 export function registerTestSeam(
@@ -163,9 +168,16 @@ export function registerTestSeam(
       try {
         await client.query("begin");
         await client.query("truncate persons, groups, oauth_clients cascade");
+        await lockGroupNames(client);
+        const taken = new Set<string>();
         for (const g of seed.groups) {
-          const r = await client.query<{ id: string }>("insert into groups (name) values ($1) returning id", [g.name]);
-          groupIds.set(g.name, r.rows[0]?.id ?? "");
+          // One rule for names (REQ-PRIN-027): two groups whose names have the same key form are one name, and the second is refused.
+          const form = keyForm(g.name);
+          if (taken.has(form)) throw new SeamRefused("duplicate_group");
+          taken.add(form);
+          const id = randomUUID();
+          await client.query("insert into groups (id, sealed_name) values ($1, $2)", [id, sealGroupName(deps.keys as KeyService, id, g.name)]);
+          groupIds.set(g.name, id);
         }
         await ensureOrgScope(client, await ensureOrgId(client, deps.keys?.currentOrgId));
         await client.query("commit");
@@ -192,7 +204,7 @@ export function registerTestSeam(
     const account = accountDeps();
     if (!account) return reply.code(501).send({ error: "not_available" });
     try {
-      await insertUser(pool, account, u, (g) => groupId(pool, g));
+      await insertUser(pool, account, u, (g) => groupId(ident, g));
     } catch (e) {
       if (e instanceof SeamRefused) return reply.code(400).send({ error: "bad_request" });
       throw e;
@@ -254,7 +266,7 @@ export function registerTestSeam(
   app.post("/__test/groups/:group/members", async (req, reply) => {
     const username = (req.body as { username?: unknown } | null)?.username;
     if (typeof username !== "string") return reply.code(400).send({ error: "bad_request" });
-    const [gid, p] = [await groupId(pool, (req.params as { group: string }).group), await personOf(ident, username)];
+    const [gid, p] = [await groupId(ident, (req.params as { group: string }).group), await personOf(ident, username)];
     if (!gid || !p) return reply.code(404).send({ error: "not_found" });
     await pool.query("insert into group_members (group_id, person_id) values ($1, $2) on conflict do nothing", [gid, p.id]);
     return reply.code(204).send();
@@ -262,7 +274,7 @@ export function registerTestSeam(
 
   app.delete("/__test/groups/:group/members/:username", async (req, reply) => {
     const { group, username } = req.params as { group: string; username: string };
-    const [gid, p] = [await groupId(pool, group), await personOf(ident, username)];
+    const [gid, p] = [await groupId(ident, group), await personOf(ident, username)];
     if (!gid || !p) return reply.code(404).send({ error: "not_found" });
     await pool.query("delete" + " from group_members where group_id = $1 and person_id = $2", [gid, p.id]);
     return reply.code(204).send();

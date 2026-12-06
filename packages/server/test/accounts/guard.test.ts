@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { Guard } from "../../src/accounts/guard.js";
+import { AccountRecordStore } from "../../src/accounts/store.js";
 import { clientAddress, trustedMatcher } from "../../src/accounts/source.js";
 import { waitAfter, type ThrottleConfig } from "../../src/accounts/waits.js";
 import { createSessions } from "../../src/auth/sessions.js";
@@ -17,6 +18,7 @@ import { Gate } from "../../src/util/gate.js";
 import { startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
 import { createTestAccount } from "../helpers/accounts.js";
+import { wipeAccounts } from "../helpers/keyed-org.js";
 
 class SecClock implements Clock {
   private t = new Date("2026-12-05T10:00:00Z").getTime();
@@ -59,14 +61,16 @@ describe("sign-in throttling", () => {
   async function boot(throttle: ThrottleConfig): Promise<void> {
     await app?.close();
     realVerifies = [];
-    const inner = new BuiltinDirectory(k.db.app, { verify: async (h, p) => h === `h:${p}` });
+    const inner = new BuiltinDirectory(k.db.app, { keys: k.keys, ring: k.ring, accounts: new AccountRecordStore({ pool: k.db.app, keys: k.keys, ring: k.ring, clock, report: async () => undefined }), verify: async (h, p) => {
+        if (h.startsWith("h:")) realVerifies.push(h);
+        return h === `h:${p}`;
+      } });
     const directory: Directory = {
       authenticate: (u, p) => inner.authenticate(u, p),
       lookupAccount: (u) => inner.lookupAccount(u),
-      verifyPassword: (h, p) => {
-        if (h !== null) realVerifies.push(h);
-        return inner.verifyPassword(h, p);
-      },
+      verifyAccount: (hd, n, p) => inner.verifyAccount(hd, n, p),
+      credentialUnchanged: (h, e, tx) => inner.credentialUnchanged(h, e, tx),
+      verifyPassword: (h, p) => inner.verifyPassword(h, p),
       facts: (h, w) => inner.facts(h, w),
     };
     const sessions = createSessions(k.db.app, clock);
@@ -79,7 +83,8 @@ describe("sign-in throttling", () => {
 
   beforeEach(async () => {
     clock = new SecClock();
-    await k.db.pool.query("truncate account_guard, source_guard, page_sessions, users, persons cascade");
+    await wipeAccounts(k.db);
+    await k.db.pool.query("truncate account_guard, source_guard");
     alice = await mkUser("alice", "alice-pass");
     bob = await mkUser("bob", "bob-pass");
     await boot(BASE);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import type { VerifyResult } from "../accounts/credentials.js";
 import type { Pool, PoolClient } from "pg";
 import type { AccountLookup, Directory, DirectoryFacts, PersonHandle } from "./types.js";
 
@@ -41,9 +42,10 @@ export function withErasureBlock(inner: Directory, pool: Pick<Pool, "query">): D
       return (await blocked(account.handle, pool)) ? { ...account, status: "disabled" } : account;
     },
     verifyPassword: (passwordHash: string | null, password: string): Promise<boolean> => inner.verifyPassword(passwordHash, password),
-    async credentialUnchanged(handle: PersonHandle, passwordHash: string, within: Pick<PoolClient, "query">): Promise<boolean> {
+    ...(inner.verifyAccount ? { verifyAccount: (handle: PersonHandle | null, typedName: string, password: string) => inner.verifyAccount?.(handle, typedName, password) as Promise<VerifyResult> } : {}),
+    async credentialUnchanged(handle: PersonHandle, passwordEpoch: number, within: Pick<PoolClient, "query">): Promise<boolean> {
       if (await blocked(handle, within)) return false;
-      return inner.credentialUnchanged ? inner.credentialUnchanged(handle, passwordHash, within) : true;
+      return inner.credentialUnchanged ? inner.credentialUnchanged(handle, passwordEpoch, within) : true;
     },
     async facts(handle: PersonHandle, within?: Pick<PoolClient, "query">): Promise<DirectoryFacts> {
       if (await blocked(handle, within ?? pool)) return { status: "disabled", groupIds: [] };

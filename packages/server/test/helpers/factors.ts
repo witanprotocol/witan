@@ -148,6 +148,9 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       await w.app?.close();
       const throttle = over.throttle ?? BASE_THROTTLE;
       const inner = new BuiltinDirectory(k.db.app, {
+        keys: k.keys,
+        ring,
+        accounts: store,
         verify: async (h, p) => {
           w.verified.push(p.length);
           if (h.startsWith("h:")) w.realVerified.push(p.length);
@@ -159,7 +162,8 @@ export async function startFactorWorld(): Promise<FactorWorld> {
         authenticate: (u, p) => inner.authenticate(u, p),
         lookupAccount: (u) => inner.lookupAccount(u),
         verifyPassword: (h, p) => inner.verifyPassword(h, p),
-        credentialUnchanged: (h, hash, tx) => inner.credentialUnchanged(h, hash, tx),
+        verifyAccount: (hd, n, p) => inner.verifyAccount(hd, n, p),
+        credentialUnchanged: (h, epoch, tx) => inner.credentialUnchanged(h, epoch, tx),
         facts: (h, within) => {
           if (w.factsFail.current) return Promise.reject(w.factsFail.current);
           return inner.facts(h, within);

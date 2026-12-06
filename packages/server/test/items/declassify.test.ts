@@ -21,7 +21,7 @@ describe("the app role and declassification requirements", () => {
     await pool().query("delete from proposals");
     await pool().query("delete from scope_stewards");
     await pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2", [a.e.w.scopes.fin, a.e.w.carol]);
-    await pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.name = 'G-fin' and p.person_handle = $1 on conflict do nothing", [a.e.w.carol]);
+    await pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.id = md5('G-fin')::uuid and p.person_handle = $1 on conflict do nothing", [a.e.w.carol]);
   });
 
   /** Runs statements as the app role for this person in one transaction, then rolls back. Returns the outcome of each. */

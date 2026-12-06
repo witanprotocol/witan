@@ -14,6 +14,7 @@ import type { Notices } from "../accounts/notices.js";
 import { ATTEMPT_COOKIE, ATTEMPT_LIFETIME_MS, hasFactors, passwordLongEnough, type SigninAttempts } from "../accounts/signin.js";
 import type { AccountRecordStore } from "../accounts/store.js";
 import type { Config } from "../config.js";
+import type { VerifyResult } from "../accounts/credentials.js";
 import type { AccountLookup, Directory, PersonHandle } from "../directory/types.js";
 import { MAX_USERNAME_LENGTH } from "../accounts/name.js";
 import { Gate } from "../util/gate.js";
@@ -195,8 +196,8 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   const clock = deps.clock ?? { now: () => new Date() };
 
   /** True when, on this transaction, the account still has the password hash that was verified and is still active (S1). */
-  const credentialUnchanged = async (tx: PoolClient, account: AccountLookup): Promise<boolean> =>
-    directory.credentialUnchanged ? directory.credentialUnchanged(account.handle, account.passwordHash, tx) : true;
+  const credentialUnchanged = async (tx: PoolClient, account: AccountLookup, epoch: number): Promise<boolean> =>
+    directory.credentialUnchanged ? directory.credentialUnchanged(account.handle, epoch, tx) : true;
 
   /** Sets the session cookie and goes on: through the notice page first when this session has unread notices. */
   async function finish(reply: FastifyReply, session: PageSession & { cookie: string }, returnTo: string): Promise<FastifyReply> {
@@ -246,7 +247,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       const slot = await hashGate.acquire(source);
       if (!slot) return sendHtml(reply.header("retry-after", "5"), 429, page("Sign in", html`<h1>Too many sign-in attempts</h1><p>Try again in a few seconds.</p>`));
       let reservation: Awaited<ReturnType<typeof throttle.guard.reservePassword>>;
-      let ok: boolean;
+      let verified: VerifyResult;
       try {
         reservation = await throttle.guard.reservePassword(subject, source);
         if (!reservation.ok) {
@@ -254,16 +255,21 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
           await directory.verifyPassword(null, password);
           return failed();
         }
-        ok = await directory.verifyPassword(account?.passwordHash ?? null, password);
+        // The record is opened and the password checked inside the gate slot, as the hash is (REQ-CRYPT-111 item 5): a name that leads nowhere does the same
+        // reads and the same hash on a dummy. An entry that leads to a record of another name is counted on the typed name too.
+        verified = directory.verifyAccount ? await directory.verifyAccount(account?.handle ?? null, username, password) : { kind: "wrong" };
+        if (verified.kind === "wrong" && verified.mismatch) await throttle.guard.countNameFailure(username);
       } finally {
         slot();
       }
-      if (!ok || !account || account.status !== "active") {
+      if (verified.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
+      if (verified.kind !== "ok" || !account || account.status !== "active") {
         // At the cap this commits the disable with its record; if it cannot, the attempt is answered as failed all the same (Task 3R).
         await throttle.guard.passwordFailed(reservation);
         return failed();
       }
       await throttle.guard.passwordSucceeded(reservation);
+      const epoch = verified.epoch;
       const longEnough = passwordLongEnough(password);
       // The record is opened only after a correct password (Cass PI3). An unreadable or unavailable record is an outage, never "no factor".
       let state: "none" | "factors" = "none";
@@ -283,7 +289,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         }
         // A recovery code (16 Crockford characters, never a 6-digit code) goes the changeRecord way, never the `for share` path of a TOTP check (Cass R3).
         if (deps.recover && normaliseRecoveryCode(code) !== null) {
-          const rec = await recoverSignin(deps.recover, account.handle, code, { passwordLongEnough: longEnough, credentialUnchanged: (tx) => credentialUnchanged(tx, account) });
+          const rec = await recoverSignin(deps.recover, account.handle, code, { passwordLongEnough: longEnough, credentialUnchanged: (tx) => credentialUnchanged(tx, account, epoch) });
           if (rec.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
           if (rec.kind !== "ok") return failed();
           return recoveredPage(reply, rec);
@@ -295,7 +301,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
           // A held factor (bound after a recovery, REQ-SEC-077 item 4) signs in but leaves the freshness window closed.
           onSuccess: async (tx, v) => {
             // The hash and the status are checked again on the transaction that holds the person row (S1).
-            if (!(await credentialUnchanged(tx, account))) return null;
+            if (!(await credentialUnchanged(tx, account, epoch))) return null;
             return sessions.createPageSession(account.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", factorUnheld: !v.factorHeld, passwordLongEnough: longEnough }, tx);
           },
         });
@@ -309,7 +315,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         // checked again, and the factor state is read, on that transaction, so a sign-in that verified a hash read before a change never gets a session.
         // A password shorter than 15 code points opens only a binding session, which ends after 10 minutes (REQ-SEC-063).
         const made = await accounts.withPersonShare(account.handle, async (tx) => {
-          if (!(await credentialUnchanged(tx, account))) return "changed" as const;
+          if (!(await credentialUnchanged(tx, account, epoch))) return "changed" as const;
           const again = await accounts.openRecord(account.handle, { tx, lock: "share" });
           if (again.kind === "unavailable" || again.kind === "unreadable") return "unavailable" as const;
           if (again.kind === "ok" && hasFactors(again.record)) return "changed" as const;

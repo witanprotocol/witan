@@ -3,6 +3,8 @@
 // Directory lookups the seam's routes share (test build only).
 import type { Pool } from "pg";
 import { keyForm } from "../accounts/name.js";
+import type { KeyService } from "../crypto/key-service.js";
+import { openGroupNames } from "../items/sealing.js";
 
 export type Q = Pick<Pool, "query">;
 
@@ -24,5 +26,18 @@ export const personOf = async (d: Identity, username: string): Promise<{ id: str
   return (await d.pool.query<{ id: string; handle: string }>("select id, person_handle as handle from persons where person_handle = $1", [handle])).rows[0];
 };
 
-export const groupId = async (db: Q, name: string): Promise<string | undefined> =>
-  (await db.query<{ id: string }>("select id from groups where name = $1", [name])).rows[0]?.id;
+/**
+ * The group of a name: every group name is opened and compared in memory under the key form of the name (a group has no plaintext name and no entry,
+ * REQ-CRYPT-124). A name that does not open is skipped. Undefined without keys.
+ */
+export const groupId = async (d: { pool: Q; keys: KeyService | undefined }, name: string): Promise<string | undefined> => {
+  if (!d.keys) return undefined;
+  const want = keyForm(name);
+  for (const [id, n] of await openGroupNames(d.keys, d.pool, "all")) if (n !== undefined && keyForm(n) === want) return id;
+  return undefined;
+};
+
+/** Takes the advisory lock that makes the check-then-create of a group name one step (two creations cannot both pass the check), held to the end of the transaction. */
+export const lockGroupNames = async (db: Q): Promise<void> => {
+  await db.query("select pg_advisory_xact_lock(hashtext('witan/v1/group-names'))");
+};

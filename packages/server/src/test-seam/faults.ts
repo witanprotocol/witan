@@ -148,6 +148,7 @@ export function wrapDirectory(faults: Faults): (d: Directory) => Directory {
     authenticate: (username, password) => d.authenticate(username, password),
     lookupAccount: (username) => d.lookupAccount(username),
     verifyPassword: (hash, password) => d.verifyPassword(hash, password),
+    ...(d.verifyAccount ? { verifyAccount: (handle: PersonHandle | null, typedName: string, password: string) => d.verifyAccount?.(handle, typedName, password) as ReturnType<NonNullable<Directory["verifyAccount"]>> } : {}),
     async facts(handle: PersonHandle, within?: Pick<PoolClient, "query">): Promise<DirectoryFacts> {
       const f = faults.get("directory");
       if (f) {

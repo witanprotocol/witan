@@ -9,6 +9,7 @@ import type { KeyService } from "../../src/crypto/key-service.js";
 import { createBuiltinAccount, type AccountDeps } from "../../src/directory/accounts.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import type { KeyringStore } from "../../src/keyring/store.js";
+import { keyForm } from "../../src/accounts/name.js";
 
 export interface AccountWorld {
   /** The owner pool (or any pool that can write the item store). */
@@ -54,4 +55,38 @@ export async function insertBareUser(db: Pick<Pool, "query">, handle: string, o:
   const id = p.rows[0]?.id as string;
   await db.query("insert into users (person_id, status, is_admin) values ($1, $2, $3)", [id, o.status ?? "active", o.isAdmin ?? false]);
   return id;
+}
+
+/** The handle of the account a name leads to, found as sign-in finds it: the key form, the lookup entry. Undefined when there is none. */
+export async function handleOfName(w: Pick<AccountWorld, "ring" | "keys">, name: string): Promise<PersonHandle | undefined> {
+  return ((await w.ring.findLookupEntry(w.keys.builtinNameMac(keyForm(name)))) ?? undefined) as PersonHandle | undefined;
+}
+
+/**
+ * Sets the password of an account in its sealed record, as a test needs it staged: `h:<password>` (the fake the test directories verify) unless a hash
+ * is given, the length flag from the password, and the epoch raised, as a real change does. The one place a test writes a hash.
+ */
+export async function setTestPassword(store: Pick<AccountRecordStore, "changeRecord">, handle: string, password: string, hash?: string): Promise<void> {
+  const r = await store.changeRecord(handle as PersonHandle, (rec) => {
+    rec.passwordHash = hash ?? `h:${password}`;
+    rec.passwordLong = [...password].length >= 15;
+    rec.passwordEpoch += 1;
+  });
+  if (r.kind !== "ok") throw new Error(`could not set the password: ${r.kind}`);
+}
+
+/** The hash in an account's sealed record. */
+export async function hashOf(store: Pick<AccountRecordStore, "openRecord">, handle: string): Promise<string> {
+  const o = await store.openRecord(handle as PersonHandle);
+  if (o.kind !== "ok") throw new Error(`no readable record: ${o.kind}`);
+  return o.record.passwordHash;
+}
+
+/**
+ * A group for a test that never opens group names (access rules, membership): its ID is `md5(name)::uuid`, so a test finds it by `groups.id = md5($1)::uuid`
+ * and nothing reads a name column (there is none). The sealed name is a placeholder that does not open; a test of the names themselves uses the seam's seed,
+ * which seals them for real.
+ */
+export async function insertGroup(db: Pick<Pool, "query">, name: string): Promise<string> {
+  return (await db.query<{ id: string }>("insert into groups (id, sealed_name) values (md5($1)::uuid, decode('00', 'hex')) returning id", [name])).rows[0]?.id ?? "";
 }

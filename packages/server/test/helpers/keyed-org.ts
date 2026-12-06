@@ -2,10 +2,11 @@
 // Copyright 2026 The Witan Authors
 // For the tests that start a plain `startTestDb()` and rebuild their accounts between cases (the OAuth, sign-in and MCP tests): the key hierarchy is made
 // once per database through the real first-run setup, and each case then creates its accounts through the real creation path.
-import pg from "pg";
+import pg, { type Pool } from "pg";
 import { runSetup } from "../../src/cli/setup.js";
 import { unlockKeys, type KeyService } from "../../src/crypto/key-service.js";
-import { hashPassword } from "../../src/directory/builtin.js";
+import { BuiltinDirectory, hashPassword, type BuiltinDirectoryOptions } from "../../src/directory/builtin.js";
+import { AccountRecordStore } from "../../src/accounts/store.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
 import { createTestAccount, type AccountWorld } from "./accounts.js";
@@ -18,6 +19,8 @@ export interface KeyedOrg {
   clock: ManualClock;
   /** What `createTestAccount` needs. */
   world(over?: Partial<AccountWorld>): AccountWorld;
+  /** A built-in directory that can sign in: it finds accounts through the lookup entry and opens their sealed records. */
+  directory(pool?: Pool, opts?: Pick<BuiltinDirectoryOptions, "verify">): BuiltinDirectory;
 }
 
 const made = new WeakMap<TestDb, Promise<KeyedOrg>>();
@@ -40,7 +43,14 @@ export function keyedOrg(db: TestDb): Promise<KeyedOrg> {
         kf.cleanup();
         await stop();
       };
-      return { keys, ring, clock, world: (over = {}) => ({ pool: db.pool, ring, keys, clock, ...over }) };
+      const accountsFor = (pool: Pool): AccountRecordStore => new AccountRecordStore({ pool, keys, ring, clock, report: async () => undefined });
+      return {
+        keys,
+        ring,
+        clock,
+        world: (over = {}) => ({ pool: db.pool, ring, keys, clock, ...over }),
+        directory: (pool = db.pool, opts = {}) => new BuiltinDirectory(pool, { keys, ring, accounts: accountsFor(pool), ...opts }),
+      };
     })();
     made.set(db, p);
   }

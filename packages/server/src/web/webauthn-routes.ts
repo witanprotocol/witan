@@ -100,7 +100,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     // The window of REQ-SEC-076 item 2 is checked before a challenge is issued; the binding checks it again under the record lock.
     if (preCheck(session, record, clock.now()) !== null) return json(reply, 409, { error: "stale" });
     const userId = await ensureUserId(accounts, session.handle);
-    const name = (await deps.pool.query<{ username: string }>("select u.username from users u join persons p on p.id = u.person_id where p.person_handle = $1", [session.handle])).rows[0]?.username;
+    const name = record?.name;
     if (!userId || !name) return json(reply, 503, { error: "unavailable" });
     const { bytes } = await issueChallenge(deps.pool, clock, "register", { kind: "session", id: session.id });
     return json(reply, 200, await registrationOptions(rp, { userId, accountName: name }, record?.passkeys ?? [], bytes));

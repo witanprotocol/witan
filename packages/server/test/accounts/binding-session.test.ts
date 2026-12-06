@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { setTestPassword, hashOf } from "../helpers/accounts.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const SHORT = "short-pw";
@@ -27,7 +28,7 @@ describe("the binding session (REQ-SEC-063)", () => {
   async function binding() {
     const name = uniq("bind");
     const h = await w.mkUser(name);
-    await pool().query("update users set password_hash = $2 where person_id = (select id from persons where person_handle = $1)", [h, `h:${SHORT}`]);
+    await setTestPassword(w.store, h, SHORT);
     const b = w.browser();
     const res = await b.signin(name, SHORT);
     // It goes to the page that binds a factor: no return address, no notices page.
@@ -39,8 +40,7 @@ describe("the binding session (REQ-SEC-063)", () => {
     await b.req("GET", "/account/factors"); // the anti-forgery token
     return { name, h, b };
   }
-  const passwordHash = async (h: string) =>
-    (await pool().query<{ password_hash: string }>("select u.password_hash from users u join persons p on p.id = u.person_id where p.person_handle = $1", [h])).rows[0]?.password_hash;
+  const passwordHash = (h: string) => hashOf(w.store, h);
   const urlOf = (path: string): string => path.replace(/:[a-z]+/g, "totp");
 
   it("every other page route refuses it: nothing is shown, changed, issued or signed", async () => {

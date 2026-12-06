@@ -77,6 +77,7 @@ describe("refresh tokens", () => {
   });
 
   it("issues no token for a deleted user (TC-AUTH-010)", async () => {
+    await db.pool.query("delete from account_records");
     await db.pool.query("delete from persons");
     const res = await refresh(tok.refresh_token);
     expect(res.statusCode).toBe(400);

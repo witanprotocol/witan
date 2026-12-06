@@ -233,10 +233,12 @@ describe("sign-in with a TOTP factor", () => {
     const pa = await w.browser().signin(a, PASSWORD);
     const pb = await w.browser().signin(b, PASSWORD);
     expect(shape(pa)).toEqual(shape(pb));
-    // Corrupt the sealed record of ha: after a right password the answer is the unavailable page, not a session.
+    // Corrupt the sealed record of ha: the record is opened before the password is checked, and one that does not open answers as a wrong password,
+    // the same page as any other refusal, with an alert and no session (REQ-CRYPT-111 item 5, TC-AUTH-030 e); only an outage is "unavailable".
     await w.k.db.pool.query("update account_records set sealed = set_byte(sealed, 20, get_byte(sealed, 20) # 255) where person_handle = $1", [ha]);
     const un = await w.browser().signin(a, PASSWORD, { code: w.code("AAAAAAAAAAAAAAAAAAAAAAAAAAA") });
-    expect(un.statusCode).toBe(503);
+    expect(un.statusCode).toBe(401);
+    expect(shape(un)).toEqual(shape(await w.browser().signin(uniq("nobody"), PASSWORD)));
     expect(await sessionCount(ha)).toBe(0);
     // A wrong password still gets the wrong-password response whatever state the record is in (Cass PI3).
     expect((await w.browser().signin(a, "wrong password")).statusCode).toBe(401);

@@ -15,6 +15,8 @@ import { openContext, permitFor } from "./helpers/items.js";
 import { startKeyed, type Keyed } from "./helpers/keys.js";
 import { FakeEmbedder } from "./helpers/search.js";
 import { memorySigner } from "./helpers/signer.js";
+import { handleOfName } from "./helpers/accounts.js";
+import { openGroupNames } from "../src/items/sealing.js";
 
 // The seam's seeding routes (plan Task 9): scopes, stewards, agents, grants and items, through the server's own sealing and snapshot code.
 describe("test seam: seeding", () => {
@@ -60,7 +62,13 @@ describe("test seam: seeding", () => {
   };
   const del = async (url: string) => (await app.inject({ method: "DELETE", url })).statusCode;
   const q = async (sql: string, params: unknown[] = []) => (await k.db.pool.query(sql, params)).rows;
-  const handleOf = async (username: string) => (await q("select p.person_handle as h from users u join persons p on p.id = u.person_id where u.username = $1", [username]))[0].h as string;
+  const handleOf = async (username: string) => (await handleOfName(k, username)) as string;
+
+  /** The names of the groups mapped to a scope, opened from their sealed names (no plaintext column exists). */
+  const groupNamesOf = async (scopeId: string): Promise<string[]> => {
+    const ids = (await q("select group_id from scope_groups where scope_id = $1", [scopeId])).map((r) => r.group_id as string);
+    return [...(await openGroupNames(k.keys, k.db.pool, ids)).values()].map((n) => n as string);
+  };
 
   let fin = "";
   let orgScope = "";
@@ -71,7 +79,7 @@ describe("test seam: seeding", () => {
       const r = await post("/__test/scopes", { name: "S-fin", kind: "group", groups: ["G-fin"] });
       expect(r.code).toBe(200);
       fin = r.body!["id"]!;
-      expect(await q("select g.name from scope_groups sg join groups g on g.id = sg.group_id where sg.scope_id = $1", [fin])).toEqual([{ name: "G-fin" }]);
+      expect(await groupNamesOf(fin)).toEqual(["G-fin"]);
       const stored = (await q("select kind, sealed_name from scopes where id = $1", [fin]))[0];
       expect(stored.kind).toBe("group");
       expect(Buffer.from(stored.sealed_name).includes(Buffer.from("S-fin"))).toBe(false);
@@ -103,7 +111,7 @@ describe("test seam: seeding", () => {
       const r = await post("/__test/scopes", { name: "S-sales", kind: "group", groups: ["G-sales", "G-fin"] });
       const id = r.body!["id"]!;
       expect(await del(`/__test/scopes/${id}/groups/G-sales`)).toBe(204);
-      expect(await q("select g.name from scope_groups sg join groups g on g.id = sg.group_id where sg.scope_id = $1", [id])).toEqual([{ name: "G-fin" }]);
+      expect(await groupNamesOf(id)).toEqual(["G-fin"]);
       expect(await del(`/__test/scopes/${id}/groups/G-sales`)).toBe(404);
     });
   });

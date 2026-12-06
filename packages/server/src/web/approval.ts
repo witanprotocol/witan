@@ -178,7 +178,10 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
   /** What a version page shows, built from the opened body and the plaintext columns. Every value goes through `show`. */
   async function versionView(ctx: PageCtx, meta: VersionMeta, body: ItemBody): Promise<(csrf: string, proposalRef: string) => Html> {
     const q = ctx.client.query.bind(ctx.client) as PageCtx["client"]["query"];
-    const writer = (await q<{ username: string }>("select u.username from users u join persons p on p.id = u.person_id where p.person_handle = $1", [meta.writerHandle])).rows[0]?.username;
+    // The writer's name is read from the writer's own sealed record, never from a column (REQ-PRIN-026, TC-POIS-051). A record that does not open shows the
+    // writer as unknown, and the open raises the alert once; an outage shows unknown and raises none.
+    const opened = await deps.accounts.openRecord(meta.writerHandle as PersonHandle);
+    const writer = opened.kind === "ok" ? opened.record.name : undefined;
     const agent = meta.agentClientId ? (await q<{ status: string }>("select status from agents where client_id = $1", [meta.agentClientId])).rows[0]?.status : undefined;
     const names = await openScopeNames(tools.keys, ctx.client, meta.targetScopeId ? [meta.targetScopeId] : []);
     const sources = (

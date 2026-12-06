@@ -330,7 +330,11 @@ export async function removeFactor(d: EnrolDeps, session: PageSession, input: Re
     // Lock order: the guard row, the sessions, the passkey state row, the notices.
     if (kind === "totp") await resetTotpGuard(tx, handle);
     if (needsPassword) {
-      await tx.query("update users set password_hash = $2 where person_id = (select id from persons where person_handle = $1)", [handle, input.newPasswordHash]);
+      // The new hash is part of the sealed record this transaction rewrites (REQ-CRYPT-111 item 1): the record's hash, its length flag (the route checks 15
+      // code points before it hashes) and its epoch move together, so a sign-in that verified the old password is refused at its recheck.
+      record.passwordHash = input.newPasswordHash as string;
+      record.passwordLong = true;
+      record.passwordEpoch += 1;
       // A sign-in attempt that a password made correct before this change ends with it: its code page no longer belongs to the account's password.
       await tx.query("update signin_attempts set used_at = $2 where person_handle = $1 and used_at is null", [handle, now]);
     }

@@ -29,7 +29,7 @@ describe("sign-in page and sessions", () => {
     await wipeAccounts(db);
     clock = new OffsetClock();
     sessions = createSessions(db.pool, clock);
-    const directory = new BuiltinDirectory(db.pool);
+    const directory = (await keyedOrg(db)).directory();
     app = buildApp({ cfg: db.cfg, pool: db.pool, directory, sessions });
     await createSignInAccount(db, { name: "ana", password: PASSWORD, isAdmin: true });
   });
@@ -64,7 +64,7 @@ describe("sign-in page and sessions", () => {
   it("shows no notice on a normal build, and the notice it is given on the page and again after a failed sign-in (test build, REQ-SEC-068 item 2)", async () => {
     expect((await app.inject({ method: "GET", url: "/signin" })).body).not.toContain("Test build");
     const notice = "Test build: not for production. It has test-only routes.";
-    const testApp = buildApp({ cfg: db.cfg, pool: db.pool, directory: new BuiltinDirectory(db.pool), sessions, notice });
+    const testApp = buildApp({ cfg: db.cfg, pool: db.pool, directory: (await keyedOrg(db)).directory(), sessions, notice });
     try {
       const res = await testApp.inject({ method: "GET", url: "/signin" });
       expect(res.body).toContain(`role="note">${notice}</p>`);

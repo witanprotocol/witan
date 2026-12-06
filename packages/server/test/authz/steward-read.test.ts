@@ -32,7 +32,7 @@ describe("a steward reads a ready pending version", () => {
     const mk = async (name: string, group: string): Promise<string> => {
       const h = await createTestAccount({ pool, ring: e.ring, keys: e.k.keys, clock: e.k.clock }, { name });
       const id = (await pool.query<{ id: string }>("select id from persons where person_handle = $1", [h])).rows[0]?.id;
-      await pool.query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.name = $2", [id, group]);
+      await pool.query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.id = md5($2)::uuid", [id, group]);
       return h;
     };
     erin = await mk("erin", "G-fin");
@@ -52,7 +52,7 @@ describe("a steward reads a ready pending version", () => {
     await e.k.db.pool.query("delete from declassifications");
     await e.k.db.pool.query("insert into scope_stewards (scope_id, person_id) values ($1, $2), ($3, $4)", [e.w.scopes.fin, await pid(e.w.carol), e.w.scopes.other, await pid(hana)]);
     // Back to a known state: carol is a member of Finance (one test removes her).
-    await e.k.db.pool.query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.name = 'G-fin' on conflict do nothing", [await pid(e.w.carol)]);
+    await e.k.db.pool.query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.id = md5('G-fin')::uuid on conflict do nothing", [await pid(e.w.carol)]);
   });
 
   const pool = () => e.k.db.pool;

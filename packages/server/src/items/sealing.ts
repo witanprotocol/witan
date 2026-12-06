@@ -52,6 +52,42 @@ export async function openScopeNames(keys: KeyService, db: Db, scopeIds: readonl
   return out;
 }
 
+// ---- Built-in group names (BP-33 Task 8; REQ-CRYPT-124) ------------------------------------------------------------------------------------
+
+const groupKeyId = (orgKeyVersion: number): string => `scope-meta_${orgKeyVersion}`;
+const groupAad = (orgId: string, groupId: string, orgKeyVersion: number): Buffer =>
+  aad("directory_group", { org_id: orgId, group_id: groupId, field: "name", org_key_version: orgKeyVersion });
+
+/** A group name sealed as `directory_group/1` under the scope metadata key; the group ID is in the AAD, so the value opens only in its own row. */
+export function sealGroupName(keys: KeyService, groupId: string, name: string): Buffer {
+  const v = keys.orgKeyVersion;
+  return seal(keys.scopeMetadataKey(v), groupKeyId(v), Buffer.from(name, "utf8"), groupAad(keys.currentOrgId, groupId, v));
+}
+
+/**
+ * Opens the names of the given groups. A name that does not open (moved from another row, a scope's name, tampered) is `undefined` for that ID and one
+ * alert is raised for the call (REQ-AUTHZ-043); membership, mappings and access never go through here (REQ-PRIN-007), so a bad name changes no decision.
+ */
+export async function openGroupNames(keys: KeyService, db: Db, groupIds: readonly string[] | "all", report?: (reason: IntegrityReason) => Promise<void>): Promise<Map<string, string | undefined>> {
+  const out = new Map<string, string | undefined>();
+  const { rows } = await db.query<{ id: string; sealed_name: Buffer }>(
+    groupIds === "all" ? "select id, sealed_name from groups" : "select id, sealed_name from groups where id = any($1::uuid[])",
+    groupIds === "all" ? [] : [[...groupIds]],
+  );
+  let failed = false;
+  for (const r of rows) {
+    try {
+      const v = Number(/^scope-meta_(\d+)$/.exec(sealedKeyIdOf(r.sealed_name))?.[1]);
+      out.set(r.id, open(keys.scopeMetadataKey(v), r.sealed_name, groupAad(keys.currentOrgId, r.id, v), groupKeyId(v)).toString("utf8"));
+    } catch {
+      out.set(r.id, undefined);
+      failed = true;
+    }
+  }
+  if (failed && report) await report("auth_failed").catch(() => undefined);
+  return out;
+}
+
 // ---- Item versions (Task 5; REQ-CRYPT-020 to 025, 058, 122, 125) ----------------------------------------------------------------------------
 
 export interface ExternalCitation {
@@ -155,7 +191,7 @@ export async function sealVersion(keys: KeyService, ring: KeyringStore, a: SealI
 }
 
 /** Why a permitted version could not be opened. Content-free by construction: a code and nothing else. */
-export type IntegrityReason = CryptoFailure | "bad_person_record" | "below_floor" | "missing_record" | "missing_data_key" | "missing_person_key" | "unknown_layout" | "row_mismatch" | "bad_body" | "bad_state";
+export type IntegrityReason = CryptoFailure | "bad_person_record" | "below_floor" | "missing_record" | "name_mismatch" | "missing_data_key" | "missing_person_key" | "unknown_layout" | "row_mismatch" | "bad_body" | "bad_state";
 
 export class IntegrityFailure extends Error {
   constructor(readonly reason: IntegrityReason) {

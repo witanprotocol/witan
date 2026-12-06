@@ -85,7 +85,7 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     k = await startKeyed();
     h = await startAuditForTest(k);
     w = await makeWorld(k.db.pool);
-    finGroup = (await k.db.pool.query<{ id: string }>("select id from groups where name = 'G-fin'")).rows[0]!.id;
+    finGroup = (await k.db.pool.query<{ id: string }>("select id from groups where id = md5('G-fin')::uuid")).rows[0]!.id;
     alicePriv = w.scopes.priv.alice;
     bobPriv = w.scopes.priv.bob;
     deps = { pool: k.db.app, directory: w.directory, keys: k.keys, clock: k.clock };
@@ -268,9 +268,9 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     const first = await auditEntriesFor(deps, viewer, { limit: 1 });
     expect(first.entries).toHaveLength(1);
     expect(first.next).toBeDefined();
-    await k.db.pool.query("update users set is_admin = false where username = 'hal'");
+    await k.db.pool.query("update users set is_admin = false where person_id = (select id from persons where person_handle = $1)", [hal]);
     expect(await auditEntriesFor(deps, viewer, { limit: 1, cursor: first.next! })).toEqual({ entries: [] });
-    await k.db.pool.query("update users set is_admin = true, status = 'disabled' where username = 'hal'");
+    await k.db.pool.query("update users set is_admin = true, status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [hal]);
     expect(await auditEntriesFor(deps, viewer, { limit: 1 })).toEqual({ entries: [] });
   });
 

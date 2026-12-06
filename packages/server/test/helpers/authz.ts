@@ -7,7 +7,7 @@ import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.j
 import { ensureOrgId } from "../../src/directory/org.js";
 import { ensureOrgScope, ensurePrivateScope } from "../../src/items/store.js";
 import { ID_PREFIXES, mintId } from "../../src/ids.js";
-import { insertBareUser } from "./accounts.js";
+import { createTestAccount, insertBareUser, insertGroup, type AccountWorld } from "./accounts.js";
 
 export interface World {
   orgId: string;
@@ -20,19 +20,21 @@ export interface World {
   scopes: { org: string; fin: string; other: string; priv: Record<"alice" | "bob" | "carol" | "dan", string> };
 }
 
-async function person(pool: Pool, username: string, groups: string[], status = "active"): Promise<string> {
-  const handle = newPersonHandle();
-  void username;
-  const id = await insertBareUser(pool, handle, { status });
+async function person(pool: Pool, username: string, groups: string[], status = "active", real?: AccountWorld): Promise<string> {
+  // With keys the person is a real account (sealed record, lookup entry, floor); without, a bare user for the tests that only decide access.
+  const handle = real ? await createTestAccount(real, { name: username, status: status as "active" | "disabled" }) : newPersonHandle();
+  const id = real
+    ? ((await pool.query<{ id: string }>("select id from persons where person_handle = $1", [handle])).rows[0]?.id as string)
+    : await insertBareUser(pool, handle, { status });
   for (const g of groups) await pool.query("insert into group_members (group_id, person_id) values ($1, $2)", [g, id]);
   return handle;
 }
 
-export async function makeWorld(pool: Pool): Promise<World> {
+export async function makeWorld(pool: Pool, real?: AccountWorld): Promise<World> {
   const orgId = await ensureOrgId(pool);
   const org = await ensureOrgScope(pool, orgId);
-  const fin = (await pool.query<{ id: string }>("insert into groups (name) values ('G-fin') returning id")).rows[0]?.id ?? "";
-  const hr = (await pool.query<{ id: string }>("insert into groups (name) values ('G-hr') returning id")).rows[0]?.id ?? "";
+  const fin = await insertGroup(pool, "G-fin");
+  const hr = await insertGroup(pool, "G-hr");
   const mkGroupScope = async (groupId: string): Promise<string> => {
     const id = mintId(ID_PREFIXES.scope);
     await pool.query("insert into scopes (id, org_id, kind) values ($1, $2, 'group')", [id, orgId]);
@@ -41,10 +43,10 @@ export async function makeWorld(pool: Pool): Promise<World> {
   };
   const finScope = await mkGroupScope(fin);
   const otherScope = await mkGroupScope(hr);
-  const alice = await person(pool, "alice", [fin]);
-  const bob = await person(pool, "bob", []);
-  const carol = await person(pool, "carol", [fin]);
-  const dan = await person(pool, "dan", [fin], "disabled");
+  const alice = await person(pool, "alice", [fin], "active", real);
+  const bob = await person(pool, "bob", [], "active", real);
+  const carol = await person(pool, "carol", [fin], "active", real);
+  const dan = await person(pool, "dan", [fin], "disabled", real);
   const priv = {
     alice: await ensurePrivateScope(pool, orgId, alice),
     bob: await ensurePrivateScope(pool, orgId, bob),

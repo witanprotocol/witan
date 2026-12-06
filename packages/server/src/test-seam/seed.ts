@@ -67,7 +67,7 @@ export function registerSeeding(app: FastifyInstance, d: SeedDeps): void {
       }
       const ids: string[] = [];
       for (const g of groups as string[]) {
-        const id = await groupId(pool, g);
+        const id = await groupId({ pool, keys }, g);
         if (!id) return reply.code(400).send(bad);
         ids.push(id);
       }
@@ -92,7 +92,7 @@ export function registerSeeding(app: FastifyInstance, d: SeedDeps): void {
 
   app.delete("/__test/scopes/:id/groups/:group", async (req, reply) => {
     const { id, group } = req.params as { id: string; group: string };
-    const gid = await groupId(pool, group);
+    const gid = await groupId({ pool, keys }, group);
     const done = gid ? await pool.query("delete" + " from scope_groups where scope_id = $1 and group_id = $2", [id, gid]) : null;
     return done?.rowCount === 1 ? reply.code(204).send() : reply.code(404).send(missing);
   });

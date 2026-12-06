@@ -13,6 +13,8 @@ import { createKeyringOwner } from "../keyring/store.js";
 import { operationalLog } from "../log.js";
 import { installShutdown } from "../shutdown.js";
 import { disableRuntimeTelemetry } from "../search/local-embedder.js";
+import { AccountRecordStore } from "../accounts/store.js";
+import { makeIntegrityReporter } from "../items/integrity.js";
 import { BuiltinDirectory } from "../directory/builtin.js";
 import { withErasureBlock } from "../directory/erasure-block.js";
 import { AuditSeamControl, auditHooks } from "./audit-seam.js";
@@ -88,7 +90,7 @@ async function main(): Promise<void> {
   registerTestSeam(app, {
     pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, sweep,
     limits: { throttle, productionThrottle: production },
-    audit: { audit, control, appPool, ring, gate, directory: withErasureBlock(new BuiltinDirectory(appPool), appPool) },
+    audit: { audit, control, appPool, ring, gate, directory: withErasureBlock(new BuiltinDirectory(appPool, { keys, ring, accounts: new AccountRecordStore({ pool: appPool, keys, ring, clock, report: makeIntegrityReporter({ pool: appPool, ring, clock }) }) }), appPool) },
     ...(hookToken ? { hookToken } : {}),
   });
   await app.listen({ port: cfg.port, host: "0.0.0.0" });

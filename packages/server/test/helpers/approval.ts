@@ -50,7 +50,7 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
   const mk = async (name: string, group: string): Promise<string> => {
     const h = await createTestAccount({ pool, ring: e.ring, keys: e.k.keys, clock: e.k.clock }, { name });
     const id = (await pool.query<{ id: string }>("select id from persons where person_handle = $1", [h])).rows[0]?.id;
-    await pool.query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.name = $2", [id, group]);
+    await pool.query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.id = md5($2)::uuid", [id, group]);
     return h;
   };
   const erin = await mk("erin", "G-fin");

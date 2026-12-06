@@ -223,6 +223,25 @@ export class Guard {
   }
 
   /**
+   * Counts one failure on the typed name's own counter (the `guardMac` row), and nothing else: no `source_guard` increment, no reservation, no disable.
+   * Used when a lookup entry led to a record whose name is not the typed one (decision 2): the pointed-at account already took the reservation, and the
+   * typed name's row takes this one, so the name is throttled as an unknown name is. Never throws past the caller's answer: a failure is logged and ignored.
+   */
+  async countNameFailure(name: string): Promise<void> {
+    const key = this.d.keys.guardMac(keyForm(name));
+    const now = this.d.clock.now();
+    await this.tx(async (c) => {
+      await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'unknown', $2) on conflict do nothing", [key, now]);
+      const row = (await c.query<{ pw_failures: number; window_started: Date; pw_longest_wait: boolean }>("select pw_failures, window_started, pw_longest_wait from account_guard where subject = $1 for update", [key])).rows[0];
+      if (!row) return;
+      const expired = row.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 <= now.getTime();
+      const n = (expired ? 0 : row.pw_failures) + 1;
+      const wait = waitAfter(n, this.d.throttle.waitsSeconds, row.pw_longest_wait);
+      await c.query("update account_guard set pw_failures = $2, pw_wait_until = $3, updated_at = $4, window_started = case when $5 then $4 else window_started end where subject = $1", [key, n, new Date(now.getTime() + wait * 1000), now, expired]);
+    });
+  }
+
+  /**
    * A correct password: resets only the password columns of this reservation's own count and clears its cap reservation, if it holds one (it never
    * touches a `factor_*` or `totp_*` column, never deletes the row and never sets or clears `pw_disabled`), and gives back this attempt's count at its source.
    */

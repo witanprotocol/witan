@@ -159,8 +159,11 @@ ${recovery ? html`<form method="post" action="/recover/end"><input type="hidden"
 
   // ---- TOTP ------------------------------------------------------------------------------------------------------------------------------------
 
-  const accountName = async (session: PageSession): Promise<string | null> =>
-    (await deps.pool.query<{ username: string }>("select u.username from users u join persons p on p.id = u.person_id where p.person_handle = $1", [session.handle])).rows[0]?.username ?? null;
+  /** The holder's own name for the authenticator label, from their own sealed record (REQ-CRYPT-111 item 2); null when it does not open. */
+  const accountName = async (session: PageSession): Promise<string | null> => {
+    const opened = await deps.accounts.openRecord(session.handle);
+    return opened.kind === "ok" ? opened.record.name : null;
+  };
 
   const codeForm = (csrf: string): Html => html`<form method="post" action="${base}/totp/confirm" autocomplete="off">
 <input type="hidden" name="csrf" value="${csrf}">

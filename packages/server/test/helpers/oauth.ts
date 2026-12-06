@@ -42,7 +42,7 @@ export async function setupOAuth(
   await ensureOrgId(db.pool, org.keys.currentOrgId);
   const clock = new OffsetClock();
   const sessions = createSessions(db.pool, clock);
-  const directory = directoryOverride ? directoryOverride(new BuiltinDirectory(db.pool)) : new BuiltinDirectory(db.pool);
+  const directory = directoryOverride ? directoryOverride(org.directory()) : org.directory();
   const signer = await memorySigner();
   const tokens = createTokenService({ cfg: db.cfg, pool: db.pool, clock, signer });
   const app = buildApp({ cfg: db.cfg, pool: db.pool, directory, sessions, clock, tokens, ...(cimd ? { cimd } : {}) });

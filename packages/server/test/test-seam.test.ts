@@ -64,7 +64,7 @@ describe("test seam", () => {
     const post = () => app.inject({ method: "POST", url: "/__test/seed-directory", payload: body });
     expect((await post()).statusCode).toBe(204);
     expect((await post()).statusCode).toBe(204);
-    const dir = new BuiltinDirectory(db.pool);
+    const dir = org.directory();
     const alice = await dir.authenticate("alice", "alice-test-password");
     expect(alice).not.toBeNull();
     expect(await dir.authenticate("alice", "wrong-password-here")).toBeNull();
@@ -76,6 +76,17 @@ describe("test seam", () => {
     expect((await db.pool.query("select count(*)::int as n from scopes where kind = 'org'")).rows[0].n).toBe(1);
     const c = await db.pool.query("select redirect_uris from oauth_clients where client_id = 'conformance-client'");
     expect(c.rows[0].redirect_uris).toEqual(["http://localhost:8080/cb"]);
+  });
+
+  it("seed-directory seals the group names, and refuses a second group whose name has the same key form (REQ-CRYPT-124, REQ-PRIN-027)", async () => {
+    const { app } = build("test");
+    const res = await app.inject({ method: "POST", url: "/__test/seed-directory", payload: { ...body, groups: [{ name: "Sales" }, { name: "sales" }] } });
+    expect(res.statusCode).toBe(400);
+    const ok = await app.inject({ method: "POST", url: "/__test/seed-directory", payload: { ...body, groups: [{ name: "Sales" }, { name: "G-fin" }], users: [] } });
+    expect(ok.statusCode).toBe(204);
+    const dump = (await db.pool.query<{ t: string }>("select x::text as t from groups x")).rows.map((r) => r.t).join("\n");
+    expect(dump).not.toMatch(/Sales|G-fin/);
+    expect((await db.pool.query("select count(*)::int as n from groups")).rows[0].n).toBe(2);
   });
 
   it("seed-directory refuses a group with a parent until nested groups exist, and changes nothing", async () => {
@@ -164,12 +175,15 @@ describe("test seam", () => {
       await db.pool.query("insert into passkey_state (credential_ref, person_handle) values ('ref-1', $1)", [h]);
       await db.pool.query("insert into signin_attempts (token_hash, person_handle, return_to, password_long_enough, created_at, expires_at) values ('th', $1, '/', true, now(), now() + interval '5 minutes')", [h]);
       await db.pool.query("insert into account_guard (subject, kind) values ($1, 'person')", [h]);
-      await db.pool.query("insert into account_records (person_handle, person_key_version, generation, sealed) values ($1, 1, 1, '\\x00')", [h]);
+      // The account's sealed record exists already (the real creation made it), and so does its lookup entry.
+      expect((await db.pool.query("select 1 from account_records where person_handle = $1", [h])).rowCount).toBe(1);
       expect((await del(app, "/__test/users/alice")).statusCode).toBe(204);
       for (const [table, col] of [["notices", "person_handle"], ["notices", "subject_handle"], ["passkey_state", "person_handle"], ["signin_attempts", "person_handle"], ["account_guard", "subject"], ["account_records", "person_handle"]] as const) {
         expect((await db.pool.query(`select 1 from ${table} where ${col} = $1`, [h])).rowCount, `${table}.${col}`).toBe(0);
       }
       expect((await facts("dave"))?.status).toBe("active");
+      // The lookup entry goes too, so the name can be made again.
+      expect(await handleOf("alice")).toBeUndefined();
     });
 
     it("disables a user", async () => {

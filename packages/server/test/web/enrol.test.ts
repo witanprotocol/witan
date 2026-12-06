@@ -9,6 +9,7 @@ import type { PageSession } from "../../src/auth/sessions.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { Browser, NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { setTestPassword } from "../helpers/accounts.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const FACTORS = "/account/factors";
@@ -461,7 +462,7 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
     it("removing the last factor after a short password needs a new password of at least 15 characters; the old one stops working (Kai PI13)", async () => {
       const name = uniq("sh");
       const h = await w.mkUser(name);
-      await pool().query("update users set password_hash = 'h:short-pw' where person_id = (select id from persons where person_handle = $1)", [h]);
+      await setTestPassword(w.store, h, "short-pw");
       const secret = await w.bindTotp(h);
       const b = w.browser();
       expect((await b.signin(name, "short-pw", { code: w.code(secret) })).statusCode).toBe(303);

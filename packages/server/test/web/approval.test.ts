@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { randomBytes, randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { newPersonHandle } from "../../src/directory/builtin.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import type { Browser } from "../helpers/factors.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
-import { insertBareUser } from "../helpers/accounts.js";
+import { createTestAccount } from "../helpers/accounts.js";
 
 const CSP = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
@@ -26,9 +26,9 @@ describe("the approval page", () => {
     await a.e.reset();
     await pool().query("delete from proposals");
     await pool().query("update read_log_state set resume_at = null");
-    await pool().query("update users set status = 'active' where username in ('alice', 'carol')");
+    await pool().query("update users set status = 'active' where person_id in (select id from persons where person_handle = any ($1))", [[a.e.w.alice, a.e.w.carol]]);
     await pool().query("update agents set status = 'approved' where client_id = 'ag-all'");
-    await pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.name = 'G-fin' and p.person_handle = any ($1) on conflict do nothing", [[a.e.w.alice, a.e.w.carol]]);
+    await pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.id = md5('G-fin')::uuid and p.person_handle = any ($1) on conflict do nothing", [[a.e.w.alice, a.e.w.carol]]);
     await pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2 on conflict do nothing", [a.e.w.scopes.fin, a.e.w.carol]);
     carol = await a.browserFor(a.e.w.carol);
   });
@@ -150,7 +150,7 @@ describe("the approval page", () => {
       const id = await a.proposal();
       const other = await a.browserFor(a.admin);
       await pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2 on conflict do nothing", [a.e.w.scopes.fin, a.admin]);
-      await pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.name = 'G-fin' and p.person_handle = $1 on conflict do nothing", [a.admin]);
+      await pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.id = md5('G-fin')::uuid and p.person_handle = $1 on conflict do nothing", [a.admin]);
       expect((await other.req("GET", `/approvals/${id}`)).statusCode).toBe(200);
       expect((await carol.req("GET", `/approvals/${id}`)).statusCode).toBe(200);
     });
@@ -190,10 +190,10 @@ describe("the approval page", () => {
     it("writes one version.approve record in the same transaction, and no record when the confirm fails", async () => {
       const before = (await a.auditActions()).filter((x) => x === "version.approve").length;
       const id = await a.proposal();
-      await pool().query("update users set status = 'disabled' where username = 'alice'");
+      await pool().query("update users set status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [a.e.w.alice]);
       await confirm(carol, id);
       expect((await a.auditActions()).filter((x) => x === "version.approve").length).toBe(before);
-      await pool().query("update users set status = 'active' where username = 'alice'");
+      await pool().query("update users set status = 'active' where person_id = (select id from persons where person_handle = $1)", [a.e.w.alice]);
       expect((await confirm(carol, id)).statusCode).toBe(303);
       const rows = (await pool().query("select actor, actor_kind, refs from audit_records where action = 'version.approve' order by seq desc limit 1")).rows;
       expect(rows[0]).toMatchObject({ actor: a.e.w.carol, actor_kind: "person" });
@@ -205,9 +205,9 @@ describe("the approval page", () => {
       const sql = (text: string, params: unknown[] = []) => async () => void (await pool().query(text, params));
       const cases: Array<[string, () => Promise<void>, () => Promise<void>]> = [
         ["the steward role removed", sql("delete from scope_stewards where scope_id = $1", [a.e.w.scopes.fin]), sql("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2", [a.e.w.scopes.fin, a.e.w.carol])],
-        ["the steward out of the group", sql("delete from group_members where person_id = (select id from persons where person_handle = $1)", [a.e.w.carol]), sql("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.name = 'G-fin' and p.person_handle = $1", [a.e.w.carol])],
-        ["the writer out of the group", sql("delete from group_members where person_id = (select id from persons where person_handle = $1)", [a.e.w.alice]), sql("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.name = 'G-fin' and p.person_handle = $1", [a.e.w.alice])],
-        ["the writer disabled", sql("update users set status = 'disabled' where username = 'alice'"), sql("update users set status = 'active' where username = 'alice'")],
+        ["the steward out of the group", sql("delete from group_members where person_id = (select id from persons where person_handle = $1)", [a.e.w.carol]), sql("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.id = md5('G-fin')::uuid and p.person_handle = $1", [a.e.w.carol])],
+        ["the writer out of the group", sql("delete from group_members where person_id = (select id from persons where person_handle = $1)", [a.e.w.alice]), sql("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.id = md5('G-fin')::uuid and p.person_handle = $1", [a.e.w.alice])],
+        ["the writer disabled", sql("update users set status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [a.e.w.alice]), sql("update users set status = 'active' where person_id = (select id from persons where person_handle = $1)", [a.e.w.alice])],
         ["the agent blocked", sql("update agents set status = 'blocked' where client_id = 'ag-all'"), sql("update agents set status = 'approved' where client_id = 'ag-all'")],
         ["a requirement opened", sql("insert into declassifications (proposal_version_id, recorded_scope_id) select version_id, $1 from proposals", [a.e.w.scopes.other]), sql("delete from declassifications")],
         ["the proposal withdrawn", sql("update proposals set state = 'withdrawn'"), sql("update proposals set state = 'open'")],
@@ -255,9 +255,9 @@ describe("the approval page", () => {
     it("an account with no second factor cannot confirm, and a recovery session does not reach the page", async () => {
       const id = await a.proposal({ target: a.e.w.scopes.other });
       // A steward of People with no factor bound (made here: the others of this file have theirs).
-      const solo$ = newPersonHandle();
-      const pid = await insertBareUser(pool(), solo$);
-      await pool().query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.name = 'G-hr'", [pid]);
+      const solo$ = await createTestAccount({ pool: pool(), ring: a.e.ring, keys: a.e.k.keys, clock: a.e.k.clock }, { name: "solo" });
+      const pid = (await pool().query<{ id: string }>("select id from persons where person_handle = $1", [solo$])).rows[0]?.id as string;
+      await pool().query("insert into group_members (group_id, person_id) select g.id, $1 from groups g where g.id = md5('G-hr')::uuid", [pid]);
       await pool().query("insert into scope_stewards (scope_id, person_id) values ($1, $2)", [a.e.w.scopes.other, pid]);
       const solo = await a.browserFor(solo$, { factor: false });
       const f = fields((await solo.req("GET", `/approvals/${id}`)).body);
@@ -369,9 +369,60 @@ describe("the approval page", () => {
       expect(await pending(id)).toBe(false);
     });
 
+    it("a relabelled users row changes nothing: the page shows the name in the writer's sealed record (TC-POIS-051)", async () => {
+      const id = await a.proposal();
+      // A database writer adds a plaintext column and fills it with another name: nothing reads it.
+      await pool().query("alter table users add column if not exists username text");
+      try {
+        await pool().query(`update users set username = 'Chief Executive' ${"where person_id = (select id from persons where person_handle = $1)"}`, [a.e.w.alice]);
+        const res = await carol.req("GET", `/approvals/${id}`);
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toContain("alice");
+        expect(res.body).not.toContain("Chief Executive");
+      } finally {
+        await pool().query("alter table users drop column if exists username");
+      }
+    });
+
+    it("a writer whose record is gone shows as unknown, the version is still listed, and one alert is raised", async () => {
+      const id = await a.proposal();
+      const alerts = async () => Number((await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where key_id = 'person-record'")).rows[0]?.n);
+      const saved = (await pool().query("select * from account_records where person_handle = $1", [a.e.w.alice])).rows[0];
+      await pool().query("delete from account_records where person_handle = $1", [a.e.w.alice]);
+      try {
+        const before = await alerts();
+        const res = await carol.req("GET", `/approvals/${id}`);
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toContain("unknown");
+        expect(res.body).toContain("Forecast note");
+        expect((await carol.req("GET", "/approvals")).body).toContain(id);
+        expect((await alerts()) - before).toBe(1);
+      } finally {
+        await pool().query("insert into account_records (person_handle, person_key_version, generation, sealed, updated_at) values ($1, $2, $3, $4, $5)", [saved.person_handle, saved.person_key_version, saved.generation, saved.sealed, saved.updated_at]);
+      }
+    });
+
+    it("an outage of the record store shows the writer as unknown and raises no integrity alert", async () => {
+      const id = await a.proposal();
+      const before = Number((await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where key_id = 'person-record'")).rows[0]?.n);
+      const real = a.store.openRecord.bind(a.store);
+      const open = vi.spyOn(a.store, "openRecord").mockImplementation(async (h, o) => (String(h) === a.e.w.alice ? { kind: "unavailable" } : real(h, o)));
+      try {
+        const res = await carol.req("GET", `/approvals/${id}`);
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toContain("unknown");
+      } finally {
+        open.mockRestore();
+      }
+      const after = Number((await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where key_id = 'person-record'")).rows[0]?.n);
+      expect(after).toBe(before);
+    });
+
     it("the writer's account name appears in no tool result, log line or audit record (REQ-PRIN-026 canary)", async () => {
       const canary = `canary-${randomBytes(6).toString("hex")}`;
-      await pool().query("update users set username = $1 where username = 'alice'", [canary]);
+      // A database writer cannot relabel a column (there is none); the name the page shows is the one in the writer's sealed record.
+      const rename = (name: string) => a.store.changeRecord(a.e.w.alice as PersonHandle, (r) => void (r.name = name));
+      expect((await rename(canary)).kind).toBe("ok");
       try {
         const id = await a.proposal();
         const page = await carol.req("GET", `/approvals/${id}`);
@@ -383,7 +434,7 @@ describe("the approval page", () => {
         const rows = (await pool().query("select * from audit_records")).rows;
         expect(JSON.stringify(rows)).not.toContain(canary);
       } finally {
-        await pool().query("update users set username = 'alice' where username = $1", [canary]);
+        expect((await rename("alice")).kind).toBe("ok");
       }
     });
   });

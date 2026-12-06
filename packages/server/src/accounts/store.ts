@@ -18,6 +18,7 @@
 // raised after every commit. A record below its floor, whether put back from a copy or restored, does not open. The floor is read in the same keyring
 // statement as the person key (F3). A read that does not already hold its row `for update` holds it `for share` in a short transaction and reads the
 // key and the floor before releasing it (Cass I1), so a commit and its floor raise cannot fall between the row read and the floor read.
+import { randomBytes } from "node:crypto";
 import { rollbackAndRelease } from "../db/release.js";
 import type { PersonHandle } from "../directory/types.js";
 import type { Pool, PoolClient } from "pg";
@@ -227,6 +228,32 @@ export class AccountRecordStore {
     } catch (e) {
       if (e instanceof Away) return { kind: "unavailable" };
       throw e;
+    }
+  }
+
+  /** Raises the content-free alert for a record whose name is not the one its lookup entry was found by (sign-in, REQ-CRYPT-111 item 5). Never throws. */
+  async reportNameMismatch(handle: PersonHandle): Promise<void> {
+    await this.alert(handle, "name_mismatch");
+  }
+
+  /**
+   * The reads a sign-in of an unknown name does in place of opening a record: the keyring read of a person key and floor, and the select of a record
+   * row, both for a random handle, in the same short transaction shape as `openRecord` (REQ-SEC-062 item 5: the same storage work for an unknown name as
+   * for a known one). Raises nothing and returns nothing; a failure of either is an outage and is reported as `unavailable`.
+   */
+  async equalWork(): Promise<"ok" | "unavailable"> {
+    const handle = randomBytes(16).toString("hex") as PersonHandle;
+    const tx = await this.d.pool.connect();
+    try {
+      await tx.query("begin");
+      await this.lockedRow(tx, handle, "share");
+      await this.keyAndFloor(handle, 1);
+      return "ok";
+    } catch (e) {
+      if (e instanceof Away) return "unavailable";
+      throw e;
+    } finally {
+      await rollbackAndRelease(tx);
     }
   }
 
