@@ -57,9 +57,9 @@ export function factorAuditCases(w: World): void {
       expect(afterKey.filter((r) => r.action === "recovery_codes.issue"), "a second factor issues no new set").toEqual([]);
       const m2 = await mark();
       const page = await browser.get("/account/factors");
-      const removal = acc.removalForms(page, "passkey")[0];
+      const removal = await acc.removalPage(browser, page, "passkey");
       expect(removal, "the factors page offers the passkey's removal").toBeDefined();
-      const removed = await browser.submitForm(page, removal as NonNullable<typeof removal>);
+      const removed = await browser.submit(removal as NonNullable<typeof removal>, { action: /remove/ });
       expect(removed.status, "the removal is accepted").toBeLessThan(400);
       const remove = only(await since(m2), "factor.remove", handle);
       expect(remove.attrs["kind"]).toBe("passkey");

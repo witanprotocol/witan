@@ -184,9 +184,9 @@ export function crypt033Cases(w: World): void {
         // Both pages are loaded first, then the two actions are posted at the same moment.
         const onePage = await one.get("/account/factors");
         const twoPage = await two.get("/account/factors");
-        const form = acc.removalForms(onePage, "passkey")[0];
-        expect(form, `round ${i + 1}: the factors page offers the passkey's removal (forms: ${JSON.stringify(onePage.forms().map((f) => [f.action, f.text.slice(0, 60)]))}; page: ${onePage.text.replace(/\s+/g, " ").slice(0, 500)})`).toBeDefined();
-        await Promise.all([one.submitForm(onePage, form as NonNullable<typeof form>).catch(() => undefined), two.submit(twoPage, { action: /totp\/start/ }).catch(() => undefined)]);
+        const removal = await acc.removalPage(one, onePage, "passkey");
+        expect(removal, `round ${i + 1}: the factors page offers the passkey's removal (links: ${JSON.stringify(onePage.links().map((l) => [l.href, l.text.slice(0, 60)]))}; page: ${onePage.text.replace(/\s+/g, " ").slice(0, 500)})`).toBeDefined();
+        await Promise.all([one.submit(removal as NonNullable<typeof removal>, { action: /remove/ }).catch(() => undefined), two.submit(twoPage, { action: /totp\/start/ }).catch(() => undefined)]);
         const probe = (await acc.pageSession(user)).browser;
         await acc.stepUpTotp(probe, user);
         expect((await acc.stepUpPasskey(probe, user, { credentialId: removed, ignoreAllowCredentials: true })).refused, `round ${i + 1}: the removed passkey does not step up`).toBe(true);

@@ -6,6 +6,7 @@
 // Kai PI18, Cass PI10). The secret comes from the `otpauth://` URI on the enrolment page, as an authenticator app would
 // read it, and codes are computed against the server clock as the seam sets it (`serverNow`).
 import { NotAllowedError, SoftwareAuthenticator, type AssertionJSON, type Bend, type RegistrationJSON } from "./authenticator.js";
+import type { Link } from "./forms.js";
 import { Browser, CONTRACT, Pg } from "./pages.js";
 import { otpauthUris, parseOtpauth, stepOf, totpAt, STEP_SECONDS, type Otpauth } from "./totp.js";
 
@@ -205,20 +206,17 @@ export class AccountDriver {
   }
 
   /**
-   * The removal forms of the factors page for one kind of factor. The form itself says only "Remove": the kind is named in the row it stands in (between the
-   * previous removal form and this one), so the rows are told apart by their text.
+   * The removal links of the factors page (or of a recovery page) for one kind of factor, or for every kind. Removing is two steps (final review U12): the link
+   * opens a page that says what the removal does, and only the button of that page removes. The link text names the factor ("Remove passkey ...", "Remove authenticator app").
    */
-  removalForms(page: Pg, kind: "passkey" | "totp"): ReturnType<Pg["forms"]> {
-    const forms = page.forms().filter((f) => /remove/.test(f.action));
-    const out: ReturnType<Pg["forms"]> = [];
-    let from = 0;
-    for (const f of forms) {
-      const at = page.html.indexOf(f.action, from);
-      const row = page.html.slice(from, at < 0 ? page.html.length : at).replace(/<[^>]*>/g, " ").slice(-120);
-      if (at >= 0) from = at + 1;
-      if (/passkey/i.test(row) === (kind === "passkey")) out.push(f);
-    }
-    return out;
+  removalLinks(page: Pg, kind?: "passkey" | "totp"): Link[] {
+    return page.links().filter((l) => /\/remove$/.test(l.href) && (kind === undefined || /passkey/i.test(l.text) === (kind === "passkey")));
+  }
+
+  /** The removal page of the first factor of the given kind the page lists (or undefined): the page whose form removes it. */
+  async removalPage(b: Browser, page: Pg, kind?: "passkey" | "totp"): Promise<Pg | undefined> {
+    const link = this.removalLinks(page, kind)[0];
+    return link === undefined ? undefined : b.get(link.href);
   }
 
   /** Whether the browser holds a live recovery session: the recovery page answers 200 on its own URL (the session reaches only /recover). */

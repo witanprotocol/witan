@@ -15,7 +15,7 @@ TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-001 an action and its record 
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-002 independent actions [not built yet: the only audited action locks one shared row before it appends, so it cannot show a missing audit lock; slice 2b Task 17 builds it with factor.bind by carol2 and frank]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-003 the serving credentials cannot change the log TC-AUD-003 update, delete, empty and definition changes are refused and leave the log unchanged; an appended record with a random MAC fails verification
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-003 the serving credentials cannot change the log TC-AUD-003 while the server serves the fixture session, every storage session uses the serving credentials the documentation names
-TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-004 each audited action writes its record and nothing more TC-AUD-004 other actions [not built yet: TC-LEAK-052, TC-AUTH-030, 035, 037, 039, 043 and 044 and their actions are not built (slices 2b, 4 and 5); only the observation window change and the restore are audited here]
+TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-004 each audited action writes its record and nothing more TC-AUD-004 other actions [not built yet: TC-LEAK-052, TC-AUTH-035, 044 and 046 and TC-LEAK-081 are not built (slices 3 to 5); the audited actions of the cases that are built are read where those cases run (factor-audit.ts for the factor actions and the recovery, TC-LEAK-032 for the declassification reject), and the restore and the observation window change are audited here]
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-004 each audited action writes its record and nothing more TC-AUD-004 the export and the stored log hold the action's fields and no canary, identity string, token or account name; no MCP response carries an action_id or MAC
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and the restored chain verifies TC-AUD-005 (a) the restore reports its verification; heads H1 and H2 are found, H3 is explained by the restore; the export shows the restore record; no below_floor
 TC-AUD and TC-CRYPT-013: the audit log (D8) TC-AUD-005 a restore is marked and the restored chain verifies TC-AUD-005 (b) a head H2 with one MAC byte changed: broken, kept_head_missing at H2's seq
@@ -248,7 +248,7 @@ TC-AUTH second-factor account security TC-AUTH-045 notices [not built yet: the n
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (a) per account: N wrong passwords from S1 refuse the correct one from S2 until the wait passes
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (b) per source: M failures from S1 refuse S1 and not S3
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (c) cap: L consecutive wrong passwords disable password sign-in; the operator command re-enables it
-TC-AUTH-030 sign-in throttling TC-AUTH-030 (c), (g) account comparison and audit [not built yet: the comparison of erin's account before and after the re-enable (authenticators, groups, no user created, no session issued), the notice and the audit entry need the account read seam of slice 3 and BP-27's audit interface]
+TC-AUTH-030 sign-in throttling TC-AUTH-030 (c), (g) account comparison and audit [not built yet: the comparison of erin's account before and after the re-enable (authenticators, groups, no user created, no session issued) needs the account read seam of slice 3, and the notice of the re-enable needs the out-of-band channel (slice 3)]
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (d) reset: L-1 failures, a success, L-1 failures, a success
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (e) identical responses: wrong password, unknown name, a correct password during a throttle, a disabled account
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (f) refused attempts do not count
@@ -265,6 +265,14 @@ TC-AUTH-030 sign-in throttling TC-AUTH-030 (m) parallel attempts at the moment a
 TC-AUTH-030 sign-in throttling TC-AUTH-030 admin re-enable [not built yet: the admin's re-enable (dave's page), the (g) admin page warning and the first run of (j) need the admin page (slice 3)]
 TC-AUTH-030 sign-in throttling TC-AUTH-030 email address [not built yet: the email address safeguards (REQ-PRIN-024, 025) are not built]
 TC-AUTH-030 sign-in throttling TC-AUTH-030 passkey re-enable [not built yet: waits for spec follow-up SF5 (TC-AUTH-030 (g) wording) and the out-of-band channel]
+TC-AUTH-043 (h) hold after a recovery TC-AUTH-043 (h1) steward: the new factor does not start the window before r + H, also after a restart; the sign-in after r + H does
+TC-AUTH-043 (h) hold after a recovery TC-AUTH-043 (h2) binding after the recovery session: held before r + H, accepted after
+TC-AUTH-043 (h) hold after a recovery TC-AUTH-043 (h3) [not built yet: dave's rotation of the brain token signing key and the revocation of erin's sessions happen on the admin page (slice 3); the run's steward half is covered by (h1)]
+TC-AUTH-043 (h) hold after a recovery TC-AUTH-043 (h4) ordinary member: a new set of recovery codes is issued at once
+TC-AUTH-043 (h) hold after a recovery TC-AUTH-043 (h5) promotion during the hold: the new factor stays held until r + H
+TC-AUTH-043 (h) hold after a recovery TC-AUTH-043 (h6) [not built yet: setting every class M time value of an account and of its factors through the test seam needs a seam route the server does not have (REQ-SEC-068; the sealed hold times are class M, REQ-CRYPT-111 item 11)]
+TC-AUTH-043 (h) hold after a recovery TC-AUTH-046 [not built yet: the local operator command of REQ-SEC-079 (removing the factors of an admin no other admin can reset) is not built in 2b (BP-30)]
+TC-AUTH-043 (h) hold after a recovery TC-AUTH-047 [not built yet: every run needs the server's declaration of its password requests (REQ-SEC-080 item 1: no route or document the harness can read in 2b) and a 10-character password set through the test seam on an account that already has factors (the seam has no such route); (d1) and (g) need the admin reset or the REQ-SEC-079 command; (c3) and (f) apply to a server with a second way to change a password, which 2b has not]
 TC-CRYPT TC-CRYPT-001 identity strings [not built yet: alice's identity strings in the dumps need the sealed built-in directory (#131, slice 2c)]
 TC-CRYPT TC-CRYPT-001 no plaintext in the item store (item canaries)
 TC-CRYPT TC-CRYPT-002 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
@@ -346,6 +354,9 @@ TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (c) carol and c
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (d) carol confirms in one page session and rejects in another at the same moment
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (e) a reject stopped after its commit, a propose in between, then the reject finishes
 TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (f) a reject whose old wrap removal fails, a sweep pass held after its read, a propose in between
+TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (g1) [not built yet: alice's brain_withdraw is not built in 2b (planning question Q11), and the held read needs a test-mode hold point on the read path between the row read and the wrap lookup, which the server does not declare (REQ-CRYPT-032 item 3)]
+TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (g2) [not built yet: the case needs brain_withdraw (not built in 2b, planning question Q11) and the same test-mode hold point on the read path, which the server does not declare]
+TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (g3) control: with PF's current wrap gone and its row unchanged, alice's brain_get is NX-EQ and raises exactly one integrity alert
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (a) carol's stored authenticator data replaced with frank's
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (b) a credential carol's owner did not bind appears in her record
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (b) passkey sign-in
@@ -421,7 +432,7 @@ TC-LEAK declassification and laundering TC-LEAK-014 citations of hidden items ar
 TC-LEAK declassification and laundering TC-LEAK-030 an org steward does not see a laundered proposal; carol sees a declassification request
 TC-LEAK declassification and laundering TC-LEAK-031 declassification then approval publishes; the target name is shown to a steward outside the target scope
 TC-LEAK declassification and laundering TC-LEAK-032 a rejected declassification returns the version to private, shows nothing to dave, and writes no history event
-TC-LEAK declassification and laundering TC-LEAK-032 history [not built yet: the history feature is off in 2b (planning question Q6), so the history clauses (no reject event, no actor) have nothing to read; the audit-log clause waits for BP-27]
+TC-LEAK declassification and laundering TC-LEAK-032 history [not built yet: the history feature is off in 2b (planning question Q6), so the history clauses (no reject event, no actor) have nothing to read]
 TC-LEAK declassification and laundering TC-LEAK-033 observation spans agents
 TC-LEAK declassification and laundering TC-LEAK-034 compatible sources need no declassification
 TC-LEAK declassification and laundering TC-LEAK-035 observation window: a write after W goes straight to dave, a write within W needs the declassification
@@ -431,12 +442,13 @@ TC-LEAK declassification and laundering TC-LEAK-071 another writer's pending ver
 TC-LEAK declassification and laundering TC-LEAK-071 second run (withdraw) [not built yet: brain_withdraw is not built in 2b (planning question Q11)]
 TC-LEAK declassification and laundering TC-LEAK-074 (steward part) a search returns published versions only; the steward's brain_get still returns the pending one
 TC-LEAK declassification and laundering TC-LEAK-082 (a), (b) reading a version on the approval page is an observed read, and a read log fault shows no content
-TC-LEAK declassification and laundering TC-LEAK-082 (c), (d) [not built yet: the clauses read the audit log (BP-27) and the admin page (slice 3)]
+TC-LEAK declassification and laundering TC-LEAK-082 (c), (d) [not built yet: the clauses need the admin page (slice 3)]
 TC-LEAK declassification and laundering TC-LEAK-083 (a), (b), (d) a declassification with sources in two scopes is offered only to a steward of both
 TC-LEAK declassification and laundering TC-LEAK-083 (c) [not built yet: the clause needs the admin page's count of pending versions in scopes with no steward (slice 3)]
 TC-LEAK declassification and laundering TC-LEAK-083 brain_list_pending calls
 TC-LEAK declassification and laundering TC-LEAK-084 a source steward's declassification read is an observed read, and a rejected source returns the derived version to private
-TC-LEAK declassification and laundering TC-LEAK-084 audit [not built yet: the audit-log clause waits for BP-27's interface]
+TC-LEAK declassification and laundering TC-POIS-012 (c) a steward removed from G-fin cannot confirm a declassification on the form she loaded
+TC-LEAK declassification and laundering TC-POIS-012 (c) a steward removed from G-fin cannot reject a declassification on the form she loaded
 TC-LEAK-080 write pause (D7) TC-LEAK-025 IDs are not guessable (items)
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (a) [not built yet: the documented restore procedure is not built (slice 5)]
 TC-LEAK-080 write pause (D7) TC-LEAK-080 (b) supersede [not built yet: brain_supersede is not built (REQ-TOOL-001, slice 2b); (b) runs the other version-creating calls]
@@ -510,4 +522,5 @@ TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 (client 
 TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 first run: five script payloads in titles, contents and the client name
 TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 free-text labels
 TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 second run: invisible and format code points are shown as markers
+TC-POIS-046 passkey buttons in a real browser TC-POIS-046 passkey buttons: register, sign in and step up each work with a click
 adapter smoke (slice 1) signs alice in and lists the slice 2b tools

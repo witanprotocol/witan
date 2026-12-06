@@ -214,7 +214,8 @@ export function factorCases(w: World): void {
       const { user, browser } = await fresh("tp", false);
       const start = await browser.submit(await browser.get("/account/factors"), { action: START });
       const secret = pendingUri(start).secret;
-      const stepped = await browser.get("/stepup").then((p) => browser.submit(p, { field: "code" }, { code: totpAt(secret, now()) }), () => undefined);
+      // An account without a factor is offered no code field on the step-up page (only the passkey button, final review U): then there is nothing to submit a code into.
+      const stepped = await browser.get("/stepup").then((p) => (p.hasForm({ field: "code" }) ? browser.submit(p, { field: "code" }, { code: totpAt(secret, now()) }) : undefined), () => undefined);
       expect(stepped === undefined || !stepUpAccepted(stepped), "a code from the pending secret does not pass a step-up").toBe(true);
       expect((await acc.signIn(user)).askedForCode, "nor does it make sign-in ask for a code").toBe(false);
       await jump((await a.limits()).pendingTotpSeconds + 60);
@@ -561,17 +562,15 @@ export function factorCases(w: World): void {
       await acc.stepUpTotp(s, "frank");
       const before = acc.holder("frank").authenticator?.credentials().map((c) => c.id) ?? [];
       // A conformant factors page carries no credential ID (TC-AUTH-045): the new passkey's removal form is the one that was not there before it was bound.
-      const key = (f: { action: string }): string => f.action; // the action carries the factor's reference; the fields hold a token that changes with every page load
-      const removals = async (): Promise<Map<string, ReturnType<Pg["forms"]>[number]>> => new Map(acc.removalForms(await s.get("/account/factors"), "passkey").map((f) => [key(f), f]));
-      const known = await removals();
+      const known = new Set(acc.removalLinks(await s.get("/account/factors"), "passkey").map((l) => l.href)); // the link carries the factor's reference
       // The authenticator refuses a registration that lists its own credential as excluded; a second passkey of his is a second credential made without that refusal.
       expect((await acc.enrolPasskey(s, "frank", { ignoreExclude: true })).status, "frank binds a second passkey").toBe(200);
       const added = (acc.holder("frank").authenticator?.credentials().map((c) => c.id) ?? []).find((id) => !before.includes(id));
       expect(added, "the new credential").toBeDefined();
       const page = await s.get("/account/factors");
-      const fresh = acc.removalForms(page, "passkey").filter((f) => !known.has(key(f)));
-      expect(fresh.length, "exactly one removal form is new after the binding").toBe(1);
-      await s.submitForm(page, fresh[0] as NonNullable<(typeof fresh)[0]>);
+      const fresh = acc.removalLinks(page, "passkey").filter((l) => !known.has(l.href));
+      expect(fresh.length, "exactly one removal link is new after the binding").toBe(1);
+      await s.submit(await s.get((fresh[0] as NonNullable<(typeof fresh)[0]>).href), { action: /remove/ });
       // Control: his other passkey still steps up.
       const control = await stale("frank");
       expect((await acc.stepUpPasskey(control, "frank", { credentialId: before[0] as string, ignoreAllowCredentials: true })).refused, "control: frank's remaining passkey steps up").toBe(false);
@@ -588,7 +587,7 @@ export function factorCases(w: World): void {
       const reg = await acc.enrolPasskey(browser, user, { uv: false });
       expect(reg.status >= 400, "refused").toBe(true);
       const page = await browser.get("/account/factors");
-      expect(page.forms().some((f) => /remove/.test(f.action) && /passkey/i.test(f.text)), "the factors page lists no passkey").toBe(false);
+      expect(acc.removalLinks(page, "passkey"), "the factors page lists no passkey").toEqual([]);
       const { options } = await acc.ceremonyOptions(browser, "stepup");
       expect((options.allowCredentials ?? []).length, "the step-up options carry no passkey").toBe(0);
       acc.holder(user).authenticator = undefined;

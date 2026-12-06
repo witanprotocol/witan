@@ -5,7 +5,7 @@
 // verified). The server's hold is 24 hours in this build, so each run moves the seam clock: r is the time of the recovery. Each run is fresh (its own account).
 // Declared not built below: (h3) and (h6) and TC-AUTH-046 and 047 with the reasons given there.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { Browser } from "../pages.js";
+import type { Browser, Pg } from "../pages.js";
 import { confirmAttempt, expectConfirmSucceeds, registerSteward, stepUpAccepted, uniq } from "./approval-support.js";
 import { fixtureSanity } from "./leak.js";
 import { notBuilt } from "./support.js";
@@ -25,13 +25,14 @@ export function holdCases(w: World): void {
     await a.setClock(new Date(at));
     w.forget();
   };
-  /** A fresh account with a bound TOTP factor and its recovery codes; a steward of S-fin when asked (carol's role, the one the hold matters for). */
+  /** A fresh account with a bound TOTP factor and its recovery codes; a steward of S-sales when asked (the role the hold matters for). */
   const actor = async (prefix: string, o: { steward: boolean }): Promise<string> => {
     const user = uniq(prefix);
-    await a.addUser({ username: user, password: pwOf(user), groups: ["G-fin"] });
+    // A steward of S-sales, not S-fin: the queue lists the oldest 100 pending versions of a scope, and the cases before these leave S-fin with more than that.
+    await a.addUser({ username: user, password: pwOf(user), groups: [o.steward ? "G-sales" : "G-fin"] });
     if (o.steward) {
-      await a.addSteward(w.scope("S-fin"), user).catch(onlyExists);
-      registerSteward(user, "S-fin", "alice");
+      await a.addSteward(w.scope("S-sales"), user).catch(onlyExists);
+      registerSteward(user, "S-sales", "bob");
     }
     await acc.enrolTotp((await acc.pageSession(user)).browser, user);
     await acc.settle(user);
@@ -97,7 +98,7 @@ export function holdCases(w: World): void {
       const rec = await acc.signIn(user, { factor: "recovery" });
       expect(await acc.recoveryLive(rec.browser), "a recovery session starts").toBe(true);
       const r = a.serverNow().getTime();
-      const removed = await rec.browser.submit(await rec.browser.get("/recover"), { action: /remove/ });
+      const removed = await rec.browser.submit((await acc.removalPage(rec.browser, await rec.browser.get("/recover"))) as Pg, { action: /remove/ });
       expect(removed.status, "the TOTP factor is removed in the recovery session, no new one bound").toBeLessThan(400);
       // The recovery session ends (a new browser signs in with the password alone), the factor is bound within 10 minutes and used.
       const b = (await acc.pageSession(user)).browser;

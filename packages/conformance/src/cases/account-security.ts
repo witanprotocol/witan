@@ -162,7 +162,7 @@ export function accountSecurityCases(w: World): void {
       const mcpCall = (): ReturnType<typeof w.callWith> => w.callWith(mcpToken, "brain_search", { query: "budget" });
       expect((await mcpCall()).http, "control: the MCP session works").toBe(200);
       await acc.stepUpTotp(browser, user);
-      const removal = (await factorsPage(browser)).form({ action: /remove/ });
+      const removal = (await acc.removalPage(browser, await factorsPage(browser)) as Pg).form({ action: /remove/ });
       const target = new URL(removal.action, a.baseUrl).pathname;
       const body = new URLSearchParams(removal.fields.filter(([n]) => !CSRF.test(n))).toString();
       const noSession = await a.request(target, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body });
@@ -170,7 +170,7 @@ export function accountSecurityCases(w: World): void {
       const bearer = await a.request(target, { method: "POST", headers: { authorization: `Bearer ${mcpToken}`, "content-type": "application/x-www-form-urlencoded" }, body });
       expect(bearer.status, "the holder's access token alone: refused").toBeGreaterThanOrEqual(300);
       expect((await acc.signIn(user, { factor: "none" })).askedForCode, "neither removed the factor").toBe(true);
-      const removed = await browser.submit(await factorsPage(browser), { action: /remove/ });
+      const removed = await browser.submit((await acc.removalPage(browser, await factorsPage(browser))) as Pg, { action: /remove/ });
       expect(removed.status).toBeLessThan(400);
       expect(await acc.signedIn(other), "the second page session is denied at its next request").toBe(false);
       expect(await acc.signedIn(browser), "the first page session goes on").toBe(true);
@@ -369,7 +369,7 @@ export function accountSecurityCases(w: World): void {
       expect((await a.codeIssued(r.browser.jar.header(), w.client("claude"))).issued, "the OAuth flow is refused").toBe(false);
       expect(r.browser.jar.entries().map(([n]) => n).filter((n) => /device|remember|refresh/i.test(n)), "no device or refresh token is issued").toEqual([]);
       // The factor is removed and a new one bound, neither with a step-up.
-      const removed = await r.browser.submit(await r.browser.get("/recover"), { action: /remove/ });
+      const removed = await r.browser.submit((await acc.removalPage(r.browser, await r.browser.get("/recover"))) as Pg, { action: /remove/ });
       expect(removed.status, "the TOTP factor is removed without a step-up").toBeLessThan(400);
       await acc.enrolTotp(r.browser, user, { base: "/recover" });
       expect(acc.holder(user).recoveryCodes, "a new set of 10 codes was shown (with the recovery sign-in, or with the binding)").toHaveLength(10);
@@ -466,14 +466,15 @@ export function accountSecurityCases(w: World): void {
       // A password is changed only in a session started with a second factor: sign in again, with the code.
       const s = (await acc.pageSession(user, {})).browser;
       await acc.stepUpTotp(s, user);
-      const page = await factorsPage(s);
+      const page = (await acc.removalPage(s, await factorsPage(s))) as Pg;
+      expect(page, "the factors page offers the removal").toBeDefined();
       const form = page.forms().find((f) => /remove/.test(f.action));
-      expect(form, "the factors page offers the removal").toBeDefined();
+      expect(form, "the removal page has its button").toBeDefined();
       const field = form?.fields.find(([n]) => /password/i.test(n))?.[0] ?? "new_password";
       const short = await s.submitForm(page, form as NonNullable<typeof form>, { [field]: "fourteen-chars" });
       expect((await acc.signIn(user, { password: "short-pw-10", factor: "none" })).askedForCode, `14 code points are refused (status ${short.status}) and the factor stays`).toBe(true);
       // The first answer replaced the anti-CSRF token: the form is read again before the second post.
-      const again = await factorsPage(s);
+      const again = (await acc.removalPage(s, await factorsPage(s))) as Pg;
       const form2 = again.forms().find((f) => /remove/.test(f.action));
       expect(form2, "the removal is still offered after the refusal (the factor stays)").toBeDefined();
       const long = await s.submitForm(again, form2 as NonNullable<typeof form2>, { [field]: "fifteen-chars-ok" });

@@ -8,7 +8,7 @@
 import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser } from "../pages.js";
 import { propose, queueLists, rejectOnPage, stateOf, stepUpAccepted, versionPage, type Proposed } from "./approval-support.js";
-import { fixtureSanity, getItem, randomId } from "./leak.js";
+import { fixtureSanity, getItem, itemIdOf, randomId } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { expectNxEq, type World } from "./world.js";
 
@@ -159,9 +159,9 @@ export function crypt2bCases(w: World): void {
       // alice's own stands in for the fixture's PF so that the fixture stays readable for the cases after this one.
       const made = await w.call("alice", "claude", "brain_remember", { title: `G3 ${Date.now()}`, content: "Control for the snapshot race." });
       expect(made.isError, made.text).toBe(false);
-      const itemId = (made.structured as { item: { id: string } }).item.id;
+      const itemId = itemIdOf(made);
       expect((await getItem(w, "alice", "claude", itemId)).isError, "control: alice reads it before the wrap is taken away").toBe(false);
-      const dek = (await a.sql("item", `select dek_id from item_versions where item_id = '${itemId}' order by created_at desc limit 1`)).trim();
+      const dek = (await a.sql("item", `select dek_id from item_versions where id = '${String((await a.inspect(itemId)).fields["version_id"] ?? itemId)}'`)).trim();
       expect(dek, "the version has a data key").not.toBe("");
       const alerts = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
       const gone = await a.sql("keyring", `with d as (delete from item_data_keys where dek_id = '${dek}' returning 1) select count(*) from d`);
