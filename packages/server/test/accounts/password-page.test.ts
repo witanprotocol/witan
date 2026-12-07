@@ -56,7 +56,7 @@ describe("changing your own password (REQ-SEC-081)", () => {
     expect((await b.req("GET", PAGE)).statusCode).toBe(200);
     return b;
   }
-  const change = (b: Browser, current: string, next: string, extra: Record<string, string> = {}) => b.req("POST", PAGE, { current_password: current, new_password: next, ...extra });
+  const change = (b: Browser, current: string, next: string, extra: Record<string, string> = {}) => b.req("POST", PAGE, { current_password: current, new_password: next, new_password_again: next, ...extra });
 
   it("the change seals the new hash, flag and epoch, ends every other session, writes one record without a secret, tells the holder, and keeps this session (TC-AUTH-048 a)", async () => {
     const a = await account();
@@ -175,7 +175,7 @@ describe("changing your own password (REQ-SEC-081)", () => {
       const noSession = w.browser();
       await noSession.req("GET", "/signin");
       expect((await change(noSession, a.password, NEW)).statusCode).toBe(403);
-      const form = (extra: Record<string, string>) => new URLSearchParams({ ...extra, current_password: a.password, new_password: NEW }).toString();
+      const form = (extra: Record<string, string>) => new URLSearchParams({ ...extra, current_password: a.password, new_password: NEW, new_password_again: NEW }).toString();
       const post = (headers: Record<string, string>, payload: string) => w.app.inject({ method: "POST", url: PAGE, headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, payload });
       expect((await post({ cookie: b.cookieHeader() }, form({}))).statusCode).toBe(403);
       expect((await post({ cookie: b.cookieHeader() }, form({ csrf: "x".repeat(40) }))).statusCode).toBe(403);
@@ -274,12 +274,12 @@ describe("changing your own password (REQ-SEC-081)", () => {
       const b = w.browser();
       b.jar.set("__Host-witan_session", s.cookie);
       await b.req("GET", "/account/factors");
-      const refused = await b.req("POST", "/account/factors/totp/remove", { new_password: ORG });
+      const refused = await b.req("POST", "/account/factors/totp/remove", { current_password: "short pw", new_password: ORG, new_password_again: ORG });
       expect(refused.statusCode).toBe(400);
       expect(refused.body).toContain("too common");
       expect((await rec(a.h)).totp).not.toBeNull();
       expect((await rec(a.h)).passwordHash).toBe("h:short pw");
-      expect((await b.req("POST", "/account/factors/totp/remove", { new_password: NEW })).statusCode).toBe(303);
+      expect((await b.req("POST", "/account/factors/totp/remove", { current_password: "short pw", new_password: NEW, new_password_again: NEW })).statusCode).toBe(303);
       expect((await rec(a.h)).passwordHash).toBe(`h:${NEW}`);
     });
   });

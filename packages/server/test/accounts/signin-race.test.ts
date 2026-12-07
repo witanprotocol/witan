@@ -68,7 +68,7 @@ describe("a sign-in racing a password change (REQ-SEC-081, TC-AUTH-048 n)", () =
     const reached = new Promise<void>((r) => (gate.reached = r));
     const sign = racer.signin(a.name, PASSWORD, { code: w.code(a.secret) });
     await reached;
-    const change = holder.req("POST", "/account/password", { current_password: PASSWORD, new_password: NEW });
+    const change = holder.req("POST", "/account/password", { current_password: PASSWORD, new_password: NEW, new_password_again: NEW });
     const queued = await changeIsWaiting();
     release();
     expect(queued, "the change is queued behind the sign-in's locks").toBe(true);
@@ -95,7 +95,7 @@ describe("a sign-in racing a password change (REQ-SEC-081, TC-AUTH-048 n)", () =
         await sleep((i * 7) % 40);
         return (await b.signin(a.name, PASSWORD, { code: w.code(a.secret, t.mix[i % 3] as number) })).statusCode;
       };
-      const [, changed] = await Promise.all([Promise.all(racers.map(attempt)), (async () => (await sleep(60), holder.req("POST", "/account/password", { current_password: PASSWORD, new_password: NEW })))()]);
+      const [, changed] = await Promise.all([Promise.all(racers.map(attempt)), (async () => (await sleep(60), holder.req("POST", "/account/password", { current_password: PASSWORD, new_password: NEW, new_password_again: NEW })))()]);
       expect(changed.statusCode, `round ${round}: the change is applied`).toBe(303);
       expect(await passwordChanges(a.h), `round ${round}: one change record`).toBe(1);
       for (const [i, b] of racers.entries()) expect(await works(b), `round ${round}, sign-in ${i}: its session, if any, is refused after the commit`).toBe(false);
@@ -123,7 +123,7 @@ describe("a sign-in racing a password change (REQ-SEC-081, TC-AUTH-048 n)", () =
     // No code in the form: the sign-in verifies the password, and would then create the attempt.
     const sign = racer.signin(a.name, PASSWORD);
     await reached;
-    const changed = await holder.req("POST", "/account/password", { current_password: PASSWORD, new_password: NEW });
+    const changed = await holder.req("POST", "/account/password", { current_password: PASSWORD, new_password: NEW, new_password_again: NEW });
     expect(changed.statusCode, "the change commits while the sign-in waits").toBe(303);
     release();
     const out = await sign;
@@ -145,7 +145,7 @@ describe("a sign-in racing a password change (REQ-SEC-081, TC-AUTH-048 n)", () =
       "insert into signin_attempts (token_hash, person_handle, return_to, password_epoch, created_at, expires_at) values ($1, $2, '/', $3, now(), now() + interval '5 minutes')",
       [createHash("sha256").update(token).digest("hex"), a.h, before.record.passwordEpoch],
     );
-    expect((await holder.req("POST", "/account/password", { current_password: PASSWORD, new_password: NEW })).statusCode).toBe(303);
+    expect((await holder.req("POST", "/account/password", { current_password: PASSWORD, new_password: NEW, new_password_again: NEW })).statusCode).toBe(303);
     // The change ends the attempts it can see; put the stale one back, live, to stand for one the change could not see.
     await w.k.db.pool.query("update signin_attempts set used_at = null where person_handle = $1", [a.h]);
     const racer = w.browser();
@@ -182,7 +182,7 @@ describe("a sign-in racing a password change (REQ-SEC-081, TC-AUTH-048 n)", () =
       });
       const sign = racer.signin(a.name, PASSWORD, { code: w.code(a.secret) });
       await reached;
-      const refused = await holder.req("POST", "/account/password", { current_password: PASSWORD, new_password: NEW });
+      const refused = await holder.req("POST", "/account/password", { current_password: PASSWORD, new_password: NEW, new_password_again: NEW });
       release();
       expect((await sign).statusCode).toBe(303);
       expect(refused.statusCode, "the change is refused while the sign-in's attempt stands counted").toBe(401);

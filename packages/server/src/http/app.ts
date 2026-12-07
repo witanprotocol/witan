@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import type { Config } from "../config.js";
 import cookie from "@fastify/cookie";
@@ -22,7 +22,7 @@ import type { Gate } from "../util/gate.js";
 import type { Audit } from "../audit/index.js";
 import { Guard } from "../accounts/guard.js";
 import { Notices } from "../accounts/notices.js";
-import { trustedMatcher } from "../accounts/source.js";
+import { clientAddress, trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { registerAssets } from "../web/assets.js";
 import { failurePage, notFoundPage } from "../web/layout.js";
@@ -34,6 +34,7 @@ import { registerEnrol } from "../web/enrol.js";
 import { registerRecover } from "../web/recover.js";
 import { hashPassword } from "../directory/builtin.js";
 import { readOrgName } from "../items/sealing.js";
+import type { PasswordDeps } from "../accounts/password.js";
 import { registerPassword } from "../web/password.js";
 import { registerStepup } from "../web/stepup.js";
 import { registerWebauthn } from "../web/webauthn-routes.js";
@@ -158,25 +159,24 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
       const enrol = deps.accounts && deps.audit ? { store: deps.accounts, sessions, audit: deps.audit, clock, ...(deps.firstBindingHoldMs !== undefined ? { firstBindingHoldMs: deps.firstBindingHoldMs } : {}), ...(deps.keys ? { orgName: () => readOrgName(deps.keys as KeyService, pool) } : {}) } : undefined;
       if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted, ...(enrol ? { enrol } : {}), ...(deps.log ? { log: deps.log } : {}) });
-      if (enrol && deps.accounts) registerEnrol(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, ...(deps.hash ? { hash: deps.hash } : {}), ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
-      // The holder changes their own password (REQ-SEC-081): needs the guard (the current password is checked on the sign-in counter), the sealed records and the audit log.
-      if (throttle && enrol && deps.accounts) {
-        const gate = deps.hashGate;
-        registerPassword(scope, {
-          sessions,
-          guard: throttle.guard,
-          isTrusted: throttle.isTrusted,
-          password: {
+      // The checks of a password change (REQ-SEC-081): the current password is checked on the sign-in counter, inside the sign-in's hash bound. The change page
+      // and the removal of a last factor that sets a new password (REQ-SEC-076 item 3) share them.
+      const gate = deps.hashGate;
+      const passwordDeps: PasswordDeps | undefined = throttle && enrol && deps.accounts
+        ? {
             enrol,
             pool,
             guard: throttle.guard,
             verify: (h, p) => directory.verifyPassword(h, p),
             hash: deps.hash ?? hashPassword,
             ...(gate ? { slot: (source: string) => gate.acquire(source) } : {}),
-          },
-        });
-      }
-      if (enrol && deps.accounts) registerRecover(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, clock, ...(deps.hash ? { hash: deps.hash } : {}), ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
+          }
+        : undefined;
+      const sourceOf = throttle ? (req: FastifyRequest): string => throttle.guard.sourceKey(clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], throttle.isTrusted)) : undefined;
+      if (enrol && deps.accounts) registerEnrol(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, ...(passwordDeps && sourceOf ? { removal: { password: passwordDeps, sourceOf } } : {}), ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
+      // The holder changes their own password (REQ-SEC-081): needs the guard, the sealed records and the audit log.
+      if (throttle && passwordDeps) registerPassword(scope, { sessions, guard: throttle.guard, isTrusted: throttle.isTrusted, password: passwordDeps });
+      if (enrol && deps.accounts) registerRecover(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, clock, ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
       const recover = throttle && enrol && deps.accounts ? { store: deps.accounts, guard: throttle.guard, sessions, attempts, audit: enrol.audit, clock } : undefined;
       registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(recover ? { recover } : {}), isPrivileged: (h) => isPrivilegedAccount(pool, h), ...(deps.log ? { log: deps.log } : {}), ...(deps.hashGate ? { hashGate: deps.hashGate } : {}), ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}), ...(deps.unthrottledSignin ? { unthrottled: true as const } : {}) });
       registerMetadata(scope, cfg, tokens);

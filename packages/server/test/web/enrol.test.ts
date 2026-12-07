@@ -469,13 +469,15 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       const page = await b.req("GET", `${FACTORS}/totp/remove`);
       expect((await rec(h))?.passwordLong).toBe(false);
       expect(page.body).toContain("New password, at least 15 characters");
+      expect(page.body).toContain("Current password");
+      expect(page.body).toContain("New password again");
       expect(page.body).toContain("This is your last second factor");
       const noPassword = await b.req("POST", `${FACTORS}/totp/remove`, {});
       expect(noPassword.statusCode).toBe(400);
       expect(noPassword.body).toContain("new password of at least 15");
-      expect((await b.req("POST", `${FACTORS}/totp/remove`, { new_password: "too short" })).statusCode).toBe(400);
+      expect((await b.req("POST", `${FACTORS}/totp/remove`, { current_password: "short-pw", new_password: "too short", new_password_again: "too short" })).statusCode).toBe(400);
       expect((await rec(h))?.totp).not.toBeNull();
-      const done = await b.req("POST", `${FACTORS}/totp/remove`, { new_password: "a brand new long passphrase" });
+      const done = await b.req("POST", `${FACTORS}/totp/remove`, { current_password: "short-pw", new_password: "a brand new long passphrase", new_password_again: "a brand new long passphrase" });
       expect(done.statusCode).toBe(303);
       expect((await rec(h))?.totp ?? null).toBeNull();
       expect((await w.browser().signin(name, "short-pw")).statusCode).toBe(401);

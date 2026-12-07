@@ -59,7 +59,8 @@ export type Why =
   | "password_stale" // the password changed after the current one was checked: nothing was changed
   | "password_short" // the new password is shorter than the rule allows for an account that will have no factor
   | "password_blocklisted" // the new password is on the blocklist or is a context word (REQ-SEC-064)
-  | "password_needed" // removing the last factor with a short password needs a new one of at least 15 code points
+  | "password_needed" // removing the last factor with a short password needs the current password and a new one of at least 15 code points
+  | "password_mismatch" // the new password and its second entry are not the same: nothing was checked, counted or changed
   | "recovery_password" // a recovery session never sets or changes the password, and may not remove the last factor of a short password (REQ-SEC-080 items 1 and 2)
   | "password_session" // a password change needs a session whose sign-in verified a factor (REQ-SEC-080 item 3)
   | "password_held" // the hold after a recovery refuses every password change but one authorised by a factor that was not held (REQ-SEC-080 item 4)
@@ -290,8 +291,12 @@ export async function bindPasskey(d: EnrolDeps, session: PageSession, reg: Regis
 export interface RemoveInput {
   /** A passkey's reference, or the TOTP factor's reference, or the word `totp`. */
   factor: string;
-  /** The new password the holder typed and its hash, made by the route before the transaction (the hash is slow and holds no lock). */
-  newPassword?: { value: string; hash: string };
+  /**
+   * The new password the holder typed, its hash, and the password epoch of the record at which the current password was verified for this request. The hash is
+   * made after that verification and before the transaction (it is slow and holds no lock); the locked step refuses unless the record's epoch is still that one
+   * (REQ-SEC-076 item 3: no change of the password has committed since the check).
+   */
+  newPassword?: { value: string; hash: string; epoch: number };
 }
 
 /** Sets the password of an opened record: the hash, the length flag and the epoch move together, so a sign-in that verified the old password is refused at its recheck. */
@@ -348,6 +353,9 @@ export async function removeFactor(d: EnrolDeps, session: PageSession, input: Re
       // signs in or steps up again after the end, and that verification sets the bit.
       if (!live.passwordUnheld) throw new Refused("password_held", latestPasswordHoldEnd(record, now));
       if (!input.newPassword) throw new Refused("password_needed");
+      // The current password was verified for this request at `epoch`; a change of the password, by the change page or by another removal, that committed since
+      // makes the check void (REQ-SEC-076 item 3, REQ-SEC-081 item 5). A rehash of the same password does not move the epoch.
+      if (record.passwordEpoch !== input.newPassword.epoch) throw new Refused("password_stale");
       // Item 5 of REQ-SEC-063 and REQ-SEC-064: the account will have no factor after this, so the long rule applies, and the name is the opened record's.
       const verdict = newPasswordAcceptable(input.newPassword.value, { hasFactor: false, accountName: record.name, orgName });
       if (!verdict.ok) throw new Refused(verdict.reason === "too_short" ? "password_short" : "password_blocklisted");

@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The removal of a last factor that sets a new password is a password change and is checked as one (REQ-SEC-076 item 3, REQ-SEC-081 items 3 and 5; BP-33 fix
+// round 1, items 11 and 12). Also REQ-SEC-081 item 5 on the change page: a check made before another change committed is void. The removal of a lost factor in
+// a recovery session still works (REQ-SEC-077 item 4); that end to end case is test/accounts/recover.test.ts "what a recovery session may do".
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { setPassword } from "../../src/accounts/enrol.js";
+import { changePassword, type PasswordDeps } from "../../src/accounts/password.js";
+import { removeFactorChecked } from "../../src/accounts/removal.js";
+import type { PersonRecord } from "../../src/accounts/record.js";
+import type { PageSession } from "../../src/auth/sessions.js";
+import { FRESH_WINDOW_MS } from "../../src/auth/sessions.js";
+import type { PersonHandle } from "../../src/directory/types.js";
+import { setTestPassword } from "../helpers/accounts.js";
+import { BASE_THROTTLE, NO_WAIT, PASSWORD, startFactorWorld, type Browser, type FactorWorld } from "../helpers/factors.js";
+
+const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
+const SHORT = "short-pw";
+const NEW = "a brand new long passphrase";
+const REMOVE = "/account/factors/totp/remove";
+
+describe("a removal that sets a new password is a counted password change", () => {
+  let w: FactorWorld;
+  const pool = () => w.k.db.pool;
+  const rec = async (h: PersonHandle): Promise<PersonRecord> => {
+    const r = await w.store.openRecord(h);
+    if (r.kind !== "ok") throw new Error(r.kind);
+    return r.record;
+  };
+  const failures = async (h: string): Promise<number> => Number((await w.guardRow(h))?.["pw_failures"] ?? 0);
+  const changeRecords = async (): Promise<number> => (await pool().query("select count(*)::int as n from audit_records where action = 'account.password_change'")).rows[0].n as number;
+
+  beforeAll(async () => {
+    w = await startFactorWorld();
+    await w.boot({ throttle: NO_WAIT });
+  });
+  afterAll(async () => {
+    await w.stop();
+  });
+
+  async function account(password = SHORT) {
+    const name = uniq("rm");
+    const h = await w.mkUser(name);
+    if (password !== PASSWORD) await setTestPassword(w.store, h, password);
+    const secret = await w.bindTotp(h);
+    return { name, h, secret, password };
+  }
+  type Acc = Awaited<ReturnType<typeof account>>;
+  async function signedIn(a: Acc, address?: string): Promise<Browser> {
+    w.clock.advance(30);
+    const b = w.browser(address);
+    expect((await b.signin(a.name, a.password, { code: w.code(a.secret) })).statusCode).toBe(303);
+    expect((await b.req("GET", "/account/factors")).statusCode).toBe(200);
+    return b;
+  }
+  const untouched = async (a: Acc): Promise<void> => {
+    const r = await rec(a.h);
+    expect(r.totp).not.toBeNull();
+    expect(r.passwordHash).toBe(`h:${a.password}`);
+  };
+
+  describe("through the page", () => {
+    it("a thief with a fresh session and no current password cannot take the last factor and set a password: refused, nothing checked, counted or changed", async () => {
+      const a = await account();
+      const b = await signedIn(a);
+      const real = w.realVerified.length;
+      const records = await changeRecords();
+      const res = await b.req("POST", REMOVE, { new_password: NEW, new_password_again: NEW });
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toContain("current password");
+      await untouched(a);
+      expect(w.realVerified.length).toBe(real);
+      expect(await failures(a.h)).toBe(0);
+      expect(await changeRecords()).toBe(records);
+    });
+
+    it("a current password alone, and an empty current password, are refused before any hash and count nothing", async () => {
+      const a = await account();
+      const b = await signedIn(a);
+      const real = w.realVerified.length;
+      for (const body of [{ current_password: a.password }, { current_password: "", new_password: NEW, new_password_again: NEW }, { current_password: a.password, new_password: "", new_password_again: "" }] as Record<string, string>[]) {
+        const res = await b.req("POST", REMOVE, body);
+        expect(res.statusCode, JSON.stringify(body)).toBe(400);
+      }
+      await untouched(a);
+      expect(w.realVerified.length).toBe(real);
+      expect(await failures(a.h)).toBe(0);
+    });
+
+    it("a second entry of the new password that does not match is refused before anything is checked or counted (item 12)", async () => {
+      const a = await account();
+      const b = await signedIn(a);
+      const real = w.realVerified.length;
+      const res = await b.req("POST", REMOVE, { current_password: a.password, new_password: NEW, new_password_again: `${NEW}x` });
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toContain("not the same");
+      const missing = await b.req("POST", REMOVE, { current_password: a.password, new_password: NEW });
+      expect(missing.statusCode).toBe(400);
+      await untouched(a);
+      expect(w.realVerified.length).toBe(real);
+      expect(await failures(a.h)).toBe(0);
+    });
+
+    it("a new password that breaks its own rules is refused before the current one is checked or counted", async () => {
+      const a = await account();
+      const b = await signedIn(a);
+      const real = w.realVerified.length;
+      const res = await b.req("POST", REMOVE, { current_password: a.password, new_password: "too short", new_password_again: "too short" });
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toContain("too short");
+      await untouched(a);
+      expect(w.realVerified.length).toBe(real);
+      expect(await failures(a.h)).toBe(0);
+    });
+
+    it("a wrong current password counts as a sign-in's does, a request in the wait is refused unchecked, and the cap disables password sign-in", async () => {
+      await w.boot({ throttle: { ...BASE_THROTTLE, waitsSeconds: [30, 60], maxFailures: 3 } });
+      try {
+        const a = await account();
+        const b = await signedIn(a);
+        const real = w.realVerified.length;
+        const wrong = await b.req("POST", REMOVE, { current_password: "not the password", new_password: NEW, new_password_again: NEW });
+        expect(wrong.statusCode).toBe(401);
+        expect(await failures(a.h)).toBe(1);
+        expect(w.realVerified.length).toBe(real + 1);
+        // During the wait the right password is not even looked at, and the answer is the same as for a wrong one.
+        const waiting = await b.req("POST", REMOVE, { current_password: a.password, new_password: NEW, new_password_again: NEW });
+        expect(waiting.statusCode).toBe(401);
+        expect(waiting.body).toContain("not accepted");
+        expect(w.realVerified.length).toBe(real + 1);
+        expect(await failures(a.h)).toBe(1);
+        w.clock.advance(31);
+        expect((await b.req("POST", REMOVE, { current_password: "nope one", new_password: NEW, new_password_again: NEW })).statusCode).toBe(401);
+        w.clock.advance(61);
+        expect((await b.req("POST", REMOVE, { current_password: "nope two", new_password: NEW, new_password_again: NEW })).statusCode).toBe(401);
+        expect(Boolean((await w.guardRow(a.h))?.["pw_disabled"])).toBe(true);
+        const now = w.realVerified.length;
+        const disabled = await b.req("POST", REMOVE, { current_password: a.password, new_password: NEW, new_password_again: NEW });
+        expect(disabled.statusCode).toBe(400);
+        expect(w.realVerified.length).toBe(now);
+        await untouched(a);
+      } finally {
+        await w.boot({ throttle: NO_WAIT });
+      }
+    });
+
+    it("the right current password with a matching long new password removes the factor, sets the password and the epoch, writes one record and resets the count", async () => {
+      const a = await account();
+      const b = await signedIn(a);
+      const before = await rec(a.h);
+      await pool().query("update account_guard set pw_failures = 2 where subject = $1", [a.h]);
+      const records = await changeRecords();
+      const res = await b.req("POST", REMOVE, { current_password: a.password, new_password: NEW, new_password_again: NEW });
+      expect(res.statusCode).toBe(303);
+      const after = await rec(a.h);
+      expect(after.totp).toBeNull();
+      expect(after.passwordHash).toBe(`h:${NEW}`);
+      expect(after.passwordLong).toBe(true);
+      expect(after.passwordEpoch).toBe(before.passwordEpoch + 1);
+      expect(await changeRecords()).toBe(records + 1);
+      expect(await failures(a.h)).toBe(0);
+    });
+
+    it("a removal that needs no new password ignores a password that came with it and checks nothing", async () => {
+      const a = await account(PASSWORD);
+      const b = await signedIn(a);
+      const real = w.realVerified.length;
+      const res = await b.req("POST", REMOVE, { current_password: "whatever it is", new_password: NEW, new_password_again: NEW });
+      expect(res.statusCode).toBe(303);
+      expect((await rec(a.h)).totp).toBeNull();
+      expect((await rec(a.h)).passwordHash).toBe(`h:${PASSWORD}`);
+      expect(w.realVerified.length).toBe(real);
+      expect(await failures(a.h)).toBe(0);
+    });
+  });
+
+  describe("the order of the checks and the locked step", () => {
+    let hashes = 0;
+    let verifies = 0;
+    const deps = (over: Partial<PasswordDeps> = {}): PasswordDeps => ({
+      enrol: { store: w.store, sessions: w.sessions, audit: w.audit.audit, clock: w.clock },
+      pool: pool(),
+      guard: w.guard,
+      verify: async (h, p) => {
+        verifies += 1;
+        return h === `h:${p}`;
+      },
+      hash: async (p) => {
+        hashes += 1;
+        return `h:${p}`;
+      },
+      ...over,
+    });
+    const sessionOf = async (a: Acc, withFactor = true): Promise<PageSession> => {
+      const made = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now(), ...(withFactor ? { factorKind: "totp" as const } : {}), passwordUnheld: true });
+      return (await w.sessions.getPageSession(made.cookie)) as PageSession;
+    };
+    const reset = (): void => {
+      hashes = 0;
+      verifies = 0;
+    };
+
+    it("no hash runs before the current password verified: a new password that is too short, a wrong current one and a lone current one hash nothing; a right one hashes once", async () => {
+      const a = await account();
+      const s = await sessionOf(a);
+      reset();
+      const short = await removeFactorChecked(deps(), s, { factor: "totp", current: a.password, next: "too short", source: "s1" });
+      expect(short).toMatchObject({ kind: "refused", why: "password_short" });
+      expect([hashes, verifies]).toEqual([0, 0]);
+      const wrong = await removeFactorChecked(deps(), s, { factor: "totp", current: "wrong one", next: NEW, source: "s1" });
+      expect(wrong).toMatchObject({ kind: "refused", why: "password_wrong" });
+      expect([hashes, verifies]).toEqual([0, 1]);
+      const alone = await removeFactorChecked(deps(), s, { factor: "totp", current: a.password, source: "s1" });
+      expect(alone).toMatchObject({ kind: "refused", why: "password_needed" });
+      expect([hashes, verifies]).toEqual([0, 1]);
+      const ok = await removeFactorChecked(deps(), s, { factor: "totp", current: a.password, next: NEW, source: "s1" });
+      expect(ok.kind).toBe("ok");
+      expect([hashes, verifies]).toEqual([1, 2]);
+    });
+
+    it("a password change that committed after the current password was verified makes the removal refuse and change nothing (REQ-SEC-076 item 3)", async () => {
+      const a = await account();
+      const s = await sessionOf(a);
+      reset();
+      const records = await changeRecords();
+      const out = await removeFactorChecked(
+        deps({
+          step: async () => {
+            await w.store.changeRecord(a.h, (r: PersonRecord) => setPassword(r, "h:another-pw", false));
+          },
+        }),
+        s,
+        { factor: "totp", current: a.password, next: NEW, source: "s2" },
+      );
+      expect(out).toMatchObject({ kind: "refused", why: "password_stale" });
+      const r = await rec(a.h);
+      expect(r.totp).not.toBeNull();
+      expect(r.passwordHash).toBe("h:another-pw");
+      expect(await changeRecords()).toBe(records);
+    });
+
+    it("a new hash of the same password does not void the check (REQ-SEC-062 item 5)", async () => {
+      const a = await account();
+      const s = await sessionOf(a);
+      reset();
+      const out = await removeFactorChecked(
+        deps({
+          step: async () => {
+            await w.store.changeRecord(a.h, (r: PersonRecord) => void (r.passwordHash = `h:${a.password}`));
+          },
+        }),
+        s,
+        { factor: "totp", current: a.password, next: NEW, source: "s3" },
+      );
+      expect(out.kind).toBe("ok");
+    });
+
+    it("the locked step checks the freshness window and that the session is live again, after the current password was checked", async () => {
+      const a = await account();
+      const s = await sessionOf(a);
+      reset();
+      const stale = await removeFactorChecked(deps({ step: () => void w.clock.advance(FRESH_WINDOW_MS / 1000 + 1) }), s, { factor: "totp", current: a.password, next: NEW, source: "s4" });
+      expect(stale).toMatchObject({ kind: "refused", why: "not_fresh" });
+      await untouched(a);
+      const b = await account();
+      const s2 = await sessionOf(b);
+      const gone = await removeFactorChecked(
+        deps({ step: async () => void (await pool().query("update page_sessions set revoked_at = $2 where id = $1", [s2.id, w.clock.now()])) }),
+        s2,
+        { factor: "totp", current: b.password, next: NEW, source: "s5" },
+      );
+      expect(gone).toMatchObject({ kind: "refused", why: "session_gone" });
+      await untouched(b);
+    });
+
+    it("a session whose sign-in used the password alone is refused before the current password is checked or anything is hashed", async () => {
+      const a = await account();
+      const s = await sessionOf(a, false);
+      reset();
+      const out = await removeFactorChecked(deps(), s, { factor: "totp", current: a.password, next: NEW, source: "s6" });
+      expect(out).toMatchObject({ kind: "refused", why: "password_session" });
+      expect([hashes, verifies]).toEqual([0, 0]);
+      await untouched(a);
+    });
+  });
+
+  describe("REQ-SEC-081 item 5 on the change page", () => {
+    it("a change whose current password was verified before another change committed is refused; a rehash of the same password is not such a change", async () => {
+      const a = await account(PASSWORD);
+      const mk = async (): Promise<PageSession> => {
+        const made = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordUnheld: true });
+        return (await w.sessions.getPageSession(made.cookie)) as PageSession;
+      };
+      const d = (over: Partial<PasswordDeps> = {}): PasswordDeps => ({
+        enrol: { store: w.store, sessions: w.sessions, audit: w.audit.audit, clock: w.clock },
+        pool: pool(),
+        guard: w.guard,
+        verify: async (h, p) => h === `h:${p}`,
+        hash: async (p) => `h:${p}`,
+        ...over,
+      });
+      const s = await mk();
+      const refused = await changePassword(d({ step: async () => void (await w.store.changeRecord(a.h, (r: PersonRecord) => setPassword(r, "h:a second long passphrase", true))) }), s, { current: a.password, next: NEW, source: "c1" });
+      expect(refused).toMatchObject({ kind: "refused", why: "password_stale" });
+      expect((await rec(a.h)).passwordHash).toBe("h:a second long passphrase");
+      const s2 = await mk();
+      const current = "a second long passphrase";
+      const ok = await changePassword(d({ step: async () => void (await w.store.changeRecord(a.h, (r: PersonRecord) => void (r.passwordHash = `h:${current}`))) }), s2, { current, next: NEW, source: "c2" });
+      expect(ok.kind).toBe("ok");
+    });
+
+    it("a missing or empty current password, and a second entry that differs, are refused and count nothing", async () => {
+      const a = await account(PASSWORD);
+      const made = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordUnheld: true });
+      const b = w.browser();
+      b.jar.set("__Host-witan_session", made.cookie);
+      await b.req("GET", "/account/password");
+      const real = w.realVerified.length;
+      for (const body of [{ new_password: NEW, new_password_again: NEW }, { current_password: "", new_password: NEW, new_password_again: NEW }] as Record<string, string>[]) {
+        expect((await b.req("POST", "/account/password", body)).statusCode).toBe(400);
+      }
+      expect((await b.req("POST", "/account/password", { current_password: a.password, new_password: NEW, new_password_again: "different long passphrase" })).statusCode).toBe(400);
+      expect(w.realVerified.length).toBe(real);
+      expect(await failures(a.h)).toBe(0);
+      expect((await rec(a.h)).passwordHash).toBe(`h:${PASSWORD}`);
+    });
+  });
+});

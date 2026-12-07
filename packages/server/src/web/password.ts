@@ -29,6 +29,7 @@ export interface PasswordPageDeps {
 }
 
 const TEXT: Partial<Record<Why, string>> = {
+  password_mismatch: "The two entries of the new password are not the same. Nothing was changed.",
   password_wrong: "The password change did not go through. Check the current password and try again.",
   password_wait: "The password change did not go through. Check the current password and try again.",
   password_stale: "Your password changed while this request was being made, so nothing was changed. Try again.",
@@ -59,6 +60,7 @@ ${opts.done ?? ""}${opts.message ? html`<p class="error" role="alert">${opts.mes
 <input type="hidden" name="csrf" value="${csrf}">
 <label>Current password <input type="password" name="current_password" autocomplete="current-password" required></label>
 <label>New password <input type="password" name="new_password" autocomplete="new-password" required></label>
+<label>Type the new password again <input type="password" name="new_password_again" autocomplete="new-password" required></label>
 <button type="submit">Change password</button>
 </form>
 <p><a href="/account/factors">Back to your second factors</a></p>`,
@@ -80,6 +82,8 @@ ${opts.done ?? ""}${opts.message ? html`<p class="error" role="alert">${opts.mes
     if (!session || isBinding(session)) return forbiddenPage(reply);
     const current = oneValue(req.body, "current_password");
     const next = oneValue(req.body, "new_password");
+    // The second entry is compared before anything is read, hashed or counted.
+    if (next && next !== (oneValue(req.body, "new_password_again") ?? "")) return formPage(reply, { status: 400, message: TEXT["password_mismatch"] as string });
     if (!current || !next || current.length > MAX_PASSWORD_LENGTH || next.length > MAX_PASSWORD_LENGTH) return formPage(reply, { status: 400, message: TEXT["password_wrong"] as string });
     const out = await changePassword(deps.password, session, { current, next, source: sourceOf(req) });
     if (out.kind === "unavailable") return sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));

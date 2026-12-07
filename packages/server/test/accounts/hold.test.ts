@@ -115,7 +115,7 @@ describe("password length, holds and the epoch through the server (BP-33 Task 9)
       const s = await signinTotp({ ...a, secret: pending });
       expect(s.res.statusCode).toBe(303);
       expect(await sessionBit(a.h)).toBe(false);
-      const refused = await s.b.req("POST", `${FACTORS}/totp/remove`, { new_password: NEW_LONG });
+      const refused = await s.b.req("POST", `${FACTORS}/totp/remove`, { current_password: "short-pw", new_password: NEW_LONG, new_password_again: NEW_LONG });
       expect(refused.statusCode).toBe(400);
       expect((await rec(a.h))?.totp).not.toBeNull();
     });
@@ -134,13 +134,13 @@ describe("password length, holds and the epoch through the server (BP-33 Task 9)
       const early = await signinTotp({ ...a, secret });
       expect(early.res.statusCode).toBe(303);
       w.clock.advance(120);
-      expect((await early.b.req("POST", `${FACTORS}/totp/remove`, { new_password: NEW_LONG })).statusCode).toBe(400);
+      expect((await early.b.req("POST", `${FACTORS}/totp/remove`, { current_password: "short-pw", new_password: NEW_LONG, new_password_again: NEW_LONG })).statusCode).toBe(400);
       expect((await rec(a.h))?.totp).not.toBeNull();
       // A new verification after the end sets the bit, and the same change is accepted.
       const late = await signinTotp({ ...a, secret });
       expect(late.res.statusCode).toBe(303);
       expect(await sessionBit(a.h)).toBe(true);
-      expect((await late.b.req("POST", `${FACTORS}/totp/remove`, { new_password: NEW_LONG })).statusCode).toBe(303);
+      expect((await late.b.req("POST", `${FACTORS}/totp/remove`, { current_password: "short-pw", new_password: NEW_LONG, new_password_again: NEW_LONG })).statusCode).toBe(303);
     });
   });
 
@@ -157,12 +157,12 @@ describe("password length, holds and the epoch through the server (BP-33 Task 9)
       const a = await account({ password: "short-pw" });
       const { b } = await signinTotp(a);
       for (const pw of ["ninechars", "fourteen chars"]) {
-        const res = await b.req("POST", `${FACTORS}/totp/remove`, { new_password: pw });
+        const res = await b.req("POST", `${FACTORS}/totp/remove`, { current_password: "short-pw", new_password: pw, new_password_again: pw });
         expect(res.statusCode, pw).toBe(400);
         expect(res.body).toContain("too short");
         expect((await rec(a.h))?.totp).not.toBeNull();
       }
-      expect((await b.req("POST", `${FACTORS}/totp/remove`, { new_password: "fifteen chars!!" })).statusCode).toBe(303);
+      expect((await b.req("POST", `${FACTORS}/totp/remove`, { current_password: "short-pw", new_password: "fifteen chars!!", new_password_again: "fifteen chars!!" })).statusCode).toBe(303);
     });
 
     it("a record whose flag is unset counts as shorter than 15 until a sign-in with a long password sets it, at generation + 1, without changing the epoch (REQ-CRYPT-129 item 5)", async () => {
@@ -205,7 +205,7 @@ describe("password length, holds and the epoch through the server (BP-33 Task 9)
       const a = await account({ password: "short-pw" });
       const { b } = await signinTotp(a);
       const before = (await pool().query("select count(*)::int as n from audit_records where action = 'account.password_change'")).rows[0].n as number;
-      expect((await b.req("POST", `${FACTORS}/totp/remove`, { new_password: NEW_LONG })).statusCode).toBe(303);
+      expect((await b.req("POST", `${FACTORS}/totp/remove`, { current_password: "short-pw", new_password: NEW_LONG, new_password_again: NEW_LONG })).statusCode).toBe(303);
       expect((await pool().query("select count(*)::int as n from audit_records where action = 'account.password_change'")).rows[0].n).toBe(before + 1);
       const notices = (await pool().query("select kind, person_handle from notices where subject_handle = $1 and kind = 'password_changed'", [a.h])).rows;
       expect(notices).toEqual([{ kind: "password_changed", person_handle: a.h }]);
