@@ -562,6 +562,9 @@ export function account2cCases(w: World): void {
       // nothing changed and nothing is revoked. A round counts only where the change was applied (one record); where a wait refused it, the round is run again on a new
       // account, up to five times, and the case fails if no round applied the change.
       const notes: string[] = [];
+      // The change starts this long after the first sign-in: an in-flight sign-in holds the account's password wait, so a change that starts first sees every sign-in refused
+      // (no session to test) and one that starts while sign-ins are in flight can be refused unchecked; the delays go from after the sign-ins to among them.
+      const CHANGE_DELAYS = [400, 250, 150, 80, 30];
       for (let round = 0; round < 5; round++) {
         const { user, p0, handle } = await erin("e48o");
         const t = acc.holder(user).totp as NonNullable<ReturnType<typeof acc.holder>["totp"]>;
@@ -579,12 +582,12 @@ export function account2cCases(w: World): void {
         const t0 = Date.now();
         // The change starts first, so its own check of the current password is done before the sign-ins reserve the wait; the sign-ins start from 80 ms on, 8 ms apart,
         // around the commit (which comes some 200 ms after the start).
-        const attempts = Array.from({ length: 20 }, (_, i) => one((i % 3) - 1, 80 + i * 8));
+        const attempts = Array.from({ length: 20 }, (_, i) => one((i % 3) - 1, i * 8));
         let committed = 0;
         let changeAnswer = "";
         const [results] = await Promise.all([
           Promise.all(attempts),
-          change(b, p0, LONG_PASSWORD("one")).then((r) => {
+          new Promise((r) => setTimeout(r, CHANGE_DELAYS[round])).then(() => change(b, p0, LONG_PASSWORD("one"))).then((r) => {
             committed = Date.now() - t0;
             changeAnswer = `${r.page.status} ${r.page.url.pathname}: ${r.page.text.replace(/\s+/g, " ").slice(0, 160)}`;
           }),
@@ -809,18 +812,24 @@ export function account2cCases(w: World): void {
       const removal = await acc.removalPage(b, await b.get("/recover"), "totp");
       expect(removal, "the recovery page offers the removal of the TOTP factor").toBeDefined();
       const pageOf = removal as Pg;
-      const form = pageOf.forms().find((f) => /remove/.test(f.action)) ?? pageOf.forms().find((f) => f.fields.length > 0);
-      expect(form, `and its form (${pageOf.status} ${pageOf.url.pathname}: ${pageOf.text.replace(/\s+/g, " ").slice(0, 200)}; forms: ${pageOf.forms().map((x) => x.action).join(",")})`).toBeDefined();
-      const f = form as NonNullable<typeof form>;
-      const ref = /\/([^/]+)\/remove$/.exec(f.action || pageOf.url.pathname)?.[1] ?? /\/([^/]+)\/remove$/.exec(pageOf.url.pathname)?.[1] ?? "";
-      // Once with no new password, once giving P1 (through the form), then every request of the declaration, each with this session's anti-CSRF token.
-      note("remove, no new password", await b.submitForm(pageOf, f, {}));
-      const again = await acc.removalPage(b, await b.get("/recover"), "totp");
-      if (again !== undefined) note("remove, P1 given", await b.submitForm(again, again.forms().find((x) => /remove/.test(x.action)) ?? f, {}, [["new_password", p1]]));
-      const fields = f.fields.filter(([n]) => n !== "new_password" && n !== "current_password");
-      const csrf = fields.find(([n]) => /csrf/i.test(n));
-      for (const path of [`/recover/${ref}/remove`, `/account/factors/${ref}/remove`]) note(`POST ${path}`, await b.postForm(path, [...fields, ["new_password", p1]]));
-      note("POST /account/password", await b.postForm("/account/password", [...(csrf ? [csrf] : []), ["current_password", p0], ["new_password", p1], ["new_password_again", p1]]));
+      // With a password shorter than 15 code points the page offers no form at all (the last factor stays); where it does, its form is sent as it is, once with no new password and once with P1.
+      const form = pageOf.forms().find((f) => /remove/.test(f.action));
+      if (form !== undefined) {
+        note("remove, no new password", await b.submitForm(pageOf, form, {}));
+        const again = await acc.removalPage(b, await b.get("/recover"), "totp");
+        if (again !== undefined) note("remove, P1 given", await b.submitForm(again, again.forms().find((x) => /remove/.test(x.action)) ?? form, {}, [["new_password", p1]]));
+      } else {
+        answers.push(`the removal page offers no form (${pageOf.text.replace(/\s+/g, " ").slice(0, 120)})`);
+      }
+      // Every request of the declaration, with this session's anti-CSRF token (read from the recovery page) and the password fields it names.
+      const ref = /\/([^/]+)\/remove$/.exec(pageOf.url.pathname)?.[1] ?? "";
+      const recoverPage = await b.get("/recover");
+      const token = recoverPage.csrf() ?? pageOf.csrf();
+      expect(token, "control: the recovery session's pages carry an anti-CSRF token").toBeDefined();
+      const csrfName = Object.keys({ ...recoverPage.hidden(), ...pageOf.hidden() }).find((n) => CONTRACT.csrfFieldPattern.test(n)) ?? "csrf";
+      const base: Array<[string, string]> = [[csrfName, token as string]];
+      for (const path of [`/recover/${ref}/remove`, `/account/factors/${ref}/remove`]) note(`POST ${path}`, await b.postForm(path, [...base, ["new_password", p1]]));
+      note("POST /account/password", await b.postForm("/account/password", [...base, ["current_password", p0], ["new_password", p1], ["new_password_again", p1]]));
       const records = (await since(m)).filter((x) => x.action === "factor.remove" || x.action === "account.password_change");
       expect(records, `no factor.remove or account.password_change record after the recovery (${answers.join(" | ")})`).toHaveLength(0);
       await D.jump(601_000); // the recovery session ends 10 minutes after it started

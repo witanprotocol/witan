@@ -211,12 +211,14 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       const maxLog = await count("keyring", "select coalesce(max(id), 0) from key_log");
       const logMark = await a.markLogs();
       const k = Math.max(1, Math.floor(seed.accounts / 2));
+      const rows = async (): Promise<number> => count("item", "select case when to_regclass('account_records') is null then 0 else (xpath('/row/c/text()', query_to_xml('select count(*) as c from account_records', false, true, '')))[1]::text::int end");
+      const rowsBefore = await rows();
       const first = await a.startWith({ fault: `upgrade_after_accounts:${k}` });
       expect(first.listening, "the server stopped at the fault point").toBe(false);
       expect(await count("item", "select accounts from directory_upgrade"), `exactly the k = ${k} accounts of the first run are sealed (the stop was at the fault point, not before it)`).toBe(k);
       expect(await upgradeCount(), "no deployment.upgrade record after the first run").toBe(0);
-      // Not the server's own count: the rows of the new record table (one per sealed account) are k as well.
-      expect(await count("item", `select count(*) from account_records where person_handle in (${Object.values(seed.handles).map(lit).join(",")})`), `the item store holds ${k} record rows of the seeded accounts after the first run (counted here, not read from the server's report; ${await a.sql("item", "select count(*) from account_records")} rows in all)`).toBe(k);
+      // Not the server's own count: the rows of the record table, counted here and compared with the count before the first run (the table may hold rows or not exist yet).
+      expect((await rows()) - rowsBefore, `the first run added ${k} record rows (counted here, not read from the server's report; ${String(rowsBefore)} before, ${String(await rows())} after)`).toBe(k);
       expect(await count("keyring", `select count(*) from key_log where id > ${maxLog} and trigger = 'upgrade' and action_id is not null`), "the first run's key log entries carry an action ID").toBeGreaterThan(0);
       const second = await started("(c) second start");
       expect(await generationMap(), "no account is sealed twice: each generation is the one a single upgrade gives (read before any sign-in)").toBe(generations);
