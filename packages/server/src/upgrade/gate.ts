@@ -26,7 +26,7 @@ import { rewriteRightsMissing, rewriteStorage } from "./physical.js";
 import { runSealPhase, type SealResult } from "./seal.js";
 
 /** The marker of a keyring that has not run the migration that creates the marker table yet: absent. */
-async function markerPresent(ring: { marker(): Promise<boolean> }): Promise<boolean> {
+export async function markerPresent(ring: { marker(): Promise<boolean> }): Promise<boolean> {
   try {
     return await ring.marker();
   } catch (e) {

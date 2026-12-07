@@ -55,20 +55,66 @@ describe("witan restore and the sealed directory", () => {
   const entries = async (x: Legacy2b): Promise<Map<string, string>> =>
     new Map((await x.ringPool.query("select encode(mac, 'hex') as mac, person_handle from builtin_lookup")).rows.map((r) => [r.mac as string, r.person_handle as string]));
 
-  it("refuses a store that still holds a plaintext name or hash, before any write; a column left with only nulls does not refuse (REQ-CRYPT-062)", async () => {
+  it("refuses a store that still holds a plaintext name or hash when the restored keyring holds the sealed marker, before any write; a column left with only nulls does not refuse (REQ-CRYPT-062)", async () => {
     const { x, keys } = await upgraded(false);
     expect(await plaintextHeld(x.owner)).toBe(true);
+    await x.ringPool.query("insert into sealed_directory_marker default values on conflict do nothing");
     const before = await x.dump();
     const r = await restore(x);
     expect(r.code).toBe(1);
     expect(r.err.join("\n")).toMatch(/plaintext account names/);
+    expect(r.err.join("\n"), "it names the mixed pair and the way out").toMatch(/keyring backup from before the upgrade together with this item store/);
+    expect(r.err.join("\n"), "it never tells the operator to start the earlier release").not.toMatch(/start the earlier release on it and let/);
     expect(await x.dump()).toBe(before);
+    await x.ringPool.query("delete from sealed_directory_marker");
     // After the upgrade the columns are gone; put one back with only nulls: the test is on values, not on columns.
     await directoryGate({ cfg: x.cfg, clock: x.clock, log, keys });
     await x.owner.query("alter table users add column username text");
     expect(await plaintextHeld(x.owner)).toBe(false);
     await x.owner.query("update users set username = 'back'");
     expect(await plaintextHeld(x.owner)).toBe(true);
+  });
+
+  it("a store from before the upgrade with a keyring from before it (no marker) is a consistent pair: the restore goes on, leaves the directory alone and says the next start upgrades (REQ-CRYPT-062)", async () => {
+    const { x } = await upgraded(false);
+    const floorsBefore = await floors(x);
+    const entriesBefore = await entries(x);
+    const r = await restore(x);
+    expect(r.code).not.toBe(1);
+    expect(r.out.join("\n")).toMatch(/directory: not changed/);
+    expect(await floors(x)).toEqual(floorsBefore);
+    expect(await entries(x)).toEqual(entriesBefore);
+    expect((await x.owner.query("select count(*)::int as n from audit_records where action = 'deployment.restore'")).rows[0].n).toBe(1);
+    // No integrity alert for the records of the earlier format.
+    expect(Number((await x.owner.query("select count(*)::int as n from integrity_alerts where key_id = 'person-record'")).rows[0].n)).toBe(0);
+  });
+
+  it("the restore record is appended before the keyring's directory changes: a stop before it leaves floors and entries as they were (Sol S4)", async () => {
+    const { x, ben } = await upgraded();
+    await x.ringPool.query("update record_floors set floor = 99 where person_handle = $1", [ben]);
+    const floorsBefore = await floors(x);
+    const entriesBefore = await entries(x);
+    const stopped = await runRestoreCli(["--backup-time", "2026-12-03T09:00:00Z"], {
+      cfg: x.cfg,
+      clock: x.clock,
+      out: () => undefined,
+      err: () => undefined,
+      userInfo: () => ({ username: "operator" }),
+      hooks: {
+        servingSessions: async () => 0,
+        afterVerify: () => {
+          throw new Error("stop before the restore record");
+        },
+      },
+    }).catch((e: unknown) => e);
+    expect(stopped).toBeInstanceOf(Error);
+    expect(await floors(x), "the lowered floor was not touched").toEqual(floorsBefore);
+    expect(await entries(x)).toEqual(entriesBefore);
+    expect((await x.owner.query("select count(*)::int as n from audit_records where action = 'deployment.restore'")).rows[0].n).toBe(0);
+    // A complete run then sets the floors, after the record.
+    const r = await restore(x);
+    expect(r.code).not.toBe(1);
+    expect((await floors(x)).get(ben)).toBe((await generations(x)).get(ben));
   });
 
   it("sets every floor to its record, whatever it was, and recomputes the entries; the account signs in afterwards (TC-CRYPT-036)", async () => {

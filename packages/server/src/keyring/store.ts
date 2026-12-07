@@ -624,12 +624,20 @@ export class KeyringOwner extends KeyringStore {
   /**
    * The restore's last step for the directory (REQ-CRYPT-062, BP-33 Task 13), in one transaction: afterwards the `builtin-name` entries are exactly the
    * `wanted` pairs (mac, handle), plus every entry of a handle in `keep` (a restored record that failed to authenticate keeps its entry). Returns how many
-   * entries were removed and how many added.
+   * entries were removed and how many added. `floors` are set to exactly their generation in the same transaction (a restore changes the keyring's directory
+   * all together or not at all, Sol S4).
    */
-  async replaceDirectoryEntries(wanted: ReadonlyArray<{ mac: Buffer; handle: string }>, keep: readonly string[]): Promise<{ removed: number; added: number }> {
+  async replaceDirectoryEntries(
+    wanted: ReadonlyArray<{ mac: Buffer; handle: string }>,
+    keep: readonly string[],
+    floors: ReadonlyArray<{ handle: string; generation: number }> = [],
+  ): Promise<{ removed: number; added: number }> {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
+      for (const f of floors) {
+        await client.query(`insert into record_floors (person_handle, floor) values ($1, $2) on conflict (person_handle) do update set floor = excluded.floor`, [f.handle, f.generation]);
+      }
       const macs = wanted.map((w) => w.mac);
       const handles = wanted.map((w) => w.handle);
       const removed = await client.query(
