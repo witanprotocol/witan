@@ -51,9 +51,9 @@ SOFTWARE.
 
 ## Unicode Character Database: CaseFolding.txt (Unicode 17.0.0)
 
-- Used at build time only: `scripts/gen-casefold.mjs` turns `scripts/data/CaseFolding.txt` (statuses C and F) into `packages/server/src/accounts/casefold-table.ts`, the full case folding of the account name key form (REQ-PRIN-027). The file is checked in unchanged, with its SHA-256 pinned in the script (`ff8d8fef...c4183`). It is not copied into the container image; the generated table is part of the server source.
+- The data file is used at build time only: `scripts/gen-casefold.mjs` turns `scripts/data/CaseFolding.txt` (statuses C and F) into `packages/server/src/accounts/casefold-table.ts`, the full case folding of the account name key form (REQ-PRIN-027). The file is checked in unchanged, with its SHA-256 pinned in the script (`ff8d8fef...c4183`). The file itself is not copied into the container image; the table generated from it is part of the server source, and the compiled table ships in `dist/` and so in the image, where the licence text below sits in `/opt/witan/licenses/`.
 - Copyright (c) 1991-2025 Unicode, Inc. Source: <https://www.unicode.org/Public/17.0.0/ucd/CaseFolding.txt>.
-- Licence: the Unicode License v3 (<https://www.unicode.org/license.txt>), a permissive licence for Unicode data files. The file header names the terms of use. Otto confirms the licence text kept with this notice before the slice merges.
+- Licence: the Unicode License v3 (<https://www.unicode.org/license.txt>), a permissive licence for Unicode data files. The licence text, with the copyright line of the data file, is in `deploy/third-party/unicode/LICENSE`.
 
 ## Password blocklist data (packages/server/data/blocklist.txt)
 
