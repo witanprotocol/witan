@@ -37,11 +37,12 @@ export class SigninAttempts {
     private readonly clock: Clock,
   ) {}
 
-  async create(handle: PersonHandle, returnTo: string, passwordEpoch: number): Promise<string> {
+  /** Creates the attempt on `tx` when given: the sign-in page makes it on the transaction that holds the person row, after the epoch check (BP-34, #248). */
+  async create(handle: PersonHandle, returnTo: string, passwordEpoch: number, tx: Pick<PoolClient, "query"> = this.pool): Promise<string> {
     const token = randomBytes(32).toString("base64url");
     const now = this.clock.now();
-    await this.pool.query("delete from signin_attempts where expires_at <= $1", [now]);
-    await this.pool.query(
+    await tx.query("delete from signin_attempts where expires_at <= $1", [now]);
+    await tx.query(
       "insert into signin_attempts (token_hash, person_handle, return_to, password_epoch, created_at, expires_at) values ($1, $2, $3, $4, $5, $6)",
       [hash(token), handle, returnTo, passwordEpoch, now, new Date(now.getTime() + ATTEMPT_LIFETIME_MS)],
     );

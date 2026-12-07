@@ -297,7 +297,12 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       if (state === "factors" && accounts && attempts) {
         const code = typeof body["code"] === "string" ? body["code"].trim() : "";
         if (code === "") {
-          const token = await attempts.create(account.handle, returnTo, epoch);
+          // The attempt is made under the person lock that a password change takes, after the epoch and the factor state are read again on that transaction
+          // (BP-34, #248): a change that committed since the password was verified leaves no live attempt, and one that commits after ends it.
+          const token = await accounts.withPersonShare(account.handle, (tx) =>
+            issue(tx, account.handle, epoch, (record) => (hasFactors(record) ? attempts.create(account.handle, returnTo, epoch, tx) : Promise.resolve(null))),
+          );
+          if (!token) return failed();
           reply.setCookie(ATTEMPT_COOKIE, token, { ...COOKIE_OPTS, maxAge: ATTEMPT_LIFETIME_MS / 1000 });
           return sendHtml(reply, 200, page("Enter your code", codeForm(issueCsrf(reply)), { passkeyScript: true }));
         }
@@ -312,6 +317,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         const out = await throttle.guard.attemptTotp(account.handle, code, {
           accounts,
           sessions,
+          verifiedEpoch: epoch,
           // A held factor (bound after a recovery, REQ-SEC-077 item 4) signs in but leaves the freshness window closed.
           onSuccess: async (tx, v) => {
             // The epoch and the status are checked again on the transaction that holds the person row (S1).
@@ -388,6 +394,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const out = await throttle.guard.attemptTotp(attempt.handle, code, {
       accounts,
       sessions,
+      verifiedEpoch: attempt.passwordEpoch,
       onSuccess: async (tx, v) => {
         if (!(await attempts.consume(tx, attempt.id))) return null;
         // An attempt made before epochs existed has none and answers as a wrong password.

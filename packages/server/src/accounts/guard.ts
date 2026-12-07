@@ -31,6 +31,7 @@ import type { Sessions } from "../auth/sessions.js";
 import { failureClass } from "../authz/context.js";
 import { bumpIntegrityAlert } from "../items/store.js";
 import { freshnessHeldUntil, passwordHeldNow } from "./hold.js";
+import { epochHolds } from "./issue.js";
 import { notify } from "./notices.js";
 import type { PasskeyEntry, PersonRecord } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
@@ -105,6 +106,19 @@ export type Reservation = { ok: true; id: string; subject: Subject; source: stri
 export const CAP_RETRY_AFTER_MS = 60_000;
 
 type Reserved = Reservation | { ok: false; staleCap: { id: string } };
+
+/** What one TOTP attempt needs from its caller. */
+export interface TotpAttemptDeps<T> {
+  accounts: AccountRecordStore;
+  sessions: Pick<Sessions, "revokeSessionsFor">;
+  /**
+   * The password epoch the sign-in verified (its own, or the one its attempt row holds; null for an attempt from before epochs). When given, it is compared
+   * with the opened record before the code is checked or anything is counted: a sign-in whose password was replaced meanwhile is answered as a wrong code
+   * and costs the holder's factor counter nothing (BP-34, #248).
+   */
+  verifiedEpoch?: number | null;
+  onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null>;
+}
 
 export class Guard {
   constructor(private readonly d: GuardDeps) {}
@@ -539,11 +553,7 @@ export class Guard {
    * the chain. If the record cannot be appended the whole attempt rolls back, uncounted, and the error reaches the caller. The disable writes only the guard
    * row held here and rows later in the lock order (`src/db/lock-order.ts`, rule 4): never a record change, never the persons row `for update`.
    */
-  attemptTotp<T>(
-    handle: PersonHandle,
-    code: string,
-    deps: { accounts: AccountRecordStore; sessions: Pick<Sessions, "revokeSessionsFor">; onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null> },
-  ): Promise<FactorOutcome<T>> {
+  attemptTotp<T>(handle: PersonHandle, code: string, deps: TotpAttemptDeps<T>): Promise<FactorOutcome<T>> {
     // An audit log that cannot take the disable record leaves the attempt uncounted (rolled back); the callers answer `unavailable` with their 503 page.
     return withAuditRetries(() => this.attemptTotpOnce(handle, code, deps)).catch((e: unknown) => {
       if (e instanceof AuditUnavailable) return { kind: "unavailable" as const };
@@ -551,11 +561,7 @@ export class Guard {
     });
   }
 
-  private async attemptTotpOnce<T>(
-    handle: PersonHandle,
-    code: string,
-    deps: { accounts: AccountRecordStore; sessions: Pick<Sessions, "revokeSessionsFor">; onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null> },
-  ): Promise<FactorOutcome<T>> {
+  private async attemptTotpOnce<T>(handle: PersonHandle, code: string, deps: TotpAttemptDeps<T>): Promise<FactorOutcome<T>> {
     const now = this.d.clock.now();
     const c = await this.d.pool.connect();
     let committed = false;
@@ -565,6 +571,7 @@ export class Guard {
       await c.query("select 1 from persons where person_handle = $1 for share", [handle]);
       const opened = await deps.accounts.openRecord(handle, { tx: c, lock: "share" });
       if (opened.kind !== "ok") return { kind: "unavailable" };
+      if (deps.verifiedEpoch !== undefined && !epochHolds(opened.record, deps.verifiedEpoch)) return { kind: "wrong" };
       // An account with no TOTP secret can never match, but its attempts are counted like any other so the response and the counters look the same.
       await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'person', $2) on conflict do nothing", [handle, now]);
       const row = (

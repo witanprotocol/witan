@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BASE_THROTTLE, Browser, NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
@@ -101,6 +101,66 @@ describe("a sign-in racing a password change (REQ-SEC-081, TC-AUTH-048 n)", () =
       for (const [i, b] of racers.entries()) expect(await works(b), `round ${round}, sign-in ${i}: its session, if any, is refused after the commit`).toBe(false);
       expect(await w.liveSessions(a.h), `round ${round}: only the holder's session is live`).toBe(1);
     }
+  });
+
+  // BP-34 (#248): the two-step attempt is created under the person lock, after the epoch check.
+  const liveAttempts = async (h: string): Promise<number> =>
+    (await w.k.db.pool.query("select count(*)::int as n from signin_attempts where person_handle = $1 and used_at is null", [h])).rows[0].n as number;
+
+  it("a change that commits between the password check and the attempt leaves no live attempt and no second-step page (BP-34)", async () => {
+    const a = await account();
+    const holder = await signedIn(a);
+    w.clock.advance(30);
+    const racer = w.browser();
+    let release: () => void = () => undefined;
+    const reached = new Promise<void>((reachedIt) => {
+      w.verifyHook.current = async () => {
+        w.verifyHook.current = undefined;
+        reachedIt();
+        await new Promise<void>((r) => (release = r));
+      };
+    });
+    // No code in the form: the sign-in verifies the password, and would then create the attempt.
+    const sign = racer.signin(a.name, PASSWORD);
+    await reached;
+    const changed = await holder.req("POST", "/account/password", { current_password: PASSWORD, new_password: NEW });
+    expect(changed.statusCode, "the change commits while the sign-in waits").toBe(303);
+    release();
+    const out = await sign;
+    expect(out.statusCode, "answered as a wrong password, not as the code page").toBe(401);
+    expect(out.body).not.toContain('name="code"');
+    expect(racer.jar.has("__Host-witan_attempt"), "no attempt cookie").toBe(false);
+    expect(await liveAttempts(a.h)).toBe(0);
+    expect(((await w.guardRow(a.h))?.["factor_failures"] as number | undefined) ?? 0, "nothing counted on the holder's factor counter").toBe(0);
+  });
+
+  it("an attempt that holds an older epoch than the record counts nothing on the factor counter and is refused (BP-34)", async () => {
+    const a = await account();
+    const holder = await signedIn(a);
+    const before = await w.store.openRecord(a.h);
+    if (before.kind !== "ok") throw new Error("record");
+    // A live attempt row of the old password, as one inserted just before the change would be.
+    const token = "stale-" + randomUUID();
+    await w.k.db.pool.query(
+      "insert into signin_attempts (token_hash, person_handle, return_to, password_epoch, created_at, expires_at) values ($1, $2, '/', $3, now(), now() + interval '5 minutes')",
+      [createHash("sha256").update(token).digest("hex"), a.h, before.record.passwordEpoch],
+    );
+    expect((await holder.req("POST", "/account/password", { current_password: PASSWORD, new_password: NEW })).statusCode).toBe(303);
+    // The change ends the attempts it can see; put the stale one back, live, to stand for one the change could not see.
+    await w.k.db.pool.query("update signin_attempts set used_at = null where person_handle = $1", [a.h]);
+    const racer = w.browser();
+    racer.jar.set("__Host-witan_attempt", token);
+    await racer.req("GET", "/signin");
+    for (let i = 0; i < 3; i++) {
+      w.clock.advance(60);
+      const r = await racer.req("POST", "/signin/code", { code: "000000" });
+      expect(r.statusCode).toBe(401);
+    }
+    w.clock.advance(30);
+    const good = await racer.req("POST", "/signin/code", { code: w.code(a.secret) });
+    expect(good.statusCode, "even the right code issues nothing on the old epoch").toBe(401);
+    expect(((await w.guardRow(a.h))?.["factor_failures"] as number | undefined) ?? 0, "wrong codes on a stale attempt cost the factor nothing").toBe(0);
+    expect(await w.liveSessions(a.h)).toBe(1);
   });
 
   it("a sign-in still checking its password counts on the account first, so a change started meanwhile is refused unchecked and changes nothing; the sign-in's session is then rightly live", async () => {
