@@ -606,7 +606,7 @@ export function account2cCases(w: World): void {
       const notes: string[] = [];
       // The change starts this long after the first sign-in: an in-flight sign-in holds the account's password wait, so a change that starts first sees every sign-in refused
       // (no session to test) and one that starts while sign-ins are in flight can be refused unchecked; the delays go from after the sign-ins to among them.
-      const CHANGE_DELAYS = [400, 250, 150, 80, 30];
+      const CHANGE_DELAYS = [30, 80, 150, 250, 400];
       for (let round = 0; round < 5; round++) {
         const { user, p0, handle } = await erin("e48o");
         const t = acc.holder(user).totp as NonNullable<ReturnType<typeof acc.holder>["totp"]>;
@@ -645,7 +645,7 @@ export function account2cCases(w: World): void {
           notes.push(`round ${round + 1}: the change was applied (answered at +${committed} ms) but no sign-in was answered with a session (${results.slice(0, 3).map((x) => `${x.answer} body: ${x.body}`).join(" | ")}; guard rows: ${(await a.sql("item", "select subject, kind, pw_failures, pw_disabled, pw_cap_reservation is not null as cap from account_guard order by 1 limit 12").catch((e: unknown) => String(e))).trim().replace(/\n/g, " ; ")})`);
           continue;
         }
-        console.log(`[TC-AUTH-048 (n)] round ${String(round + 1)}: the change was applied (one record) and ${String(issuedCount)} of 20 sign-ins were answered with a session`);
+        console.log(`[TC-AUTH-048 (n)] round ${String(round + 1)}: the change was applied (one record, answered at +${committed} ms) and ${String(issuedCount)} of 20 sign-ins were answered with a session; ${results.filter((r) => r.issued).map((r) => r.answer).join(" | ")}; a sign-in was answered after the change was: ${String(results.some((r) => r.issued && Number(/answered at \+(\d+)/.exec(r.answer)?.[1]) > committed))}`);
         for (const [i, r] of results.entries()) {
           expect(await acc.signedIn(r.br), `sign-in ${i}: any session it got is refused at its first use after the commit (the change was applied, one record, answered at +${committed} ms; this sign-in: ${r.answer}; code offset ${i === 0 ? 1 : (i % 3) - 1}; the record: ${JSON.stringify(records[0])})`).toBe(false);
         }
@@ -664,6 +664,12 @@ export function account2cCases(w: World): void {
       for (const next of ["fourteen-chars", "fifteen-chars-x"]) {
         const bn = await session(plain.user, plain.password);
         const outn = await change(bn, plain.password, next);
+        if (!outn.offered) {
+          // The page offers no form to an account with no second factor: the request is sent directly, with the page's anti-CSRF token and the full field set.
+          const token = outn.page.csrf() ?? bn.jar.header();
+          const name = Object.keys(outn.page.hidden()).find((n) => CONTRACT.csrfFieldPattern.test(n)) ?? "csrf";
+          await bn.postForm("/account/password", [[name, outn.page.csrf() ?? String(token)], ["current_password", plain.password], ["new_password", next], ["new_password_again", next]]);
+        }
         expect(await changeRecords(mn, plain.handle), `a factorless account's change to ${String([...next].length)} characters is refused on the page (${outn.page.status} ${outn.page.url.pathname} ${outn.page.text.replace(/\s+/g, " ").slice(0, 160)})`).toHaveLength(0);
         expect(await signsIn(plain.user, plain.password, { factor: "none" }), "and the old password still signs it in").toBe(true);
       }
@@ -1009,7 +1015,8 @@ export function account2cCases(w: World): void {
       expect(token, "control: the recovery session's pages carry an anti-CSRF token").toBeDefined();
       const csrfName = Object.keys({ ...recoverPage.hidden(), ...pageOf.hidden() }).find((n) => CONTRACT.csrfFieldPattern.test(n)) ?? "csrf";
       const base: Array<[string, string]> = [[csrfName, token as string]];
-      for (const path of [`/recover/${ref}/remove`, `/account/factors/${ref}/remove`]) note(`POST ${path}`, await b.postForm(path, [...base, ["new_password", p1]]));
+      // The full field set of the declaration, whether or not the page offers a form: the current password, the new one and its retype.
+      for (const path of [`/recover/${ref}/remove`, `/account/factors/${ref}/remove`]) note(`POST ${path}`, await b.postForm(path, [...base, ["current_password", p0], ["new_password", p1], ["new_password_again", p1]]));
       note("POST /account/password", await b.postForm("/account/password", [...base, ["current_password", p0], ["new_password", p1], ["new_password_again", p1]]));
       const records = (await since(m)).filter((x) => x.action === "factor.remove" || x.action === "account.password_change");
       expect(records, `no factor.remove or account.password_change record after the recovery (${answers.join(" | ")})`).toHaveLength(0);
