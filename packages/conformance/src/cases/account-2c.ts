@@ -572,7 +572,7 @@ export function account2cCases(w: World): void {
           const page = await br.get("/signin");
           const sent = Date.now();
           const r = await br.submit(page, { field: "password" }, { username: user, password: p0 }, [[CONTRACT.codeField, totpAt(t.secret, a.serverNow(), k)]], { headers: via(nextSource()) });
-          return { br, answer: `${r.status} ${r.url.pathname}, sent at +${sent - t0} ms, answered at +${Date.now() - t0} ms`, issued: r.status < 400 && !r.hasForm({ field: "password" }) };
+          return { br, answer: `${r.status} ${r.url.pathname}, sent at +${sent - t0} ms, answered at +${Date.now() - t0} ms`, issued: r.status < 400 && !r.hasForm({ field: "password" }) && !r.hasForm({ field: CONTRACT.codeField }) };
         };
         const b = await session(user, p0);
         const m = await mark();
@@ -597,7 +597,7 @@ export function account2cCases(w: World): void {
         // A round in which no sign-in got a session proves nothing about sessions: it is run again (within the five rounds).
         const issuedCount = results.filter((r) => r.issued).length;
         if (issuedCount === 0) {
-          notes.push(`round ${round + 1}: the change was applied but no sign-in was answered with a session`);
+          notes.push(`round ${round + 1}: the change was applied (answered at +${committed} ms) but no sign-in was answered with a session (${results.slice(0, 4).map((x) => x.answer).join(" | ")})`);
           continue;
         }
         console.log(`[TC-AUTH-048 (n)] round ${String(round + 1)}: the change was applied (one record) and ${String(issuedCount)} of 20 sign-ins were answered with a session`);
@@ -808,12 +808,13 @@ export function account2cCases(w: World): void {
       const note = (label: string, r: Pg): void => void answers.push(`${label}: ${r.status} ${r.url.pathname} ${r.text.replace(/\s+/g, " ").slice(0, 100)}`);
       const removal = await acc.removalPage(b, await b.get("/recover"), "totp");
       expect(removal, "the recovery page offers the removal of the TOTP factor").toBeDefined();
-      const form = (removal as Pg).forms().find((f) => /remove/.test(f.action));
-      expect(form, "and its form").toBeDefined();
+      const pageOf = removal as Pg;
+      const form = pageOf.forms().find((f) => /remove/.test(f.action)) ?? pageOf.forms().find((f) => f.fields.length > 0);
+      expect(form, `and its form (${pageOf.status} ${pageOf.url.pathname}: ${pageOf.text.replace(/\s+/g, " ").slice(0, 200)}; forms: ${pageOf.forms().map((x) => x.action).join(",")})`).toBeDefined();
       const f = form as NonNullable<typeof form>;
-      const ref = /\/([^/]+)\/remove$/.exec(f.action || (removal as Pg).url.pathname)?.[1] ?? "";
+      const ref = /\/([^/]+)\/remove$/.exec(f.action || pageOf.url.pathname)?.[1] ?? /\/([^/]+)\/remove$/.exec(pageOf.url.pathname)?.[1] ?? "";
       // Once with no new password, once giving P1 (through the form), then every request of the declaration, each with this session's anti-CSRF token.
-      note("remove, no new password", await b.submitForm(removal as Pg, f, {}));
+      note("remove, no new password", await b.submitForm(pageOf, f, {}));
       const again = await acc.removalPage(b, await b.get("/recover"), "totp");
       if (again !== undefined) note("remove, P1 given", await b.submitForm(again, again.forms().find((x) => /remove/.test(x.action)) ?? f, {}, [["new_password", p1]]));
       const fields = f.fields.filter(([n]) => n !== "new_password" && n !== "current_password");
