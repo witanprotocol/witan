@@ -298,7 +298,7 @@ export class AccountDriver {
     if (!form) return { page, offered: false };
     const nameOf = (re: RegExp, fallback: string): string => form.fields.find(([n]) => re.test(n))?.[0] ?? fallback;
     const overrides: Record<string, string> = { [nameOf(/^current/i, "current_password")]: o.current, [nameOf(/^new/i, "new_password")]: o.next };
-    for (const [n] of form.fields) if (/^(confirm|repeat|again|new.*(confirm|repeat))/i.test(n)) overrides[n] = o.next;
+    for (const [n] of form.fields) if (/(again|confirm|repeat)/i.test(n)) overrides[n] = o.next; // the retype of the new password (new_password_again)
     const out = await b.submitForm(page, form, overrides, o.extra ?? [], undefined, o.headers ? { headers: o.headers } : {});
     return { page: out, offered: true };
   }

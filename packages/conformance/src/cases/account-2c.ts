@@ -57,6 +57,17 @@ export function account2cCases(w: World): void {
   const wait = (): Promise<void> => D.jump((lim.longestWaitSeconds + 1) * 1000);
 
   const signsIn = async (user: string, password: string, o: { factor?: "totp" | "none" } = {}): Promise<boolean> => acc.signedIn((await acc.signIn(user, { password, ...(o.factor ? { factor: o.factor } : {}) })).browser);
+  /**
+   * A sign-in with the password and a correct code sent at once: the code is the next step's (inside the server's window and not yet used), so the harness does not move the clock
+   * to a fresh step first, as `signsIn` does, and a wait of REQ-SEC-062 item 1 that has just begun is still running.
+   */
+  const signsInAtOnce = async (user: string, password: string): Promise<boolean> => {
+    const t = acc.holder(user).totp as NonNullable<ReturnType<typeof acc.holder>["totp"]>;
+    const br = acc.newBrowser();
+    const page = await br.get("/signin");
+    await br.submit(page, { field: "password" }, { username: user, password }, [[CONTRACT.codeField, totpAt(t.secret, a.serverNow(), 1)]], { headers: via(nextSource()) });
+    return acc.signedIn(br);
+  };
   /** erin of the 048 setup: a TOTP factor (and, where asked, a passkey, bound before the clock moves), recovery codes kept, the password P0 of 20 code points set through the seam, the clock past the holds. */
   const erin = async (prefix = "e48", o: { passkey?: boolean; short?: boolean } = {}): Promise<{ user: string; handle: string; p0: string }> => {
     const t = await D.totpAccount(prefix);
@@ -899,7 +910,7 @@ export function account2cCases(w: World): void {
         expect(sent, "(3) the removal page is offered").toBeDefined();
       }
       await stayed(e, m, "(3)");
-      expect(await signsIn(user, p10), "(3) a sign-in with P10 and a code is refused until the wait has passed").toBe(false);
+      expect(await signsInAtOnce(user, p10), "(3) a sign-in with P10 and a code, sent at once, is refused until the wait has passed").toBe(false);
       await removeLast(b3, { current: p10, next: p1 });
       await stayed(e, m, "(3) the removal with P10 during the wait");
       // (4) Right: after the wait, fresh, with P10.
@@ -926,7 +937,7 @@ export function account2cCases(w: World): void {
         expect(await removeLast(mine, { current: `wrong-${i}-${uniq("o")}`, next: p1 }), "the removal page is offered").toBeDefined();
         await wait();
       }
-      expect((await since(m)).filter((r) => r.action === "account.password_disable").length, "an account.password_disable record").toBeGreaterThanOrEqual(1);
+      expect((await since(m)).filter((r) => r.action === "account.password_disable").length, `an account.password_disable record (guard rows: ${(await a.sql("item", "select subject, kind, pw_failures, pw_disabled from account_guard where pw_failures > 0 or pw_disabled").catch(() => "")).trim().replace(/\n/g, " ; ")})`).toBeGreaterThanOrEqual(1);
       expect(await signsIn(user, p10), "password sign-in is disabled").toBe(false);
       expect(stepUpAccepted(await acc.stepUpTotp(mine, user)), "fresh again").toBe(true);
       await removeLast(mine, { current: p10, next: p1 });
@@ -1064,7 +1075,7 @@ export function account2cCases(w: World): void {
       expect((await since(m)).filter((x) => x.action === "factor.remove"), `no factor.remove record (the page: ${early?.out.text.replace(/\s+/g, " ").slice(0, 300)})`).toHaveLength(0);
       await D.jump(H.afterRecovery);
       const b2 = await session(user, p0);
-      await removeFactor(b2, "totp", p1);
+      await removeFactor(b2, "totp", p1, p0);
       expect(await signsIn(user, p0, { factor: "none" }), "after r + H: P0 is refused").toBe(false);
       expect(await signsIn(user, p1, { factor: "none" }), "and P1 alone signs her in").toBe(true);
       expect((await changeRecords(m, handle)).length, "the removal with a new password writes account.password_change").toBe(1);
@@ -1086,12 +1097,12 @@ export function account2cCases(w: World): void {
       await acc.settle(user);
       const b = await session(user, c0);
       expect(stepUpAccepted(await acc.stepUpTotp(b, user)), "she steps up with the new factor").toBe(true);
-      await removeFactor(b, "totp", p1);
+      await removeFactor(b, "totp", p1, c0);
       expect(await signsIn(user, c0), "before r + H the removal is not applied and C0 still signs her in with a code of the new factor").toBe(true);
       await D.jump(H.afterRecovery);
       const b2 = await session(user, c0);
       expect(stepUpAccepted(await acc.stepUpTotp(b2, user))).toBe(true);
-      await removeFactor(b2, "totp", p1);
+      await removeFactor(b2, "totp", p1, c0);
       expect(await signsIn(user, p1, { factor: "none" }), "after r + H the same removal succeeds and P1 alone signs her in").toBe(true);
     });
 
@@ -1132,7 +1143,7 @@ export function account2cCases(w: World): void {
       const viaPasskey = await acc.signInPasskey(user, {}, { password: p0 });
       expect(viaPasskey.refused, "she signs in with P0 and her passkey").toBe(false);
       expect((await removeFactor(viaPasskey.browser, "totp"))?.out.status ?? 500, "the new TOTP factor is removed").toBeLessThan(400);
-      expect((await removeFactor(viaPasskey.browser, "passkey", p1))?.out.status ?? 500, "then the passkey, giving P1 as the new password").toBeLessThan(400);
+      expect((await removeFactor(viaPasskey.browser, "passkey", p1, p0))?.out.status ?? 500, "then the passkey, giving P1 as the new password").toBeLessThan(400);
       const lastOut = await signIn47(user, p1);
       expect(lastOut.ok, `afterwards P1 alone signs her in (${lastOut.text})`).toBe(true);
     });
