@@ -94,16 +94,30 @@ export function crypt034Cases(w: World): void {
     it("TC-CRYPT-034 (c) entries: one entry per account, no name in either store, no unique name constraint, no counter row holds an entry", { timeout: 600_000 }, async () => {
       expect(await D.entryCount(), "the number of builtin-name entries equals the number of accounts").toBe(await countAccounts());
       const names = [...created, ...a.accountNames(), "conformance-setup-admin", "alice", "bob", "carol", "dave", "erin", "frank", "hana"];
-      // The planner statistics (sampled column values) are part of a physical copy, and autovacuum writes them whenever it likes. The statistics of the search index (schema
-      // `search`) hold the words of item content (an item that mentions "alice" puts the word "alice" in them): that is content, not a directory name, so those rows are
-      // removed (statistics only, never data) and the rest are gathered now, so the copy is the same on every run. A name in the statistics of any other table still fails.
-      for (const db of ["item", "keyring"] as const) {
-        await a.sql(db, "analyze");
-        await a.sql(db, "delete from pg_statistic where starelid in (select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'search')");
-        await a.sql(db, "vacuum full pg_statistic");
-      }
-      const dumps = await a.dumps({ physical: true });
       const dir = directoryStrings(names, ["G-fin", "G-sales"]);
+      // The planner statistics (sampled column values) are part of a physical copy, and autovacuum writes them whenever it likes: they are gathered now, so the copy is the same
+      // on every run. The harness's own `VACUUM FULL pg_statistic` below also removes the dead statistics tuples of every table before the copy is taken (the case's report).
+      // The statistics of the search index hold the words of item content (an item that mentions "alice" puts the word "alice" in `search.entries.tsv`): that is content, not a
+      // directory name. Only the statistics of `search.entries.tsv` and `search.entries.embedding` are removed, and only after these live checks:
+      //  (a) no statistics row of any other relation holds a directory string, and
+      //  (b) the sampled lexemes of `tsv` hold no name of 8 bytes or more, no group name, and no hash lexeme, none of which an item text of the fixture contains.
+      const reLit = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/'/g, "''");
+      const wordRe = `(^|[^[:alnum:]])(${dir.strings.map(reLit).join("|")})([^[:alnum:]]|$)`;
+      const allValues = "coalesce(stavalues1::text, '') || ' ' || coalesce(stavalues2::text, '') || ' ' || coalesce(stavalues3::text, '') || ' ' || coalesce(stavalues4::text, '') || ' ' || coalesce(stavalues5::text, '')";
+      for (const db of ["item", "keyring"] as const) await a.sql(db, "analyze");
+      for (const db of ["item", "keyring"] as const) {
+        const other = db === "item" ? "starelid <> 'search.entries'::regclass and " : "";
+        const rows = (await a.sql(db, `select string_agg(starelid::regclass || ' column ' || staattnum, '; ') from pg_statistic where ${other}(${allValues}) ~* '${wordRe}'`)).trim();
+        expect(rows, `the planner statistics of the ${db} store (any relation but the search index) hold no directory string`).toBe("");
+      }
+      const lexemes = (await a.sql("item", "select lower(coalesce(most_common_elems::text, '')) from pg_stats where schemaname = 'search' and tablename = 'entries' and attname = 'tsv'")).trim();
+      const notWords = [...dir.strings.filter((x) => Buffer.byteLength(x) >= 8), "g-fin", "g-sales", "argon2id"].map((x) => x.toLowerCase());
+      const inLexemes = notWords.filter((x) => lexemes.includes(x));
+      expect(inLexemes, "(b) the sampled lexemes of the search index hold no name of 8 bytes or more, no group name and no hash lexeme").toEqual([]);
+      const dropped = (await a.sql("item", "delete from pg_statistic where starelid = 'search.entries'::regclass and staattnum in (select attnum from pg_attribute where attrelid = 'search.entries'::regclass and attname in ('tsv', 'embedding')) returning 1")).trim().split("\n").filter((x) => x !== "").length;
+      console.log(`[statistics] the harness removed ${String(dropped)} statistics rows of search.entries tsv and embedding (item words) after checking the rest, and its VACUUM FULL of pg_statistic removes the dead statistics tuples of every table before the physical copy`);
+      for (const db of ["item", "keyring"] as const) await a.sql(db, "vacuum full pg_statistic");
+      const dumps = await a.dumps({ physical: true });
       expect(grepDirectory(dumps.itemStore, dir), "the logical dump of the item store holds no account name").toEqual([]);
       expect(grepDirectory(dumps.keyring, dir), "the logical dump of the keyring holds no account name").toEqual([]);
       const physicalHits = grepDirectory(dumps.physical ?? Buffer.alloc(0), dir, { binary: true });

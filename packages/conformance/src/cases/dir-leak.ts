@@ -98,6 +98,8 @@ export function dirLeakCases(w: World): void {
       expect(resultIds(bobSearch), `${label}: bob's search does not find F1`).not.toContain(w.id("F1"));
       // (bob's own private note, written by TC-LEAK-016 or 018 earlier in the run, has the same title and body words: it is bob's, so the title does not decide; the scope does.)
       expect(bobSearch.text, `${label}: and lists nothing of S-fin`).not.toContain(sid("S-fin"));
+      // Every result of bob's search is an item he can read himself: his own, or one of a scope he belongs to.
+      for (const id of resultIds(bobSearch)) expect((await getItem(w, "bob", "claude", id)).isError, `${label}: bob reads result ${id} himself`).toBe(false);
       bodies.push(bobGet.text, bobSearch.text);
       // carol confirms a version alice proposed to S-fin.
       const b = await stewardSession("carol");

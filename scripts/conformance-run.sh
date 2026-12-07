@@ -163,6 +163,9 @@ bash scripts/harness-ca.sh "$HARNESS_HOST" "$HARNESS_DIR" "$ALIAS_NAME" "$PEER_N
 # The peer container runs as another user; only the leaf (not the CA key) is made readable to it.
 chmod a+rx "$HARNESS_DIR"
 chmod a+r "$HARNESS_DIR/leaf.pem" "$HARNESS_DIR/leaf.key"
+# The operator'"'"'s local password list (REQ-SEC-064, WITAN_PASSWORD_BLOCKLIST_FILE): one entry of at least 15 code points that no shipped list holds, mounted into the main deployment (TC-AUTH-048 (i)).
+printf '%s\n' "${WITAN_CONFORMANCE_OPERATOR_LIST_ENTRY:-conformance-operator-listed-entry}" > "$HARNESS_DIR/operator-blocklist.txt"
+chmod a+r "$HARNESS_DIR/operator-blocklist.txt"
 
 docker build -q -f packages/server/Dockerfile --build-arg WITAN_TEST_SEAM=1 -t "$IMG" .
 # The image of the earlier release, from its merge commit (a full clone is needed: `git archive` of a commit the checkout does not hold fails the run).

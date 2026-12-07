@@ -385,7 +385,7 @@ export interface ServerAdapter {
    * Runs a local operator command inside the server container (`docker exec $WITAN_CONFORMANCE_APP_CONTAINER node dist/cli/<tool>.js ...args`):
    * `reenable` is `witan reenable-signin --user <name>` (plan Task 14), `setup` the setup CLI. The harness only sees the exit code and the output.
    */
-  operator(tool: "reenable" | "setup", args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
+  operator(tool: "reenable" | "setup" | "witan", args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
   /** `DELETE /__test/stewards/:scope/:username` (204): the steward role removed (TC-POIS-012 (a), TC-LEAK-083 (c)). */
   removeSteward(scopeId: string, username: string): Promise<void>;
   // ---- The audit log (BP-27 Task 13). They act on the audit deployment (D8) through the server container's own command line and the test build's routes. ----
@@ -1040,7 +1040,7 @@ export class HttpAdapter implements ServerAdapter {
   faultTransition(f: TransitionFault): Promise<void> {
     return this.json("/__test/faults", "POST", { target: "transition_step", step: f.step, mode: f.mode }, 204);
   }
-  async operator(tool: "reenable" | "setup", args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  async operator(tool: "reenable" | "setup" | "witan", args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
     const c = process.env["WITAN_CONFORMANCE_APP_CONTAINER"];
     if (!c) throw new Error("operator needs WITAN_CONFORMANCE_APP_CONTAINER (the conformance run script sets it)");
     try {

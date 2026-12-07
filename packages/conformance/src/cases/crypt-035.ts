@@ -45,6 +45,11 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
     return { item: d.itemStore.toString("latin1"), keyring: d.keyring.toString("latin1") };
   };
   /** The dumps without the data rows of the audit records, the integrity alerts and the keyring's chain floor and key log: the one alert of a refused upgrade may append to them, and every start logs the unwrap of its keys (a start-up entry, not a change of the upgrade). */
+  /** A refused start or restore writes no key log entry of the upgrade: the log is compared without the unwraps every start logs, so this is the check for the entries the refused upgrade itself would write. */
+  const noUpgradeLog = async (label: string, since: number): Promise<void> => {
+    expect(await count("keyring", `select count(*) from key_log where id > ${since} and (trigger = 'upgrade' or action_id is not null)`), `${label}: no key log entry of the upgrade (trigger upgrade or an action ID) was written`).toBe(0);
+  };
+  const keyLogMax = (): Promise<number> => count("keyring", "select coalesce(max(id), 0) from key_log");
   const withoutAudit = (s: string): string => withoutTable(Buffer.from(s, "latin1"), "audit_records", "integrity_alerts", "audit_chain_floor", "key_log").toString("latin1");
   const started = async (label: string, o: { fault?: string } = {}): Promise<{ output: string }> => {
     const r = await a.startWith(o);
@@ -210,6 +215,8 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       expect(first.listening, "the server stopped at the fault point").toBe(false);
       expect(await count("item", "select accounts from directory_upgrade"), `exactly the k = ${k} accounts of the first run are sealed (the stop was at the fault point, not before it)`).toBe(k);
       expect(await upgradeCount(), "no deployment.upgrade record after the first run").toBe(0);
+      // Not the server's own count: the rows of the new record table (one per sealed account) are k as well.
+      expect(await count("item", "select count(*) from account_records"), `the item store holds ${k} record rows after the first run (counted here, not read from the server's report)`).toBe(k);
       expect(await count("keyring", `select count(*) from key_log where id > ${maxLog} and trigger = 'upgrade' and action_id is not null`), "the first run's key log entries carry an action ID").toBeGreaterThan(0);
       const second = await started("(c) second start");
       expect(await generationMap(), "no account is sealed twice: each generation is the one a single upgrade gives (read before any sign-in)").toBe(generations);
@@ -233,6 +240,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         await a.stopServer();
         const before = await state();
         const logMark = await a.markLogs();
+        const logBefore = await keyLogMax();
         const r = await a.startWith({});
         expect(r.listening, "the server refuses to serve").toBe(false);
         expect(r.output, "its message names the two person handles").toContain(h1);
@@ -244,6 +252,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         const noLog = (x: string): string => withoutTable(Buffer.from(x, "latin1"), "key_log").toString("latin1"); // every start logs the unwrap of its keys: a start-up entry, not a write of the refused upgrade
         expect(after.item === before.item && noLog(after.keyring) === noLog(before.keyring), `a logical dump of the item store and the keyring is unchanged\n${firstDifference(before.item, after.item)}\n${firstDifference(noLog(before.keyring), noLog(after.keyring))}`).toBe(true);
         expect(await upgradeCount(), "export holds no deployment.upgrade record").toBe(0);
+        await noUpgradeLog("(d)", logBefore);
         await a.startEarlier();
         // Keyed by person handle, as the operators' guide says (a name is sealed once the upgrade has run, and not before it only by habit).
         await a.sql("item", `update users set username = ${lit(`${second}-renamed`)} where person_id = (select id from persons where person_handle = ${lit(h2)})`);
@@ -331,6 +340,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         await damage();
         const before = await state();
         const logMark = await a.markLogs();
+        const logBefore = await keyLogMax();
         const r = await a.startWith({});
         expect(r.listening, `${label}: it refuses to serve`).toBe(false);
         expect(r.output, `${label}: its message names carol's person handle`).toContain(carol);
@@ -343,6 +353,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         expect(withoutAudit(after.item), `${label}: the item store is unchanged apart from the integrity alert record`).toBe(withoutAudit(before.item));
         expect(withoutAudit(after.keyring), `${label}: the keyring is unchanged (the audit chain floor left out)\n${firstDifference(withoutAudit(before.keyring), withoutAudit(after.keyring))}`).toBe(withoutAudit(before.keyring));
         expect(await upgradeCount(), `${label}: export holds no deployment.upgrade record`).toBe(0);
+        await noUpgradeLog(`(i) ${label}`, logBefore);
         expect(grepDirectory(Buffer.from(await a.sql("item", "select row_to_json(r)::text from integrity_alerts r"), "utf8"), dirStrings()), `${label}: any alert row the refusal added holds no directory string`).toEqual([]);
       }
     });
@@ -357,9 +368,11 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       await a.resetTo("upgraded");
       await a.loadSplit("seeded", "upgraded");
       const before = await state();
+      const logBeforeJ = await keyLogMax();
       const r = await a.runRestore(new Date());
       expect(r.exitCode, `the restore refuses (${r.output.slice(0, 300)})`).not.toBe(0);
       expect(r.output, "its message names that cause (the upgrade, the sealed directory or its marker)").toMatch(cause);
+      await noUpgradeLog("(j)", logBeforeJ);
       const after = await state();
       const noLogJ = (x: string): string => withoutTable(Buffer.from(x, "latin1"), "key_log").toString("latin1"); // a start logs its key unwraps
       expect(after.item === before.item && noLogJ(after.keyring) === noLogJ(before.keyring), `neither store changed\n${firstDifference(before.item, after.item)}\n${firstDifference(noLogJ(before.keyring), noLogJ(after.keyring))}`).toBe(true);

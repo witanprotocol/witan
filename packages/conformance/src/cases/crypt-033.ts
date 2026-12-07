@@ -66,7 +66,7 @@ export function crypt033Cases(w: World): void {
     notBuilt("TC-CRYPT-033 admin alert", "the content-free integrity alert on the admin page for (a) and (c) needs the admin page (slice 3)");
     notBuilt("TC-CRYPT-033 (a) to (c) counted attempts", "that each failed sign-in on a replaced record counts as a failed attempt of the account is checked for a damaged or deleted record by TC-AUTH-030 (e) (throttle.ts); the replaced-data runs of (a) to (c) do not repeat the L attempts");
     notBuilt("TC-CRYPT-033 (e) to (h) and (j) alert", "the one content-free integrity alert of runs (e), (f), (g), (h) and (j) is read on the admin page (slice 3)");
-    notBuilt("TC-CRYPT-033 (e) documentation", "the clause that the failure names a restore as the way back in the server's documentation is checked against the operators' guide when Task 16 writes it");
+    it.skip("TC-CRYPT-033 (e) documentation", () => undefined);
     it.skip("TC-CRYPT-033 (b) passkey sign-in", () => undefined);
     // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
     beforeEach(async () => {
