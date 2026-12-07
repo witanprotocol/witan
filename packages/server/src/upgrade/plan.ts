@@ -34,6 +34,11 @@ async function hasColumn(db: Db, table: string, column: string): Promise<boolean
   return rows.length > 0;
 }
 
+/** Whether any of the three plaintext columns exists. Reads column metadata only, never a value (REQ-CRYPT-129 item 9: with the marker no value is read). */
+export async function plaintextColumnsPresent(db: Db): Promise<boolean> {
+  return (await hasColumn(db, "users", "username")) || (await hasColumn(db, "users", "password_hash")) || (await hasColumn(db, "groups", "name"));
+}
+
 export async function planUpgrade(db: Db): Promise<UpgradePlan> {
   const names = await hasColumn(db, "users", "username");
   const hashes = await hasColumn(db, "users", "password_hash");
