@@ -81,8 +81,10 @@ export async function precheckUpgrade(d: PrecheckDeps, plan: UpgradePlan): Promi
   if (clashes.length > 0) {
     throw new UpgradeRefusal(
       "directory_collision",
-      `witan: cannot start. The upgrade of the account directory found accounts whose names are the same once case and letter forms are ignored: ${clashes.map((g) => g.join(" and ")).join("; ")}. ` +
-        "These are account handles. Rename or remove one account of each pair in the earlier release, then start again; nothing was changed.",
+      `witan: cannot start. The upgrade of the account directory found accounts whose names are the same once case and letter forms are ignored. The handles of each group: ${clashes.map((g) => g.join(" and ")).join("; ")}. ` +
+        "Keep one account of each group and rename the others, as the database owner, with this statement for each (the handle is the one listed, the new name is yours): " +
+        "UPDATE users SET username = '<new name>' WHERE person_id = (SELECT id FROM persons WHERE person_handle = '<handle>'); " +
+        "then start this release again. Nothing was changed.",
     );
   }
   const unreadable: string[] = [];

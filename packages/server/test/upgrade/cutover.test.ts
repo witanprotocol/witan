@@ -48,7 +48,12 @@ describe("the cutover, the storage rewrite and the marker", () => {
     l = await startLegacy2b({ accounts: [{ name: "ana", hash: real, admin: true }, { name: "ben", password: "two" }], groups: [{ name: "Finance", members: ["ana"] }] });
     await l.owner.query("insert into account_guard (subject, kind) values ('unknownsubject', 'unknown')");
     const keys = await prepare(l);
-    await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys });
+    const lines: string[] = [];
+    await directoryGate({ cfg: l.cfg, clock: l.clock, log: (m) => lines.push(m), keys });
+    // One line when the upgrade starts and one when it ends, with a count and no name (item 22).
+    expect(lines.filter((m) => /upgrading the account directory \(2 accounts\)/.test(m))).toHaveLength(1);
+    expect(lines.filter((m) => /account directory upgrade is finished/.test(m))).toHaveLength(1);
+    expect(lines.join("\n")).not.toMatch(/ana|ben|Finance/);
     expect(await upgrades(l)).toBe(1);
     const rec = (await l.owner.query("select action_id, actor_kind, attrs, counts from audit_records where action = 'deployment.upgrade'")).rows[0];
     const progress = (await l.owner.query("select action_id, step from directory_upgrade")).rows[0];

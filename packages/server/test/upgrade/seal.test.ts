@@ -124,6 +124,9 @@ describe("the upgrade of an earlier release's directory: gate and seal phase", (
     const message = (err as Error).message;
     for (const n of names) expect(message.toLowerCase()).not.toContain(n.toLowerCase());
     for (const n of names) expect(message).toContain(l.handles.get(n) as string);
+    // One way out, with the owner's statement keyed by handle, and the start again (item 21).
+    expect(message).toContain("UPDATE users SET username = '<new name>' WHERE person_id = (SELECT id FROM persons WHERE person_handle = '<handle>')");
+    expect(message).toContain("start this release again");
     expect(await l.dump()).toBe(before);
     expect((await l.owner.query("select to_regclass('public.directory_upgrade') as t")).rows[0].t).toBeNull(); // no 2c migration ran
   });

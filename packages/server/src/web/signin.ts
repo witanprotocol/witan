@@ -77,7 +77,7 @@ export function passkeyControl(purpose: "signin" | "stepup", alone = false): Htm
 }
 
 /** The one line of every failed sign-in, whatever failed (REQ-SEC-062 item 5): static guidance only, so it says nothing about the cause (final review I5). */
-const FAILED = "Sign-in failed. Check your username, password and code, then try again. If your authenticator app keeps failing, sign in with a recovery code instead.";
+const FAILED = "Sign-in failed. Check your username, password and code, then try again. If your authenticator app keeps failing, sign in with a recovery code instead. If you are sure everything is right, ask the person who runs your Witan server.";
 
 function form(csrf: string, returnTo: string, error?: string, notice?: string): Html {
   return html`<h1>Sign in to Witan</h1>

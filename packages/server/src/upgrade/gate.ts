@@ -120,6 +120,8 @@ export async function directoryGate(d: GateDeps): Promise<GateResult> {
     }
     let sealed: SealResult | undefined;
     if (plan.plaintext) {
+      // A long upgrade must not look like a hang: one line at the start and one at the end, with counts and no names (REQ-CRYPT-129).
+      d.log(`witan: upgrading the account directory (${String(plan.accounts.length)} accounts); this can take a few minutes, the server starts when it is done`);
       const store = new AccountRecordStore({ pool: owner, keys: d.keys, ring, clock: d.clock, report, log: d.log });
       sealed = await runSealPhase({ owner, ring, keys: d.keys, store, clock: d.clock, log: d.log, report, ...(d.afterAccount ? { afterAccount: d.afterAccount } : {}) });
       if (d.sealOnly) return { kind: "serve", sealed };
@@ -139,6 +141,7 @@ export async function directoryGate(d: GateDeps): Promise<GateResult> {
     await rewriteStorage({ owner, ...(d.rewriteRun ? { run: d.rewriteRun } : {}) });
     d.onStep?.("marker");
     await ring.writeMarker();
+    if (sealed) d.log("witan: the account directory upgrade is finished");
     return { kind: "serve", ...(sealed ? { sealed } : {}) };
   } finally {
     await lock.query("select pg_advisory_unlock($1)", [UPGRADE_LOCK]).catch(() => undefined);
