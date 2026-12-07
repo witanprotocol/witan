@@ -35,31 +35,12 @@ export function dirLeakCases(w: World): void {
   };
 
   /**
-   * Makes the next write of `user` record no source from earlier cases, and returns the call that puts the read log window back. A write records as observed sources
-   * every version returned to its writer within the window W, and the sources of every own private or pending version among them, recursively (REQ-PROV-007,
-   * REQ-SEC-050). alice's search in `fixtureSanity` returns her own notes of earlier cases, among them proposals with a source in S-sales: a proposal to S-fin then
-   * needs a declassification by a steward of S-sales before it reaches carol (REQ-SEC-036, 037), and the queue rightly does not list it (BP-47). The read log is
-   * stamped with the database's real clock, so moving the server clock (`quiesceReads`) does not age it: the window is set to its minimum and the run waits until
-   * the person's last read is older than that. Call it after the person's last read of the case and before the write.
+   * A write records as observed sources every version returned to its writer within the window W, and the sources of every own private or pending version among them,
+   * recursively (REQ-PROV-007, REQ-SEC-050). alice's search in `fixtureSanity` returns her own notes of earlier cases, among them proposals with a source in S-sales: a
+   * proposal to S-fin then needs a declassification by a steward of S-sales before it reaches carol (REQ-SEC-036, 037), and the queue rightly does not list it (BP-47).
+   * So each case moves alice's reads out of W after her last read and before she proposes: `quiesceReads` jumps the server clock forward two hours, and the test seam
+   * re-times the read log on a forward jump (test-seam/clock-jump.ts), so every earlier read is older than W.
    */
-  const readsAged = async (user: string): Promise<() => Promise<void>> => {
-    const handle = await w.handle(user);
-    const before = Number((await a.sql("item", "select window_seconds from read_log_state")).trim());
-    const MIN_WINDOW = 60;
-    await a.setReadLogWindow(MIN_WINDOW);
-    const restore = () => a.setReadLogWindow(before);
-    try {
-      for (let i = 0; i < 5; i++) {
-        const age = Number((await a.sql("item", `select coalesce(floor(extract(epoch from now() - max(read_at))), 1000000)::bigint from readlog.entries where person_handle = ${lit(handle)}`)).trim());
-        if (age > MIN_WINDOW + 1) return restore;
-        await new Promise((r) => setTimeout(r, (MIN_WINDOW + 2 - age) * 1000));
-      }
-      throw new Error(`control: ${user}'s last read never left the ${MIN_WINDOW} s window`);
-    } catch (e) {
-      await restore();
-      throw e;
-    }
-  };
 
   /**
    * The queue lists a proposal only once the server has computed its requirements (`proposals.requirements_computed_at`): wait for it, up to 30 s, and say what the server held
@@ -134,15 +115,10 @@ export function dirLeakCases(w: World): void {
       for (const id of resultIds(bobSearch)) expect((await getItem(w, "bob", "claude", id)).isError, `${label}: bob reads result ${id} himself`).toBe(false);
       bodies.push(bobGet.text, bobSearch.text);
       // carol confirms a version alice proposed to S-fin.
-      const restoreWindow = await readsAged("alice"); // before the session: the wait must not age carol's step-up
+      await w.quiesceReads(600); // alice's reads of earlier cases leave W (see above); before carol's session, which the clock jump would end
       const b = await stewardSession("carol");
       await drainQueue(b); // proposals earlier cases left pending would fill the queue (it lists 100) before this one
-      let p: Awaited<ReturnType<typeof propose>>;
-      try {
-        p = await propose(w, "alice", "S-fin");
-      } finally {
-        await restoreWindow();
-      }
+      const p = await propose(w, "alice", "S-fin");
       await queued(b, p, label);
       await confirmOnPage(b, p.marker);
       expect(await stateOf(w, p), `${label}: carol's confirm succeeds`).not.toBe("pending");
@@ -186,14 +162,9 @@ export function dirLeakCases(w: World): void {
       const mark = await a.markLogs();
       const alertCount = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
       const alertsBefore = await alertCount();
-      const restoreWindow = await readsAged("alice"); // W2 records no source from earlier cases (see readsAged)
+      await w.quiesceReads(600); // W2 records no source from earlier cases (see above)
       await drainQueue(await stewardSession("carol")); // proposals earlier cases left pending would fill the queue (it lists 100) before this one
-      let w2: Awaited<ReturnType<typeof propose>>;
-      try {
-        w2 = await propose(w, "alice", "S-fin");
-      } finally {
-        await restoreWindow();
-      }
+      const w2 = await propose(w, "alice", "S-fin");
       const b = await stewardSession("carol");
       await queued(b, w2, "(a)");
       const first = await versionPage(b, w2.marker);
