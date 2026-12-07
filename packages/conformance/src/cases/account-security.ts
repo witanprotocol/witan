@@ -474,8 +474,16 @@ export function accountSecurityCases(w: World): void {
       expect(page, "the factors page offers the removal").toBeDefined();
       const form = page.forms().find((f) => /remove/.test(f.action));
       expect(form, "the removal page has its button").toBeDefined();
-      const field = form?.fields.find(([n]) => /password/i.test(n))?.[0] ?? "new_password";
-      const short = await s.submitForm(page, form as NonNullable<typeof form>, { [field]: "fourteen-chars" });
+      // The removal sends the current password, the new one and its retype (REQ-SEC-076 item 3).
+      const fieldsFor = (next: string): Record<string, string> => {
+        const o: Record<string, string> = {};
+        for (const [n] of (form as NonNullable<typeof form>).fields) {
+          if (/^current/i.test(n)) o[n] = "short-pw-10";
+          else if (/again|confirm|repeat/i.test(n) || /^new/i.test(n)) o[n] = next;
+        }
+        return o;
+      };
+      const short = await s.submitForm(page, form as NonNullable<typeof form>, fieldsFor("fourteen-chars"));
       expect((await acc.signIn(user, { password: "short-pw-10", factor: "none" })).askedForCode, `14 code points are refused (status ${short.status}) and the factor stays`).toBe(true);
       // The first answer replaced the anti-CSRF token: the form is read again before the second post.
       const again = (await acc.removalPage(s, await factorsPage(s))) as Pg;
@@ -483,7 +491,7 @@ export function accountSecurityCases(w: World): void {
       expect(form2, "the removal is still offered after the refusal (the factor stays)").toBeDefined();
       const { mark, since } = auditReader(a);
       const m = await mark();
-      const long = await s.submitForm(again, form2 as NonNullable<typeof form2>, { [field]: "fifteen-chars-ok" });
+      const long = await s.submitForm(again, form2 as NonNullable<typeof form2>, fieldsFor("fifteen-chars-ok"));
       expect(long.status, `the 15-character password is accepted (${long.text.replace(/\s+/g, " ").slice(0, 200)})`).toBeLessThan(400);
       const handle = await w.handle(user);
       const recs = await since(m);

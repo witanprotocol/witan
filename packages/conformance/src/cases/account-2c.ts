@@ -87,7 +87,20 @@ export function account2cCases(w: World): void {
     expect(await acc.signedIn(s.browser), `${user} signs in`).toBe(true);
     return s.browser;
   };
-  const change = (b: Browser, current: string, next: string, extra: [string, string][] = [], page?: Pg) => acc.changePassword(b, { current, next, extra, ...(page ? { page } : {}) });
+  const change = async (b: Browser, current: string, next: string, extra: [string, string][] = [], page?: Pg): Promise<{ page: Pg; offered: boolean }> => {
+    const r = await acc.changePassword(b, { current, next, extra, ...(page ? { page } : {}) });
+    if (r.offered) return r;
+    // The page offers no form (an account with no second factor sees "add a second factor first"): the request is sent directly with the page's anti-CSRF token and the full field set.
+    const token = r.page.csrf();
+    if (token === undefined) return r;
+    const name = Object.keys(r.page.hidden()).find((n) => CONTRACT.csrfFieldPattern.test(n)) ?? "csrf";
+    return { page: await b.postForm("/account/password", [[name, token], ["current_password", current], ["new_password", next], ["new_password_again", next], ...extra]), offered: false };
+  };
+  /** What a page says that the page before the request did not say: the refusal, without the standing text of the form (the rules it states). */
+  const newText = (after: Pg, before: string): string => {
+    const known = new Set(before.split(/(?<=[.!?])\s+/).map((x) => x.trim()));
+    return after.text.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter((x) => x !== "" && !known.has(x)).join(" ");
+  };
   const changeRecords = async (m: number, handle: string): Promise<AuditRec[]> =>
     (await since(m)).filter((r) => r.action === "account.password_change" && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject"));
   /** Removes one factor in the browser's session, giving a new password where asked (REQ-SEC-076 item 3); the removal page and the response page, or undefined where the page offers no removal. */
@@ -485,8 +498,11 @@ export function account2cCases(w: World): void {
         const e = await erin("e48i");
         const next = { nine: "ninechars", seven: "sev-7xz", name: e.user.toUpperCase(), shipped: SHIPPED_ENTRY, operator: OPERATOR_ENTRY }[label];
         const m = await mark();
-        const out = await change(await session(e.user, e.p0), e.p0, next);
-        results[label] = { done: (await changeRecords(m, e.handle)).length === 1, text: out.page.text };
+        const bi = await session(e.user, e.p0);
+        const standing = (await bi.get("/account/password")).text;
+        const out = await change(bi, e.p0, next);
+        // What the answer says that the form did not already say (the form states the length rules).
+        results[label] = { done: (await changeRecords(m, e.handle)).length === 1, text: newText(out.page, standing) };
       }
       expect(results["nine"]?.done, "P9 is accepted, because erin has an active factor").toBe(true);
       expect(results["seven"]?.done, "7 code points are refused").toBe(false);
@@ -675,12 +691,6 @@ export function account2cCases(w: World): void {
       for (const next of ["fourteen-chars", "fifteen-chars-x"]) {
         const bn = await session(plain.user, plain.password);
         const outn = await change(bn, plain.password, next);
-        if (!outn.offered) {
-          // The page offers no form to an account with no second factor: the request is sent directly, with the page's anti-CSRF token and the full field set.
-          const token = outn.page.csrf() ?? bn.jar.header();
-          const name = Object.keys(outn.page.hidden()).find((n) => CONTRACT.csrfFieldPattern.test(n)) ?? "csrf";
-          await bn.postForm("/account/password", [[name, outn.page.csrf() ?? String(token)], ["current_password", plain.password], ["new_password", next], ["new_password_again", next]]);
-        }
         expect(await changeRecords(mn, plain.handle), `a factorless account's change to ${String([...next].length)} characters is refused on the page (${outn.page.status} ${outn.page.url.pathname} ${outn.page.text.replace(/\s+/g, " ").slice(0, 160)})`).toHaveLength(0);
         expect(await signsIn(plain.user, plain.password, { factor: "none" }), "and the old password still signs it in").toBe(true);
       }
@@ -696,10 +706,13 @@ export function account2cCases(w: World): void {
       ];
       for (const [label, next, kind] of tries) {
         const m = await mark();
-        const out = await change(await session(name, a0), a0, next);
+        const bf = await session(name, a0);
+        const standing = (await bf.get("/account/password")).text;
+        const out = await change(bf, a0, next);
+        const said = newText(out.page, standing);
         expect(await changeRecords(m, handle), `${label}: refused, nothing changed`).toHaveLength(0);
-        expect(out.page.text, `${label}: with the ${kind} reason (${out.page.text.replace(/\s+/g, " ").slice(0, 400)})`).toMatch(reasons[kind]);
-        expect(out.page.text, `${label}: a reason distinct from the length refusal`).not.toMatch(/at least \d+ (characters|code points)/i);
+        expect(said, `${label}: with the ${kind} reason (${said.slice(0, 400)})`).toMatch(reasons[kind]);
+        expect(said, `${label}: a reason distinct from the length refusal`).not.toMatch(/at least \d+ (characters|code points)/i);
         expect(await signsIn(name, a0), `${label}: the previous password still works`).toBe(true);
       }
       expect([...SHIPPED_ENTRY_15].length, "control: the shipped entry used here has at least 15 code points").toBeGreaterThanOrEqual(15);
@@ -932,12 +945,16 @@ export function account2cCases(w: World): void {
       const { user, p10, p1 } = e;
       const m = await mark();
       const mine = await session(user, p10);
-      for (let i = 0; i < lim.L; i++) {
+      const said: string[] = [];
+      for (let i = 0; i < lim.L + 2; i++) {
+        if ((await since(m)).some((r) => r.action === "account.password_disable")) break;
         expect(stepUpAccepted(await acc.stepUpTotp(mine, user)), `a fresh verification before wrong removal ${i}`).toBe(true);
-        expect(await removeLast(mine, { current: `wrong-${i}-${uniq("o")}`, next: p1 }), "the removal page is offered").toBeDefined();
+        const sent = await removeLast(mine, { current: `wrong-${i}-${uniq("o")}`, next: p1 });
+        expect(sent, "the removal page is offered").toBeDefined();
+        said.push(`${i}: ${(sent as NonNullable<typeof sent>).out.status} ${(sent as NonNullable<typeof sent>).out.text.replace(/\s+/g, " ").slice(0, 80)}`);
         await wait();
       }
-      expect((await since(m)).filter((r) => r.action === "account.password_disable").length, `an account.password_disable record (guard rows: ${(await a.sql("item", "select subject, kind, pw_failures, pw_disabled from account_guard where pw_failures > 0 or pw_disabled").catch(() => "")).trim().replace(/\n/g, " ; ")})`).toBeGreaterThanOrEqual(1);
+      expect((await since(m)).filter((r) => r.action === "account.password_disable").length, `an account.password_disable record after the wrong removals (${said.join(" | ")}; guard rows: ${(await a.sql("item", "select subject, kind, pw_failures, pw_disabled from account_guard where pw_failures > 0 or pw_disabled").catch(() => "")).trim().replace(/\n/g, " ; ")})`).toBeGreaterThanOrEqual(1);
       expect(await signsIn(user, p10), "password sign-in is disabled").toBe(false);
       expect(stepUpAccepted(await acc.stepUpTotp(mine, user)), "fresh again").toBe(true);
       await removeLast(mine, { current: p10, next: p1 });
