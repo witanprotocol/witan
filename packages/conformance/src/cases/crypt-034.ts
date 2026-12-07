@@ -109,6 +109,9 @@ export function crypt034Cases(w: World): void {
         const other = db === "item" ? "starelid <> 'search.entries'::regclass and " : "";
         const rows = (await a.sql(db, `select string_agg(starelid::regclass || ' column ' || staattnum, '; ') from pg_statistic where ${other}(${allValues}) ~* '${wordRe}'`)).trim();
         expect(rows, `the planner statistics of the ${db} store (any relation but the search index) hold no directory string`).toBe("");
+        // The hash prefixes are searched as plain substrings, not as words: a stored hash begins with "$argon2" and has no word boundary of the kind above.
+        const hashes = (await a.sql(db, `select string_agg(starelid::regclass || ' column ' || staattnum, '; ') from pg_statistic where ${other}(${allValues}) ~* '[$]argon2|argon2id|[$]2[aby][$]'`)).trim();
+        expect(hashes, `the planner statistics of the ${db} store (any relation but the search index) hold no password hash prefix`).toBe("");
       }
       const lexemes = (await a.sql("item", "select lower(coalesce(most_common_elems::text, '')) from pg_stats where schemaname = 'search' and tablename = 'entries' and attname = 'tsv'")).trim();
       const notWords = [...dir.strings.filter((x) => Buffer.byteLength(x) >= 8), "g-fin", "g-sales", "argon2id"].map((x) => x.toLowerCase());
