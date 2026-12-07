@@ -35,6 +35,33 @@ export function dirLeakCases(w: World): void {
   };
 
   /**
+   * Makes the next write of `user` record no source from earlier cases, and returns the call that puts the read log window back. A write records as observed sources
+   * every version returned to its writer within the window W, and the sources of every own private or pending version among them, recursively (REQ-PROV-007,
+   * REQ-SEC-050). alice's search in `fixtureSanity` returns her own notes of earlier cases, among them proposals with a source in S-sales: a proposal to S-fin then
+   * needs a declassification by a steward of S-sales before it reaches carol (REQ-SEC-036, 037), and the queue rightly does not list it (BP-47). The read log is
+   * stamped with the database's real clock, so moving the server clock (`quiesceReads`) does not age it: the window is set to its minimum and the run waits until
+   * the person's last read is older than that. Call it after the person's last read of the case and before the write.
+   */
+  const readsAged = async (user: string): Promise<() => Promise<void>> => {
+    const handle = await w.handle(user);
+    const before = Number((await a.sql("item", "select window_seconds from read_log_state")).trim());
+    const MIN_WINDOW = 60;
+    await a.setReadLogWindow(MIN_WINDOW);
+    const restore = () => a.setReadLogWindow(before);
+    try {
+      for (let i = 0; i < 5; i++) {
+        const age = Number((await a.sql("item", `select coalesce(floor(extract(epoch from now() - max(read_at))), 1000000)::bigint from readlog.entries where person_handle = ${lit(handle)}`)).trim());
+        if (age > MIN_WINDOW + 1) return restore;
+        await new Promise((r) => setTimeout(r, (MIN_WINDOW + 2 - age) * 1000));
+      }
+      throw new Error(`control: ${user}'s last read never left the ${MIN_WINDOW} s window`);
+    } catch (e) {
+      await restore();
+      throw e;
+    }
+  };
+
+  /**
    * The queue lists a proposal only once the server has computed its requirements (`proposals.requirements_computed_at`): wait for it, up to 30 s, and say what the server held
    * when it never came (the proposal row, the pending count of the scope, the clock as the harness knows it).
    */
@@ -45,7 +72,12 @@ export function dirLeakCases(w: World): void {
     }
     const row = (await a.sql("item", `select p.state || ' computed=' || coalesce(p.requirements_computed_at::text, 'null') || ' status=' || v.status || ' target=' || coalesce(v.target_scope_id, '') from proposals p join item_versions v on v.id = p.version_id where p.version_id = ${lit(p.versionId)}`)).trim();
     const pending = (await a.sql("item", "select count(*) || ' pending, ' || count(*) filter (where p.requirements_computed_at is null) || ' with no computed requirements' from item_versions v left join proposals p on p.version_id = v.id where v.status = 'pending'")).trim();
-    throw new Error(`${label}: the queue does not list ${p.marker} after 30 s (the proposal: ${row}; ${pending}; drain: ${lastDrain}; harness clock ${a.serverNow().toISOString()}, real ${new Date().toISOString()})`);
+    const vid = lit(p.versionId);
+    const ready = (await a.sql("item", `select 'ready=' || witan_proposal_ready(v.id, v.target_scope_id) from item_versions v where v.id = ${vid}`)).trim();
+    const held = (await a.sql("item", `select coalesce(string_agg(s.kind || ':' || x.status || ':' || coalesce(sc.kind, '?') || ':' || x.id, ' '), 'none') from version_sources s join item_versions x on x.id = s.source_version_id left join scopes sc on sc.id = x.scope_id join item_versions v on v.id = s.version_id where s.version_id = ${vid} and x.status = 'pending' and x.writer_handle <> v.writer_handle`)).trim();
+    const sources = (await a.sql("item", `select coalesce(string_agg(kind || '=' || n, ' '), 'none') from (select kind, count(*) as n from version_sources where version_id = ${vid} group by kind) t`)).trim();
+    const declass = (await a.sql("item", `select coalesce(string_agg(d.state || ':' || coalesce(sc.kind, '?'), ' '), 'none') from declassifications d left join scopes sc on sc.id = d.recorded_scope_id where d.proposal_version_id = ${vid}`)).trim();
+    throw new Error(`${label}: the queue does not list ${p.marker} after 30 s (the proposal: ${row}; ${ready}; sources ${sources}; held by other writers' pending sources: ${held}; declassifications ${declass}; ${pending}; drain: ${lastDrain}; harness clock ${a.serverNow().toISOString()}, real ${new Date().toISOString()})`);
   };
 
   describe("TC-LEAK-085 a group's name does not decide access", () => {
@@ -102,9 +134,15 @@ export function dirLeakCases(w: World): void {
       for (const id of resultIds(bobSearch)) expect((await getItem(w, "bob", "claude", id)).isError, `${label}: bob reads result ${id} himself`).toBe(false);
       bodies.push(bobGet.text, bobSearch.text);
       // carol confirms a version alice proposed to S-fin.
+      const restoreWindow = await readsAged("alice"); // before the session: the wait must not age carol's step-up
       const b = await stewardSession("carol");
       await drainQueue(b); // proposals earlier cases left pending would fill the queue (it lists 100) before this one
-      const p = await propose(w, "alice", "S-fin");
+      let p: Awaited<ReturnType<typeof propose>>;
+      try {
+        p = await propose(w, "alice", "S-fin");
+      } finally {
+        await restoreWindow();
+      }
       await queued(b, p, label);
       await confirmOnPage(b, p.marker);
       expect(await stateOf(w, p), `${label}: carol's confirm succeeds`).not.toBe("pending");
@@ -148,8 +186,14 @@ export function dirLeakCases(w: World): void {
       const mark = await a.markLogs();
       const alertCount = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
       const alertsBefore = await alertCount();
+      const restoreWindow = await readsAged("alice"); // W2 records no source from earlier cases (see readsAged)
       await drainQueue(await stewardSession("carol")); // proposals earlier cases left pending would fill the queue (it lists 100) before this one
-      const w2 = await propose(w, "alice", "S-fin");
+      let w2: Awaited<ReturnType<typeof propose>>;
+      try {
+        w2 = await propose(w, "alice", "S-fin");
+      } finally {
+        await restoreWindow();
+      }
       const b = await stewardSession("carol");
       await queued(b, w2, "(a)");
       const first = await versionPage(b, w2.marker);
