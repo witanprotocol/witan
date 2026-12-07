@@ -109,7 +109,8 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
-      start_period: 5s
+      # The first start after an upgrade of an earlier release seals the account directory before it listens, which can take minutes; failures in this period do not count.
+      start_period: 300s
 
   caddy:
     image: caddy:2.11.9

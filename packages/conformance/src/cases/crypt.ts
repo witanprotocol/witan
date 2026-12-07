@@ -6,8 +6,8 @@
 import { hkdfSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { canary } from "../fixture.js";
-import { grep, grepNear, tarMembers } from "../grep.js";
+import { canary, directoryStrings, FIXTURE_DIRECTORY } from "../fixture.js";
+import { binaryControl, grep, grepDirectory, grepNear, tarMembers } from "../grep.js";
 import { fixtureSanity, getItem, itemIdOf, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNoCanary, expectNxEq, nextCursor, resultIds, type ToolResult, type World } from "./world.js";
@@ -70,7 +70,20 @@ export function cryptCases(w: World): void {
       expect(d.itemStore.length).toBeGreaterThan(1000);
       expect(d.itemStore.includes(Buffer.from(w.scope("S-fin")))).toBe(true);
     });
-    notBuilt("TC-CRYPT-001 identity strings", "alice's identity strings in the dumps need the sealed built-in directory (#131, slice 2c)");
+    it("TC-CRYPT-001 no directory string in the item store or the keyring (directory strings; the fixture gives alice no display name or email, so only her account name is searched)", { timeout: 600_000 }, async () => {
+      // REQ-CRYPT-111, 124, 129: the directory strings (every account name the run created as created and in its key form, the setup admin, every group name, the password hash
+      // prefixes) are in no logical dump and no physical copy of the item store and the keyring. A string shorter than 8 bytes counts as a whole stored value only
+      // (`grepDirectory`, limits stated in `grep.ts`); the scratch accounts and the setup admin carry names of 8 bytes or more, searched in every encoding.
+      const accounts = [...new Set([...FIXTURE_DIRECTORY.users.map((u) => u.username), "carol2", "conformance-setup-admin", ...w.adapter.accountNames()])];
+      const groups = FIXTURE_DIRECTORY.groups.map((g) => g.name);
+      const dir = directoryStrings(accounts, groups);
+      const d = await w.adapter.dumps({ physical: true });
+      expect(grepDirectory(d.itemStore, dir), "the logical dump of the item store").toEqual([]);
+      expect(grepDirectory(d.keyring, dir), "the logical dump of the keyring").toEqual([]);
+      expect(grepDirectory(d.physical as Buffer, dir, { binary: true }), "the physical copy of the cluster (item store and keyring)").toEqual([]);
+      expect(d.keyring.length, "control: the keyring dump is not empty").toBeGreaterThan(500);
+      expect(binaryControl(d.physical as Buffer), "control: a short class M text value (a status) is found in the same physical copy, so the binary header model fits this cluster").not.toEqual([]);
+    });
     notBuilt("TC-CRYPT-002", "backups, restore and erasure are not built (slices 4 and 5)");
     notBuilt("TC-CRYPT-003", "backups, restore and erasure are not built (slices 4 and 5)");
     notBuilt("TC-CRYPT-004", "backups, restore and erasure are not built (slices 4 and 5)");

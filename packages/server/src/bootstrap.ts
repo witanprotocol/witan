@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { sweepOrphanEntries } from "./directory/entry-sweep.js";
+import { configureBlocklist } from "./accounts/blocklist.js";
 import { sweepChallenges } from "./accounts/webauthn.js";
 import { failureClass } from "./authz/context.js";
 import type { FastifyInstance } from "fastify";
@@ -33,7 +35,7 @@ import { LocalKeyProvider } from "./crypto/local-provider.js";
 import type { KeyProvider } from "./crypto/provider.js";
 import type { Directory } from "./directory/types.js";
 import { Guard } from "./accounts/guard.js";
-import { AccountRecordStore } from "./accounts/store.js";
+import { AccountRecordStore, type StoreStep } from "./accounts/store.js";
 import { makeIntegrityReporter } from "./items/integrity.js";
 import type { ThrottleConfig } from "./accounts/waits.js";
 import { buildApp } from "./http/app.js";
@@ -42,6 +44,7 @@ import type { Embedder } from "./search/embedder.js";
 import { createEmbedder } from "./search/embedder-factory.js";
 import { createProjection, type Projection } from "./search/projection.js";
 import type { ToolDeps } from "./tools/shared.js";
+import { checkBeforeMigrations, directoryGate } from "./upgrade/gate.js";
 
 export interface Server {
   cfg: Config;
@@ -85,11 +88,19 @@ export async function createServer(
     wrapDirectory?: (d: Directory) => Directory;
     wrapEmbedder?: (e: Embedder) => Embedder;
     wrapProvider?: (p: KeyProvider) => KeyProvider;
+    /** Test build only: called after each account the one-time directory upgrade seals; it may throw to stop the start. */
+    upgradeFault?: (sealedInThisRun: number) => void | Promise<void>;
+    /** Test build only: called at the named points of the account record store (see `StoreStep`). */
+    accountStep?: (name: StoreStep) => Promise<void> | void;
+    /** Test build only: called after the upgrade's cutover commits and before its storage rewrite. */
+    upgradeAfterCutover?: () => void | Promise<void>;
     wrapHealth?: <H extends { projection?: () => boolean | Promise<boolean> }>(h: H) => H;
     /** The sign-in page's line saying this is a test build. */
     notice?: string;
     /** Sign-in throttle values: only the test entry point passes any (short waits). The release entry point builds from `cfg.signin` alone. */
     throttle?: ThrottleConfig;
+    /** Test build only: the hold after the first binding, in milliseconds. */
+    firstBindingHoldMs?: number;
     /** Registers the resumers of actions in progress before the startup resume runs (slice 5 passes its own; the startup test passes a synthetic one). */
     registerResumers?: (inProgress: InProgress) => void;
     /** The test build's pause points and faults of the append path. The release entry point passes none. */
@@ -97,8 +108,22 @@ export async function createServer(
   } = {},
 ): Promise<Server> {
   const cfg = loadConfig(env);
+  // The password blocklist (REQ-SEC-064) is read once, here: an operator file that cannot be read stops the start rather than weakening the list.
+  configureBlocklist(cfg.passwordBlocklistFile);
   refuseDebugOptions(env, process.execArgv);
   await refuseOrdinaryOwner(ownerUrls(cfg));
+  // An earlier release's directory (plaintext names and hashes, no sealed marker): the checks that write nothing run before any migration of this release, so a
+  // refused upgrade has changed neither store, schema included (REQ-CRYPT-129, Cass I2).
+  await checkBeforeMigrations({
+    cfg,
+    clock,
+    log: extra.log ?? (() => undefined),
+    unlock: () =>
+      unlockKeys(cfg, clock, {
+        ...(extra.log ? { log: extra.log } : {}),
+        ...(extra.wrapProvider ? { provider: extra.wrapProvider(new LocalKeyProvider(cfg.kekFile, (m) => (extra.log ?? (() => undefined))(m))) } : {}),
+      }),
+  });
   await runItemMigrations(cfg);
   // Before any key check: a server that then refuses to start has still removed the read log partitions that expired (REQ-CRYPT-118 item 3).
   await readLogStartup(cfg, clock, extra.log ?? (() => undefined), extra.pauseHooks ?? {});
@@ -121,6 +146,8 @@ export async function createServer(
     ...(extra.log ? { log: extra.log } : {}),
     ...(extra.wrapProvider ? { provider: extra.wrapProvider(new LocalKeyProvider(cfg.kekFile, (m) => (extra.log ?? (() => undefined))(m))) } : {}),
   });
+  // The sealed directory (REQ-CRYPT-129): an earlier release's accounts and group names are sealed here, before the first request is served.
+  await directoryGate({ cfg, clock, log: extra.log ?? (() => undefined), keys, ...(extra.upgradeFault ? { afterAccount: extra.upgradeFault } : {}), ...(extra.upgradeAfterCutover ? { afterCutover: extra.upgradeAfterCutover } : {}) });
   const pool = createPool(runtime);
   const sessions = createSessions(pool, clock);
   // The signing key is created or loaded as soon as the keys are unlocked: now, or at pickup once setup has run (Task 1 pickup).
@@ -189,7 +216,8 @@ export async function createServer(
   const indexerRing = icfg ? createKeyringStore(icfg) : null;
   const projection = indexerPool && indexerRing ? createProjection({ indexer: indexerPool, app: pool, keys, ring: indexerRing, embedder, clock }) : null;
   // Every Directory is wrapped by the erasure sign-in block (REQ-CRYPT-053): the one place that makes a person being erased read as disabled.
-  const directory = withErasureBlock(new BuiltinDirectory(pool), pool);
+  const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.log ? { log: extra.log } : {}), ...(extra.accountStep ? { step: extra.accountStep } : {}) });
+  const directory = withErasureBlock(new BuiltinDirectory(pool, { keys, ring, accounts }), pool);
   const health = { embedder: async () => (embedder.healthy ? embedder.healthy() : true), projection: async () => (projection ? projection.healthy() : false) };
   // The transition connection is the app role's, on its own pool (REQ-CRYPT-032): a version changes state only through it, under row-level security.
   const serverTimeout = await serverSupportsTransactionTimeout(cfg.databaseUrl);
@@ -220,7 +248,6 @@ export async function createServer(
     alarm: (a) => log(`search: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,
   };
-  const accounts = new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }), ...(extra.log ? { log: extra.log } : {}) });
   const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, audit, ...(extra.log ? { log: extra.log } : {}), ...(extra.guardStep ? { step: extra.guardStep } : {}) });
   const app = buildApp({
     cfg,
@@ -237,6 +264,7 @@ export async function createServer(
     ...(extra.cimd ? { cimd: extra.cimd } : {}),
     ...(extra.notice ? { notice: extra.notice } : {}),
     ...(extra.throttle ? { throttle: extra.throttle } : {}),
+    ...(extra.firstBindingHoldMs !== undefined ? { firstBindingHoldMs: extra.firstBindingHoldMs } : {}),
     ...(extra.log ? { log: extra.log } : {}),
   });
   // Counters of unknown names and of sources leave with their counting window (REQ-CRYPT-111 item 3).
@@ -267,6 +295,8 @@ export async function createServer(
     // A cap (password or factor) whose disable never committed is tried again (Task 3R, S2): the hourly tick of the account guard.
     void guard.retryStaleCaps({ accounts, sessions }).catch((e: unknown) => extra.log?.(`cap retry failed: ${failureClass(e)}`));
     void sweepChallenges(pool, clock).catch((e: unknown) => extra.log?.(`challenge sweep failed: ${failureClass(e)}`));
+    // Lookup entries that map to no account (a creation that stopped half way) leave after their grace, so the name can be used again (REQ-CRYPT-111 item 2).
+    void sweepOrphanEntries({ pool, ring, keys, writesPaused: async () => (await writesPausedUntil(pool, clock)) !== null, ...(extra.log ? { log: extra.log } : {}) });
   }, SWEEP_INTERVAL_MS);
   sweepTimer.unref();
   const maintenance = startReadLogMaintenance(pool, extra.log ?? (() => undefined));

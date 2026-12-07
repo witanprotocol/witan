@@ -324,6 +324,18 @@ export class KeyService {
   lookupKey(orgKeyVersion = this.orgKeyVersion): KeyObject {
     return this.key("witan/v1/lookup", this.currentOrgId, orgKeyVersion);
   }
+  /**
+   * The built-in lookup entry of an account name (REQ-CRYPT-111 item 2): HMAC-SHA-256 under the lookup key over `lp("witan/v1/builtin-name") || lp(N)`,
+   * its full 32 bytes, with N the key form of the name (REQ-PRIN-027). It finds an account at sign-in and is the uniqueness rule for names. Never an
+   * identifier, a counter key, a log field or an audit field.
+   */
+  builtinNameMac(keyForm: string): Buffer {
+    return createHmac("sha256", this.lookupKey()).update(lp("witan/v1/builtin-name")).update(lp(keyForm)).digest();
+  }
+  /** The counter key of a name that leads to no account (REQ-CRYPT-111 item 3): its own label, so no counter row joins to an entry (hex, 32 bytes). */
+  guardMac(keyForm: string): string {
+    return createHmac("sha256", this.lookupKey()).update(lp("witan/v1/builtin-name-guard")).update(lp(keyForm)).digest("hex");
+  }
   paginationKey(day: number): KeyObject {
     return this.key("witan/v1/page", this.currentOrgId, day);
   }
@@ -451,6 +463,8 @@ export class KeyService {
 }
 
 export interface UnlockOptions {
+  /** First-run setup only: the org ID the item store will hold once setup commits, so the service serves before the org row exists. */
+  assumeOrgId?: string;
   log?: (msg: string) => void;
   provider?: KeyProvider;
 }
@@ -544,7 +558,7 @@ export async function unlockKeys(cfg: Config, clock: Clock, opts: UnlockOptions 
   const ownerRing = await createKeyringOwner(cfg);
   try {
     const orgRow = await item.query<{ org_id: string }>("select org_id from org");
-    const orgId = orgRow.rows[0]?.org_id ?? null;
+    const orgId = orgRow.rows[0]?.org_id ?? opts.assumeOrgId ?? null;
     const record = await ownerRing.getOrgKey();
     const common = { provider, ring: ownerRing, clock, kekFile: cfg.kekFile };
     if (record === null) {

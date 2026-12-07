@@ -9,6 +9,7 @@ import type { PageSession } from "../../src/auth/sessions.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { Browser, NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { setTestPassword } from "../helpers/accounts.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const FACTORS = "/account/factors";
@@ -261,10 +262,10 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       const secret = secretOf((await b.req("POST", `${FACTORS}/totp/start`, {})).body);
       const s = await sessionRow(b);
       // A session of the same person that is still inside its own first-binding window (made just now).
-      const later = await w.sessions.createPageSession(h, { passwordLongEnough: true });
+      const later = await w.sessions.createPageSession(h, {});
       w.clock.advance(10 * 60 + 1);
       void s;
-      const fresher = await w.sessions.createPageSession(h, { passwordLongEnough: true });
+      const fresher = await w.sessions.createPageSession(h, {});
       void later;
       const b2 = w.browser();
       b2.jar.set("__Host-witan_session", fresher.cookie);
@@ -311,7 +312,7 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
         "update account_guard set totp_disabled = true, totp_last_step = 12345, factor_failures = 100, factor_wait_until = $2, factor_cap_pending_at = $3 where subject = $1",
         [h, new Date(w.clock.now().getTime() + 3600_000), w.clock.now()],
       );
-      const s = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true });
+      const s = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp" });
       const b = w.browser();
       b.jar.set("__Host-witan_session", s.cookie);
       expect((await b.req("GET", FACTORS)).statusCode).toBe(200);
@@ -401,7 +402,7 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       expect((await register(b, auth)).res.statusCode).toBe(200);
       // The account now has a factor, and this session has not used one: the freshness window is closed.
       expect((await b.json("/webauthn/options", { purpose: "register" })).statusCode).toBe(409);
-      const s = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "passkey", passwordLongEnough: true });
+      const s = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "passkey" });
       const f = w.browser();
       f.jar.set("__Host-witan_session", s.cookie);
       await f.req("GET", FACTORS);
@@ -425,8 +426,8 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       await w.bindPasskey(h, auth, "old key");
       const ref = (await rec(h))?.passkeys[0]?.ref ?? "";
       await pool().query("insert into passkey_state (credential_ref, person_handle, sign_count) values ($1, $2, 0) on conflict do nothing", [ref, h]);
-      const s = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true });
-      const other = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true });
+      const s = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp" });
+      const other = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp" });
       const b = w.browser();
       b.jar.set("__Host-witan_session", s.cookie);
       expect((await b.req("GET", FACTORS)).body).toContain("old key");
@@ -461,20 +462,22 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
     it("removing the last factor after a short password needs a new password of at least 15 characters; the old one stops working (Kai PI13)", async () => {
       const name = uniq("sh");
       const h = await w.mkUser(name);
-      await pool().query("update users set password_hash = 'h:short-pw' where person_id = (select id from persons where person_handle = $1)", [h]);
+      await setTestPassword(w.store, h, "short-pw");
       const secret = await w.bindTotp(h);
       const b = w.browser();
       expect((await b.signin(name, "short-pw", { code: w.code(secret) })).statusCode).toBe(303);
       const page = await b.req("GET", `${FACTORS}/totp/remove`);
-      expect((await sessionRow(b)).passwordLongEnough).toBe(false);
+      expect((await rec(h))?.passwordLong).toBe(false);
       expect(page.body).toContain("New password, at least 15 characters");
+      expect(page.body).toContain("Current password");
+      expect(page.body).toContain("New password again");
       expect(page.body).toContain("This is your last second factor");
       const noPassword = await b.req("POST", `${FACTORS}/totp/remove`, {});
       expect(noPassword.statusCode).toBe(400);
       expect(noPassword.body).toContain("new password of at least 15");
-      expect((await b.req("POST", `${FACTORS}/totp/remove`, { new_password: "too short" })).statusCode).toBe(400);
+      expect((await b.req("POST", `${FACTORS}/totp/remove`, { current_password: "short-pw", new_password: "too short", new_password_again: "too short" })).statusCode).toBe(400);
       expect((await rec(h))?.totp).not.toBeNull();
-      const done = await b.req("POST", `${FACTORS}/totp/remove`, { new_password: "a brand new long passphrase" });
+      const done = await b.req("POST", `${FACTORS}/totp/remove`, { current_password: "short-pw", new_password: "a brand new long passphrase", new_password_again: "a brand new long passphrase" });
       expect(done.statusCode).toBe(303);
       expect((await rec(h))?.totp ?? null).toBeNull();
       expect((await w.browser().signin(name, "short-pw")).statusCode).toBe(401);
@@ -483,7 +486,7 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
 
     it("the last factor goes without a new password when the sign-in password was long enough", async () => {
       const { h, b } = await withTotp();
-      expect((await sessionRow(b)).passwordLongEnough).toBe(true);
+      expect((await rec(h))?.passwordLong).toBe(true);
       expect((await b.req("POST", `${FACTORS}/totp/remove`, {})).statusCode).toBe(303);
       expect((await rec(h))?.totp ?? null).toBeNull();
     });
@@ -493,7 +496,7 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
         const h = await w.mkUser(uniq("race"));
         await w.bindPasskey(h, new SoftAuthenticator(), "k");
         const ref = (await rec(h))?.passkeys[0]?.ref ?? "";
-        const s = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true });
+        const s = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "totp" });
         const session = (await w.sessions.getPageSession(s.cookie)) as PageSession;
         await Promise.all([removeFactor(deps(), session, { factor: ref }), startTotp(deps(), session), startTotp(deps(), session)]);
         const r = await rec(h);

@@ -21,6 +21,7 @@ const WHAT_OWN: Record<NoticeKind, string> = {
   recovery_used: "A recovery code was used to sign in to your account",
   recovery_codes_reissued: "A new set of recovery codes was issued for your account",
   first_factor_privileged: "A second factor was added to your account, which holds extra access",
+  password_changed: "Your password was changed",
 };
 const WHAT_OTHER: Record<NoticeKind, string> = {
   password_reenabled: "Password sign-in was turned back on for another account",
@@ -31,6 +32,7 @@ const WHAT_OTHER: Record<NoticeKind, string> = {
   recovery_used: "A recovery code was used to sign in to another account",
   recovery_codes_reissued: "A new set of recovery codes was issued for another account",
   first_factor_privileged: "A second factor was added to another account that holds extra access",
+  password_changed: "The password of another account was changed",
 };
 /** The button name for a screen reader: each notice is told apart from the next. */
 const SHORT: Record<NoticeKind, string> = {
@@ -42,6 +44,7 @@ const SHORT: Record<NoticeKind, string> = {
   recovery_used: "recovery code used",
   recovery_codes_reissued: "new recovery codes",
   first_factor_privileged: "first second factor added",
+  password_changed: "password changed",
 };
 const BY = { holder: "you", admin: "an administrator", local_operator: "the person who runs this server", system: "the server" } as const;
 

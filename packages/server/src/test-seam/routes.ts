@@ -9,6 +9,8 @@ export const SEAM_ROUTES: ReadonlyArray<readonly [method: string, path: string]>
   ["DELETE", "/__test/users/:username"],
   ["POST", "/__test/users/:username/disable"],
   ["POST", "/__test/users/:username/enable"],
+  ["GET", "/__test/users/:username/handle"],
+  ["POST", "/__test/users/:username/password"],
   ["POST", "/__test/users/:username/revoke-sessions"],
   ["POST", "/__test/groups/:group/members"],
   ["DELETE", "/__test/groups/:group/members/:username"],

@@ -5,6 +5,7 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AccountRecordStore } from "../../src/accounts/store.js";
 import type { PersonRecord } from "../../src/accounts/record.js";
+import type { PoolClient } from "pg";
 import { seal } from "../../src/crypto/aead.js";
 import { aad } from "../../src/crypto/encoding.js";
 import { KeyServiceUnavailable, personRecordKey } from "../../src/crypto/key-service.js";
@@ -22,6 +23,8 @@ describe("the sealed person record", () => {
   let ring: KeyringStore;
   let kr: pg.Pool;
   let store: AccountRecordStore;
+  let stepHook: ((name: string) => Promise<void> | void) | undefined;
+  const logs0: string[] = [];
   const CANARY = "CANARY-SECRET-0123456789abcdef";
   const CANARY_ID = "CANARY-CREDENTIAL-ID-fedcba9876";
 
@@ -29,19 +32,43 @@ describe("the sealed person record", () => {
     k = await startKeyed();
     ring = createKeyringStore(runtimeConfig(k.db.cfg));
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
-    store = new AccountRecordStore({ pool: k.db.app, keys: k.keys, ring, clock: k.clock, report: makeIntegrityReporter({ pool: k.db.app, ring, clock: k.clock }) });
+    store = new AccountRecordStore({
+      pool: k.db.app, keys: k.keys, ring, clock: k.clock, report: makeIntegrityReporter({ pool: k.db.app, ring, clock: k.clock }),
+      log: (m) => logs0.push(m), step: async (n) => void (await stepHook?.(n)),
+    });
   });
   afterAll(async () => {
     await kr.end().catch(() => undefined);
     await ring.close();
     await k.stop();
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    stepHook = undefined;
+  });
 
+  let seq = 0;
+  /** A person with a person key, a record at generation 1 and a floor of 1: what account creation leaves (Task 5 does it through `createBuiltinAccount`). */
   async function newPerson(): Promise<PersonHandle> {
     const h = newPersonHandle();
     await k.db.pool.query("insert into persons (person_handle) values ($1)", [h]);
+    await personKeyFor(k.keys, ring, h);
+    const tx = await k.db.pool.connect();
+    try {
+      await tx.query("begin");
+      await store.createRecord(h, { name: `Person ${++seq}`, passwordHash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA", passwordLong: false }, tx as PoolClient);
+      await tx.query("commit");
+    } finally {
+      tx.release();
+    }
+    await store.raiseFloorAfterCommit(h, 1);
     return h;
+  }
+  /** The plaintext of the current record of `h` (for a test that seals a variation of it). */
+  async function currentPlain(h: string): Promise<Record<string, unknown>> {
+    const o = await store.openRecord(h as PersonHandle);
+    if (o.kind !== "ok") throw new Error(`no record: ${o.kind}`);
+    return { ...o.record } as unknown as Record<string, unknown>;
   }
   const passkey = (ref: string, over: Partial<PersonRecord["passkeys"][number]> = {}) => ({
     ref, credentialId: `${CANARY_ID}-${ref}`, publicKey: "cHVibGljLWtleQ", alg: -7, backupEligible: false, name: "laptop", addedAt: "2026-12-05T10:00:00.000Z", ...over,
@@ -69,6 +96,7 @@ describe("the sealed person record", () => {
   }
   /** Seals an arbitrary plaintext as the record of `h` under the real person key, as a database writer with the keys could. */
   async function sealRaw(h: string, plain: unknown, o: { generation?: number } = {}): Promise<void> {
+    await k.db.pool.query("delete from account_records where person_handle = $1", [h]);
     const pk = await personKeyFor(k.keys, ring, h);
     const sealed = seal(personRecordKey(pk.key), `person-record_${pk.version}`, Buffer.from(JSON.stringify(plain)), aad("person_record", { org_id: k.keys.currentOrgId, person_handle: h, field: "account", person_key_version: pk.version }));
     await k.db.pool.query(
@@ -77,17 +105,19 @@ describe("the sealed person record", () => {
     );
   }
 
-  it("seals and opens round trip; no row is `none`, and the row holds none of the plaintext", async () => {
+  it("seals and opens round trip; the row holds none of the plaintext", async () => {
     const h = await newPerson();
-    expect(await store.openRecord(h)).toEqual({ kind: "none" });
+    const first = await store.openRecord(h);
+    expect(first.kind === "ok" && first.record.generation).toBe(1);
     const r = await store.changeRecord(h, (rec) => void (rec.pendingTotp = { secret: CANARY, expiresAt: "2999-01-01T00:00:00.000Z" }));
     expect(r.kind).toBe("ok");
     const o = await store.openRecord(h);
     expect(o.kind === "ok" && o.record.pendingTotp?.secret).toBe(CANARY);
-    expect(o.kind === "ok" && o.record.generation).toBe(1);
+    expect(o.kind === "ok" && o.record.generation).toBe(2);
     const row = await rowOf(h);
-    expect(Number(row.generation)).toBe(1);
+    expect(Number(row.generation)).toBe(2);
     expect((row.sealed as Buffer).includes(Buffer.from(CANARY))).toBe(false);
+    expect((row.sealed as Buffer).includes(Buffer.from("argon2id"))).toBe(false);
   });
 
   it("a record copied to another handle's row does not open", async () => {
@@ -138,20 +168,19 @@ describe("the sealed person record", () => {
     expect((await store.openRecord(h)).kind).toBe("unreadable");
   });
 
-  it("20 parallel first bindings for a person with no person key and no record leave one key, one record and all 20 changes", async () => {
+  it("20 parallel changes commit at n+1 each, leave one record, and the floor ends at the last generation", async () => {
     const h = await newPerson();
-    expect((await ring.getPersonKey(h)) === null).toBe(true);
     const results = await Promise.all(Array.from({ length: 20 }, (_, i) => add(h, `p${i}`)));
     expect(results.every((r) => r.kind === "ok")).toBe(true);
     expect((await refs(h)) as string[]).toHaveLength(20);
     expect(Number((await kr.query<{ n: string }>("select count(*) as n from person_keys where person_handle = $1", [h])).rows[0]?.n)).toBe(1);
     expect(Number((await k.db.pool.query<{ n: string }>("select count(*) as n from account_records where person_handle = $1", [h])).rows[0]?.n)).toBe(1);
-    expect(Number((await rowOf(h)).generation)).toBe(20);
+    expect(Number((await rowOf(h)).generation)).toBe(21);
+    expect(await ring.floorOf(h)).toBe(21);
   });
 
-  it("the person key is created when absent and not replaced when present", async () => {
+  it("the person key is not replaced by a change", async () => {
     const h = await newPerson();
-    await add(h, "p0");
     const first = await ring.getPersonKey(h);
     await add(h, "p1");
     const second = await ring.getPersonKey(h);
@@ -196,7 +225,7 @@ describe("the sealed person record", () => {
 
   it("a record that fails shape validation, with a canary secret, is unreadable; the canary is in no error, log or alert, and the alert is raised once per instance and period", async () => {
     const h = await newPerson();
-    await sealRaw(h, { format: 1, generation: 1, totp: { secret: CANARY }, extraField: true, passkeys: [], pendingTotp: null, webauthnUserId: null, recoveryHashes: [] });
+    await sealRaw(h, { format: 2, generation: 1, totp: { secret: CANARY }, extraField: true, passkeys: [], pendingTotp: null, webauthnUserId: null, recoveryHashes: [] });
     const before = await alerts();
     let errors = "";
     const log = await captured(async () => {
@@ -236,7 +265,7 @@ describe("the sealed person record", () => {
       const h = await newPerson();
       await add(h, "p0");
       logs.length = 0;
-      const s = storeWith({ getPersonKey: async () => { throw new KeyServiceUnavailable(); } });
+      const s = storeWith({ personKeyAndFloor: async () => { throw new KeyServiceUnavailable(); } });
       expect(await s.openRecord(h)).toEqual({ kind: "unavailable" });
       expect(logs).toEqual(["account record unavailable: key_service_unavailable"]);
     });
@@ -244,7 +273,7 @@ describe("the sealed person record", () => {
     it("a keyring connection failure is unavailable", async () => {
       const h = await newPerson();
       await add(h, "p0");
-      const s = storeWith({ getPersonKey: async () => { throw Object.assign(new Error("Connection terminated"), { code: "ECONNRESET" }); } });
+      const s = storeWith({ personKeyAndFloor: async () => { throw Object.assign(new Error("Connection terminated"), { code: "ECONNRESET" }); } });
       expect(await s.openRecord(h)).toEqual({ kind: "unavailable" });
     });
 
@@ -252,11 +281,150 @@ describe("the sealed person record", () => {
       const h = await newPerson();
       await add(h, "p0");
       logs.length = 0;
-      const s = storeWith({ getPersonKey: async () => { throw new TypeError("secret detail that must not be logged"); } });
+      const s = storeWith({ personKeyAndFloor: async () => { throw new TypeError("secret detail that must not be logged"); } });
       await expect(s.openRecord(h)).rejects.toThrow(TypeError);
       expect(logs).toEqual(["account record failed: error"]);
       expect(logs.join(" ")).not.toContain("secret detail");
       await expect(s.changeRecord(h, () => undefined)).rejects.toThrow(TypeError);
+    });
+  });
+
+  describe("the generation floor (REQ-CRYPT-128)", () => {
+    it("a record below the floor does not open: one alert, and nothing lowers the floor", async () => {
+      const h = await newPerson();
+      await add(h, "p0");
+      // Keep the generation 2 record, as a database writer with an earlier copy could, then let the account move on.
+      const old = await k.db.pool.query<{ sealed: Buffer }>("select sealed from account_records where person_handle = $1", [h]);
+      await add(h, "p1");
+      expect(await ring.floorOf(h)).toBe(3);
+      await k.db.pool.query("update account_records set sealed = $2, generation = 2 where person_handle = $1", [h, old.rows[0]?.sealed]);
+      const before = await alerts();
+      for (let i = 0; i < 3; i++) expect((await store.openRecord(h)).kind).toBe("unreadable");
+      expect((await store.changeRecord(h, () => undefined)).kind).toBe("unreadable");
+      expect((await alerts()) - before).toBe(1);
+      expect(await ring.floorOf(h)).toBe(3);
+      await ring.raiseFloor(h, 1);
+      expect(await ring.floorOf(h)).toBe(3);
+    });
+
+    it("a record above the floor opens and raises the floor before the answer; a raise that throws does not fail the open and logs no content", async () => {
+      const h = await newPerson();
+      await add(h, "p0");
+      const spy = vi.spyOn(ring, "raiseFloor");
+      await k.db.pool.query("select 1");
+      // Make the floor lag: the keyring is told nothing of a change made behind the store's back.
+      await sealRaw(h, { ...(await currentPlain(h)), generation: 7 }, { generation: 7 });
+      expect(await ring.floorOf(h)).toBe(2);
+      const o = await store.openRecord(h);
+      expect(o.kind).toBe("ok");
+      expect(spy).toHaveBeenCalledWith(h, 7);
+      expect(await ring.floorOf(h)).toBe(7);
+      // The raise throws: the open still succeeds, and the log line names a class, not the handle or a value.
+      await sealRaw(h, { ...(await currentPlain(h)), generation: 9 }, { generation: 9 });
+      logs0.length = 0;
+      spy.mockRejectedValueOnce(Object.assign(new Error(`could not raise for ${h}`), { code: "ECONNRESET" }));
+      expect((await store.openRecord(h)).kind).toBe("ok");
+      expect(logs0).toHaveLength(1);
+      expect(logs0[0]).toMatch(/^account record floor not raised: /);
+      expect(logs0.join(" ")).not.toContain(h);
+      expect(await ring.floorOf(h)).toBe(7);
+      expect((await store.openRecord(h)).kind).toBe("ok");
+      expect(await ring.floorOf(h)).toBe(9);
+    });
+
+    it("the person key and the floor are read in one keyring statement", async () => {
+      const h = await newPerson();
+      const kf = vi.spyOn(ring, "personKeyAndFloor");
+      const gk = vi.spyOn(ring, "getPersonKey");
+      const fo = vi.spyOn(ring, "floorOf");
+      expect((await store.openRecord(h)).kind).toBe("ok");
+      expect(kf).toHaveBeenCalledTimes(1);
+      expect(gk).not.toHaveBeenCalled();
+      expect(fo).not.toHaveBeenCalled();
+    });
+
+    it("the floor race: a change that starts between the row read and the keyring read waits for the share lock, and the open succeeds with no alert (Cass I1)", async () => {
+      const h = await newPerson();
+      const before = await alerts();
+      let changed: Promise<unknown> | undefined;
+      let changeDone = false;
+      stepHook = (name) => {
+        if (name !== "after_row_read") return;
+        stepHook = undefined;
+        changed = add(h, "late").then((r) => ((changeDone = true), r));
+        return new Promise((r) => setTimeout(r, 400)).then(() => expect(changeDone).toBe(false));
+      };
+      const o = await store.openRecord(h);
+      expect(o.kind).toBe("ok");
+      await changed;
+      expect(await alerts()).toBe(before);
+      expect(await ring.floorOf(h)).toBe(2);
+      expect(await refs(h)).toEqual(["late"]);
+    });
+
+    it("a failure between the commit and the raise leaves the floor at n, and the next open raises it to n+1", async () => {
+      const h = await newPerson();
+      await add(h, "p0");
+      expect(await ring.floorOf(h)).toBe(2);
+      stepHook = (name) => {
+        if (name === "after_commit_before_floor") throw new Error(`injected for ${h}`);
+      };
+      logs0.length = 0;
+      expect((await add(h, "p1")).kind).toBe("ok");
+      stepHook = undefined;
+      expect(await ring.floorOf(h)).toBe(2);
+      expect(logs0.some((l) => l.startsWith("account record floor not raised: "))).toBe(true);
+      expect(logs0.join(" ")).not.toContain(h);
+      expect((await store.openRecord(h)).kind).toBe("ok");
+      expect(await ring.floorOf(h)).toBe(3);
+    });
+
+    it("a person with no record row is unreadable with one alert, never none", async () => {
+      const h = newPersonHandle();
+      await k.db.pool.query("insert into persons (person_handle) values ($1)", [h]);
+      await personKeyFor(k.keys, ring, h);
+      const before = await alerts();
+      expect(await store.openRecord(h)).toEqual({ kind: "unreadable" });
+      expect(await store.openRecord(h)).toEqual({ kind: "unreadable" });
+      expect((await store.changeRecord(h, () => undefined)).kind).toBe("unreadable");
+      expect((await alerts()) - before).toBe(1);
+      // A record that was there and is deleted reads the same.
+      const g = await newPerson();
+      await k.db.pool.query("delete from account_records where person_handle = $1", [g]);
+      expect(await store.openRecord(g)).toEqual({ kind: "unreadable" });
+      expect(await store.openForUpgrade(g)).toEqual({ kind: "none" });
+    });
+
+    it("a record of format 1 is unreadable to the serving store; only openForUpgrade parses it", async () => {
+      const h = await newPerson();
+      await sealRaw(h, { format: 1, generation: 4, totp: null, pendingTotp: null, passkeys: [], webauthnUserId: null, recoveryHashes: [], holdEventAt: null }, { generation: 4 });
+      await ring.raiseFloor(h, 4);
+      expect((await store.openRecord(h)).kind).toBe("unreadable");
+      expect((await store.changeRecord(h, () => undefined)).kind).toBe("unreadable");
+      const up = await store.openForUpgrade(h);
+      expect(up.kind).toBe("v1");
+      expect(up.kind === "v1" && up.generation).toBe(4);
+    });
+
+    it("passwordHoldEndsAt and holdEndsAt are separate fields; a record with only holdEndsAt is valid", async () => {
+      const h = await newPerson();
+      await store.changeRecord(h, (r) => void r.passkeys.push(passkey("a", { holdEndsAt: "2026-12-07T10:00:00.000Z" })));
+      await store.changeRecord(h, (r) => void r.passkeys.push(passkey("b", { passwordHoldEndsAt: "2026-12-08T10:00:00.000Z" })));
+      const o = await store.openRecord(h);
+      const ps = o.kind === "ok" ? o.record.passkeys : [];
+      expect(ps.find((p) => p.ref === "a")).toMatchObject({ holdEndsAt: "2026-12-07T10:00:00.000Z" });
+      expect(ps.find((p) => p.ref === "a")?.passwordHoldEndsAt).toBeUndefined();
+      expect(ps.find((p) => p.ref === "b")?.holdEndsAt).toBeUndefined();
+      expect(ps.find((p) => p.ref === "b")?.passwordHoldEndsAt).toBe("2026-12-08T10:00:00.000Z");
+    });
+
+    it("a record with an unknown factor key or a name that is empty does not parse", async () => {
+      const h = await newPerson();
+      const base = { ...(await currentPlain(h)) };
+      await sealRaw(h, { ...base, name: "" });
+      expect((await store.openRecord(h)).kind).toBe("unreadable");
+      await sealRaw(h, { ...base, passkeys: [{ ...passkey("x"), extra: 1 }] });
+      expect((await store.openRecord(h)).kind).toBe("unreadable");
     });
   });
 

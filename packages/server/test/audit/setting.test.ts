@@ -10,11 +10,12 @@ import { adminViewerFor } from "../../src/audit/view.js";
 import { withAuditedTx } from "../../src/audit/tx.js";
 import { verifyChain, verifyKeysFromService } from "../../src/audit/verify.js";
 import { AuditInputRefused } from "../../src/audit/vocabulary.js";
-import { BuiltinDirectory, newPersonHandle } from "../../src/directory/builtin.js";
+import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { testSeamFreshAdmin } from "../../src/test-seam/fresh-admin.js";
 import { allRows, sampleEntry, startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
+import { createTestAccount } from "../helpers/accounts.js";
 
 const SRC = join(__dirname, "..", "..", "src");
 const files = (dir: string): string[] =>
@@ -35,9 +36,7 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
   const deps = () => ({ audit: h.audit, pool: k.db.app, directory: new BuiltinDirectory(k.db.app), clock: k.clock });
 
   async function person(username: string, o: { admin?: boolean; status?: string } = {}): Promise<PersonHandle> {
-    const handle = newPersonHandle();
-    const p = await q("insert into persons (person_handle) values ($1) returning id", [handle]);
-    await q("insert into users (person_id, username, password_hash, status, is_admin) values ($1, $2, 'x', $3, $4)", [p.rows[0]?.id, username, o.status ?? "active", o.admin ?? false]);
+    const handle = await createTestAccount({ pool: k.db.pool, ring: k.ring, keys: k.keys, clock: k.clock }, { name: username, isAdmin: o.admin ?? false, status: (o.status as "active" | "disabled" | undefined) ?? "active" });
     return handle;
   }
 
@@ -264,8 +263,7 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
       secondFactorAt: ageMs === null ? null : new Date(k.clock.now().getTime() - ageMs),
       kind: "full" as const,
       factorKind: ageMs === null ? null : ("totp" as const),
-      passwordLongEnough: true,
-      factorUnheld: false,
+      passwordUnheld: false,
       binding: false,
     });
     const mint = (s: Parameters<typeof freshAdminFor>[1]) => freshAdminFor({ pool: k.db.app, directory: directory(), clock: k.clock }, s);
@@ -283,7 +281,7 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
       const plain = await person("plain");
       const demoted = await person("demoted", { admin: true });
       const disabled = await person("disabled", { admin: true, status: "disabled" });
-      await q("update users set is_admin = false where username = 'demoted'");
+      await q("update users set is_admin = false where person_id = (select id from persons where person_handle = $1)", [demoted]);
       for (const who of [plain, demoted, disabled]) expect(await mint(session(who, 1000))).toBeNull();
       const boss = await person("boss3", { admin: true });
       expect(await freshAdminFor({ pool: k.db.app, directory: directory(), clock: k.clock }, { handle: boss, kind: "full" })).toBeNull();

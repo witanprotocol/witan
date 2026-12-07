@@ -124,9 +124,10 @@ export type Tamper =
 
 /**
  * The step names of a transition and of the sweep at which a test can inject a failure or hold the work (plan Task 1 and Task 16, TC-CRYPT-032).
- * `after_factor_verified` is the hold of Tasks 6 and 7 between a verification and its session or window.
+ * `after_factor_verified` is the hold of Tasks 6 and 7 between a verification and its session or window. `after_commit_before_floor` (slice 2c, plan Task 14) is the point
+ * after the commit of a change to a person record and before the record generation floor is raised (TC-CRYPT-033 (g)).
  */
-export type TransitionStep = "after_new_wrap" | "after_state_commit" | "before_old_wrap_removal" | "sweep_after_read" | "after_factor_verified";
+export type TransitionStep = "after_new_wrap" | "after_state_commit" | "before_old_wrap_removal" | "sweep_after_read" | "after_factor_verified" | "after_commit_before_floor";
 export interface TransitionFault {
   step: TransitionStep;
   /** `error`: throw once at the step; `exit`: kill the process at the step; `hold`: wait at the step until `releaseHold(step)`. Each fires once. */
@@ -152,6 +153,9 @@ export interface Limits {
   pendingTotpSeconds: number;
   recoverySessionSeconds: number;
   freshnessSeconds: number;
+  /** The holds of REQ-SEC-080 item 5 in the test build (plan Task 14): after a first binding with the password alone, and after a recovery. Absent: 24 hours. */
+  firstBindingHoldSeconds?: number;
+  recoveryHoldSeconds?: number;
   challengeSeconds: number;
   /** Production values, read from the declared configuration (TC-AUTH-030 (k)). */
   productionLongestWaitSeconds: number;
@@ -285,6 +289,8 @@ export interface ServerAdapter {
   setClock(at: Date, o?: { force?: boolean }): Promise<void>;
   /** Single changes (the seam routes): each touches one thing and leaves the rest of the directory alone. */
   addUser(u: FixtureUser): Promise<void>;
+  /** Every account name this adapter created or seeded in the run (the directory strings of TC-CRYPT-001 and 034 (c) cover them all). */
+  accountNames(): string[];
   deleteUser(username: string): Promise<void>;
   disableUser(username: string): Promise<void>;
   /** `POST /__test/users/:name/enable`: the reverse of `disableUser`, same person and handle (a seam route the server branch adds). */
@@ -379,7 +385,7 @@ export interface ServerAdapter {
    * Runs a local operator command inside the server container (`docker exec $WITAN_CONFORMANCE_APP_CONTAINER node dist/cli/<tool>.js ...args`):
    * `reenable` is `witan reenable-signin --user <name>` (plan Task 14), `setup` the setup CLI. The harness only sees the exit code and the output.
    */
-  operator(tool: "reenable" | "setup", args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
+  operator(tool: "reenable" | "setup" | "witan", args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
   /** `DELETE /__test/stewards/:scope/:username` (204): the steward role removed (TC-POIS-012 (a), TC-LEAK-083 (c)). */
   removeSteward(scopeId: string, username: string): Promise<void>;
   // ---- The audit log (BP-27 Task 13). They act on the audit deployment (D8) through the server container's own command line and the test build's routes. ----
@@ -394,6 +400,8 @@ export interface ServerAdapter {
   auditVerifyViaSeam(o?: { expectHeads?: AuditHead[] }): Promise<AuditVerify>;
   /** `witan setup` run again in the server container, with a password on standard input (REQ-AUD-025). */
   rerunSetup(): Promise<CommandResult>;
+  /** First-run setup (`setup.js --admin <name>`, the password on standard input) on the stopped, empty store of D8. */
+  runSetup(admin: string, password: string): Promise<CommandResult>;
   /** `witan audit finish-setup`. */
   finishSetup(): Promise<CommandResult>;
   /**
@@ -407,15 +415,26 @@ export interface ServerAdapter {
   /** Plain SQL with the deployment's administrative credentials in the item store or the keyring (storage tampering, with the server stopped). */
   sql(db: "item" | "keyring", text: string): Promise<string>;
   /** The server's guard rows (waits, failures) and the harness clock, as text: diagnostics for a refused sign-in. */
-  guardState(): Promise<string>;
+  guardState(subject?: string): Promise<string>;
   /** Sets the seam clock to real time and clears every person's last accepted TOTP step, so a group of cases starts without the hours the earlier ones moved the clock forward. */
   resetTime(): Promise<void>;
   /** Plain SQL with the serving credentials the documentation names (TC-AUD-003): the item store as `witan_app`. Never throws on a refusal: it returns it. */
-  sqlAsServing(text: string): Promise<{ ok: boolean; output: string }>;
+  sqlAsServing(text: string, db?: "item" | "keyring"): Promise<{ ok: boolean; output: string }>;
   /** Stops the server container, or starts it again (recreated, waited for), or kills it and starts it again. */
   stopServer(): Promise<void>;
   startServer(): Promise<RestartResult>;
   killServer(): Promise<RestartResult>;
+  /**
+   * The upgrade deployment D9 (TC-CRYPT-035; `scripts/conformance-restart.sh` target d9). `startEarlier` starts the image of the earlier release on the storage;
+   * `startWith` starts this release's image, with a test-mode start-up fault point (`upgrade_after_accounts:<k>` or `upgrade_after_cutover`, exit mode, read from
+   * the environment value WITAN_TEST_FAULT) and/or no key file; `startNoWait` creates the container and returns, so a caller can see whether a listener answers
+   * before the upgrade has finished; `loadSplit` loads the item store from one snapshot and the keyring from another (server stopped), `runRestore` runs the restore command on the storage as it is.
+   */
+  startEarlier(): Promise<RestartResult>;
+  startWith(o: { fault?: string; keyFile?: "removed" }): Promise<RestartResult>;
+  startNoWait(): Promise<void>;
+  loadSplit(itemSnapshot: string, keyringSnapshot: string): Promise<void>;
+  runRestore(backupTime: Date): Promise<CommandResult>;
   /** A copy of both databases under a name (`snapshot`), and putting it back with the server stopped, then starting it (`rollbackTo`). */
   snapshot(name: string): Promise<void>;
   rollbackTo(name: string): Promise<RestartResult>;
@@ -433,6 +452,13 @@ export interface ServerAdapter {
   copyAuditLogFromSecondDeployment(): Promise<void>;
   /** `pg_stat_activity.usename` of every session in the item store and the keyring database that the server holds (the harness's own `psql` sessions are left out). */
   storageSessions(): Promise<string[]>;
+  /**
+   * The person handle of an account, found by the seam through the real lookup path (key form, entry, record check): `GET /__test/users/:username/handle`, answer `{ "handle": "..." }`.
+   * The account names are sealed in 2c, so no SQL helper can join on a name any more. Cached by the name as typed; refused for a name that reaches no account.
+   */
+  handleOf(username: string): Promise<string>;
+  /** `POST /__test/users/:username/password` (plan Task 14): sets the password through the real `setPassword` path, with the length flag and a new epoch, and writes no audit record and no notice. */
+  setPassword(username: string, password: string): Promise<void>;
 }
 
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
@@ -475,7 +501,7 @@ export class HttpAdapter implements ServerAdapter {
   constructor(
     readonly baseUrl: URL,
     private readonly passwords: Map<string, string> = new Map(),
-    private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined; /** Act on deployment D7's or D8's containers (dropReadLogStore, restart, logs, dumps, the audit commands) instead of the main deployment's. */ deployment?: "d7" | "d8" } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
+    private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined; /** Act on deployment D7's or D8's containers (dropReadLogStore, restart, logs, dumps, the audit commands) instead of the main deployment's. */ deployment?: "d7" | "d8" | "d9" } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
   ) {
     this.accounts = new AccountDriver(
       baseUrl,
@@ -486,10 +512,16 @@ export class HttpAdapter implements ServerAdapter {
     );
     this.accounts.diagnose = () => this.guardState();
     this.accounts.guardOf = async (user) => {
-      const lit = user.replace(/'/g, "''");
+      // The account names are sealed (REQ-CRYPT-111): the guard rows are keyed by the person handle, which the seam resolves through the real lookup path.
+      let handle: string;
+      try {
+        handle = await this.handleOf(user);
+      } catch {
+        return { waitUntil: null, lastStep: null };
+      }
       let out: string;
       try {
-        out = await this.sql("item", `select coalesce(extract(epoch from greatest(g.pw_wait_until, g.factor_wait_until, g.assertion_wait_until)) * 1000, 0)::bigint w, coalesce(g.totp_last_step, -1) s from account_guard g join persons p on p.person_handle = g.subject join users u on u.person_id = p.id where lower(u.username) = lower('${lit}')`);
+        out = await this.sql("item", `select coalesce(extract(epoch from greatest(g.pw_wait_until, g.factor_wait_until, g.assertion_wait_until)) * 1000, 0)::bigint w, coalesce(g.totp_last_step, -1) s from account_guard g where g.subject = '${handle.replace(/'/g, "''")}'`);
       } catch {
         return { waitUntil: null, lastStep: null };
       }
@@ -520,11 +552,30 @@ export class HttpAdapter implements ServerAdapter {
     return this.opts.hookToken ? { "x-witan-test-hook": this.opts.hookToken } : {};
   }
 
+  private readonly handles = new Map<string, string>();
+  async handleOf(username: string): Promise<string> {
+    const hit = this.handles.get(username);
+    if (hit !== undefined) return hit;
+    const res = await this.seam(`/__test/users/${encodeURIComponent(username)}/handle`, "GET", undefined, this.hookHeaders());
+    if (res.status !== 200) throw new Error(`no account reached by ${JSON.stringify(username)} (${String(res.status)})`);
+    const handle = ((await res.json()) as { handle: string }).handle;
+    this.handles.set(username, handle);
+    return handle;
+  }
+  async setPassword(username: string, password: string): Promise<void> {
+    await this.seamOk(`/__test/users/${encodeURIComponent(username)}/password`, "POST", { password });
+    this.passwords.set(username, password);
+  }
+  accountNames(): string[] {
+    return [...this.passwords.keys()];
+  }
   async addUser(u: FixtureUser): Promise<void> {
     await this.seamOk("/__test/users", "POST", u);
     this.passwords.set(u.username, u.password);
+    this.handles.delete(u.username);
   }
   deleteUser(username: string): Promise<void> {
+    this.handles.delete(username);
     return this.seamOk(`/__test/users/${encodeURIComponent(username)}`, "DELETE");
   }
   disableUser(username: string): Promise<void> {
@@ -578,6 +629,7 @@ export class HttpAdapter implements ServerAdapter {
   }
 
   async seedDirectory(f: DirectoryFixture): Promise<void> {
+    this.handles.clear();
     for (const u of f.users) this.passwords.set(u.username, u.password);
     const res = await this.send("/__test/seed-directory", {
       method: "POST",
@@ -613,9 +665,10 @@ export class HttpAdapter implements ServerAdapter {
   }
 
   /** The server's guard rows for the people last touched and the harness clock: diagnostic text for a refused sign-in. */
-  async guardState(): Promise<string> {
+  async guardState(subject?: string): Promise<string> {
     try {
-      const g = await this.sql("item", "select (select u.username from users u join persons p on p.id = u.person_id where p.person_handle = g.subject limit 1) who, factor_failures f, factor_wait_until fw, totp_disabled td, totp_last_step ls, pw_failures p, pw_wait_until pw, pw_disabled pd, now() n from account_guard g where factor_failures > 0 or pw_failures > 0 or totp_disabled or pw_disabled order by updated_at desc limit 4");
+      const key = (subject ?? "-").replace(/'/g, "''");
+      const g = await this.sql("item", `select g.subject who, factor_failures f, factor_wait_until fw, totp_disabled td, totp_last_step ls, pw_failures p, pw_wait_until pw, pw_disabled pd, now() n from account_guard g where factor_failures > 0 or pw_failures > 0 or totp_disabled or pw_disabled or g.subject = '${key}' order by (g.subject = '${key}') desc, updated_at desc limit 5`);
       const src = await this.sql("item", "select source, failures, wait_until from source_guard where failures > 0 order by window_started desc limit 3");
       return `guard rows (who, factor failures, factor wait until, totp disabled, last step, pw failures, pw wait until, pw disabled, now): ${g.replace(/\n/g, " ; ")}; source rows: ${src.replace(/\n/g, " ; ")}; harness clock ${this.serverNow().toISOString()}`;
     } catch (e) {
@@ -875,7 +928,9 @@ export class HttpAdapter implements ServerAdapter {
       const { stdout } = await run("docker", ["exec", db, ...args], { maxBuffer: 1024 * 1024 * 1024, encoding: "buffer" });
       return stdout;
     };
-    const dump = (database: string, ...extra: string[]): Promise<Buffer> => exec(["pg_dump", "-U", "witan", "-d", database, "--inserts", ...extra]);
+    // pg_dump 17.6 and later write a random `\restrict <key>` line at the top and a matching `\unrestrict` at the end: the key differs on every run, so two dumps of one state would differ.
+    const dump = async (database: string, ...extra: string[]): Promise<Buffer> =>
+      Buffer.from((await exec(["pg_dump", "-U", "witan", "-d", database, "--inserts", ...extra])).toString("latin1").replace(/^\\(?:un)?restrict \S+\n/gm, ""), "latin1");
     const out: StoreDumps = {
       itemStore: await dump("witan", "--exclude-schema=search", "--exclude-schema=readlog"),
       keyring: await dump("witan_keyring"),
@@ -985,7 +1040,7 @@ export class HttpAdapter implements ServerAdapter {
   faultTransition(f: TransitionFault): Promise<void> {
     return this.json("/__test/faults", "POST", { target: "transition_step", step: f.step, mode: f.mode }, 204);
   }
-  async operator(tool: "reenable" | "setup", args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  async operator(tool: "reenable" | "setup" | "witan", args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
     const c = process.env["WITAN_CONFORMANCE_APP_CONTAINER"];
     if (!c) throw new Error("operator needs WITAN_CONFORMANCE_APP_CONTAINER (the conformance run script sets it)");
     try {
@@ -1003,7 +1058,7 @@ export class HttpAdapter implements ServerAdapter {
     // The seam has no route that removes a steward (a seam gap, reported to the server owner): the row is removed with the administrative credentials, as the
     // seam's own POST /__test/stewards inserts it. The server reads the steward list on every request, so nothing needs a restart.
     const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
-    await this.sql("item", `delete from scope_stewards where scope_id = ${lit(scopeId)} and person_id = (select p.id from users u join persons p on p.id = u.person_id where lower(u.username) = lower(${lit(username)}))`);
+    await this.sql("item", `delete from scope_stewards where scope_id = ${lit(scopeId)} and person_id = (select p.id from persons p where p.person_handle = ${lit(await this.handleOf(username))})`);
   }
   releaseHold(step: TransitionStep): Promise<void> {
     return this.json("/__test/faults/release", "POST", { step }, 204);
@@ -1030,8 +1085,8 @@ export class HttpAdapter implements ServerAdapter {
     const running = (await this.exec("docker", ["inspect", "-f", "{{.State.Running}}", name])).stdout.trim() === "true";
     if (running) return this.exec("docker", ["exec", "-i", name, ...args], input);
     const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
-    if (!root || this.opts.deployment !== "d8") throw new Error(`the server container ${name} is not running, and a one-off command is only offered for D8`);
-    return this.exec("bash", [`${root}/scripts/conformance-restart.sh`, "oneshot", ...args], input, { ...process.env, WITAN_RESTART_TARGET: "d8" });
+    if (!root || (this.opts.deployment !== "d8" && this.opts.deployment !== "d9")) throw new Error(`the server container ${name} is not running, and a one-off command is only offered for D8 and D9`);
+    return this.exec("bash", [`${root}/scripts/conformance-restart.sh`, "oneshot", ...args], input, { ...process.env, WITAN_RESTART_TARGET: this.opts.deployment });
   }
   private async control(...args: string[]): Promise<RestartResult> {
     const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
@@ -1085,6 +1140,10 @@ export class HttpAdapter implements ServerAdapter {
     const r = await this.inServer(["node", "dist/cli/setup.js", "--admin", "conformance-setup-admin"], "conformance-setup-password");
     return { exitCode: r.code, output: `${r.stdout}${r.stderr}` };
   }
+  async runSetup(admin: string, password: string): Promise<CommandResult> {
+    const r = await this.inServer(["node", "dist/cli/setup.js", "--admin", admin], password);
+    return { exitCode: r.code, output: `${r.stdout}${r.stderr}` };
+  }
   async finishSetup(): Promise<CommandResult> {
     const r = await this.inServer(["node", "dist/cli/audit.js", "finish-setup"]);
     return { exitCode: r.code, output: `${r.stdout}${r.stderr}` };
@@ -1119,9 +1178,9 @@ export class HttpAdapter implements ServerAdapter {
     if (r.code !== 0) throw new Error(`sql failed: ${r.stderr.trim()}`);
     return r.stdout;
   }
-  async sqlAsServing(text: string): Promise<{ ok: boolean; output: string }> {
+  async sqlAsServing(text: string, db: "item" | "keyring" = "item"): Promise<{ ok: boolean; output: string }> {
     const password = process.env["WITAN_APP_DB_PASSWORD"] ?? "conformance-app-password";
-    const r = await this.exec("docker", ["exec", "-e", `PGPASSWORD=${password}`, this.container("WITAN_CONFORMANCE_DB_CONTAINER"), "psql", "-h", "127.0.0.1", "-U", "witan_app", "-d", "witan", "-v", "ON_ERROR_STOP=1", "-At", "-c", text]);
+    const r = await this.exec("docker", ["exec", "-e", `PGPASSWORD=${password}`, this.container("WITAN_CONFORMANCE_DB_CONTAINER"), "psql", "-h", "127.0.0.1", "-U", "witan_app", "-d", db === "item" ? "witan" : "witan_keyring", "-v", "ON_ERROR_STOP=1", "-At", "-c", text]);
     return { ok: r.code === 0, output: `${r.stdout}${r.stderr}` };
   }
   async stopServer(): Promise<void> {
@@ -1132,6 +1191,23 @@ export class HttpAdapter implements ServerAdapter {
   }
   killServer(): Promise<RestartResult> {
     return this.control("kill");
+  }
+  startEarlier(): Promise<RestartResult> {
+    return this.control("start2b");
+  }
+  startWith(o: { fault?: string; keyFile?: "removed" }): Promise<RestartResult> {
+    return this.control("start", o.fault ?? "-", ...(o.keyFile ? [o.keyFile] : []));
+  }
+  async startNoWait(): Promise<void> {
+    await this.control("start-nowait");
+  }
+  async loadSplit(itemSnapshot: string, keyringSnapshot: string): Promise<void> {
+    const r = await this.control("load-split", itemSnapshot, keyringSnapshot);
+    if (r.exitCode !== undefined) throw new Error(`loading ${itemSnapshot} and ${keyringSnapshot} failed: ${r.output}`);
+  }
+  async runRestore(backupTime: Date): Promise<CommandResult> {
+    const r = await this.control("restore-run", backupTime.toISOString());
+    return { exitCode: r.exitCode ?? -1, output: r.output };
   }
   async snapshot(name: string): Promise<void> {
     const r = await this.control("snapshot", name);

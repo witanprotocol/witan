@@ -232,10 +232,9 @@ export class World {
     return { http: res.status, isError, structured, text: captured.body, captured };
   }
 
-  /** The person handle (the token's `sub`, REQ-PRIN-003) of a fixture user. */
+  /** The person handle (the token's `sub`, REQ-PRIN-003) of a fixture user, read through the test seam: no sign-in, so a changed password or a held account does not matter. */
   async handle(user: string): Promise<string> {
-    const claims = JSON.parse(Buffer.from((await this.token(user, "claude")).split(".")[1] as string, "base64url").toString()) as { sub: string };
-    return claims.sub;
+    return this.adapter.handleOf(user);
   }
 
   /**

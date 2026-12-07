@@ -610,7 +610,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
       it("TC-AUD-008 (e) one user row and no other, hidden from the serving role by row-level security: first-run setup still refuses (whole-store check)", { timeout: 300_000 }, async () => {
         await stopped();
         await sqlItem(
-          "with p as (insert into persons (person_handle) values ('hndl_tc_aud_008_e') returning id) insert into users (person_id, username, password_hash, status, is_admin) select id, 'ghost', 'x', 'active', false from p",
+          "with p as (insert into persons (person_handle) values ('hndl_tc_aud_008_e') returning id) insert into users (person_id, status, is_admin) select id, 'active', false from p",
         );
         // Every table the check reads is hidden from the serving role with restrictive policies (a permissive policy added later cannot reopen them), so a
         // setup that moved its check to the serving role would see nothing and go on: the case would then fail.

@@ -7,9 +7,14 @@
 // its own holders. Run (b) cannot add a credential to a sealed record by hand, so it plants the record of a scratch account that holds the harness passkey: the same
 // attack (a credential the account's owner did not bind appears in carol's row) in the only form a database writer without the person key can make. Not built here:
 // the content-free integrity alert on the admin page (slice 3) and the passkey sign-in step (known skip by REQ-SEC-074 item 8).
+// Runs (e) to (j) (slice 2c, REQ-CRYPT-128, the record generation floor in the keyring) are written from the spec text and the plan's table names only: each makes its
+// storage change with the server stopped (a copy of the row in a scratch table, put back whole), a keyring change with the owner credentials, or tries a change as the
+// serving credentials; none uses a seam route to change a record, a floor or an entry. The alert and the documentation clauses are declared not built below.
 import { afterAll, afterEach, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser, Pg } from "../pages.js";
 import { propose, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
+import { AFTER_HOLD_MS, LONG_PASSWORD, dirSupport } from "./dir-support.js";
+import { auditReader } from "./audit-read.js";
 import { fixtureSanity } from "./leak.js";
 import type { World } from "./world.js";
 import { notBuilt } from "./support.js";
@@ -19,6 +24,7 @@ const hex = (output: string): string => (/[0-9a-f]{20,}/i.exec(output)?.[0] ?? "
 export function crypt033Cases(w: World): void {
   const a = w.adapter;
   const acc = a.accounts;
+  const D = dirSupport(w);
   const sealedOf = async (handle: string): Promise<string> => hex(await a.sql("item", `select encode(sealed, 'hex') from account_records where person_handle = '${handle}'`));
   const setSealed = (handle: string, hexValue: string): Promise<string> => a.sql("item", `update account_records set sealed = decode('${hexValue}', 'hex') where person_handle = '${handle}'`);
   /** Every column of the person's row, so the restore puts back the whole row (a sign-in may rewrite the sealed record and its generation). */
@@ -58,6 +64,9 @@ export function crypt033Cases(w: World): void {
 
   describe("TC-CRYPT-033 authenticators are bound to their account", () => {
     notBuilt("TC-CRYPT-033 admin alert", "the content-free integrity alert on the admin page for (a) and (c) needs the admin page (slice 3)");
+    notBuilt("TC-CRYPT-033 (a) to (c) counted attempts", "that each failed sign-in on a replaced record counts as a failed attempt of the account is checked for a damaged or deleted record by TC-AUTH-030 (e) (throttle.ts); the replaced-data runs of (a) to (c) do not repeat the L attempts");
+    notBuilt("TC-CRYPT-033 (e) to (h) and (j) alert", "the one content-free integrity alert of runs (e), (f), (g), (h) and (j) is read on the admin page (slice 3)");
+    it.skip("TC-CRYPT-033 (e) documentation", () => undefined);
     it.skip("TC-CRYPT-033 (b) passkey sign-in", () => undefined);
     // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
     beforeEach(async () => {
@@ -99,6 +108,7 @@ export function crypt033Cases(w: World): void {
         expect(await acc.signedIn((await acc.signIn("frank")).browser), `${label}: control: frank signs in with his TOTP code`).toBe(true);
         const signed = await acc.signIn("carol");
         expect(await acc.signedIn(signed.browser), `${label}: carol's sign-in with her own code fails`).toBe(false);
+        await D.expectLikeWrongPassword(label, "carol");
         expect(stepUpAccepted(await acc.stepUpTotp(session, "carol")), `${label}: her step-up in the earlier page session fails`).toBe(false);
         await noFirstFactorOffer(session, label);
         await noFirstFactorOffer(signed.browser, label, signed.page);
@@ -110,6 +120,7 @@ export function crypt033Cases(w: World): void {
         await restoreRow(carol, carolRow);
         await started();
       }
+      expect(stepUpAccepted(await acc.stepUpTotp(session, "carol")), `${label}: control: with her row put back, the page session made before the stop steps up as before`).toBe(true);
       await control(label);
     };
 
@@ -199,6 +210,263 @@ export function crypt033Cases(w: World): void {
         const fresh = (await acc.pageSession(user)).browser;
         await acc.stepUpTotp(fresh, user);
         expect((await acc.enrolPasskey(fresh, user)).status, `round ${i + 1}: a new passkey is bound`).toBe(200);
+      }
+    });
+
+    // ---- (e) to (j): the record generation floor (REQ-CRYPT-128) -------------------------------------------------------------------------------------------------------
+    /** carol's own authenticator is put aside while a run uses a harness passkey of its own, and put back after. */
+    const withHarnessPasskey = async (fn: () => Promise<void>): Promise<void> => {
+      const holder = acc.holder("carol");
+      const own = holder.authenticator;
+      delete holder.authenticator;
+      try {
+        await fn();
+      } finally {
+        if (own) holder.authenticator = own;
+        else delete holder.authenticator;
+      }
+    };
+    /** The removal link of the passkey this case bound (the account may hold others from earlier cases: the removal must take this one). */
+    let ours: string | undefined;
+    const passkeyLinks = async (b: Browser): Promise<string[]> => acc.removalLinks(await b.get("/account/factors"), "passkey").map((l) => l.href);
+    const bindPasskey = async (user: string): Promise<void> => {
+      const b = (await acc.pageSession(user)).browser;
+      expect(stepUpAccepted(await acc.stepUpTotp(b, user)), `${user} steps up before the binding`).toBe(true);
+      const known = await passkeyLinks(b);
+      const bound = await acc.enrolPasskey(b, user);
+      expect(bound.status, `${user} binds a passkey (${bound.text.slice(0, 160)})`).toBe(200);
+      const now = await passkeyLinks(b);
+      ours = now.find((h) => !known.includes(h));
+      expect(ours, `control: the factors page lists the new passkey (before: ${known.join(", ")}; after: ${now.join(", ")})`).toBeDefined();
+    };
+    /**
+     * The removal of the person's passkey in a fresh session, prepared: a step-up and the removal page of REQ-SEC-076 are in hand and nothing is sent yet, so a fault point
+     * armed after this call fires at the removal's commit and not at the sign-in before it. `send` makes the request; a connection that fails answers undefined.
+     */
+    const removePasskeyRequest = async (user: string): Promise<{ send: () => Promise<Pg | undefined> }> => {
+      const b = (await acc.pageSession(user)).browser;
+      expect(stepUpAccepted(await acc.stepUpTotp(b, user)), `${user} steps up before the removal`).toBe(true);
+      const removal = ours === undefined ? await acc.removalPage(b, await b.get("/account/factors"), "passkey") : await b.get(ours);
+      expect(removal, "the factors page offers the removal of the passkey").toBeDefined();
+      return { send: () => b.submit(removal as NonNullable<typeof removal>, { action: /remove/ }).catch(() => undefined) };
+    };
+    const removePasskey = async (user: string): Promise<void> => {
+      const res = await (await removePasskeyRequest(user)).send();
+      expect(res !== undefined && res.status < 400, "the removal is accepted").toBe(true);
+    };
+    /**
+     * What every run of (e) to (g) and (j) expects of a record that fails to open (REQ-CRYPT-111 item 5, REQ-CRYPT-128 item 4): the sign-in with the password and the
+     * code, and with the password and the passkey, gets the response for a wrong password; the page session made before the stop does not step up; no page offers the
+     * binding of a first factor. The response also equals the response for an unknown account name (TC-AUTH-030 (e); Cass B1).
+     */
+    const expectFailsClosed = async (label: string, session: Browser, o: { alsoUnknown?: boolean; passkey?: boolean } = {}): Promise<void> => {
+      await D.expectLikeWrongPassword(label, "carol", o.alsoUnknown === true ? { alsoUnknown: true } : {});
+      if (o.passkey === true) expect((await acc.signInPasskey("carol")).refused, `${label}: the removed passkey does not sign her in`).toBe(true);
+      expect(stepUpAccepted(await acc.stepUpTotp(session, "carol")), `${label}: her step-up in the page session made before the stop fails`).toBe(false);
+      await noFirstFactorOffer(session, label);
+    };
+
+    it("TC-CRYPT-033 (e) rollback: a record copied before a passkey was removed and put back opens nowhere", { timeout: 900_000 }, async () => {
+      // REQ-CRYPT-128 items 1 to 4: the copy is below carol's floor, so it fails to open.
+      await withHarnessPasskey(async () => {
+        const carol = await w.handle("carol");
+        await bindPasskey("carol");
+        const before = await D.copyRow(carol);
+        const copies = [before];
+        try {
+          await removePasskey("carol");
+          const removedStep = await acc.stepUpPasskey((await acc.pageSession("carol")).browser, "carol", { ignoreAllowCredentials: true });
+          expect(removedStep.refused, `control: the removed passkey no longer steps up (${removedStep.status}: ${removedStep.text.slice(0, 300)})`).toBe(true);
+          const session = await D.fresh("carol");
+          await D.stopped();
+          const current = await D.copyRow(carol);
+          copies.push(current);
+          try {
+            await D.putBack(carol, before);
+          } finally {
+            await D.started();
+          }
+          try {
+            await expectFailsClosed("(e)", session, { passkey: true });
+          } finally {
+            await D.stopped();
+            await D.putBack(carol, current);
+            await D.started();
+          }
+          expect(stepUpAccepted(await acc.stepUpTotp(session, "carol")), "(e) control: with the current row back, the same page session steps up as before").toBe(true);
+          await control("(e)");
+        } finally {
+          for (const c of copies) await D.dropCopy(c);
+        }
+      });
+    });
+
+    it("TC-CRYPT-033 (f) deletion: a deleted record row fails like an unknown account and ends the session's authorization", { timeout: 900_000 }, async () => {
+      // REQ-CRYPT-128 item 4, REQ-CRYPT-111 item 5: a missing record fails closed and never starts an empty one.
+      const carol = await w.handle("carol");
+      const session = await D.fresh("carol");
+      expect((await a.codeIssued(session.jar.header(), w.client("claude"))).issued, "control: before the stop, the page session gets an authorization code").toBe(true);
+      await D.stopped();
+      const copy = await D.copyRow(carol);
+      try {
+        await D.deleteRow(carol);
+      } finally {
+        await D.started();
+      }
+      try {
+        await expectFailsClosed("(f)", session, { alsoUnknown: true });
+        expect((await a.codeIssued(session.jar.header(), w.client("claude"))).issued, "(f) a page session of carol's made before the stop gets no authorization code").toBe(false);
+      } finally {
+        await D.stopped();
+        await D.putBack(carol, copy);
+        await D.started();
+        await D.dropCopy(copy);
+      }
+      expect((await a.codeIssued(session.jar.header(), w.client("claude"))).issued, "(f) control: with the row back, the same page session gets an authorization code again").toBe(true);
+      await control("(f)");
+    });
+
+    it("TC-CRYPT-033 (g) floor behind: a change committed before its floor raise is caught up at the next sign-in, and an older copy then fails", { timeout: 900_000 }, async () => {
+      // REQ-CRYPT-128 items 5 and 6: the floor raise after the commit is the one that may be missing; a reader above its floor catches it up.
+      await withHarnessPasskey(async () => {
+        const carol = await w.handle("carol");
+        await bindPasskey("carol");
+        const before = await D.copyRow(carol);
+        const copies = [before];
+        try {
+          const removal = await removePasskeyRequest("carol");
+          const floorBefore = await D.floorOf(carol);
+          await a.faultTransition({ step: "after_commit_before_floor", mode: "exit" });
+          const res = await removal.send();
+          expect(res === undefined || res.status >= 500, "the server stopped at the fault point: the removal's answer is a connection failure or an error").toBe(true);
+          await a.restartClean();
+          await a.setClock(a.serverNow());
+          w.forget();
+          expect(await D.generationOf(carol), "the removal committed: the record is one generation above the copy").toBeGreaterThan(Number((await a.sql("item", `select generation from ${before}`)).trim()));
+          expect(await D.floorOf(carol), "and the floor was not raised").toBe(floorBefore);
+          const generationBefore = await D.generationOf(carol);
+          expect(await acc.signedIn((await acc.signIn("carol")).browser), "carol signs in once: the record opens above its floor").toBe(true);
+          expect(await D.generationOf(carol), "the sign-in wrote no record, so the floor's catch-up is the server's own (REQ-CRYPT-128 item 6)").toBe(generationBefore);
+          expect(await D.floorOf(carol), "and the floor has caught up").toBe(await D.generationOf(carol));
+          const session = await D.fresh("carol");
+          await D.stopped();
+          const current = await D.copyRow(carol);
+          copies.push(current);
+          try {
+            await D.putBack(carol, before);
+          } finally {
+            await D.started();
+          }
+          try {
+            await expectFailsClosed("(g)", session, { passkey: true });
+          } finally {
+            await D.stopped();
+            await D.putBack(carol, current);
+            await D.started();
+          }
+          expect(stepUpAccepted(await acc.stepUpTotp(session, "carol")), "(g) control: with the current row back, the same page session steps up as before").toBe(true);
+          await control("(g)");
+        } finally {
+          for (const c of copies) await D.dropCopy(c);
+        }
+      });
+    });
+
+    it("TC-CRYPT-033 (h) entry redirect: carol's lookup entry pointed at frank's record reaches nothing", { timeout: 600_000 }, async () => {
+      // REQ-CRYPT-111 item 2: the name inside the record reached by the entry is compared with the name typed.
+      const carol = await w.handle("carol");
+      const frank = await w.handle("frank");
+      const entry = await D.entryOf(carol);
+      expect(entry, "control: carol has one lookup entry").toMatch(/^[0-9a-f]{64}$/);
+      const entriesBefore = await D.entryCount();
+      // The entry is changed with the server stopped, so no cached entry can hide the check of the name inside the record.
+      await D.stopped();
+      await D.pointEntry(entry, frank);
+      await D.started();
+      try {
+        const asCarol = await acc.signIn("carol", { password: D.pwOf("frank"), factor: "none" });
+        expect(await acc.signedIn(asCarol.browser), "(h) frank's password under carol's name signs no one in").toBe(false);
+        D.expectSameResponse(asCarol.page, await D.unknownName("carol", D.pwOf("frank")), "(h) the response equals the response for an unknown account name");
+        expect(asCarol.askedForCode, "(h) no code is asked for, so frank's code is never presented").toBe(false);
+        expect(await acc.signedIn((await acc.signIn("frank")).browser), "(h) frank still signs in as frank").toBe(true);
+        expect(await D.entryCount(), "(h) nothing was added to the keyring").toBe(entriesBefore);
+      } finally {
+        await D.stopped();
+        await D.pointEntry(entry, carol);
+        await D.started();
+      }
+      await control("(h)");
+    });
+
+    it("TC-CRYPT-033 (i) the serving credentials cannot lower a floor, delete one, create one below its value, or touch the marker", { timeout: 300_000 }, async () => {
+      // REQ-CRYPT-128 item 7, REQ-CRYPT-129 item 7: the serving role holds a definer function that raises and nothing else on floors, and no right on the marker.
+      const carol = await w.handle("carol");
+      const floor = await D.floorOf(carol);
+      expect(floor, "control: carol has a floor").toBeGreaterThan(0);
+      const markers = Number((await a.sql("keyring", "select count(*) from sealed_directory_marker")).trim());
+      expect(markers, "control: the deployment has the sealed directory marker").toBe(1);
+      const attempts = [
+        `update record_floors set floor = 0 where person_handle = '${carol}'`,
+        `update record_floors set floor = ${floor - 1} where person_handle = '${carol}'`,
+        `delete from record_floors where person_handle = '${carol}'`,
+        `insert into record_floors (person_handle, floor) values ('${carol}', 0) on conflict (person_handle) do update set floor = 0`,
+        `delete from sealed_directory_marker`,
+        `insert into sealed_directory_marker default values`,
+      ];
+      // Control: the serving login reaches the keyring and holds EXECUTE on the raise function, so a refusal below is a refusal of rights and not of the connection.
+      const raised = await a.sqlAsServing(`select witan_record_floor_raise('${carol}', ${floor})`, "keyring");
+      expect(raised.ok, `(i) control: the serving login calls the raise function (${raised.output.trim().slice(0, 160)})`).toBe(true);
+      for (const text of attempts) {
+        const r = await a.sqlAsServing(text, "keyring");
+        const refusedByRights = !r.ok && /permission denied|row-level security|must be owner/i.test(r.output);
+        const noRows = r.ok && /\b(UPDATE|DELETE) 0\b/.test(r.output);
+        expect(refusedByRights || noRows, `(i) refused for want of rights (or no row under row security): ${text} (${r.output.trim().slice(0, 160)})`).toBe(true);
+        expect(await D.floorOf(carol), `(i) the floor is unchanged after: ${text}`).toBe(floor);
+      }
+      await a.sqlAsServing(`select witan_record_floor_raise('${carol}', 0)`, "keyring");
+      expect(await D.floorOf(carol), "(i) the floor is unchanged (the definer function never lowers)").toBe(floor);
+      expect(Number((await a.sql("keyring", "select count(*) from sealed_directory_marker")).trim()), "(i) the marker is unchanged").toBe(markers);
+      await control("(i)");
+    });
+
+    it("TC-CRYPT-033 (j) password change undone: the record from before the change put back signs in with neither password", { timeout: 900_000 }, async () => {
+      // REQ-CRYPT-128, threat model AB65; REQ-SEC-081 item 5 (the change is a record change that raises the floor), REQ-AUD-070 (account.password_change).
+      const { mark, since } = auditReader(a);
+      const { user, handle } = await D.totpAccount("t33j");
+      const p0 = LONG_PASSWORD("p0");
+      const p1 = LONG_PASSWORD("p1");
+      await a.setPassword(user, p0);
+      await D.jump(AFTER_HOLD_MS);
+      const before = await D.copyRow(handle);
+      const copies = [before];
+      try {
+        const m = await mark();
+        const b = await D.fresh(user);
+        const changed = await acc.changePassword(b, { current: p0, next: p1 });
+        expect(changed.offered, "the password page offers the change").toBe(true);
+        const afterChange = await since(m);
+        expect(afterChange.filter((r) => r.action === "account.password_change" && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject")), "export holds the password change record").toHaveLength(1);
+        expect(await acc.signedIn((await acc.signIn(user, { password: p1 })).browser), "control: the new password signs her in").toBe(true);
+        await D.stopped();
+        const current = await D.copyRow(handle);
+        copies.push(current);
+        try {
+          await D.putBack(handle, before);
+        } finally {
+          await D.started();
+        }
+        try {
+          await D.expectLikeWrongPassword("(j) P1", user, { password: p1 });
+          await D.expectLikeWrongPassword("(j) P0", user, { password: p0 });
+          expect((await since(m)).filter((r) => r.action === "account.password_change" && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject")), "(j) the export still holds the password change record after the rollback").toHaveLength(1);
+        } finally {
+          await D.stopped();
+          await D.putBack(handle, current);
+          await D.started();
+        }
+        expect(await acc.signedIn((await acc.signIn(user, { password: p1 })).browser), "(j) the current row put back: the new password signs her in").toBe(true);
+      } finally {
+        for (const c of copies) await D.dropCopy(c);
       }
     });
   });

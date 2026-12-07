@@ -41,7 +41,7 @@ describe("startup key state", () => {
     await db.pool.query("delete from scopes");
     const ring = new pg.Client({ connectionString: db.cfg.keyringDatabaseUrl });
     await ring.connect();
-    await ring.query("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
+    await ring.query("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, builtin_lookup, record_floors, sealed_directory_marker, person_keys, item_data_keys, signing_keys, key_log cascade");
     await ring.end();
     spyOut = vi.spyOn(process.stdout, "write").mockImplementation((c: string | Uint8Array) => (written.push(String(c)), true));
     spyErr = vi.spyOn(process.stderr, "write").mockImplementation((c: string | Uint8Array) => (written.push(String(c)), true));
@@ -97,11 +97,15 @@ describe("startup key state", () => {
     await setup();
     expect(await orgKeyCount()).toBe(1);
     const rows = await keyLog();
-    expect(rows.map((r) => r.event)).toEqual(["created", "unwrap"]); // setup unwraps once to derive the audit keys
+    // The org key's `created` entry, the two setup unwraps (once to derive the audit keys, once for the first account, Task 3A), then exactly one `created`
+    // for the first admin's person key (REQ-CRYPT-044, BP-33 item 10: the key and its entry commit together).
+    expect(rows.map((r) => r.event)).toEqual(["created", "unwrap", "unwrap", "created"]);
     expect(rows[0]?.kekId).toMatch(/^lk_/);
+    expect(rows[3]).toMatchObject({ keyId: "person-key_1", trigger: "account_create" });
+    expect(rows.filter((r) => r.keyId?.startsWith("person-key_"))).toHaveLength(1); // one admin, one person key, one entry
     const ks = await unlockKeys(db.cfg, clock, { log });
     expect(ks.serving()).toBe(true);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap"]);
+    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap", "created", "unwrap"]);
     noKeyBytes([JSON.stringify(await keyLog())]);
   });
 
@@ -119,7 +123,7 @@ describe("startup key state", () => {
     kf.replaceWithAnother();
     const msg = await refuses(/does not belong to this brain/);
     expect(msg).toContain(kf.path);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap"]);
+    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap", "created"]);
   });
 
   it("(c) a malformed key file refuses", async () => {
@@ -169,7 +173,7 @@ describe("startup key state", () => {
     const ks = await unlockKeys(db.cfg, clock, { log });
     expect(ks.setupPending()).toBe(true);
     expect(ks.serving()).toBe(false);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap"]);
+    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap", "created"]);
   });
 
   const ringSql = async (sql: string) => {
@@ -205,7 +209,7 @@ describe("startup key state", () => {
 
   it("TC-CRYPT-013 (n), fifth run: the keyring's keys, floor and every audit record deleted, users kept: the server refuses, setup refuses, nothing is created", async () => {
     await setup();
-    await ringSql("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
+    await ringSql("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, builtin_lookup, record_floors, sealed_directory_marker, person_keys, item_data_keys, signing_keys, key_log cascade");
     await db.pool.query("truncate audit_records");
     const users = Number((await db.pool.query("select count(*) as n from users")).rows[0]?.n);
     expect(users).toBe(1);
@@ -226,9 +230,22 @@ describe("startup key state", () => {
     }
   });
 
+  it("REQ-CRYPT-120 item 4 (BP-33 Task 11): a lookup entry, a floor or the sealed directory marker without an org key is a lost keyring, each alone", async () => {
+    for (const insert of [
+      "insert into builtin_lookup (mac, person_handle) values (decode(repeat('ab', 32), 'hex'), 'p')",
+      "insert into record_floors (person_handle, floor) values ('p', 1)",
+      "insert into sealed_directory_marker default values",
+    ]) {
+      await ringSql("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, builtin_lookup, record_floors, sealed_directory_marker, person_keys, item_data_keys, signing_keys, key_log cascade");
+      await db.pool.query("truncate org, users, persons, audit_records cascade");
+      await ringSql(insert);
+      expect(await refuses(/no org key/), insert).toMatch(/witan restore/);
+    }
+  });
+
   it("an audit record alone (no org row, no user, no sealed data) is existing data too", async () => {
     await setup();
-    await ringSql("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, person_keys, item_data_keys, signing_keys, key_log cascade");
+    await ringSql("truncate org_keys, shared_epochs, audit_epochs, audit_start_marker, audit_chain_floor, builtin_lookup, record_floors, sealed_directory_marker, person_keys, item_data_keys, signing_keys, key_log cascade");
     await db.pool.query("truncate org, users, persons cascade"); // leaves audit.start and the account.create record
     expect(Number((await db.pool.query("select count(*) as n from audit_records")).rows[0]?.n)).toBeGreaterThan(0);
     await refuses(/no org key/);

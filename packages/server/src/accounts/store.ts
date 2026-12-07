@@ -7,14 +7,18 @@
 //
 // A result is tagged, and every caller handles every tag:
 //   ok          the record opened (or, for `changeRecord`, was changed)
-//   none        no row at all: the person has no factors (the only "no record" that means "no factor", R16 and OI-28)
 //   unavailable the key service is not serving or the keyring did not answer: an outage, no integrity alert (REQ-CRYPT-034)
-//   unreadable  it failed to open, has an unknown format, a wrong generation or a bad shape: a content-free integrity alert, once per instance and period
-// `unavailable` and `unreadable` both refuse. Neither is ever read as `none`; no code under accounts/ may map one to the other (a test greps for it).
+//   unreadable  it failed to open, is missing, is below its generation floor, has an unknown format, a wrong generation or a bad shape: a content-free
+//               integrity alert, once per instance and period
+// There is no "none" and no public "missing": a person with no record row is `unreadable`, because the row holds the account's name and password hash and
+// the factors, and a deleted row must never read as "no password" or "no factor" (REQ-CRYPT-111 item 5, F4). `unavailable` and `unreadable` both refuse;
+// no code under accounts/ may map either to a "no factor" answer (a test greps for it). Only `openForUpgrade` tells "no row" apart, for the one-time upgrade.
 //
-// No rollback or deletion detection in 2b: a database writer who puts back an earlier sealed copy of the record, or deletes the row, is not detected
-// (residual risk R16, section 1.3 item 10, OI-28 option B). The `generation` that the plaintext and the row both carry is what the 2c floor will
-// compare in the keyring; until then it only detects a half-copied record.
+// The generation floor (REQ-CRYPT-128, OI-28 option B): the keyring holds, per person, the lowest generation of the record that may still be accepted,
+// raised after every commit. A record below its floor, whether put back from a copy or restored, does not open. The floor is read in the same keyring
+// statement as the person key (F3). A read that does not already hold its row `for update` holds it `for share` in a short transaction and reads the
+// key and the floor before releasing it (Cass I1), so a commit and its floor raise cannot fall between the row read and the floor read.
+import { randomBytes } from "node:crypto";
 import { rollbackAndRelease } from "../db/release.js";
 import type { PersonHandle } from "../directory/types.js";
 import type { Pool, PoolClient } from "pg";
@@ -25,13 +29,20 @@ import { failureClass } from "../authz/context.js";
 import { KeyServiceUnavailable, personRecordKey, type KeyService } from "../crypto/key-service.js";
 import { isDbUnavailable } from "../db/unavailable.js";
 import type { IntegrityReason } from "../items/sealing.js";
-import { personKeyFor, unwrapPersonKey } from "../items/sealing.js";
-import type { KeyringStore } from "../keyring/store.js";
+import { unwrapPersonKey } from "../items/sealing.js";
+import type { KeyringStore, PersonKeyRecord } from "../keyring/store.js";
 import { withAuditRetries, type AuditEntry } from "../audit/index.js";
 import type { Audit, AppendedHead } from "../audit/index.js";
-import { emptyRecord, encodeRecord, parseRecord, type PersonRecord } from "./record.js";
+import { encodeRecord, newRecord, parseRecord, parseRecordV1, type PersonRecord, type PersonRecordV1 } from "./record.js";
 
-export type OpenOutcome = { kind: "ok"; record: PersonRecord } | { kind: "none" } | { kind: "unavailable" } | { kind: "unreadable" };
+export type OpenOutcome = { kind: "ok"; record: PersonRecord } | { kind: "unavailable" } | { kind: "unreadable" };
+/** What the one-time upgrade sees of a row: no row at all, a record of format 1 or 2, one that does not open, or an outage. Used only by `src/upgrade/`. */
+export type UpgradeOpenOutcome =
+  | { kind: "none" }
+  | { kind: "v1"; record: PersonRecordV1; generation: number }
+  | { kind: "v2"; record: PersonRecord }
+  | { kind: "unavailable" }
+  | { kind: "unreadable" };
 export type ChangeOutcome<T> =
   | { kind: "ok"; record: PersonRecord; value: T }
   /** The record could not be appended and `deferOnRefusal` named what to commit instead: the change itself was not made (REQ-AUD-023). */
@@ -65,10 +76,15 @@ export interface AccountRecordDeps {
   report: (reason: IntegrityReason, keyId: string) => Promise<void>;
   /** The operator log: one content-free line (a fixed phrase and a failure class) when an open fails for a reason that is not the record. */
   log?: (message: string) => void;
+  /** Test hook, called at named points. Absent in the release entry point. */
+  step?: (name: StoreStep) => Promise<void> | void;
 }
 
-const recordKeyId = (v: number): string => `person-record_${v}`;
-const recordAad = (orgId: string, handle: PersonHandle, personKeyVersion: number): Buffer =>
+/** `after_row_read`: the row was read `for share` and the keyring is not yet read. `after_commit_before_floor`: a change committed and its floor raise has not run. */
+export type StoreStep = "after_row_read" | "after_commit_before_floor";
+
+export const recordKeyId = (v: number): string => `person-record_${v}`;
+export const recordAad = (orgId: string, handle: PersonHandle, personKeyVersion: number): Buffer =>
   aad("person_record", { org_id: orgId, person_handle: handle, field: "account", person_key_version: personKeyVersion });
 
 interface RecordRow {
@@ -77,8 +93,13 @@ interface RecordRow {
   sealed: Buffer;
 }
 
+/** What one keyring statement answered about a person: the key record of the row's version and the floor. Null: the person has no such key. */
+type KeyAndFloor = { key: PersonKeyRecord; floor: number } | null;
+
 /** A failure that is the key service or keyring being away, not a record that is wrong. */
 class Away extends Error {}
+
+type Opened<R> = { record: R } | { reason: IntegrityReason };
 
 export class AccountRecordStore {
   /** Handles whose unreadable record this instance has already reported, with the hour they were reported in. */
@@ -96,23 +117,30 @@ export class AccountRecordStore {
     await this.d.report(reason, "person-record");
   }
 
-  /** Opens the sealed value of one row. Throws `Away` for an outage; a record that does not open comes back as a reason (the caller alerts). */
-  private async openRow(handle: PersonHandle, row: RecordRow): Promise<{ record: PersonRecord } | { reason: IntegrityReason }> {
-    let personKey;
+  /** The key of the row's version and the floor, in one keyring statement (F3). Throws `Away` for an outage. */
+  private async keyAndFloor(handle: PersonHandle, version?: number): Promise<KeyAndFloor> {
     try {
       if (!this.d.keys.serving()) throw new Away();
-      const rec = await this.d.ring.getPersonKey(handle, row.person_key_version);
-      if (!rec) return { reason: "missing_person_key" };
-      personKey = rec;
+      return await this.d.ring.personKeyAndFloor(handle, version);
     } catch (e) {
       throw this.outage(e);
     }
+  }
+
+  /**
+   * Opens the sealed value of one row against the key and floor read in the same window. Throws `Away` for an outage; a record that does not open comes
+   * back as a reason (the caller alerts). A generation below the floor does not open (REQ-CRYPT-128 item 3).
+   */
+  private openRow<R extends { generation: number }>(handle: PersonHandle, row: RecordRow, kf: KeyAndFloor, parse: (plain: Buffer) => R | null): Opened<R> {
+    if (!kf) return { reason: "missing_person_key" };
+    const generation = Number(row.generation);
+    if (generation < kf.floor) return { reason: "below_floor" };
     try {
-      const subkey = personRecordKey(unwrapPersonKey(this.d.keys, personKey));
+      const subkey = personRecordKey(unwrapPersonKey(this.d.keys, kf.key));
       const plain = open(subkey, row.sealed, recordAad(this.d.keys.currentOrgId, handle, row.person_key_version), recordKeyId(row.person_key_version));
-      const rec = parseRecord(plain);
+      const rec = parse(plain);
       plain.fill(0);
-      if (!rec || rec.generation !== Number(row.generation)) return { reason: "bad_person_record" };
+      if (!rec || rec.generation !== generation) return { reason: "bad_person_record" };
       return { record: rec };
     } catch (e) {
       if (e instanceof CryptoError) return { reason: e.reason };
@@ -135,35 +163,239 @@ export class AccountRecordStore {
     return e;
   }
 
-  private async lockedRow(tx: PoolClient, handle: PersonHandle, lock: "none" | "share" | "update"): Promise<RecordRow | null> {
+  private async lockedRow(tx: PoolClient, handle: PersonHandle, lock: "share" | "update"): Promise<RecordRow | null> {
     await tx.query("select set_config('witan.account', $1, true)", [handle]);
-    const suffix = lock === "none" ? "" : lock === "share" ? " for share" : " for update";
+    const suffix = lock === "share" ? " for share" : " for update";
     const { rows } = await tx.query<RecordRow>(`select person_key_version, generation, sealed from account_records where person_handle = $1${suffix}`, [handle]);
     return rows[0] ?? null;
   }
 
   /**
-   * Opens the record of one account. With `tx` it runs on the caller's transaction (the sign-in second step and step-up pass one, with the row
-   * `for share`, so a removal that holds it `for update` is serialised against the verification, Cass PB1); without, it uses its own short one.
+   * Raises the floor to a generation, after the item-store transaction that wrote it has ended (the lock order: no keyring write while a row lock is
+   * held). Best effort: a failure leaves the floor behind, is logged content-free, and the next open or change raises it (F6). Never throws.
+   */
+  async raiseFloorAfterCommit(handle: PersonHandle, generation: number, hook?: StoreStep): Promise<void> {
+    try {
+      if (hook) await this.d.step?.(hook);
+      await this.d.ring.raiseFloor(handle, generation);
+    } catch (e) {
+      this.d.log?.(`account record floor not raised: ${failureClass(e)}`);
+    }
+  }
+
+  /** Raises the floors that opens on this transaction found behind their record (REQ-CRYPT-128 item 6). */
+  private readonly pendingFloors = new WeakMap<object, Map<string, number>>();
+
+  private deferFloor(tx: PoolClient, handle: PersonHandle, generation: number): void {
+    const m = this.pendingFloors.get(tx) ?? new Map<string, number>();
+    m.set(handle, Math.max(m.get(handle) ?? 0, generation));
+    this.pendingFloors.set(tx, m);
+  }
+
+  /**
+   * To be called by whoever opened records on its own transaction, after that transaction has ended (committed or rolled back) and before it answers: every
+   * record that opened above its floor gets its floor raised, best effort, never lowering. Does nothing when no open found a record behind its floor.
+   */
+  async settleFloors(tx: object): Promise<void> {
+    const m = this.pendingFloors.get(tx);
+    if (!m) return;
+    this.pendingFloors.delete(tx);
+    for (const [handle, generation] of m) await this.raiseFloorAfterCommit(handle as PersonHandle, generation);
+  }
+
+  /** A row, the key and the floor, read in one window (the row held `for share`, or `for update` by the caller). `null` for no row. */
+  private async readWindow(tx: PoolClient, handle: PersonHandle, lock: "share" | "update"): Promise<{ row: RecordRow; kf: KeyAndFloor } | null> {
+    const row = await this.lockedRow(tx, handle, lock);
+    if (!row) return null;
+    if (lock === "share") await this.d.step?.("after_row_read");
+    return { row, kf: await this.keyAndFloor(handle, row.person_key_version) };
+  }
+
+  /**
+   * Opens the record of one account. Every open reads the row `for share` and the person key and floor before the lock is released (Cass I1). With `tx` it
+   * runs on the caller's transaction, which keeps the share lock until it ends (the sign-in second step and step-up pass one, so a removal that holds the
+   * row `for update` is serialised against the verification, Cass PB1); without, it uses its own short one, and a record above its floor then raises the
+   * floor before the answer (F6). A person with no row, a key that does not exist and a record below its floor are all `unreadable`.
    */
   async openRecord(handle: PersonHandle, opts: { tx?: PoolClient; lock?: "none" | "share" | "update" } = {}): Promise<OpenOutcome> {
-    const lock = opts.lock ?? "none";
+    const lock = opts.lock === "update" ? "update" : "share";
     const own = opts.tx === undefined ? await this.d.pool.connect() : null;
     const tx = opts.tx ?? own;
     if (!tx) throw new Error("no connection");
+    let window: { row: RecordRow; kf: KeyAndFloor } | null;
     try {
       if (own) await own.query("begin");
-      const row = await this.lockedRow(tx, handle, lock);
-      if (!row) return { kind: "none" };
-      const res = await this.openRow(handle, row);
-      if ("record" in res) return { kind: "ok", record: res.record };
-      await this.alert(handle, res.reason);
-      return { kind: "unreadable" };
+      window = await this.readWindow(tx, handle, lock);
     } catch (e) {
       if (e instanceof Away) return { kind: "unavailable" };
       throw e;
     } finally {
       if (own) await rollbackAndRelease(own);
+    }
+    if (!window) {
+      await this.alert(handle, "missing_record");
+      return { kind: "unreadable" };
+    }
+    try {
+      const res = this.openRow(handle, window.row, window.kf, parseRecord);
+      if (!("record" in res)) {
+        await this.alert(handle, res.reason);
+        return { kind: "unreadable" };
+      }
+      // A record above its floor: a raise after a commit failed or has not run yet. The floor catches up before the answer, never lowering and never failing the open
+      // (REQ-CRYPT-128 item 6). On the caller's transaction the raise waits for the end of that transaction (no keyring write under a row lock): the caller then
+      // runs `settleFloors` before it answers.
+      if (window.kf && res.record.generation > window.kf.floor) {
+        if (own) await this.raiseFloorAfterCommit(handle, res.record.generation);
+        else this.deferFloor(opts.tx as PoolClient, handle, res.record.generation);
+      }
+      return { kind: "ok", record: res.record };
+    } catch (e) {
+      if (e instanceof Away) return { kind: "unavailable" };
+      throw e;
+    }
+  }
+
+  /** Raises the content-free alert for a record whose name is not the one its lookup entry was found by (sign-in, REQ-CRYPT-111 item 5). Never throws. */
+  async reportNameMismatch(handle: PersonHandle): Promise<void> {
+    await this.alert(handle, "name_mismatch");
+  }
+
+  /**
+   * The reads a sign-in of an unknown name does in place of opening a record: the keyring read of a person key and floor, and the select of a record
+   * row, both for a random handle, in the same short transaction shape as `openRecord` (REQ-SEC-062 item 5: the same storage work for an unknown name as
+   * for a known one). Raises nothing and returns nothing; a failure of either is an outage and is reported as `unavailable`.
+   */
+  async equalWork(): Promise<"ok" | "unavailable"> {
+    const handle = randomBytes(16).toString("hex") as PersonHandle;
+    const tx = await this.d.pool.connect();
+    try {
+      await tx.query("begin");
+      await this.lockedRow(tx, handle, "share");
+      await this.keyAndFloor(handle, 1);
+      return "ok";
+    } catch (e) {
+      if (e instanceof Away) return "unavailable";
+      throw e;
+    } finally {
+      await rollbackAndRelease(tx);
+    }
+  }
+
+  /**
+   * The one-time upgrade's view of a row: no row, a record of format 1 (the 2b shape) or 2, one that does not open, or an outage. Only `src/upgrade/` calls
+   * this; the serving store never accepts format 1 (the gate guarantees the sealed directory marker before anything serves).
+   */
+  async openForUpgrade(handle: PersonHandle, opts: { tx?: PoolClient } = {}): Promise<UpgradeOpenOutcome> {
+    const own = opts.tx === undefined ? await this.d.pool.connect() : null;
+    const tx = opts.tx ?? own;
+    if (!tx) throw new Error("no connection");
+    let window: { row: RecordRow; kf: KeyAndFloor } | null;
+    try {
+      if (own) await own.query("begin");
+      window = await this.readWindow(tx, handle, "share");
+    } catch (e) {
+      if (e instanceof Away) return { kind: "unavailable" };
+      throw e;
+    } finally {
+      if (own) await rollbackAndRelease(own);
+    }
+    if (!window) return { kind: "none" };
+    try {
+      const v2 = this.openRow(handle, window.row, window.kf, parseRecord);
+      if ("record" in v2) return { kind: "v2", record: v2.record };
+      if (v2.reason !== "bad_person_record") {
+        await this.alert(handle, v2.reason);
+        return { kind: "unreadable" };
+      }
+      // Not a format 2 shape that matches its row: it may be format 1, which opens under the same key and AAD.
+      const v1 = this.openRow(handle, window.row, window.kf, parseRecordV1);
+      if ("record" in v1) return { kind: "v1", record: v1.record, generation: v1.record.generation };
+      await this.alert(handle, v1.reason);
+      return { kind: "unreadable" };
+    } catch (e) {
+      if (e instanceof Away) return { kind: "unavailable" };
+      throw e;
+    }
+  }
+
+  /**
+   * The one-time upgrade's write of one account's record (REQ-CRYPT-129 item 4), through the code that seals every other record: the person and record rows
+   * are locked, the existing value (no row, format 1 or format 2) is opened, `decide` returns the format 2 record to write, `"same"` (already as wanted) or
+   * `"conflict"` (a format 2 record with another name or hash: never changed). The new generation is the old one plus one (1 for no row), the floor is
+   * raised after the commit, also for `"same"`. Only `src/upgrade/` calls this.
+   */
+  async upgradeRecord(
+    handle: PersonHandle,
+    decide: (found: { kind: "none" } | { kind: "v1"; record: PersonRecordV1 } | { kind: "v2"; record: PersonRecord }) => PersonRecord | "same" | "conflict",
+  ): Promise<{ kind: "written" | "same"; generation: number } | { kind: "conflict" } | { kind: "unavailable" } | { kind: "unreadable" }> {
+    if (!this.d.keys.serving()) return { kind: "unavailable" };
+    const tx = await this.d.pool.connect();
+    let done = false;
+    try {
+      await tx.query("begin");
+      const person = await tx.query("select 1 from persons where person_handle = $1 for update", [handle]);
+      if (person.rows.length === 0) throw new Error("no such person");
+      const row = await this.lockedRow(tx, handle, "update");
+      let found: { kind: "none" } | { kind: "v1"; record: PersonRecordV1 } | { kind: "v2"; record: PersonRecord } = { kind: "none" };
+      if (!row && (await this.d.ring.floorOf(handle)) > 0) {
+        // No row, but a floor above 0: the record existed and was removed. That is a record that fails to open, never an account that had none (Sol S1).
+        await tx.query("rollback");
+        done = true;
+        await this.alert(handle, "bad_person_record");
+        return { kind: "unreadable" };
+      }
+      if (row) {
+        const kf = await this.keyAndFloor(handle, row.person_key_version);
+        const v2 = this.openRow(handle, row, kf, parseRecord);
+        if ("record" in v2) found = { kind: "v2", record: v2.record };
+        else {
+          const v1 = v2.reason === "bad_person_record" ? this.openRow(handle, row, kf, parseRecordV1) : v2;
+          if (!("record" in v1)) {
+            await tx.query("rollback");
+            done = true;
+            await this.alert(handle, v1.reason);
+            return { kind: "unreadable" };
+          }
+          found = { kind: "v1", record: v1.record };
+        }
+      }
+      const out = decide(found);
+      if (out === "conflict") {
+        await tx.query("rollback");
+        done = true;
+        return { kind: "conflict" };
+      }
+      if (out === "same") {
+        await tx.query("rollback");
+        done = true;
+        const g = found.kind === "none" ? 0 : found.record.generation;
+        await this.raiseFloorAfterCommit(handle, g);
+        return { kind: "same", generation: g };
+      }
+      const current = await this.keyAndFloor(handle);
+      if (!current) throw new Error("no person key for the upgrade of a record");
+      const sealKey = personRecordKey(unwrapPersonKey(this.d.keys, current.key));
+      const next = row ? Number(row.generation) + 1 : 1;
+      out.generation = next;
+      const plain = encodeRecord(out);
+      let sealed: Buffer;
+      try {
+        sealed = seal(sealKey, recordKeyId(current.key.version), plain, recordAad(this.d.keys.currentOrgId, handle, current.key.version));
+      } finally {
+        plain.fill(0);
+      }
+      if (row) await tx.query("update account_records set person_key_version = $2, generation = $3, sealed = $4, updated_at = now() where person_handle = $1", [handle, current.key.version, next, sealed]);
+      else await tx.query("insert into account_records (person_handle, person_key_version, generation, sealed) values ($1, $2, $3, $4)", [handle, current.key.version, next, sealed]);
+      await tx.query("commit");
+      done = true;
+      await this.raiseFloorAfterCommit(handle, next, "after_commit_before_floor");
+      return { kind: "written", generation: next };
+    } catch (e) {
+      if (e instanceof Away) return { kind: "unavailable" };
+      throw e;
+    } finally {
+      await rollbackAndRelease(tx, done);
     }
   }
 
@@ -184,14 +416,35 @@ export class AccountRecordStore {
       return out;
     } finally {
       await rollbackAndRelease(tx, done);
+      await this.settleFloors(tx);
     }
   }
 
   /**
-   * Reads, changes and seals the record again in one transaction with the person and record rows locked (REQ-CRYPT-111 item 1, 5). The person key
-   * is created first, in the keyring, if the person never wrote (keyring first, then item store). `mutate` receives the plaintext to change in
-   * place and the transaction, so the caller's own writes (audit record, notice, session revocation) commit or roll back with the change; a throw
-   * rolls everything back. A record that does not yet exist is created from an empty one: that is a first binding (no row means no factors).
+   * Writes the record of a new account at generation 1, on the caller's transaction (REQ-CRYPT-129 item 10). The person key already exists (the caller made
+   * it first, keyring before item store, so this issues no keyring write under a lock). The caller raises the floor to 1 after it commits, with
+   * `raiseFloorAfterCommit`. A second record for one person is a primary key violation.
+   */
+  async createRecord(handle: PersonHandle, init: { name: string; passwordHash: string; passwordLong: boolean }, tx: PoolClient): Promise<void> {
+    const pk = await this.d.ring.getPersonKey(handle);
+    if (!pk) throw new Error("no person key for a new record");
+    const key = personRecordKey(unwrapPersonKey(this.d.keys, pk));
+    const plain = encodeRecord(newRecord(init, 1));
+    let sealed: Buffer;
+    try {
+      sealed = seal(key, recordKeyId(pk.version), plain, recordAad(this.d.keys.currentOrgId, handle, pk.version));
+    } finally {
+      plain.fill(0);
+    }
+    await tx.query("select set_config('witan.account', $1, true)", [handle]);
+    await tx.query("insert into account_records (person_handle, person_key_version, generation, sealed) values ($1, $2, 1, $3)", [handle, pk.version, sealed]);
+  }
+
+  /**
+   * Reads, changes and seals the record again in one transaction with the person and record rows locked (REQ-CRYPT-111 item 1, 5). `mutate` receives the
+   * plaintext to change in place and the transaction, so the caller's own writes (audit record, notice, session revocation) commit or roll back with the
+   * change; a throw rolls everything back. A person with no record row is `unreadable`: the row holds the name and the password hash, and a deleted row
+   * is never read as an account with nothing in it. The floor is raised after the commit.
    */
   async changeRecord<T>(handle: PersonHandle, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T, audited?: ChangeAudit<T>): Promise<ChangeOutcome<T>> {
     if (!audited) return this.changeOnce(handle, mutate);
@@ -199,20 +452,7 @@ export class AccountRecordStore {
   }
 
   private async changeOnce<T>(handle: PersonHandle, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T, audited?: ChangeAudit<T>): Promise<ChangeOutcome<T>> {
-    let pk;
-    try {
-      if (!this.d.keys.serving()) return { kind: "unavailable" };
-      pk = await personKeyFor(this.d.keys, this.d.ring, handle);
-    } catch (e) {
-      // A person key wrap that does not open is tampering in the keyring: the same alert and answer as the read path (`openRow`), not a server error.
-      if (e instanceof CryptoError) {
-        await this.alert(handle, e.reason);
-        return { kind: "unreadable" };
-      }
-      const o = this.outage(e);
-      if (o instanceof Away) return { kind: "unavailable" };
-      throw o;
-    }
+    if (!this.d.keys.serving()) return { kind: "unavailable" };
     // Read before the transaction takes any snapshot of its own; `AuditUnavailable` here means the change failed with no effect.
     const floorRead = audited ? await audited.audit.beginFloor() : undefined;
     const tx = await this.d.pool.connect();
@@ -224,39 +464,54 @@ export class AccountRecordStore {
       const person = await tx.query("select 1 from persons where person_handle = $1 for update", [handle]);
       if (person.rows.length === 0) throw new Error("no such person");
       const row = await this.lockedRow(tx, handle, "update");
-      let record: PersonRecord;
-      if (row) {
-        const res = await this.openRow(handle, row);
-        if (!("record" in res)) {
+      if (!row) {
+        await tx.query("rollback");
+        done = true;
+        await this.alert(handle, "missing_record");
+        return { kind: "unreadable" };
+      }
+      // The current person key (the highest version) seals the new value; the row's own version opens the old one. One statement in the usual case.
+      const current = await this.keyAndFloor(handle);
+      const kf = current && current.key.version === row.person_key_version ? current : await this.keyAndFloor(handle, row.person_key_version);
+      const res = this.openRow(handle, row, kf, parseRecord);
+      if (!("record" in res)) {
+        await tx.query("rollback");
+        done = true;
+        await this.alert(handle, res.reason);
+        return { kind: "unreadable" };
+      }
+      const record = res.record;
+      let sealKey;
+      try {
+        // `current` is non-null: `kf` was read for the same person and found a key.
+        sealKey = personRecordKey(unwrapPersonKey(this.d.keys, (current as NonNullable<KeyAndFloor>).key));
+      } catch (e) {
+        // A person key wrap that does not open is tampering in the keyring: the same alert and answer as the read path, not a server error.
+        if (e instanceof CryptoError) {
           await tx.query("rollback");
           done = true;
-          await this.alert(handle, res.reason);
+          await this.alert(handle, e.reason);
           return { kind: "unreadable" };
         }
-        record = res.record;
-      } else {
-        record = emptyRecord(0);
+        throw this.outage(e);
       }
+      const sealVersion = (current as NonNullable<KeyAndFloor>).key.version;
       // A pending secret that has expired is dropped by the next change (Cass PN4).
       if (record.pendingTotp && Date.parse(record.pendingTotp.expiresAt) <= this.d.clock.now().getTime()) record.pendingTotp = null;
       if (audited?.deferOnRefusal) await tx.query("savepoint change_record");
       const value = await mutate(record, tx);
-      const next = row ? Number(row.generation) + 1 : 1;
+      const next = Number(row.generation) + 1;
       record.generation = next;
       // The encoded record holds every secret of the record in plaintext: it is cleared as soon as it is sealed (Cass N1). The strings of the opened
       // record cannot be cleared; see `record.ts`.
       const plain = encodeRecord(record);
       let sealed: Buffer;
       try {
-        sealed = seal(personRecordKey(pk.key), recordKeyId(pk.version), plain, recordAad(this.d.keys.currentOrgId, handle, pk.version));
+        sealed = seal(sealKey, recordKeyId(sealVersion), plain, recordAad(this.d.keys.currentOrgId, handle, sealVersion));
       } finally {
         plain.fill(0);
       }
-      if (row) {
-        await tx.query("update account_records set person_key_version = $2, generation = $3, sealed = $4, updated_at = now() where person_handle = $1", [handle, pk.version, next, sealed]);
-      } else {
-        await tx.query("insert into account_records (person_handle, person_key_version, generation, sealed) values ($1, $2, $3, $4)", [handle, pk.version, next, sealed]);
-      }
+      await tx.query("update account_records set person_key_version = $2, generation = $3, sealed = $4, updated_at = now() where person_handle = $1", [handle, sealVersion, next, sealed]);
       // The last statement of the change on the client: nothing but the commit may follow (the interface refuses it).
       // An action that has nothing to record (a pending secret is not a binding) commits without an audit record.
       const entries = audited && floorRead ? ([] as AuditEntry[]).concat(audited.entries(value, record)) : [];
@@ -275,6 +530,8 @@ export class AccountRecordStore {
       }
       await tx.query("commit");
       done = true;
+      // The locks are released by the commit; the floor raise is its own short keyring statement after it, never inside the transaction.
+      await this.raiseFloorAfterCommit(handle, next, "after_commit_before_floor");
       if (head && audited) await audited.audit.afterCommit(head);
       return { kind: "ok", record, value };
     } catch (e) {

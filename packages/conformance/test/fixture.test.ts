@@ -15,7 +15,10 @@ import {
   FIXTURE_FACTORS,
   INVISIBLE_PAYLOAD,
   SCRIPT_PAYLOAD_NAMES,
+  NAMES,
   carol2,
+  directoryStrings,
+  keyForm,
   markedCodePoints,
   paul,
   scriptPayload,
@@ -91,5 +94,26 @@ describe("slice 2b fixture", () => {
     expect(must).toHaveLength(18 + 5 + 3 + 1 + 1);
     expect(may).toEqual([0x200d, 0xfe0f, 0xfe0f]);
     expect(must.filter((c) => c === 0xfe0f)).toHaveLength(1);
+  });
+});
+
+describe("the name fixtures of slice 2c", () => {
+  const hex = (s: string): string => Buffer.from(s, "utf8").toString("hex");
+  it("keyForm gives the key forms of the known-answer vectors (key-management.md section 4.1)", () => {
+    expect(hex(keyForm("carol"))).toBe("6361726f6c");
+    expect(hex(keyForm(NAMES.jose))).toBe("6a6f73c3a9");
+    for (const spelling of [NAMES.joseUpper, NAMES.joseDecomposed, NAMES.joseTyped]) expect(keyForm(spelling), spelling).toBe(keyForm(NAMES.jose));
+    expect(hex(keyForm(NAMES.strasse))).toBe("73747261737365");
+    expect(keyForm(NAMES.strasseUpper)).toBe(keyForm(NAMES.strasse));
+    expect(keyForm(NAMES.strasseLower)).toBe(keyForm(NAMES.strasse));
+    expect(hex(keyForm(NAMES.iota))).toBe("ce90");
+    expect(keyForm(NAMES.iotaOther)).toBe(keyForm(NAMES.iota));
+    expect(keyForm(NAMES.fullwidthErin)).toBe("erin");
+    expect(keyForm(" Erin\u3000")).toBe("erin");
+  });
+  it("directoryStrings has every name as created and in key form, every group, and the hash prefixes as plain text", () => {
+    const d = directoryStrings(["alice", NAMES.strasse, NAMES.jose], ["G-fin", "G-sales"]);
+    for (const s of ["alice", NAMES.strasse, "strasse", NAMES.jose, "G-fin", "G-sales"]) expect(d.strings, s).toContain(s);
+    expect(d.plainPrefixes).toEqual(["$argon2", "$scrypt$", "$2a$", "$2b$", "$2y$", "$pbkdf2"]);
   });
 });

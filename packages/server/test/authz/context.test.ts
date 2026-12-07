@@ -6,6 +6,7 @@ import type { Pdp } from "../../src/authz/pdp.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import type { TokenContext } from "../../src/oauth/tokens.js";
 import { addAgent, addGrant, makeWorld, type World } from "../helpers/authz.js";
+import { insertBareUser } from "../helpers/accounts.js";
 import { ManualClock } from "../helpers/keys.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
 
@@ -70,8 +71,7 @@ describe("request context", () => {
 
   it("creates the caller's private scope on first need, as the app role", async () => {
     const handle = "ph_newcomer_0000000000000000";
-    const p = await db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [handle]);
-    await db.pool.query("insert into users (person_id, username, password_hash) values ($1, 'newcomer', 'x')", [p.rows[0]?.id]);
+    await insertBareUser(db.pool, handle);
     expect((await db.pool.query("select 1 from scopes where owner_handle = $1", [handle])).rowCount).toBe(0);
     const ctx = await establishContext(deps(), token(handle, "ag-new"));
     try {
@@ -225,8 +225,7 @@ describe("request context", () => {
 
     it("when the private scope cannot be created and the rollback fails", async () => {
       const handle = "ph_stalled_00000000000000000";
-      const p = await db.pool.query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [handle]);
-      await db.pool.query("insert into users (person_id, username, password_hash) values ($1, 'stalled', 'x')", [p.rows[0]?.id]);
+      await insertBareUser(db.pool, handle);
       const { pool, releases } = stalling((sql) => sql === "rollback" || sql === "commit");
       await expect(establishContext(deps({ pool }), token(handle, "ag-new"))).rejects.toBeInstanceOf(ContextUnavailable);
       expect(releases).toHaveLength(1);

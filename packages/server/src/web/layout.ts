@@ -70,8 +70,9 @@ const DONE: Record<string, string> = {
   returned: "Returned to the writer. Nothing was published.",
   declassified: "Declassification confirmed. The proposal can now be reviewed for its target scope.",
   declass_returned: "Returned to the writer. Nothing was declassified.",
-  factor_removed: "The second factor was removed.",
+  factor_removed: "The second factor was removed. Your other sessions ended and the AI apps connected to your account are disconnected: connect them again.",
   passkey_added: "Passkey added.",
+  password_changed: "Your password was changed. Every other session of yours has ended.",
 };
 
 /** The status line for `?done=<key>`, or nothing for a key this server did not make. */

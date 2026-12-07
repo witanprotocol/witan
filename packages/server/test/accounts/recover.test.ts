@@ -11,6 +11,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { BASE_THROTTLE, Browser, NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { setTestPassword } from "../helpers/accounts.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const HOUR = 3600;
@@ -38,7 +39,7 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
   async function account(over: { admin?: boolean; password?: string } = {}) {
     const name = uniq("rc");
     const h = await w.mkUser(name, over.admin ? { admin: true } : {});
-    if (over.password) await pool().query("update users set password_hash = $2 where person_id = (select id from persons where person_handle = $1)", [h, `h:${over.password}`]);
+    if (over.password) await setTestPassword(w.store, h, over.password);
     const secret = await w.bindTotp(h);
     const set = newRecoverySet(h);
     const r = await w.store.changeRecord(h, (x) => void (x.recoveryHashes = set.hashes));
@@ -138,7 +139,7 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
     it("with the sign-in attempt out of the picture, concurrent recoveries of one code: exactly one succeeds (Cass PI2)", async () => {
       const a = await account();
       const deps = { store: w.store, guard: w.guard, sessions: w.sessions, audit: w.audit.audit, clock: w.clock };
-      const out = await Promise.all([1, 2, 3].map(() => recoverSignin(deps, a.h, a.codes[1] as string, { passwordLongEnough: true })));
+      const out = await Promise.all([1, 2, 3].map(() => recoverSignin(deps, a.h, a.codes[1] as string, { verifiedEpoch: 1 })));
       expect(out.filter((o) => o.kind === "ok")).toHaveLength(1);
       expect(out.filter((o) => o.kind === "wrong")).toHaveLength(2);
       expect(await recoverySessions(a.h)).toBe(1);
@@ -157,14 +158,14 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
           append: () => Promise.reject(new Error("injected fault at the audit append")),
         },
       };
-      await expect(recoverSignin(faulty, a.h, a.codes[0] as string, { passwordLongEnough: true })).rejects.toThrow("injected fault");
+      await expect(recoverSignin(faulty, a.h, a.codes[0] as string, { verifiedEpoch: 1 })).rejects.toThrow("injected fault");
       expect((await rec(a.h))?.recoveryHashes).toEqual(a.hashes);
       expect((await rec(a.h))?.holdEventAt ?? null).toBeNull();
       expect(await recoverySessions(a.h)).toBe(0);
       expect((await pool().query("select count(*)::int as n from notices where subject_handle = $1", [a.h])).rows[0].n).toBe(0);
       expect((await w.guardRow(a.h))?.["factor_failures"] ?? 0).toBe(0);
       // The same code, with a working audit path, then works.
-      const ok = await recoverSignin({ ...faulty, audit: w.audit.audit }, a.h, a.codes[0] as string, { passwordLongEnough: true });
+      const ok = await recoverSignin({ ...faulty, audit: w.audit.audit }, a.h, a.codes[0] as string, { verifiedEpoch: 1 });
       expect(ok.kind).toBe("ok");
     });
   });
@@ -173,7 +174,7 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
     it("revokes every other session, tells the holder and every admin, records the recovery without any code, and shows nothing later", async () => {
       const boss = await w.mkUser(uniq("boss"), { admin: true });
       const a = await account();
-      const other = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordLongEnough: true });
+      const other = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now(), factorKind: "totp" });
       const { b, newCodes } = await recovered(a);
       expect(await w.sessions.getPageSession(other.cookie)).toBeNull();
       expect(await recoverySessions(a.h)).toBe(1);
@@ -313,7 +314,7 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
       const b = w.browser();
       expect((await b.signin(a.name, "short-pw", { code: a.codes[0] as string })).statusCode).toBe(200);
       await b.req("GET", "/recover");
-      expect((await w.sessions.getRecoverySession(b.session() as string))?.passwordLongEnough).toBe(false);
+      expect(((await w.store.openRecord(a.h)) as { record: { passwordLong: boolean } }).record.passwordLong).toBe(false);
       for (const body of [{}, { new_password: "fourteen chars" }, { new_password: "a long new passphrase" }] as Record<string, string>[]) {
         expect((await b.req("POST", "/recover/totp/remove", body)).statusCode, JSON.stringify(body)).toBe(400);
         expect((await rec(a.h))?.totp).not.toBeNull();

@@ -103,3 +103,24 @@ describe("slice 2b seam methods", () => {
     expect(Math.abs(a.serverNow().getTime() - t.getTime())).toBeLessThan(2000);
   });
 });
+
+describe("slice 2c seam methods (plan Task 14)", () => {
+  it("handleOf asks the seam once per name and forgets a name that was deleted or re-seeded; setPassword posts the password and remembers it", async () => {
+    const { a, seen } = await fake((s) => (s.url.endsWith("/handle") ? [200, { handle: "hndl_x" }] : [204, undefined]));
+    expect(await a.handleOf("josé")).toBe("hndl_x");
+    expect(await a.handleOf("josé")).toBe("hndl_x");
+    expect(seen.filter((s) => s.url === `/__test/users/${encodeURIComponent("josé")}/handle`)).toHaveLength(1);
+    expect(seen[0]?.method).toBe("GET");
+    expect(seen[0]?.hook).toBe("tok");
+    await a.deleteUser("josé");
+    await a.handleOf("josé");
+    expect(seen.filter((s) => s.url.endsWith("/handle"))).toHaveLength(2);
+    await a.setPassword("erin", "a new password of 20 chars");
+    const last = seen.at(-1);
+    expect(`${last?.method} ${last?.url} ${last?.body}`).toBe(`POST /__test/users/erin/password ${JSON.stringify({ password: "a new password of 20 chars" })}`);
+  });
+  it("handleOf throws for a name that reaches no account", async () => {
+    const { a } = await fake(() => [404, undefined]);
+    await expect(a.handleOf("nobody")).rejects.toThrow(/no account/);
+  });
+});

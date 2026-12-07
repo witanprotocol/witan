@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { randomUUID } from "node:crypto";
+import type { VerifyResult } from "../accounts/credentials.js";
 import type { Pool, PoolClient } from "pg";
 import type { AccountLookup, Directory, DirectoryFacts, PersonHandle } from "./types.js";
 
@@ -36,14 +38,19 @@ export function withErasureBlock(inner: Directory, pool: Pick<Pool, "query">): D
     },
     async lookupAccount(username: string): Promise<AccountLookup | null> {
       const account = await inner.lookupAccount(username);
-      if (account === null) return null;
+      if (account === null) {
+        // An unknown name does the same erasure read as a known one, on a handle nobody has, so the two cost the same storage work (REQ-SEC-062 item 5).
+        await blocked(`none-${randomUUID()}`, pool);
+        return null;
+      }
       // The sign-in does the same password work for a disabled account and answers as it does for a wrong password.
       return (await blocked(account.handle, pool)) ? { ...account, status: "disabled" } : account;
     },
     verifyPassword: (passwordHash: string | null, password: string): Promise<boolean> => inner.verifyPassword(passwordHash, password),
-    async credentialUnchanged(handle: PersonHandle, passwordHash: string, within: Pick<PoolClient, "query">): Promise<boolean> {
+    ...(inner.verifyAccount ? { verifyAccount: (handle: PersonHandle | null, typedName: string, password: string) => inner.verifyAccount?.(handle, typedName, password) as Promise<VerifyResult> } : {}),
+    async credentialUnchanged(handle: PersonHandle, passwordEpoch: number, within: Pick<PoolClient, "query">): Promise<boolean> {
       if (await blocked(handle, within)) return false;
-      return inner.credentialUnchanged ? inner.credentialUnchanged(handle, passwordHash, within) : true;
+      return inner.credentialUnchanged ? inner.credentialUnchanged(handle, passwordEpoch, within) : true;
     },
     async facts(handle: PersonHandle, within?: Pick<PoolClient, "query">): Promise<DirectoryFacts> {
       if (await blocked(handle, within ?? pool)) return { status: "disabled", groupIds: [] };

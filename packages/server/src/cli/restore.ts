@@ -10,12 +10,15 @@ import type { VerifyResult } from "../audit/schema-types.js";
 import { isRfc3339 } from "../audit/vocabulary.js";
 import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
-import { ownerAuditKeys, StartupRefusal } from "../crypto/key-service.js";
+import { ownerAuditKeys, StartupRefusal, unlockKeys } from "../crypto/key-service.js";
 import { ownerUrls, refuseOrdinaryOwner } from "../db/owner-role.js";
 import { createPool } from "../db/pool.js";
+import { plaintextHeld, restoreDirectory } from "../directory/restore.js";
+import { makeIntegrityReporter } from "../items/integrity.js";
 import { startPause } from "../items/read-log.js";
 import { readLogStoreExists, recreateReadLogStore } from "../items/read-log-store.js";
 import { createKeyringOwner } from "../keyring/store.js";
+import { markerPresent } from "../upgrade/gate.js";
 import { EXIT } from "./audit.js";
 
 const USAGE = "usage: witan restore --backup-time <RFC 3339>";
@@ -136,10 +139,18 @@ async function restoreWithLock(backupTime: string, deps: RestoreCliDeps, hooks: 
   const pool = createPool(deps.cfg);
   const owner = await createKeyringOwner(deps.cfg);
   try {
+    // REQ-CRYPT-062: a restored item store that holds a plaintext account name, password hash or group name while the restored keyring holds the sealed
+    // directory marker is a mixed pair; it is refused before anything is written (no pause, no floor, no entry). Both from before the upgrade, with no marker,
+    // is a consistent pair: the restore goes on and the next start upgrades.
+    const plaintext = await plaintextHeld(pool);
+    if (plaintext && (await markerPresent(owner))) {
+      return refuse(
+        "the restored item store still holds plaintext account names, password hashes or group names (it is from before the upgrade of the account directory), but the restored keyring says the directory was sealed. Restore a keyring backup from before the upgrade together with this item store, or an item store backup from after the upgrade together with this keyring. Do not start the earlier release on it",
+      );
+    }
     const tail = (await pool.query<{ epoch: number }>("select epoch from audit_records order by seq desc limit 1")).rows[0];
     if (!tail) return refuse("the restored log holds no record to chain to");
     if (tail.epoch > keys.epoch) return refuse("the restored log was written under a later audit epoch than the keyring holds");
-
     // Step (0): pause first, then empty, so that no order of stops leaves an emptied read log with writes allowed (Cass). A failure in a later step
     // leaves the pause in force.
     const c = new pg.Client({ connectionString: deps.cfg.databaseUrl });
@@ -184,6 +195,24 @@ async function restoreWithLock(backupTime: string, deps: RestoreCliDeps, hooks: 
       return refuse(e.message);
     }
     deps.out(chainLine(result.verify));
+    // The directory (REQ-CRYPT-062, REQ-CRYPT-128 item 7.1, REQ-CRYPT-111 item 4), after the restore record is appended: floors set to the restored records and
+    // entries recomputed from them, in one keyring transaction. A store from before the upgrade (plaintext, and no marker in the restored keyring) has no sealed
+    // records yet: nothing is set here, and the next start upgrades it.
+    if (plaintext) {
+      deps.out("directory: not changed. The restored item store is from before the upgrade of the account directory; the next start of the server upgrades it.");
+    } else {
+      const unlocked = await unlockKeys(deps.cfg, deps.clock, { log: deps.err });
+      try {
+        const dir = await restoreDirectory({ pool, ring: owner, keys: unlocked, report: makeIntegrityReporter({ pool, ring: owner, clock: deps.clock }) });
+        deps.out(
+          `directory: ${dir.floorsSet} record floors set, ${dir.entriesAdded} name entries added, ${dir.entriesRemoved} removed` +
+            (dir.unreadable.length > 0 ? `; records that do not open (kept fail closed): ${dir.unreadable.join(", ")}` : "") +
+            (dir.collided.length > 0 ? `; accounts whose name another account holds (entry not kept): ${dir.collided.join(", ")}` : ""),
+        );
+      } finally {
+        await unlocked.close();
+      }
+    }
     deps.out(`deployment.restore written at seq ${result.recordSeq} (restored head seq ${result.restoredHeadSeq}, floor seq before ${result.floorSeqBefore}); the chain floor is set to it`);
     deps.out(
       notifier.channel

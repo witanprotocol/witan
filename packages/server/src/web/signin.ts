@@ -11,10 +11,14 @@ import type { Guard } from "../accounts/guard.js";
 import { recoverSignin, type RecoverDeps, type RecoverOutcome } from "../accounts/recover.js";
 import { normaliseRecoveryCode } from "../accounts/recovery.js";
 import type { Notices } from "../accounts/notices.js";
-import { ATTEMPT_COOKIE, ATTEMPT_LIFETIME_MS, hasFactors, passwordLongEnough, type SigninAttempts } from "../accounts/signin.js";
+import { ATTEMPT_COOKIE, ATTEMPT_LIFETIME_MS, hasFactors, type SigninAttempts } from "../accounts/signin.js";
+import { issueAfterPassword, type VerifiedEpoch } from "../accounts/issue.js";
+import type { PersonRecord } from "../accounts/record.js";
 import type { AccountRecordStore } from "../accounts/store.js";
 import type { Config } from "../config.js";
+import type { VerifyResult } from "../accounts/credentials.js";
 import type { AccountLookup, Directory, PersonHandle } from "../directory/types.js";
+import { MAX_USERNAME_LENGTH } from "../accounts/name.js";
 import { Gate } from "../util/gate.js";
 import { html, type Html } from "./html.js";
 import { forbiddenPage, page, sendHtml, signOutForm } from "./layout.js";
@@ -73,7 +77,7 @@ export function passkeyControl(purpose: "signin" | "stepup", alone = false): Htm
 }
 
 /** The one line of every failed sign-in, whatever failed (REQ-SEC-062 item 5): static guidance only, so it says nothing about the cause (final review I5). */
-const FAILED = "Sign-in failed. Check your username, password and code, then try again. If your authenticator app keeps failing, sign in with a recovery code instead.";
+const FAILED = "Sign-in failed. Check your username, password and code, then try again. If your authenticator app keeps failing, sign in with a recovery code instead. If you are sure everything is right, ask the person who runs your Witan server.";
 
 function form(csrf: string, returnTo: string, error?: string, notice?: string): Html {
   return html`<h1>Sign in to Witan</h1>
@@ -148,7 +152,6 @@ export async function establishSession(reply: FastifyReply, session: PageSession
 }
 
 /** The longest name and password the sign-in form takes, in characters (item 7): anything longer is the page of a wrong password, before any work. */
-export const MAX_USERNAME_LENGTH = 256;
 export const MAX_PASSWORD_LENGTH = 1024;
 
 /** A password-only session of an account whose password is shorter than 15 code points is the binding session of REQ-SEC-063: it ends after 10 minutes. */
@@ -182,6 +185,11 @@ export interface SigninDeps {
   throttle?: { guard: Guard; keysServing: () => boolean; isTrusted: (addr: string) => boolean };
   /** A line shown above the form. Only the test build sets it, to say that it is a test build. */
   notice?: string;
+  /**
+   * Lets the form sign in with no throttle, no sealed record and no epoch check. Only a test that builds the app without a key service or an audit log passes it
+   * (the OAuth and MCP flow tests, which are not about sign-in); `bootstrap.ts` never does, and without it a server with no throttle answers 503 (fail closed).
+   */
+  unthrottled?: true;
   /** Bounds the password checks (item 7). */
   hashGate?: Gate;
   /** The operator log: a fixed phrase and a failure class. */
@@ -194,9 +202,17 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
 
   const clock = deps.clock ?? { now: () => new Date() };
 
-  /** True when, on this transaction, the account still has the password hash that was verified and is still active (S1). */
-  const credentialUnchanged = async (tx: PoolClient, account: AccountLookup): Promise<boolean> =>
-    directory.credentialUnchanged ? directory.credentialUnchanged(account.handle, account.passwordHash, tx) : true;
+  /**
+   * The one way a session is issued after a password was verified (REQ-CRYPT-111 item 11, threat model AB66): on the issuing transaction the account is still
+   * active (and not being erased), and its record, read under a share lock, still holds the epoch the password was verified at. Null is the answer of a
+   * wrong password: a password changed, an account disabled or a record that cannot be opened since the check gives no session.
+   */
+  const issue = async <T>(tx: PoolClient, handle: PersonHandle, epoch: VerifiedEpoch, make: (record: PersonRecord) => Promise<T>): Promise<T | null> => {
+    if (!accounts || epoch === null) return null;
+    if (directory.credentialUnchanged && !(await directory.credentialUnchanged(handle, epoch, tx))) return null;
+    const out = await issueAfterPassword(accounts, tx, handle, epoch, make);
+    return out === "wrong" || out === "unavailable" ? null : out;
+  };
 
   /** Sets the session cookie and goes on: through the notice page first when this session has unread notices. */
   async function finish(reply: FastifyReply, session: PageSession & { cookie: string }, returnTo: string): Promise<FastifyReply> {
@@ -229,8 +245,8 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const password = oversize ? "" : rawPassword;
     const failed = () => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, FAILED, notice)));
     let handle: PersonHandle | null;
-    let longPassword = false;
     if (!throttle) {
+      if (!deps.unthrottled) return sendHtml(reply, 503, unavailablePage());
       handle = username && password ? await directory.authenticate(username, password) : null;
     } else {
       // The key service is checked first, before any name is looked up: while it is not serving every request gets the one page (Cass PI3).
@@ -246,7 +262,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       const slot = await hashGate.acquire(source);
       if (!slot) return sendHtml(reply.header("retry-after", "5"), 429, page("Sign in", html`<h1>Too many sign-in attempts</h1><p>Try again in a few seconds.</p>`));
       let reservation: Awaited<ReturnType<typeof throttle.guard.reservePassword>>;
-      let ok: boolean;
+      let verified: VerifyResult;
       try {
         reservation = await throttle.guard.reservePassword(subject, source);
         if (!reservation.ok) {
@@ -254,17 +270,21 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
           await directory.verifyPassword(null, password);
           return failed();
         }
-        ok = await directory.verifyPassword(account?.passwordHash ?? null, password);
+        // The record is opened and the password checked inside the gate slot, as the hash is (REQ-CRYPT-111 item 5): a name that leads nowhere does the same
+        // reads and the same hash on a dummy. An entry that leads to a record of another name is counted on the typed name too.
+        verified = directory.verifyAccount ? await directory.verifyAccount(account?.handle ?? null, username, password) : { kind: "wrong" };
+        if (verified.kind === "wrong" && verified.mismatch) await throttle.guard.countNameFailure(username);
       } finally {
         slot();
       }
-      if (!ok || !account || account.status !== "active") {
+      if (verified.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
+      if (verified.kind !== "ok" || !account || account.status !== "active") {
         // At the cap this commits the disable with its record; if it cannot, the attempt is answered as failed all the same (Task 3R).
         await throttle.guard.passwordFailed(reservation);
         return failed();
       }
       await throttle.guard.passwordSucceeded(reservation);
-      const longEnough = passwordLongEnough(password);
+      const epoch = verified.epoch;
       // The record is opened only after a correct password (Cass PI3). An unreadable or unavailable record is an outage, never "no factor".
       let state: "none" | "factors" = "none";
       if (accounts) {
@@ -277,13 +297,18 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       if (state === "factors" && accounts && attempts) {
         const code = typeof body["code"] === "string" ? body["code"].trim() : "";
         if (code === "") {
-          const token = await attempts.create(account.handle, returnTo, longEnough);
+          // The attempt is made under the person lock that a password change takes, after the epoch and the factor state are read again on that transaction
+          // (BP-34, #248): a change that committed since the password was verified leaves no live attempt, and one that commits after ends it.
+          const token = await accounts.withPersonShare(account.handle, (tx) =>
+            issue(tx, account.handle, epoch, (record) => (hasFactors(record) ? attempts.create(account.handle, returnTo, epoch, tx) : Promise.resolve(null))),
+          );
+          if (!token) return failed();
           reply.setCookie(ATTEMPT_COOKIE, token, { ...COOKIE_OPTS, maxAge: ATTEMPT_LIFETIME_MS / 1000 });
           return sendHtml(reply, 200, page("Enter your code", codeForm(issueCsrf(reply)), { passkeyScript: true }));
         }
         // A recovery code (16 Crockford characters, never a 6-digit code) goes the changeRecord way, never the `for share` path of a TOTP check (Cass R3).
         if (deps.recover && normaliseRecoveryCode(code) !== null) {
-          const rec = await recoverSignin(deps.recover, account.handle, code, { passwordLongEnough: longEnough, credentialUnchanged: (tx) => credentialUnchanged(tx, account) });
+          const rec = await recoverSignin(deps.recover, account.handle, code, { verifiedEpoch: epoch, credentialUnchanged: (tx) => (directory.credentialUnchanged ? directory.credentialUnchanged(account.handle, epoch, tx) : Promise.resolve(true)) });
           if (rec.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
           if (rec.kind !== "ok") return failed();
           return recoveredPage(reply, rec);
@@ -292,11 +317,11 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         const out = await throttle.guard.attemptTotp(account.handle, code, {
           accounts,
           sessions,
+          verifiedEpoch: epoch,
           // A held factor (bound after a recovery, REQ-SEC-077 item 4) signs in but leaves the freshness window closed.
           onSuccess: async (tx, v) => {
-            // The hash and the status are checked again on the transaction that holds the person row (S1).
-            if (!(await credentialUnchanged(tx, account))) return null;
-            return sessions.createPageSession(account.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", factorUnheld: !v.factorHeld, passwordLongEnough: longEnough }, tx);
+            // The epoch and the status are checked again on the transaction that holds the person row (S1).
+            return issue(tx, account.handle, epoch, () => sessions.createPageSession(account.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", passwordUnheld: !v.passwordHeld }, tx));
           },
         });
         if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
@@ -309,28 +334,30 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         // checked again, and the factor state is read, on that transaction, so a sign-in that verified a hash read before a change never gets a session.
         // A password shorter than 15 code points opens only a binding session, which ends after 10 minutes (REQ-SEC-063).
         const made = await accounts.withPersonShare(account.handle, async (tx) => {
-          if (!(await credentialUnchanged(tx, account))) return "changed" as const;
-          const again = await accounts.openRecord(account.handle, { tx, lock: "share" });
-          if (again.kind === "unavailable" || again.kind === "unreadable") return "unavailable" as const;
-          if (again.kind === "ok" && hasFactors(again.record)) return "changed" as const;
-          return sessions.createPageSession(account.handle, { passwordLongEnough: longEnough, ...(longEnough ? {} : { expiresAt: new Date(clock.now().getTime() + BINDING_SESSION_MS) }) }, tx);
+          const out = await issue(tx, account.handle, epoch, async (record) => {
+            if (hasFactors(record)) return "changed" as const;
+            // The length is the record's flag, read here under the lock (REQ-SEC-063): a flag that is not set counts as shorter than 15.
+            const session = await sessions.createPageSession(account.handle, record.passwordLong ? {} : { expiresAt: new Date(clock.now().getTime() + BINDING_SESSION_MS) }, tx);
+            return { session, long: record.passwordLong };
+          });
+          return out ?? ("changed" as const);
         });
-        if (made === "unavailable") return sendHtml(reply, 503, unavailablePage());
         if (made === "changed") return failed();
+        const longEnough = made.long;
         await throttle.guard.signinCompleted(subject);
         if (!longEnough) {
           // A binding session goes only to the page that binds a factor: no return address, no notices page (neither is open to it; REQ-SEC-063).
-          return reply.code(303).header("location", await establishSession(reply, made, "/account/factors", undefined)).send();
+          return reply.code(303).header("location", await establishSession(reply, made.session, "/account/factors", undefined)).send();
         }
         const prompt = deps.isPrivileged && (await deps.isPrivileged(account.handle));
-        return finish(reply, made, prompt ? `/account/factors?prompt=1&return_to=${encodeURIComponent(returnTo)}` : returnTo);
+        return finish(reply, made.session, prompt ? `/account/factors?prompt=1&return_to=${encodeURIComponent(returnTo)}` : returnTo);
       }
       await throttle.guard.signinCompleted(subject);
       handle = account.handle;
-      longPassword = longEnough;
     }
     if (!handle) return failed();
-    const session = await sessions.createPageSession(handle, { passwordLongEnough: longPassword });
+    // issue-after-password: exempt. Reached only through `unthrottled`, which `bootstrap.ts` never sets (the OAuth and MCP flow tests, which are not about sign-in).
+    const session = await sessions.createPageSession(handle, {});
     // An admin or a steward with no active second factor is asked to add one at every sign-in, and may skip it (REQ-SEC-017 item 3).
     const prompt = accounts && deps.isPrivileged && (await deps.isPrivileged(handle));
     return finish(reply, session, prompt ? `/account/factors?prompt=1&return_to=${encodeURIComponent(returnTo)}` : returnTo);
@@ -358,7 +385,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     }
     if (facts.status !== "active") return failedStep(attempt.returnTo);
     if (deps.recover && normaliseRecoveryCode(code) !== null) {
-      const rec = await recoverSignin(deps.recover, attempt.handle, code, { attemptId: attempt.id, passwordLongEnough: attempt.passwordLongEnough });
+      const rec = await recoverSignin(deps.recover, attempt.handle, code, { attemptId: attempt.id, verifiedEpoch: attempt.passwordEpoch });
       if (rec.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
       if (rec.kind !== "ok") return failedStep(attempt.returnTo);
       reply.clearCookie(ATTEMPT_COOKIE, { path: "/", secure: true });
@@ -367,9 +394,11 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const out = await throttle.guard.attemptTotp(attempt.handle, code, {
       accounts,
       sessions,
+      verifiedEpoch: attempt.passwordEpoch,
       onSuccess: async (tx, v) => {
         if (!(await attempts.consume(tx, attempt.id))) return null;
-        return sessions.createPageSession(attempt.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", factorUnheld: !v.factorHeld, passwordLongEnough: attempt.passwordLongEnough }, tx);
+        // An attempt made before epochs existed has none and answers as a wrong password.
+        return issue(tx, attempt.handle, attempt.passwordEpoch, () => sessions.createPageSession(attempt.handle, { ...(v.heldUntil ? {} : { secondFactorAt: clock.now() }), factorKind: "totp", passwordUnheld: !v.passwordHeld }, tx));
       },
     });
     if (out.kind === "unavailable") return sendHtml(reply, 503, unavailablePage());

@@ -30,12 +30,14 @@ import { actions, AuditUnavailable, factorRefFromStore, newFactorRef, withAudite
 import type { Sessions } from "../auth/sessions.js";
 import { failureClass } from "../authz/context.js";
 import { bumpIntegrityAlert } from "../items/store.js";
-import { factorHeldNow, heldUntil } from "./hold.js";
+import { freshnessHeldUntil, passwordHeldNow } from "./hold.js";
+import { epochHolds } from "./issue.js";
 import { notify } from "./notices.js";
 import type { PasskeyEntry, PersonRecord } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
 import { advanceStep, matchTotp } from "./totp.js";
 import type { ChallengeOwner, ChallengePurpose, Verdict } from "./webauthn.js";
+import { keyForm } from "./name.js";
 import { ipv6Prefix } from "./source.js";
 import { DEFAULT_UNKNOWN_ROW_CAP, waitAfter, type ThrottleConfig } from "./waits.js";
 
@@ -47,7 +49,7 @@ export type Subject = { kind: "person" | "unknown"; key: string };
 export interface GuardDeps {
   pool: Pool;
   clock: Clock;
-  keys: Pick<KeyService, "lookupKey" | "serving">;
+  keys: Pick<KeyService, "lookupKey" | "serving" | "guardMac">;
   throttle: ThrottleConfig;
   /** The audit log's append path: the cap disable writes its record through it (Task 3R). */
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
@@ -88,7 +90,7 @@ export interface AssertionAttempt<T> {
 export interface VerifiedContext {
   heldUntil: Date | null;
   /** The factor is held, whatever the role (REQ-SEC-080 item 4): the session or step-up it starts must not authorise a password change. */
-  factorHeld: boolean;
+  passwordHeld: boolean;
 }
 
 // Owner tables: the row an assertion's failures are counted on, and the condition for it to still be usable. Fixed text, never built from input.
@@ -105,8 +107,18 @@ export const CAP_RETRY_AFTER_MS = 60_000;
 
 type Reserved = Reservation | { ok: false; staleCap: { id: string } };
 
-/** The name as the built-in lookup normalises it (the directory compares `lower()`). */
-export const normaliseName = (name: string): string => name.normalize("NFC").trim().toLowerCase();
+/** What one TOTP attempt needs from its caller. */
+export interface TotpAttemptDeps<T> {
+  accounts: AccountRecordStore;
+  sessions: Pick<Sessions, "revokeSessionsFor">;
+  /**
+   * The password epoch the sign-in verified (its own, or the one its attempt row holds; null for an attempt from before epochs). When given, it is compared
+   * with the opened record before the code is checked or anything is counted: a sign-in whose password was replaced meanwhile is answered as a wrong code
+   * and costs the holder's factor counter nothing (BP-34, #248).
+   */
+  verifiedEpoch?: number | null;
+  onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null>;
+}
 
 export class Guard {
   constructor(private readonly d: GuardDeps) {}
@@ -114,8 +126,7 @@ export class Guard {
   /** A real account's subject is its person handle; a name that matches no account is keyed by an HMAC under the lookup key, never by the name. */
   subjectFor(name: string, handle: PersonHandle | null): Subject {
     if (handle !== null) return { kind: "person", key: handle };
-    const mac = createHmac("sha256", this.d.keys.lookupKey()).update(lp("witan/v1/builtin-name")).update(lp(normaliseName(name))).digest("hex");
-    return { kind: "unknown", key: mac };
+    return { kind: "unknown", key: this.d.keys.guardMac(keyForm(name)) };
   }
 
   sourceKey(address: string): string {
@@ -169,18 +180,15 @@ export class Guard {
     const windowEnd = (started: Date): number => started.getTime() + this.d.throttle.counterWindowSeconds * 1000;
     return this.tx(async (c) => {
       let key = subject.key;
-      if (subject.kind === "unknown") {
-        // An unknown name makes a row only if its source is not already over its limit (a peek without a lock: the attempt would be refused anyway), and
-        // only while there are fewer than the cap of such rows; past it, new names share one row (fix round 1, item 11, Sol 3).
-        const peek = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
-        if (peek && windowEnd(peek.window_started) > now.getTime() && peek.failures >= this.d.throttle.sourceFailureLimit) return { ok: false } as const;
-        const have = await c.query("select 1 from account_guard where subject = $1", [key]);
-        if (have.rowCount === 0) {
-          const cap = this.d.throttle.unknownRowCap ?? DEFAULT_UNKNOWN_ROW_CAP;
-          const full = await c.query("select 1 from (select 1 from account_guard where kind = 'unknown' limit $1) t offset $2", [cap, cap - 1]);
-          if ((full.rowCount ?? 0) > 0) key = OVERFLOW_SUBJECT;
-        }
-      }
+      // The same three reads for a known and an unknown subject (REQ-SEC-062 item 5: the same storage work up to the password check); only an unknown name
+      // acts on them. An unknown name makes a row only if its source is not already over its limit (a peek without a lock: the attempt would be refused
+      // anyway), and only while there are fewer than the cap of such rows; past it, new names share one row (fix round 1, item 11, Sol 3).
+      const peek = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
+      if (subject.kind === "unknown" && peek && windowEnd(peek.window_started) > now.getTime() && peek.failures >= this.d.throttle.sourceFailureLimit) return { ok: false } as const;
+      const have = await c.query("select 1 from account_guard where subject = $1", [key]);
+      const rowCap = this.d.throttle.unknownRowCap ?? DEFAULT_UNKNOWN_ROW_CAP;
+      const full = await c.query("select 1 from (select 1 from account_guard where kind = 'unknown' limit $1) t offset $2", [rowCap, rowCap - 1]);
+      if (subject.kind === "unknown" && have.rowCount === 0 && (full.rowCount ?? 0) > 0) key = OVERFLOW_SUBJECT;
       await c.query("insert into account_guard (subject, kind, window_started) values ($1, $2, $3) on conflict do nothing", [key, subject.kind, now]);
       const acc = (
         await c.query<{ pw_failures: number; pw_wait_until: Date | null; pw_disabled: boolean; pw_longest_wait: boolean; window_started: Date; pw_cap_reservation: string | null; pw_cap_at: Date | null }>(
@@ -222,6 +230,25 @@ export class Guard {
       );
       await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [source, srcFailures + 1, srcExpired, now]);
       return { ok: true, id, subject: { kind: subject.kind, key }, source, cap } as const;
+    });
+  }
+
+  /**
+   * Counts one failure on the typed name's own counter (the `guardMac` row), and nothing else: no `source_guard` increment, no reservation, no disable.
+   * Used when a lookup entry led to a record whose name is not the typed one (decision 2): the pointed-at account already took the reservation, and the
+   * typed name's row takes this one, so the name is throttled as an unknown name is. Never throws past the caller's answer: a failure is logged and ignored.
+   */
+  async countNameFailure(name: string): Promise<void> {
+    const key = this.d.keys.guardMac(keyForm(name));
+    const now = this.d.clock.now();
+    await this.tx(async (c) => {
+      await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'unknown', $2) on conflict do nothing", [key, now]);
+      const row = (await c.query<{ pw_failures: number; window_started: Date; pw_longest_wait: boolean }>("select pw_failures, window_started, pw_longest_wait from account_guard where subject = $1 for update", [key])).rows[0];
+      if (!row) return;
+      const expired = row.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 <= now.getTime();
+      const n = (expired ? 0 : row.pw_failures) + 1;
+      const wait = waitAfter(n, this.d.throttle.waitsSeconds, row.pw_longest_wait);
+      await c.query("update account_guard set pw_failures = $2, pw_wait_until = $3, updated_at = $4, window_started = case when $5 then $4 else window_started end where subject = $1", [key, n, new Date(now.getTime() + wait * 1000), now, expired]);
     });
   }
 
@@ -328,6 +355,32 @@ export class Guard {
     const cutoff = new Date(this.d.clock.now().getTime() - this.d.throttle.counterWindowSeconds * 1000);
     const { rows } = await this.d.pool.query<{ n: number }>("select witan_guard_expire($1) as n", [cutoff]);
     return rows[0]?.n ?? 0;
+  }
+
+  /** Whether password sign-in is disabled for the account at the failure cap (REQ-SEC-062 item 3). Read by the password change page, which refuses while it is. */
+  async passwordDisabled(handle: PersonHandle): Promise<boolean> {
+    return this.tx(async (c) => {
+      const { rows } = await c.query<{ pw_disabled: boolean }>("select pw_disabled from account_guard where subject = $1", [handle]);
+      return rows[0]?.pw_disabled ?? false;
+    });
+  }
+
+  /**
+   * The check of the current password before a password change (REQ-SEC-081 item 2): the same reservation as a sign-in, so the same wait, the same count on
+   * the person's counter and the same cap, which at 100 disables password sign-in as it does there. A request during a wait or at a cap is `refused` without
+   * `check` being called and without counting. A correct password resets the count and gives back its source count, and does not end the longest-wait mode
+   * of a re-enable: only a completed sign-in does (REQ-SEC-062 item 3), so `signinCompleted` is not called here. No device token exists, so the exemption
+   * clause of REQ-SEC-062 item 1 is a known skip.
+   */
+  async checkPasswordForChange(handle: PersonHandle, source: string, check: () => Promise<boolean>): Promise<"ok" | "wrong" | "refused"> {
+    const r = await this.reservePassword({ kind: "person", key: handle }, source);
+    if (!r.ok) return "refused";
+    if (!(await check())) {
+      await this.passwordFailed(r);
+      return "wrong";
+    }
+    await this.passwordSucceeded(r);
+    return "ok";
   }
 
   /** Whether TOTP is disabled for the account (written by Task 14, read here and by the freshness guard). */
@@ -476,6 +529,7 @@ export class Guard {
       return done !== null;
     } finally {
       await rollbackAndRelease(c, committed);
+      await deps.accounts.settleFloors(c);
     }
   }
 
@@ -497,11 +551,7 @@ export class Guard {
    * the chain. If the record cannot be appended the whole attempt rolls back, uncounted, and the error reaches the caller. The disable writes only the guard
    * row held here and rows later in the lock order (`src/db/lock-order.ts`, rule 4): never a record change, never the persons row `for update`.
    */
-  attemptTotp<T>(
-    handle: PersonHandle,
-    code: string,
-    deps: { accounts: AccountRecordStore; sessions: Pick<Sessions, "revokeSessionsFor">; onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null> },
-  ): Promise<FactorOutcome<T>> {
+  attemptTotp<T>(handle: PersonHandle, code: string, deps: TotpAttemptDeps<T>): Promise<FactorOutcome<T>> {
     // An audit log that cannot take the disable record leaves the attempt uncounted (rolled back); the callers answer `unavailable` with their 503 page.
     return withAuditRetries(() => this.attemptTotpOnce(handle, code, deps)).catch((e: unknown) => {
       if (e instanceof AuditUnavailable) return { kind: "unavailable" as const };
@@ -509,11 +559,7 @@ export class Guard {
     });
   }
 
-  private async attemptTotpOnce<T>(
-    handle: PersonHandle,
-    code: string,
-    deps: { accounts: AccountRecordStore; sessions: Pick<Sessions, "revokeSessionsFor">; onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null> },
-  ): Promise<FactorOutcome<T>> {
+  private async attemptTotpOnce<T>(handle: PersonHandle, code: string, deps: TotpAttemptDeps<T>): Promise<FactorOutcome<T>> {
     const now = this.d.clock.now();
     const c = await this.d.pool.connect();
     let committed = false;
@@ -522,8 +568,8 @@ export class Guard {
       await c.query("select set_config('witan.guard', '1', true)");
       await c.query("select 1 from persons where person_handle = $1 for share", [handle]);
       const opened = await deps.accounts.openRecord(handle, { tx: c, lock: "share" });
-      if (opened.kind === "none") return { kind: "nofactor" };
       if (opened.kind !== "ok") return { kind: "unavailable" };
+      if (deps.verifiedEpoch !== undefined && !epochHolds(opened.record, deps.verifiedEpoch)) return { kind: "wrong" };
       // An account with no TOTP secret can never match, but its attempts are counted like any other so the response and the counters look the same.
       await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'person', $2) on conflict do nothing", [handle, now]);
       const row = (
@@ -550,8 +596,8 @@ export class Guard {
       const step = opened.record.totp ? matchTotp(opened.record.totp.secret, code, now.getTime(), last) : null;
       if (step !== null && (await advanceStep(c, handle, step))) {
         await this.d.step?.("after_factor_verified");
-        const held = opened.record.totp ? await heldUntil(c, handle, opened.record, { kind: "totp" }, now) : null;
-        const value = await deps.onSuccess(c, { heldUntil: held, factorHeld: opened.record.totp ? factorHeldNow(opened.record, { kind: "totp" }, now) : false });
+        const held = opened.record.totp ? await freshnessHeldUntil(c, handle, opened.record, { kind: "totp" }, now) : null;
+        const value = await deps.onSuccess(c, { heldUntil: held, passwordHeld: opened.record.totp ? passwordHeldNow(opened.record, { kind: "totp" }, now) : false });
         if (value !== null) {
           await c.query("update account_guard set factor_failures = 0, factor_wait_until = null, updated_at = $2 where subject = $1", [handle, now]);
           await c.query("commit");
@@ -577,6 +623,7 @@ export class Guard {
       return { kind: "wrong" };
     } finally {
       await rollbackAndRelease(c, committed);
+      await deps.accounts.settleFloors(c);
     }
   }
 
@@ -617,7 +664,6 @@ export class Guard {
       await c.query("select set_config('witan.guard', '1', true)");
       await c.query("select 1 from persons where person_handle = $1 for share", [handle]);
       const opened = await a.accounts.openRecord(handle, { tx: c, lock: "share" });
-      if (opened.kind === "none") return { kind: "nofactor" };
       if (opened.kind !== "ok") return { kind: "unavailable" };
       const ownerRow = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>(`select assertion_failures, assertion_wait_until from ${o.table} where id = $1 and ${o.live} for update`, [a.owner.id, now])).rows[0];
       if (!ownerRow) return { kind: "refused" };
@@ -644,7 +690,7 @@ export class Guard {
         if (verdict.kind === "ok") {
           await c.query("update passkey_state set sign_count = $2, flags = $3, last_used = $4 where credential_ref = $1", [entry.ref, verdict.counter, verdict.flags, now]);
           await this.d.step?.("after_factor_verified");
-          const value = await a.onSuccess(c, { heldUntil: await heldUntil(c, handle, opened.record, { kind: "passkey", entry }, now), factorHeld: factorHeldNow(opened.record, { kind: "passkey", entry }, now) });
+          const value = await a.onSuccess(c, { heldUntil: await freshnessHeldUntil(c, handle, opened.record, { kind: "passkey", entry }, now), passwordHeld: passwordHeldNow(opened.record, { kind: "passkey", entry }, now) });
           if (value === null) return { kind: "wrong" };
           await c.query(`update ${o.table} set assertion_failures = 0, assertion_wait_until = null where id = $1`, [a.owner.id]);
           verified = true;
@@ -665,6 +711,7 @@ export class Guard {
       return outcome;
     } finally {
       await rollbackAndRelease(c, committed);
+      await a.accounts.settleFloors(c);
     }
   }
 }

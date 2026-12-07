@@ -9,6 +9,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import { PASSWORD_REQUESTS } from "../../src/web/enrol.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { Browser, NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { setTestPassword, hashOf } from "../helpers/accounts.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const HOUR = 3600;
@@ -24,8 +25,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
     const r = await w.store.openRecord(h);
     return r.kind === "ok" ? r.record : null;
   };
-  const passwordHash = async (h: string): Promise<string> =>
-    (await pool().query("select u.password_hash from users u join persons p on p.id = u.person_id where p.person_handle = $1", [h])).rows[0].password_hash;
+  const passwordHash = (h: string): Promise<string> => hashOf(w.store, h);
   const removeRecords = async (h: string): Promise<number> =>
     (await pool().query("select count(*)::int as n from audit_records where action = 'factor.remove' and refs::text like $1", [`%${h}%`])).rows[0].n;
 
@@ -42,7 +42,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
     const name = uniq("pc");
     const h = await w.mkUser(name, over.admin ? { admin: true } : {});
     const password = over.password ?? P0;
-    await pool().query("update users set password_hash = $2 where person_id = (select id from persons where person_handle = $1)", [h, `h:${password}`]);
+    await setTestPassword(w.store, h, password);
     const secret = await w.bindTotp(h);
     if (over.passkey) await w.bindPasskey(h, over.passkey);
     const set = newRecoverySet(h);
@@ -120,6 +120,24 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       expect(await passwordHash(a.h)).toBe(before);
     });
 
+    it("the same pair sent together, five times over: a short password never loses both factors; a password of at least 15 code points may, as item 2 allows (a2)", async () => {
+      for (let i = 0; i < 5; i++) {
+        const a = await account({ passkey: new SoftAuthenticator() });
+        const b = await recovered(a);
+        const ref = (await rec(a.h))?.passkeys[0]?.ref as string;
+        const out = await Promise.all([b.req("POST", "/recover/totp/remove", {}), b.req("POST", `/recover/${ref}/remove`, {})]);
+        expect(out.map((r) => r.statusCode).sort(), `short password, run ${i}`).toEqual([303, 400]);
+        const r = await rec(a.h);
+        expect((r?.totp ? 1 : 0) + (r?.passkeys.length ?? 0), `short password, run ${i}`).toBe(1);
+      }
+      // A password of at least 15 code points: the removal of the last factor needs no new password and stays allowed, so both removals may be applied.
+      const long = await account({ password: PASSWORD, passkey: new SoftAuthenticator() });
+      const c = await recovered(long);
+      const ref = (await rec(long.h))?.passkeys[0]?.ref as string;
+      const both = await Promise.all([c.req("POST", "/recover/totp/remove", {}), c.req("POST", `/recover/${ref}/remove`, {})]);
+      expect(both.map((r) => r.statusCode)).toEqual([303, 303]);
+    });
+
     it("a removal that leaves another factor bound stays allowed, and so does the last factor of a password of at least 15 code points (item 2)", async () => {
       const auth = new SoftAuthenticator();
       const a = await account({ passkey: auth });
@@ -168,15 +186,15 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
   describe("a full session: the sign-in must have verified a factor (item 3; TC-AUTH-047 c3)", () => {
     it("a session whose sign-in used the password alone cannot pair a removal with a new password; one that verified a factor can", async () => {
       const a = await account();
-      const passwordOnly = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now(), passwordLongEnough: false });
+      const passwordOnly = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now() });
       const bad = await holding(passwordOnly.cookie);
-      const res = await bad.req("POST", "/account/factors/totp/remove", { new_password: P1 });
+      const res = await bad.req("POST", "/account/factors/totp/remove", { current_password: P0, new_password: P1, new_password_again: P1 });
       expect(res.statusCode).toBe(400);
       expect((await rec(a.h))?.totp).not.toBeNull();
       expect(await passwordHash(a.h)).toBe(`h:${P0}`);
-      const good = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now(), factorKind: "totp", factorUnheld: true, passwordLongEnough: false });
+      const good = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now(), factorKind: "totp", passwordUnheld: true });
       const b = await holding(good.cookie);
-      expect((await b.req("POST", "/account/factors/totp/remove", { new_password: P1 })).statusCode).toBe(303);
+      expect((await b.req("POST", "/account/factors/totp/remove", { current_password: P0, new_password: P1, new_password_again: P1 })).statusCode).toBe(303);
       expect(await passwordHash(a.h)).toBe(`h:${P1}`);
     });
   });
@@ -190,7 +208,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       // Before r + H: the new factor signs in, and the removal of it with a new password is refused.
       const first = await signinTotp(a, secret);
       expect(first.res.statusCode).toBe(303);
-      const held = await first.b.req("POST", "/account/factors/totp/remove", { new_password: P1 });
+      const held = await first.b.req("POST", "/account/factors/totp/remove", { current_password: P0, new_password: P1, new_password_again: P1 });
       expect(held.statusCode).toBe(400);
       expect(held.body).toContain(whenText(new Date(r.getTime() + 24 * HOUR * 1000)));
       expect((await rec(a.h))?.totp).not.toBeNull();
@@ -200,7 +218,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       toEndOfHold(r);
       const later = await signinTotp(a, secret);
       expect(later.res.statusCode).toBe(303);
-      expect((await later.b.req("POST", "/account/factors/totp/remove", { new_password: P1 })).statusCode).toBe(303);
+      expect((await later.b.req("POST", "/account/factors/totp/remove", { current_password: P0, new_password: P1, new_password_again: P1 })).statusCode).toBe(303);
       expect((await w.browser().signin(a.name, P0)).statusCode).toBe(401);
       expect((await w.browser().signin(a.name, P1)).statusCode).toBe(303);
     });
@@ -216,7 +234,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       expect(res.statusCode).toBe(303);
       expect((await s.req("POST", "/account/factors/totp/remove", {})).statusCode).toBe(303); // not the last factor: no password involved
       const ref = (await rec(a.h))?.passkeys[0]?.ref as string;
-      const held = await s.req("POST", `/account/factors/${ref}/remove`, { new_password: P1 });
+      const held = await s.req("POST", `/account/factors/${ref}/remove`, { current_password: P0, new_password: P1, new_password_again: P1 });
       expect(held.statusCode).toBe(400);
       expect(held.body).toContain("cannot be changed in this session");
       expect(await passwordHash(a.h)).toBe(`h:${P0}`);
@@ -225,7 +243,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       const ch = (await s.json("/webauthn/options", { purpose: "stepup" })).json<{ challenge: string }>();
       expect((await s.json("/webauthn/verify", { purpose: "stepup", response: auth.assert(ch.challenge) })).statusCode).toBe(200);
       await s.req("GET", "/account/factors");
-      expect((await s.req("POST", `/account/factors/${ref}/remove`, { new_password: P1 })).statusCode).toBe(303);
+      expect((await s.req("POST", `/account/factors/${ref}/remove`, { current_password: P0, new_password: P1, new_password_again: P1 })).statusCode).toBe(303);
       expect(await passwordHash(a.h)).toBe(`h:${P1}`);
     });
 
@@ -240,7 +258,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       expect(res.statusCode).toBe(303);
       w.clock.advance(120);
       expect(w.clock.now().getTime()).toBeGreaterThan(r.getTime() + 24 * HOUR * 1000);
-      const stale = await s.req("POST", "/account/factors/totp/remove", { new_password: P1 });
+      const stale = await s.req("POST", "/account/factors/totp/remove", { current_password: P0, new_password: P1, new_password_again: P1 });
       expect(stale.statusCode).toBe(400);
       expect(stale.body).toContain("cannot be changed in this session");
       expect(stale.body).not.toContain("The hold ends at"); // it has ended: the page asks for a new verification instead
@@ -250,7 +268,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       w.clock.advance(30);
       expect((await s.req("POST", "/stepup", { code: w.code(secret) })).statusCode).toBe(303);
       await s.req("GET", "/account/factors");
-      expect((await s.req("POST", "/account/factors/totp/remove", { new_password: P1 })).statusCode).toBe(303);
+      expect((await s.req("POST", "/account/factors/totp/remove", { current_password: P0, new_password: P1, new_password_again: P1 })).statusCode).toBe(303);
       expect(await passwordHash(a.h)).toBe(`h:${P1}`);
     });
 
@@ -268,7 +286,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       await p.req("GET", "/account/factors"); // the anti-CSRF pair of a signed-in page
       expect((await p.req("POST", "/account/factors/totp/remove", {})).statusCode).toBe(303); // the new TOTP: not the last factor
       const ref = (await rec(a.h))?.passkeys[0]?.ref as string;
-      expect((await p.req("POST", `/account/factors/${ref}/remove`, { new_password: P1 })).statusCode).toBe(303);
+      expect((await p.req("POST", `/account/factors/${ref}/remove`, { current_password: P0, new_password: P1, new_password_again: P1 })).statusCode).toBe(303);
       expect(await passwordHash(a.h)).toBe(`h:${P1}`);
     });
 
@@ -276,7 +294,7 @@ describe("REQ-SEC-080: password changes (BP-26, BP-31 task)", () => {
       const a = await account();
       const { b, res } = await signinTotp(a, a.secret);
       expect(res.statusCode).toBe(303);
-      expect((await b.req("POST", "/account/factors/totp/remove", { new_password: P1 })).statusCode).toBe(303);
+      expect((await b.req("POST", "/account/factors/totp/remove", { current_password: P0, new_password: P1, new_password_again: P1 })).statusCode).toBe(303);
     });
   });
 });

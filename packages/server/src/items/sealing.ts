@@ -26,6 +26,21 @@ export function sealScopeName(keys: KeyService, scopeId: string, name: string): 
 }
 
 /**
+ * The organisation's name for the password rules (REQ-SEC-064: a context word of every new password), or null when none was set at setup (the default
+ * `Organisation` is not a name). A name that does not open counts as none: the rule is a convenience of the blocklist, never a reason to refuse a sign-in.
+ */
+export async function readOrgName(keys: KeyService, db: Db): Promise<string | null> {
+  const { rows } = await db.query<{ id: string; sealed_name: Buffer | null }>("select id, sealed_name from scopes where kind = 'org' limit 1");
+  const row = rows[0];
+  if (!row || row.sealed_name === null) return null;
+  try {
+    return (await openScopeNames(keys, db, [row.id])).get(row.id) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Opens the names of the given scopes: org and group scopes only (a private scope's name is the fixed `Private`, built by the caller).
  * Callers pass only the scope references REQ-ITEM-013 lets this caller see. A name that fails to open is left out of the map, and the
  * caller treats that as an integrity failure of the version (REQ-AUTHZ-043).
@@ -49,6 +64,42 @@ export async function openScopeNames(keys: KeyService, db: Db, scopeIds: readonl
       out.set(r.id, undefined);
     }
   }
+  return out;
+}
+
+// ---- Built-in group names (BP-33 Task 8; REQ-CRYPT-124) ------------------------------------------------------------------------------------
+
+const groupKeyId = (orgKeyVersion: number): string => `scope-meta_${orgKeyVersion}`;
+const groupAad = (orgId: string, groupId: string, orgKeyVersion: number): Buffer =>
+  aad("directory_group", { org_id: orgId, group_id: groupId, field: "name", org_key_version: orgKeyVersion });
+
+/** A group name sealed as `directory_group/1` under the scope metadata key; the group ID is in the AAD, so the value opens only in its own row. */
+export function sealGroupName(keys: KeyService, groupId: string, name: string): Buffer {
+  const v = keys.orgKeyVersion;
+  return seal(keys.scopeMetadataKey(v), groupKeyId(v), Buffer.from(name, "utf8"), groupAad(keys.currentOrgId, groupId, v));
+}
+
+/**
+ * Opens the names of the given groups. A name that does not open (moved from another row, a scope's name, tampered) is `undefined` for that ID and one
+ * alert is raised for the call (REQ-AUTHZ-043); membership, mappings and access never go through here (REQ-PRIN-007), so a bad name changes no decision.
+ */
+export async function openGroupNames(keys: KeyService, db: Db, groupIds: readonly string[] | "all", report?: (reason: IntegrityReason) => Promise<void>): Promise<Map<string, string | undefined>> {
+  const out = new Map<string, string | undefined>();
+  const { rows } = await db.query<{ id: string; sealed_name: Buffer }>(
+    groupIds === "all" ? "select id, sealed_name from groups" : "select id, sealed_name from groups where id = any($1::uuid[])",
+    groupIds === "all" ? [] : [[...groupIds]],
+  );
+  let failed = false;
+  for (const r of rows) {
+    try {
+      const v = Number(/^scope-meta_(\d+)$/.exec(sealedKeyIdOf(r.sealed_name))?.[1]);
+      out.set(r.id, open(keys.scopeMetadataKey(v), r.sealed_name, groupAad(keys.currentOrgId, r.id, v), groupKeyId(v)).toString("utf8"));
+    } catch {
+      out.set(r.id, undefined);
+      failed = true;
+    }
+  }
+  if (failed && report) await report("auth_failed").catch(() => undefined);
   return out;
 }
 
@@ -101,12 +152,18 @@ export function unwrapPersonKey(keys: KeyService, rec: PersonKeyRecord): KeyObje
 }
 
 /** The writer's person key: made on the first write with `insert ... on conflict do nothing`, then read back, so two first writes at once agree. */
-export async function personKeyFor(keys: KeyService, ring: KeyringStore, handle: string): Promise<{ key: KeyObject; version: number }> {
+export async function personKeyFor(
+  keys: KeyService,
+  ring: KeyringStore,
+  handle: string,
+  /** What the key log records for a key made here (REQ-CRYPT-044): the trigger, the time, and the audited action's ID when there is one. */
+  created: { trigger: string; at?: Date; actionId?: string } = { trigger: "first_use" },
+): Promise<{ key: KeyObject; version: number }> {
   let rec = await ring.getPersonKey(handle);
   if (!rec) {
     const ov = keys.orgKeyVersion;
     const wrapped = seal(keys.personKeyWrappingKey(ov), personKeyId(ov), randomBytes(32), personKeyAad(keys.currentOrgId, handle, 1, ov));
-    await ring.insertPersonKey({ handle, version: 1, wrapped, orgKeyVersion: ov });
+    await ring.insertPersonKey({ handle, version: 1, wrapped, orgKeyVersion: ov }, { at: created.at ?? new Date(), orgId: keys.currentOrgId, trigger: created.trigger, actionId: created.actionId });
     rec = await ring.getPersonKey(handle);
     if (!rec) throw new Error("person key missing after insert");
   }
@@ -155,7 +212,7 @@ export async function sealVersion(keys: KeyService, ring: KeyringStore, a: SealI
 }
 
 /** Why a permitted version could not be opened. Content-free by construction: a code and nothing else. */
-export type IntegrityReason = CryptoFailure | "bad_person_record" | "missing_data_key" | "missing_person_key" | "unknown_layout" | "row_mismatch" | "bad_body" | "bad_state";
+export type IntegrityReason = CryptoFailure | "bad_person_record" | "below_floor" | "missing_record" | "name_mismatch" | "missing_data_key" | "missing_person_key" | "unknown_layout" | "row_mismatch" | "bad_body" | "bad_state";
 
 export class IntegrityFailure extends Error {
   constructor(readonly reason: IntegrityReason) {

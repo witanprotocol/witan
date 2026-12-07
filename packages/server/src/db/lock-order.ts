@@ -16,6 +16,10 @@
 //  5. The password counter (Task 3) locks only the guard row, then the source row, in short transactions of its own, before any record is touched.
 //     The cap disable (Task 3R) is one more such transaction: the guard row, then the audit append as its last statement (the audit lock comes last of all).
 //  6. The key lifecycle log and the keyring are other stores on other connections; no item-store lock is held while one of them is waited for.
+//  7. (Slice 2c) No keyring WRITE is issued while an item-store row lock is held: the person key and the lookup entry are written before the item-store
+//     transaction begins, and the generation floor is raised after it commits (a raise that fails is retried by the next open or change). A keyring READ
+//     (the person key and the floor in one statement) may be made while the record row is held `for share` or `for update`: that read is what the lock
+//     exists for (Cass I1). The upgrade's advisory lock comes before everything in this list.
 
 /** Tables in the order their rows are locked. Version rows are locked in ascending version ID when a path locks several. */
 export const LOCK_ORDER = [

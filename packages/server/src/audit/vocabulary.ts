@@ -85,6 +85,17 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
   "audit.start": { actors: ["system"], sessions: [], refs: [], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
   // The first admin, by first-run setup, in the transaction that creates the account (REQ-PRIN-017, REQ-AUD-025, OI-35). Slice 3 widens the actor.
   "account.create": { actors: ["local_operator"], sessions: [], refs: [subject], attrs: { role: all(["admin"]) }, counts: {}, detail: [], enabledInThisBuild: true },
+  // The one-time upgrade that seals the built-in directory (REQ-CRYPT-129 item 7): written by the server itself at start, by the cutover, never for a
+  // refused upgrade. `step` is a closed list; a later upgrade adds a value, not an action.
+  "deployment.upgrade": {
+    actors: ["system"],
+    sessions: [],
+    refs: [],
+    attrs: { step: all(["seal_builtin_directory"]) },
+    counts: { accounts: { required: true }, groups: { required: true } },
+    detail: [],
+    enabledInThisBuild: true,
+  },
   "deployment.restore": {
     actors: ["local_operator"],
     sessions: [],
@@ -170,6 +181,9 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
     detail: [],
     enabledInThisBuild: true,
   },
+  // The holder changes their own password (REQ-SEC-081), or sets the new password that removing the last factor needs (REQ-SEC-076 item 3).
+  // It names no password, hash or length (REQ-AUD-011).
+  "account.password_change": { actors: ["person"], sessions: page, refs: [subject], attrs: { cause: all(["holder", "last_factor_removed"]) }, counts: {}, detail: [], enabledInThisBuild: true },
   "account.password_disable": { actors: ["system"], sessions: [], refs: [subject], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
   "account.password_reenable": {
     actors: ["person", "local_operator", "provider_staff"],

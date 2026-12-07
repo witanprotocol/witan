@@ -4,6 +4,7 @@
 // put snapshots back and kill it (TC-AUD-001 to 005, TC-CRYPT-013).
 import { HttpAdapter } from "./adapter.js";
 import { auditCases } from "./cases/audit.js";
+import { crypt034SetupCases } from "./cases/crypt-034-setup.js";
 import { World } from "./cases/world.js";
 
 const adapter = new HttpAdapter(new URL(process.env["WITAN_CONFORMANCE_URL_D8"] ?? "http://localhost:3160"), new Map(), {
@@ -11,6 +12,12 @@ const adapter = new HttpAdapter(new URL(process.env["WITAN_CONFORMANCE_URL_D8"] 
   deployment: "d8",
 });
 auditCases(
+  adapter,
+  new World(adapter, () => {
+    throw new Error("D8 needs no harness listener");
+  }),
+);
+crypt034SetupCases(
   adapter,
   new World(adapter, () => {
     throw new Error("D8 needs no harness listener");

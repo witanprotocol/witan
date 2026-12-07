@@ -5,6 +5,7 @@ import { createServer } from "../bootstrap.js";
 import { loadConfig } from "../config.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { guardedSweep } from "../items/wrap-sweep.js";
+import { sweepOrphanEntries } from "../directory/entry-sweep.js";
 import { writesPausedUntil } from "../items/read-log.js";
 import { OffsetClock } from "../clock.js";
 import pg from "pg";
@@ -13,10 +14,12 @@ import { createKeyringOwner } from "../keyring/store.js";
 import { operationalLog } from "../log.js";
 import { installShutdown } from "../shutdown.js";
 import { disableRuntimeTelemetry } from "../search/local-embedder.js";
+import { AccountRecordStore } from "../accounts/store.js";
+import { makeIntegrityReporter } from "../items/integrity.js";
 import { BuiltinDirectory } from "../directory/builtin.js";
 import { withErasureBlock } from "../directory/erasure-block.js";
 import { AuditSeamControl, auditHooks } from "./audit-seam.js";
-import { Faults, type StepName, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
+import { Faults, type StepName, upgradeFaultsFromEnv, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
 import { registerTestSeam } from "./index.js";
 
@@ -51,18 +54,26 @@ async function main(): Promise<void> {
   const faults = new Faults();
   const production = loadConfig(env).signin;
   const throttle = testThrottle(env, production);
+  // The hold after the first binding (REQ-SEC-080 item 5): 3600 seconds in the test build, so it is shorter than the 24 hour page session and differs from the
+  // recovery hold, which no setting shortens. Declared by `/__test/limits`.
+  const firstBindingHoldSeconds = Math.max(60, Number(env["WITAN_TEST_FIRST_BINDING_HOLD_SECONDS"] ?? 3600) || 3600);
   const step = (name: StepName): Promise<void> => faults.steps.hook(name);
   const control = new AuditSeamControl();
+  const upgradeFaults = upgradeFaultsFromEnv(env);
   const { cfg, app, sessions, signer, keys, embedder, audit, gate, pool: appPool } = await createServer(env, clock, {
     throttle,
+    firstBindingHoldMs: firstBindingHoldSeconds * 1000,
     transitionStep: step,
     guardStep: step,
+    accountStep: (name) => (name === "after_commit_before_floor" ? step(name) : undefined),
     auditHooks: auditHooks(faults, control),
     ...(cimd ? { cimd } : {}),
     wrapPdp: wrapPdp(faults),
     wrapDirectory: wrapDirectory(faults),
     wrapEmbedder: wrapEmbedder(faults),
     wrapProvider: wrapProvider(faults),
+    ...(upgradeFaults.afterAccount ? { upgradeFault: upgradeFaults.afterAccount } : {}),
+    ...(upgradeFaults.afterCutover ? { upgradeAfterCutover: upgradeFaults.afterCutover } : {}),
     wrapHealth: wrapHealth(faults),
     log: operationalLog,
     notice: "Test build: this server has test-only routes and is not for production use.",
@@ -87,8 +98,9 @@ async function main(): Promise<void> {
     );
   registerTestSeam(app, {
     pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, sweep,
-    limits: { throttle, productionThrottle: production },
-    audit: { audit, control, appPool, ring, gate, directory: withErasureBlock(new BuiltinDirectory(appPool), appPool) },
+    entrySweep: () => sweepOrphanEntries({ pool, ring, keys, writesPaused: async () => (await writesPausedUntil(pool, clock)) !== null, log: operationalLog }),
+    limits: { throttle, productionThrottle: production, firstBindingHoldSeconds },
+    audit: { audit, control, appPool, ring, gate, directory: withErasureBlock(new BuiltinDirectory(appPool, { keys, ring, accounts: new AccountRecordStore({ pool: appPool, keys, ring, clock, report: makeIntegrityReporter({ pool: appPool, ring, clock }) }) }), appPool) },
     ...(hookToken ? { hookToken } : {}),
   });
   await app.listen({ port: cfg.port, host: "0.0.0.0" });

@@ -40,6 +40,8 @@ export const FIXTURE_DIRECTORY: DirectoryFixture = {
     { username: "frank", password: pw("frank"), groups: ["G-sales"] },
     // hana: the ordinary S-fin reader (flat G-fin member; not a steward, not the writer).
     { username: "hana", password: pw("hana"), groups: ["G-fin"] },
+    // seed-long-name: no group, no role, a name of 8 bytes or more, so the seed path writes a name that the full Grep encodings can find (spec section 1, short strings).
+    { username: "seed-long-name", password: pw("seed-long-name"), groups: [] },
     // carol and frank are stewards of S-fin and S-sales once scopes exist; the seam refuses `steward` until then
     // rather than drop the role silently, so the fixture leaves it out.
   ],
@@ -290,4 +292,58 @@ export function markedCodePoints(value: string): { must: number[]; may: number[]
     if (invisible || variation) must.push(cp);
   }
   return { must, may };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Slice 2c (BP-33): the account names of the sealed directory (TC-CRYPT-034, 035, TC-AUTH-049) and the directory strings of TC-CRYPT-001.
+
+/**
+ * The spellings of the name cases, written with escapes so no editor can normalise them. Each pair shares one key form
+ * (`access-model.md` REQ-PRIN-027): `Erin` and `ERIN`; `josé` and `JOSÉ` and `jose` + U+0301; `ΐ` (U+0390) and `Ϊ́` (U+03AA U+0301); `Straße` and `STRASSE` and `strasse`.
+ */
+export const NAMES = {
+  jose: "josé",
+  joseUpper: "JOSÉ",
+  joseDecomposed: "josé",
+  joseTyped: "José",
+  iota: "ΐ",
+  iotaOther: "Ϊ́",
+  strasse: "Straße",
+  strasseUpper: "STRASSE",
+  strasseLower: "strasse",
+  fullwidthErin: "ｅｒｉｎ",
+  quinn: "quinn",
+  oscar: "oscar",
+  olga: "olga",
+  mallory: "mallory",
+} as const;
+
+/** The white space `toKeyForm` trims: the Unicode property White_Space (REQ-PRIN-027 item 2). */
+const WHITE_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
+/**
+ * The key form of a name, as REQ-PRIN-027 item 2 defines it: `toNFKC(toCasefold(toNFKC(trim(T))))`. The harness needs it only to know which strings the sealed stores
+ * must not hold, so it folds with upper-casing and lower-casing, which gives the full case folding (status C and F) of every code point the fixture's names use (`ß` to `ss`,
+ * final sigma to sigma, `ΐ` decomposed and recomposed). It is checked against the known answers of `key-management.md` section 4.1 (test/fixture.test.ts). It is not used to decide anything about the server.
+ */
+export function keyForm(name: string): string {
+  const fold = (s: string): string => s.toUpperCase().toLowerCase();
+  return fold(name.replace(WHITE_SPACE, "").normalize("NFKC")).normalize("NFKC");
+}
+
+/** The prefixes of the common password hash formats (crypto cases, section 1, Directory strings). */
+export const HASH_PREFIXES = ["$argon2", "$scrypt$", "$2a$", "$2b$", "$2y$", "$pbkdf2"] as const;
+
+/**
+ * The directory strings of the crypto cases (section 1): the account name of every account, as created and in its key form, the name of every built-in group, and the
+ * prefixes of the common hash formats, which are searched as plain text only. `accountNames` and `groupNames` are what the run created, fixture and scratch accounts alike.
+ */
+export function directoryStrings(accountNames: string[], groupNames: string[]): { strings: string[]; plainPrefixes: string[] } {
+  const strings = new Set<string>();
+  for (const n of accountNames) {
+    strings.add(n);
+    strings.add(n.normalize("NFC"));
+    strings.add(keyForm(n));
+  }
+  for (const g of groupNames) strings.add(g);
+  return { strings: [...strings], plainPrefixes: [...HASH_PREFIXES] };
 }

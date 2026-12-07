@@ -8,6 +8,8 @@ import { parseReenableArgs, ReenableUsage, runReenable } from "../../src/cli/ree
 import { runtimeConfig } from "../../src/db/roles.js";
 import { startAuditForTest, type AuditHarness } from "../helpers/audit.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
+import { AccountRecordStore } from "../../src/accounts/store.js";
+import { createTestAccount, hashOf } from "../helpers/accounts.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const WAITS = [30, 60, 3600];
@@ -31,9 +33,7 @@ describe("witan reenable (BP-26 Task 14)", () => {
   /** An account, optionally with its password sign-in disabled and other counters in a state the command must not touch. */
   async function account(over: { disabled?: boolean; admin?: boolean; name?: string } = {}) {
     const name = over.name ?? uniq("op");
-    const handle = `p_${randomUUID().replace(/-/g, "").slice(0, 26)}`;
-    const person = await pool().query<{ id: string }>("insert into persons (person_handle) values ($1) returning id", [handle]);
-    await pool().query("insert into users (person_id, username, password_hash, is_admin) values ($1, $2, 'h:unchanged', $3)", [person.rows[0]?.id, name, over.admin ?? false]);
+    const handle = await createTestAccount({ pool: pool(), ring: k.ring, keys: k.keys, clock: k.clock }, { name, password: "unchanged", isAdmin: over.admin ?? false });
     if (over.disabled) {
       await pool().query(
         `insert into account_guard (subject, kind, window_started, pw_failures, pw_wait_until, pw_disabled, pw_longest_wait, pw_cap_reservation, pw_cap_at,
@@ -79,7 +79,7 @@ describe("witan reenable (BP-26 Task 14)", () => {
     // The factor counter, the TOTP state and the assertion counter are exactly as they were (Kai PN4); every other table is byte for byte the same.
     expect(factorColumns(g)).toEqual(before.factors);
     expect(await snapshot()).toEqual(before.tables);
-    expect((await pool().query("select password_hash from users where username = $1", [erin.name])).rows[0].password_hash).toBe("h:unchanged");
+    expect(await hashOf(new AccountRecordStore({ pool: pool(), keys: k.keys, ring: k.ring, clock: k.clock, report: async () => undefined }), erin.handle)).toBe("h:unchanged");
     // One audit record, naming the account by handle, the actor as the local operator with no operating system user, no attribute, no reason.
     const recs = await reenableRecords(erin.handle);
     expect(recs).toHaveLength(1);
@@ -93,21 +93,21 @@ describe("witan reenable (BP-26 Task 14)", () => {
   });
 
   // Final review S10 (Remy N1, Kai N1): the name is matched as the sign-in form matches it.
-  it("matches the name exactly as the sign-in does: case-insensitive, and neither trimmed nor Unicode-normalised", async () => {
+  it("matches the name through the one key form, as the sign-in does: another case, a decomposed form and a trailing space name the account, another name does not (REQ-PRIN-027)", async () => {
     const stem = uniq("Adm");
     const composed = `Jos\u00e9-${stem}`;
     const erin = await account({ disabled: true, name: composed });
-    // A trailing space or a decomposed form names no account at the sign-in, so it names none here, and nothing changes.
-    for (const typed of [`${composed} `, ` ${composed}`, `Jose\u0301-${stem}`]) {
-      const r = await run(["--user", typed]);
-      expect(r.code, JSON.stringify(typed)).toBe(EXIT.failed);
-      expect(r.err).toMatch(/no account has that name/);
-    }
+    const other = await account({ disabled: true, name: uniq("someone-else") });
+    // A name that leads to no entry names no account, and nothing changes.
+    const none = await run(["--user", `Jose-${stem}`]);
+    expect(none.code).toBe(EXIT.failed);
+    expect(none.err).toMatch(/no account has that name/);
     expect((await guardRow(erin.handle)).pw_disabled).toBe(true);
-    // The same name in another case is the same account at the sign-in (the ASCII part), and so here.
-    const r = await run(["--user", composed.replace(stem, stem.toUpperCase())]);
+    // The decomposed form with a trailing space and another case is the same account at the sign-in (TC-AUTH-049 a), and so here.
+    const r = await run(["--user", `Jose\u0301-${stem.toUpperCase()} `]);
     expect(r.code).toBe(EXIT.ok);
     expect((await guardRow(erin.handle)).pw_disabled).toBe(false);
+    expect((await guardRow(other.handle)).pw_disabled).toBe(true);
   });
 
   it("the password signs in again, with every wait at the longest until the next success (TC-AUTH-030 j)", async () => {

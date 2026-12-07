@@ -4,11 +4,12 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { verify as argonVerify } from "@node-rs/argon2";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { withErasureBlock } from "../../src/directory/erasure-block.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { CLIENT_ID, decide, fullFlow, openConsent, PASSWORD, pkce, REDIRECT_URI, setupOAuth, signIn, tokenRequest, type OAuthEnv } from "../helpers/oauth.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
+import { handleOfName } from "../helpers/accounts.js";
+import { keyedOrg } from "../helpers/keyed-org.js";
 
 const SRC = join(__dirname, "..", "..", "src");
 const files = (dir: string): string[] =>
@@ -34,9 +35,10 @@ describe("the erasure sign-in block (REQ-CRYPT-053): one wrapper of the Director
     await env?.app.close();
     // Real Argon2, counted: the wrapper must do the same work for a blocked account as for any other.
     verify = vi.fn((hash: string, password: string) => argonVerify(hash, password));
-    env = await setupOAuth(db, () => withErasureBlock(new BuiltinDirectory(db.pool, { verify: (h, p) => verify(h, p) }), db.pool));
+    const org = await keyedOrg(db);
+    env = await setupOAuth(db, () => withErasureBlock(org.directory(db.pool, { verify: (h, p) => verify(h, p) }), db.pool));
     await db.pool.query("truncate actions_in_progress");
-    handle = (await db.pool.query("select p.person_handle from persons p join users u on u.person_id = p.id where u.username = 'ana'")).rows[0].person_handle;
+    handle = (await handleOfName(await keyedOrg(db), "ana")) as PersonHandle;
   });
 
   let nextSeq = 1_000_000;
@@ -53,7 +55,7 @@ describe("the erasure sign-in block (REQ-CRYPT-053): one wrapper of the Director
     if (withRecord) await firstRecord(id, kind);
     return db.pool.query("insert into actions_in_progress (action_id, kind, subject_handle, step, state) values ($1, $2, $3, 0, $4)", [id, kind, subject, state]);
   };
-  const status = async () => (await db.pool.query("select status from users where username = 'ana'")).rows[0].status;
+  const status = async () => (await db.pool.query("select status from users where person_id = (select id from persons where person_handle = $1)", [handle])).rows[0].status;
 
   const signInForm = async (username: string, password: string) => {
     const page = await env.app.inject({ method: "GET", url: "/signin" });
@@ -71,7 +73,7 @@ describe("the erasure sign-in block (REQ-CRYPT-053): one wrapper of the Director
 
   it("a running row without its first audit record blocks nobody: a forged row cannot lock an account out (fix round 1 item 9)", async () => {
     await erasure("running", "person.erase", handle, false);
-    const dir = withErasureBlock(new BuiltinDirectory(db.pool, { verify: (h, p) => argonVerify(h, p) }), db.pool);
+    const dir = withErasureBlock((await keyedOrg(db)).directory(db.pool, { verify: (h, p) => argonVerify(h, p) }), db.pool);
     expect((await dir.facts(handle as never)).status).toBe("active");
     await db.pool.query("truncate actions_in_progress");
     const id = "act_forged";
@@ -167,7 +169,7 @@ describe("the erasure sign-in block (REQ-CRYPT-053): one wrapper of the Director
 
   it("fails closed: when the block cannot be looked up, facts and sign-in fail instead of reading as active", async () => {
     const broken = { query: () => Promise.reject(new Error("db down")) } as never;
-    const dir = withErasureBlock(new BuiltinDirectory(db.pool), broken);
+    const dir = withErasureBlock((await keyedOrg(db)).directory(), broken);
     await expect(dir.facts(handle)).rejects.toThrow("db down");
     await expect(dir.authenticate("ana", PASSWORD)).rejects.toThrow("db down");
   });

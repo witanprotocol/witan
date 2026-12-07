@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { grep, grepNear } from "../src/grep.js";
+import { binaryControl, grep, grepDirectory, grepLimits, grepNear } from "../src/grep.js";
 import { base32Encode } from "../src/totp.js";
 
 const SECRET = "CANARY-F1-BODY";
@@ -102,5 +102,71 @@ describe("tarMembers", () => {
     expect(m.map((x) => x.name)).toEqual(["base/1/100", "base/1/101.1"]);
     expect(m[0]?.data.toString()).toBe("alpha");
     expect(m[1]?.data.length).toBe(600);
+  });
+});
+
+describe("grepDirectory (the directory strings, TC-CRYPT-001)", () => {
+  const dir = (strings: string[]): { strings: string[]; plainPrefixes: string[] } => ({ strings, plainPrefixes: ["$argon2", "$scrypt$", "$2a$", "$2b$", "$2y$", "$pbkdf2"] });
+  const NAME = "blocklist-tester"; // 16 bytes: every encoding of grep applies
+
+  it("finds a long name planted in every encoding", () => {
+    for (const planted of [Buffer.from(NAME), Buffer.from(NAME, "utf16le"), Buffer.from(Buffer.from(NAME).toString("hex")), Buffer.from(Buffer.from(NAME).toString("base64")), Buffer.from(Buffer.from(NAME).toString("base64url"))]) {
+      expect(grepDirectory(Buffer.concat([Buffer.from("xx "), planted, Buffer.from(" yy")]), dir([NAME])), planted.toString("latin1").slice(0, 20)).not.toEqual([]);
+    }
+  });
+
+  it("finds a short name as a whole value in a text target, in each form, and not inside another word", () => {
+    expect(grepDirectory(Buffer.from("INSERT INTO t VALUES ('bob', 1);"), dir(["bob"]))).toEqual(["bob as raw"]);
+    expect(grepDirectory(Buffer.from("bobbin and abob and bobx"), dir(["bob"]))).toEqual([]);
+    expect(grepDirectory(Buffer.from("{bob} guard_bob"), dir(["bob"]))).toEqual(["bob as raw"]);
+    expect(grepDirectory(Buffer.from("guard_bob"), dir(["bob"]))).toEqual(["bob as raw"]);
+    expect(grepDirectory(Buffer.from(`('${Buffer.from("bob").toString("base64")}')`), dir(["bob"]))).toEqual(["bob as base64"]);
+    expect(grepDirectory(Buffer.from(`'\\x${Buffer.from("bob").toString("hex")}'`), dir(["bob"]))).toEqual(["bob as hex"]);
+    expect(grepDirectory(Buffer.from(`0x${Buffer.from("bob").toString("hex")}`), dir(["bob"]))).toEqual(["bob as hex"]);
+    expect(grepDirectory(Buffer.from("xx626f62xx"), dir(["bob"]))).toEqual([]);
+  });
+
+  it("finds a short name after its length header in a binary target and not at random", () => {
+    const one = Buffer.from([((3 + 1) << 1) | 1]);
+    const page = (head: Buffer, v: string): Buffer => Buffer.concat([Buffer.alloc(100, 0xff), head, Buffer.from(v), Buffer.alloc(100, 0xff)]);
+    expect(grepDirectory(page(one, "bob"), dir(["bob"]), { binary: true })).toEqual(["bob as raw"]);
+    const four = Buffer.alloc(4);
+    four.writeUInt32LE((3 + 4) << 2);
+    expect(grepDirectory(page(four, "bob"), dir(["bob"]), { binary: true })).toEqual(["bob as raw"]);
+    expect(grepDirectory(Buffer.concat([Buffer.alloc(10, 0xff), Buffer.from("\x00bob\x00"), Buffer.alloc(10, 0xff)]), dir(["bob"]), { binary: true })).toEqual([]);
+    // a name of 4 bytes or more bounded by non-alphanumeric bytes counts without a header; one under 3 bytes is not searched in a binary copy
+    expect(grepDirectory(Buffer.concat([Buffer.alloc(10, 0xff), Buffer.from("\x00erin\x00"), Buffer.alloc(10, 0xff)]), dir(["erin"]), { binary: true })).toEqual(["erin as raw"]);
+    expect(grepDirectory(page(Buffer.from([((2 + 1) << 1) | 1]), "al"), dir(["al"]), { binary: true })).toEqual([]);
+    expect(grepDirectory(Buffer.from("('al')"), dir(["al"]))).toEqual(["al as raw"]);
+    // the hex of a ciphertext that happens to hold the bytes of a short name is not a hit
+    expect(grepDirectory(Buffer.from(`\\x00ff${Buffer.from("bob").toString("hex")}00ff`), dir(["bob"]))).toEqual([]);
+  });
+
+  it("finds a short name in UTF-16", () => {
+    expect(grepDirectory(Buffer.concat([Buffer.from("zz"), Buffer.from("erin", "utf16le")]), dir(["erin"]))[0]).toContain("utf16le");
+  });
+
+  it("searches the hash prefixes as plain text only", () => {
+    expect(grepDirectory(Buffer.from("x $argon2id$v=19$m=65536 y"), dir([]))).toEqual(["$argon2 as raw"]);
+    expect(grepDirectory(Buffer.from("x $2b$12$abc y"), dir([]))).toEqual(["$2b$ as raw"]);
+    expect(grepDirectory(Buffer.from(Buffer.from("$argon2id$").toString("base64")), dir([]))).toEqual([]);
+    expect(grepDirectory(Buffer.from(Buffer.from("$argon2id$").toString("hex")), dir([]))).toEqual([]);
+  });
+
+  it("states the limits of a short string and of an encoding under 3 bytes in a binary copy", () => {
+    const lines = grepLimits({ strings: ["bob", "alice-long-name"] }, true);
+    expect(lines.some((l) => /"bob" \(3 bytes\) only as a whole stored value/.test(l))).toBe(true);
+    expect(lines.some((l) => /alice-long-name/.test(l))).toBe(false);
+    expect(grepLimits({ strings: ["al"] }, true).some((l) => /did not search the raw form of "al" \(2 bytes\) in a binary copy/.test(l))).toBe(true);
+    expect(grepLimits({ strings: ["al"] }, false).some((l) => /did not search/.test(l))).toBe(false);
+  });
+  it("the binary control counts only a match through the length header", () => {
+    const dir = { strings: ["admin"], plainPrefixes: [] };
+    const bounded = Buffer.concat([Buffer.from([0, 0]), Buffer.from(" admin "), Buffer.from([0, 0])]);
+    expect(grepDirectory(bounded, dir, { binary: true })).not.toEqual([]);
+    expect(grepDirectory(bounded, dir, { binary: true, headerOnly: true })).toEqual([]);
+    const headed = Buffer.concat([Buffer.from([0xff, ((5 + 1) << 1) | 1]), Buffer.from("admin"), Buffer.from([0xff])]);
+    expect(grepDirectory(headed, dir, { binary: true, headerOnly: true })).not.toEqual([]);
+    expect(binaryControl(Buffer.concat([Buffer.from([((3 + 1) << 1) | 1]), Buffer.from("org")]))).toEqual(["org"]);
   });
 });

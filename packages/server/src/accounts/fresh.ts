@@ -20,7 +20,7 @@ export async function requireFresh(session: PageSession, deps: { accounts: Accou
   if (session.kind === "recovery") return "needs_recovery";
   const r = await deps.accounts.openRecord(session.handle);
   if (r.kind === "unavailable" || r.kind === "unreadable") return "unavailable";
-  if (r.kind === "none" || !hasFactors(r.record)) return "needs_factor";
+  if (!hasFactors(r.record)) return "needs_factor";
   if (r.record.passkeys.length === 0 && (await deps.guard.totpDisabled(session.handle))) return "needs_recovery";
   return isFresh(session, deps.clock.now()) ? "fresh" : "needs_stepup";
 }

@@ -346,6 +346,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     casesFile: join(cwd, "cases.txt"),
     // These four run on deployment D5 only (src/run-d5.ts); a second or missing run would mean a file touched the S-nn extension or skipped them.
     exactlyOnce: ["TC-LEAK-012", "TC-LEAK-013", "TC-LEAK-076", "TC-LEAK-077"],
+    timeoutMs: 3 * 60 * 60_000, // the slice 2c cases (throttling, holds, the upgrade) take the run past the one hour a run of slice 2b took
   });
   // `node src/expected.ts --write-cases` rewrites cases.txt from this run (review the diff: it is the list of cases).
   if (process.argv.includes("--write-cases")) {

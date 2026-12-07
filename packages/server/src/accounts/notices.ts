@@ -16,6 +16,7 @@ export const NOTICE_KINDS = [
   "recovery_used",
   "recovery_codes_reissued",
   "first_factor_privileged",
+  "password_changed",
 ] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 export type ActorRole = "holder" | "admin" | "local_operator" | "system";

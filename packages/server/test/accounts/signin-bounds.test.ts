@@ -9,6 +9,7 @@ import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { Gate } from "../../src/util/gate.js";
 import { registerSignin } from "../../src/web/signin.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { setTestPassword } from "../helpers/accounts.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 
@@ -112,7 +113,7 @@ describe("sign-in is bounded", () => {
     const name = uniq("atcap");
     const h = await w.mkUser(name);
     const pw = "q".repeat(1024);
-    await w.k.db.pool.query("update users set password_hash = $2 where person_id = (select id from persons where person_handle = $1)", [h, `h:${pw}`]);
+    await setTestPassword(w.store, h, pw);
     expect((await w.browser().signin(name, pw)).statusCode).toBe(303);
   });
 
@@ -212,7 +213,7 @@ describe("a factor without the attempts store fails closed", () => {
     const app = Fastify({ logger: false });
     await app.register(cookie);
     await app.register(formbody);
-    const inner = new BuiltinDirectory(w.k.db.app, { verify: async (h, p) => h === `h:${p}` });
+    const inner = new BuiltinDirectory(w.k.db.app, { keys: w.k.keys, ring: w.ring, accounts: w.store, verify: async (h, p) => h === `h:${p}` });
     registerSignin(app, {
       cfg: w.k.db.cfg,
       directory: inner,

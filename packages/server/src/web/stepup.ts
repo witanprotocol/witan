@@ -22,10 +22,19 @@ import { whenText } from "./time.js";
  */
 const WRONG_CODE = "That code was not accepted. Wait for the next code in your app and try again. After several wrong codes you have to wait longer before you can try again.";
 
+/** What the person is confirming it is them for, from the page they came from (final review Ivy I3). */
+function purposeOf(returnTo: string): string {
+  if (returnTo === "/account/password") return "change your password";
+  if (returnTo.startsWith("/account/")) return "change your second factors";
+  if (returnTo.startsWith("/declassifications")) return "declassify";
+  return "approve";
+}
+
 function form(csrf: string, returnTo: string, opts: { error?: string; app: boolean }): Html {
   const { error } = opts;
+  const purpose = purposeOf(returnTo);
   return html`<h1>Confirm it is you</h1>
-<p class="muted">${opts.app ? "Confirm it is you before you approve. Enter the 6-digit code from your authenticator app, or use your passkey." : "Confirm it is you before you approve. Use your passkey."} This lasts 10 minutes in this browser.</p>
+<p class="muted">${opts.app ? `Confirm it is you before you ${purpose}. Enter the 6-digit code from your authenticator app, or use your passkey.` : `Confirm it is you before you ${purpose}. Use your passkey.`} This lasts 10 minutes in this browser.</p>
 ${error ? html`<p class="error" id="code-error" role="alert">${error}</p>` : ""}${opts.app ? html`<form method="post" action="/stepup" autocomplete="off">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="return_to" value="${returnTo}">
@@ -39,17 +48,17 @@ ${error ? html`<p class="error" id="code-error" role="alert">${error}</p>` : ""}
 
 /** Where a person goes once the step-up has passed: back to the page they came from, which says that they did confirm and what is left to do (final review U3). */
 export function afterStepup(returnTo: string): string {
-  if (!/^\/(approvals|declassifications)\/[^?]+$/.test(returnTo)) return returnTo;
+  if (returnTo !== "/account/password" && !/^\/(approvals|declassifications)\/[^?]+$/.test(returnTo)) return returnTo;
   return `${returnTo}?stepped=1`;
 }
 
 /** Starts the freshness window of one live session, on the caller's transaction. False when that session is revoked or past its lifetime. */
-export async function openWindow(tx: Pick<PoolClient, "query">, sessionId: string, now: Date, factorUnheld = false): Promise<boolean> {
-  // `factor_unheld` only goes to true: a later verification of a held factor never takes back what an unheld one gave (REQ-SEC-080 item 4).
+export async function openWindow(tx: Pick<PoolClient, "query">, sessionId: string, now: Date, passwordUnheld = false): Promise<boolean> {
+  // `password_unheld` only goes to true: a later verification of a held factor never takes back what an unheld one gave (REQ-SEC-080 item 4).
   const r = await tx.query(
-    `update page_sessions set second_factor_at = $2, factor_unheld = factor_unheld or $4
+    `update page_sessions set second_factor_at = $2, password_unheld = password_unheld or $4
       where id = $1 and revoked_at is null and session_kind = 'full' and created_at > $3 and (expires_at is null or expires_at > $2)`,
-    [sessionId, now, new Date(now.getTime() - SESSION_LIFETIME_MS), factorUnheld],
+    [sessionId, now, new Date(now.getTime() - SESSION_LIFETIME_MS), passwordUnheld],
   );
   return (r.rowCount ?? 0) === 1;
 }
@@ -85,7 +94,7 @@ export function registerStepup(app: FastifyInstance, deps: { cfg: Config; sessio
       onSuccess: async (tx, v) => {
         // A held factor of a privileged account opens no window (REQ-SEC-077 item 4); a factor that is not held, whatever the role, authorises a password change (REQ-SEC-080 item 4).
         if (v.heldUntil) return v.heldUntil;
-        return (await openWindow(tx, session.id, now, !v.factorHeld)) ? true : null;
+        return (await openWindow(tx, session.id, now, !v.passwordHeld)) ? true : null;
       },
     });
     if (out.kind === "unavailable") return sendHtml(reply, 503, page("Confirm it is you", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));

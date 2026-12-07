@@ -15,6 +15,8 @@ export interface Proposed {
   versionId: string;
   marker: string;
   title: string;
+  /** The raw body of the `brain_remember` result, for scans. */
+  text: string;
 }
 
 /** `brain_remember` with a target scope: a pending version written by `as` through `agent`. The title carries a unique marker. */
@@ -25,7 +27,7 @@ export async function propose(w: World, as: string, target: string, o: { agent?:
   if (r.isError) throw new Error(`propose ${marker} as ${as}: ${r.text.slice(0, 300)}`);
   const itemId = itemIdOf(r);
   const versionId = String((await w.adapter.inspect(itemId)).fields["version_id"] ?? itemId);
-  return { itemId, versionId, marker, title };
+  return { itemId, versionId, marker, title, text: r.text };
 }
 
 /** The status of a version through the inspection hook. */
@@ -39,6 +41,33 @@ export const queueOf = async (b: Browser): Promise<Pg> => {
   expectLive(q, /^\/approvals\/?$/, "the approval queue");
   return q;
 };
+
+/**
+ * Rejects every version the steward's queue lists, until it lists none. The queue shows the oldest 100 pending versions (the server's QUEUE_LIMIT), so a run that leaves
+ * proposals pending in a scope ends up with a queue that no longer lists a new one: a case that needs its proposal listed first empties the queue of what earlier cases left.
+ */
+/** What the last drain saw, for a failure message: rounds, links seen in the last round, and the answer to the last rejection. */
+export let lastDrain = "no drain yet";
+export async function drainQueue(b: Browser): Promise<number> {
+  let rejected = 0;
+  let answer = "none";
+  for (let round = 0; round < 10; round++) {
+    const queue = await queueOf(b);
+    const links = queue.links().filter((l) => /^\/approvals\/[^/]+$/.test(new URL(l.href, queue.url).pathname));
+    if (links.length === 0) {
+      lastDrain = `round ${round + 1}: queue empty after ${rejected} rejected`;
+      return rejected;
+    }
+    for (const l of links) {
+      const page = await b.get(new URL(l.href, queue.url));
+      const out = await b.submit(page, { action: /reject/ });
+      answer = `${out.status} ${out.url.pathname} ${out.text.replace(/\s+/g, " ").slice(0, 80)}`;
+      rejected++;
+    }
+    lastDrain = `round ${round + 1}: ${links.length} links, ${rejected} rejected so far, last answer ${answer}`;
+  }
+  return rejected;
+}
 
 /** The page of the version whose title carries `marker`, found through the queue; undefined when the queue does not list it. */
 export async function versionPage(b: Browser, marker: string): Promise<{ queue: Pg; page: Pg } | undefined> {

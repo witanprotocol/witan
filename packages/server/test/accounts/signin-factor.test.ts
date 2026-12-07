@@ -36,7 +36,6 @@ describe("sign-in with a TOTP factor", () => {
     const row = await sessionRow(h);
     expect(row.factor_kind).toBeNull();
     expect(row.second_factor_at).toBeNull();
-    expect(row.password_long_enough).toBe(true); // the password has at least 15 code points
   });
 
   it("the code sent with the password signs in, records the factor and starts the window", async () => {
@@ -233,10 +232,12 @@ describe("sign-in with a TOTP factor", () => {
     const pa = await w.browser().signin(a, PASSWORD);
     const pb = await w.browser().signin(b, PASSWORD);
     expect(shape(pa)).toEqual(shape(pb));
-    // Corrupt the sealed record of ha: after a right password the answer is the unavailable page, not a session.
+    // Corrupt the sealed record of ha: the record is opened before the password is checked, and one that does not open answers as a wrong password,
+    // the same page as any other refusal, with an alert and no session (REQ-CRYPT-111 item 5, TC-AUTH-030 e); only an outage is "unavailable".
     await w.k.db.pool.query("update account_records set sealed = set_byte(sealed, 20, get_byte(sealed, 20) # 255) where person_handle = $1", [ha]);
     const un = await w.browser().signin(a, PASSWORD, { code: w.code("AAAAAAAAAAAAAAAAAAAAAAAAAAA") });
-    expect(un.statusCode).toBe(503);
+    expect(un.statusCode).toBe(401);
+    expect(shape(un)).toEqual(shape(await w.browser().signin(uniq("nobody"), PASSWORD)));
     expect(await sessionCount(ha)).toBe(0);
     // A wrong password still gets the wrong-password response whatever state the record is in (Cass PI3).
     expect((await w.browser().signin(a, "wrong password")).statusCode).toBe(401);
@@ -276,6 +277,25 @@ describe("sign-in with a TOTP factor", () => {
     const gone = await b.req("GET", url);
     expect(gone.statusCode).toBe(302);
     expect(String(gone.headers["location"])).toMatch(/^\/signin/);
+    const post = await b.req("POST", "/authorize", { ...(fields as Record<string, string>), decision: "approve" });
+    expect(post.statusCode).toBe(403);
+    expect(String(post.headers["location"] ?? "")).not.toContain("code=");
+  });
+
+  it("the record is opened at every authorization, whatever the session's factors: a session with a factor gets no code once the record row is gone (TC-CRYPT-033 f)", async () => {
+    const name = uniq("gone");
+    const h = await w.mkUser(name);
+    const secret = await w.bindTotp(h);
+    await w.boot({ throttle: NO_WAIT });
+    const p = pkce();
+    const url = authorizeUrl({ client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, code_challenge: p.challenge, code_challenge_method: "S256" });
+    const b = w.browser();
+    await b.signin(name, PASSWORD, { code: w.code(secret) });
+    const consent = await b.req("GET", url);
+    expect(consent.statusCode).toBe(200);
+    const fields = Object.fromEntries([...consent.body.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((m) => [m[1], (m[2] as string).replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n)))]));
+    await w.k.db.pool.query("delete from account_records where person_handle = $1", [h]);
+    expect((await b.req("GET", url)).statusCode).toBe(503);
     const post = await b.req("POST", "/authorize", { ...(fields as Record<string, string>), decision: "approve" });
     expect(post.statusCode).toBe(403);
     expect(String(post.headers["location"] ?? "")).not.toContain("code=");

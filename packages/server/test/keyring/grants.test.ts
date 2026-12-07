@@ -48,6 +48,11 @@ describe("keyring grants", () => {
         "person_keys SELECT",
         "item_data_keys SELECT",
         "signing_keys SELECT",
+        "builtin_lookup SELECT",
+        "builtin_lookup INSERT",
+        "builtin_lookup DELETE",
+        "record_floors SELECT",
+        "sealed_directory_marker SELECT",
         "person_keys INSERT",
         "item_data_keys INSERT",
         "signing_keys INSERT",
@@ -62,6 +67,24 @@ describe("keyring grants", () => {
         "signing_keys.private_destroyed_at UPDATE",
       ].sort(),
     );
+  });
+
+  it("the serving role executes the floor-raise function and holds no other function of the directory", async () => {
+    const fn = await ring.query<{ x: boolean; p: boolean }>(
+      "select has_function_privilege('witan_app', 'public.witan_record_floor_raise(text,bigint)', 'execute') as x, has_function_privilege('public', 'public.witan_record_floor_raise(text,bigint)', 'execute') as p",
+    );
+    expect(fn.rows[0]).toEqual({ x: true, p: false });
+    const none = await ring.query<{ any: boolean }>(
+      `select has_table_privilege('witan_keyring_indexer', t, 'select') or has_table_privilege('witan_keyring_indexer', t, 'insert') as any
+         from unnest(array['builtin_lookup','record_floors','sealed_directory_marker']) t`,
+    );
+    expect(none.rows.every((r) => r.any === false)).toBe(true);
+    // the definer function is owned by the owner role, not by the serving role, and pins its search path
+    const meta = await ring.query<{ definer: boolean; owner: string }>(
+      "select prosecdef as definer, pg_get_userbyid(proowner) as owner from pg_proc where proname = 'witan_record_floor_raise'",
+    );
+    expect(meta.rows[0]?.definer).toBe(true);
+    expect(meta.rows[0]?.owner).not.toBe("witan_app");
   });
 
   it("the rebuild's keyring role reads wrapped keys and logs, and nothing else", async () => {

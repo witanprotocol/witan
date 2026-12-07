@@ -57,6 +57,11 @@ export const RECORD_TYPES = {
   item_body: { layouts: [1], fields: ["org_id", "version_id", "field", "dek_id"] },
   /** A scope or group name sealed under the scope metadata key (REQ-CRYPT-124). */
   scope: { layouts: [1], fields: ["org_id", "scope_id", "field", "org_key_version"] },
+  /**
+   * A built-in group's name (REQ-CRYPT-124): its own type, so a scope's sealed name cannot be moved into a group row nor a group's into a scope (TC-CRYPT-007).
+   * `field` is the fixed value `name`.
+   */
+  directory_group: { layouts: [1], fields: ["org_id", "group_id", "field", "org_key_version"] },
   /** The brain token signing private key sealed under the signing-key wrapping key (REQ-CRYPT-123). */
   signing_key: { layouts: [1], fields: ["org_id", "kid", "alg", "org_key_version"] },
   /**
