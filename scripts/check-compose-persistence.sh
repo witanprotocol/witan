@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The Witan Authors
 # Proves the compose database survives `down` and `up`: set up an admin, take the stack down
-# (keeping volumes), bring it up again, and check the admin is still there.
+# (keeping volumes), bring it up again, and check the admin is still there. The directory is sealed (the name is no
+# column any more), so the check counts the account row and its sealed record, and reads no name.
 # Uses its own project name and port so it never touches a developer's real stack.
 set -euo pipefail
 cd "$(dirname "$0")/../deploy/compose"
@@ -23,9 +24,9 @@ $DC up -d --build --wait db witan
 printf 'correct horse battery staple' | $DC exec -T witan node dist/cli/setup.js --admin persist-admin
 $DC down
 $DC up -d --wait db witan
-n=$($DC exec -T db psql -U witan -d witan -tA -c "select count(*) from users where username = 'persist-admin'")
-if [ "$n" != "1" ]; then
-  echo "FAIL: admin missing after down and up (count=$n); the database volume is not persisting" >&2
+n=$($DC exec -T db psql -U witan -d witan -tA -c "select (select count(*) from users) || ':' || (select count(*) from account_records)")
+if [ "$n" != "1:1" ]; then
+  echo "FAIL: admin missing after down and up (users:records=$n); the database volume is not persisting" >&2
   exit 1
 fi
 echo "compose persistence check: ok"
