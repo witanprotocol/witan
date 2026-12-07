@@ -66,7 +66,7 @@ export async function prepareAccount(deps: AccountDeps, input: { name: string; p
   if (!checked.ok) return { refused: checked.reason };
   const passwordHash = await (deps.hash ?? hashPassword)(input.password);
   const handle = newPersonHandle();
-  await personKeyFor(deps.keys, deps.ring, handle);
+  await personKeyFor(deps.keys, deps.ring, handle, { trigger: "account_create", at: deps.clock.now() });
   const mac = deps.keys.builtinNameMac(keyForm(checked.stored));
   const entryAt = deps.clock.now().getTime();
   if ((await deps.ring.insertLookupEntry(mac, handle)) === "exists") return { refused: "name_taken" };

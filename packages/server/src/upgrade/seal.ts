@@ -74,8 +74,8 @@ async function actionIdOf(d: SealDeps): Promise<string> {
 /** Person key (with a key log entry carrying the action ID) and lookup entry of one account: the keyring half, before the item store is touched. */
 async function keyringHalf(d: SealDeps, a: Legacy, actionId: string): Promise<void> {
   if ((await d.ring.getPersonKey(a.handle)) === null) {
-    await personKeyFor(d.keys, d.ring, a.handle);
-    await d.ring.log({ event: "created", at: d.clock.now(), keyId: "person-key_1", orgId: d.keys.currentOrgId, trigger: "upgrade", actionId });
+    // The key and its `created` entry, with the upgrade's action ID, in one keyring transaction (Rex R5).
+    await personKeyFor(d.keys, d.ring, a.handle, { trigger: "upgrade", at: d.clock.now(), actionId });
   }
   const mac = d.keys.builtinNameMac(keyForm(a.name));
   if ((await d.ring.insertLookupEntry(mac, a.handle)) === "exists" && (await d.ring.findLookupEntry(mac)) !== a.handle) {
