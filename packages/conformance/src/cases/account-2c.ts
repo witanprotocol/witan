@@ -594,8 +594,8 @@ export function account2cCases(w: World): void {
         }
         return tookEffect;
       });
-    it("TC-AUTH-048 (l) parallel changes from one fresh session: at most one of P1 and P2 takes effect, her record opens, one record per change that took effect", { timeout: 3_600_000 }, parallelChanges("(l) one session", false));
-    it("TC-AUTH-048 (l) parallel changes from two fresh sessions: at most one of P1 and P2 takes effect, her record opens, one record per change that took effect", { timeout: 3_600_000 }, parallelChanges("(l) two sessions", true));
+    it("TC-AUTH-048 (l) parallel changes from one fresh session: at most one of P1 and P2 takes effect, her record opens, one record per change that took effect", { timeout: 3_600_000 }, async () => parallelChanges("(l) one session", false)());
+    it("TC-AUTH-048 (l) parallel changes from two fresh sessions: at most one of P1 and P2 takes effect, her record opens, one record per change that took effect", { timeout: 3_600_000 }, async () => parallelChanges("(l) two sessions", true)());
 
     it("TC-AUTH-048 (m) other deployments: a page session cookie of an account of D2 sent to D1 with the change is refused", { timeout: 600_000 }, async () => {
       // REQ-PRIN-002: D2 is configured with D1's public origin and has its own keys and storage. An account of the same name and password lives at both; D2's page session is sent to D1.
@@ -993,8 +993,8 @@ export function account2cCases(w: World): void {
         }
         return tookEffect;
       });
-    it("TC-AUTH-048 (o2) removal and change in parallel from one fresh session: at most one takes effect", { timeout: 3_600_000 }, removalAndChange("(o2) one session", false));
-    it("TC-AUTH-048 (o2) removal and change in parallel from two fresh sessions: at most one takes effect", { timeout: 3_600_000 }, removalAndChange("(o2) two sessions", true));
+    it("TC-AUTH-048 (o2) removal and change in parallel from one fresh session: at most one takes effect", { timeout: 3_600_000 }, async () => removalAndChange("(o2) one session", false)());
+    it("TC-AUTH-048 (o2) removal and change in parallel from two fresh sessions: at most one takes effect", { timeout: 3_600_000 }, async () => removalAndChange("(o2) two sessions", true)());
 
     it("TC-AUTH-048 (confirm field) a new password typed twice differently is refused and nothing is counted or changed, on /account/password and on the removal of the last factor", { timeout: 900_000 }, async () => {
       const e = await erinO("e48c");

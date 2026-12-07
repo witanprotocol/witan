@@ -8,7 +8,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { grep, grepDirectory } from "../grep.js";
 import { directoryStrings } from "../fixture.js";
 import type { Browser } from "../pages.js";
-import { confirmOnPage, drainQueue, propose, stateOf, stepUpAccepted, versionPage } from "./approval-support.js";
+import { confirmOnPage, drainQueue, lastDrain, propose, stateOf, stepUpAccepted, versionPage } from "./approval-support.js";
 import { dirSupport } from "./dir-support.js";
 import { canaryBody, expectNxEq, resultIds, type World } from "./world.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
@@ -45,7 +45,7 @@ export function dirLeakCases(w: World): void {
     }
     const row = (await a.sql("item", `select p.state || ' computed=' || coalesce(p.requirements_computed_at::text, 'null') || ' status=' || v.status || ' target=' || coalesce(v.target_scope_id, '') from proposals p join item_versions v on v.id = p.version_id where p.version_id = ${lit(p.versionId)}`)).trim();
     const pending = (await a.sql("item", "select count(*) || ' pending, ' || count(*) filter (where p.requirements_computed_at is null) || ' with no computed requirements' from item_versions v left join proposals p on p.version_id = v.id where v.status = 'pending'")).trim();
-    throw new Error(`${label}: the queue does not list ${p.marker} after 30 s (the proposal: ${row}; ${pending}; harness clock ${a.serverNow().toISOString()}, real ${new Date().toISOString()})`);
+    throw new Error(`${label}: the queue does not list ${p.marker} after 30 s (the proposal: ${row}; ${pending}; drain: ${lastDrain}; harness clock ${a.serverNow().toISOString()}, real ${new Date().toISOString()})`);
   };
 
   describe("TC-LEAK-085 a group's name does not decide access", () => {

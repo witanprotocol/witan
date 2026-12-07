@@ -213,14 +213,15 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       const k = Math.max(1, Math.floor(seed.accounts / 2));
       const rows = async (): Promise<number> => count("item", "select case when to_regclass('account_records') is null then 0 else (xpath('/row/c/text()', query_to_xml('select count(*) as c from account_records', false, true, '')))[1]::text::int end");
       const rowsBefore = await rows();
-      const rowsBeforeLookup = await count("keyring", "select count(*) from builtin_lookup");
+      const lookups = async (): Promise<number> => count("keyring", "select case when to_regclass('builtin_lookup') is null then 0 else (xpath('/row/c/text()', query_to_xml('select count(*) as c from builtin_lookup', false, true, '')))[1]::text::int end");
+      const rowsBeforeLookup = await lookups();
       const first = await a.startWith({ fault: `upgrade_after_accounts:${k}` });
       expect(first.listening, "the server stopped at the fault point").toBe(false);
       expect(await count("item", "select accounts from directory_upgrade"), `exactly the k = ${k} accounts of the first run are sealed (the stop was at the fault point, not before it)`).toBe(k);
       expect(await upgradeCount(), "no deployment.upgrade record after the first run").toBe(0);
       // Not the server's own count: the rows of the record table, counted here and compared with the count before the first run (the table may hold rows or not exist yet).
       // The exact count: each lookup entry is written before its record and the keyring held none before the first start, so k entries after the interrupted start.
-      expect(await count("keyring", "select count(*) from builtin_lookup"), `the keyring holds exactly k = ${k} builtin_lookup entries after the first (interrupted) start (${rowsBeforeLookup} before)`).toBe(k);
+      expect(await lookups(), `the keyring holds exactly k = ${k} builtin_lookup entries after the first (interrupted) start (${rowsBeforeLookup} before)`).toBe(k);
       const added = (await rows()) - rowsBefore;
       expect(added >= 1 && added <= k, `the first run added between 1 and ${k} record rows (counted here, not read from the server's report: ${String(rowsBefore)} before, ${String(added + rowsBefore)} after; an account whose record already opens adds none)`).toBe(true);
       expect(await count("keyring", `select count(*) from key_log where id > ${maxLog} and trigger = 'upgrade' and action_id is not null`), "the first run's key log entries carry an action ID").toBeGreaterThan(0);
