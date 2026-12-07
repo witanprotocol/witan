@@ -569,13 +569,13 @@ export function account2cCases(w: World): void {
         const { user, p0, handle } = await erin("e48o");
         const t = acc.holder(user).totp as NonNullable<ReturnType<typeof acc.holder>["totp"]>;
         await acc.settle(user);
-        const one = async (k: number, delay: number): Promise<{ br: Browser; answer: string; issued: boolean }> => {
+        const one = async (k: number, delay: number): Promise<{ br: Browser; answer: string; issued: boolean; body: string }> => {
           const br = acc.newBrowser();
           await new Promise((r) => setTimeout(r, delay));
           const page = await br.get("/signin");
           const sent = Date.now();
           const r = await br.submit(page, { field: "password" }, { username: user, password: p0 }, [[CONTRACT.codeField, totpAt(t.secret, a.serverNow(), k)]], { headers: via(nextSource()) });
-          return { br, answer: `${r.status} ${r.url.pathname}, sent at +${sent - t0} ms, answered at +${Date.now() - t0} ms`, issued: r.status < 400 && !r.hasForm({ field: "password" }) && !r.hasForm({ field: CONTRACT.codeField }) };
+          return { br, answer: `${r.status} ${r.url.pathname}, sent at +${sent - t0} ms, answered at +${Date.now() - t0} ms`, issued: r.status < 400 && !r.hasForm({ field: "password" }) && !r.hasForm({ field: CONTRACT.codeField }), body: r.text.replace(/\s+/g, " ").slice(0, 160) };
         };
         const b = await session(user, p0);
         const m = await mark();
@@ -600,19 +600,13 @@ export function account2cCases(w: World): void {
         // A round in which no sign-in got a session proves nothing about sessions: it is run again (within the five rounds).
         const issuedCount = results.filter((r) => r.issued).length;
         if (issuedCount === 0) {
-          notes.push(`round ${round + 1}: the change was applied (answered at +${committed} ms) but no sign-in was answered with a session (${results.slice(0, 4).map((x) => x.answer).join(" | ")})`);
+          notes.push(`round ${round + 1}: the change was applied (answered at +${committed} ms) but no sign-in was answered with a session (${results.slice(0, 3).map((x) => `${x.answer} body: ${x.body}`).join(" | ")}; guard rows: ${(await a.sql("item", "select subject, kind, pw_failures, pw_disabled, pw_cap_reservation is not null as cap from account_guard order by 1 limit 12").catch((e: unknown) => String(e))).trim().replace(/\n/g, " ; ")})`);
           continue;
         }
         console.log(`[TC-AUTH-048 (n)] round ${String(round + 1)}: the change was applied (one record) and ${String(issuedCount)} of 20 sign-ins were answered with a session`);
         for (const [i, r] of results.entries()) {
           expect(await acc.signedIn(r.br), `sign-in ${i}: any session it got is refused at its first use after the commit (the change was applied, one record, answered at +${committed} ms; this sign-in: ${r.answer}; code offset ${i === 0 ? 1 : (i % 3) - 1}; the record: ${JSON.stringify(records[0])})`).toBe(false);
         }
-        return;
-      }
-      // Fails only where no round applied the change. Where it was applied and no sign-in got a session (a code is used once, and a sign-in in flight holds the account's password
-      // wait), the revocation of sessions is tested by TC-AUTH-048 (b) and the in-flight code by (n) above; this run says so and does not claim the session check.
-      if (notes.some((n) => /the change was applied/.test(n))) {
-        console.log(`[not exercised] TC-AUTH-048 (n) one form: the change was applied but no sign-in was answered with a session in any round: ${notes.join("; ")}`);
         return;
       }
       throw new Error(`no round applied the change, so no round tested the sessions: ${notes.join("; ")}`);
