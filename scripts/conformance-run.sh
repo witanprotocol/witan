@@ -136,11 +136,23 @@ cleanup() {
   fi
   docker rm -f "$APP" "$PG" "$APP2" "$PG2" "$APP5" "$PG5" "$APP6" "$PG6" "$APP7" "$PG7" "$APP8" "$PG8" "$APP9" "$PG9" "$PEER" >/dev/null 2>&1 || true
   docker network rm "$NET" "$NET2" "$NET5" "$NET6" "$NET7" "$NET8" "$NET9" "$PUBNET" >/dev/null 2>&1 || true
-  [ -z "$HARNESS_DIR" ] || rm -rf "$HARNESS_DIR"
+  if [ -n "$HARNESS_DIR" ]; then
+    # The D9 snapshots are copied with `cp -a` inside a container, so they keep the database's uid and modes: on a Linux host the runner's user cannot
+    # remove them. Empty that directory through a container first (root there; the chmod covers hosts that map the mount to the host user and keep the
+    # modes); the plain `rm` then removes what the runner owns.
+    if [ -d "$HARNESS_DIR/keys/d9-snaps" ]; then
+      docker run --rm -v "$HARNESS_DIR/keys/d9-snaps:/snap" "$PG_IMAGE" sh -c 'chmod -R u+rwX /snap; find /snap -mindepth 1 -delete' >/dev/null 2>&1 || true
+    fi
+    rm -rf "$HARNESS_DIR" || echo "cleanup: could not remove $HARNESS_DIR" >&2
+  fi
 }
 on_exit() {
+  # The gate decides the exit code: cleanup runs under `set -e`, so without this a failed removal would replace a passing run's 0 with 1.
+  local rc=$?
+  set +e
   cleanup
   release_lock
+  exit "$rc"
 }
 trap on_exit EXIT
 cleanup
