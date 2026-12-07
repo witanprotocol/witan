@@ -80,13 +80,39 @@ export function account2cCases(w: World): void {
   const changeRecords = async (m: number, handle: string): Promise<AuditRec[]> =>
     (await since(m)).filter((r) => r.action === "account.password_change" && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject"));
   /** Removes one factor in the browser's session, giving a new password where asked (REQ-SEC-076 item 3); the removal page and the response page, or undefined where the page offers no removal. */
-  const removeFactor = async (b: Browser, kind: "passkey" | "totp", newPassword?: string): Promise<{ removal: Pg; out: Pg } | undefined> => {
+  const removeFactor = async (b: Browser, kind: "passkey" | "totp", newPassword?: string, current?: string): Promise<{ removal: Pg; out: Pg } | undefined> => {
     const removal = await acc.removalPage(b, await b.get("/account/factors"), kind);
     const form = removal?.forms().find((f) => /remove/.test(f.action));
     if (!removal || !form) return undefined;
-    const field = form.fields.find(([n]) => /new|password/i.test(n))?.[0];
-    return { removal, out: await b.submitForm(removal, form, newPassword !== undefined && field !== undefined ? { [field]: newPassword } : {}) };
+    // A removal giving a new password carries the current password and the new one twice (REQ-SEC-076 item 3, TC-AUTH-048 (o)).
+    const overrides: Record<string, string> = {};
+    if (newPassword !== undefined) {
+      for (const [n] of form.fields) {
+        if (/^current/i.test(n) && current !== undefined) overrides[n] = current;
+        else if (/again|confirm|repeat/i.test(n)) overrides[n] = newPassword;
+        else if (/^new/i.test(n)) overrides[n] = newPassword;
+      }
+    }
+    return { removal, out: await b.submitForm(removal, form, overrides) };
   };
+  /**
+   * The removal of the last TOTP factor with the fields chosen (REQ-SEC-076 item 3): `current` and `next` are sent as given (null: the field is left out), `again` defaults to `next`.
+   * The form's anti-CSRF token is kept. Returns the page it was sent from and the answer, or undefined where the page offers no removal.
+   */
+  const removeLast = async (b: Browser, o: { current?: string | null; next?: string | null; again?: string | null; page?: Pg }): Promise<{ page: Pg; out: Pg } | undefined> => {
+    const page = o.page ?? (await acc.removalPage(b, await b.get("/account/factors"), "totp"));
+    const form = page?.forms().find((f) => /remove/.test(f.action));
+    if (!page || !form) return undefined;
+    const fields: [string, string][] = form.fields.filter(([n]) => CONTRACT.csrfFieldPattern.test(n));
+    if (o.current !== undefined && o.current !== null) fields.push(["current_password", o.current]);
+    if (o.next !== undefined && o.next !== null) {
+      fields.push(["new_password", o.next]);
+      fields.push(["new_password_again", o.again ?? o.next]);
+    }
+    return { page, out: await b.postForm(new URL(form.action || page.url.pathname, page.url).pathname, fields) };
+  };
+  const recordsOf = async (m: number, handle: string, ...actions: string[]): Promise<AuditRec[]> =>
+    (await since(m)).filter((r) => actions.includes(r.action) && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject"));
   /** The page says when the hold ends: a time within a minute of `at`, as HH:MM or as a date and time. */
   const expectHoldEnd = (text: string, at: Date, label: string): void => {
     const ok = [-1, 0, 1].some((d) => {
@@ -477,7 +503,7 @@ export function account2cCases(w: World): void {
     it("TC-AUTH-048 (j2) removal, then a shorter password: the change to P9 is refused with the length reason and P1 is accepted", { timeout: 900_000 }, async () => {
       const { user, handle, p0 } = await erin("e48k");
       const b = await session(user, p0);
-      expect(await removeFactor(b, "totp", LONG_PASSWORD("rm")), "the factors page offers the removal").toBeDefined();
+      expect(await removeFactor(b, "totp", LONG_PASSWORD("rm"), p0), "the factors page offers the removal").toBeDefined();
       const m = await mark();
       const short = await change(b, p0, "ninechars");
       expect(await changeRecords(m, handle), "refused with the length reason: nothing changed").toHaveLength(0);
@@ -505,25 +531,41 @@ export function account2cCases(w: World): void {
       expect(await signsIn(user, p1), "after the re-enable the change is accepted with a fresh verification").toBe(true);
     });
 
-    it("TC-AUTH-048 (l) parallel changes: at most one of P1 and P2 takes effect, her record opens, one record per change that took effect", { timeout: 1_800_000 }, async () => {
-      const { user, handle, p0 } = await erin("e48m");
-      for (let rep = 0; rep < 20; rep++) {
-        const p1 = LONG_PASSWORD("p1");
-        const p2 = LONG_PASSWORD("p2");
-        const s1 = await session(user, p0);
-        const s2 = await session(user, p0);
-        const pg1 = await s1.get("/account/password");
-        const pg2 = await s2.get("/account/password");
-        const m = await mark();
-        await Promise.all([change(s1, p0, p1, [], pg1), change(s2, p0, p2, [], pg2)]);
-        const applied = (await changeRecords(m, handle)).length;
-        const who = [(await signsIn(user, p1)) ? "p1" : "", (await signsIn(user, p2)) ? "p2" : "", (await signsIn(user, p0)) ? "p0" : ""].filter((x) => x !== "");
-        expect(who, `repetition ${rep}: exactly one password signs her in (her record opens)`).toHaveLength(1);
-        expect(applied, `repetition ${rep}: one record per change that took effect`).toBe(who[0] === "p0" ? 0 : 1);
-        await a.setPassword(user, p0);
-        await wait();
+    // The parallel runs (REQ-SEC-081 item 5): 20 repetitions of two requests sent at the same moment; the run is repeated, up to 5 times, until some repetition had one of the two take effect.
+    const runsUntilOneTakesEffect = async (label: string, run: () => Promise<number>): Promise<void> => {
+      const took: number[] = [];
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const n = await run();
+        took.push(n);
+        if (n > 0) return;
       }
-    });
+      throw new Error(`${label}: in no repetition of 5 runs of 20 did one of the two requests take effect (${took.join(", ")}): the run proves nothing about the race`);
+    };
+    const parallelChanges = (label: string, twoSessions: boolean) => async (): Promise<void> =>
+      runsUntilOneTakesEffect(label, async () => {
+        const { user, handle, p0 } = await erin("e48m");
+        let tookEffect = 0;
+        for (let rep = 0; rep < 20; rep++) {
+          const p1 = LONG_PASSWORD("p1");
+          const p2 = LONG_PASSWORD("p2");
+          const s1 = await session(user, p0);
+          const s2 = twoSessions ? await session(user, p0) : s1;
+          const pg1 = await s1.get("/account/password");
+          const pg2 = await s2.get("/account/password");
+          const m = await mark();
+          await Promise.all([change(s1, p0, p1, [], pg1), change(s2, p0, p2, [], pg2)]);
+          const applied = (await changeRecords(m, handle)).length;
+          const who = [(await signsIn(user, p1)) ? "p1" : "", (await signsIn(user, p2)) ? "p2" : "", (await signsIn(user, p0)) ? "p0" : ""].filter((x) => x !== "");
+          expect(who, `${label} repetition ${rep}: exactly one password signs her in (her record opens)`).toHaveLength(1);
+          expect(applied, `${label} repetition ${rep}: one record per change that took effect`).toBe(who[0] === "p0" ? 0 : 1);
+          if (applied > 0) tookEffect += 1;
+          await a.setPassword(user, p0);
+          await wait();
+        }
+        return tookEffect;
+      });
+    it("TC-AUTH-048 (l) parallel changes from one fresh session: at most one of P1 and P2 takes effect, her record opens, one record per change that took effect", { timeout: 3_600_000 }, parallelChanges("(l) one session", false));
+    it("TC-AUTH-048 (l) parallel changes from two fresh sessions: at most one of P1 and P2 takes effect, her record opens, one record per change that took effect", { timeout: 3_600_000 }, parallelChanges("(l) two sessions", true));
 
     it("TC-AUTH-048 (m) other deployments: a page session cookie of an account of D2 sent to D1 with the change is refused", { timeout: 600_000 }, async () => {
       // REQ-PRIN-002: D2 is configured with D1's public origin and has its own keys and storage. An account of the same name and password lives at both; D2's page session is sent to D1.
@@ -800,6 +842,145 @@ export function account2cCases(w: World): void {
 
     // ---- TC-AUTH-047 ------------------------------------------------------------------------------------------------------------------------
 
+    // ---- TC-AUTH-048 (o): the current password on the removal of the last factor (REQ-SEC-076 item 3) -----------------------------------------------------------------
+
+    /** erin of (o): a TOTP factor as her only factor and the 10-character password P10 set through the seam, so the removal needs a new password P1 of 15 or more. */
+    const erinO = async (tag: string): Promise<{ user: string; handle: string; p10: string; p1: string }> => {
+      const e = await erin(tag, { short: true });
+      return { user: e.user, handle: e.handle, p10: e.p0, p1: LONG_PASSWORD("p1") };
+    };
+    const stayed = async (e: { user: string; handle: string; p10: string }, m: number, label: string): Promise<void> => {
+      expect(await recordsOf(m, e.handle, "factor.remove", "account.password_change"), `${label}: no factor.remove and no account.password_change record`).toHaveLength(0);
+    };
+    it("TC-AUTH-048 (o) current password on the removal of the last factor: missing, not fresh, wrong and right", { timeout: 2_400_000 }, async () => {
+      const e = await erinO("e48o");
+      const { user, p10, p1 } = e;
+      const wrong = `wrong-${uniq("o")}`;
+      const m = await mark();
+      // (1) Missing: N times without the field and N times with an empty one, then P10 with no new password and a wrong current password with no new password, N times each.
+      const b = await session(user, p10);
+      const answers: Pg[] = [];
+      for (const [label, o] of [
+        ["no current password", { current: null, next: p1 }],
+        ["an empty one", { current: "", next: p1 }],
+        ["P10 and no new password", { current: p10, next: null }],
+        ["a wrong current password and no new password", { current: wrong, next: null }],
+      ] as const) {
+        for (let i = 0; i < lim.N; i++) {
+          const sent = await removeLast(b, o);
+          expect(sent, `(1) the removal page is offered for ${label}`).toBeDefined();
+          const out = (sent as NonNullable<typeof sent>).out;
+          expect(out.hasForm({ action: "/remove" }) || out.status >= 400 || !/removed|no longer/i.test(out.text), `(1) ${label}: refused (${out.status} ${out.url.pathname})`).toBe(true);
+          if (label === "P10 and no new password" || label === "a wrong current password and no new password") answers.push(out);
+        }
+      }
+      expect(shape(answers[0] as Pg, [user]), "(1) the removals with P10 and with a wrong current password and no new password get the same response").toBe(shape(answers[answers.length - 1] as Pg, [user]));
+      await stayed(e, m, "(1)");
+      expect(await signsIn(user, p10), "(1) the factor stays bound and the sends counted nothing: P10 and a code sign her in").toBe(true);
+      // (2) Not fresh: more than 10 minutes after her last verification a removal with a wrong current password is refused before any password is checked.
+      await D.jump((lim.freshnessSeconds + 60) * 1000);
+      for (let i = 0; i < lim.N; i++) {
+        const sent = await removeLast(b, { current: wrong, next: p1 });
+        const text = sent ? `${sent.out.url.pathname} ${sent.out.text}` : "no removal page";
+        expect(text, "(2) the page sends her to verify a factor").toMatch(/step.?up|verify|confirm it is you|second factor/i);
+      }
+      await stayed(e, m, "(2)");
+      expect(await signsIn(user, p10), "(2) the factor stays bound and it counted nothing").toBe(true);
+      // (3) Wrong: fresh, N wrong current passwords; a sign-in with P10 and a code from another source is refused until the wait has passed, and a removal with P10 during the wait is refused.
+      const b3 = await session(user, p10);
+      for (let i = 0; i < lim.N; i++) {
+        const sent = await removeLast(b3, { current: wrong, next: p1 });
+        expect(sent, "(3) the removal page is offered").toBeDefined();
+      }
+      await stayed(e, m, "(3)");
+      expect(await signsIn(user, p10), "(3) a sign-in with P10 and a code is refused until the wait has passed").toBe(false);
+      await removeLast(b3, { current: p10, next: p1 });
+      await stayed(e, m, "(3) the removal with P10 during the wait");
+      // (4) Right: after the wait, fresh, with P10.
+      await wait();
+      const b4 = await session(user, p10);
+      const right = await removeLast(b4, { current: p10, next: p1 });
+      expect(right, "(4) the removal page is offered").toBeDefined();
+      expect(await signsIn(user, p10), "(4) P10 with a code gets the response for a wrong password").toBe(false);
+      expect(await signsIn(user, p10, { factor: "none" }), "(4) and P10 alone").toBe(false);
+      expect(await signsIn(user, p1, { factor: "none" }), "(4) P1 alone signs her in").toBe(true);
+      expect((await recordsOf(m, e.handle, "factor.remove")).length, "(4) one factor.remove record").toBe(1);
+      const changed = await recordsOf(m, e.handle, "account.password_change");
+      expect(changed.length, "(4) one account.password_change record").toBe(1);
+      expect(changed[0]?.attrs["cause"], "(4) with cause last_factor_removed").toBe("last_factor_removed");
+      await signInReadingNotices(user, p1, PASSWORD_NOTICE);
+    });
+    it("TC-AUTH-048 (o) further run: L consecutive wrong current passwords on the removal disable password sign-in, and the removal with P10 is then refused without checking", { timeout: 2_400_000 }, async () => {
+      const e = await erinO("e48ol");
+      const { user, p10, p1 } = e;
+      const m = await mark();
+      const mine = await session(user, p10);
+      for (let i = 0; i < lim.L; i++) {
+        expect(stepUpAccepted(await acc.stepUpTotp(mine, user)), `a fresh verification before wrong removal ${i}`).toBe(true);
+        expect(await removeLast(mine, { current: `wrong-${i}-${uniq("o")}`, next: p1 }), "the removal page is offered").toBeDefined();
+        await wait();
+      }
+      expect((await since(m)).filter((r) => r.action === "account.password_disable").length, "an account.password_disable record").toBeGreaterThanOrEqual(1);
+      expect(await signsIn(user, p10), "password sign-in is disabled").toBe(false);
+      expect(stepUpAccepted(await acc.stepUpTotp(mine, user)), "fresh again").toBe(true);
+      await removeLast(mine, { current: p10, next: p1 });
+      await stayed(e, m, "the removal with P10 after the disable");
+      expect(await acc.removalPage(mine, await mine.get("/account/factors"), "totp"), "the factor stays bound").toBeDefined();
+    });
+    const removalAndChange = (label: string, twoSessions: boolean) => async (): Promise<void> =>
+      runsUntilOneTakesEffect(label, async () => {
+        let e = await erinO("e48o2");
+        let tookEffect = 0;
+        for (let rep = 0; rep < 20; rep++) {
+          const p2 = LONG_PASSWORD("p2");
+          const s1 = await session(e.user, e.p10);
+          const s2 = twoSessions ? await session(e.user, e.p10) : s1;
+          const changePage = await s1.get("/account/password");
+          const removalPage = await acc.removalPage(s2, await s2.get("/account/factors"), "totp");
+          const m = await mark();
+          await Promise.all([change(s1, e.p10, p2, [], changePage), removeLast(s2, { current: e.p10, next: e.p1, ...(removalPage ? { page: removalPage } : {}) })]);
+          const removed = (await recordsOf(m, e.handle, "factor.remove")).length;
+          const pw = await recordsOf(m, e.handle, "account.password_change");
+          const byChange = pw.filter((r) => r.attrs["cause"] === "holder").length;
+          const byRemoval = pw.filter((r) => r.attrs["cause"] === "last_factor_removed").length;
+          expect(byChange + removed, `${label} repetition ${rep}: at most one of the change and the removal takes effect`).toBeLessThanOrEqual(1);
+          expect(byRemoval, `${label} repetition ${rep}: a removal that took effect has its record, and only then`).toBe(removed);
+          if (byChange > 0) expect(await signsIn(e.user, p2), `${label} repetition ${rep}: the factor stays bound and P2 with a code signs her in`).toBe(true);
+          else if (removed > 0) expect(await signsIn(e.user, e.p1, { factor: "none" }), `${label} repetition ${rep}: P1 alone signs her in`).toBe(true);
+          else expect(await signsIn(e.user, e.p10), `${label} repetition ${rep}: neither took effect, P10 and a code sign her in`).toBe(true);
+          if (byChange + removed > 0) tookEffect += 1;
+          // Restore the setup: where the removal took effect she has no factor, so a new account stands in for her with a new TOTP factor; the password is set again either way.
+          if (removed > 0) e = await erinO("e48o2");
+          else await a.setPassword(e.user, e.p10);
+          await wait();
+        }
+        return tookEffect;
+      });
+    it("TC-AUTH-048 (o2) removal and change in parallel from one fresh session: at most one takes effect", { timeout: 3_600_000 }, removalAndChange("(o2) one session", false));
+    it("TC-AUTH-048 (o2) removal and change in parallel from two fresh sessions: at most one takes effect", { timeout: 3_600_000 }, removalAndChange("(o2) two sessions", true));
+
+    it("TC-AUTH-048 (confirm field) a new password typed twice differently is refused and nothing is counted or changed, on /account/password and on the removal of the last factor", { timeout: 900_000 }, async () => {
+      const e = await erinO("e48c");
+      const m = await mark();
+      const b = await session(e.user, e.p10);
+      const typed = LONG_PASSWORD("c1");
+      const other = LONG_PASSWORD("c2");
+      for (let i = 0; i < lim.N + 1; i++) {
+        const pg = await b.get("/account/password");
+        const f = pg.forms().find((x) => /account\/password/.test(x.action || pg.url.pathname) && x.fields.some(([n]) => /^new/i.test(n)));
+        expect(f, "the change page offers its form").toBeDefined();
+        const form = f as NonNullable<typeof f>;
+        await b.postForm(new URL(form.action || pg.url.pathname, pg.url).pathname, [...form.fields.filter(([n]) => CONTRACT.csrfFieldPattern.test(n)), ["current_password", e.p10], ["new_password", typed], ["new_password_again", other]]);
+      }
+      expect(await recordsOf(m, e.handle, "account.password_change"), "the change with a mismatch took no effect").toHaveLength(0);
+      for (let i = 0; i < lim.N + 1; i++) {
+        const sent = await removeLast(b, { current: e.p10, next: typed, again: other });
+        expect(sent, "the removal page is offered").toBeDefined();
+      }
+      await stayed(e, m, "the removal with a mismatch");
+      expect(await signsIn(e.user, e.p10), "the mismatches counted nothing: P10 and a code still sign her in at once").toBe(true);
+    });
+
     it("TC-AUTH-047 (a) refused in a recovery session: the removal of the TOTP factor with and without a new password and every password request change nothing", { timeout: 900_000 }, async () => {
       const { user, handle, p0 } = await erin("e47ar", { short: true });
       const p1 = LONG_PASSWORD("p1");
@@ -871,7 +1052,7 @@ export function account2cCases(w: World): void {
       const p1 = LONG_PASSWORD("p1");
       const m = await mark();
       const b1 = await session(user, p0);
-      const early = await removeFactor(b1, "totp", p1);
+      const early = await removeFactor(b1, "totp", p1, p0);
       expect(await signsIn(user, p0), `refused before r + H (the page: ${early?.out.text.replace(/\s+/g, " ").slice(0, 300)}) and nothing changes: P0 and a later code still sign her in`).toBe(true);
       expect((await since(m)).filter((x) => x.action === "factor.remove"), `no factor.remove record (the page: ${early?.out.text.replace(/\s+/g, " ").slice(0, 300)})`).toHaveLength(0);
       await D.jump(H.afterRecovery);
