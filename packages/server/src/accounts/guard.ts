@@ -180,18 +180,15 @@ export class Guard {
     const windowEnd = (started: Date): number => started.getTime() + this.d.throttle.counterWindowSeconds * 1000;
     return this.tx(async (c) => {
       let key = subject.key;
-      if (subject.kind === "unknown") {
-        // An unknown name makes a row only if its source is not already over its limit (a peek without a lock: the attempt would be refused anyway), and
-        // only while there are fewer than the cap of such rows; past it, new names share one row (fix round 1, item 11, Sol 3).
-        const peek = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
-        if (peek && windowEnd(peek.window_started) > now.getTime() && peek.failures >= this.d.throttle.sourceFailureLimit) return { ok: false } as const;
-        const have = await c.query("select 1 from account_guard where subject = $1", [key]);
-        if (have.rowCount === 0) {
-          const cap = this.d.throttle.unknownRowCap ?? DEFAULT_UNKNOWN_ROW_CAP;
-          const full = await c.query("select 1 from (select 1 from account_guard where kind = 'unknown' limit $1) t offset $2", [cap, cap - 1]);
-          if ((full.rowCount ?? 0) > 0) key = OVERFLOW_SUBJECT;
-        }
-      }
+      // The same three reads for a known and an unknown subject (REQ-SEC-062 item 5: the same storage work up to the password check); only an unknown name
+      // acts on them. An unknown name makes a row only if its source is not already over its limit (a peek without a lock: the attempt would be refused
+      // anyway), and only while there are fewer than the cap of such rows; past it, new names share one row (fix round 1, item 11, Sol 3).
+      const peek = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
+      if (subject.kind === "unknown" && peek && windowEnd(peek.window_started) > now.getTime() && peek.failures >= this.d.throttle.sourceFailureLimit) return { ok: false } as const;
+      const have = await c.query("select 1 from account_guard where subject = $1", [key]);
+      const rowCap = this.d.throttle.unknownRowCap ?? DEFAULT_UNKNOWN_ROW_CAP;
+      const full = await c.query("select 1 from (select 1 from account_guard where kind = 'unknown' limit $1) t offset $2", [rowCap, rowCap - 1]);
+      if (subject.kind === "unknown" && have.rowCount === 0 && (full.rowCount ?? 0) > 0) key = OVERFLOW_SUBJECT;
       await c.query("insert into account_guard (subject, kind, window_started) values ($1, $2, $3) on conflict do nothing", [key, subject.kind, now]);
       const acc = (
         await c.query<{ pw_failures: number; pw_wait_until: Date | null; pw_disabled: boolean; pw_longest_wait: boolean; window_started: Date; pw_cap_reservation: string | null; pw_cap_at: Date | null }>(
