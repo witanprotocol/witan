@@ -91,15 +91,18 @@ export function account2cCases(w: World): void {
     const r = await acc.changePassword(b, { current, next, extra, ...(page ? { page } : {}) });
     if (r.offered) return r;
     // The page offers no form (an account with no second factor sees "add a second factor first"): the request is sent directly with the page's anti-CSRF token and the full field set.
-    const token = r.page.csrf();
+    const tokenPage = r.page.csrf() !== undefined ? r.page : await b.get("/account/factors");
+    const token = tokenPage.csrf();
     if (token === undefined) return r;
-    const name = Object.keys(r.page.hidden()).find((n) => CONTRACT.csrfFieldPattern.test(n)) ?? "csrf";
+    const name = Object.keys(tokenPage.hidden()).find((n) => CONTRACT.csrfFieldPattern.test(n)) ?? "csrf";
     return { page: await b.postForm("/account/password", [[name, token], ["current_password", current], ["new_password", next], ["new_password_again", next], ...extra]), offered: false };
   };
   /** What a page says that the page before the request did not say: the refusal, without the standing text of the form (the rules it states). */
-  const newText = (after: Pg, before: string): string => {
-    const known = new Set(before.split(/(?<=[.!?])\s+/).map((x) => x.trim()));
-    return after.text.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter((x) => x !== "" && !known.has(x)).join(" ");
+  const newText = (after: Pg, _before: string): string => {
+    // The page is the heading, then the answer (where there is one), then the standing text of the form that states the rules.
+    const body = after.text.replace(/^.*?Change your password\s+Change your password\s*/i, "");
+    const cut = body.search(/The new password needs at least/i);
+    return (cut < 0 ? body : body.slice(0, cut)).trim();
   };
   const changeRecords = async (m: number, handle: string): Promise<AuditRec[]> =>
     (await since(m)).filter((r) => r.action === "account.password_change" && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject"));
@@ -123,7 +126,7 @@ export function account2cCases(w: World): void {
    * The removal of the last TOTP factor with the fields chosen (REQ-SEC-076 item 3): `current` and `next` are sent as given (null: the field is left out), `again` defaults to `next`.
    * The form's anti-CSRF token is kept. Returns the page it was sent from and the answer, or undefined where the page offers no removal.
    */
-  const removeLast = async (b: Browser, o: { current?: string | null; next?: string | null; again?: string | null; page?: Pg }): Promise<{ page: Pg; out: Pg } | undefined> => {
+  const removeLast = async (b: Browser, o: { current?: string | null; next?: string | null; again?: string | null; page?: Pg; from?: string }): Promise<{ page: Pg; out: Pg } | undefined> => {
     const page = o.page ?? (await acc.removalPage(b, await b.get("/account/factors"), "totp"));
     const form = page?.forms().find((f) => /remove/.test(f.action));
     if (!page || !form) return undefined;
@@ -133,7 +136,7 @@ export function account2cCases(w: World): void {
       fields.push(["new_password", o.next]);
       fields.push(["new_password_again", o.again ?? o.next]);
     }
-    return { page, out: await b.postForm(new URL(form.action || page.url.pathname, page.url).pathname, fields) };
+    return { page, out: await b.postForm(new URL(form.action || page.url.pathname, page.url).pathname, fields, o.from === undefined ? {} : { headers: via(o.from) }) };
   };
   const recordsOf = async (m: number, handle: string, ...actions: string[]): Promise<AuditRec[]> =>
     (await since(m)).filter((r) => actions.includes(r.action) && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject"));
@@ -949,7 +952,7 @@ export function account2cCases(w: World): void {
       for (let i = 0; i < lim.L + 2; i++) {
         if ((await since(m)).some((r) => r.action === "account.password_disable")) break;
         expect(stepUpAccepted(await acc.stepUpTotp(mine, user)), `a fresh verification before wrong removal ${i}`).toBe(true);
-        const sent = await removeLast(mine, { current: `wrong-${i}-${uniq("o")}`, next: p1 });
+        const sent = await removeLast(mine, { current: `wrong-${i}-${uniq("o")}`, next: p1, from: nextSource() });
         expect(sent, "the removal page is offered").toBeDefined();
         said.push(`${i}: ${(sent as NonNullable<typeof sent>).out.status} ${(sent as NonNullable<typeof sent>).out.text.replace(/\s+/g, " ").slice(0, 80)}`);
         await wait();
