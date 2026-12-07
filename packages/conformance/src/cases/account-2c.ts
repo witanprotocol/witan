@@ -510,8 +510,9 @@ export function account2cCases(w: World): void {
         const { user, p0, handle } = await erin("e48o");
         const t = acc.holder(user).totp as NonNullable<ReturnType<typeof acc.holder>["totp"]>;
         await acc.settle(user);
-        const one = async (k: number): Promise<{ br: Browser; answer: string }> => {
+        const one = async (k: number, delay: number): Promise<{ br: Browser; answer: string }> => {
           const br = acc.newBrowser();
+          await new Promise((r) => setTimeout(r, delay));
           const page = await br.get("/signin");
           const sent = Date.now();
           const r = await br.submit(page, { field: "password" }, { username: user, password: p0 }, [[CONTRACT.codeField, totpAt(t.secret, a.serverNow(), k)]], { headers: via(nextSource()) });
@@ -520,7 +521,9 @@ export function account2cCases(w: World): void {
         const b = await session(user, p0);
         const m = await mark();
         const t0 = Date.now();
-        const attempts = Array.from({ length: 20 }, (_, i) => one((i % 3) - 1));
+        // The change starts first, so its own check of the current password is done before the sign-ins reserve the wait; the sign-ins start from 80 ms on, 8 ms apart,
+        // around the commit (which comes some 200 ms after the start).
+        const attempts = Array.from({ length: 20 }, (_, i) => one((i % 3) - 1, 80 + i * 8));
         let committed = 0;
         let changeAnswer = "";
         const [results] = await Promise.all([
