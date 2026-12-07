@@ -127,7 +127,7 @@ describe("a removal that sets a new password is a counted password change", () =
         // During the wait the right password is not even looked at, and the answer is the same as for a wrong one.
         const waiting = await b.req("POST", REMOVE, { current_password: a.password, new_password: NEW, new_password_again: NEW });
         expect(waiting.statusCode).toBe(401);
-        expect(waiting.body).toContain("not accepted");
+        expect(waiting.body).toContain("was not checked");
         expect(w.realVerified.length).toBe(real + 1);
         expect(await failures(a.h)).toBe(1);
         w.clock.advance(31);

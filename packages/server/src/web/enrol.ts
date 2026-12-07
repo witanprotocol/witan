@@ -54,7 +54,7 @@ const REFUSALS: Partial<Record<Why, string>> = {
   password_needed: "Removing your last second factor needs your current password and a new password of at least 15 characters. Nothing was changed.",
   password_mismatch: "The two entries of the new password are not the same. Nothing was changed.",
   password_wrong: "The current password was not accepted. Nothing was changed.",
-  password_wait: "The current password was not accepted. Nothing was changed.",
+  password_wait: "You cannot try again yet. Too many wrong passwords were entered for this account, so the password you typed was not checked. Wait a little, then try again. Nothing was changed.",
   password_stale: "Your password changed while this request was being made, so nothing was changed. Try again.",
   password_disabled: "Password sign-in is turned off for this account after too many wrong passwords. Whoever runs this server can turn it back on with `witan reenable`. Nothing was changed.",
   recovery_password: "A recovery page cannot change your password, and it cannot remove your last second factor while your password is shorter than 15 characters. Add a new second factor here, sign in with it, and change your password in a normal session. Nothing was changed.",
@@ -309,7 +309,9 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
         html`<h1>Remove ${what}?</h1>
 ${markerNote(markers)}${last ? html`<p class="warning" role="note"><strong>This is your last second factor.</strong> After you remove it you will sign in with your password only, and approving or administering will need a second factor again. This cannot be undone.</p>
 ` : html`<p>You will no longer be able to use it to sign in or to confirm it is you.</p>
-`}${needsPassword && recovery ? html`<p class="muted">Your last second factor stays while your password is shorter than 15 characters. Add a new one instead.</p>
+`}<p class="muted">Your other sessions end, and the AI apps connected to your account are disconnected: you will have to connect them again.</p>
+${needsPassword && !recovery ? html`<p class="muted">Wrong current passwords count: too many turn password sign-in off for your account until whoever runs your Witan server turns it back on.</p>
+` : ""}${needsPassword && recovery ? html`<p class="muted">Your last second factor stays while your password is shorter than 15 characters. Add a new one instead.</p>
 ` : html`<form method="post" action="${`${base}/${encodeURIComponent(factor)}/remove`}">
 <input type="hidden" name="csrf" value="${csrf}">
 ${needsPassword ? html`<label>Current password <input type="password" name="current_password" autocomplete="current-password" required></label>

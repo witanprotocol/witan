@@ -22,10 +22,19 @@ import { whenText } from "./time.js";
  */
 const WRONG_CODE = "That code was not accepted. Wait for the next code in your app and try again. After several wrong codes you have to wait longer before you can try again.";
 
+/** What the person is confirming it is them for, from the page they came from (final review Ivy I3). */
+function purposeOf(returnTo: string): string {
+  if (returnTo === "/account/password") return "change your password";
+  if (returnTo.startsWith("/account/")) return "change your second factors";
+  if (returnTo.startsWith("/declassifications")) return "declassify";
+  return "approve";
+}
+
 function form(csrf: string, returnTo: string, opts: { error?: string; app: boolean }): Html {
   const { error } = opts;
+  const purpose = purposeOf(returnTo);
   return html`<h1>Confirm it is you</h1>
-<p class="muted">${opts.app ? "Confirm it is you before you approve. Enter the 6-digit code from your authenticator app, or use your passkey." : "Confirm it is you before you approve. Use your passkey."} This lasts 10 minutes in this browser.</p>
+<p class="muted">${opts.app ? `Confirm it is you before you ${purpose}. Enter the 6-digit code from your authenticator app, or use your passkey.` : `Confirm it is you before you ${purpose}. Use your passkey.`} This lasts 10 minutes in this browser.</p>
 ${error ? html`<p class="error" id="code-error" role="alert">${error}</p>` : ""}${opts.app ? html`<form method="post" action="/stepup" autocomplete="off">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="return_to" value="${returnTo}">
@@ -39,7 +48,7 @@ ${error ? html`<p class="error" id="code-error" role="alert">${error}</p>` : ""}
 
 /** Where a person goes once the step-up has passed: back to the page they came from, which says that they did confirm and what is left to do (final review U3). */
 export function afterStepup(returnTo: string): string {
-  if (!/^\/(approvals|declassifications)\/[^?]+$/.test(returnTo)) return returnTo;
+  if (returnTo !== "/account/password" && !/^\/(approvals|declassifications)\/[^?]+$/.test(returnTo)) return returnTo;
   return `${returnTo}?stepped=1`;
 }
 
