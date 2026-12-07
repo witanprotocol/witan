@@ -16,7 +16,7 @@ import { actions, pageActor } from "../audit/index.js";
 import { isBinding, type PageSession } from "../auth/sessions.js";
 import type { PersonHandle } from "../directory/types.js";
 import { newPasswordAcceptable } from "./blocklist.js";
-import { latestPasswordHoldEnd, Refused, requireGate, run, setPassword, type EnrolDeps, type Outcome } from "./enrol.js";
+import { latestPasswordHoldEnd, Refused, requireGate, run, setPassword, type EnrolDeps, type Outcome, type Why } from "./enrol.js";
 import type { Guard } from "./guard.js";
 import { notify } from "./notices.js";
 import type { PersonRecord } from "./record.js";
@@ -40,7 +40,7 @@ export interface PasswordDeps {
 const codePoints = (s: string): number => [...s].length;
 
 /** The refusals that need no password, decided from the session row and the record. Throws `Refused`. */
-async function gate(tx: Parameters<typeof requireGate>[0], session: PageSession, record: PersonRecord, now: Date): Promise<void> {
+export async function gate(tx: Parameters<typeof requireGate>[0], session: PageSession, record: PersonRecord, now: Date): Promise<void> {
   // A recovery session sets no password (REQ-SEC-080 item 1) and a binding session none either (REQ-SEC-063).
   if (isBinding(session)) throw new Refused("session_gone");
   if (session.kind === "recovery") throw new Refused("recovery_password");
@@ -56,35 +56,51 @@ function acceptable(record: PersonRecord, next: string, orgName: string | null):
   if (!verdict.ok) throw new Refused(verdict.reason === "too_short" ? "password_short" : "password_blocklisted");
 }
 
+/**
+ * Steps 2 and 3 of the order of refusals, shared by the change page and the removal that sets a new password (REQ-SEC-081 item 3): a disabled password
+ * sign-in refuses without checking; the current password is checked on the person's counter inside the hash bound; only after it verified is the new
+ * password hashed. `epoch` is the password epoch of `before`, the record the current password was checked against.
+ */
+export async function checkCurrentAndHash(
+  d: PasswordDeps,
+  handle: PersonHandle,
+  before: PersonRecord,
+  input: { current: string; next: string; source: string },
+): Promise<{ kind: "ok"; nextHash: string; epoch: number } | { kind: "refused"; why: Why }> {
+  if (await d.guard.passwordDisabled(handle)) return { kind: "refused", why: "password_disabled" };
+  const release = d.slot ? await d.slot(input.source) : () => undefined;
+  if (!release) return { kind: "refused", why: "password_wait" };
+  try {
+    const checked = await d.guard.checkPasswordForChange(handle, input.source, () => d.verify(before.passwordHash, input.current));
+    if (checked === "refused") return { kind: "refused", why: "password_wait" };
+    if (checked === "wrong") return { kind: "refused", why: "password_wrong" };
+    return { kind: "ok", nextHash: await d.hash(input.next), epoch: before.passwordEpoch };
+  } finally {
+    release();
+  }
+}
+
 /** `source` is the caller's source key (the one a sign-in counts on). `current` and `next` are what the holder typed. */
 export async function changePassword(d: PasswordDeps, session: PageSession, input: { current: string; next: string; source: string }): Promise<Outcome<void>> {
   const handle: PersonHandle = session.handle;
+  // A missing or empty current or new password is refused before anything is read, hashed or counted (REQ-SEC-081 item 3).
+  if (!input.current || !input.next) return { kind: "refused", why: "password_wrong" };
   const opened = await d.enrol.store.openRecord(handle);
   if (opened.kind !== "ok") return { kind: "unavailable" };
   const before = opened.record;
   const orgName = (await d.enrol.orgName?.()) ?? null;
-  const release = d.slot ? await d.slot(input.source) : () => undefined;
-  if (!release) return { kind: "refused", why: "password_wait" };
-  let nextHash: string;
-  const epoch = before.passwordEpoch;
+  // 1. Everything that needs no password and no hash.
   try {
-    // 1. Everything that needs no password.
-    try {
-      await gate(d.pool, session, before, d.enrol.clock.now());
-      acceptable(before, input.next, orgName);
-    } catch (e) {
-      if (e instanceof Refused) return { kind: "refused", why: e.why, ...(e.until ? { until: e.until } : {}) };
-      throw e;
-    }
-    if (await d.guard.passwordDisabled(handle)) return { kind: "refused", why: "password_disabled" };
-    // 2. The current password, on the person's counter. The epoch it was checked at is the one of the record just opened.
-    const checked = await d.guard.checkPasswordForChange(handle, input.source, () => d.verify(before.passwordHash, input.current));
-    if (checked === "refused") return { kind: "refused", why: "password_wait" };
-    if (checked === "wrong") return { kind: "refused", why: "password_wrong" };
-    nextHash = await d.hash(input.next);
-  } finally {
-    release();
+    await gate(d.pool, session, before, d.enrol.clock.now());
+    acceptable(before, input.next, orgName);
+  } catch (e) {
+    if (e instanceof Refused) return { kind: "refused", why: e.why, ...(e.until ? { until: e.until } : {}) };
+    throw e;
   }
+  // 2 and 3. The disabled check, the current password on the person's counter, then the new hash.
+  const checked = await checkCurrentAndHash(d, handle, before, input);
+  if (checked.kind === "refused") return { kind: "refused", why: checked.why };
+  const { nextHash, epoch } = checked;
   await d.step?.("after_current_checked");
   // 3. The locked step.
   return run<void>(d.enrol, session, async (record, tx, now) => {

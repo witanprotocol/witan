@@ -152,12 +152,18 @@ export function unwrapPersonKey(keys: KeyService, rec: PersonKeyRecord): KeyObje
 }
 
 /** The writer's person key: made on the first write with `insert ... on conflict do nothing`, then read back, so two first writes at once agree. */
-export async function personKeyFor(keys: KeyService, ring: KeyringStore, handle: string): Promise<{ key: KeyObject; version: number }> {
+export async function personKeyFor(
+  keys: KeyService,
+  ring: KeyringStore,
+  handle: string,
+  /** What the key log records for a key made here (REQ-CRYPT-044): the trigger, the time, and the audited action's ID when there is one. */
+  created: { trigger: string; at?: Date; actionId?: string } = { trigger: "first_use" },
+): Promise<{ key: KeyObject; version: number }> {
   let rec = await ring.getPersonKey(handle);
   if (!rec) {
     const ov = keys.orgKeyVersion;
     const wrapped = seal(keys.personKeyWrappingKey(ov), personKeyId(ov), randomBytes(32), personKeyAad(keys.currentOrgId, handle, 1, ov));
-    await ring.insertPersonKey({ handle, version: 1, wrapped, orgKeyVersion: ov });
+    await ring.insertPersonKey({ handle, version: 1, wrapped, orgKeyVersion: ov }, { at: created.at ?? new Date(), orgId: keys.currentOrgId, trigger: created.trigger, actionId: created.actionId });
     rec = await ring.getPersonKey(handle);
     if (!rec) throw new Error("person key missing after insert");
   }

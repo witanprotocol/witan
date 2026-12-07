@@ -264,13 +264,32 @@ export class KeyringStore {
   }
 
   /** Inserts a person key unless that version exists: two first writes at once leave one key, and the caller reads back the winner. */
-  async insertPersonKey(rec: Pick<PersonKeyRecord, "handle" | "version" | "wrapped" | "orgKeyVersion">): Promise<void> {
-    await this.pool.query("insert into person_keys (person_handle, version, wrapped, org_key_version) values ($1, $2, $3, $4) on conflict do nothing", [
-      rec.handle,
-      rec.version,
-      rec.wrapped,
-      rec.orgKeyVersion,
-    ]);
+  async insertPersonKey(
+    rec: Pick<PersonKeyRecord, "handle" | "version" | "wrapped" | "orgKeyVersion">,
+    created?: { at: Date; orgId: string; trigger: string; actionId?: string | undefined },
+  ): Promise<void> {
+    const sql = "insert into person_keys (person_handle, version, wrapped, org_key_version) values ($1, $2, $3, $4) on conflict do nothing";
+    const values = [rec.handle, rec.version, rec.wrapped, rec.orgKeyVersion];
+    if (!created) {
+      await this.pool.query(sql, values);
+      return;
+    }
+    // The key and its `created` entry commit together or not at all (REQ-CRYPT-044): a stop between them cannot leave a key that nothing records. A key that
+    // already existed (the other of two first uses) writes no second entry.
+    const c = await this.pool.connect();
+    try {
+      await c.query("begin");
+      const made = await c.query(sql, values);
+      if ((made.rowCount ?? 0) === 1) {
+        await writeKeyLog(c, { event: "created", at: created.at, keyId: `person-key_${rec.version}`, orgId: created.orgId, trigger: created.trigger, actionId: created.actionId });
+      }
+      await c.query("commit");
+    } catch (e) {
+      await c.query("rollback").catch(() => undefined);
+      throw e;
+    } finally {
+      c.release();
+    }
   }
 
   /** The current shared key epoch, or null when the keyring registers none. */
@@ -624,12 +643,20 @@ export class KeyringOwner extends KeyringStore {
   /**
    * The restore's last step for the directory (REQ-CRYPT-062, BP-33 Task 13), in one transaction: afterwards the `builtin-name` entries are exactly the
    * `wanted` pairs (mac, handle), plus every entry of a handle in `keep` (a restored record that failed to authenticate keeps its entry). Returns how many
-   * entries were removed and how many added.
+   * entries were removed and how many added. `floors` are set to exactly their generation in the same transaction (a restore changes the keyring's directory
+   * all together or not at all, Sol S4).
    */
-  async replaceDirectoryEntries(wanted: ReadonlyArray<{ mac: Buffer; handle: string }>, keep: readonly string[]): Promise<{ removed: number; added: number }> {
+  async replaceDirectoryEntries(
+    wanted: ReadonlyArray<{ mac: Buffer; handle: string }>,
+    keep: readonly string[],
+    floors: ReadonlyArray<{ handle: string; generation: number }> = [],
+  ): Promise<{ removed: number; added: number }> {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
+      for (const f of floors) {
+        await client.query(`insert into record_floors (person_handle, floor) values ($1, $2) on conflict (person_handle) do update set floor = excluded.floor`, [f.handle, f.generation]);
+      }
       const macs = wanted.map((w) => w.mac);
       const handles = wanted.map((w) => w.handle);
       const removed = await client.query(

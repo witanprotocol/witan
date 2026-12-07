@@ -3,6 +3,8 @@
 // The directory half of the restore procedure (REQ-CRYPT-062, REQ-CRYPT-128 item 7.1, REQ-CRYPT-111 item 4; BP-33 Task 13). A restore puts back an item store
 // and a keyring taken at different times, so two things in the keyring may disagree with the restored records: the generation floors and the lookup entries.
 //
+// Everything is computed first and then written in one keyring transaction (floors and entries together).
+//
 //   floors   every restored record that authenticates and parses has its floor set to its own generation, whatever the floor was (a floor above the
 //            record would otherwise lock the account out; one below would let an older copy through). A record that fails to authenticate keeps its floor.
 //   entries  recomputed from the restored records that authenticate and parse (the key form of their name); every other entry is deleted, except one
@@ -52,7 +54,7 @@ export async function restoreDirectory(d: RestoreDirectoryDeps): Promise<Restore
   const unreadable: string[] = [];
   const named = new Map<string, string[]>(); // hex of the entry value -> handles
   const macOf = new Map<string, Buffer>();
-  let floorsSet = 0;
+  const floors: Array<{ handle: string; generation: number }> = [];
   for (const handle of handles) {
     const r = await openRecordPlain({ owner: d.pool, ring: d.ring, keys: d.keys }, handle);
     if (r.kind === "unavailable") throw new Error("the keys are not available to the restore of the directory");
@@ -62,8 +64,7 @@ export async function restoreDirectory(d: RestoreDirectoryDeps): Promise<Restore
       unreadable.push(handle);
       continue;
     }
-    await d.ring.lowerFloor(handle, r.record.generation);
-    floorsSet += 1;
+    floors.push({ handle, generation: r.record.generation });
     const mac = d.keys.builtinNameMac(keyForm(r.record.name));
     const hex = mac.toString("hex");
     macOf.set(hex, mac);
@@ -84,6 +85,7 @@ export async function restoreDirectory(d: RestoreDirectoryDeps): Promise<Restore
     collided.push(...owners.filter((h) => h !== keeper));
   }
   if (unreadable.length > 0 || collided.length > 0) await d.report("bad_person_record", "person-record").catch(() => undefined);
-  const changed = await d.ring.replaceDirectoryEntries(wanted, unreadable);
-  return { floorsSet, unreadable, collided, entriesRemoved: changed.removed, entriesAdded: changed.added };
+  // The floors and the entries change together, in one keyring transaction: a stop leaves both as they were.
+  const changed = await d.ring.replaceDirectoryEntries(wanted, unreadable, floors);
+  return { floorsSet: floors.length, unreadable, collided, entriesRemoved: changed.removed, entriesAdded: changed.added };
 }

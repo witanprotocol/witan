@@ -141,35 +141,50 @@ describe("sign-in by lookup entry and sealed record", () => {
     }
   });
 
-  it("a hit and a miss do the same kinds and the same count of keyring and item-store reads before the hash", async () => {
+  // Every statement a POST /signin sends, on any connection (the item store, the keyring, the guard), as text without values: what a database observer sees.
+  // The server under test is the production composition (the erasure block around the built-in directory, as bootstrap.ts builds it).
+  async function statementsOf(typed: string, address: string): Promise<string[]> {
+    const b = w.browser(address);
+    await b.req("GET", "/signin");
+    const seen: string[] = [];
+    const original = pg.Client.prototype.query;
+    const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+      const first = args[0] as string | { text?: string };
+      seen.push((typeof first === "string" ? first : (first.text ?? "")).replace(/\s+/g, " ").trim());
+      return (original as (...a: unknown[]) => unknown).apply(this, args);
+    } as never);
+    try {
+      await b.req("POST", "/signin", { username: typed, password: "not the password" });
+    } finally {
+      spy.mockRestore();
+    }
+    return seen.sort();
+  }
+
+  it("a hit and a miss send the same statements to the keyring and the item store before the hash, on the production directory (REQ-SEC-062 item 5)", async () => {
     const name = uniq("trace");
     await w.mkUser(name);
-    const find = vi.spyOn(w.ring, "findLookupEntry");
-    const keyRead = vi.spyOn(w.ring, "personKeyAndFloor");
-    const query = vi.spyOn(w.k.db.app, "query");
-    const connect = vi.spyOn(w.k.db.app, "connect");
+    const hit = await statementsOf(name, "10.6.0.1");
+    const miss = await statementsOf(uniq("tracemiss"), "10.6.0.2");
+    expect(hit.some((s) => /actions_in_progress/.test(s)), "the erasure probe runs for a known name").toBe(true);
+    expect(miss).toEqual(hit);
+  });
+
+  it("the same holds when the account's wait is in force and the attempt is refused unchecked", async () => {
+    const name = uniq("tracewait");
+    await w.mkUser(name);
+    await w.boot({ throttle: { ...NO_WAIT, waitsSeconds: [3600] } });
     try {
-      const counts = async (typed: string, address: string): Promise<{ find: number; keyRead: number; usersReads: number; connects: number }> => {
-        find.mockClear();
-        keyRead.mockClear();
-        query.mockClear();
-        connect.mockClear();
-        await w.browser(address).signin(typed, "not the password");
-        return {
-          find: find.mock.calls.length,
-          keyRead: keyRead.mock.calls.length,
-          usersReads: query.mock.calls.filter((c) => /from users u/.test(String(c[0]))).length,
-          connects: connect.mock.calls.length,
-        };
-      };
-      const hit = await counts(name, "10.6.0.1");
-      const miss = await counts(uniq("tracemiss"), "10.6.0.2");
+      const missName = uniq("tracewaitmiss");
+      // One counted wrong password each puts the wait in force on the account and on the unknown name's row.
+      await statementsOf(name, "10.6.1.1");
+      await statementsOf(missName, "10.6.1.2");
+      const hit = await statementsOf(name, "10.6.1.3");
+      const miss = await statementsOf(missName, "10.6.1.4");
+      expect(hit.some((s) => /actions_in_progress/.test(s))).toBe(true);
       expect(miss).toEqual(hit);
-      expect(hit.find).toBe(1);
-      expect(hit.keyRead).toBe(1);
-      expect(hit.usersReads).toBe(1); // the `users.status` read
     } finally {
-      vi.restoreAllMocks();
+      await w.boot({ throttle: NO_WAIT });
     }
   });
 

@@ -16,6 +16,7 @@ import { createSessions, type Sessions } from "../../src/auth/sessions.js";
 import type { Clock } from "../../src/clock.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { BuiltinDirectory } from "../../src/directory/builtin.js";
+import { withErasureBlock } from "../../src/directory/erasure-block.js";
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
 import { buildApp } from "../../src/http/app.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
@@ -157,7 +158,8 @@ export async function startFactorWorld(): Promise<FactorWorld> {
           return h === `h:${p}`;
         },
       });
-      const directory: Directory = {
+      // The production composition (bootstrap.ts): the erasure block wraps the built-in directory.
+      const unwrapped: Directory = {
         authenticate: (u, p) => inner.authenticate(u, p),
         lookupAccount: (u) => inner.lookupAccount(u),
         verifyPassword: (h, p) => inner.verifyPassword(h, p),
@@ -168,6 +170,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
           return inner.facts(h, within);
         },
       };
+      const directory = withErasureBlock(unwrapped, k.db.app);
       w.guard = new Guard({ pool: over.guardPool ?? k.db.app, clock, keys: k.keys, throttle, audit: audit.audit, ...(over.step ? { step: over.step } : {}) });
       w.sessions = createSessions(k.db.app, clock);
       w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });

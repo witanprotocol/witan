@@ -19,7 +19,9 @@ import { runMigrations } from "../db/migrate.js";
 import { newPersonHandle } from "../directory/builtin.js";
 import { assertNotStalled, finishAccount, prepareAccount, writeAccountRows, CreationStalled, type AccountDeps, type CreateRefusal } from "../directory/accounts.js";
 import { AccountRecordStore } from "../accounts/store.js";
-import { newPasswordAcceptable } from "../accounts/blocklist.js";
+import { configureBlocklist, newPasswordAcceptable } from "../accounts/blocklist.js";
+import { UPGRADE_LOCK } from "../upgrade/plan.js";
+import { rewriteStorage } from "../upgrade/physical.js";
 import { checkCreatable } from "../accounts/name.js";
 import { ensureOrgId } from "../directory/org.js";
 import type { PersonHandle } from "../directory/types.js";
@@ -159,6 +161,9 @@ export const FIRST_FACTOR_NOTICE = `Next: sign in at ${"/signin"} and add a seco
 /** Creates the first admin. Refuses if any user, record or claimed lookup entry exists. */
 export async function runSetup(pool: Pool, opts: { admin: string; password: string; orgName?: string }, keys: SetupKeys): Promise<PersonHandle> {
   if (opts.admin.trim() === "") throw new SetupRefused("admin username is required");
+  // The operator's own password list applies to the first password as it does to every later one (REQ-SEC-064): read before the password is checked. An
+  // unreadable file stops setup, as it stops the server.
+  configureBlocklist(keys.cfg.passwordBlocklistFile);
   // The whole-store checks below see every row only through an owner that row-level security does not filter (fix round 3, Kai R2-2).
   await refuseOrdinaryOwner(ownerUrls(keys.cfg));
   // The first admin's sealed record needs the serving role to exist (setup gives it its login, from the same password the server uses). Checked before anything is written.
@@ -182,6 +187,25 @@ export async function runSetup(pool: Pool, opts: { admin: string; password: stri
   if (!verdict.ok) {
     throw new SetupRefused(verdict.reason === "too_short" ? `password must be at least ${MIN_PASSWORD_LENGTH} characters` : "password refused: it is on a list of passwords that are too easy to guess, or it is the account or organisation name");
   }
+  // From the cleanup of orphan entries to the commit of the first admin one setup at a time holds this lock, on a connection of its own (a session lock, so it
+  // outlives the transactions inside): a second setup waits here, and then finds the first admin and refuses. Nothing another setup is half way through is
+  // removed as an orphan (Rex R1, Sol S5). A start that is upgrading holds the upgrade lock, and setup does not run beside it.
+  const lock = await pool.connect();
+  try {
+    await lock.query("select pg_advisory_lock($1)", [SETUP_LOCK]);
+    if (!(await lock.query<{ ok: boolean }>("select pg_try_advisory_lock($1) as ok", [UPGRADE_LOCK])).rows[0]?.ok) {
+      throw new SetupRefused("setup refused: another start is upgrading the account directory right now. Wait for it to finish, then run setup again.");
+    }
+    return await createFirstAdmin(pool, opts, keys);
+  } finally {
+    await lock.query("select pg_advisory_unlock_all()").then(
+      () => lock.release(),
+      (e: unknown) => lock.release(e instanceof Error ? e : new Error("unlock failed")),
+    );
+  }
+}
+
+async function createFirstAdmin(pool: Pool, opts: { admin: string; password: string; orgName?: string }, keys: SetupKeys): Promise<PersonHandle> {
   let actor: ReturnType<typeof localOperatorActor>;
   // Before anything is written to the keyring or the log (fix round 1 item 6): a user means setup is complete, or that the keyring or the log was lost.
   if ((await pool.query("select 1 from users limit 1")).rowCount !== 0) throw new SetupRefused(USER_EXISTS);
@@ -239,7 +263,6 @@ export async function runSetup(pool: Pool, opts: { admin: string; password: stri
     const tx = await pool.connect();
     client = tx;
     await tx.query("begin");
-    await tx.query("select pg_advisory_xact_lock($1)", [SETUP_LOCK]);
     const existing = await tx.query("select 1 from users limit 1");
     if (existing.rowCount !== 0) throw new SetupRefused(USER_EXISTS);
     const org = await ensureOrgId(tx, orgId);
@@ -256,6 +279,12 @@ export async function runSetup(pool: Pool, opts: { admin: string; password: stri
     await tx.query("commit");
     await finishAccount(deps, p);
     await setupAudit.audit.afterCommit(head);
+    // A store whose org key an earlier release made has no marker: its storage is rewritten first (an empty `users` can hold the dead tuples of a rolled
+    // back setup), and the marker follows (plan decision 1, Cass N6). A store whose key was made here has the marker already.
+    if (!(await ring.marker())) {
+      await rewriteStorage({ owner: pool });
+      await ring.writeMarker();
+    }
     if (opts.orgName !== undefined) await sealOrgName(pool, service, org, opts.orgName);
     return p.handle;
   } catch (err) {

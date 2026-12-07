@@ -122,6 +122,7 @@ describe("sign-in page and sessions", () => {
     for (const res of [wrong, unknown]) {
       expect(res.statusCode).toBe(401);
       expect(res.body).toContain("Sign-in failed");
+      expect(res.body).toContain("If you are sure everything is right, ask the person who runs your Witan server.");
       expect(res.cookies.find((c) => c.name === "__Host-witan_session")).toBeUndefined();
     }
     const strip = (s: string) => s.replace(/value="[^"]*"/g, "");

@@ -14,12 +14,13 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { confirmTotp, issueRecoveryCodes, removeFactor, startTotp, type EnrolDeps, type Outcome, type Why } from "../accounts/enrol.js";
+import type { PasswordDeps } from "../accounts/password.js";
+import { removeFactorChecked } from "../accounts/removal.js";
 import { hasFactors } from "../accounts/signin.js";
 import type { AccountRecordStore } from "../accounts/store.js";
 import { otpauthUri, toBase32 } from "../accounts/totp.js";
 import { isBinding, SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
 import type { Config } from "../config.js";
-import { hashPassword } from "../directory/builtin.js";
 import { html, markerNote, showText, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, signOutForm } from "./layout.js";
 import { humanRoute } from "./pages.js";
@@ -34,8 +35,8 @@ export interface EnrolPageDeps {
   sessions: Sessions;
   accounts: AccountRecordStore;
   enrol: EnrolDeps;
-  /** Makes the stored form of a new password (Argon2id by default; a test passes a cheap one). */
-  hash?: (password: string) => Promise<string>;
+  /** What the removal that sets a new password needs: the checks of the change page (REQ-SEC-076 item 3). Absent on a mount that sets no password (the recovery page). */
+  removal?: { password: PasswordDeps; sourceOf: (req: FastifyRequest) => string };
   /** Whether the account's authenticator app was turned off after too many wrong codes (the factors page says so to its authenticated holder). */
   totpDisabled?: (handle: PageSession["handle"]) => Promise<boolean>;
 }
@@ -50,7 +51,12 @@ const REFUSALS: Partial<Record<Why, string>> = {
   wrong_code: "That code did not match. Enter the current code from your authenticator app, or start again.",
   password_short: "That password is too short. After your last second factor goes, your password needs at least 15 characters. Nothing was changed.",
   password_blocklisted: "That password is too common or is made from your account name. Choose another. Nothing was changed.",
-  password_needed: "Removing your last second factor needs a new password of at least 15 characters. Nothing was changed.",
+  password_needed: "Removing your last second factor needs your current password and a new password of at least 15 characters. Nothing was changed.",
+  password_mismatch: "The two entries of the new password are not the same. Nothing was changed.",
+  password_wrong: "The current password was not accepted. Nothing was changed.",
+  password_wait: "You cannot try again yet. Too many wrong passwords were entered for this account, so the password you typed was not checked. Wait a little, then try again. Nothing was changed.",
+  password_stale: "Your password changed while this request was being made, so nothing was changed. Try again.",
+  password_disabled: "Password sign-in is turned off for this account after too many wrong passwords. Whoever runs this server can turn it back on with `witan reenable`. Nothing was changed.",
   recovery_password: "A recovery page cannot change your password, and it cannot remove your last second factor while your password is shorter than 15 characters. Add a new second factor here, sign in with it, and change your password in a normal session. Nothing was changed.",
   password_session: "Your password can be changed only in a session that you started with a second factor. Sign in again with your second factor. Nothing was changed.",
   password_held: "Your password cannot be changed in this session, because this account was recovered with a recovery code and this session did not start with a second factor that was free of the hold. Sign in again, or confirm it is you again, with a second factor after the hold ends. Nothing was changed.",
@@ -92,7 +98,6 @@ export function mountFactorRoutes(app: FastifyInstance, deps: EnrolPageDeps, m: 
   const { accounts, cfg } = deps;
   const base = m.base;
   const recovery = m.session === "recovery";
-  const hash = deps.hash ?? hashPassword;
   const sessionOf = m.getSession;
   const toSignin = (req: FastifyRequest, reply: FastifyReply): FastifyReply => reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
   const toStepup = (reply: FastifyReply): FastifyReply => reply.code(303).header("location", `/stepup?return_to=${encodeURIComponent(base)}`).send();
@@ -102,7 +107,7 @@ export function mountFactorRoutes(app: FastifyInstance, deps: EnrolPageDeps, m: 
     if (why === "not_fresh") return toStepup(reply);
     if (why === "not_found") return notFoundPage(reply);
     if (why === "session_gone") return forbiddenPage(reply);
-    return factorsPage(reply, session, { status: why === "wrong_code" ? 401 : 400, message: refusalText(why, until) });
+    return factorsPage(reply, session, { status: why === "wrong_code" || why === "password_wrong" || why === "password_wait" ? 401 : 400, message: refusalText(why, until) });
   }
 
   /** The factors page, rendered from the record as it is now. It never shows a secret, a URI or a code. */
@@ -260,17 +265,18 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
     if (isBinding(session)) return forbiddenPage(reply);
     const factor = (req.params as { ref: string }).ref;
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(factor)) return notFoundPage(reply);
-    // A new password, when one came: at least 15 characters, within the length the sign-in takes, hashed before the transaction (the hash is slow).
-    const typed = oneValue(req.body, "new_password");
+    // The passwords, when they came: a request carrying only one of the two is refused later, before any hash, and counts nothing (REQ-SEC-076 item 3).
+    const typed = oneValue(req.body, "new_password") ?? "";
+    const current = oneValue(req.body, "current_password") ?? "";
+    const again = oneValue(req.body, "new_password_again") ?? "";
     // A recovery session sets no password (REQ-SEC-080 item 1): a request that carries one is refused before anything is hashed or read.
-    if (recovery && typed !== null && typed !== "") return refused(reply, session, "recovery_password");
-    let newPassword: { value: string; hash: string } | undefined;
-    if (typed !== null && typed !== "") {
-      // The length and the blocklist are decided inside the locked step, from the opened record (REQ-SEC-063, REQ-SEC-064); only the ceiling is checked here.
-      if (typed.length > MAX_PASSWORD_LENGTH) return factorsPage(reply, session, { status: 400, message: refusalText("password_short") });
-      newPassword = { value: typed, hash: await hash(typed) };
-    }
-    const out = await removeFactor(deps.enrol, session, { factor, ...(newPassword ? { newPassword } : {}) });
+    if (recovery && (typed !== "" || current !== "")) return refused(reply, session, "recovery_password");
+    if (typed.length > MAX_PASSWORD_LENGTH || current.length > MAX_PASSWORD_LENGTH) return factorsPage(reply, session, { status: 400, message: refusalText("password_short") });
+    // The second entry of the new password is compared here, before anything is read, hashed or counted.
+    if (typed !== "" && again !== typed) return refused(reply, session, "password_mismatch");
+    const out = deps.removal
+      ? await removeFactorChecked(deps.removal.password, session, { factor, current, next: typed, source: deps.removal.sourceOf(req) })
+      : await removeFactor(deps.enrol, session, { factor });
     if (out.kind === "unavailable") return unavailablePage(reply);
     if (out.kind === "refused") return refused(reply, session, out.why, out.until);
     return reply.code(303).header("location", `${base}?done=factor_removed`).send();
@@ -303,10 +309,14 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
         html`<h1>Remove ${what}?</h1>
 ${markerNote(markers)}${last ? html`<p class="warning" role="note"><strong>This is your last second factor.</strong> After you remove it you will sign in with your password only, and approving or administering will need a second factor again. This cannot be undone.</p>
 ` : html`<p>You will no longer be able to use it to sign in or to confirm it is you.</p>
-`}${needsPassword && recovery ? html`<p class="muted">Your last second factor stays while your password is shorter than 15 characters. Add a new one instead.</p>
+`}<p class="muted">Your other sessions end, and the AI apps connected to your account are disconnected: you will have to connect them again.</p>
+${needsPassword && !recovery ? html`<p class="muted">Wrong current passwords count: too many turn password sign-in off for your account until whoever runs your Witan server turns it back on.</p>
+` : ""}${needsPassword && recovery ? html`<p class="muted">Your last second factor stays while your password is shorter than 15 characters. Add a new one instead.</p>
 ` : html`<form method="post" action="${`${base}/${encodeURIComponent(factor)}/remove`}">
 <input type="hidden" name="csrf" value="${csrf}">
-${needsPassword ? html`<label>New password, at least 15 characters (needed because this is your last second factor) <input type="password" name="new_password" autocomplete="new-password" required></label>\n` : ""}<button type="submit" class="danger">Remove ${what}</button>
+${needsPassword ? html`<label>Current password <input type="password" name="current_password" autocomplete="current-password" required></label>
+<label>New password, at least 15 characters (needed because this is your last second factor) <input type="password" name="new_password" autocomplete="new-password" required></label>
+<label>New password again <input type="password" name="new_password_again" autocomplete="new-password" required></label>\n` : ""}<button type="submit" class="danger">Remove ${what}</button>
 </form>
 `}<p><a href="${base}">Cancel, keep it</a></p>`,
       ),

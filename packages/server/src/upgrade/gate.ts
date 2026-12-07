@@ -17,7 +17,7 @@ import type { Config } from "../config.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { createKeyringOwner } from "../keyring/store.js";
-import { planUpgrade, UPGRADE_LOCK, UpgradeRefusal } from "./plan.js";
+import { planUpgrade, plaintextColumnsPresent, UPGRADE_LOCK, UpgradeRefusal } from "./plan.js";
 import { precheckUpgrade } from "./precheck.js";
 import { openSetupAudit } from "../audit/setup.js";
 import { ownerAuditKeys } from "../crypto/key-service.js";
@@ -26,7 +26,7 @@ import { rewriteRightsMissing, rewriteStorage } from "./physical.js";
 import { runSealPhase, type SealResult } from "./seal.js";
 
 /** The marker of a keyring that has not run the migration that creates the marker table yet: absent. */
-async function markerPresent(ring: { marker(): Promise<boolean> }): Promise<boolean> {
+export async function markerPresent(ring: { marker(): Promise<boolean> }): Promise<boolean> {
   try {
     return await ring.marker();
   } catch (e) {
@@ -47,11 +47,12 @@ export interface PreCheckDeps {
 export async function checkBeforeMigrations(d: PreCheckDeps): Promise<void> {
   const owner = new pg.Pool({ connectionString: d.cfg.databaseUrl, max: 2 });
   try {
-    const plan = await planUpgrade(owner);
-    if (!plan.plaintext) return;
+    // Column metadata first: no name or hash is read before the marker is known to be absent (REQ-CRYPT-129 item 9).
+    if (!(await plaintextColumnsPresent(owner))) return;
     const ring = await createKeyringOwner(d.cfg);
     try {
       if (await markerPresent(ring)) return;
+      const plan = await planUpgrade(owner);
       // The rights the storage rewrite needs, before anything is written (Cass B2): a refusal names the missing right.
       const missing = await rewriteRightsMissing(owner);
       if (missing !== null) {
@@ -104,17 +105,23 @@ export async function directoryGate(d: GateDeps): Promise<GateResult> {
     if (!(await lock.query<{ ok: boolean }>("select pg_try_advisory_lock($1) as ok", [UPGRADE_LOCK])).rows[0]?.ok) {
       throw new UpgradeRefusal("upgrade_running", "witan: cannot start. Another start is upgrading the account directory right now. Wait for it to finish, then start again.");
     }
-    const plan = await planUpgrade(owner);
     const report = makeIntegrityReporter({ pool: owner, ring, clock: d.clock });
     if (await markerPresent(ring)) {
       // REQ-CRYPT-129 item 9: with the marker the sealed directory is authoritative; a plaintext column found again (restored, or put back with storage
       // access) is ignored, one content-free alert is raised and the server serves.
-      if (plan.plaintext) await report("bad_person_record", "directory-plaintext").catch(() => undefined);
+      if (await plaintextColumnsPresent(owner)) await report("bad_person_record", "directory-plaintext").catch(() => undefined);
       return { kind: "serve" };
     }
-    if (!d.keys.serving()) return { kind: "serve" };
+    const plan = await planUpgrade(owner);
+    if (!d.keys.serving()) {
+      // Never serve with plaintext columns and no marker (REQ-CRYPT-129 item 1): keys that are not ready cannot seal them.
+      if (plan.plaintext) throw new UpgradeRefusal("keys_not_ready", "witan: cannot start. The account directory still holds plain text names or hashes and the keys are not ready, so the server will not serve. Make the keys available (the key file), then start again. Nothing was changed.");
+      return { kind: "serve" };
+    }
     let sealed: SealResult | undefined;
     if (plan.plaintext) {
+      // A long upgrade must not look like a hang: one line at the start and one at the end, with counts and no names (REQ-CRYPT-129).
+      d.log(`witan: upgrading the account directory (${String(plan.accounts.length)} accounts); this can take a few minutes, the server starts when it is done`);
       const store = new AccountRecordStore({ pool: owner, keys: d.keys, ring, clock: d.clock, report, log: d.log });
       sealed = await runSealPhase({ owner, ring, keys: d.keys, store, clock: d.clock, log: d.log, report, ...(d.afterAccount ? { afterAccount: d.afterAccount } : {}) });
       if (d.sealOnly) return { kind: "serve", sealed };
@@ -134,6 +141,7 @@ export async function directoryGate(d: GateDeps): Promise<GateResult> {
     await rewriteStorage({ owner, ...(d.rewriteRun ? { run: d.rewriteRun } : {}) });
     d.onStep?.("marker");
     await ring.writeMarker();
+    if (sealed) d.log("witan: the account directory upgrade is finished");
     return { kind: "serve", ...(sealed ? { sealed } : {}) };
   } finally {
     await lock.query("select pg_advisory_unlock($1)", [UPGRADE_LOCK]).catch(() => undefined);

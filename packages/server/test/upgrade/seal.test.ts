@@ -124,6 +124,9 @@ describe("the upgrade of an earlier release's directory: gate and seal phase", (
     const message = (err as Error).message;
     for (const n of names) expect(message.toLowerCase()).not.toContain(n.toLowerCase());
     for (const n of names) expect(message).toContain(l.handles.get(n) as string);
+    // One way out, with the owner's statement keyed by handle, and the start again (item 21).
+    expect(message).toContain("UPDATE users SET username = '<new name>' WHERE person_id = (SELECT id FROM persons WHERE person_handle = '<handle>')");
+    expect(message).toContain("start this release again");
     expect(await l.dump()).toBe(before);
     expect((await l.owner.query("select to_regclass('public.directory_upgrade') as t")).rows[0].t).toBeNull(); // no 2c migration ran
   });
@@ -150,6 +153,22 @@ describe("the upgrade of an earlier release's directory: gate and seal phase", (
       await l.owner.query("update account_records set sealed = $2 where person_handle = $1", [target, row]);
       if (damage === "key") break;
     }
+  });
+
+  it("a resumed upgrade refuses an account whose sealed row was removed after its floor was raised, and seals nothing for it (Sol S1)", async () => {
+    l = await startLegacy2b({ accounts: base });
+    const keys = await prepare(l);
+    await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys, sealOnly: true });
+    const h = l.handles.get("norecord") as string;
+    expect((await l.owner.query("select generation from account_records where person_handle = $1", [h])).rows[0].generation).toBe("1");
+    // An item-store writer removes the sealed row and puts another hash in its place; the run stopped before the cutover.
+    await l.owner.query("delete from account_records where person_handle = $1", [h]);
+    await l.owner.query("update users set password_hash = 'h:replaced' where person_id = (select id from persons where person_handle = $1)", [h]);
+    const err = await directoryGate({ cfg: l.cfg, clock: l.clock, log, keys, sealOnly: true }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UpgradeRefusal);
+    expect((err as Error).message).toContain(h);
+    expect((err as Error).message).toContain("restore");
+    expect((await l.owner.query("select count(*)::int as n from account_records where person_handle = $1", [h])).rows[0].n, "no record was made").toBe(0);
   });
 
   it("starts an empty record for an account with no row, and refuses while the key file is missing, writing nothing (TC-CRYPT-035 f)", async () => {

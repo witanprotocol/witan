@@ -54,9 +54,10 @@ describe("changing your own password (REQ-SEC-081)", () => {
     const b = w.browser(address);
     expect((await b.signin(a.name, a.password, { code: w.code(a.secret) })).statusCode).toBe(303);
     expect((await b.req("GET", PAGE)).statusCode).toBe(200);
+    await b.req("GET", "/account/factors"); // a page with a form, for the anti-forgery token when the password page shows a state instead of its form
     return b;
   }
-  const change = (b: Browser, current: string, next: string, extra: Record<string, string> = {}) => b.req("POST", PAGE, { current_password: current, new_password: next, ...extra });
+  const change = (b: Browser, current: string, next: string, extra: Record<string, string> = {}) => b.req("POST", PAGE, { current_password: current, new_password: next, new_password_again: next, ...extra });
 
   it("the change seals the new hash, flag and epoch, ends every other session, writes one record without a secret, tells the holder, and keeps this session (TC-AUTH-048 a)", async () => {
     const a = await account();
@@ -126,7 +127,8 @@ describe("changing your own password (REQ-SEC-081)", () => {
         const realNow = w.realVerified.length;
         const res = await change(b, a.password, NEW);
         expect(res.statusCode).toBe(400);
-        expect(res.body).toContain("An admin or the person who runs this server");
+        expect(res.body).toContain("witan reenable");
+        expect(res.body).not.toContain("An admin");
         expect(w.realVerified.length).toBe(realNow);
         expect((await rec(a.h)).passwordHash).toBe(`h:${a.password}`);
       } finally {
@@ -142,6 +144,99 @@ describe("changing your own password (REQ-SEC-081)", () => {
       const row = await w.guardRow(a.h);
       expect(Number(row?.["pw_failures"])).toBe(0);
       expect(row?.["pw_longest_wait"]).toBe(true);
+    });
+  });
+
+  describe("the page says what is wrong when it opens (final review items 13 to 19)", () => {
+    it("an account with no second factor sees Add a second factor first and no form", async () => {
+      const name = uniq("nf");
+      const h = await w.mkUser(name);
+      const s = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now() });
+      const b = w.browser();
+      b.jar.set("__Host-witan_session", s.cookie);
+      const res = await b.req("GET", PAGE);
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toContain("Add a second factor first");
+      expect(res.body).toContain('href="/account/factors"');
+      expect(res.body).not.toContain("<form");
+    });
+
+    it("a session whose factor was held shows an amber warning with the end time first, the way on, and no form", async () => {
+      const a = await account();
+      const hold = new Date(w.clock.now().getTime() + 3600_000);
+      await w.store.changeRecord(a.h, (r) => void (r.totp = { ...(r.totp as NonNullable<PersonRecord["totp"]>), passwordHoldEndsAt: hold.toISOString() }));
+      const b = await signedIn(a);
+      const res = await b.req("GET", PAGE);
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toMatch(/class="warning"[^>]*><strong>You can change your password after <time/);
+      expect(res.body).toContain("/stepup?return_to=");
+      expect(res.body).toContain("Confirm it is you");
+      expect(res.body).not.toContain('name="current_password"');
+      expect(res.body).not.toMatch(/REQ-|item \d/);
+    });
+
+    it("a session that signed in with the password alone is told to sign in again, with a sign-out button and no form", async () => {
+      const a = await account();
+      const s = await w.sessions.createPageSession(a.h, { secondFactorAt: w.clock.now() });
+      const b = w.browser();
+      b.jar.set("__Host-witan_session", s.cookie);
+      const res = await b.req("GET", PAGE);
+      expect(res.body).toContain('class="warning"');
+      expect(res.body).toContain("Sign in again with your second factor");
+      expect(res.body).toContain('action="/signout"');
+      expect(res.body).not.toContain('name="current_password"');
+    });
+
+    it("the form states the length rules, that connected AI apps are disconnected, that wrong passwords count, and asks for the new password twice", async () => {
+      const a = await account();
+      const b = await signedIn(a);
+      const res = await b.req("GET", PAGE);
+      expect(res.body).toContain("at least 8 characters, and at least 15 if you want to be able to remove your last second factor");
+      expect(res.body).toContain("disconnected");
+      expect(res.body).toContain("Wrong current passwords count");
+      expect(res.body).toContain('name="new_password_again"');
+    });
+
+    it("during a wait the page says to wait, not that the password is wrong, and is the same for a right and a wrong password (Quinn N1)", async () => {
+      await w.boot({ throttle: { ...BASE_THROTTLE, waitsSeconds: [30, 60], maxFailures: 5 } });
+      try {
+        const a = await account();
+        const b = await signedIn(a);
+        expect((await change(b, "wrong one", NEW)).statusCode).toBe(401);
+        const right = await change(b, a.password, NEW);
+        const wrong = await change(b, "another wrong one", NEW);
+        for (const res of [right, wrong]) {
+          expect(res.statusCode).toBe(401);
+          expect(res.body).toContain("You cannot try again yet");
+          expect(res.body).toContain('class="warning"');
+          expect(res.body).not.toContain("Check the current password");
+        }
+        const plain = (body: string): string => body.replace(/name="csrf" value="[^"]*"/g, "");
+        expect(plain(right.body), "the same page whether the password was right or wrong").toBe(plain(wrong.body));
+      } finally {
+        await w.boot({ throttle: NO_WAIT });
+      }
+    });
+
+    it("after a success only the banner and the way back are shown, and say that AI apps must be connected again", async () => {
+      const a = await account();
+      const b = await signedIn(a);
+      const done = await change(b, a.password, NEW);
+      expect(done.statusCode).toBe(303);
+      const res = await b.req("GET", String(done.headers["location"]));
+      expect(res.body).toContain("Your password was changed");
+      expect(res.body).toContain("connect them again");
+      expect(res.body).not.toContain("<form");
+    });
+
+    it("the step-up page says what it is for, and the line after it follows the page the person came from", async () => {
+      const a = await account();
+      const b = await signedIn(a);
+      const up = await b.req("GET", "/stepup?return_to=%2Faccount%2Fpassword");
+      expect(up.body).toContain("before you change your password");
+      expect(up.body).not.toContain("before you approve");
+      const back = await b.req("GET", "/account/password?stepped=1");
+      expect(back.body).toContain("You confirmed it is you. Now change your password.");
     });
   });
 
@@ -175,7 +270,7 @@ describe("changing your own password (REQ-SEC-081)", () => {
       const noSession = w.browser();
       await noSession.req("GET", "/signin");
       expect((await change(noSession, a.password, NEW)).statusCode).toBe(403);
-      const form = (extra: Record<string, string>) => new URLSearchParams({ ...extra, current_password: a.password, new_password: NEW }).toString();
+      const form = (extra: Record<string, string>) => new URLSearchParams({ ...extra, current_password: a.password, new_password: NEW, new_password_again: NEW }).toString();
       const post = (headers: Record<string, string>, payload: string) => w.app.inject({ method: "POST", url: PAGE, headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, payload });
       expect((await post({ cookie: b.cookieHeader() }, form({}))).statusCode).toBe(403);
       expect((await post({ cookie: b.cookieHeader() }, form({ csrf: "x".repeat(40) }))).statusCode).toBe(403);
@@ -274,12 +369,12 @@ describe("changing your own password (REQ-SEC-081)", () => {
       const b = w.browser();
       b.jar.set("__Host-witan_session", s.cookie);
       await b.req("GET", "/account/factors");
-      const refused = await b.req("POST", "/account/factors/totp/remove", { new_password: ORG });
+      const refused = await b.req("POST", "/account/factors/totp/remove", { current_password: "short pw", new_password: ORG, new_password_again: ORG });
       expect(refused.statusCode).toBe(400);
       expect(refused.body).toContain("too common");
       expect((await rec(a.h)).totp).not.toBeNull();
       expect((await rec(a.h)).passwordHash).toBe("h:short pw");
-      expect((await b.req("POST", "/account/factors/totp/remove", { new_password: NEW })).statusCode).toBe(303);
+      expect((await b.req("POST", "/account/factors/totp/remove", { current_password: "short pw", new_password: NEW, new_password_again: NEW })).statusCode).toBe(303);
       expect((await rec(a.h)).passwordHash).toBe(`h:${NEW}`);
     });
   });
