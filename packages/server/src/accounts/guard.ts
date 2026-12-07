@@ -529,6 +529,7 @@ export class Guard {
       return done !== null;
     } finally {
       await rollbackAndRelease(c, committed);
+      await deps.accounts.settleFloors(c);
     }
   }
 
@@ -622,6 +623,7 @@ export class Guard {
       return { kind: "wrong" };
     } finally {
       await rollbackAndRelease(c, committed);
+      await deps.accounts.settleFloors(c);
     }
   }
 
@@ -709,6 +711,7 @@ export class Guard {
       return outcome;
     } finally {
       await rollbackAndRelease(c, committed);
+      await a.accounts.settleFloors(c);
     }
   }
 }

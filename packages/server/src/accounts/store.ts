@@ -183,6 +183,26 @@ export class AccountRecordStore {
     }
   }
 
+  /** Raises the floors that opens on this transaction found behind their record (REQ-CRYPT-128 item 6). */
+  private readonly pendingFloors = new WeakMap<object, Map<string, number>>();
+
+  private deferFloor(tx: PoolClient, handle: PersonHandle, generation: number): void {
+    const m = this.pendingFloors.get(tx) ?? new Map<string, number>();
+    m.set(handle, Math.max(m.get(handle) ?? 0, generation));
+    this.pendingFloors.set(tx, m);
+  }
+
+  /**
+   * To be called by whoever opened records on its own transaction, after that transaction has ended (committed or rolled back) and before it answers: every
+   * record that opened above its floor gets its floor raised, best effort, never lowering. Does nothing when no open found a record behind its floor.
+   */
+  async settleFloors(tx: object): Promise<void> {
+    const m = this.pendingFloors.get(tx);
+    if (!m) return;
+    this.pendingFloors.delete(tx);
+    for (const [handle, generation] of m) await this.raiseFloorAfterCommit(handle as PersonHandle, generation);
+  }
+
   /** A row, the key and the floor, read in one window (the row held `for share`, or `for update` by the caller). `null` for no row. */
   private async readWindow(tx: PoolClient, handle: PersonHandle, lock: "share" | "update"): Promise<{ row: RecordRow; kf: KeyAndFloor } | null> {
     const row = await this.lockedRow(tx, handle, lock);
@@ -222,8 +242,13 @@ export class AccountRecordStore {
         await this.alert(handle, res.reason);
         return { kind: "unreadable" };
       }
-      // A record above its floor: a raise after a commit failed or has not run yet. The floor catches up before the answer, never lowering and never failing the open.
-      if (own && window.kf && res.record.generation > window.kf.floor) await this.raiseFloorAfterCommit(handle, res.record.generation);
+      // A record above its floor: a raise after a commit failed or has not run yet. The floor catches up before the answer, never lowering and never failing the open
+      // (REQ-CRYPT-128 item 6). On the caller's transaction the raise waits for the end of that transaction (no keyring write under a row lock): the caller then
+      // runs `settleFloors` before it answers.
+      if (window.kf && res.record.generation > window.kf.floor) {
+        if (own) await this.raiseFloorAfterCommit(handle, res.record.generation);
+        else this.deferFloor(opts.tx as PoolClient, handle, res.record.generation);
+      }
       return { kind: "ok", record: res.record };
     } catch (e) {
       if (e instanceof Away) return { kind: "unavailable" };
@@ -391,6 +416,7 @@ export class AccountRecordStore {
       return out;
     } finally {
       await rollbackAndRelease(tx, done);
+      await this.settleFloors(tx);
     }
   }
 
