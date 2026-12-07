@@ -313,6 +313,13 @@ export class AccountRecordStore {
       if (person.rows.length === 0) throw new Error("no such person");
       const row = await this.lockedRow(tx, handle, "update");
       let found: { kind: "none" } | { kind: "v1"; record: PersonRecordV1 } | { kind: "v2"; record: PersonRecord } = { kind: "none" };
+      if (!row && (await this.d.ring.floorOf(handle)) > 0) {
+        // No row, but a floor above 0: the record existed and was removed. That is a record that fails to open, never an account that had none (Sol S1).
+        await tx.query("rollback");
+        done = true;
+        await this.alert(handle, "bad_person_record");
+        return { kind: "unreadable" };
+      }
       if (row) {
         const kf = await this.keyAndFloor(handle, row.person_key_version);
         const v2 = this.openRow(handle, row, kf, parseRecord);

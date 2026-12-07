@@ -19,7 +19,7 @@ import { UpgradeRefusal, type UpgradePlan } from "./plan.js";
 
 export interface PrecheckDeps {
   owner: Pick<Pool, "query">;
-  ring: Pick<KeyringStore, "getPersonKey">;
+  ring: Pick<KeyringStore, "getPersonKey" | "floorOf">;
   keys: KeyService;
   /** The content-free integrity alert (an unreadable record). */
   report: (reason: "bad_person_record", keyId: string) => Promise<void>;
@@ -65,6 +65,16 @@ export async function openRecordPlain(d: Pick<PrecheckDeps, "owner" | "ring" | "
   }
 }
 
+/** The floor of a handle; a keyring that has not run the migration that creates the floors yet has none (0). */
+async function floorOrZero(ring: Pick<KeyringStore, "floorOf">, handle: string): Promise<number> {
+  try {
+    return await ring.floorOf(handle);
+  } catch (e) {
+    if ((e as { code?: string }).code === "42P01") return 0;
+    throw e;
+  }
+}
+
 /** Throws `UpgradeRefusal` on a collision, an unreadable record or an outage. Writes nothing but the integrity alert of an unreadable record. */
 export async function precheckUpgrade(d: PrecheckDeps, plan: UpgradePlan): Promise<void> {
   const clashes = collisions(plan.accounts);
@@ -81,7 +91,9 @@ export async function precheckUpgrade(d: PrecheckDeps, plan: UpgradePlan): Promi
     if (r === "unavailable") {
       throw new UpgradeRefusal("keys_unavailable", "witan: cannot start. The upgrade of the account directory cannot open the account records: the keys are not available (check the key file and the keyring). Nothing was changed.");
     }
-    if (r === "unreadable") unreadable.push(a.handle);
+    // A missing row of an account whose floor is above 0 had a record once (the seal phase raised it): a row removed since is a record that fails to open
+    // (Sol S1). Only an account that never had a floor keeps the earlier release's "no factor" meaning of a missing row.
+    if (r === "unreadable" || (r === "none" && (await floorOrZero(d.ring, a.handle)) > 0)) unreadable.push(a.handle);
   }
   if (unreadable.length > 0) {
     await d.report("bad_person_record", "person-record").catch(() => undefined);
