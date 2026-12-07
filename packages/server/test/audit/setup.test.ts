@@ -176,7 +176,11 @@ describe("first-run setup of the audit log (REQ-AUD-025)", () => {
       expect(floor.mac.equals((rows[1] as AuditRow).mac)).toBe(true);
       expect(floor.tag.equals(floorTag(keys.macKey, keys.orgId, 2, floor.mac))).toBe(true);
       expect(await r.owner.auditStartMarker()).toBeNull();
-      expect((await keyLogEvents(r)).filter((e) => e === "created")).toEqual(logBefore.filter((e) => e === "created"));
+      // No new org key, but the admin it creates has a person key, and that key has exactly one `created` entry (REQ-CRYPT-044).
+      const entries = await r.owner.allKeyLog();
+      const orgKeyEntries = (es: readonly { event: string; keyId?: string | undefined }[]) => es.filter((e) => e.event === "created" && !e.keyId?.startsWith("person-key_"));
+      expect(orgKeyEntries(entries)).toHaveLength(logBefore.filter((e) => e === "created").length);
+      expect(entries.filter((e) => e.event === "created" && e.keyId?.startsWith("person-key_")).map((e) => e.trigger)).toEqual(["account_create"]);
       expect((await cliVerify(r)).result).toBe("intact");
     });
 

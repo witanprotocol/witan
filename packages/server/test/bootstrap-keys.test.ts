@@ -97,11 +97,15 @@ describe("startup key state", () => {
     await setup();
     expect(await orgKeyCount()).toBe(1);
     const rows = await keyLog();
-    expect(rows.map((r) => r.event)).toEqual(["created", "unwrap", "unwrap"]); // setup unwraps once to derive the audit keys and once more for the first account (Task 3A)
+    // The org key's `created` entry, the two setup unwraps (once to derive the audit keys, once for the first account, Task 3A), then exactly one `created`
+    // for the first admin's person key (REQ-CRYPT-044, BP-33 item 10: the key and its entry commit together).
+    expect(rows.map((r) => r.event)).toEqual(["created", "unwrap", "unwrap", "created"]);
     expect(rows[0]?.kekId).toMatch(/^lk_/);
+    expect(rows[3]).toMatchObject({ keyId: "person-key_1", trigger: "account_create" });
+    expect(rows.filter((r) => r.keyId?.startsWith("person-key_"))).toHaveLength(1); // one admin, one person key, one entry
     const ks = await unlockKeys(db.cfg, clock, { log });
     expect(ks.serving()).toBe(true);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap", "unwrap"]);
+    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap", "created", "unwrap"]);
     noKeyBytes([JSON.stringify(await keyLog())]);
   });
 
@@ -119,7 +123,7 @@ describe("startup key state", () => {
     kf.replaceWithAnother();
     const msg = await refuses(/does not belong to this brain/);
     expect(msg).toContain(kf.path);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap"]);
+    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap", "created"]);
   });
 
   it("(c) a malformed key file refuses", async () => {
@@ -169,7 +173,7 @@ describe("startup key state", () => {
     const ks = await unlockKeys(db.cfg, clock, { log });
     expect(ks.setupPending()).toBe(true);
     expect(ks.serving()).toBe(false);
-    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap"]);
+    expect((await keyLog()).map((r) => r.event)).toEqual(["created", "unwrap", "unwrap", "created"]);
   });
 
   const ringSql = async (sql: string) => {
