@@ -58,16 +58,18 @@ async function filenodes(db: Db, relations: readonly string[]): Promise<Map<stri
 }
 
 /**
- * What can still see a row version that transaction `xid` removed, so that a rewrite would copy it into the new file (Rex X2): sessions of this database
- * (and walsenders, which carry a standby's feedback) whose snapshot or own transaction is at or before it, replication slots whose `xmin` or `catalog_xmin` is,
- * and prepared transactions of this database that are. Names only (a pid and its application name, a slot name, a prepared transaction's GID), never a query.
+ * What can still see a row version that transaction `xid` removed, so that a rewrite would copy it into the new file (Rex X2): sessions of this database, and
+ * processes without a database (walsenders among them, which carry a standby's feedback; their type is hidden from a role without `pg_read_all_stats`, but
+ * `datid` is not, Rex 1 a), whose snapshot or own transaction is at or before it, replication slots whose `xmin` or `catalog_xmin` is, and prepared
+ * transactions of this database that are. Names only (a pid and its application name, a slot name, a prepared transaction's GID), never a query. A wait aid
+ * and a diagnostic only: the proof is the rewrite's own count of kept rows (ruling #268).
  */
 export async function rewriteHolders(db: Db, xid: string): Promise<string[]> {
   const { rows } = await db.query<{ holder: string }>(
     `with c as (select age(xid($1::xid8)) as a)
      select format('the session with pid %s%s', s.pid, coalesce(format(' (%s)', nullif(s.application_name, '')), '')) as holder
        from pg_stat_activity s, c
-      where s.pid <> pg_backend_pid() and (s.datname = current_database() or s.backend_type = 'walsender')
+      where s.pid <> pg_backend_pid() and (s.datname = current_database() or s.datname is null)
         and (age(s.backend_xmin) >= c.a or age(s.backend_xid) >= c.a)
      union all
      select format('the replication slot %s', r.slot_name) from pg_replication_slots r, c where age(r.xmin) >= c.a or age(r.catalog_xmin) >= c.a
@@ -78,12 +80,20 @@ export async function rewriteHolders(db: Db, xid: string): Promise<string[]> {
   return rows.map((r) => r.holder);
 }
 
-/** The count VACUUM (FULL, VERBOSE) reports of row versions it had to keep. Its detail text is translated: on a server that does not report in English there is no match. */
+/**
+ * The count VACUUM (FULL, VERBOSE) reports of row versions it had to keep. Its detail text is translated, so the rewrite session asks for messages in C, and
+ * where there is no match the rewrite is unverified, never accepted (ruling #268).
+ */
 const KEPT = /^(\d+) dead row versions cannot be removed yet\./;
 
-async function vacuumFull(client: PoolClient, relation: string): Promise<number | null> {
-  const notes: { detail?: string | undefined }[] = [];
-  const on = (n: { detail?: string | undefined }): void => void notes.push(n);
+/** A notice of the rewrite session, as the test hook `notice` sees it. */
+export interface RewriteNotice {
+  detail?: string | undefined;
+}
+
+async function vacuumFull(client: PoolClient, relation: string, notice: (n: RewriteNotice) => RewriteNotice): Promise<number | null> {
+  const notes: RewriteNotice[] = [];
+  const on = (n: RewriteNotice): void => void notes.push(notice(n));
   client.on("notice", on);
   try {
     await client.query(`vacuum (full, verbose) ${relation}`);
@@ -98,6 +108,17 @@ async function vacuumFull(client: PoolClient, relation: string): Promise<number 
   return kept;
 }
 
+/** The sessions that hold a granted lock on `relation` (Sol T2). Names only, never a query. */
+async function lockHolders(db: Db, relation: string): Promise<string[]> {
+  const { rows } = await db.query<{ holder: string }>(
+    `select distinct format('the session with pid %s%s', l.pid, coalesce(format(' (%s)', nullif(a.application_name, '')), '')) as holder
+       from pg_locks l left join pg_stat_activity a using (pid)
+      where l.relation = to_regclass($1) and l.granted and l.pid <> pg_backend_pid()`,
+    [relation],
+  );
+  return rows.map((r) => r.holder);
+}
+
 export interface RewriteDeps {
   owner: Owner;
   /** The relations to rewrite, schema-qualified. Default: the directory upgrade's (`users`, `groups` and the statistics catalogs). */
@@ -110,6 +131,12 @@ export interface RewriteDeps {
   /** How long to wait for the holders of `clearedXid` to go, and how often to look. Default 60 s and 2 s; tests pass short ones. */
   waitMs?: number;
   pollMs?: number;
+  /** How long the rewrite waits for a lock on a relation before it refuses (`rewrite_locked`). Default 10 s; tests pass a short one. */
+  lockTimeoutMs?: number;
+  /** Test hook: sees (and may replace) each notice of the rewrite before its count is read. */
+  notice?: (n: RewriteNotice) => RewriteNotice;
+  /** Test hook: sees the rewrite session once its settings are made, before the first vacuum. */
+  session?: (client: Pick<PoolClient, "query">) => Promise<void>;
   /** Test hook: replaces the statement runner (a test that skips the rewrite). Absent in the release entry point. */
   run?: (sql: string) => Promise<void>;
 }
@@ -124,10 +151,12 @@ const held = (subject: string, holders: string[]): UpgradeRefusal =>
 /**
  * Rewrites the storage and proves it, or refuses (`UpgradeRefusal`, the server does not serve; ruling #264). Idempotent: run again after a stop, it rewrites again.
  * 1. Rights (`rewriteRightsMissing`). 2. Waits until nothing can still see a row version `clearedXid` removed. 3. `VACUUM (FULL, VERBOSE)` of each relation on
- * one connection. 4. Verifies, not trusts: every file node changed (a vacuum a role without the right skips only warns), and on the statistics catalogs no row
- * version was kept where the server reports that count in English (rows of `users` and `groups` are nulled in every copied version, so a kept one holds no
- * plain text). 5. Switches the WAL when the role may, so the checkpoint's redo point lies in a segment that holds neither the old rows nor the clear's page
- * images (Sol S2). 6. `CHECKPOINT`.
+ * one dedicated connection, with a lock timeout (a transaction that read a relation and stays open refuses `rewrite_locked`, Sol T2) and messages in C where
+ * the role may set them; the connection is closed afterwards, never returned to the pool. 4. Verifies, not trusts: every file node changed (a vacuum a role
+ * without the right skips only warns), and each statistics catalog reported, in English, a count of 0 kept row versions; a count above 0 refuses
+ * `rewrite_held`, no count refuses `rewrite_unverified` (ruling #268). Rows of `users` and `groups` are nulled in every copied version, so a kept one holds no
+ * plain text and their count is not asked. 5. Switches the WAL when the role may, so the checkpoint's redo point lies in a segment that holds neither the old
+ * rows nor the clear's page images (Sol S2). 6. `CHECKPOINT`.
  */
 export async function rewriteStorage(d: RewriteDeps): Promise<void> {
   const relations = d.relations ?? DIRECTORY_RELATIONS;
@@ -147,19 +176,41 @@ export async function rewriteStorage(d: RewriteDeps): Promise<void> {
   if (holders.length > 0) throw held(subject, holders);
   const existing = (await d.owner.query<{ r: string }>("select r from unnest($1::text[]) r where to_regclass(r) is not null", [relations])).rows.map((x) => x.r);
   const before = await filenodes(d.owner, existing);
-  const keptOnCatalogs: number[] = [];
+  const kept = new Map<string, number | null>();
+  const lockTimeoutMs = d.lockTimeoutMs ?? 10_000;
   const client = await d.owner.connect();
   try {
+    // A short lock wait: a queued ACCESS EXCLUSIVE request on a statistics catalog also stalls the planners of other sessions.
+    await client.query(`set lock_timeout = ${String(Math.max(1, Math.trunc(lockTimeoutMs)))}`);
+    try {
+      await client.query("set lc_messages = 'C'");
+    } catch (e) {
+      // A role that may not set it keeps the server's language; the count then proves the rewrite only where that is English.
+      if ((e as { code?: string }).code !== "42501") throw e;
+    }
+    await d.session?.(client);
     for (const rel of existing) {
       if (d.run) {
         await d.run(`vacuum (full, verbose) ${rel}`);
         continue;
       }
-      const kept = await vacuumFull(client, rel);
-      if (kept !== null && (STATISTICS_CATALOGS as readonly string[]).includes(rel)) keptOnCatalogs.push(kept);
+      let n: number | null;
+      try {
+        n = await vacuumFull(client, rel, d.notice ?? ((x) => x));
+      } catch (e) {
+        if ((e as { code?: string }).code !== "55P03") throw e;
+        const holders = await lockHolders(d.owner, rel);
+        throw new UpgradeRefusal(
+          "rewrite_locked",
+          `witan: cannot start. The storage rewrite that removes ${subject} waited ${String(Math.round(lockTimeoutMs / 1000))} s for a lock on ${rel}, which ${holders.length > 0 ? holders.join(", ") : "another session"} holds in an open transaction. ` +
+            "End that transaction, then start again. The server will not serve until the rewrite is done (docs/operators.md).",
+        );
+      }
+      if ((STATISTICS_CATALOGS as readonly string[]).includes(rel)) kept.set(rel, n);
     }
   } finally {
-    client.release();
+    // The session's settings were changed: it is closed, never handed to another user of the pool.
+    client.release(true);
   }
   const after = await filenodes(d.owner, existing);
   const same = [...before].filter(([name, fn]) => after.get(name) === fn).map(([name]) => name);
@@ -170,7 +221,16 @@ export async function rewriteStorage(d: RewriteDeps): Promise<void> {
     );
   }
   // A kept row version the holder query could not see (a standby's feedback that arrived during the rewrite): the next start rewrites again.
-  if (keptOnCatalogs.some((n) => n > 0)) throw held(subject, ["a transaction or standby the server could not name"]);
+  if ([...kept.values()].some((n) => n !== null && n > 0)) throw held(subject, ["a transaction or standby the server could not name"]);
+  const unread = [...kept].filter(([, n]) => n === null).map(([rel]) => rel);
+  if (unread.length > 0) {
+    const role = (await d.owner.query<{ r: string }>("select quote_ident(current_user) as r")).rows[0]!.r;
+    throw new UpgradeRefusal(
+      "rewrite_unverified",
+      `witan: cannot start. The server cannot verify that the storage rewrite removed ${subject} from ${unread.join(", ")}: PostgreSQL reports in another language, and the owner role may not switch its messages to English. ` +
+        `Grant it (GRANT SET ON PARAMETER lc_messages TO ${role}, PostgreSQL 15 and later), or set ALTER ROLE ${role} SET lc_messages = 'C', or run this start with a superuser; then start again. The server will not serve until the rewrite is proven (docs/operators.md).`,
+    );
+  }
   const run = d.run ?? (async (sql: string) => void (await d.owner.query(sql)));
   const mayswitch = (await d.owner.query<{ ok: boolean }>("select (select rolsuper from pg_roles where rolname = current_user) or has_function_privilege('pg_catalog.pg_switch_wal()', 'execute') as ok")).rows[0]?.ok;
   if (mayswitch) await run("select pg_switch_wal()");

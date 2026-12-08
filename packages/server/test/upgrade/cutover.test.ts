@@ -14,7 +14,7 @@ import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { createKeyringOwner } from "../../src/keyring/store.js";
 import { runCutover } from "../../src/upgrade/cutover.js";
 import { checkBeforeMigrations, directoryGate } from "../../src/upgrade/gate.js";
-import { rewriteRightsMissing } from "../../src/upgrade/physical.js";
+import { rewriteRightsMissing, rewriteStorage } from "../../src/upgrade/physical.js";
 import { UpgradeRefusal } from "../../src/upgrade/plan.js";
 import { startLegacy2b, type Legacy2b, type LegacyAccount } from "../helpers/legacy-2b.js";
 
@@ -186,6 +186,33 @@ describe("the cutover, the storage rewrite and the marker", () => {
       expect(await rewriteRightsMissing(limited)).toMatch(/pg_checkpoint/);
     } finally {
       await limited.end();
+    }
+  });
+
+  it("the directory rewrite refuses while a transaction can still see the dropped values, naming it, and once the lock wait times out on a table an open transaction read, naming the table and the session (Cass N2, Sol T2)", async () => {
+    l = await startLegacy2b({ accounts: few });
+    await prepare(l);
+    const holder = new pg.Client({ connectionString: l.cfg.databaseUrl, application_name: "bp41-2c-holder" });
+    await holder.connect();
+    try {
+      await holder.query("begin isolation level repeatable read");
+      await holder.query("select 1");
+      // The default path of the directory upgrade: the removal point is a transaction ID taken at the start of the rewrite.
+      const held = await rewriteStorage({ owner: l.owner, waitMs: 1_500, pollMs: 250 }).catch((e: unknown) => e);
+      expect(held).toBeInstanceOf(UpgradeRefusal);
+      expect((held as UpgradeRefusal).check).toBe("rewrite_held");
+      expect((held as Error).message).toContain("bp41-2c-holder");
+      await holder.query("commit");
+      await holder.query("begin");
+      await holder.query("select count(*) from users");
+      const locked = await rewriteStorage({ owner: l.owner, waitMs: 1_500, pollMs: 250, lockTimeoutMs: 500 }).catch((e: unknown) => e);
+      expect(locked).toBeInstanceOf(UpgradeRefusal);
+      expect((locked as UpgradeRefusal).check).toBe("rewrite_locked");
+      expect((locked as Error).message).toContain("public.users");
+      expect((locked as Error).message).toContain("bp41-2c-holder");
+      await holder.query("commit");
+    } finally {
+      await holder.end();
     }
   });
 
