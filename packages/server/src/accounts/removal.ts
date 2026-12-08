@@ -15,7 +15,8 @@
 // A removal that does not need a new password (another factor stays, or the password is already 15 code points) takes no password: a request for it that
 // carries a non-empty value in any password field (the current password, the new one or its repeat) is refused (`password_unexpected`) and changes nothing, after the record read that decides it and before any
 // password is checked, hashed or counted, so its answer is the same whether the current password is right or wrong (REQ-SEC-076 item 3; BP-44, decision 260
-// (1)). An empty field is an absent one. A removal in a recovery session stays as it was.
+// (1)). An empty field is an absent one. A field the route found present but not as one string (sent twice, or a JSON number, list or object: `malformed`)
+// carries a value, in every session kind (decision 263); on a removal that needs a new password it is refused as missing, since it cannot be checked.
 import { isBinding, type PageSession } from "../auth/sessions.js";
 import { newPasswordAcceptable } from "./blocklist.js";
 import { Refused, removeFactor, type Outcome } from "./enrol.js";
@@ -33,14 +34,15 @@ function isLastFactor(record: { totp: { ref?: string | undefined } | null; passk
 export async function removeFactorChecked(
   d: PasswordDeps,
   session: PageSession,
-  input: { factor: string; current?: string; next?: string; again?: string; source: string },
+  input: { factor: string; current?: string; next?: string; again?: string; malformed?: boolean; source: string },
 ): Promise<Outcome<{ removed: "totp" | "passkey"; passwordChanged: boolean }>> {
   const hasCurrent = input.current !== undefined && input.current !== "";
   const hasNext = input.next !== undefined && input.next !== "";
   // The repeat of the new password is a password field too (REQ-SEC-076 item 3): a removal that needs none refuses it as it refuses the other two.
   const hasAgain = input.again !== undefined && input.again !== "";
+  const carries = hasCurrent || hasNext || hasAgain || input.malformed === true;
   // A recovery session sets no password and checks none (REQ-SEC-080 item 1): a request that carries one is refused before anything else.
-  if (session.kind === "recovery" && (hasCurrent || hasNext)) return { kind: "refused", why: "recovery_password" };
+  if (session.kind === "recovery" && carries) return { kind: "refused", why: "recovery_password" };
   const opened = await d.enrol.store.openRecord(session.handle);
   if (opened.kind !== "ok") return { kind: "unavailable" };
   const before = opened.record;
@@ -48,11 +50,11 @@ export async function removeFactorChecked(
   if (session.kind === "recovery") return removeFactor(d.enrol, session, { factor: input.factor });
   // A removal that needs no new password refuses any password sent with it, before any check, hash or count; without one it goes ahead.
   if (!isLastFactor(before, input.factor) || before.passwordLong) {
-    if (hasCurrent || hasNext || hasAgain) return { kind: "refused", why: "password_unexpected" };
+    if (carries) return { kind: "refused", why: "password_unexpected" };
     return removeFactor(d.enrol, session, { factor: input.factor });
   }
   // From here the removal sets a new password. One of the two alone is refused before any check or hash, and counts nothing.
-  if (!hasCurrent || !hasNext) return { kind: "refused", why: "password_needed" };
+  if (!hasCurrent || !hasNext || input.malformed === true) return { kind: "refused", why: "password_needed" };
   const current = input.current as string;
   const next = input.next as string;
   const orgName = (await d.enrol.orgName?.()) ?? null;

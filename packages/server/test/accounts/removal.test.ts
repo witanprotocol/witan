@@ -188,6 +188,19 @@ describe("a removal that sets a new password is a counted password change", () =
         expect(res.body).toContain("takes no password");
         answers.push(res.body.replace(/name="csrf" value="[^"]+"/g, ""));
       }
+      // F1 (decision 263): a password field sent more than once, or with a value that is not one string, carries a value too.
+      for (const body of [
+        { pairs: [["current_password", "not the password"], ["current_password", "still not it"]] as [string, string][] },
+        { pairs: [["new_password_again", NEW], ["new_password_again", NEW]] as [string, string][] },
+        { json: { current_password: 1 } },
+        { json: { new_password: [NEW] } },
+        { json: { new_password_again: { a: 1 } } },
+      ]) {
+        const res = await b.send(REMOVE, body);
+        expect(res.statusCode, JSON.stringify(body)).toBe(400);
+        expect(res.body).toContain("takes no password");
+        answers.push(res.body.replace(/name="csrf" value="[^"]+"/g, ""));
+      }
       expect(new Set(answers).size, "one answer, whatever the current password").toBe(1);
       await untouched(a);
       expect(w.realVerified.length).toBe(real);

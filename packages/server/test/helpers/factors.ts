@@ -62,6 +62,21 @@ export class Browser {
     });
     return this.absorb(res);
   }
+  /**
+   * A POST whose body a browser form would not make (BP-44 F1): a form with a field sent more than once (`pairs`), or a JSON body with values of any type.
+   * The anti-CSRF token from the last page goes in the body, as `csrfOk` reads it there.
+   */
+  async send(url: string, body: { pairs: [string, string][] } | { json: Record<string, unknown> }): Promise<LightMyRequestResponse> {
+    const form = "pairs" in body;
+    const res = await this.getApp().inject({
+      method: "POST",
+      url,
+      remoteAddress: this.remoteAddress,
+      headers: { cookie: this.cookieHeader(), "content-type": form ? "application/x-www-form-urlencoded" : "application/json" },
+      payload: form ? new URLSearchParams([["csrf", this.csrf], ...body.pairs]).toString() : JSON.stringify({ csrf: this.csrf, ...body.json }),
+    });
+    return this.absorb(res);
+  }
   private absorb(res: LightMyRequestResponse): LightMyRequestResponse {
     for (const c of res.cookies) {
       this.seenCookies.push(c.name);

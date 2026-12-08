@@ -325,6 +325,26 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
     });
   });
 
+  // BP-44 F1 (decision 263): a recovery session sets no password (REQ-SEC-080 item 1), so a password field sent more than once, or not as one string,
+  // is refused like a non-empty one, and the removal it came with changes nothing; the same removal without one goes through.
+  it("a removal in a recovery session that carries a repeated or non-string password field is refused and changes nothing", async () => {
+    const a = await account();
+    const { b } = await recovered(a);
+    for (const body of [
+      { pairs: [["new_password_again", "a long new passphrase"], ["new_password_again", "a long new passphrase"]] as [string, string][] },
+      { pairs: [["current_password", "x"], ["current_password", "y"]] as [string, string][] },
+      { json: { new_password: ["a long new passphrase"] } },
+      { json: { current_password: 7 } },
+    ]) {
+      const res = await b.send("/recover/totp/remove", body);
+      expect(res.statusCode, JSON.stringify(body)).toBe(400);
+      expect(res.body).toContain("A recovery page cannot change your password");
+      expect((await rec(a.h))?.totp, JSON.stringify(body)).not.toBeNull();
+    }
+    expect((await b.req("POST", "/recover/totp/remove", {})).statusCode).toBe(303);
+    expect((await rec(a.h))?.totp).toBeNull();
+  });
+
   describe("the hold on a factor bound after a recovery (REQ-SEC-077 item 4, option C)", () => {
     /** Recovers, removes the old TOTP and binds a new one in the recovery session; returns its secret. */
     async function rebind(a: Account): Promise<Buffer> {

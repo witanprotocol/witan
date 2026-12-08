@@ -45,6 +45,9 @@ const FACTORS = "/account/factors";
 const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
 
 /** The text of a refusal, the same wording whatever was behind it. */
+/** The password fields of a removal request (REQ-SEC-076 item 3): any of them present carries a password. */
+const PASSWORD_FIELDS = ["current_password", "new_password", "new_password_again"] as const;
+
 const REFUSALS: Partial<Record<Why, string>> = {
   first_window: "Your password sign-in is too old to add your first second factor. Sign in again, then add it within 10 minutes.",
   no_pending: "There is no enrolment waiting, or it expired. Start again.",
@@ -270,13 +273,16 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
     const typed = oneValue(req.body, "new_password") ?? "";
     const current = oneValue(req.body, "current_password") ?? "";
     const again = oneValue(req.body, "new_password_again") ?? "";
+    // A password field present but not as one string (sent twice, or a JSON number, list or object) carries a value: it is never read as absent (decision 263).
+    const body = req.body as Record<string, unknown> | null | undefined;
+    const malformed = PASSWORD_FIELDS.some((n) => body?.[n] !== undefined && typeof body[n] !== "string");
     // A recovery session sets no password (REQ-SEC-080 item 1): a request that carries one is refused before anything is hashed or read.
-    if (recovery && (typed !== "" || current !== "" || again !== "")) return refused(reply, session, "recovery_password");
+    if (recovery && (typed !== "" || current !== "" || again !== "" || malformed)) return refused(reply, session, "recovery_password");
     if (typed.length > MAX_PASSWORD_LENGTH || current.length > MAX_PASSWORD_LENGTH) return factorsPage(reply, session, { status: 400, message: refusalText("password_short") });
     // The second entry of the new password is compared here, before anything is read, hashed or counted.
     if (typed !== "" && again !== typed) return refused(reply, session, "password_mismatch");
     const out = deps.removal
-      ? await removeFactorChecked(deps.removal.password, session, { factor, current, next: typed, again, source: deps.removal.sourceOf(req) })
+      ? await removeFactorChecked(deps.removal.password, session, { factor, current, next: typed, again, malformed, source: deps.removal.sourceOf(req) })
       : await removeFactor(deps.enrol, session, { factor });
     if (out.kind === "unavailable") return unavailablePage(reply);
     if (out.kind === "refused") return refused(reply, session, out.why, out.until);
