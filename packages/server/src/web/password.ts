@@ -131,7 +131,7 @@ ${opts.stepped ? html`<p class="success" role="status">You confirmed it is you. 
     return formPage(reply, { stepped: q["stepped"] === "1" });
   });
 
-  humanRoute(app, { method: "POST", path: PASSWORD_PATH, session: "page" }, async (req, reply) => {
+  humanRoute(app, { method: "POST", path: PASSWORD_PATH, session: "page", formOnly: true }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
     const session = await sessionOf(req);
     // No session, a binding session and a recovery cookie (which this route does not read) all get the same refusal; a field naming another account is never read.

@@ -123,11 +123,14 @@ export function account2cCases(w: World): void {
     return { removal, out: await b.submitForm(removal, form, overrides) };
   };
   /**
-   * The removal of the last TOTP factor with the fields chosen (REQ-SEC-076 item 3): `current` and `next` are sent as given (null: the field is left out), `again` defaults to `next`.
-   * The form's anti-CSRF token is kept. Returns the page it was sent from and the answer, or undefined where the page offers no removal.
+   * The removal of a factor (the TOTP factor unless `kind` says otherwise) with the fields chosen (REQ-SEC-076 item 3): `current` and `next` are sent as given (null: the field
+   * is left out), `again` defaults to `next`. The form's anti-CSRF token is kept. Returns the page it was sent from and the answer, or undefined where the page offers no removal.
    */
-  const removeLast = async (b: Browser, o: { current?: string | null; next?: string | null; again?: string | null; page?: Pg; from?: string }): Promise<{ page: Pg; out: Pg } | undefined> => {
-    const page = o.page ?? (await acc.removalPage(b, await b.get("/account/factors"), "totp"));
+  const removeLast = async (
+    b: Browser,
+    o: { current?: string | null; next?: string | null; again?: string | null; extra?: [string, string][]; page?: Pg; from?: string; kind?: "passkey" | "totp" },
+  ): Promise<{ page: Pg; out: Pg } | undefined> => {
+    const page = o.page ?? (await acc.removalPage(b, await b.get("/account/factors"), o.kind ?? "totp"));
     const form = page?.forms().find((f) => /remove/.test(f.action));
     if (!page || !form) return undefined;
     const fields: [string, string][] = form.fields.filter(([n]) => CONTRACT.csrfFieldPattern.test(n));
@@ -136,6 +139,8 @@ export function account2cCases(w: World): void {
       fields.push(["new_password", o.next]);
       fields.push(["new_password_again", o.again ?? o.next]);
     }
+    // Fields sent as given, after the others: a repeat of the new password alone, or a field sent twice (TC-AUTH-048 (o3) groups 6 and 7).
+    fields.push(...(o.extra ?? []));
     return { page, out: await b.postForm(new URL(form.action || page.url.pathname, page.url).pathname, fields, o.from === undefined ? {} : { headers: via(o.from) }) };
   };
   const recordsOf = async (m: number, handle: string, ...actions: string[]): Promise<AuditRec[]> =>
@@ -533,7 +538,8 @@ export function account2cCases(w: World): void {
     it("TC-AUTH-048 (j2) removal, then a shorter password: the change to P9 is refused with the length reason and P1 is accepted", { timeout: 900_000 }, async () => {
       const { user, handle, p0 } = await erin("e48k");
       const b = await session(user, p0);
-      expect(await removeFactor(b, "totp", LONG_PASSWORD("rm"), p0), "the factors page offers the removal").toBeDefined();
+      // Her password has 15 code points or more, so the removal needs no new password and carries no password field (fixture rule of TC-AUTH-048, BP-44).
+      expect(await removeFactor(b, "totp"), "the factors page offers the removal").toBeDefined();
       const m = await mark();
       const short = await change(b, p0, "ninechars");
       expect(await changeRecords(m, handle), "refused with the length reason: nothing changed").toHaveLength(0);
@@ -981,7 +987,7 @@ export function account2cCases(w: World): void {
           const byChange = pw.filter((r) => r.attrs["cause"] === "holder").length;
           const byRemoval = pw.filter((r) => r.attrs["cause"] === "last_factor_removed").length;
           expect(byChange + removed, `${label} repetition ${rep}: at most one of the change and the removal takes effect`).toBeLessThanOrEqual(1);
-          expect(byRemoval, `${label} repetition ${rep}: a removal that took effect has its record, and only then`).toBe(removed);
+          expect(byRemoval, `${label} repetition ${rep}: a removal that took effect has its record, and only then: never a factor.remove without an account.password_change with cause last_factor_removed (the locked step decides again)`).toBe(removed);
           if (byChange > 0) expect(await signsIn(e.user, p2), `${label} repetition ${rep}: the factor stays bound and P2 with a code signs her in`).toBe(true);
           else if (removed > 0) expect(await signsIn(e.user, e.p1, { factor: "none" }), `${label} repetition ${rep}: P1 alone signs her in`).toBe(true);
           else expect(await signsIn(e.user, e.p10), `${label} repetition ${rep}: neither took effect, P10 and a code sign her in`).toBe(true);
@@ -995,6 +1001,110 @@ export function account2cCases(w: World): void {
       });
     it("TC-AUTH-048 (o2) removal and change in parallel from one fresh session: at most one takes effect", { timeout: 3_600_000 }, async () => removalAndChange("(o2) one session", false)());
     it("TC-AUTH-048 (o2) removal and change in parallel from two fresh sessions: at most one takes effect", { timeout: 3_600_000 }, async () => removalAndChange("(o2) two sessions", true)());
+
+    // ---- TC-AUTH-048 (o3): a password on a removal that needs none (REQ-SEC-076 item 3, BP-44) ---------------------------------------------------------------------------------
+    /**
+     * Sends each group N times from the session `b` and returns the last answer of each group. Every send must be refused; after each group, a sign-in with `password` and a
+     * correct code, sent at once from another source and without a device token, must issue a page session, so no group counts anything.
+     */
+    const refusedGroups = async (
+      b: Browser,
+      kind: "passkey" | "totp",
+      user: string,
+      password: string,
+      groups: ReadonlyArray<readonly [string, { current?: string | null; next?: string | null; extra?: [string, string][] }]>,
+      label: string,
+    ): Promise<Pg[]> => {
+      const answers: Pg[] = [];
+      for (const [what, o] of groups) {
+        // The server accepts each TOTP step once, so each probe needs a step not used yet. The clock moves to one (at most a step) BEFORE the group is sent,
+        // and the probe follows the group with no clock move in between, so a wait the group might have caused is still running when the probe is sent.
+        const code = await acc.code(user, { k: 1 });
+        let last: Pg | undefined;
+        for (let i = 0; i < lim.N; i++) {
+          const sent = await removeLast(b, { ...o, kind });
+          expect(sent, `${label}: the removal page is offered for ${what}`).toBeDefined();
+          last = (sent as NonNullable<typeof sent>).out;
+          expect(last.status, `${label} ${what}: refused (${last.status} ${last.url.pathname}: ${last.text.replace(/\s+/g, " ").slice(0, 200)})`).toBeGreaterThanOrEqual(400);
+        }
+        answers.push(last as Pg);
+        const probe = acc.newBrowser();
+        const signin = await probe.get("/signin");
+        await probe.submit(signin, { field: "password" }, { username: user, password }, [[CONTRACT.codeField, code]], { headers: via(nextSource()) });
+        expect(await acc.signedIn(probe), `${label} after ${what}: it counted nothing: the password and a code, sent at once from another source, sign her in`).toBe(true);
+      }
+      return answers;
+    };
+    it("TC-AUTH-048 (o3) a password on a removal that needs none: refused right or wrong, counting nothing; the removal without one is accepted", { timeout: 2_400_000 }, async () => {
+      const e = await erin("e48o3", { short: true, passkey: true });
+      const p10 = e.p0;
+      const p1 = LONG_PASSWORD("p1");
+      const wrong = `wrong-${uniq("o3")}`;
+      const m = await mark();
+      const b = await session(e.user, p10);
+      const [wrongPair, rightPair, wrongAlone, rightAlone] = (await refusedGroups(
+        b,
+        "passkey",
+        e.user,
+        p10,
+        [
+          ["(1) a wrong current password and P1", { current: wrong, next: p1 }],
+          ["(2) P10 and P1", { current: p10, next: p1 }],
+          ["(3) a wrong current password alone", { current: wrong, next: null }],
+          ["(4) P10 alone", { current: p10, next: null }],
+          ["(5) P1 alone", { current: null, next: p1 }],
+          ["(6) P1 in the repeat of the new password alone", { current: null, next: null, extra: [["new_password_again", p1]] }],
+          ["(7) the current password field sent twice, P10 both times", { current: null, next: null, extra: [["current_password", p10], ["current_password", p10]] }],
+        ],
+        "(o3)",
+      )) as [Pg, Pg, Pg, Pg, Pg, Pg, Pg];
+      expect(shape(wrongPair, [e.user]), "(o3) the responses to (1) and (2) are the same").toBe(shape(rightPair, [e.user]));
+      expect(shape(wrongAlone, [e.user]), "(o3) the responses to (3) and (4) are the same").toBe(shape(rightAlone, [e.user]));
+      expect(await recordsOf(m, e.handle, "factor.remove", "account.password_change"), "(o3) no factor.remove and no account.password_change record").toHaveLength(0);
+      expect(await acc.removalPage(b, await b.get("/account/factors"), "passkey"), "(o3) the passkey stays bound").toBeDefined();
+      // Then, fresh, the removal of her passkey with no password field.
+      const fresh = await session(e.user, p10);
+      const accepted = await removeLast(fresh, { kind: "passkey" });
+      expect(accepted?.out.status ?? 500, "(o3) the removal with no password field is accepted").toBeLessThan(400);
+      expect((await recordsOf(m, e.handle, "factor.remove")).length, "(o3) one factor.remove record").toBe(1);
+      expect(await recordsOf(m, e.handle, "account.password_change"), "(o3) and no account.password_change record").toHaveLength(0);
+      expect(await signsIn(e.user, p10), "(o3) P10 and a later code still sign her in").toBe(true);
+    });
+    it("TC-AUTH-048 (o3) further run: the last factor of a password of 15 code points, with a password sent, is refused right or wrong; without one it is removed", { timeout: 2_400_000 }, async () => {
+      // erin's password set through the seam is P1 (at least 15 code points) and her TOTP factor is her only factor; NP is a new password of 15 code points or more.
+      const e = await erin("e48o3b");
+      const p1 = e.p0;
+      const np = LONG_PASSWORD("np");
+      const wrong = `wrong-${uniq("o3b")}`;
+      const m = await mark();
+      const b = await session(e.user, p1);
+      const [wrongPair, rightPair, wrongAlone, rightAlone] = (await refusedGroups(
+        b,
+        "totp",
+        e.user,
+        p1,
+        [
+          ["(1) a wrong current password and NP", { current: wrong, next: np }],
+          ["(2) P1 and NP", { current: p1, next: np }],
+          ["(3) a wrong current password alone", { current: wrong, next: null }],
+          ["(4) P1 alone", { current: p1, next: null }],
+          ["(5) NP alone", { current: null, next: np }],
+          ["(6) NP in the repeat of the new password alone", { current: null, next: null, extra: [["new_password_again", np]] }],
+          ["(7) the current password field sent twice, P1 both times", { current: null, next: null, extra: [["current_password", p1], ["current_password", p1]] }],
+        ],
+        "(o3) further run",
+      )) as [Pg, Pg, Pg, Pg, Pg, Pg, Pg];
+      expect(shape(wrongPair, [e.user]), "(o3) further run: the responses to (1) and (2) are the same").toBe(shape(rightPair, [e.user]));
+      expect(shape(wrongAlone, [e.user]), "(o3) further run: the responses to (3) and (4) are the same").toBe(shape(rightAlone, [e.user]));
+      expect(await recordsOf(m, e.handle, "factor.remove", "account.password_change"), "(o3) further run: no factor.remove and no account.password_change record").toHaveLength(0);
+      const fresh = await session(e.user, p1);
+      const accepted = await removeLast(fresh, {});
+      expect(accepted?.out.status ?? 500, "(o3) further run: the removal with no password field is accepted").toBeLessThan(400);
+      expect((await recordsOf(m, e.handle, "factor.remove")).length, "(o3) further run: one factor.remove record").toBe(1);
+      expect(await recordsOf(m, e.handle, "account.password_change"), "(o3) further run: and no account.password_change record").toHaveLength(0);
+      expect(await signsIn(e.user, p1, { factor: "none" }), "(o3) further run: P1 alone signs her in").toBe(true);
+      expect(await signsIn(e.user, np, { factor: "none" }), "(o3) further run: NP does not").toBe(false);
+    });
 
     it("TC-AUTH-048 (confirm field) a new password typed twice differently is refused and nothing is counted or changed, on /account/password and on the removal of the last factor", { timeout: 900_000 }, async () => {
       const e = await erinO("e48c");

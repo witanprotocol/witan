@@ -62,6 +62,22 @@ export class Browser {
     });
     return this.absorb(res);
   }
+  /**
+   * A POST whose body a browser form would not make (BP-44 F1): a form with a field sent more than once (`pairs`), or a JSON body with values of any type.
+   * The anti-CSRF token from the last page goes in the body, as `csrfOk` reads it there. `raw` is JSON text as sent (BP-44 G1: a member named twice), made
+   * from the token.
+   */
+  async send(url: string, body: { pairs: [string, string][] } | { json: Record<string, unknown> } | { raw: (csrf: string) => string }): Promise<LightMyRequestResponse> {
+    const form = "pairs" in body;
+    const res = await this.getApp().inject({
+      method: "POST",
+      url,
+      remoteAddress: this.remoteAddress,
+      headers: { cookie: this.cookieHeader(), "content-type": form ? "application/x-www-form-urlencoded" : "application/json" },
+      payload: form ? new URLSearchParams([["csrf", this.csrf], ...body.pairs]).toString() : "raw" in body ? body.raw(this.csrf) : JSON.stringify({ csrf: this.csrf, ...body.json }),
+    });
+    return this.absorb(res);
+  }
   private absorb(res: LightMyRequestResponse): LightMyRequestResponse {
     for (const c of res.cookies) {
       this.seenCookies.push(c.name);
@@ -172,6 +188,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       };
       const directory = withErasureBlock(unwrapped, k.db.app);
       w.guard = new Guard({ pool: over.guardPool ?? k.db.app, clock, keys: k.keys, throttle, audit: audit.audit, ...(over.step ? { step: over.step } : {}) });
+      await w.guard.recountUnknown(); // as the server does before it serves (decision 265: until then the count is unknown)
       w.sessions = createSessions(k.db.app, clock);
       w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
       await w.app.ready();

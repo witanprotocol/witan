@@ -27,7 +27,19 @@ export interface ThrottleConfig {
 export const MIN_LONGEST_WAIT_SECONDS = 3600;
 export const DEFAULT_WAITS_SECONDS: readonly number[] = [30, 60, 120, 240, 480, 960, 1920, 3600];
 export const MAX_FAILURES_LIMIT = 100;
+/**
+ * The cap on rows of unknown names (REQ-CRYPT-111 item 3). It is soft (decision 262): it bounds the table's growth, it is not a strict limit. Every
+ * reservation checks it against a count the guard keeps in memory, with no statement and no lock (so a new unknown name waits on nothing a known name does
+ * not); the guard adds its own new rows to that count as they commit, and recounts with a bounded scan every `UNKNOWN_RECOUNT_MS` and right after each
+ * expiry; until its first recount succeeds the count is unknown and every new unknown name shares the overflow row. So with one serving instance the
+ * table holds at most the cap, plus the one shared overflow row, plus the reservations of new names in flight together on it, which the hash gate bounds
+ * (at most 8 places run at once, `defaultHashGate`): 100,009 rows at the default. Each instance learns of the rows the others add only at its next
+ * recount, so where several instances serve at once (a rolling start, or more than one replica) the bound is that, plus, per other instance, the new
+ * unknown-name rows it admits within one recount interval (decision 265). No lock across instances keeps them closer.
+ */
 export const DEFAULT_UNKNOWN_ROW_CAP = 100_000;
+/** How often the guard recounts the rows of unknown names (decision 262: every 5 to 10 seconds). */
+export const UNKNOWN_RECOUNT_MS = 5_000;
 
 export const longestWait = (waits: readonly number[]): number => waits[waits.length - 1] ?? 0;
 
