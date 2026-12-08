@@ -227,6 +227,25 @@ export function assertExportComplete(r: ExportRun, records: AuditRecordOut[], ve
     }
   }
 }
+/**
+ * The records and the verification of an `audit export` run, proved complete (BP-53). The CLI prints the verification on standard error before it writes the records, so a
+ * failure in the middle of the export leaves a plain-text message after it: the verification is the line that carries a `result`, not simply the last line, and the
+ * head check still runs on a crashed export (which exits 1, like a detail that failed to open).
+ */
+export function readExport(r: ExportRun): { records: AuditRecordOut[]; verify: AuditVerify | undefined } {
+  const records = parseExportRecords(r);
+  let verify: AuditVerify | undefined;
+  for (const line of r.stderr.trim().split("\n")) {
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (typeof parsed === "object" && parsed !== null && "result" in parsed) verify = { ...(parsed as Omit<AuditVerify, "exitCode">), exitCode: r.code };
+    } catch {
+      // A line that is not JSON is a message, not the verification.
+    }
+  }
+  assertExportComplete(r, records, verify);
+  return { records, verify };
+}
 export interface AuditExport {
   records: AuditRecordOut[];
   /** The raw export text, for Grep. */
@@ -1155,15 +1174,7 @@ export class HttpAdapter implements ServerAdapter {
   }
   async auditExport(o: { openDetails?: boolean } = {}): Promise<AuditExport> {
     const r = await this.inServer(["node", "dist/cli/audit.js", "export", ...(o.openDetails ? ["--open-details"] : [])]);
-    const records = parseExportRecords(r);
-    const last = r.stderr.trim().split("\n").at(-1);
-    let verify: AuditVerify | undefined;
-    try {
-      verify = last ? { ...(JSON.parse(last) as Omit<AuditVerify, "exitCode">), exitCode: r.code } : undefined;
-    } catch {
-      verify = undefined;
-    }
-    assertExportComplete(r, records, verify);
+    const { records, verify } = readExport(r);
     return { records, text: r.stdout, verify, exitCode: r.code };
   }
   async auditVerifyViaSeam(o: { expectHeads?: AuditHead[] } = {}): Promise<AuditVerify> {

@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { assertExportComplete, HttpAdapter, parseExportRecords, type AuditVerify } from "../src/adapter.js";
+import { assertExportComplete, HttpAdapter, parseExportRecords, readExport, type AuditVerify } from "../src/adapter.js";
 import { FIXTURE_DIRECTORY, FIXTURE_LEAK006 } from "../src/fixture.js";
 
 interface Seen { method: string; url: string; body: string; hook: string | undefined }
@@ -141,5 +141,16 @@ describe("parseExportRecords (BP-53)", () => {
     expect(() => assertExportComplete(run(2), records, verify("broken"))).not.toThrow(); // a broken log still exports what it holds
     expect(() => assertExportComplete(run(3), records, undefined)).not.toThrow();
     expect(() => assertExportComplete(run(137), records, undefined)).toThrow(/undocumented exit code; exit code 137/);
+  });
+
+  it("fails an export that crashed after the verification and a prefix of records: a plain-text error follows the verification on standard error and the exit code is 1", () => {
+    const intact = '{"result":"intact","records_checked":3,"head":{"org_id":"o","seq":3,"epoch":1,"mac":"m","time":"t"}}';
+    const crashed = { code: 1, stdout: '{"seq":1}\n{"seq":2}\n', stderr: `${intact}\nconnection terminated unexpectedly\n` };
+    expect(() => readExport(crashed)).toThrow(/cut short: .*head seq 3, the last record written is seq 2 of 2 records; exit code 1, .*stderr tail: .*intact.* \| connection terminated unexpectedly/);
+    // The same stderr with every record written reads as a complete export, and the verification is the line that carries a result.
+    const whole = readExport({ ...crashed, stdout: '{"seq":1}\n{"seq":2}\n{"seq":3}\n' });
+    expect(whole.records).toHaveLength(3);
+    expect(whole.verify).toMatchObject({ result: "intact", exitCode: 1 });
+    expect(readExport({ code: 3, stdout: "", stderr: "no keys\n" }).verify).toBeUndefined();
   });
 });
