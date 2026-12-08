@@ -88,6 +88,8 @@ export function cryptCases(w: World): void {
       // REQ-CRYPT-012. The fixture canaries hold no lower-case word of 8 bytes or more once the indexer has lexed them, so the case writes its own: ten words of 16 random
       // lower-case letters, each once in every one of 20 private items of alice. An UNLOGGED projection's planner statistics go to a logged catalog (pg_statistic), so an
       // ANALYZE that samples the content or embedding columns puts these words (and vector values) into the WAL and every physical copy.
+      // Needs storage access. This harness always has it (every run of scripts/conformance-run.sh names the database container); a run without it fails here at the
+      // first storage call, never passes.
       const a = w.adapter;
       const letters = (): string => Array.from(randomBytes(16), (b) => String.fromCharCode(97 + (b % 26))).join("");
       const words = Array.from({ length: 10 }, letters);
@@ -99,29 +101,31 @@ export function cryptCases(w: World): void {
         expect(r.isError, r.text).toBe(false);
         ids.push(itemIdOf(r));
       }
-      const found = await search(w, "alice", "claude", words[0] as string, { limit: 50 });
-      // A server may also return other visible candidates (REQ-RET-012); all 20 must be among the results.
-      expect(resultIds(found), "Setup: a search for W1 returns all 20 items, so the projection holds them").toEqual(expect.arrayContaining(ids));
+      const found = await search(w, "alice", "claude", words[0] as string, { limit: 20 });
+      expect(resultIds(found).sort(), "Setup: a search for W1 with limit 20 returns all 20 items, so the projection holds them").toEqual([...ids].sort());
       // Action: the statistics collection of the item store, on the projection's tables (every table of the schema `search`).
       const tables = (await a.sql("item", "select string_agg(format('%I.%I', schemaname, tablename), ',') from pg_tables where schemaname = 'search'")).trim();
       expect(tables, "control: the projection has tables to analyze").not.toBe("");
       await a.sql("item", `analyze ${tables}`);
-      const d = await a.dumps({ physical: true });
+      // The store's own view of its statistics, which compression cannot hide (Grep cannot see statistics a store compresses in place). The projection's content and
+      // embedding columns are those of a text search or vector type (`search.entries.tsv` and `.embedding` in the reference server). pg_stats hides the rows of a table whose
+      // row security applies to the reader (the projection forces it), so it is read as a superuser or a BYPASSRLS role.
+      expect((await a.sql("item", "select (rolsuper or rolbypassrls)::text from pg_roles where rolname = current_user")).trim(), "control: the harness reads pg_stats as a superuser or a BYPASSRLS role").toBe("true");
+      const content = (await a.sql("item", "select string_agg(format('%I.%I', c.table_name, c.column_name), ',' order by 1) from information_schema.columns c where c.table_schema = 'search' and c.udt_name in ('tsvector', 'vector', 'halfvec', 'sparsevec')")).trim();
+      expect(content, "control: the projection has content or embedding columns").not.toBe("");
+      const stats = (await a.sql("item", "select string_agg(format('%I.%I', s.tablename, s.attname), ',' order by 1) from pg_stats s join information_schema.columns c on c.table_schema = s.schemaname and c.table_name = s.tablename and c.column_name = s.attname where s.schemaname = 'search' and c.udt_name in ('tsvector', 'vector', 'halfvec', 'sparsevec') and (s.most_common_vals is not null or s.most_common_elems is not null or s.histogram_bounds is not null)")).trim();
+      expect(stats, `pg_stats holds no most_common_vals, most_common_elems or histogram_bounds for a content or embedding column of the projection (columns: ${content})`).toBe("");
+      // The copies: pg_basebackup with the WAL it copies, the item store's logical dump with its statistics (pg_dump --statistics), and every WAL segment written since Setup.
+      const d = await a.dumps({ physical: true, statistics: true });
       const wal = await a.walFilesSince(walFrom);
       expect(wal.length, "control: the WAL written since Setup is read").toBeGreaterThan(0);
       const strings = [...words, ...words.map((x) => x.slice(0, 8))];
       expectNoHits("physical copy of the cluster, with the WAL pg_basebackup copies", d.physical as Buffer, strings);
-      expectNoHits("logical dump of the item store", d.itemStore, strings);
+      expectNoHits("logical dump of the item store, with statistics", d.itemStore, strings);
       for (const f of wal) expectNoHits(`WAL segment ${f.name}`, f.data, strings);
-      // Control: the words are in the projection (its own dump), so the Grep above looks for strings the server does hold.
+      // Controls: the words are in the projection (its own dump), so the Grep above looks for strings the server does hold; the dump carries statistics.
       expect(d.projection.includes(Buffer.from(words[0] as string)), "control: the projection's dump holds W1").toBe(true);
-      // The projection's content and embedding columns are those of a text search or vector type (`search.entries.tsv` and `.embedding` in the reference server).
-      const content = (await a.sql("item", "select string_agg(format('%I.%I', c.table_name, c.column_name), ',' order by 1) from information_schema.columns c where c.table_schema = 'search' and c.udt_name in ('tsvector', 'vector', 'halfvec', 'sparsevec')")).trim();
-      expect(content, "control: the projection has content or embedding columns").not.toBe("");
-      // pg_stats hides the rows of a table under forced row security (the projection) from a role that does not bypass it, so the clause below could pass on nothing.
-      expect((await a.sql("item", "select (rolsuper or rolbypassrls)::text from pg_roles where rolname = current_user")).trim(), "control: the harness reads pg_stats as a superuser or a BYPASSRLS role").toBe("true");
-      const stats = (await a.sql("item", "select string_agg(format('%I.%I', s.tablename, s.attname), ',' order by 1) from pg_stats s join information_schema.columns c on c.table_schema = s.schemaname and c.table_name = s.tablename and c.column_name = s.attname where s.schemaname = 'search' and c.udt_name in ('tsvector', 'vector', 'halfvec', 'sparsevec') and (s.most_common_vals is not null or s.most_common_elems is not null or s.histogram_bounds is not null)")).trim();
-      expect(stats, `pg_stats holds no most_common_vals, most_common_elems or histogram_bounds for a content or embedding column of the projection (columns: ${content})`).toBe("");
+      expect(d.itemStore.includes(Buffer.from("pg_restore_attribute_stats")), "control: the logical dump holds planner statistics").toBe(true);
     });
     notBuilt("TC-CRYPT-002", "backups, restore and erasure are not built (slices 4 and 5)");
     notBuilt("TC-CRYPT-003", "backups, restore and erasure are not built (slices 4 and 5)");

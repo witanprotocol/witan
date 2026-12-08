@@ -340,7 +340,11 @@ export interface ServerAdapter {
   /** `POST /__test/read-log-window` `{seconds}` (204): W, never below 60 seconds. */
   setReadLogWindow(seconds: number): Promise<void>;
   /** Raw dumps of the stores by the database's own tools, run by the adapter against the run's database container. `extraKeyrings` also dumps the databases `witan_keyring_empty` and `witan_keyring_other` the run script prepares. */
-  dumps(opts?: { physical?: boolean; extraKeyrings?: boolean }): Promise<StoreDumps>;
+  /**
+   * `statistics` (TC-CRYPT-039) dumps the item store with `pg_dump --statistics` and leaves out only the projection's rows (`--exclude-table-data=search.*`), not
+   * its definition, so the planner statistics of every table, the projection's included, are in the dump.
+   */
+  dumps(opts?: { physical?: boolean; extraKeyrings?: boolean; statistics?: boolean }): Promise<StoreDumps>;
   /**
    * Storage access to the write-ahead log of the item store's cluster (TC-CRYPT-039): every segment file in `pg_wal` whose name sorts from `from` (a name
    * `pg_walfile_name` printed earlier) to the segment written now, read with `cat` in the database container. A segment the database has removed is not returned.
@@ -927,7 +931,7 @@ export class HttpAdapter implements ServerAdapter {
     if (!c) throw new Error(`${key} is not set (the conformance run script sets it)`);
     return c;
   }
-  async dumps(opts: { physical?: boolean; extraKeyrings?: boolean } = {}): Promise<StoreDumps> {
+  async dumps(opts: { physical?: boolean; extraKeyrings?: boolean; statistics?: boolean } = {}): Promise<StoreDumps> {
     const db = this.container("WITAN_CONFORMANCE_DB_CONTAINER");
     const exec = async (args: string[]): Promise<Buffer> => {
       const { stdout } = await run("docker", ["exec", db, ...args], { maxBuffer: 1024 * 1024 * 1024, encoding: "buffer" });
@@ -937,7 +941,9 @@ export class HttpAdapter implements ServerAdapter {
     const dump = async (database: string, ...extra: string[]): Promise<Buffer> =>
       Buffer.from((await exec(["pg_dump", "-U", "witan", "-d", database, "--inserts", ...extra])).toString("latin1").replace(/^\\(?:un)?restrict \S+\n/gm, ""), "latin1");
     const out: StoreDumps = {
-      itemStore: await dump("witan", "--exclude-schema=search", "--exclude-schema=readlog"),
+      itemStore: opts.statistics
+        ? await dump("witan", "--statistics", "--exclude-table-data=search.*", "--exclude-schema=readlog")
+        : await dump("witan", "--exclude-schema=search", "--exclude-schema=readlog"),
       keyring: await dump("witan_keyring"),
       projection: await dump("witan", "--schema=search"),
       readLog: await dump("witan", "--schema=readlog"),
