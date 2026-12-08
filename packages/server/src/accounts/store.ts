@@ -458,6 +458,10 @@ export class AccountRecordStore {
     const tx = await this.d.pool.connect();
     let done = false;
     let head: AppendedHead | undefined;
+    // The generation the locked open authenticated above its floor, until a commit raises the floor past it. Whatever the exit (a commit that writes no new
+    // generation, a rollback by `mutate`, a throw), the floor catches up to it after the transaction ends and before the caller answers (REQ-CRYPT-128
+    // item 6; BP-43).
+    let catchUp: number | undefined;
     try {
       await tx.query("begin");
       // Lock order: persons, then account_records.
@@ -481,6 +485,7 @@ export class AccountRecordStore {
         return { kind: "unreadable" };
       }
       const record = res.record;
+      if (kf && record.generation > kf.floor) catchUp = record.generation;
       let sealKey;
       try {
         // `current` is non-null: `kf` was read for the same person and found a key.
@@ -531,6 +536,7 @@ export class AccountRecordStore {
       await tx.query("commit");
       done = true;
       // The locks are released by the commit; the floor raise is its own short keyring statement after it, never inside the transaction.
+      catchUp = undefined;
       await this.raiseFloorAfterCommit(handle, next, "after_commit_before_floor");
       if (head && audited) await audited.audit.afterCommit(head);
       return { kind: "ok", record, value };
@@ -539,6 +545,7 @@ export class AccountRecordStore {
       throw e;
     } finally {
       await rollbackAndRelease(tx, done);
+      if (catchUp !== undefined) await this.raiseFloorAfterCommit(handle, catchUp);
     }
   }
 }
