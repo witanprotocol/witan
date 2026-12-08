@@ -123,13 +123,14 @@ export function cryptCases(w: World): void {
         expect(stats, `pg_stats holds no most_common_vals, most_common_elems or histogram_bounds for a content or embedding column of the projection (columns: ${content})`).toBe("");
         // The copies: pg_basebackup with the WAL it copies, the item store's logical dump with its statistics (pg_dump --statistics), and every WAL segment written since Setup.
         const d = await a.dumps({ physical: true, statistics: true });
-        // Every segment from the one Setup began in to the current one, by name (pg_walfile_name of a segment boundary names the segment before it, hence + 1).
+        // Every segment from the one Setup began in to the one that holds the last byte written, by name. The end uses the write position - 1: right after a WAL
+        // switch (pg_basebackup ends with one) the position is the first byte of a segment nothing has been written to, whose file need not exist yet.
         const expected = (
           await a.sql(
             "item",
             `with z as (select pg_size_bytes(current_setting('wal_segment_size')) as s)
-             select string_agg(pg_walfile_name('0/0'::pg_lsn + (g * z.s + 1)), ',' order by g)
-               from z, generate_series(floor(('${startLsn}'::pg_lsn - '0/0'::pg_lsn) / z.s), floor((pg_current_wal_lsn() - '0/0'::pg_lsn) / z.s)) g`,
+             select string_agg(pg_walfile_name('0/0'::pg_lsn + g * z.s), ',' order by g)
+               from z, generate_series(floor(('${startLsn}'::pg_lsn - '0/0'::pg_lsn) / z.s), floor((pg_current_wal_lsn() - '0/0'::pg_lsn - 1) / z.s)) g`,
           )
         )
           .trim()
