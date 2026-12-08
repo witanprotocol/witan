@@ -26,8 +26,8 @@ export const APP_TEST_PASSWORD = "app-role-test-pw";
 export const INDEXER_TEST_PASSWORD = "indexer-role-test-pw";
 
 /** A migrated Postgres for one test file. */
-export async function startTestDb(extraEnv: Record<string, string> = {}, opts: { hostPort?: number; verboseLog?: boolean } = {}): Promise<TestDb> {
-  const container = await startPostgres(opts.hostPort, { verboseLog: opts.verboseLog === true });
+export async function startTestDb(extraEnv: Record<string, string> = {}, opts: { hostPort?: number; verboseLog?: boolean; image?: string } = {}): Promise<TestDb> {
+  const container = await startPostgres(opts.hostPort, { verboseLog: opts.verboseLog === true, ...(opts.image ? { image: opts.image } : {}) });
   // The keyring is its own database in the same container; the migration runner creates it.
   const keyring = new URL(container.getConnectionUri());
   keyring.pathname = "/witan_keyring";
