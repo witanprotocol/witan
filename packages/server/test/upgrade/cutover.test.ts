@@ -174,12 +174,15 @@ describe("the cutover, the storage rewrite and the marker", () => {
     expect(await upgrades(l)).toBe(1);
   });
 
-  it("an owner role that is neither superuser nor database owner nor in pg_checkpoint gets the preflight refusal (TC-CRYPT-035 h)", async () => {
+  it("an owner role that is neither superuser nor database owner nor holds the privileges of pg_checkpoint (a member WITH INHERIT FALSE does not) gets the preflight refusal (TC-CRYPT-035 h)", async () => {
     l = await startLegacy2b({ accounts: few });
     expect(await rewriteRightsMissing(l.owner)).toBeNull();
     await l.owner.query("create role limited_owner login password 'x' bypassrls");
     const limited = new pg.Pool({ connectionString: l.cfg.databaseUrl.replace(/\/\/[^@]*@/, "//limited_owner:x@"), max: 1 });
     try {
+      expect(await rewriteRightsMissing(limited)).toMatch(/pg_checkpoint/);
+      // A member without INHERIT cannot run CHECKPOINT, so the rewrite would fail after it had begun (Rex X3, BP-41).
+      await l.owner.query("grant pg_checkpoint to limited_owner with inherit false");
       expect(await rewriteRightsMissing(limited)).toMatch(/pg_checkpoint/);
     } finally {
       await limited.end();
