@@ -316,20 +316,25 @@ describe("sign-in by lookup entry and sealed record", () => {
 
       // The key service stops serving during the real keyring read (Sol S1): it served at the page's check and at the start of the read. A checked known name
       // finds out when it unwraps its person key, after its transaction; a refused attempt and a checked name that leads nowhere unwrap nothing, so they check
-      // after their own read, and every one of them answers the 503 page and runs no hash.
+      // after their own read, and every one of them answers the 503 page and runs no hash. The checked known name is a fresh account: the attempt on `other`
+      // above left it in its wait, so it would be refused (Sol R2-2); its keyring read must be for its own handle, which only a checked attempt reads.
       vi.restoreAllMocks();
+      const checkedKnown = await fresh("o7c");
       const answers: { statusCode: number; body: string }[] = [];
-      for (const [typed, address] of [[held.name, "10.9.7.4"], [uniq("o7u"), "10.9.7.5"], [other.name, "10.9.7.6"]] as const) {
+      for (const [typed, address, who] of [[held.name, "10.9.7.4", "the refused"], [uniq("o7u"), "10.9.7.5", "the checked unknown"], [checkedKnown.name, "10.9.7.6", "the checked known"]] as const) {
         const hash = vi.spyOn(BuiltinDirectory.prototype, "verifyPassword");
         const read = w.ring.personKeyAndFloor.bind(w.ring);
         const serving = vi.spyOn(w.k.keys, "serving");
-        vi.spyOn(w.ring, "personKeyAndFloor").mockImplementation(async (...args) => {
+        const keyRead = vi.spyOn(w.ring, "personKeyAndFloor").mockImplementation(async (...args) => {
           const answer = await read(...args);
           serving.mockReturnValue(false);
           return answer;
         });
         answers.push(await w.browser(address).signin(typed, PASSWORD));
-        expect(hash, `no hash for ${typed === held.name ? "the refused" : typed === other.name ? "the checked known" : "the checked unknown"} name`).not.toHaveBeenCalled();
+        expect(keyRead, `one keyring read for ${who} name`).toHaveBeenCalledTimes(1);
+        if (typed === checkedKnown.name) expect(keyRead.mock.calls[0]?.[0], "the checked known name reads its own person key").toBe(checkedKnown.handle);
+        else expect(keyRead.mock.calls[0]?.[0], `${who} name reads no account's key`).not.toBe(held.handle);
+        expect(hash, `no hash for ${who} name`).not.toHaveBeenCalled();
         vi.restoreAllMocks();
       }
       expect(answers.map((a) => a.statusCode), "refused, checked unknown, checked known").toEqual([503, 503, 503]);
