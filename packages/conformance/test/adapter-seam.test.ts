@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { HttpAdapter, parseExportRecords } from "../src/adapter.js";
+import { assertExportComplete, HttpAdapter, parseExportRecords, type AuditVerify } from "../src/adapter.js";
 import { FIXTURE_DIRECTORY, FIXTURE_LEAK006 } from "../src/fixture.js";
 
 interface Seen { method: string; url: string; body: string; hook: string | undefined }
@@ -130,5 +130,16 @@ describe("parseExportRecords (BP-53)", () => {
     expect(parseExportRecords({ code: 0, stdout: '{"seq":1}\n\n{"seq":2}\n', stderr: "" })).toEqual([{ seq: 1 }, { seq: 2 }]);
     const cut = () => parseExportRecords({ code: 2, stdout: '{"seq":1}\n{"seq":2,"actor":"hn', stderr: "first\n{\"result\":\"broken\"}\n" });
     expect(cut).toThrow(/line 2 of 2 \(\d+ chars, .*Unterminated string.*\); exit code 2, 30 bytes on stdout, ends with a newline: false; stderr tail: first \| \{"result":"broken"\}/);
+  });
+
+  it("fails an export that parses but stops before the head the verification names, or that ended with an undocumented exit code, and still returns the records of documented outcomes", () => {
+    const verify = (result: AuditVerify["result"]): AuditVerify => ({ result, records_checked: 3, head: { org_id: "o", seq: 3, epoch: 1, mac: "m", time: "t" }, exitCode: 0 });
+    const run = (code: number) => ({ code, stdout: '{"seq":1}\n{"seq":2}\n', stderr: "{}\n" });
+    const records = [{ seq: 1 }, { seq: 2 }];
+    expect(() => assertExportComplete(run(0), records, verify("intact"))).toThrow(/cut short: .*head seq 3, the last record written is seq 2 of 2 records; exit code 0, 20 bytes on stdout, ends with a newline: true/);
+    expect(() => assertExportComplete(run(0), [...records, { seq: 3 }], verify("intact"))).not.toThrow();
+    expect(() => assertExportComplete(run(2), records, verify("broken"))).not.toThrow(); // a broken log still exports what it holds
+    expect(() => assertExportComplete(run(3), records, undefined)).not.toThrow();
+    expect(() => assertExportComplete(run(137), records, undefined)).toThrow(/undocumented exit code; exit code 137/);
   });
 });

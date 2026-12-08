@@ -13,7 +13,7 @@ import { exportRecords, verifyAndExport } from "../audit/export.js";
 import { KeptHeadInvalid, readKeptHeads } from "../audit/kept-heads.js";
 import type { ChainHead, VerifyResult } from "../audit/schema-types.js";
 import { AuditSetupRefused, finishSetup, RESTORE_HINT } from "../audit/setup.js";
-import { exitAfterFlush } from "./exit.js";
+import { exitAfterFlush } from "../util/exit.js";
 import { verifyChain, verifyKeysFromOwner } from "../audit/verify.js";
 
 const USAGE = [

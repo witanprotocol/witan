@@ -4,8 +4,8 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const EXIT_MODULE = fileURLToPath(new URL("../../src/cli/exit.ts", import.meta.url));
-const PACKAGE_DIR = fileURLToPath(new URL("../..", import.meta.url));
+const EXIT_MODULE = fileURLToPath(new URL("../src/util/exit.ts", import.meta.url));
+const PACKAGE_DIR = fileURLToPath(new URL("..", import.meta.url));
 const LINES = 3000; // about 650 KB: ten pipe buffers
 
 /** Runs a child that writes LINES JSON lines to a pipe and ends through `exitAfterFlush`, read by a reader that stalls after every chunk. */
