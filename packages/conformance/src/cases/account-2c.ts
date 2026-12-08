@@ -1011,8 +1011,10 @@ export function account2cCases(w: World): void {
       label: string,
     ): Promise<Pg[]> => {
       const answers: Pg[] = [];
-      expect(lim.firstWaitSeconds, `${label}: a probe's clock move of one TOTP step cannot outlast a wait`).toBeGreaterThan(30);
       for (const [what, o] of groups) {
+        // The server accepts each TOTP step once, so each probe needs a step not used yet. The clock moves to one (at most a step) BEFORE the group is sent,
+        // and the probe follows the group with no clock move in between, so a wait the group might have caused is still running when the probe is sent.
+        const code = await acc.code(user, { k: 1 });
         let last: Pg | undefined;
         for (let i = 0; i < lim.N; i++) {
           const sent = await removeLast(b, { ...o, kind });
@@ -1021,10 +1023,9 @@ export function account2cCases(w: World): void {
           expect(last.status, `${label} ${what}: refused (${last.status} ${last.url.pathname}: ${last.text.replace(/\s+/g, " ").slice(0, 200)})`).toBeGreaterThanOrEqual(400);
         }
         answers.push(last as Pg);
-        // The server accepts each TOTP step once, so each probe takes a step not used yet (acc.code moves the clock at most one step, shorter than the first wait).
         const probe = acc.newBrowser();
         const signin = await probe.get("/signin");
-        await probe.submit(signin, { field: "password" }, { username: user, password }, [[CONTRACT.codeField, await acc.code(user, { k: 1 })]], { headers: via(nextSource()) });
+        await probe.submit(signin, { field: "password" }, { username: user, password }, [[CONTRACT.codeField, code]], { headers: via(nextSource()) });
         expect(await acc.signedIn(probe), `${label} after ${what}: it counted nothing: the password and a code, sent at once from another source, sign her in`).toBe(true);
       }
       return answers;
