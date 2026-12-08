@@ -27,6 +27,7 @@ import { ensureOrgId } from "../directory/org.js";
 import type { PersonHandle } from "../directory/types.js";
 import { registerClient } from "../oauth/clients.js";
 import { isPlainLoopbackUri } from "../oauth/redirect.js";
+import { exitAfterFlush } from "../util/exit.js";
 
 /** Minimum length when the password is the only factor, counted in Unicode code points (not UTF-16 units). */
 export const MIN_PASSWORD_LENGTH = 15;
@@ -423,6 +424,6 @@ async function main(): Promise<void> {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : err);
-    process.exit(1);
+    exitAfterFlush(1);
   });
 }

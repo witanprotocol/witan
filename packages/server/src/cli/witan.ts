@@ -3,6 +3,7 @@
 // Copyright 2026 The Witan Authors
 import { realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { exitAfterFlush } from "../util/exit.js";
 
 /**
  * The `witan` command: one entry point over the operator commands, so the documented `witan audit verify` runs as written in the release image (BP-32).
@@ -86,10 +87,10 @@ function isMain(): boolean {
 if (isMain()) {
   runWitan(process.argv.slice(2), { out: (m) => console.log(m), err: (m) => console.error(m), run: runModule })
     .then((code) => {
-      if (code !== undefined) process.exit(code);
+      if (code !== undefined) exitAfterFlush(code);
     })
     .catch((err: unknown) => {
       console.error(err instanceof Error ? err.message : err);
-      process.exit(1);
+      exitAfterFlush(1);
     });
 }
