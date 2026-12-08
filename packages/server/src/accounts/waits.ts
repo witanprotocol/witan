@@ -34,10 +34,12 @@ export const MAX_FAILURES_LIMIT = 100;
  * expiry; until its first recount succeeds the count is unknown and every new unknown name shares the overflow row. So with one serving instance the
  * table holds at most the cap, plus the one shared overflow row, plus the reservations of new names in flight together on it, which the hash gate bounds
  * (at most 8 places run at once, `defaultHashGate`): 100,009 rows at the default. Each instance learns of the rows the others add only at its next
- * successful recount, so where several instances serve at once (a rolling start, or more than one replica) the bound is that, plus, per other instance,
- * the new unknown-name rows it admits after this instance's last successful recount (decisions 265 and 267). While recounts succeed on schedule that is
- * the admissions of one recount interval; while they fail it spans several intervals, but each guard adds its own admissions to its count and stops at
- * the cap by it, so it is at most the cap per other instance. Admission is not closed against a stale count: the cap stays a limit on table growth.
+ * successful recount, so where several instances serve at once (a rolling start, or more than one replica) the table may exceed that bound by, per other
+ * instance, the new unknown-name rows it admits after this instance's last successful recount (decisions 265 and 267). While recounts succeed on schedule that is
+ * the admissions of one recount interval; while they fail it spans several intervals, but each guard stops at the cap by its own count, which covers every
+ * row it admitted that is still kept, so the excess over the cap, in rows still kept, is at most the cap per other instance, an amount that does not
+ * grow with the names an attacker tries. Admission is not closed against a stale count: the cap stays a limit on table growth, not a strict one
+ * (REQ-CRYPT-111 item 3, informative note).
  * No lock across instances keeps them closer.
  */
 export const DEFAULT_UNKNOWN_ROW_CAP = 100_000;

@@ -264,7 +264,9 @@ export class AccountRecordStore {
   /**
    * The reads a sign-in of an unknown name does in place of opening a record: the keyring read of a person key and floor, and the select of a record
    * row, both for a random handle, in the same short transaction shape as `openRecord` (REQ-SEC-062 item 5: the same storage work for an unknown name as
-   * for a known one). Raises nothing and returns nothing; a failure of either is an outage and is reported as `unavailable`.
+   * for a known one). Raises nothing and returns nothing; a failure of either is an outage and is reported as `unavailable`. A known name's open checks that the
+   * key service still serves when it unwraps the person key, after its transaction has ended; this has no key to unwrap, so it checks once its own
+   * transaction has ended, and the two answer the same when the service stops serving during the read.
    */
   async equalWork(): Promise<"ok" | "unavailable"> {
     const handle = randomBytes(16).toString("hex") as PersonHandle;
@@ -273,13 +275,13 @@ export class AccountRecordStore {
       await tx.query("begin");
       await this.lockedRow(tx, handle, "share");
       await this.keyAndFloor(handle, 1);
-      return "ok";
     } catch (e) {
       if (e instanceof Away) return "unavailable";
       throw e;
     } finally {
       await rollbackAndRelease(tx);
     }
+    return this.d.keys.serving() ? "ok" : "unavailable";
   }
 
   /**

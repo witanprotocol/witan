@@ -313,6 +313,27 @@ describe("sign-in by lookup entry and sealed record", () => {
       const checked = await w.browser("10.9.7.3").signin(other.name, PASSWORD);
       expect(refused.statusCode).toBe(503);
       expect(shape(refused)).toBe(shape(checked));
+
+      // The key service stops serving during the real keyring read (Sol S1): it served at the page's check and at the start of the read. A checked known name
+      // finds out when it unwraps its person key, after its transaction; a refused attempt and a checked name that leads nowhere unwrap nothing, so they check
+      // after their own read, and every one of them answers the 503 page and runs no hash.
+      vi.restoreAllMocks();
+      const answers: { statusCode: number; body: string }[] = [];
+      for (const [typed, address] of [[held.name, "10.9.7.4"], [uniq("o7u"), "10.9.7.5"], [other.name, "10.9.7.6"]] as const) {
+        const hash = vi.spyOn(BuiltinDirectory.prototype, "verifyPassword");
+        const read = w.ring.personKeyAndFloor.bind(w.ring);
+        const serving = vi.spyOn(w.k.keys, "serving");
+        vi.spyOn(w.ring, "personKeyAndFloor").mockImplementation(async (...args) => {
+          const answer = await read(...args);
+          serving.mockReturnValue(false);
+          return answer;
+        });
+        answers.push(await w.browser(address).signin(typed, PASSWORD));
+        expect(hash, `no hash for ${typed === held.name ? "the refused" : typed === other.name ? "the checked known" : "the checked unknown"} name`).not.toHaveBeenCalled();
+        vi.restoreAllMocks();
+      }
+      expect(answers.map((a) => a.statusCode), "refused, checked unknown, checked known").toEqual([503, 503, 503]);
+      expect(new Set(answers.map(shape)).size, "the same page").toBe(1);
     });
 
     it("C8: after a recount succeeds below the cap a fresh unknown name has its own row and makes the reads and the counter writes of a checked known name", async () => {
