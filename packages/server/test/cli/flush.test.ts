@@ -25,15 +25,58 @@ beforeAll(() => {
 
 afterAll(() => rmSync(BUILD_DIR, { recursive: true, force: true }));
 
+const HOLD_SCRIPT = '"$@" 2>&1 >/dev/null | { IFS= read -r -n 1 -d "" first; sleep 0.5; printf %s "$first"; cat; }; exit "${PIPESTATUS[0]}"';
+
+interface Held {
+  code: number | null;
+  stderr: string;
+  /** The timer fired and the whole process group was killed. */
+  timedOut: boolean;
+  /** Process group of the pipeline: the shell, the command and the reader. */
+  group: number;
+}
+
 /**
- * Runs a compiled CLI with standard error on a pipe whose reader takes the first byte, then waits half a second before it reads on, the way a slow
+ * Runs a command with standard error on a pipe whose reader takes the first byte, then waits half a second before it reads on, the way a slow
  * `docker exec`, `tee` or supervisor reads. The shell holds the read end, so the pipe has no room beyond its own 64 KiB. The first byte is the milestone:
- * the CLI has started writing a message that is larger than the pipe, so what happens next is its exit path, not its start-up time. A CLI that ends with
- * `process.exit` is gone within that half second and the rest of the message with it; one that flushes waits for the reader. The environment holds only
- * what the CLIs need, plus the overrides of the case. Returns the exit status of the CLI itself and what the reader received from standard error.
+ * the command has started writing a message that is larger than the pipe, so what happens next is its exit path, not its start-up time. A CLI that ends
+ * with `process.exit` is gone within that half second and the rest of the message with it; one that flushes waits for the reader. The pipeline runs in
+ * its own process group (`detached`), so that the timeout kills the shell, the command and the reader together: killing the shell alone would leave
+ * the command and the reader holding the pipe. Returns the exit status of the command itself and what the reader received from standard error.
  */
-function runWithHeldStderr(module: string, args: string[], env: Record<string, string> = {}): Promise<{ code: number | null; stderr: string }> {
-  const script = '"$@" 2>&1 >/dev/null | { IFS= read -r -n 1 -d "" first; sleep 0.5; printf %s "$first"; cat; }; exit "${PIPESTATUS[0]}"';
+function runHeld(argv: string[], env: Record<string, string>, timeoutMs: number): Promise<Held> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("bash", ["-c", HOLD_SCRIPT, "_", ...argv], { env, stdio: ["ignore", "pipe", "ignore"], detached: true });
+    const group = child.pid ?? 0;
+    const killGroup = (): void => {
+      try {
+        process.kill(-group, "SIGKILL");
+      } catch {
+        // the group is already gone
+      }
+    };
+    const chunks: Buffer[] = [];
+    let timedOut = false;
+    const giveUp = setTimeout(() => {
+      timedOut = true;
+      killGroup();
+    }, timeoutMs);
+    child.stdout.on("data", (d: Buffer) => chunks.push(d));
+    child.on("error", (e) => {
+      clearTimeout(giveUp);
+      killGroup();
+      reject(e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(giveUp);
+      killGroup(); // no straggler may outlive the case
+      resolve({ code, stderr: Buffer.concat(chunks).toString("utf8"), timedOut, group });
+    });
+  });
+}
+
+/** A compiled CLI of this package on the held pipe, in an environment that holds only what the CLIs need plus the overrides of the case. */
+function runWithHeldStderr(module: string, args: string[], env: Record<string, string> = {}): Promise<Held> {
   const full = {
     PATH: process.env["PATH"] ?? "",
     WITAN_PUBLIC_BASE_URL: "http://localhost:3000",
@@ -41,18 +84,17 @@ function runWithHeldStderr(module: string, args: string[], env: Record<string, s
     WITAN_KEYRING_DATABASE_URL: "postgres://u:p@127.0.0.1:1/d",
     ...env,
   };
-  return new Promise((resolve, reject) => {
-    const child = spawn("bash", ["-c", script, "_", process.execPath, join(BUILD_DIR, "cli", `${module}.js`), ...args], { env: full, stdio: ["ignore", "pipe", "ignore"] });
-    const chunks: Buffer[] = [];
-    const giveUp = setTimeout(() => child.kill("SIGKILL"), 25_000); // a CLI that never ends must not leave a process behind
-    child.stdout.on("data", (d: Buffer) => chunks.push(d));
-    child.on("error", reject);
-    child.on("close", (code) => {
-      clearTimeout(giveUp);
-      resolve({ code, stderr: Buffer.concat(chunks).toString("utf8") });
-    });
-  });
+  return runHeld([process.execPath, join(BUILD_DIR, "cli", `${module}.js`), ...args], full, 25_000);
 }
+
+const groupExists = (group: number): boolean => {
+  try {
+    process.kill(-group, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 /** The whole message must have arrived. Compares without handing a 120 KB string to the assertion diff. */
 function expectWhole(got: string, want: string): void {
@@ -69,6 +111,17 @@ const messageOf = (f: () => unknown): string => {
   }
   throw new Error("expected a throw");
 };
+
+describe("the held pipe cleans up after itself (BP-54)", () => {
+  it("a command that writes and then hangs is killed with the shell and the reader, and no process of the group is left", async () => {
+    const hang = 'process.stderr.write("x"); setInterval(() => {}, 1000);';
+    const r = await runHeld([process.execPath, "-e", hang], { PATH: process.env["PATH"] ?? "" }, 1500);
+    expect(r.timedOut).toBe(true);
+    expect(r.stderr).toBe("x");
+    for (let i = 0; i < 40 && groupExists(r.group); i += 1) await new Promise((done) => setTimeout(done, 50)); // zombies go once init reaps them
+    expect(groupExists(r.group)).toBe(false);
+  }, 15_000);
+});
 
 describe("the CLIs keep the whole of a long message and their exit code on a full pipe (BP-54)", () => {
   it("witan: an unknown command with a long name, the usage error of the dispatcher (64)", async () => {
