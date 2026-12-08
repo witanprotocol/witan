@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { HttpAdapter } from "../src/adapter.js";
+import { assertExportComplete, HttpAdapter, parseExportRecords, readExport, type AuditVerify } from "../src/adapter.js";
 import { FIXTURE_DIRECTORY, FIXTURE_LEAK006 } from "../src/fixture.js";
 
 interface Seen { method: string; url: string; body: string; hook: string | undefined }
@@ -122,5 +122,35 @@ describe("slice 2c seam methods (plan Task 14)", () => {
   it("handleOf throws for a name that reaches no account", async () => {
     const { a } = await fake(() => [404, undefined]);
     await expect(a.handleOf("nobody")).rejects.toThrow(/no account/);
+  });
+});
+
+describe("parseExportRecords (BP-53)", () => {
+  it("returns the records of whole lines and names the exit code, byte count and stderr tail when a line is cut off", () => {
+    expect(parseExportRecords({ code: 0, stdout: '{"seq":1}\n\n{"seq":2}\n', stderr: "" })).toEqual([{ seq: 1 }, { seq: 2 }]);
+    const cut = () => parseExportRecords({ code: 2, stdout: '{"seq":1}\n{"seq":2,"actor":"hn', stderr: "first\n{\"result\":\"broken\"}\n" });
+    expect(cut).toThrow(/line 2 of 2 \(\d+ chars, .*Unterminated string.*\); exit code 2, 30 bytes on stdout, ends with a newline: false; stderr tail: first \| \{"result":"broken"\}/);
+  });
+
+  it("fails an export that parses but stops before the head the verification names, or that ended with an undocumented exit code, and still returns the records of documented outcomes", () => {
+    const verify = (result: AuditVerify["result"]): AuditVerify => ({ result, records_checked: 3, head: { org_id: "o", seq: 3, epoch: 1, mac: "m", time: "t" }, exitCode: 0 });
+    const run = (code: number) => ({ code, stdout: '{"seq":1}\n{"seq":2}\n', stderr: "{}\n" });
+    const records = [{ seq: 1 }, { seq: 2 }];
+    expect(() => assertExportComplete(run(0), records, verify("intact"))).toThrow(/cut short: .*head seq 3, the last record written is seq 2 of 2 records; exit code 0, 20 bytes on stdout, ends with a newline: true/);
+    expect(() => assertExportComplete(run(0), [...records, { seq: 3 }], verify("intact"))).not.toThrow();
+    expect(() => assertExportComplete(run(2), records, verify("broken"))).not.toThrow(); // a broken log still exports what it holds
+    expect(() => assertExportComplete(run(3), records, undefined)).not.toThrow();
+    expect(() => assertExportComplete(run(137), records, undefined)).toThrow(/undocumented exit code; exit code 137/);
+  });
+
+  it("fails an export that crashed after the verification and a prefix of records: a plain-text error follows the verification on standard error and the exit code is 1", () => {
+    const intact = '{"result":"intact","records_checked":3,"head":{"org_id":"o","seq":3,"epoch":1,"mac":"m","time":"t"}}';
+    const crashed = { code: 1, stdout: '{"seq":1}\n{"seq":2}\n', stderr: `${intact}\nconnection terminated unexpectedly\n` };
+    expect(() => readExport(crashed)).toThrow(/cut short: .*head seq 3, the last record written is seq 2 of 2 records; exit code 1, .*stderr tail: .*intact.* \| connection terminated unexpectedly/);
+    // The same stderr with every record written reads as a complete export, and the verification is the line that carries a result.
+    const whole = readExport({ ...crashed, stdout: '{"seq":1}\n{"seq":2}\n{"seq":3}\n' });
+    expect(whole.records).toHaveLength(3);
+    expect(whole.verify).toMatchObject({ result: "intact", exitCode: 1 });
+    expect(readExport({ code: 3, stdout: "", stderr: "no keys\n" }).verify).toBeUndefined();
   });
 });

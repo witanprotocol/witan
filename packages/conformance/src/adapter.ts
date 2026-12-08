@@ -192,6 +192,60 @@ export interface AuditVerify {
 }
 /** One exported record: the JSON line the export prints. The keys are those of REQ-AUD-050. */
 export type AuditRecordOut = Record<string, unknown>;
+
+type ExportRun = { code: number; stdout: string; stderr: string };
+
+/** What a failed export is reported with: the exit code, how much arrived, whether it ended on a line, and the stderr tail. It never echoes a line (with --open-details a line can hold opened details). */
+function exportDiagnostics(r: ExportRun): string {
+  const tail = r.stderr.trim().split("\n").slice(-3).join(" | ").slice(-500);
+  return `exit code ${String(r.code)}, ${String(Buffer.byteLength(r.stdout))} bytes on stdout, ends with a newline: ${String(r.stdout.endsWith("\n"))}; stderr tail: ${tail === "" ? "(empty)" : tail}`;
+}
+
+/** The records of an `audit export` run, one JSON object per line. A line that does not parse is a failed run, reported with what was received, never a bare SyntaxError (BP-53). */
+export function parseExportRecords(r: ExportRun): AuditRecordOut[] {
+  const lines = r.stdout.split("\n").filter((l) => l.trim() !== "");
+  return lines.map((l, i) => {
+    try {
+      return JSON.parse(l) as AuditRecordOut;
+    } catch (e) {
+      throw new Error(`audit export wrote a line that is not JSON: line ${String(i + 1)} of ${String(lines.length)} (${String(l.length)} chars, ${e instanceof Error ? e.message : String(e)}); ${exportDiagnostics(r)}`, { cause: e });
+    }
+  });
+}
+
+/**
+ * Proves an export is complete before a case searches it for something that must be absent (BP-53): a cut that lands between two lines still parses. The documented exit
+ * codes (0 intact, 1 a detail failed to open, 2 broken, 3 could not verify) still return their records; any other code is a killed or crashed run. When the verification
+ * the export printed says "intact", it describes the same snapshot as the lines (export.ts verifyAndExport), so the last line must be the head of the chain.
+ */
+export function assertExportComplete(r: ExportRun, records: AuditRecordOut[], verify: AuditVerify | undefined): void {
+  if (![0, 1, 2, 3].includes(r.code)) throw new Error(`audit export ended with an undocumented exit code; ${exportDiagnostics(r)}`);
+  if (verify?.result === "intact" && verify.head) {
+    const lastSeq = records.at(-1)?.["seq"];
+    if (lastSeq !== verify.head.seq) {
+      throw new Error(`audit export is cut short: the verification names head seq ${String(verify.head.seq)}, the last record written is seq ${String(lastSeq)} of ${String(records.length)} records; ${exportDiagnostics(r)}`);
+    }
+  }
+}
+/**
+ * The records and the verification of an `audit export` run, proved complete (BP-53). The CLI prints the verification on standard error before it writes the records, so a
+ * failure in the middle of the export leaves a plain-text message after it: the verification is the line that carries a `result`, not simply the last line, and the
+ * head check still runs on a crashed export (which exits 1, like a detail that failed to open).
+ */
+export function readExport(r: ExportRun): { records: AuditRecordOut[]; verify: AuditVerify | undefined } {
+  const records = parseExportRecords(r);
+  let verify: AuditVerify | undefined;
+  for (const line of r.stderr.trim().split("\n")) {
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (typeof parsed === "object" && parsed !== null && "result" in parsed) verify = { ...(parsed as Omit<AuditVerify, "exitCode">), exitCode: r.code };
+    } catch {
+      // A line that is not JSON is a message, not the verification.
+    }
+  }
+  assertExportComplete(r, records, verify);
+  return { records, verify };
+}
 export interface AuditExport {
   records: AuditRecordOut[];
   /** The raw export text, for Grep. */
@@ -1120,14 +1174,7 @@ export class HttpAdapter implements ServerAdapter {
   }
   async auditExport(o: { openDetails?: boolean } = {}): Promise<AuditExport> {
     const r = await this.inServer(["node", "dist/cli/audit.js", "export", ...(o.openDetails ? ["--open-details"] : [])]);
-    const records = r.stdout.split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as AuditRecordOut);
-    const last = r.stderr.trim().split("\n").at(-1);
-    let verify: AuditVerify | undefined;
-    try {
-      verify = last ? { ...(JSON.parse(last) as Omit<AuditVerify, "exitCode">), exitCode: r.code } : undefined;
-    } catch {
-      verify = undefined;
-    }
+    const { records, verify } = readExport(r);
     return { records, text: r.stdout, verify, exitCode: r.code };
   }
   async auditVerifyViaSeam(o: { expectHeads?: AuditHead[] } = {}): Promise<AuditVerify> {

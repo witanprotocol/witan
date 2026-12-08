@@ -200,6 +200,7 @@ export function dirLeakCases(w: World): void {
       const logs = await a.logs(mark);
       const dir = directoryStrings(["alice"], []);
       const exported = await a.auditExport({ openDetails: true });
+      expect(exported.exitCode, `control: the audit export ran to the end (${exported.records.length} records; ${JSON.stringify(exported.verify)})`).toBe(0);
       for (const [label, target] of [["the logs", Buffer.from(`${logs.server}\n${logs.database}`)], ["the audit export", Buffer.from(exported.text)], ["the read log", (await a.dumps()).readLog], ["the result of the proposal", Buffer.from(w2.text)]] as const) {
         expect(grep(target, ["alice-conformance-pw"]), `no password in ${label} of the run`).toEqual([]);
         expect(grepDirectory(target, dir), `no account name of alice in ${label} of the run`).toEqual([]);
