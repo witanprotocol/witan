@@ -126,8 +126,10 @@ export class Guard {
   /**
    * The rows of unknown names, as this guard last knew them (decision 262): read by every reservation with no statement and no lock, raised by this guard's
    * own new rows as they commit, and set by `recountUnknown`. `admitted` counts this guard's own new rows, so a recount keeps those that commit while it scans.
+   * Until a recount succeeds (a failed one at start, or none yet) the count is unknown (null), never zero: every fresh unknown name then shares the overflow
+   * row (Sol round 2 Z2, decision 265).
    */
-  private unknownRows = 0;
+  private unknownRows: number | null = null;
   private admitted = 0;
 
   private rowCap(): number {
@@ -135,7 +137,7 @@ export class Guard {
   }
 
   /** The count the cap is checked against (for tests and diagnostics). */
-  cachedUnknownRows(): number {
+  cachedUnknownRows(): number | null {
     return this.unknownRows;
   }
 
@@ -162,7 +164,7 @@ export class Guard {
   }
 
   private admittedOne(): void {
-    this.unknownRows += 1;
+    if (this.unknownRows !== null) this.unknownRows += 1;
     this.admitted += 1;
   }
 
@@ -233,7 +235,7 @@ export class Guard {
       const peek = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
       if (peek && windowEnd(peek.window_started) > now.getTime() && peek.failures >= this.d.throttle.sourceFailureLimit) return { ok: false } as const;
       const have = await c.query("select 1 from account_guard where subject = $1", [key]);
-      if (subject.kind === "unknown" && have.rowCount === 0 && this.unknownRows >= this.rowCap()) key = OVERFLOW_SUBJECT;
+      if (subject.kind === "unknown" && have.rowCount === 0 && (this.unknownRows === null || this.unknownRows >= this.rowCap())) key = OVERFLOW_SUBJECT;
       const made = await c.query("insert into account_guard (subject, kind, window_started) values ($1, $2, $3) on conflict do nothing", [key, subject.kind, now]);
       fresh = subject.kind === "unknown" && made.rowCount === 1;
       const acc = (

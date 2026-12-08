@@ -290,7 +290,8 @@ export async function createServer(
     });
   await sweep();
   // The count of unknown-name rows the guard's cap is checked against: taken once before the server serves, then every few seconds off the request path
-  // (decision 262). A failed first count is logged; the timer tries again.
+  // (decision 262). A failed first count is logged and leaves the count unknown, so new unknown names share the overflow row until the timer's next recount
+  // succeeds (decision 265).
   await guard.recountUnknown().catch((e: unknown) => extra.log?.(`guard recount failed: ${failureClass(e)}`));
   const stopRecount = guard.startRecount();
   const sweepTimer = setInterval(() => {

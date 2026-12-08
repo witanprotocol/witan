@@ -42,11 +42,16 @@ describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () 
     await k.db.pool.query("truncate account_guard, source_guard cascade");
   });
 
-  const guardWith = (over: Partial<ThrottleConfig>) => new Guard({ pool: k.db.app, clock: k.clock, keys: k.keys, throttle: { ...BASE, ...over }, audit: audit.audit });
+  /** A guard that has taken its first count, as the server's does before it serves (decision 265: until then the count is unknown). */
+  const guardWith = async (over: Partial<ThrottleConfig>): Promise<Guard> => {
+    const g = new Guard({ pool: k.db.app, clock: k.clock, keys: k.keys, throttle: { ...BASE, ...over }, audit: audit.audit });
+    await g.recountUnknown();
+    return g;
+  };
   const unknownRows = async () => Number((await k.db.pool.query<{ n: string }>("select count(*) as n from account_guard where kind = 'unknown'")).rows[0]?.n);
 
   it("addresses in one IPv6 /64 share one source row", async () => {
-    const g = guardWith({});
+    const g = await guardWith({});
     expect(g.sourceKey("2001:db8:1:2::1")).toBe(g.sourceKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd"));
     expect(g.sourceKey("2001:db8:1:2::1")).not.toBe(g.sourceKey("2001:db8:1:3::1"));
     expect(g.sourceKey("10.0.0.1")).not.toBe(g.sourceKey("10.0.0.2"));
@@ -55,7 +60,7 @@ describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () 
   });
 
   it("a source over its limit makes no row for the names it tries", async () => {
-    const g = guardWith({ sourceFailureLimit: 2 });
+    const g = await guardWith({ sourceFailureLimit: 2 });
     const source = g.sourceKey("10.7.7.7");
     expect((await g.reservePassword(g.subjectFor("a", null), source)).ok).toBe(true);
     expect((await g.reservePassword(g.subjectFor("b", null), source)).ok).toBe(true);
@@ -65,7 +70,7 @@ describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () 
   });
 
   it("past the cap, new unknown names share one row, and the answers are the same as before", async () => {
-    const g = guardWith({ unknownRowCap: 3 });
+    const g = await guardWith({ unknownRowCap: 3 });
     const results: boolean[] = [];
     for (let i = 0; i < 10; i++) results.push((await g.reservePassword(g.subjectFor(`name-${i}`, null), g.sourceKey(`10.5.0.${i}`))).ok);
     expect(results.every(Boolean)).toBe(true);
@@ -77,7 +82,7 @@ describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () 
   });
 
   it("the cap check reads a cached count: with 100,000 unknown rows a known name and a repeat unknown name send no scan of them, and the cap still holds (BP-45)", async () => {
-    const g = guardWith({});
+    const g = await guardWith({});
     const h = "ph_scancheck" as PersonHandle;
     await k.db.pool.query("insert into persons (person_handle) values ($1) on conflict do nothing", [h]);
     // The repeat unknown name makes its row first; then the table fills up to the default cap of 100,000 rows.
@@ -133,7 +138,7 @@ describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () 
     { held: "another fresh name's reservation", sql: "insert into account_guard (subject, kind) values ('held-new', 'unknown')" },
     { held: "an expiry", sql: "delete from account_guard where subject = 'old-1'" },
   ])("a fresh unknown name takes no lock a known name does not take: $held held open does not hold it up (BP-45 F2, Sol S1, Cass C1)", async ({ sql }) => {
-    const g = guardWith({});
+    const g = await guardWith({});
     const h = "ph_nolock" as PersonHandle;
     await k.db.pool.query("insert into persons (person_handle) values ($1) on conflict do nothing", [h]);
     await g.recountUnknown();
@@ -156,7 +161,7 @@ describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () 
   it("the cap is soft: reservations of fresh names in flight together pass it by at most their number, and later ones share the overflow row (decision 262)", async () => {
     const cap = 5;
     const inFlight = 8; // the most places the hash gate runs at once (defaultHashGate)
-    const g = guardWith({ unknownRowCap: cap });
+    const g = await guardWith({ unknownRowCap: cap });
     await k.db.pool.query("insert into account_guard (subject, kind) select 'pre-' || i, 'unknown' from generate_series(1, $1::int) i", [cap - 1]);
     await g.recountUnknown();
     const out = await Promise.all(Array.from({ length: inFlight }, (_, i) => g.reservePassword(g.subjectFor(`rush-${i}`, null), g.sourceKey(`10.3.0.${i}`))));
@@ -168,8 +173,24 @@ describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () 
     expect((await k.db.pool.query("select 1 from account_guard where subject = 'unknown-overflow'")).rowCount).toBe(1);
   });
 
+  it("a failed first recount leaves the count unknown, not zero: fresh names share the overflow row until a recount succeeds (Sol round 2 Z2, decision 265)", async () => {
+    const cap = 3;
+    const g = new Guard({ pool: k.db.app, clock: k.clock, keys: k.keys, throttle: { ...BASE, unknownRowCap: cap }, audit: audit.audit });
+    await k.db.pool.query("insert into account_guard (subject, kind) select 'full-' || i, 'unknown' from generate_series(1, $1::int) i", [cap]);
+    const connect = vi.spyOn(k.db.app, "connect").mockImplementationOnce(() => Promise.reject(new Error("the database is not reachable")));
+    await expect(g.recountUnknown()).rejects.toThrow("not reachable");
+    connect.mockRestore();
+    for (const name of ["z-1", "z-2", "z-3"]) expect((await g.reservePassword(g.subjectFor(name, null), g.sourceKey("10.2.0.1"))).ok).toBe(true);
+    expect(await unknownRows(), "the full table gains only the overflow row").toBe(cap + 1);
+    // Once a recount succeeds the count is known again: below the cap, a fresh name has its own row.
+    await k.db.pool.query("delete from account_guard where subject like 'full-%'");
+    expect(await g.recountUnknown()).toBe(1);
+    expect((await g.reservePassword(g.subjectFor("z-4", null), g.sourceKey("10.2.0.1"))).ok).toBe(true);
+    expect(await unknownRows()).toBe(2);
+  });
+
   it("a person's row is never capped", async () => {
-    const g = guardWith({ unknownRowCap: 1 });
+    const g = await guardWith({ unknownRowCap: 1 });
     for (let i = 0; i < 4; i++) await g.reservePassword(g.subjectFor(`x${i}`, null), g.sourceKey(`10.6.0.${i}`));
     const h = "ph_capcheck" as PersonHandle;
     await k.db.pool.query("insert into persons (person_handle) values ($1)", [h]);

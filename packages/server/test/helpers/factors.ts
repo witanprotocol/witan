@@ -188,6 +188,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       };
       const directory = withErasureBlock(unwrapped, k.db.app);
       w.guard = new Guard({ pool: over.guardPool ?? k.db.app, clock, keys: k.keys, throttle, audit: audit.audit, ...(over.step ? { step: over.step } : {}) });
+      await w.guard.recountUnknown(); // as the server does before it serves (decision 265: until then the count is unknown)
       w.sessions = createSessions(k.db.app, clock);
       w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
       await w.app.ready();
