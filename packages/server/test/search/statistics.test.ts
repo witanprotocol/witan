@@ -7,6 +7,7 @@ import pg from "pg";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig, type Config } from "../../src/config.js";
 import { finishStorageRewrite, runItemMigrations } from "../../src/db/migrate.js";
+import { rewriteHolders, type RewriteNotice } from "../../src/upgrade/physical.js";
 import { UpgradeRefusal } from "../../src/upgrade/plan.js";
 import { PGVECTOR_IMAGE, PGVECTOR_PG17_IMAGE, startPostgres } from "../helpers/db.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
@@ -64,6 +65,18 @@ const targets = async (db: Db): Promise<string> =>
   (await db.query<{ n: string }>("select string_agg(attname || '=' || coalesce(attstattarget, -1), ',' order by attname) as n from pg_attribute where attrelid = 'search.entries'::regclass and attname in ('tsv', 'embedding')")).rows[0]!.n;
 const recorded = async (db: Db): Promise<boolean> => ((await db.query("select 1 from pgmigrations where name like '0061%'")).rowCount ?? 0) === 1;
 
+const configFor = (c: StartedPostgreSqlContainer): Config => {
+  const keyring = new URL(c.getConnectionUri());
+  keyring.pathname = "/witan_keyring";
+  return loadConfig({ WITAN_PUBLIC_BASE_URL: "http://localhost:3000", DATABASE_URL: c.getConnectionUri(), WITAN_KEYRING_DATABASE_URL: keyring.toString() });
+};
+const as = (cfg: Config, user: string, password: string): Config => {
+  const url = new URL(cfg.databaseUrl);
+  url.username = user;
+  url.password = password;
+  return { ...cfg, databaseUrl: url.toString() };
+};
+
 async function refusal(p: Promise<unknown>): Promise<UpgradeRefusal> {
   const err = await p.then(
     () => undefined,
@@ -88,9 +101,7 @@ describe("the search projection writes no planner statistics of item content (BP
   /** A store migrated up to 0060 (the release before this fix) as the container's superuser, seeded (analysed or not) when `rows` says so. */
   async function before0061(opts: { image?: string; rows?: "analysed" | "not analysed" } = {}): Promise<{ cfg: Config; owner: pg.Client }> {
     container = await startPostgres(undefined, opts.image ? { image: opts.image } : {});
-    const keyring = new URL(container.getConnectionUri());
-    keyring.pathname = "/witan_keyring";
-    const cfg = loadConfig({ WITAN_PUBLIC_BASE_URL: "http://localhost:3000", DATABASE_URL: container.getConnectionUri(), WITAN_KEYRING_DATABASE_URL: keyring.toString() });
+    const cfg = configFor(container);
     await runner({ databaseUrl: cfg.databaseUrl, dir: ITEM_DIR, direction: "up", migrationsTable: "pgmigrations", count: upTo("0060"), log: () => undefined });
     const owner = new pg.Client({ connectionString: cfg.databaseUrl });
     clients.push(owner);
@@ -118,10 +129,7 @@ describe("the search projection writes no planner statistics of item content (BP
     await owner.query("grant select, insert on org to bp41_owner");
     if (rights.dbOwner) await owner.query("select format('alter database %I owner to bp41_owner', current_database()) as q").then((r) => owner.query(r.rows[0].q as string));
     if (rights.checkpoint !== "none") await owner.query(`grant pg_checkpoint to bp41_owner with inherit ${rights.checkpoint === "inherit" ? "true" : "false"}`);
-    const url = new URL(cfg.databaseUrl);
-    url.username = "bp41_owner";
-    url.password = "bp41-owner-pw";
-    return { ...cfg, databaseUrl: url.toString() };
+    return as(cfg, "bp41_owner", "bp41-owner-pw");
   }
 
   it.each(IMAGES)(
@@ -165,15 +173,44 @@ describe("the search projection writes no planner statistics of item content (BP
     },
   );
 
-  it("an empty projection without statistics, owner role without pg_checkpoint (a new managed install): starts, no rewrite pending, targets 0, catalog not rewritten (Remy 3)", async () => {
-    const { cfg, owner } = await before0061();
-    const limited = await managedOwner(owner, cfg, { dbOwner: false, checkpoint: "none" });
-    const fileBefore = await fileNode(owner);
-    await runItemMigrations(limited);
-    expect(await recorded(owner)).toBe(true);
+  it("a new install from an empty database, owner role without pg_checkpoint (a new managed install): starts, no rewrite pending, targets 0, catalog not rewritten (Remy 3, Cass round 3 test 1)", async () => {
+    container = await startPostgres();
+    const cfg = configFor(container);
+    const su = new pg.Client({ connectionString: cfg.databaseUrl });
+    clients.push(su);
+    await su.connect();
+    // The extensions and roles of the first migrations need a superuser, which a managed service's administrator role stands in for; the search projection
+    // (0013) and everything after it, 0061 included, run in the server's first start as the managed owner role.
+    await su.query("create role bp41_owner login superuser bypassrls password 'bp41-owner-pw'");
+    await su.query("select format('alter database %I owner to bp41_owner', current_database()) as q").then((r) => su.query(r.rows[0].q as string));
+    const limited = as(cfg, "bp41_owner", "bp41-owner-pw");
+    await runner({ databaseUrl: limited.databaseUrl, dir: ITEM_DIR, direction: "up", migrationsTable: "pgmigrations", count: upTo("0012"), log: () => undefined });
+    await su.query("alter role bp41_owner nosuperuser");
+    expect(await su.query("select to_regclass('search.entries') as r").then((r) => r.rows[0].r)).toBeNull();
+    const fileBefore = await fileNode(su);
+    await runItemMigrations(limited, QUICK);
+    expect(await recorded(su)).toBe(true);
+    expect(await pending(su)).toBe(0);
+    expect(await targets(su)).toBe("embedding=0,tsv=0");
+    expect(await fileNode(su)).toBe(fileBefore);
+  });
+
+  it("an empty legacy projection whose aborted ANALYZE left item words in the catalog file (Sol T1): the rewrite is pending, refused without pg_checkpoint; a start that may rewrite removes the word", async () => {
+    const { cfg, owner } = await before0061({ rows: "not analysed" });
+    // A crash during the first ANALYZE: its statistics rows are aborted, so pg_stats shows none, but their bytes are in the catalog's file, and crash recovery
+    // empties the unlogged projection. ANALYZE may run in a transaction block, so a rollback leaves the same state.
+    await owner.query("begin");
+    await owner.query("analyze search.entries");
+    await owner.query("rollback");
+    await owner.query("truncate search.entries");
+    expect(await contentStats(owner)).toEqual([]);
+    expect(await statisticFileHolds(owner, WORD), "control: the aborted rows are in the file").toBe(true);
+    const limited = await managedOwner(owner, cfg, { dbOwner: true, checkpoint: "none" });
+    expect((await refusal(runItemMigrations(limited, QUICK))).check).toBe("rewrite_rights");
+    expect(await pending(owner)).toBe(1);
+    await runItemMigrations(cfg, QUICK);
     expect(await pending(owner)).toBe(0);
-    expect(await targets(owner)).toBe("embedding=0,tsv=0");
-    expect(await fileNode(owner)).toBe(fileBefore);
+    expect(await statisticFileHolds(owner, WORD)).toBe(false);
   });
 
   it.each([
@@ -238,5 +275,60 @@ describe("the search projection writes no planner statistics of item content (BP
     // Names only: a recycled WAL file can hold stale bytes past its write position, so its content is no test (Cass P8).
     const redo = (await owner.query<{ s: string }>("select pg_walfile_name(redo_lsn) as s from pg_control_checkpoint()")).rows[0]!.s;
     expect(redo > segment, `the checkpoint's redo segment ${redo} follows the segment ${segment} that was current before the rewrite`).toBe(true);
+  });
+
+  it("a transaction that read the statistics and stays open (Sol T2): refused once the lock wait times out, naming pg_statistic and the session, the rewrite pending; once it ends, the next start finishes", async () => {
+    const { cfg, owner } = await before0061({ rows: "analysed" });
+    await runner({ databaseUrl: cfg.databaseUrl, dir: ITEM_DIR, direction: "up", migrationsTable: "pgmigrations", log: () => undefined });
+    // READ COMMITTED: the snapshot is released after the statement, so nothing holds the horizon, but the lock on pg_statistic stays until the transaction ends.
+    const reader = new pg.Client({ connectionString: cfg.databaseUrl, application_name: "bp41-reader" });
+    clients.push(reader);
+    await reader.connect();
+    await reader.query("begin");
+    await reader.query("select count(*) from pg_stats");
+    const err = await refusal(finishStorageRewrite(cfg, { ...QUICK, rewriteLockTimeoutMs: 500 }));
+    expect(err.check).toBe("rewrite_locked");
+    expect(err.message).toContain("pg_statistic");
+    expect(err.message).toContain("bp41-reader");
+    expect(await pending(owner)).toBe(1);
+    await reader.query("commit");
+    await finishStorageRewrite(cfg, QUICK);
+    expect(await pending(owner)).toBe(0);
+    expect(await statisticFileHolds(owner, WORD)).toBe(false);
+  });
+
+  it.each([
+    ["translated", (n: RewriteNotice): RewriteNotice => ({ ...n, detail: n.detail?.replace(/^(\d+) dead row versions cannot be removed yet\./, "$1 tote Zeilenversionen können noch nicht entfernt werden.") })],
+    ["absent", (n: RewriteNotice): RewriteNotice => ({ ...n, detail: undefined })],
+  ] as const)("a rewrite whose kept-row count is %s (Rex 1 b): refused as unverified, the rewrite pending", async (_name, notice) => {
+    const { cfg, owner } = await before0061({ rows: "analysed" });
+    const err = await refusal(runItemMigrations(cfg, { ...QUICK, rewriteNotice: notice }));
+    expect(err.check).toBe("rewrite_unverified");
+    expect(err.message).toMatch(/GRANT SET ON PARAMETER lc_messages/);
+    expect(await pending(owner)).toBe(1);
+  });
+
+  it.each([
+    ["granted SET on lc_messages: it switches its messages to C", true, "C"],
+    ["without that grant: it keeps the role's setting", false, "en_US.utf8"],
+  ] as const)("an owner role whose messages default to another setting, %s, and the rewrite completes (Rex 1 b)", async (_name, grant, expected) => {
+    const { cfg, owner } = await before0061({ rows: "analysed" });
+    const limited = await managedOwner(owner, cfg, { dbOwner: true, checkpoint: "inherit" });
+    await owner.query("alter role bp41_owner set lc_messages = 'en_US.utf8'");
+    if (grant) await owner.query("grant set on parameter lc_messages to bp41_owner");
+    const seen: string[] = [];
+    const rewriteSession = async (c: Pick<pg.PoolClient, "query">): Promise<void> => void seen.push((await c.query<{ lc_messages: string }>("show lc_messages")).rows[0]!.lc_messages);
+    await runItemMigrations(limited, { ...QUICK, rewriteSession });
+    expect(seen).toEqual([expected]);
+    expect(await pending(owner)).toBe(0);
+    expect(await statisticFileHolds(owner, WORD)).toBe(false);
+  });
+
+  it("the holder query counts sessions without a database, so a standby's walsender counts although a role without pg_read_all_stats cannot see its type (Rex 1 a)", async () => {
+    let sql = "";
+    const db = { query: async (q: string) => ((sql = q), { rows: [] }) } as unknown as Pick<pg.Pool, "query">;
+    await rewriteHolders(db, "1");
+    expect(sql).toMatch(/s\.datname is null/);
+    expect(sql).not.toMatch(/backend_type/);
   });
 });
