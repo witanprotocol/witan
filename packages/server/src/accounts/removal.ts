@@ -12,8 +12,10 @@
 //   5. ONE locked step (`removeFactor`): the session and the freshness are checked again from the locked state, the epoch must still be the one the current
 //      password was verified at, and the factor goes together with the new hash.
 //
-// A removal that does not need a new password (another factor stays, or the password is already 15 code points) takes no password and checks none: a password
-// that came with it is not used, so no request of this kind is an unthrottled check of the current password. A removal in a recovery session stays as it was.
+// A removal that does not need a new password (another factor stays, or the password is already 15 code points) takes no password: a request for it that
+// carries a non-empty value in any password field (the current password, the new one or its repeat) is refused (`password_unexpected`) and changes nothing, after the record read that decides it and before any
+// password is checked, hashed or counted, so its answer is the same whether the current password is right or wrong (REQ-SEC-076 item 3; BP-44, decision 260
+// (1)). An empty field is an absent one. A removal in a recovery session stays as it was.
 import { isBinding, type PageSession } from "../auth/sessions.js";
 import { newPasswordAcceptable } from "./blocklist.js";
 import { Refused, removeFactor, type Outcome } from "./enrol.js";
@@ -31,20 +33,25 @@ function isLastFactor(record: { totp: { ref?: string | undefined } | null; passk
 export async function removeFactorChecked(
   d: PasswordDeps,
   session: PageSession,
-  input: { factor: string; current?: string; next?: string; source: string },
+  input: { factor: string; current?: string; next?: string; again?: string; source: string },
 ): Promise<Outcome<{ removed: "totp" | "passkey"; passwordChanged: boolean }>> {
   const hasCurrent = input.current !== undefined && input.current !== "";
   const hasNext = input.next !== undefined && input.next !== "";
+  // The repeat of the new password is a password field too (REQ-SEC-076 item 3): a removal that needs none refuses it as it refuses the other two.
+  const hasAgain = input.again !== undefined && input.again !== "";
   // A recovery session sets no password and checks none (REQ-SEC-080 item 1): a request that carries one is refused before anything else.
   if (session.kind === "recovery" && (hasCurrent || hasNext)) return { kind: "refused", why: "recovery_password" };
-  // One of the two alone is refused before any read or hash, and counts nothing.
-  if (hasCurrent !== hasNext) return { kind: "refused", why: "password_needed" };
   const opened = await d.enrol.store.openRecord(session.handle);
   if (opened.kind !== "ok") return { kind: "unavailable" };
   const before = opened.record;
   // A recovery session takes no password and no check: `removeFactor` decides it (REQ-SEC-080 item 2 refuses the last factor of a short password there).
-  if (session.kind === "recovery" || !isLastFactor(before, input.factor) || before.passwordLong) return removeFactor(d.enrol, session, { factor: input.factor });
-  // From here the removal sets a new password.
+  if (session.kind === "recovery") return removeFactor(d.enrol, session, { factor: input.factor });
+  // A removal that needs no new password refuses any password sent with it, before any check, hash or count; without one it goes ahead.
+  if (!isLastFactor(before, input.factor) || before.passwordLong) {
+    if (hasCurrent || hasNext || hasAgain) return { kind: "refused", why: "password_unexpected" };
+    return removeFactor(d.enrol, session, { factor: input.factor });
+  }
+  // From here the removal sets a new password. One of the two alone is refused before any check or hash, and counts nothing.
   if (!hasCurrent || !hasNext) return { kind: "refused", why: "password_needed" };
   const current = input.current as string;
   const next = input.next as string;

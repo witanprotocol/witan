@@ -13,6 +13,7 @@ import type { PageSession } from "../../src/auth/sessions.js";
 import { FRESH_WINDOW_MS } from "../../src/auth/sessions.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { setTestPassword } from "../helpers/accounts.js";
+import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { BASE_THROTTLE, NO_WAIT, PASSWORD, startFactorWorld, type Browser, type FactorWorld } from "../helpers/factors.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
@@ -162,16 +163,41 @@ describe("a removal that sets a new password is a counted password change", () =
       expect(await failures(a.h)).toBe(0);
     });
 
-    it("a removal that needs no new password ignores a password that came with it and checks nothing", async () => {
-      const a = await account(PASSWORD);
+    // BP-44 (decision 260 (1), Sol round 2 finding 4): a removal that needs no new password takes no password. A password sent with it is refused before any
+    // check, hash or count, with the same answer whether the current password is right or wrong; the same removal without one goes through.
+    it.each([
+      { why: "another factor stays bound", password: SHORT, passkey: true },
+      { why: "the password already has 15 code points", password: PASSWORD, passkey: false },
+    ])("a removal that needs no new password refuses a password sent with it, right or wrong, and checks, hashes and counts nothing ($why)", async ({ password, passkey }) => {
+      const a = await account(password);
+      if (passkey) await w.bindPasskey(a.h, new SoftAuthenticator());
       const b = await signedIn(a);
       const real = w.realVerified.length;
-      const res = await b.req("POST", REMOVE, { current_password: "whatever it is", new_password: NEW, new_password_again: NEW });
-      expect(res.statusCode).toBe(303);
-      expect((await rec(a.h)).totp).toBeNull();
-      expect((await rec(a.h)).passwordHash).toBe(`h:${PASSWORD}`);
+      const records = await changeRecords();
+      const answers: string[] = [];
+      for (const form of [
+        { current_password: "not the password", new_password: NEW, new_password_again: NEW } as Record<string, string>,
+        { current_password: a.password, new_password: NEW, new_password_again: NEW },
+        { current_password: "not the password" },
+        { current_password: a.password },
+        { new_password: NEW, new_password_again: NEW },
+        { new_password_again: NEW },
+      ]) {
+        const res = await b.req("POST", REMOVE, form);
+        expect(res.statusCode, JSON.stringify(form)).toBe(400);
+        expect(res.body).toContain("takes no password");
+        answers.push(res.body.replace(/name="csrf" value="[^"]+"/g, ""));
+      }
+      expect(new Set(answers).size, "one answer, whatever the current password").toBe(1);
+      await untouched(a);
       expect(w.realVerified.length).toBe(real);
       expect(await failures(a.h)).toBe(0);
+      expect(await changeRecords()).toBe(records);
+      // Empty fields are absent: the same removal with no password goes through and leaves the password as it was.
+      expect((await b.req("POST", REMOVE, { current_password: "", new_password: "", new_password_again: "" })).statusCode).toBe(303);
+      expect((await rec(a.h)).totp).toBeNull();
+      expect((await rec(a.h)).passwordHash).toBe(`h:${a.password}`);
+      expect(await changeRecords()).toBe(records);
     });
   });
 
@@ -238,6 +264,25 @@ describe("a removal that sets a new password is a counted password change", () =
       const r = await rec(a.h);
       expect(r.totp).not.toBeNull();
       expect(r.passwordHash).toBe("h:another-pw");
+      expect(await changeRecords()).toBe(records);
+    });
+
+    // Kai B1 on the BP-44 spec: the locked step decides again whether the removal needs a new password, and refuses when the answer differs from the request's.
+    it.each([
+      { what: "a change to a password of 15 code points", race: async (h: PersonHandle) => void (await w.store.changeRecord(h, (r: PersonRecord) => setPassword(r, "h:a second long passphrase", true))) },
+      { what: "a passkey bound in another tab", race: async (h: PersonHandle) => w.bindPasskey(h, new SoftAuthenticator()) },
+    ])("a removal that needed a new password when it was checked is refused, changing nothing, when $what commits before its locked step", async ({ race }) => {
+      const a = await account();
+      const s = await sessionOf(a);
+      reset();
+      const records = await changeRecords();
+      const before = await rec(a.h);
+      const out = await removeFactorChecked(deps({ step: async () => race(a.h) }), s, { factor: "totp", current: a.password, next: NEW, source: "s4" });
+      expect(out).toMatchObject({ kind: "refused", why: "password_unexpected" });
+      const r = await rec(a.h);
+      expect(r.totp).not.toBeNull();
+      expect(r.passwordHash).not.toBe(`h:${NEW}`);
+      expect(r.passwordEpoch).toBeGreaterThanOrEqual(before.passwordEpoch);
       expect(await changeRecords()).toBe(records);
     });
 

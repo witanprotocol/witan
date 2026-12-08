@@ -60,6 +60,7 @@ export type Why =
   | "password_short" // the new password is shorter than the rule allows for an account that will have no factor
   | "password_blocklisted" // the new password is on the blocklist or is a context word (REQ-SEC-064)
   | "password_needed" // removing the last factor with a short password needs the current password and a new one of at least 15 code points
+  | "password_unexpected" // a removal that needs no new password takes no password: one sent with it is refused, unchecked and uncounted (REQ-SEC-076 item 3)
   | "password_mismatch" // the new password and its second entry are not the same: nothing was checked, counted or changed
   | "recovery_password" // a recovery session never sets or changes the password, and may not remove the last factor of a short password (REQ-SEC-080 items 1 and 2)
   | "password_session" // a password change needs a session whose sign-in verified a factor (REQ-SEC-080 item 3)
@@ -345,6 +346,10 @@ export async function removeFactor(d: EnrolDeps, session: PageSession, input: Re
     // short password is not removed in it at all, because REQ-SEC-076 item 3 would pair the removal with a new password. Counted and removed in this one
     // transaction, under the record's lock (REQ-SEC-076 item 3), so removals sent together cannot together take the last factor.
     if (session.kind === "recovery" && (needsPassword || input.newPassword !== undefined)) throw new Refused("recovery_password");
+    // REQ-SEC-076 item 3 (BP-44, Kai B1): the request was decided to need a new password from the record read before this lock. When the locked record no longer
+    // needs one (a change to a long password, or a factor bound in another tab, committed in between), the removal is refused and changes nothing: a removal
+    // that carried a new password never takes effect without setting it. The other direction is the `password_needed` refusal below.
+    if (!needsPassword && input.newPassword !== undefined) throw new Refused("password_unexpected");
     if (needsPassword) {
       // Item 3: only a session whose sign-in verified a factor of the account (a password-only session is one made before the account bound its first).
       if (live.factorKind !== "totp" && live.factorKind !== "passkey") throw new Refused("password_session");

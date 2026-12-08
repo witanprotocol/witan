@@ -52,6 +52,7 @@ const REFUSALS: Partial<Record<Why, string>> = {
   password_short: "That password is too short. After your last second factor goes, your password needs at least 15 characters. Nothing was changed.",
   password_blocklisted: "That password is too common or is made from your account name. Choose another. Nothing was changed.",
   password_needed: "Removing your last second factor needs your current password and a new password of at least 15 characters. Nothing was changed.",
+  password_unexpected: "This removal does not change your password, so it takes no password. Remove the factor without entering one. Nothing was changed.",
   password_mismatch: "The two entries of the new password are not the same. Nothing was changed.",
   password_wrong: "The current password was not accepted. Nothing was changed.",
   password_wait: "You cannot try again yet. Too many wrong passwords were entered for this account, so the password you typed was not checked. Wait a little, then try again. Nothing was changed.",
@@ -270,12 +271,12 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
     const current = oneValue(req.body, "current_password") ?? "";
     const again = oneValue(req.body, "new_password_again") ?? "";
     // A recovery session sets no password (REQ-SEC-080 item 1): a request that carries one is refused before anything is hashed or read.
-    if (recovery && (typed !== "" || current !== "")) return refused(reply, session, "recovery_password");
+    if (recovery && (typed !== "" || current !== "" || again !== "")) return refused(reply, session, "recovery_password");
     if (typed.length > MAX_PASSWORD_LENGTH || current.length > MAX_PASSWORD_LENGTH) return factorsPage(reply, session, { status: 400, message: refusalText("password_short") });
     // The second entry of the new password is compared here, before anything is read, hashed or counted.
     if (typed !== "" && again !== typed) return refused(reply, session, "password_mismatch");
     const out = deps.removal
-      ? await removeFactorChecked(deps.removal.password, session, { factor, current, next: typed, source: deps.removal.sourceOf(req) })
+      ? await removeFactorChecked(deps.removal.password, session, { factor, current, next: typed, again, source: deps.removal.sourceOf(req) })
       : await removeFactor(deps.enrol, session, { factor });
     if (out.kind === "unavailable") return unavailablePage(reply);
     if (out.kind === "refused") return refused(reply, session, out.why, out.until);
