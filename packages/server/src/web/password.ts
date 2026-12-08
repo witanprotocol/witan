@@ -39,8 +39,6 @@ const TEXT: Partial<Record<Why, string>> = {
   password_short: "The new password is too short. Use at least 15 characters, or at least 8 while your account has a second factor.",
   password_blocklisted: "The new password is too common or is made from your account name. Choose another.",
   password_session: "You signed in with your password only. Sign out and sign in again with your second factor, then change your password. Nothing was changed.",
-  password_held: "A second factor on this account was added or recovered in the last 24 hours, and this session did not start with a factor that is free of that wait. Nothing was changed.",
-  password_disabled: "Password sign-in is turned off for your account after too many wrong passwords, so you cannot change your password here. Whoever runs your Witan server can turn it back on with `witan reenable`. Nothing was changed.",
   recovery_password: "A recovery page cannot change your password. Nothing was changed.",
 };
 
@@ -72,6 +70,7 @@ export function registerPassword(app: FastifyInstance, deps: PasswordPageDeps): 
   function blockedPage(reply: FastifyReply, blocked: Blocked, status = 200): FastifyReply {
     const csrf = issueCsrf(reply);
     const stepup = html`<a href="/stepup?return_to=${encodeURIComponent(PASSWORD_PATH)}">Confirm it is you</a>`;
+    const stepupLower = html`<a href="/stepup?return_to=${encodeURIComponent(PASSWORD_PATH)}">confirm it is you</a>`;
     let body: Html;
     switch (blocked.why) {
       case "no_factor":
@@ -83,10 +82,12 @@ export function registerPassword(app: FastifyInstance, deps: PasswordPageDeps): 
 ${signOutForm(csrf)}`;
         break;
       case "password_held":
-        body = html`<p class="warning" role="note">${blocked.until ? html`<strong>You can change your password after <time datetime="${blocked.until.toISOString()}">${whenText(blocked.until)}</time>.</strong> ` : html`<strong>You cannot change your password in this session yet.</strong> `}${TEXT["password_held"] as string} ${blocked.until ? html`After that time, ${stepup} again and come back.` : html`${stepup} with a factor you added before the recovery, then come back.`}</p>`;
+        body = blocked.until
+          ? html`<p class="warning" role="note"><strong>You can change your password after <time datetime="${blocked.until.toISOString()}">${whenText(blocked.until)}</time>.</strong> A second factor was added, recovered or reset in the last 24 hours, so for your safety the password stays the same for a day. After that time, ${stepupLower} and come back.</p>`
+          : html`<p class="warning" role="note">The 24-hour wait is over, but this session confirmed your code during it. ${stepup} once more, then change your password.</p>`;
         break;
       default:
-        body = html`<p class="warning" role="note"><strong>Password sign-in is turned off for your account.</strong> ${TEXT["password_disabled"] as string}</p>`;
+        body = html`<p class="warning" role="note"><strong>Password sign-in is turned off for your account.</strong> Password sign-in is turned off for your account after too many wrong passwords, so you cannot change your password here. Whoever runs your Witan server can turn it back on with <code>witan reenable</code>. Nothing was changed.</p>`;
     }
     return sendHtml(reply, status, page("Change your password", html`<h1>Change your password</h1>\n${body}\n<p><a href="/account/factors">Back to your second factors</a></p>`));
   }
