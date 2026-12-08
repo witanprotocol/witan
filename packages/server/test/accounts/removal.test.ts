@@ -114,6 +114,23 @@ describe("a removal that sets a new password is a counted password change", () =
       expect(await failures(a.h)).toBe(0);
     });
 
+    it("a removal refused for the hold says what is true: the time while it runs, the wait is over after it, and no word about a recovery (BP-46)", async () => {
+      const a = await account();
+      const hold = new Date(w.clock.now().getTime() + 300_000); // ends inside the freshness window, so the ended state is reached without a step-up
+      await w.store.changeRecord(a.h, (r) => void (r.totp = { ...(r.totp as NonNullable<PersonRecord["totp"]>), passwordHoldEndsAt: hold.toISOString() }));
+      const b = await signedIn(a);
+      const ask = () => b.req("POST", REMOVE, { current_password: a.password, new_password: NEW, new_password_again: NEW });
+      const running = await ask();
+      expect(running.statusCode).toBe(400);
+      expect(running.body).toContain("Your password cannot be changed in this session yet. A second factor was added, recovered or reset in the last 24 hours, so for your safety the password stays the same for a day. Nothing was changed. You can change it after ");
+      expect(running.body).toContain(". Then confirm it is you and try again.");
+      w.clock.advance(300);
+      const ended = await ask();
+      expect(ended.statusCode).toBe(400);
+      expect(ended.body).toContain("Nothing was changed. The 24-hour wait is over. Confirm it is you once more, then try again.");
+      for (const res of [running, ended]) for (const stale of ["recovered with a recovery code", "before the recovery", "free of the hold", "`"]) expect(res.body).not.toContain(stale);
+      await untouched(a);
+    });
     it("a wrong current password counts as a sign-in's does, a request in the wait is refused unchecked, and the cap disables password sign-in", async () => {
       await w.boot({ throttle: { ...BASE_THROTTLE, waitsSeconds: [30, 60], maxFailures: 3 } });
       try {
@@ -138,6 +155,8 @@ describe("a removal that sets a new password is a counted password change", () =
         const now = w.realVerified.length;
         const disabled = await b.req("POST", REMOVE, { current_password: a.password, new_password: NEW, new_password_again: NEW });
         expect(disabled.statusCode).toBe(400);
+        expect(disabled.body).toContain("turn it back on with the witan reenable command.");
+        expect(disabled.body).not.toContain("`");
         expect(w.realVerified.length).toBe(now);
         await untouched(a);
       } finally {
