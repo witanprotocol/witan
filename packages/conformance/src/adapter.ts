@@ -394,7 +394,16 @@ export interface ServerAdapter {
   /** `POST /__test/read-log-window` `{seconds}` (204): W, never below 60 seconds. */
   setReadLogWindow(seconds: number): Promise<void>;
   /** Raw dumps of the stores by the database's own tools, run by the adapter against the run's database container. `extraKeyrings` also dumps the databases `witan_keyring_empty` and `witan_keyring_other` the run script prepares. */
-  dumps(opts?: { physical?: boolean; extraKeyrings?: boolean }): Promise<StoreDumps>;
+  /**
+   * `statistics` (TC-CRYPT-039) dumps the item store with `pg_dump --statistics` and leaves out only the projection's rows (`--exclude-table-data=search.*`), not
+   * its definition, so the planner statistics of every table, the projection's included, are in the dump.
+   */
+  dumps(opts?: { physical?: boolean; extraKeyrings?: boolean; statistics?: boolean }): Promise<StoreDumps>;
+  /**
+   * Storage access to the write-ahead log of the item store's cluster (TC-CRYPT-039): every segment file in `pg_wal` whose name sorts from `from` (a name
+   * `pg_walfile_name` printed earlier) to the segment written now, read with `cat` in the database container. A segment the database has removed is not returned.
+   */
+  walFilesSince(from: string): Promise<{ name: string; data: Buffer }[]>;
   /**
    * Paths (as `pg_relation_filepath` prints them, for example `base/16384/24577`) of every relation of the `readlog` schema in the
    * item database, its partitions, indexes and TOAST tables. Run by the adapter with `psql` in the database container. Segments
@@ -976,7 +985,7 @@ export class HttpAdapter implements ServerAdapter {
     if (!c) throw new Error(`${key} is not set (the conformance run script sets it)`);
     return c;
   }
-  async dumps(opts: { physical?: boolean; extraKeyrings?: boolean } = {}): Promise<StoreDumps> {
+  async dumps(opts: { physical?: boolean; extraKeyrings?: boolean; statistics?: boolean } = {}): Promise<StoreDumps> {
     const db = this.container("WITAN_CONFORMANCE_DB_CONTAINER");
     const exec = async (args: string[]): Promise<Buffer> => {
       const { stdout } = await run("docker", ["exec", db, ...args], { maxBuffer: 1024 * 1024 * 1024, encoding: "buffer" });
@@ -986,7 +995,9 @@ export class HttpAdapter implements ServerAdapter {
     const dump = async (database: string, ...extra: string[]): Promise<Buffer> =>
       Buffer.from((await exec(["pg_dump", "-U", "witan", "-d", database, "--inserts", ...extra])).toString("latin1").replace(/^\\(?:un)?restrict \S+\n/gm, ""), "latin1");
     const out: StoreDumps = {
-      itemStore: await dump("witan", "--exclude-schema=search", "--exclude-schema=readlog"),
+      itemStore: opts.statistics
+        ? await dump("witan", "--statistics", "--exclude-table-data=search.*", "--exclude-schema=readlog")
+        : await dump("witan", "--exclude-schema=search", "--exclude-schema=readlog"),
       keyring: await dump("witan_keyring"),
       projection: await dump("witan", "--schema=search"),
       readLog: await dump("witan", "--schema=readlog"),
@@ -996,6 +1007,23 @@ export class HttpAdapter implements ServerAdapter {
       out.otherKeyring = await dump("witan_keyring_other");
     }
     if (opts.physical) out.physical = await exec(["pg_basebackup", "-U", "witan", "-D", "-", "-Ft", "-X", "fetch", "-c", "fast"]);
+    return out;
+  }
+  async walFilesSince(from: string): Promise<{ name: string; data: Buffer }[]> {
+    const db = this.container("WITAN_CONFORMANCE_DB_CONTAINER");
+    const segment = /^[0-9A-F]{24}$/;
+    if (!segment.test(from)) throw new Error(`not a WAL segment name: ${from}`);
+    const to = (await this.sql("item", "select pg_walfile_name(pg_current_wal_lsn())")).trim();
+    const names = (await this.sql("item", "select name from pg_ls_waldir() order by name"))
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((n) => segment.test(n) && n >= from && n <= to);
+    const out: { name: string; data: Buffer }[] = [];
+    for (const name of names) {
+      // The name is 24 hex digits (checked above), so it is safe in the shell; $PGDATA is the image's data directory.
+      const { stdout } = await run("docker", ["exec", db, "sh", "-c", `cat "$PGDATA/pg_wal/${name}"`], { maxBuffer: 64 * 1024 * 1024, encoding: "buffer" });
+      out.push({ name, data: stdout });
+    }
     return out;
   }
   async readLogFiles(): Promise<string[]> {

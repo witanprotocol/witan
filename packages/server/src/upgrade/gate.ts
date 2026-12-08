@@ -138,7 +138,7 @@ export async function directoryGate(d: GateDeps): Promise<GateResult> {
     }
     // The cutover is committed (now, or by an earlier start that stopped here): the storage rewrite, then the marker. Each is safe to repeat.
     d.onStep?.("rewrite");
-    await rewriteStorage({ owner, ...(d.rewriteRun ? { run: d.rewriteRun } : {}) });
+    await rewriteStorage({ owner, log: d.log, ...(d.rewriteRun ? { run: d.rewriteRun } : {}) });
     d.onStep?.("marker");
     await ring.writeMarker();
     if (sealed) d.log("witan: the account directory upgrade is finished");

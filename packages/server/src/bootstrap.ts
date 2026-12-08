@@ -124,7 +124,7 @@ export async function createServer(
         ...(extra.wrapProvider ? { provider: extra.wrapProvider(new LocalKeyProvider(cfg.kekFile, (m) => (extra.log ?? (() => undefined))(m))) } : {}),
       }),
   });
-  await runItemMigrations(cfg);
+  await runItemMigrations(cfg, { log: extra.log ?? (() => undefined) });
   // Before any key check: a server that then refuses to start has still removed the read log partitions that expired (REQ-CRYPT-118 item 3).
   await readLogStartup(cfg, clock, extra.log ?? (() => undefined), extra.pauseHooks ?? {});
   await runKeyringMigrations(cfg);

@@ -12,6 +12,9 @@ export const PGVECTOR_IMAGE = (() => {
   return image;
 })();
 
+/** The same pgvector release on PostgreSQL 17, the other version the server is tested on (BP-41, Remy 1). */
+export const PGVECTOR_PG17_IMAGE = PGVECTOR_IMAGE.replace(/-pg\d+$/, "-pg17");
+
 /** The same logging and archiving settings as deploy/compose/compose.yaml (REQ-CRYPT-070): no statement text, no parameters, no row values. */
 export const POSTGRES_SAFE_FLAGS = [
   "log_statement=none",
@@ -27,8 +30,8 @@ export const POSTGRES_SAFE_FLAGS = [
  * `verboseLog` starts the server with Postgres's own default logging (Testcontainers' default verbosity) instead of the safe flags, so a test can
  * read the container log and prove that no entry value or row is ever printed by an error message (REQ-CRYPT-111 item 2, Cass N4 and N10).
  */
-export async function startPostgres(hostPort?: number, opts: { verboseLog?: boolean } = {}): Promise<StartedPostgreSqlContainer> {
-  const base = new PostgreSqlContainer(PGVECTOR_IMAGE);
+export async function startPostgres(hostPort?: number, opts: { verboseLog?: boolean; image?: string } = {}): Promise<StartedPostgreSqlContainer> {
+  const base = new PostgreSqlContainer(opts.image ?? PGVECTOR_IMAGE);
   const c = opts.verboseLog ? base : base.withCommand(["postgres", ...POSTGRES_SAFE_FLAGS.flatMap((f) => ["-c", f])]);
   // A fixed host port survives `docker kill` and `docker start`, so a crash test can reconnect to the same address.
   return (hostPort === undefined ? c : c.withExposedPorts({ container: 5432, host: hostPort })).start();

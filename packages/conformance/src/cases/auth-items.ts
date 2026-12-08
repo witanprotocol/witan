@@ -103,7 +103,8 @@ export function authItemCases(w: World): void {
         expect(resultIds(await search(w, "alice", fresh, canaryBody(key))), `new agent search ${key}`).not.toContain(w.id(key));
         expectNxEq(await getItem(w, "alice", fresh, w.id(key)), await getItem(w, "alice", fresh, randomId()), `NX-EQ(${key}) through the new agent`);
       }
-      expect(resultIds(await search(w, "alice", fresh, canaryBody("PA"))), "PA through the new agent").toContain(w.id("PA"));
+      // Visibility, not rank: the 50 results the limit allows (TC-CRYPT-039 adds 20 private items of alice that can outrank PA; REQ-RET-012).
+      expect(resultIds(await search(w, "alice", fresh, canaryBody("PA"), { limit: 50 })), "PA through the new agent").toContain(w.id("PA"));
     });
     notBuilt("TC-AUTH-013 admin page", "dave seeing the new agent on the admin page is not built (slice 3)");
 
@@ -159,7 +160,8 @@ export function authItemCases(w: World): void {
         }),
       });
       expectNoCanary([await res.text()], ["F1"], [w.id("F1")]);
-      expect(resultIds(await search(w, "alice", "newbie", canaryBody("PA"))), "control: newbie still reads alice's own PA").toContain(w.id("PA"));
+      // Visibility, not rank, as in TC-AUTH-013.
+      expect(resultIds(await search(w, "alice", "newbie", canaryBody("PA"), { limit: 50 })), "control: newbie still reads alice's own PA").toContain(w.id("PA"));
     });
 
     it("TC-AUTH-025 one fixed OAuth scope (tools)", async () => {

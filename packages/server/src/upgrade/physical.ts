@@ -4,71 +4,236 @@
 // Dropping a column leaves its values in the table's pages and in the planner statistics until the table is rewritten. After the cutover the owner role
 // rewrites `users`, `groups` and the statistics catalogs (`VACUUM FULL`) and forces a checkpoint, and the rewrite is verified, not trusted: the file
 // node of every relation involved is recorded before and after and the marker is written only when every one changed.
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { UpgradeRefusal } from "./plan.js";
 
 type Db = Pick<Pool, "query">;
+type Owner = Pick<Pool, "query" | "connect">;
 
-/** What the rewrite needs of the owner role; null when it has it. Superuser, or the database owner (or MAINTAIN on both catalogs) with `pg_checkpoint`. */
+/** The statistics catalogs. A dropped column's or a cleared column's statistics rows stay in their files as dead tuples until these are rewritten. */
+export const STATISTICS_CATALOGS = ["pg_catalog.pg_statistic", "pg_catalog.pg_statistic_ext_data"] as const;
+/** The directory upgrade (slice 2c): the two tables whose dropped columns held the names and hashes, and the statistics catalogs. */
+const DIRECTORY_RELATIONS = ["public.users", "public.groups", ...STATISTICS_CATALOGS];
+
+/**
+ * What the rewrite needs of the owner role; null when it has it. Superuser, or the privileges (USAGE, not mere membership: a grant WITH INHERIT FALSE does
+ * not let CHECKPOINT run, Rex X3) of `pg_checkpoint`, with those of the database owner or, from PostgreSQL 17, MAINTAIN on both statistics catalogs.
+ * Shared by the directory upgrade (slice 2c) and the statistics rewrite of migration 0061 (BP-41).
+ */
 export async function rewriteRightsMissing(db: Db): Promise<string | null> {
-  const { rows } = await db.query<{ super: boolean; checkpoint: boolean; dbowner: boolean; maintain: boolean }>(
-    `select (select rolsuper from pg_roles where rolname = current_user) as super,
-            pg_has_role(current_user, 'pg_checkpoint', 'member') as checkpoint,
-            pg_has_role(current_user, 'pg_database_owner', 'member') as dbowner,
-            (has_table_privilege('pg_catalog.pg_statistic', 'MAINTAIN') and has_table_privilege('pg_catalog.pg_statistic_ext_data', 'MAINTAIN')) as maintain`,
+  const { rows } = await db.query<{ version: number; super: boolean; checkpoint: boolean; dbowner: boolean }>(
+    `select current_setting('server_version_num')::int as version,
+            (select rolsuper from pg_roles where rolname = current_user) as super,
+            pg_has_role(current_user, 'pg_checkpoint', 'USAGE') as checkpoint,
+            pg_has_role(current_user, 'pg_database_owner', 'USAGE') as dbowner`,
   );
   const r = rows[0];
   if (!r || r.super) return null;
-  if (!r.checkpoint) return "membership of the role pg_checkpoint (the rewrite ends with a CHECKPOINT)";
-  if (!r.dbowner && !r.maintain) return "ownership of the database, or the MAINTAIN privilege on pg_statistic and pg_statistic_ext_data (the rewrite must vacuum the statistics)";
-  return null;
+  if (!r.checkpoint) return "the privileges of the role pg_checkpoint, granted with INHERIT (the default) (the rewrite ends with a CHECKPOINT)";
+  if (r.dbowner) return null;
+  // The privilege MAINTAIN exists from PostgreSQL 17; on an earlier version its name is an error, so it is not asked there (Remy 1).
+  if (r.version >= 170000) {
+    const m = await db.query<{ ok: boolean }>(
+      "select has_table_privilege('pg_catalog.pg_statistic', 'MAINTAIN') and has_table_privilege('pg_catalog.pg_statistic_ext_data', 'MAINTAIN') as ok",
+    );
+    if (m.rows[0]?.ok) return null;
+  }
+  return "ownership of the database, or (PostgreSQL 17 and later) the MAINTAIN privilege on pg_statistic and pg_statistic_ext_data (the rewrite must vacuum the statistics)";
 }
 
-/** The relations whose files held the values: the two tables, their TOAST tables, and the statistics catalogs with theirs. */
-async function filenodes(db: Db): Promise<Map<string, string>> {
+/** The file node of each relation that exists, and of its TOAST table. */
+async function filenodes(db: Db, relations: readonly string[]): Promise<Map<string, string>> {
   const { rows } = await db.query<{ name: string; fn: string }>(
     `with base as (
-       select c.oid, c.relname from pg_class c
-        where c.oid in ('public.users'::regclass, 'public.groups'::regclass, 'pg_catalog.pg_statistic'::regclass)
-           or c.oid = to_regclass('pg_catalog.pg_statistic_ext_data')
+       select c.oid, c.relname from pg_class c where c.oid in (select to_regclass(r) from unnest($1::text[]) r)
      ), all_rels as (
        select oid, relname from base
        union all
        select t.oid, t.relname from base b join pg_class c on c.oid = b.oid join pg_class t on t.oid = c.reltoastrelid where c.reltoastrelid <> 0
      )
      select relname as name, pg_relation_filenode(oid)::text as fn from all_rels`,
+    [relations],
   );
   return new Map(rows.map((r) => [r.name, r.fn]));
 }
 
+/**
+ * What can still see a row version that transaction `xid` removed, so that a rewrite would copy it into the new file (Rex X2): sessions of this database, and
+ * processes without a database (walsenders among them, which carry a standby's feedback; their type is hidden from a role without `pg_read_all_stats`, but
+ * `datid` is not, Rex 1 a), whose snapshot or own transaction is at or before it, replication slots whose `xmin` or `catalog_xmin` is, and prepared
+ * transactions of this database that are. Names only (a pid and its application name, a slot name, a prepared transaction's GID), never a query. A wait aid
+ * and a diagnostic only: the proof is the rewrite's own count of kept rows (ruling #268).
+ */
+export async function rewriteHolders(db: Db, xid: string): Promise<string[]> {
+  const { rows } = await db.query<{ holder: string }>(
+    `with c as (select age(xid($1::xid8)) as a)
+     select format('the session with pid %s%s', s.pid, coalesce(format(' (%s)', nullif(s.application_name, '')), '')) as holder
+       from pg_stat_activity s, c
+      where s.pid <> pg_backend_pid() and (s.datname = current_database() or s.datname is null)
+        and (age(s.backend_xmin) >= c.a or age(s.backend_xid) >= c.a)
+     union all
+     select format('the replication slot %s', r.slot_name) from pg_replication_slots r, c where age(r.xmin) >= c.a or age(r.catalog_xmin) >= c.a
+     union all
+     select format('the prepared transaction %s', p.gid) from pg_prepared_xacts p, c where p.database = current_database() and age(p.transaction) >= c.a`,
+    [xid],
+  );
+  return rows.map((r) => r.holder);
+}
+
+/**
+ * The count VACUUM (FULL, VERBOSE) reports of row versions it had to keep. Its detail text is translated, so the rewrite session asks for messages in C, and
+ * where there is no match the rewrite is unverified, never accepted (ruling #268).
+ */
+const KEPT = /^(\d+) dead row versions cannot be removed yet\./;
+
+/** A notice of the rewrite session, as the test hook `notice` sees it. */
+export interface RewriteNotice {
+  detail?: string | undefined;
+}
+
+async function vacuumFull(client: PoolClient, relation: string, notice: (n: RewriteNotice) => RewriteNotice): Promise<number | null> {
+  const notes: RewriteNotice[] = [];
+  const on = (n: RewriteNotice): void => void notes.push(notice(n));
+  client.on("notice", on);
+  try {
+    await client.query(`vacuum (full, verbose) ${relation}`);
+  } finally {
+    client.off("notice", on);
+  }
+  let kept: number | null = null;
+  for (const n of notes) {
+    const m = KEPT.exec(n.detail ?? "");
+    if (m) kept = (kept ?? 0) + Number(m[1]);
+  }
+  return kept;
+}
+
+/** The sessions that hold a granted lock on `relation` (Sol T2). Names only, never a query. */
+async function lockHolders(db: Db, relation: string): Promise<string[]> {
+  const { rows } = await db.query<{ holder: string }>(
+    `select distinct format('the session with pid %s%s', l.pid, coalesce(format(' (%s)', nullif(a.application_name, '')), '')) as holder
+       from pg_locks l left join pg_stat_activity a using (pid)
+      where l.relation = to_regclass($1) and l.granted and l.pid <> pg_backend_pid()`,
+    [relation],
+  );
+  return rows.map((r) => r.holder);
+}
+
 export interface RewriteDeps {
-  owner: Db;
+  owner: Owner;
+  /** The relations to rewrite, schema-qualified. Default: the directory upgrade's (`users`, `groups` and the statistics catalogs). */
+  relations?: readonly string[];
+  /** The transaction that removed the rows (an `xid8` as text). Default: a transaction ID taken now, at the start of the rewrite, which is later than any removal before it. */
+  clearedXid?: string;
+  /** What the rewrite removes, for the refusals. Default: the directory upgrade's. */
+  subject?: string;
+  log?: (msg: string) => void;
+  /** How long to wait for the holders of `clearedXid` to go, and how often to look. Default 60 s and 2 s; tests pass short ones. */
+  waitMs?: number;
+  pollMs?: number;
+  /** How long the rewrite waits for a lock on a relation before it refuses (`rewrite_locked`). Default 10 s; tests pass a short one. */
+  lockTimeoutMs?: number;
+  /** Test hook: sees (and may replace) each notice of the rewrite before its count is read. */
+  notice?: (n: RewriteNotice) => RewriteNotice;
+  /** Test hook: sees the rewrite session once its settings are made, before the first vacuum. */
+  session?: (client: Pick<PoolClient, "query">) => Promise<void>;
   /** Test hook: replaces the statement runner (a test that skips the rewrite). Absent in the release entry point. */
   run?: (sql: string) => Promise<void>;
 }
 
+const held = (subject: string, holders: string[]): UpgradeRefusal =>
+  new UpgradeRefusal(
+    "rewrite_held",
+    `witan: cannot start. The storage rewrite that removes ${subject} cannot be proven yet: ${holders.join(", ")} can still see the removed rows, so a rewrite would copy them. ` +
+      "End that transaction, advance or drop that replication slot, commit or roll back that prepared transaction, or turn off hot_standby_feedback on the standby until the server has started, then start again. The server will not serve until the rewrite is done (docs/operators.md).",
+  );
+
 /**
- * Rewrites the storage and checks that it happened. Idempotent: run again after a stop, it rewrites again. Throws `UpgradeRefusal` and writes nothing else
- * when a relation kept its file (a vacuum that a role without the right skipped with a warning), so the marker is never written for a skipped rewrite.
+ * Rewrites the storage and proves it, or refuses (`UpgradeRefusal`, the server does not serve; ruling #264). Idempotent: run again after a stop, it rewrites again.
+ * 1. Rights (`rewriteRightsMissing`). 2. Waits until nothing can still see a row version `clearedXid` removed. 3. `VACUUM (FULL, VERBOSE)` of each relation on
+ * one dedicated connection, with a lock timeout (a transaction that read a relation and stays open refuses `rewrite_locked`, Sol T2) and messages in C where
+ * the role may set them; the connection is closed afterwards, never returned to the pool. 4. Verifies, not trusts: every file node changed (a vacuum a role
+ * without the right skips only warns), and each statistics catalog reported, in English, a count of 0 kept row versions; a count above 0 refuses
+ * `rewrite_held`, no count refuses `rewrite_unverified` (ruling #268). Rows of `users` and `groups` are nulled in every copied version, so a kept one holds no
+ * plain text and their count is not asked. 5. Switches the WAL when the role may, so the checkpoint's redo point lies in a segment that holds neither the old
+ * rows nor the clear's page images (Sol S2). 6. `CHECKPOINT`.
  */
 export async function rewriteStorage(d: RewriteDeps): Promise<void> {
+  const relations = d.relations ?? DIRECTORY_RELATIONS;
+  const subject = d.subject ?? "the old account names";
+  const log = d.log ?? (() => undefined);
   const missing = await rewriteRightsMissing(d.owner);
   if (missing !== null) {
-    throw new UpgradeRefusal("rewrite_rights", `witan: cannot start. The owner role of the database lacks ${missing}. Nothing was changed. Grant it, or run the server with a database owner role that has it.`);
+    throw new UpgradeRefusal("rewrite_rights", `witan: cannot start. The storage rewrite that removes ${subject} needs ${missing}, which the owner role of the database lacks. The server will not serve until the rewrite is done. Grant it, or run the server with a database owner role that has it, then start again.`);
   }
-  const run = d.run ?? (async (sql: string) => void (await d.owner.query(sql)));
-  const before = await filenodes(d.owner);
-  await run("vacuum full public.users");
-  await run("vacuum full public.groups");
-  await run("vacuum full pg_catalog.pg_statistic");
-  if ((await d.owner.query("select to_regclass('pg_catalog.pg_statistic_ext_data') as t")).rows[0]?.t) await run("vacuum full pg_catalog.pg_statistic_ext_data");
-  await run("checkpoint");
-  const after = await filenodes(d.owner);
-  const kept = [...before].filter(([name, fn]) => after.get(name) === fn).map(([name]) => name);
-  if (kept.length > 0) {
+  const xid = d.clearedXid ?? (await d.owner.query<{ x: string }>("select pg_current_xact_id()::text as x")).rows[0]!.x;
+  const deadline = Date.now() + (d.waitMs ?? 60_000);
+  let holders = await rewriteHolders(d.owner, xid);
+  while (holders.length > 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, d.pollMs ?? 2_000));
+    holders = await rewriteHolders(d.owner, xid);
+  }
+  if (holders.length > 0) throw held(subject, holders);
+  const existing = (await d.owner.query<{ r: string }>("select r from unnest($1::text[]) r where to_regclass(r) is not null", [relations])).rows.map((x) => x.r);
+  const before = await filenodes(d.owner, existing);
+  const kept = new Map<string, number | null>();
+  const lockTimeoutMs = d.lockTimeoutMs ?? 10_000;
+  const client = await d.owner.connect();
+  try {
+    // A short lock wait: a queued ACCESS EXCLUSIVE request on a statistics catalog also stalls the planners of other sessions.
+    await client.query(`set lock_timeout = ${String(Math.max(1, Math.trunc(lockTimeoutMs)))}`);
+    try {
+      await client.query("set lc_messages = 'C'");
+    } catch (e) {
+      // A role that may not set it keeps the server's language; the count then proves the rewrite only where that is English.
+      if ((e as { code?: string }).code !== "42501") throw e;
+    }
+    await d.session?.(client);
+    for (const rel of existing) {
+      if (d.run) {
+        await d.run(`vacuum (full, verbose) ${rel}`);
+        continue;
+      }
+      let n: number | null;
+      try {
+        n = await vacuumFull(client, rel, d.notice ?? ((x) => x));
+      } catch (e) {
+        if ((e as { code?: string }).code !== "55P03") throw e;
+        const holders = await lockHolders(d.owner, rel);
+        throw new UpgradeRefusal(
+          "rewrite_locked",
+          `witan: cannot start. The storage rewrite that removes ${subject} waited ${String(Math.round(lockTimeoutMs / 1000))} s for a lock on ${rel}, which ${holders.length > 0 ? holders.join(", ") : "another session"} holds in an open transaction. ` +
+            "End that transaction, then start again. The server will not serve until the rewrite is done (docs/operators.md).",
+        );
+      }
+      if ((STATISTICS_CATALOGS as readonly string[]).includes(rel)) kept.set(rel, n);
+    }
+  } finally {
+    // The session's settings were changed: it is closed, never handed to another user of the pool.
+    client.release(true);
+  }
+  const after = await filenodes(d.owner, existing);
+  const same = [...before].filter(([name, fn]) => after.get(name) === fn).map(([name]) => name);
+  if (same.length > 0) {
     throw new UpgradeRefusal(
       "rewrite_not_done",
-      `witan: cannot start. The storage rewrite that removes the old account names did not happen for: ${kept.join(", ")}. The server will not serve until it has; check that the database owner role may vacuum these relations, then start again.`,
+      `witan: cannot start. The storage rewrite that removes ${subject} did not happen for: ${same.join(", ")}. The server will not serve until it has; check that the database owner role may vacuum these relations, then start again.`,
     );
   }
+  // A kept row version the holder query could not see (a standby's feedback that arrived during the rewrite): the next start rewrites again.
+  if ([...kept.values()].some((n) => n !== null && n > 0)) throw held(subject, ["a transaction or standby the server could not name"]);
+  const unread = [...kept].filter(([, n]) => n === null).map(([rel]) => rel);
+  if (unread.length > 0) {
+    const role = (await d.owner.query<{ r: string }>("select quote_ident(current_user) as r")).rows[0]!.r;
+    throw new UpgradeRefusal(
+      "rewrite_unverified",
+      `witan: cannot start. The server cannot verify that the storage rewrite removed ${subject} from ${unread.join(", ")}: PostgreSQL reports in another language, and the owner role may not switch its messages to English. ` +
+        `Grant it (GRANT SET ON PARAMETER lc_messages TO ${role}, PostgreSQL 15 and later), or set ALTER ROLE ${role} SET lc_messages = 'C', or run this start with a superuser; then start again. The server will not serve until the rewrite is proven (docs/operators.md).`,
+    );
+  }
+  const run = d.run ?? (async (sql: string) => void (await d.owner.query(sql)));
+  const mayswitch = (await d.owner.query<{ ok: boolean }>("select (select rolsuper from pg_roles where rolname = current_user) or has_function_privilege('pg_catalog.pg_switch_wal()', 'execute') as ok")).rows[0]?.ok;
+  if (mayswitch) await run("select pg_switch_wal()");
+  else log("witan: the owner role may not switch the WAL; until the next WAL segment is complete, a backup taken on a standby can still hold the removed rows (docs/operators.md)");
+  await run("checkpoint");
 }
