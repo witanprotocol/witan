@@ -126,7 +126,10 @@ export function account2cCases(w: World): void {
    * The removal of a factor (the TOTP factor unless `kind` says otherwise) with the fields chosen (REQ-SEC-076 item 3): `current` and `next` are sent as given (null: the field
    * is left out), `again` defaults to `next`. The form's anti-CSRF token is kept. Returns the page it was sent from and the answer, or undefined where the page offers no removal.
    */
-  const removeLast = async (b: Browser, o: { current?: string | null; next?: string | null; again?: string | null; page?: Pg; from?: string; kind?: "passkey" | "totp" }): Promise<{ page: Pg; out: Pg } | undefined> => {
+  const removeLast = async (
+    b: Browser,
+    o: { current?: string | null; next?: string | null; again?: string | null; extra?: [string, string][]; page?: Pg; from?: string; kind?: "passkey" | "totp" },
+  ): Promise<{ page: Pg; out: Pg } | undefined> => {
     const page = o.page ?? (await acc.removalPage(b, await b.get("/account/factors"), o.kind ?? "totp"));
     const form = page?.forms().find((f) => /remove/.test(f.action));
     if (!page || !form) return undefined;
@@ -136,6 +139,8 @@ export function account2cCases(w: World): void {
       fields.push(["new_password", o.next]);
       fields.push(["new_password_again", o.again ?? o.next]);
     }
+    // Fields sent as given, after the others: a repeat of the new password alone, or a field sent twice (TC-AUTH-048 (o3) groups 6 and 7).
+    fields.push(...(o.extra ?? []));
     return { page, out: await b.postForm(new URL(form.action || page.url.pathname, page.url).pathname, fields, o.from === undefined ? {} : { headers: via(o.from) }) };
   };
   const recordsOf = async (m: number, handle: string, ...actions: string[]): Promise<AuditRec[]> =>
@@ -1007,7 +1012,7 @@ export function account2cCases(w: World): void {
       kind: "passkey" | "totp",
       user: string,
       password: string,
-      groups: ReadonlyArray<readonly [string, { current?: string | null; next?: string | null }]>,
+      groups: ReadonlyArray<readonly [string, { current?: string | null; next?: string | null; extra?: [string, string][] }]>,
       label: string,
     ): Promise<Pg[]> => {
       const answers: Pg[] = [];
@@ -1048,9 +1053,11 @@ export function account2cCases(w: World): void {
           ["(3) a wrong current password alone", { current: wrong, next: null }],
           ["(4) P10 alone", { current: p10, next: null }],
           ["(5) P1 alone", { current: null, next: p1 }],
+          ["(6) P1 in the repeat of the new password alone", { current: null, next: null, extra: [["new_password_again", p1]] }],
+          ["(7) the current password field sent twice, P10 both times", { current: null, next: null, extra: [["current_password", p10], ["current_password", p10]] }],
         ],
         "(o3)",
-      )) as [Pg, Pg, Pg, Pg, Pg];
+      )) as [Pg, Pg, Pg, Pg, Pg, Pg, Pg];
       expect(shape(wrongPair, [e.user]), "(o3) the responses to (1) and (2) are the same").toBe(shape(rightPair, [e.user]));
       expect(shape(wrongAlone, [e.user]), "(o3) the responses to (3) and (4) are the same").toBe(shape(rightAlone, [e.user]));
       expect(await recordsOf(m, e.handle, "factor.remove", "account.password_change"), "(o3) no factor.remove and no account.password_change record").toHaveLength(0);
@@ -1081,9 +1088,12 @@ export function account2cCases(w: World): void {
           ["(2) P1 and NP", { current: p1, next: np }],
           ["(3) a wrong current password alone", { current: wrong, next: null }],
           ["(4) P1 alone", { current: p1, next: null }],
+          ["(5) NP alone", { current: null, next: np }],
+          ["(6) NP in the repeat of the new password alone", { current: null, next: null, extra: [["new_password_again", np]] }],
+          ["(7) the current password field sent twice, P1 both times", { current: null, next: null, extra: [["current_password", p1], ["current_password", p1]] }],
         ],
         "(o3) further run",
-      )) as [Pg, Pg, Pg, Pg];
+      )) as [Pg, Pg, Pg, Pg, Pg, Pg, Pg];
       expect(shape(wrongPair, [e.user]), "(o3) further run: the responses to (1) and (2) are the same").toBe(shape(rightPair, [e.user]));
       expect(shape(wrongAlone, [e.user]), "(o3) further run: the responses to (3) and (4) are the same").toBe(shape(rightAlone, [e.user]));
       expect(await recordsOf(m, e.handle, "factor.remove", "account.password_change"), "(o3) further run: no factor.remove and no account.password_change record").toHaveLength(0);
