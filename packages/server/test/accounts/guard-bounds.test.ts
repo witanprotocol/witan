@@ -76,7 +76,7 @@ describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () 
     expect(await unknownRows()).toBeLessThanOrEqual(4);
   });
 
-  it("the cap check reads one counter: with 100,000 unknown rows a known name and a repeat unknown name send no scan of them, and the cap still holds (BP-45)", async () => {
+  it("the cap check reads a cached count: with 100,000 unknown rows a known name and a repeat unknown name send no scan of them, and the cap still holds (BP-45)", async () => {
     const g = guardWith({});
     const h = "ph_scancheck" as PersonHandle;
     await k.db.pool.query("insert into persons (person_handle) values ($1) on conflict do nothing", [h]);
@@ -84,6 +84,8 @@ describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () 
     expect((await g.reservePassword(g.subjectFor("repeat", null), g.sourceKey("10.8.0.1"))).ok).toBe(true);
     await k.db.pool.query("insert into account_guard (subject, kind) select 'bulk-' || i, 'unknown' from generate_series(1, 99999) i");
     expect(await unknownRows()).toBe(100_000);
+    // The periodic recount (decision 262) learns the rows the bulk insert made behind the guard's back; it runs off the request path.
+    expect(await g.recountUnknown()).toBe(100_000);
     const seen: string[] = [];
     const original = pg.Client.prototype.query;
     const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (this: pg.Client, ...args: unknown[]) {
@@ -104,20 +106,66 @@ describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () 
     expect(await unknownRows()).toBe(before + 1);
   });
 
-  it("the count of unknown rows follows them in and out: new rows, repeat names, expiry and truncation (BP-45)", async () => {
-    const counted = async () => Number((await k.db.pool.query<{ n: string }>("select n from account_guard_unknown_count")).rows[0]?.n);
+  it("the cached count follows the rows: its own new rows, repeat names, expiry, and a recount after rows change behind its back (BP-45 F2, decision 262)", async () => {
     // The guard's own clock, so the counting window can pass without the key service's clock moving.
     const clock = new ManualClock(k.clock.now());
     const g = new Guard({ pool: k.db.app, clock, keys: k.keys, throttle: BASE, audit: audit.audit });
+    expect(await g.recountUnknown()).toBe(0);
     for (const name of ["c-1", "c-2", "c-1"]) await g.reservePassword(g.subjectFor(name, null), g.sourceKey("10.9.0.1"));
     await g.countNameFailure("c-3");
-    expect([await counted(), await unknownRows()]).toEqual([3, 3]);
+    expect([g.cachedUnknownRows(), await unknownRows()]).toEqual([3, 3]);
+    // The expiry recounts right after it deletes.
     clock.advanceMinutes(24 * 60 + 1);
     await g.expire();
-    expect([await counted(), await unknownRows()]).toEqual([0, 0]);
-    await g.reservePassword(g.subjectFor("c-4", null), g.sourceKey("10.9.0.2"));
+    expect([g.cachedUnknownRows(), await unknownRows()]).toEqual([0, 0]);
+    // Rows made or removed behind the guard's back are learned at the next recount, and the scan stops at the cap plus one.
+    await k.db.pool.query("insert into account_guard (subject, kind) select 'side-' || i, 'unknown' from generate_series(1, 7) i");
+    expect(g.cachedUnknownRows()).toBe(0);
+    expect(await g.recountUnknown()).toBe(7);
+    const capped = new Guard({ pool: k.db.app, clock, keys: k.keys, throttle: { ...BASE, unknownRowCap: 4 }, audit: audit.audit });
+    expect(await capped.recountUnknown()).toBe(5);
     await k.db.pool.query("truncate account_guard, source_guard cascade");
-    expect(await counted()).toBe(0);
+    expect(await g.recountUnknown()).toBe(0);
+  });
+
+  // One transaction held open: it adds a fresh unknown row (as a reservation of another fresh name does) or removes unknown rows (as the expiry does).
+  it.each([
+    { held: "another fresh name's reservation", sql: "insert into account_guard (subject, kind) values ('held-new', 'unknown')" },
+    { held: "an expiry", sql: "delete from account_guard where subject = 'old-1'" },
+  ])("a fresh unknown name takes no lock a known name does not take: $held held open does not hold it up (BP-45 F2, Sol S1, Cass C1)", async ({ sql }) => {
+    const g = guardWith({});
+    const h = "ph_nolock" as PersonHandle;
+    await k.db.pool.query("insert into persons (person_handle) values ($1) on conflict do nothing", [h]);
+    await g.recountUnknown();
+    await k.db.pool.query("insert into account_guard (subject, kind) values ('old-1', 'unknown')");
+    const held = await k.db.pool.connect();
+    try {
+      await held.query("begin");
+      await held.query(sql);
+      const within = <T>(p: Promise<T>): Promise<T | "held up"> => Promise.race([p, new Promise<"held up">((r) => setTimeout(() => r("held up"), 3000))]);
+      const known = await within(g.reservePassword(g.subjectFor("someone", h), g.sourceKey("10.4.0.2")));
+      const fresh = await within(g.reservePassword(g.subjectFor("fresh-name", null), g.sourceKey("10.4.0.1")));
+      expect(known, "a known name goes through").not.toBe("held up");
+      expect(fresh, "and so does a fresh unknown name").not.toBe("held up");
+    } finally {
+      await held.query("rollback");
+      held.release();
+    }
+  });
+
+  it("the cap is soft: reservations of fresh names in flight together pass it by at most their number, and later ones share the overflow row (decision 262)", async () => {
+    const cap = 5;
+    const inFlight = 8; // the most places the hash gate runs at once (defaultHashGate)
+    const g = guardWith({ unknownRowCap: cap });
+    await k.db.pool.query("insert into account_guard (subject, kind) select 'pre-' || i, 'unknown' from generate_series(1, $1::int) i", [cap - 1]);
+    await g.recountUnknown();
+    const out = await Promise.all(Array.from({ length: inFlight }, (_, i) => g.reservePassword(g.subjectFor(`rush-${i}`, null), g.sourceKey(`10.3.0.${i}`))));
+    expect(out.every((r) => r.ok)).toBe(true);
+    const after = await unknownRows();
+    expect(after, "at most the cap, the overflow row and the reservations in flight").toBeLessThanOrEqual(cap + 1 + inFlight);
+    for (const name of ["late-1", "late-2", "late-3"]) expect((await g.reservePassword(g.subjectFor(name, null), g.sourceKey("10.3.1.1"))).ok).toBe(true);
+    expect(await unknownRows(), "past the cap, later new names add at most the overflow row").toBeLessThanOrEqual(Math.max(after, cap) + 1);
+    expect((await k.db.pool.query("select 1 from account_guard where subject = 'unknown-overflow'")).rowCount).toBe(1);
   });
 
   it("a person's row is never capped", async () => {

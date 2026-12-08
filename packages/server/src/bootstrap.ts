@@ -289,6 +289,10 @@ export async function createServer(
       log,
     });
   await sweep();
+  // The count of unknown-name rows the guard's cap is checked against: taken once before the server serves, then every few seconds off the request path
+  // (decision 262). A failed first count is logged; the timer tries again.
+  await guard.recountUnknown().catch((e: unknown) => extra.log?.(`guard recount failed: ${failureClass(e)}`));
+  const stopRecount = guard.startRecount();
   const sweepTimer = setInterval(() => {
     void sweep();
     void guard.expire().catch((e: unknown) => extra.log?.(`guard expiry failed: ${failureClass(e)}`));
@@ -309,6 +313,7 @@ export async function createServer(
     clearInterval(timer);
     clearInterval(pickupTimer);
     clearInterval(sweepTimer);
+    stopRecount();
     clearInterval(gateTimer);
     maintenance.stop();
     await projection?.idle();
