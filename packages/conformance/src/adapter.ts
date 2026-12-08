@@ -192,6 +192,23 @@ export interface AuditVerify {
 }
 /** One exported record: the JSON line the export prints. The keys are those of REQ-AUD-050. */
 export type AuditRecordOut = Record<string, unknown>;
+
+/** The records of an `audit export` run, one JSON object per line. A line that does not parse is a failed run, reported with what was received, never a bare SyntaxError (BP-53). */
+export function parseExportRecords(r: { code: number; stdout: string; stderr: string }): AuditRecordOut[] {
+  const lines = r.stdout.split("\n").filter((l) => l.trim() !== "");
+  return lines.map((l, i) => {
+    try {
+      return JSON.parse(l) as AuditRecordOut;
+    } catch (e) {
+      const tail = r.stderr.trim().split("\n").slice(-3).join(" | ").slice(-500);
+      throw new Error(
+        `audit export wrote a line that is not JSON: line ${String(i + 1)} of ${String(lines.length)} (${String(l.length)} chars, ${e instanceof Error ? e.message : String(e)}); ` +
+          `exit code ${String(r.code)}, ${String(Buffer.byteLength(r.stdout))} bytes on stdout, ends with a newline: ${String(r.stdout.endsWith("\n"))}; stderr tail: ${tail === "" ? "(empty)" : tail}`,
+        { cause: e },
+      );
+    }
+  });
+}
 export interface AuditExport {
   records: AuditRecordOut[];
   /** The raw export text, for Grep. */
@@ -1120,7 +1137,7 @@ export class HttpAdapter implements ServerAdapter {
   }
   async auditExport(o: { openDetails?: boolean } = {}): Promise<AuditExport> {
     const r = await this.inServer(["node", "dist/cli/audit.js", "export", ...(o.openDetails ? ["--open-details"] : [])]);
-    const records = r.stdout.split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as AuditRecordOut);
+    const records = parseExportRecords(r);
     const last = r.stderr.trim().split("\n").at(-1);
     let verify: AuditVerify | undefined;
     try {

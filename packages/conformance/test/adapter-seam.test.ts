@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { HttpAdapter } from "../src/adapter.js";
+import { HttpAdapter, parseExportRecords } from "../src/adapter.js";
 import { FIXTURE_DIRECTORY, FIXTURE_LEAK006 } from "../src/fixture.js";
 
 interface Seen { method: string; url: string; body: string; hook: string | undefined }
@@ -122,5 +122,13 @@ describe("slice 2c seam methods (plan Task 14)", () => {
   it("handleOf throws for a name that reaches no account", async () => {
     const { a } = await fake(() => [404, undefined]);
     await expect(a.handleOf("nobody")).rejects.toThrow(/no account/);
+  });
+});
+
+describe("parseExportRecords (BP-53)", () => {
+  it("returns the records of whole lines and names the exit code, byte count and stderr tail when a line is cut off", () => {
+    expect(parseExportRecords({ code: 0, stdout: '{"seq":1}\n\n{"seq":2}\n', stderr: "" })).toEqual([{ seq: 1 }, { seq: 2 }]);
+    const cut = () => parseExportRecords({ code: 2, stdout: '{"seq":1}\n{"seq":2,"actor":"hn', stderr: "first\n{\"result\":\"broken\"}\n" });
+    expect(cut).toThrow(/line 2 of 2 \(\d+ chars, .*Unterminated string.*\); exit code 2, 30 bytes on stdout, ends with a newline: false; stderr tail: first \| \{"result":"broken"\}/);
   });
 });
