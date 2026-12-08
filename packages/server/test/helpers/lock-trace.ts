@@ -30,7 +30,9 @@ export interface Trace {
  */
 export function traced(pool: Pool): { pool: Pool; trace: Trace } {
   const trace: Trace = { transactions: [] };
-  const holders = new WeakMap<object, { log: string[] }>();
+  // A pooled client is patched once, but logs only between a traced `connect` and its `release`: the same client, later taken from the pool without the
+  // tracer (the store and the sessions use the pool directly), must not add its statements to a traced transaction's log.
+  const holders = new WeakMap<object, { log: string[] | null }>();
   const wrapped = new Proxy(pool, {
     get(target, prop) {
       if (prop !== "connect") return Reflect.get(target, prop, target) as unknown;
@@ -43,12 +45,17 @@ export function traced(pool: Pool): { pool: Pool; trace: Trace } {
           known.log = log;
           return client;
         }
-        const holder = { log };
+        const holder: { log: string[] | null } = { log };
         holders.set(client, holder);
         const original = client.query.bind(client) as (...a: unknown[]) => unknown;
         (client as unknown as { query: (...a: unknown[]) => unknown }).query = (text: unknown, ...rest: unknown[]) => {
-          holder.log.push(typeof text === "string" ? text : ((text as { text?: string }).text ?? ""));
+          holder.log?.push(typeof text === "string" ? text : ((text as { text?: string }).text ?? ""));
           return original(text, ...rest);
+        };
+        const release = client.release.bind(client);
+        client.release = (err?: Error | boolean) => {
+          holder.log = null;
+          return release(err);
         };
         return client;
       };

@@ -13,6 +13,7 @@ import { exportRecords, verifyAndExport } from "../audit/export.js";
 import { KeptHeadInvalid, readKeptHeads } from "../audit/kept-heads.js";
 import type { ChainHead, VerifyResult } from "../audit/schema-types.js";
 import { AuditSetupRefused, finishSetup, RESTORE_HINT } from "../audit/setup.js";
+import { exitAfterFlush } from "../util/exit.js";
 import { verifyChain, verifyKeysFromOwner } from "../audit/verify.js";
 
 const USAGE = [
@@ -213,9 +214,9 @@ export async function runAuditCli(argv: readonly string[], deps: AuditCliDeps): 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   runAuditCli(process.argv.slice(2), { cfg: loadConfig(process.env), clock: systemClock, out: (m) => console.log(m), err: (m) => console.error(m) })
-    .then((code) => process.exit(code))
+    .then((code) => exitAfterFlush(code))
     .catch((err: unknown) => {
       console.error(err instanceof Error ? err.message : err);
-      process.exit(1);
+      exitAfterFlush(1);
     });
 }

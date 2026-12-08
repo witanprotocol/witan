@@ -55,6 +55,9 @@ const WAY_BACK = html`<p><a href="/">Back to the start</a></p>`;
 /** A form from an older tab, a session that ended, or a request this person may not make: it says what happened and that nothing changed (final review U2). */
 export const forbiddenPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(reply, 403, page("Forbidden", html`<h1>This page was out of date</h1><p>Nothing was changed. Go back, reload the page and try again. If it keeps happening, sign in again.</p>${WAY_BACK}`));
+/** A POST to a form-only page that a browser form did not send (BP-44 G1): refused before its body is read. */
+export const notAFormPage = (reply: FastifyReply): FastifyReply =>
+  sendHtml(reply, 415, page("Not a form", html`<h1>This request was not sent from the page</h1><p>Nothing was changed. Go back, reload the page and use its form.</p>${WAY_BACK}`));
 export const notFoundPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(reply, 404, page("Not found", html`<h1>Not found</h1><p>There is nothing at this address, or you may not see it.</p>${WAY_BACK}`));
 

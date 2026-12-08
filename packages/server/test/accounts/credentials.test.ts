@@ -143,7 +143,7 @@ describe("sign-in by lookup entry and sealed record", () => {
 
   // Every statement a POST /signin sends, on any connection (the item store, the keyring, the guard), as text without values: what a database observer sees.
   // The server under test is the production composition (the erasure block around the built-in directory, as bootstrap.ts builds it).
-  async function statementsOf(typed: string, address: string): Promise<string[]> {
+  async function traced(typed: string, address: string): Promise<{ seen: string[]; res: { statusCode: number; body: string } }> {
     const b = w.browser(address);
     await b.req("GET", "/signin");
     const seen: string[] = [];
@@ -154,12 +154,13 @@ describe("sign-in by lookup entry and sealed record", () => {
       return (original as (...a: unknown[]) => unknown).apply(this, args);
     } as never);
     try {
-      await b.req("POST", "/signin", { username: typed, password: "not the password" });
+      const res = await b.req("POST", "/signin", { username: typed, password: "not the password" });
+      return { seen: seen.sort(), res };
     } finally {
       spy.mockRestore();
     }
-    return seen.sort();
   }
+  const statementsOf = async (typed: string, address: string): Promise<string[]> => (await traced(typed, address)).seen;
 
   it("a hit and a miss send the same statements to the keyring and the item store before the hash, on the production directory (REQ-SEC-062 item 5)", async () => {
     const name = uniq("trace");
@@ -184,6 +185,28 @@ describe("sign-in by lookup entry and sealed record", () => {
       expect(hit.some((s) => /actions_in_progress/.test(s))).toBe(true);
       expect(miss).toEqual(hit);
     } finally {
+      await w.boot({ throttle: NO_WAIT });
+    }
+  });
+
+  it("a source that reaches its limit between the page's source check and the reservation: a known and an unknown name stop after the same statements, with no guard write or lock, and the same page (BP-45)", async () => {
+    await w.boot({ throttle: { ...NO_WAIT, sourceFailureLimit: 1 } });
+    try {
+      const name = uniq("race");
+      await w.mkUser(name);
+      // The other request of the race: one wrong attempt from each source puts it at its limit.
+      for (const address of ["10.6.2.1", "10.6.2.2"]) expect((await w.browser(address).signin(uniq("other"), "not the password")).statusCode).toBe(401);
+      // The page's own check ran before that request counted, and found the source under its limit.
+      vi.spyOn(w.guard, "sourceBlocked").mockResolvedValue(false);
+      const hit = await traced(name, "10.6.2.1");
+      const miss = await traced(uniq("racemiss"), "10.6.2.2");
+      expect(hit.res.statusCode).toBe(401);
+      expect(shape(hit.res)).toBe(shape(miss.res));
+      const guardWrites = (seen: string[]) => seen.filter((x) => /^(insert into|update) (account|source)_guard|(account|source)_guard .*for update/.test(x));
+      expect(guardWrites(hit.seen), "no guard write or lock for the known name").toEqual([]);
+      expect(hit.seen).toEqual(miss.seen);
+    } finally {
+      vi.restoreAllMocks();
       await w.boot({ throttle: NO_WAIT });
     }
   });

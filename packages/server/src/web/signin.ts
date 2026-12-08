@@ -190,15 +190,15 @@ export interface SigninDeps {
    * (the OAuth and MCP flow tests, which are not about sign-in); `bootstrap.ts` never does, and without it a server with no throttle answers 503 (fail closed).
    */
   unthrottled?: true;
-  /** Bounds the password checks (item 7). */
-  hashGate?: Gate;
+  /** Bounds the password checks (item 7). The one gate `buildApp` makes, shared with the change page and the removal that sets a password (BP-42). */
+  hashGate: Gate;
   /** The operator log: a fixed phrase and a failure class. */
   log?: (message: string) => void;
 }
 
 export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   const { cfg, directory, sessions, notice, throttle, notices, accounts, attempts } = deps;
-  const hashGate = deps.hashGate ?? defaultHashGate();
+  const { hashGate } = deps;
 
   const clock = deps.clock ?? { now: () => new Date() };
 

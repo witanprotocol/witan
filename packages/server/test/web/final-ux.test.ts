@@ -118,6 +118,8 @@ describe("the pages after the final review", () => {
     expect(confirmApp.body).not.toContain("This is your last second factor");
     expect(confirmApp.body).toContain('class="danger"');
     expect(confirmApp.body).toContain("Cancel");
+    // A removal that needs no new password shows no password field, so a browser never sends one (BP-44: such a removal refuses a password).
+    expect(confirmApp.body).not.toMatch(/name="(current_password|new_password|new_password_again)"/);
     const removed = await b.req("POST", `${FACTORS}/totp/remove`, {});
     expect(removed.statusCode).toBe(303);
     expect(removed.headers["location"]).toBe(`${FACTORS}?done=factor_removed`);

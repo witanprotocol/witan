@@ -600,6 +600,8 @@ slice 2c account cases TC-AUTH-048 (o) current password on the removal of the la
 slice 2c account cases TC-AUTH-048 (o) further run: L consecutive wrong current passwords on the removal disable password sign-in, and the removal with P10 is then refused without checking
 slice 2c account cases TC-AUTH-048 (o2) removal and change in parallel from one fresh session: at most one takes effect
 slice 2c account cases TC-AUTH-048 (o2) removal and change in parallel from two fresh sessions: at most one takes effect
+slice 2c account cases TC-AUTH-048 (o3) a password on a removal that needs none: refused right or wrong, counting nothing; the removal without one is accepted
+slice 2c account cases TC-AUTH-048 (o3) further run: the last factor of a password of 15 code points, with a password sent, is refused right or wrong; without one it is removed
 slice 2c account cases TC-AUTH-049 (a) variant spellings reach the one account and its one counter; an equivalent name is refused
 slice 2c account cases TC-AUTH-049 (b) admin page [not built yet: the admin page listing the mallory row as unreadable with its admin role needs the admin page (slice 3)]
 slice 2c account cases TC-AUTH-049 (b) no plaintext path: a name and hash added outside a sealed record sign no one in; the alert is raised and content-free; everything is removed after

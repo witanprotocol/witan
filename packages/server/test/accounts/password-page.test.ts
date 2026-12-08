@@ -127,7 +127,8 @@ describe("changing your own password (REQ-SEC-081)", () => {
         const realNow = w.realVerified.length;
         const res = await change(b, a.password, NEW);
         expect(res.statusCode).toBe(400);
-        expect(res.body).toContain("witan reenable");
+        expect(res.body).toContain("<code>witan reenable</code>");
+        expect(res.body).not.toContain("`");
         expect(res.body).not.toContain("An admin");
         expect(w.realVerified.length).toBe(realNow);
         expect((await rec(a.h)).passwordHash).toBe(`h:${a.password}`);
@@ -170,9 +171,27 @@ describe("changing your own password (REQ-SEC-081)", () => {
       expect(res.statusCode).toBe(200);
       expect(res.body).toMatch(/class="warning"[^>]*><strong>You can change your password after <time/);
       expect(res.body).toContain("/stepup?return_to=");
-      expect(res.body).toContain("Confirm it is you");
       expect(res.body).not.toContain('name="current_password"');
       expect(res.body).not.toMatch(/REQ-|item \d/);
+      const text = res.body.replace(/<[^>]*>/g, "");
+      expect(text).toContain("A second factor was added, recovered or reset in the last 24 hours, so for your safety the password stays the same for a day. After that time, confirm it is you and come back.");
+      expect(text).not.toContain("free of that wait");
+      expect(text).not.toContain("before the recovery");
+    });
+
+    it("after the hold ended in a session that confirmed during it, the page says the wait is over and to confirm once more, with no stale hold text", async () => {
+      const a = await account();
+      const hold = new Date(w.clock.now().getTime() + 3600_000);
+      await w.store.changeRecord(a.h, (r) => void (r.totp = { ...(r.totp as NonNullable<PersonRecord["totp"]>), passwordHoldEndsAt: hold.toISOString() }));
+      const b = await signedIn(a);
+      w.clock.advance(2 * 3600);
+      const res = await b.req("GET", PAGE);
+      expect(res.statusCode).toBe(200);
+      const text = res.body.replace(/<[^>]*>/g, "");
+      expect(text).toContain("The 24-hour wait is over, but this session confirmed it was you while the wait was still running. Confirm it is you once more, then change your password.");
+      expect(res.body).toContain("/stepup?return_to=");
+      for (const stale of ["added or recovered in the last 24 hours", "before the recovery", "free of that wait", "cannot change your password in this session yet"]) expect(text).not.toContain(stale);
+      expect(res.body).not.toContain('name="current_password"');
     });
 
     it("a session that signed in with the password alone is told to sign in again, with a sign-out button and no form", async () => {
@@ -279,6 +298,13 @@ describe("changing your own password (REQ-SEC-081)", () => {
       other.jar.set("__Host-witan_session", "a-cookie-of-another-deployment");
       expect((await change(other, a.password, NEW)).statusCode).toBe(403);
       expect((await b.req("GET", PAGE)).statusCode).toBe(200); // a GET shows the form and changes nothing
+      // G1 (Rex round 2): the page takes a form post only. A JSON body, plain or with a member named twice, is refused before it is read: nothing is checked.
+      const real = w.realVerified.length;
+      const fields = `"current_password":${JSON.stringify(a.password)},"new_password":${JSON.stringify(NEW)},"new_password_again":${JSON.stringify(NEW)}`;
+      for (const raw of [(csrf: string) => `{"csrf":${JSON.stringify(csrf)},${fields}}`, (csrf: string) => `{"csrf":${JSON.stringify(csrf)},${fields},"new_password_again":""}`]) {
+        expect((await b.send(PAGE, { raw })).statusCode).toBe(415);
+      }
+      expect(w.realVerified.length).toBe(real);
       expect((await rec(a.h)).passwordHash).toBe(`h:${a.password}`);
     });
 

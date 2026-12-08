@@ -39,7 +39,7 @@ import { advanceStep, matchTotp } from "./totp.js";
 import type { ChallengeOwner, ChallengePurpose, Verdict } from "./webauthn.js";
 import { keyForm } from "./name.js";
 import { ipv6Prefix } from "./source.js";
-import { DEFAULT_UNKNOWN_ROW_CAP, waitAfter, type ThrottleConfig } from "./waits.js";
+import { DEFAULT_UNKNOWN_ROW_CAP, UNKNOWN_RECOUNT_MS, waitAfter, type ThrottleConfig } from "./waits.js";
 
 /** The one row that unknown names share once there are too many of them. */
 const OVERFLOW_SUBJECT = "unknown-overflow";
@@ -123,6 +123,51 @@ export interface TotpAttemptDeps<T> {
 export class Guard {
   constructor(private readonly d: GuardDeps) {}
 
+  /**
+   * The rows of unknown names, as this guard last knew them (decision 262): read by every reservation with no statement and no lock, raised by this guard's
+   * own new rows as they commit, and set by `recountUnknown`. `admitted` counts this guard's own new rows, so a recount keeps those that commit while it scans.
+   * Until a recount succeeds (a failed one at start, or none yet) the count is unknown (null), never zero: every fresh unknown name then shares the overflow
+   * row (Sol round 2 Z2, decision 265).
+   */
+  private unknownRows: number | null = null;
+  private admitted = 0;
+
+  private rowCap(): number {
+    return this.d.throttle.unknownRowCap ?? DEFAULT_UNKNOWN_ROW_CAP;
+  }
+
+  /** The count the cap is checked against (for tests and diagnostics). */
+  cachedUnknownRows(): number | null {
+    return this.unknownRows;
+  }
+
+  /**
+   * Recounts the rows of unknown names with a bounded scan (it stops at the cap plus one), off the request path: at start, on a timer and after each
+   * expiry. A row this guard adds while the scan runs is kept (it may be counted twice until the next recount, which only reaches the cap sooner).
+   */
+  async recountUnknown(): Promise<number> {
+    const before = this.admitted;
+    const n = await this.tx(
+      async (c) => (await c.query<{ n: number }>("select count(*)::int as n from (select 1 from account_guard where kind = 'unknown' limit $1) t", [this.rowCap() + 1])).rows[0]?.n ?? 0,
+    );
+    this.unknownRows = n + (this.admitted - before);
+    return this.unknownRows;
+  }
+
+  /** Recounts every `intervalMs` until the returned function is called (decision 262); a failed recount is logged and the next one tries again. */
+  startRecount(intervalMs: number = UNKNOWN_RECOUNT_MS): () => void {
+    const timer = setInterval(() => {
+      void this.recountUnknown().catch((e: unknown) => this.d.log?.(`guard recount failed: ${failureClass(e)}`));
+    }, intervalMs);
+    timer.unref();
+    return () => clearInterval(timer);
+  }
+
+  private admittedOne(): void {
+    if (this.unknownRows !== null) this.unknownRows += 1;
+    this.admitted += 1;
+  }
+
   /** A real account's subject is its person handle; a name that matches no account is keyed by an HMAC under the lookup key, never by the name. */
   subjectFor(name: string, handle: PersonHandle | null): Subject {
     if (handle !== null) return { kind: "person", key: handle };
@@ -178,18 +223,21 @@ export class Guard {
   private async reserve(subject: Subject, source: string): Promise<Reserved> {
     const now = this.d.clock.now();
     const windowEnd = (started: Date): number => started.getTime() + this.d.throttle.counterWindowSeconds * 1000;
-    return this.tx(async (c) => {
+    let fresh = false;
+    const out = await this.tx(async (c) => {
       let key = subject.key;
-      // The same three reads for a known and an unknown subject (REQ-SEC-062 item 5: the same storage work up to the password check); only an unknown name
-      // acts on them. An unknown name makes a row only if its source is not already over its limit (a peek without a lock: the attempt would be refused
-      // anyway), and only while there are fewer than the cap of such rows; past it, new names share one row (fix round 1, item 11, Sol 3).
+      // The same reads for a known and an unknown subject (REQ-SEC-062 item 5: the same storage work up to the password check). A source already over its
+      // limit stops both kinds here, after the one read of its row (a peek without a lock: the attempt would be refused anyway), so a source that reached its
+      // limit after the page's own check gets the same work for every name, and no guard row is written or locked for it (BP-45, Sol round 2 finding 2).
+      // Then only an unknown name acts on the reads: it makes a row only while there are fewer than the cap of such rows; past it, new names share one row
+      // (fix round 1, item 11, Sol 3). The cap is checked on the count this guard keeps in memory: no statement, no scan and no lock, the same for every name
+      // (BP-45 finding 3; F2, decision 262: the cap is soft, see `DEFAULT_UNKNOWN_ROW_CAP`).
       const peek = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
-      if (subject.kind === "unknown" && peek && windowEnd(peek.window_started) > now.getTime() && peek.failures >= this.d.throttle.sourceFailureLimit) return { ok: false } as const;
+      if (peek && windowEnd(peek.window_started) > now.getTime() && peek.failures >= this.d.throttle.sourceFailureLimit) return { ok: false } as const;
       const have = await c.query("select 1 from account_guard where subject = $1", [key]);
-      const rowCap = this.d.throttle.unknownRowCap ?? DEFAULT_UNKNOWN_ROW_CAP;
-      const full = await c.query("select 1 from (select 1 from account_guard where kind = 'unknown' limit $1) t offset $2", [rowCap, rowCap - 1]);
-      if (subject.kind === "unknown" && have.rowCount === 0 && (full.rowCount ?? 0) > 0) key = OVERFLOW_SUBJECT;
-      await c.query("insert into account_guard (subject, kind, window_started) values ($1, $2, $3) on conflict do nothing", [key, subject.kind, now]);
+      if (subject.kind === "unknown" && have.rowCount === 0 && (this.unknownRows === null || this.unknownRows >= this.rowCap())) key = OVERFLOW_SUBJECT;
+      const made = await c.query("insert into account_guard (subject, kind, window_started) values ($1, $2, $3) on conflict do nothing", [key, subject.kind, now]);
+      fresh = subject.kind === "unknown" && made.rowCount === 1;
       const acc = (
         await c.query<{ pw_failures: number; pw_wait_until: Date | null; pw_disabled: boolean; pw_longest_wait: boolean; window_started: Date; pw_cap_reservation: string | null; pw_cap_at: Date | null }>(
           "select pw_failures, pw_wait_until, pw_disabled, pw_longest_wait, window_started, pw_cap_reservation, pw_cap_at from account_guard where subject = $1 for update",
@@ -231,6 +279,8 @@ export class Guard {
       await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [source, srcFailures + 1, srcExpired, now]);
       return { ok: true, id, subject: { kind: subject.kind, key }, source, cap } as const;
     });
+    if (fresh) this.admittedOne();
+    return out;
   }
 
   /**
@@ -241,8 +291,9 @@ export class Guard {
   async countNameFailure(name: string): Promise<void> {
     const key = this.d.keys.guardMac(keyForm(name));
     const now = this.d.clock.now();
+    let fresh = false;
     await this.tx(async (c) => {
-      await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'unknown', $2) on conflict do nothing", [key, now]);
+      fresh = (await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'unknown', $2) on conflict do nothing", [key, now])).rowCount === 1;
       const row = (await c.query<{ pw_failures: number; window_started: Date; pw_longest_wait: boolean }>("select pw_failures, window_started, pw_longest_wait from account_guard where subject = $1 for update", [key])).rows[0];
       if (!row) return;
       const expired = row.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 <= now.getTime();
@@ -250,6 +301,7 @@ export class Guard {
       const wait = waitAfter(n, this.d.throttle.waitsSeconds, row.pw_longest_wait);
       await c.query("update account_guard set pw_failures = $2, pw_wait_until = $3, updated_at = $4, window_started = case when $5 then $4 else window_started end where subject = $1", [key, n, new Date(now.getTime() + wait * 1000), now, expired]);
     });
+    if (fresh) this.admittedOne();
   }
 
   /**
@@ -354,6 +406,8 @@ export class Guard {
   async expire(): Promise<number> {
     const cutoff = new Date(this.d.clock.now().getTime() - this.d.throttle.counterWindowSeconds * 1000);
     const { rows } = await this.d.pool.query<{ n: number }>("select witan_guard_expire($1) as n", [cutoff]);
+    // Right after each expiry the count is taken again (decision 262), so the cap reopens as soon as rows leave.
+    await this.recountUnknown().catch((e: unknown) => this.d.log?.(`guard recount failed: ${failureClass(e)}`));
     return rows[0]?.n ?? 0;
   }
 

@@ -63,6 +63,7 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
   const store = new AccountRecordStore({ pool: e.k.db.app, keys: e.k.keys, ring: e.ring, clock: e.k.clock, report: makeIntegrityReporter({ pool: e.k.db.app, ring: e.ring, clock: e.k.clock }) });
   const sessions = createSessions(e.k.db.app, e.k.clock);
   const guard = new Guard({ pool: e.k.db.app, clock: e.k.clock, keys: e.k.keys, throttle: NO_WAIT, audit: audit.audit });
+  await guard.recountUnknown(); // as the server does before it serves (decision 265)
   const app = buildApp({
     cfg: e.k.db.cfg,
     pool: e.k.db.app,
