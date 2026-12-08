@@ -30,7 +30,7 @@ export interface Trace {
  */
 export function traced(pool: Pool): { pool: Pool; trace: Trace } {
   const trace: Trace = { transactions: [] };
-  // A pooled client is patched once, but logs only between a traced `connect` and its `release`: the same client, later taken from the pool without the
+  // A pooled client's `query` is patched once, but it logs only between a traced `connect` and its `release`: the same client, later taken from the pool without the
   // tracer (the store and the sessions use the pool directly), must not add its statements to a traced transaction's log.
   const holders = new WeakMap<object, { log: string[] | null }>();
   const wrapped = new Proxy(pool, {
@@ -40,21 +40,23 @@ export function traced(pool: Pool): { pool: Pool; trace: Trace } {
         const client = await target.connect();
         const log: string[] = [];
         trace.transactions.push(log);
-        const known = holders.get(client);
-        if (known) {
-          known.log = log;
-          return client;
+        let holder = holders.get(client);
+        if (holder) holder.log = log;
+        else {
+          const h: { log: string[] | null } = { log };
+          holder = h;
+          holders.set(client, h);
+          const original = client.query.bind(client) as (...a: unknown[]) => unknown;
+          (client as unknown as { query: (...a: unknown[]) => unknown }).query = (text: unknown, ...rest: unknown[]) => {
+            h.log?.push(typeof text === "string" ? text : ((text as { text?: string }).text ?? ""));
+            return original(text, ...rest);
+          };
         }
-        const holder: { log: string[] | null } = { log };
-        holders.set(client, holder);
-        const original = client.query.bind(client) as (...a: unknown[]) => unknown;
-        (client as unknown as { query: (...a: unknown[]) => unknown }).query = (text: unknown, ...rest: unknown[]) => {
-          holder.log?.push(typeof text === "string" ? text : ((text as { text?: string }).text ?? ""));
-          return original(text, ...rest);
-        };
+        // pg-pool installs a new `release` on every checkout, so it is wrapped on every traced checkout, not only the first.
+        const leased = holder;
         const release = client.release.bind(client);
         client.release = (err?: Error | boolean) => {
-          holder.log = null;
+          leased.log = null;
           return release(err);
         };
         return client;
