@@ -188,7 +188,7 @@ describe("changing your own password (REQ-SEC-081)", () => {
       const res = await b.req("GET", PAGE);
       expect(res.statusCode).toBe(200);
       const text = res.body.replace(/<[^>]*>/g, "");
-      expect(text).toContain("The 24-hour wait is over, but this session confirmed your code during it. Confirm it is you once more, then change your password.");
+      expect(text).toContain("The 24-hour wait is over, but this session confirmed it was you while the wait was still running. Confirm it is you once more, then change your password.");
       expect(res.body).toContain("/stepup?return_to=");
       for (const stale of ["added or recovered in the last 24 hours", "before the recovery", "free of that wait", "cannot change your password in this session yet"]) expect(text).not.toContain(stale);
       expect(res.body).not.toContain('name="current_password"');

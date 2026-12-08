@@ -84,7 +84,7 @@ ${signOutForm(csrf)}`;
       case "password_held":
         body = blocked.until
           ? html`<p class="warning" role="note"><strong>You can change your password after <time datetime="${blocked.until.toISOString()}">${whenText(blocked.until)}</time>.</strong> A second factor was added, recovered or reset in the last 24 hours, so for your safety the password stays the same for a day. After that time, ${stepupLower} and come back.</p>`
-          : html`<p class="warning" role="note">The 24-hour wait is over, but this session confirmed your code during it. ${stepup} once more, then change your password.</p>`;
+          : html`<p class="warning" role="note">The 24-hour wait is over, but this session confirmed it was you while the wait was still running. ${stepup} once more, then change your password.</p>`;
         break;
       default:
         body = html`<p class="warning" role="note"><strong>Password sign-in is turned off for your account.</strong> Password sign-in is turned off for your account after too many wrong passwords, so you cannot change your password here. Whoever runs your Witan server can turn it back on with <code>witan reenable</code>. Nothing was changed.</p>`;

@@ -56,17 +56,18 @@ const REFUSALS: Partial<Record<Why, string>> = {
   password_wrong: "The current password was not accepted. Nothing was changed.",
   password_wait: "You cannot try again yet. Too many wrong passwords were entered for this account, so the password you typed was not checked. Wait a little, then try again. Nothing was changed.",
   password_stale: "Your password changed while this request was being made, so nothing was changed. Try again.",
-  password_disabled: "Password sign-in is turned off for this account after too many wrong passwords. Whoever runs this server can turn it back on with `witan reenable`. Nothing was changed.",
+  password_disabled: "Password sign-in is turned off for this account after too many wrong passwords. Whoever runs this server can turn it back on with the witan reenable command. Nothing was changed.",
   recovery_password: "A recovery page cannot change your password, and it cannot remove your last second factor while your password is shorter than 15 characters. Add a new second factor here, sign in with it, and change your password in a normal session. Nothing was changed.",
   password_session: "Your password can be changed only in a session that you started with a second factor. Sign in again with your second factor. Nothing was changed.",
-  password_held: "Your password cannot be changed in this session, because this account was recovered with a recovery code and this session did not start with a second factor that was free of the hold. Sign in again, or confirm it is you again, with a second factor after the hold ends. Nothing was changed.",
+  password_held: "Your password cannot be changed in this session yet. A second factor was added, recovered or reset in the last 24 hours, so for your safety the password stays the same for a day. Nothing was changed.",
   no_factor: "Recovery codes need a second factor. Add one first.",
   duplicate: "That passkey is already added.",
 };
 const refusalText = (why: Why, until?: Date): string => {
   const text = REFUSALS[why] ?? "Nothing was changed.";
-  // REQ-SEC-080 item 4: while a change is refused for the hold, the page says when the hold ends.
-  return until ? `${text} The hold ends on ${whenText(until)}; a second factor you added before the recovery is not held.` : text;
+  // REQ-SEC-080 item 4: while a change is refused for the hold, the page says when the hold ends; once it ended, that the wait is over.
+  if (why !== "password_held") return text;
+  return until ? `${text} You can change it after ${whenText(until)}. Then confirm it is you and try again.` : `${text} The 24-hour wait is over. Confirm it is you once more, then try again.`;
 };
 
 /**
