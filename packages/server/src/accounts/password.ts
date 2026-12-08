@@ -31,8 +31,8 @@ export interface PasswordDeps {
   verify: (hash: string, password: string) => Promise<boolean>;
   /** Makes the stored form of the new password (Argon2id). */
   hash: (password: string) => Promise<string>;
-  /** Bounds the password checks and hashes that run at once; the slot is held around the check and the hash. Null: no place free. */
-  slot?: (source: string) => Promise<(() => void) | null>;
+  /** A place in the sign-in's hash gate, held around the check and the hash (REQ-SEC-081 item 3, last sentence). Null: no place free. */
+  slot: (source: string) => Promise<(() => void) | null>;
   /** Test hook: runs after the current password was checked and before the locked step. */
   step?: (name: "after_current_checked") => Promise<void> | void;
 }
@@ -68,7 +68,7 @@ export async function checkCurrentAndHash(
   input: { current: string; next: string; source: string },
 ): Promise<{ kind: "ok"; nextHash: string; epoch: number } | { kind: "refused"; why: Why }> {
   if (await d.guard.passwordDisabled(handle)) return { kind: "refused", why: "password_disabled" };
-  const release = d.slot ? await d.slot(input.source) : () => undefined;
+  const release = await d.slot(input.source);
   if (!release) return { kind: "refused", why: "password_wait" };
   try {
     const checked = await d.guard.checkPasswordForChange(handle, input.source, () => d.verify(before.passwordHash, input.current));

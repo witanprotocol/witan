@@ -7,7 +7,7 @@ import Fastify from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { Gate } from "../../src/util/gate.js";
-import { registerSignin } from "../../src/web/signin.js";
+import { defaultHashGate, registerSignin } from "../../src/web/signin.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 import { setTestPassword } from "../helpers/accounts.js";
 
@@ -221,6 +221,7 @@ describe("a factor without the attempts store fails closed", () => {
       clock: w.clock,
       accounts: w.store,
       throttle: { guard: w.guard, keysServing: () => true, isTrusted: () => false },
+      hashGate: defaultHashGate(),
     });
     await app.ready();
     const name = uniq("noattempts");

@@ -190,6 +190,7 @@ describe("a removal that sets a new password is a counted password change", () =
         hashes += 1;
         return `h:${p}`;
       },
+      slot: async () => () => undefined, // a free place in the hash gate
       ...over,
     });
     const sessionOf = async (a: Acc, withFactor = true): Promise<PageSession> => {
@@ -298,6 +299,7 @@ describe("a removal that sets a new password is a counted password change", () =
         guard: w.guard,
         verify: async (h, p) => h === `h:${p}`,
         hash: async (p) => `h:${p}`,
+        slot: async () => () => undefined, // a free place in the hash gate
         ...over,
       });
       const s = await mk();
