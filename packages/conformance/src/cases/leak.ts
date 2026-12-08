@@ -31,7 +31,9 @@ export function expectCounts(r: ToolResult, visible: number, label: string): voi
 export async function fixtureSanity(w: World, where: string): Promise<void> {
   // The message carries the tool's answer when it is an error (for example `unavailable` while the search index is rebuilt): a bare "expected []" says nothing.
   const finds = async (user: string, agent: AgentName, label: "F1" | "ORG1" | "SA1" | "PA", has: boolean, text: string): Promise<void> => {
-    const r = await search(w, user, agent, canaryBody(label));
+    // Visibility, not rank: the 50 results the limit allows. Cases add private items of alice whose canaries rank near these queries (TC-CRYPT-011, TC-CRYPT-039),
+    // and a server may return every visible candidate (REQ-RET-012), so PA need not be in the first 10.
+    const r = await search(w, user, agent, canaryBody(label), { limit: 50 });
     const ids = resultIds(r);
     const note = `${where}: ${text}${r.isError ? ` (the search answered with an error: ${r.text.slice(0, 300)})` : ""}`;
     if (has) expect(ids, note).toContain(w.id(label));
