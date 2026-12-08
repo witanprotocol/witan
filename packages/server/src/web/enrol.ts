@@ -261,7 +261,7 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
 
   // ---- Removal and new recovery codes ---------------------------------------------------------------------------------------------------------
 
-  humanRoute(app, { method: "POST", path: `${base}/:ref/remove`, session: m.session }, async (req, reply) => {
+  humanRoute(app, { method: "POST", path: `${base}/:ref/remove`, session: m.session, formOnly: true }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
     const session = await sessionOf(req);
     if (!session) return forbiddenPage(reply);

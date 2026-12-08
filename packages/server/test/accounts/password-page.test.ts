@@ -279,6 +279,13 @@ describe("changing your own password (REQ-SEC-081)", () => {
       other.jar.set("__Host-witan_session", "a-cookie-of-another-deployment");
       expect((await change(other, a.password, NEW)).statusCode).toBe(403);
       expect((await b.req("GET", PAGE)).statusCode).toBe(200); // a GET shows the form and changes nothing
+      // G1 (Rex round 2): the page takes a form post only. A JSON body, plain or with a member named twice, is refused before it is read: nothing is checked.
+      const real = w.realVerified.length;
+      const fields = `"current_password":${JSON.stringify(a.password)},"new_password":${JSON.stringify(NEW)},"new_password_again":${JSON.stringify(NEW)}`;
+      for (const raw of [(csrf: string) => `{"csrf":${JSON.stringify(csrf)},${fields}}`, (csrf: string) => `{"csrf":${JSON.stringify(csrf)},${fields},"new_password_again":""}`]) {
+        expect((await b.send(PAGE, { raw })).statusCode).toBe(415);
+      }
+      expect(w.realVerified.length).toBe(real);
       expect((await rec(a.h)).passwordHash).toBe(`h:${a.password}`);
     });
 

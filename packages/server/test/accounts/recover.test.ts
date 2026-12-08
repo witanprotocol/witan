@@ -325,20 +325,28 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
     });
   });
 
-  // BP-44 F1 (decision 263): a recovery session sets no password (REQ-SEC-080 item 1), so a password field sent more than once, or not as one string,
-  // is refused like a non-empty one, and the removal it came with changes nothing; the same removal without one goes through.
-  it("a removal in a recovery session that carries a repeated or non-string password field is refused and changes nothing", async () => {
+  // BP-44 F1 (decision 263): a recovery session sets no password (REQ-SEC-080 item 1), so a password field sent more than once is refused like a non-empty
+  // one, and the removal it came with changes nothing; the same removal without one goes through. G1 (Rex round 2): the route takes a form post only, so a
+  // JSON body (a member named twice, the last one empty; a value that is not one string; or no password at all) is refused before it is read.
+  it("a removal in a recovery session that carries a repeated password field, or comes as JSON, is refused and changes nothing", async () => {
     const a = await account();
     const { b } = await recovered(a);
     for (const body of [
       { pairs: [["new_password_again", "a long new passphrase"], ["new_password_again", "a long new passphrase"]] as [string, string][] },
       { pairs: [["current_password", "x"], ["current_password", "y"]] as [string, string][] },
-      { json: { new_password: ["a long new passphrase"] } },
-      { json: { current_password: 7 } },
     ]) {
       const res = await b.send("/recover/totp/remove", body);
       expect(res.statusCode, JSON.stringify(body)).toBe(400);
       expect(res.body).toContain("A recovery page cannot change your password");
+      expect((await rec(a.h))?.totp, JSON.stringify(body)).not.toBeNull();
+    }
+    for (const body of [
+      { raw: (csrf: string) => `{"csrf":${JSON.stringify(csrf)},"new_password":"a long new passphrase","new_password":""}` },
+      { raw: (csrf: string) => `{"csrf":${JSON.stringify(csrf)}}` },
+      { json: { new_password: ["a long new passphrase"] } },
+      { json: { current_password: 7 } },
+    ]) {
+      expect((await b.send("/recover/totp/remove", body)).statusCode, body.raw?.("") ?? JSON.stringify(body)).toBe(415);
       expect((await rec(a.h))?.totp, JSON.stringify(body)).not.toBeNull();
     }
     expect((await b.req("POST", "/recover/totp/remove", {})).statusCode).toBe(303);

@@ -64,16 +64,17 @@ export class Browser {
   }
   /**
    * A POST whose body a browser form would not make (BP-44 F1): a form with a field sent more than once (`pairs`), or a JSON body with values of any type.
-   * The anti-CSRF token from the last page goes in the body, as `csrfOk` reads it there.
+   * The anti-CSRF token from the last page goes in the body, as `csrfOk` reads it there. `raw` is JSON text as sent (BP-44 G1: a member named twice), made
+   * from the token.
    */
-  async send(url: string, body: { pairs: [string, string][] } | { json: Record<string, unknown> }): Promise<LightMyRequestResponse> {
+  async send(url: string, body: { pairs: [string, string][] } | { json: Record<string, unknown> } | { raw: (csrf: string) => string }): Promise<LightMyRequestResponse> {
     const form = "pairs" in body;
     const res = await this.getApp().inject({
       method: "POST",
       url,
       remoteAddress: this.remoteAddress,
       headers: { cookie: this.cookieHeader(), "content-type": form ? "application/x-www-form-urlencoded" : "application/json" },
-      payload: form ? new URLSearchParams([["csrf", this.csrf], ...body.pairs]).toString() : JSON.stringify({ csrf: this.csrf, ...body.json }),
+      payload: form ? new URLSearchParams([["csrf", this.csrf], ...body.pairs]).toString() : "raw" in body ? body.raw(this.csrf) : JSON.stringify({ csrf: this.csrf, ...body.json }),
     });
     return this.absorb(res);
   }

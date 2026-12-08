@@ -188,13 +188,10 @@ describe("a removal that sets a new password is a counted password change", () =
         expect(res.body).toContain("takes no password");
         answers.push(res.body.replace(/name="csrf" value="[^"]+"/g, ""));
       }
-      // F1 (decision 263): a password field sent more than once, or with a value that is not one string, carries a value too.
+      // F1 (decision 263): a password field sent more than once carries a value too.
       for (const body of [
         { pairs: [["current_password", "not the password"], ["current_password", "still not it"]] as [string, string][] },
         { pairs: [["new_password_again", NEW], ["new_password_again", NEW]] as [string, string][] },
-        { json: { current_password: 1 } },
-        { json: { new_password: [NEW] } },
-        { json: { new_password_again: { a: 1 } } },
       ]) {
         const res = await b.send(REMOVE, body);
         expect(res.statusCode, JSON.stringify(body)).toBe(400);
@@ -202,6 +199,17 @@ describe("a removal that sets a new password is a counted password change", () =
         answers.push(res.body.replace(/name="csrf" value="[^"]+"/g, ""));
       }
       expect(new Set(answers).size, "one answer, whatever the current password").toBe(1);
+      // G1 (Rex round 2): the route takes a form post only. A JSON body is refused before it is read, so a member named twice (the parser keeps the last,
+      // here empty) or a value that is not one string never reaches the check, and the same removal as plain JSON does not go through either.
+      for (const body of [
+        { raw: (csrf: string) => `{"csrf":${JSON.stringify(csrf)},"current_password":"not the password","current_password":""}` },
+        { raw: (csrf: string) => `{"csrf":${JSON.stringify(csrf)}}` },
+        { json: { current_password: 1 } },
+        { json: { new_password: [NEW] } },
+        { json: { new_password_again: { a: 1 } } },
+      ]) {
+        expect((await b.send(REMOVE, body)).statusCode, body.raw?.("") ?? JSON.stringify(body)).toBe(415);
+      }
       await untouched(a);
       expect(w.realVerified.length).toBe(real);
       expect(await failures(a.h)).toBe(0);
