@@ -54,6 +54,26 @@ describe("audit log (wireframe 19)", () => {
     expect(t).toContain("carol published a version in Sales.");
   });
 
+  it("a scope action reads as a sentence whether the scope is named or not (Ivy)", async () => {
+    const sam = ref(H.sam, "sam");
+    const a = await auditApp(
+      pageOf([
+        entry({ actions: [{ action: "scope.create", actorKind: "person", actor: sam, attrs: {} }], refs: [{ type: "scope", role: "subject", scope: scope("S1", "Sales") }] }),
+        entry({ actions: [{ action: "scope.create", actorKind: "person", actor: sam, attrs: {} }], refs: [] }),
+        entry({ actions: [{ action: "scope.change", actorKind: "person", actor: sam, attrs: {} }], refs: [] }),
+        entry({ actions: [{ action: "scope.map", actorKind: "person", actor: sam, attrs: {} }], refs: [] }),
+        entry({ actions: [{ action: "scope.unmap", actorKind: "person", actor: sam, attrs: {} }], refs: [] }),
+      ]),
+    );
+    const t = textOf((await a.get("/admin/audit", "admin")).body);
+    expect(t).toContain("sam created the scope Sales.");
+    expect(t).toContain("sam created a scope.");
+    expect(t).toContain("sam changed a scope.");
+    expect(t).toMatch(/sam gave [^.]* access to a scope\./);
+    expect(t).toMatch(/sam removed [^.]* from a scope\./);
+    expect(t).not.toContain("the scope a scope");
+  });
+
   it("a scope is named on an access entry, and several actions of one entry are listed together", async () => {
     const a = await auditApp(
       pageOf([

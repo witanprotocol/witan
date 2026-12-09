@@ -51,9 +51,15 @@ const groupOf = (e: AuditEntryView): string => {
   const r = refsOf(e, "group")[0];
   return r && r.type === "group" ? (r.group.name !== null ? `the group ${r.group.name}` : `a group whose name cannot be read (${r.group.shortRef})`) : "a group";
 };
-const scopeOf = (e: AuditEntryView): string => {
+const scopeNameOf = (e: AuditEntryView): string | null => {
   const r = (refsOf(e, "scope")[0] ?? refsOf(e, "version")[0]) as Extract<AuditRefView, { scope: unknown }> | undefined;
-  return r?.scope.name ? r.scope.name : "a scope";
+  return r?.scope.name ? r.scope.name : null;
+};
+const scopeOf = (e: AuditEntryView): string => scopeNameOf(e) ?? "a scope";
+/** "the scope Sales", or "a scope" when the entry names none, never "the scope a scope" (Ivy). */
+const theScope = (e: AuditEntryView): string => {
+  const name = scopeNameOf(e);
+  return name === null ? "a scope" : `the scope ${name}`;
 };
 /** The agent an entry is about, as the agent pages name it: the name it gives, marked as its own choice, and its client ID (Uma M1). */
 const agentOf = (e: AuditEntryView): string => {
@@ -122,13 +128,13 @@ export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]):
     case "group.member_remove":
       return `removed ${refsOf(e, "person", "member").map((r) => (r.type === "person" ? personName(r.account) : "")).join(", ") || "people"} from ${groupOf(e)}`;
     case "scope.create":
-      return `created the scope ${scopeOf(e)}`;
+      return `created ${theScope(e)}`;
     case "scope.change":
-      return `changed the scope ${scopeOf(e)}`;
+      return `changed ${theScope(e)}`;
     case "scope.map":
-      return `gave ${groupOf(e)} access to the scope ${scopeOf(e)}`;
+      return `gave ${groupOf(e)} access to ${theScope(e)}`;
     case "scope.unmap":
-      return `removed ${groupOf(e)} from the scope ${scopeOf(e)}`;
+      return `removed ${groupOf(e)} from ${theScope(e)}`;
     case "agent.status": {
       const c = attr(a, "change");
       const ag = agentOf(e);
