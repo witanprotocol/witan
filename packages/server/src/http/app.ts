@@ -36,6 +36,7 @@ import { HUMAN_PAGES } from "../web/pages.js";
 import { registerApprovals } from "../web/approval.js";
 import { registerDeclassifications } from "../web/declassify.js";
 import { isPrivilegedAccount } from "../accounts/hold.js";
+import { isOrgAdmin } from "../directory/admin.js";
 import { registerEnrol } from "../web/enrol.js";
 import { registerRecover } from "../web/recover.js";
 import { hashPassword } from "../directory/builtin.js";
@@ -212,7 +213,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       if (throttle && passwordDeps) registerPassword(scope, { sessions, guard: throttle.guard, isTrusted: throttle.isTrusted, password: passwordDeps });
       if (enrol && deps.accounts) registerRecover(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, clock, ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
       const recover = throttle && enrol && deps.accounts ? { store: deps.accounts, guard: throttle.guard, sessions, attempts, audit: enrol.audit, clock } : undefined;
-      registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(recover ? { recover } : {}), isPrivileged: (h) => isPrivilegedAccount(pool, h), ...(deps.log ? { log: deps.log } : {}), hashGate, ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}), ...(deps.unthrottledSignin ? { unthrottled: true as const } : {}) });
+      registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(recover ? { recover } : {}), isPrivileged: (h) => isPrivilegedAccount(pool, h), isAdmin: (h) => isOrgAdmin(pool, h), ...(deps.log ? { log: deps.log } : {}), hashGate, ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}), ...(deps.unthrottledSignin ? { unthrottled: true as const } : {}) });
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, notices, ...(deps.accounts ? { accounts: deps.accounts } : {}), ...(deps.cimd ? { cimd: deps.cimd } : {}) });
       registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });

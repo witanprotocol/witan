@@ -71,6 +71,8 @@ export interface Sessions {
   revokeOtherSessions(handle: PersonHandle, exceptSessionId: string, db?: Pick<PoolClient, "query">): Promise<void>;
   /** Revokes every page session of the person and runs every registered revoker (OAuth families, REQ-SEC-016). With `db` it runs on the caller's transaction. */
   revokeSessionsFor(handle: PersonHandle, db?: Pick<PoolClient, "query">): Promise<void>;
+  /** Revokes this one page session (a binding or recovery session that signs out, REQ-SEC-016), and nothing else of the account. */
+  revokeSession(sessionId: string): Promise<void>;
   addRevoker(fn: Revoker): void;
   /** Runs with the IDs of the page sessions each revocation ended (the admin drafts are dropped by page session ID, never by handle, Kai M2). */
   addSessionRevoker(fn: (sessionIds: readonly string[]) => void): void;
@@ -172,6 +174,11 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
       } finally {
         db.release(failed);
       }
+    },
+
+    async revokeSession(sessionId) {
+      const r = await pool.query<{ id: string }>("update page_sessions set revoked_at = $2 where id = $1 and revoked_at is null returning id", [sessionId, clock.now()]);
+      ended(r.rows);
     },
 
     async revokeSessionsFor(handle, within) {

@@ -155,9 +155,13 @@ async function resetTotpGuard(tx: Pick<PoolClient, "query">, handle: PersonHandl
   await tx.query("update account_guard set totp_disabled = false, totp_last_step = null, factor_cap_pending_at = null where subject = $1", [handle]);
 }
 
-/** Who is told of a binding: the holder, and every admin when the first binding is by an admin or a steward (REQ-SEC-076 item 5). */
-async function announceBinding(tx: PoolClient, handle: PersonHandle, first: boolean, now: Date): Promise<void> {
-  await notify(tx, { recipients: [handle], subject: handle, kind: "factor_bound", actorRole: "holder", at: now });
+/**
+ * Who is told of a binding: the holder; every admin when the binding is made in a binding session (REQ-SEC-063), and every admin when the account is an
+ * admin or a steward and the binding is its first (REQ-SEC-076 item 5). A member's binding in an ordinary session tells the holder only (AB60, AB61).
+ */
+async function announceBinding(tx: PoolClient, handle: PersonHandle, first: boolean, session: Pick<PageSession, "binding">, now: Date): Promise<void> {
+  const admins = isBinding(session) ? (await adminHandles(tx)).filter((a) => a !== handle) : [];
+  await notify(tx, { recipients: [handle, ...admins], subject: handle, kind: "factor_bound", actorRole: "holder", at: now });
   if (first && (await isPrivilegedAccount(tx, handle))) {
     await notify(tx, { recipients: await adminHandles(tx), subject: handle, kind: "first_factor_privileged", actorRole: "holder", at: now });
   }
@@ -227,7 +231,7 @@ export async function confirmTotp(d: EnrolDeps, session: PageSession, code: stri
     // Lock order: the guard row after the record row, then the sessions, then the notices.
     await resetTotpGuard(tx, handle, { step });
     if (replaced) await d.sessions.revokeOtherSessions(handle, session.id, tx);
-    await announceBinding(tx, handle, first, now);
+    await announceBinding(tx, handle, first, session, now);
     const actor = pageActor(session);
     const audit: AuditEntry[] = [actions.factorBind({ actor, subject: handle, factor: ref, kind: "totp" })];
     if (replaced) audit.push(actions.factorRemove({ actor, subject: handle, factor: replaced.ref ? factorRefFromStore(replaced.ref) : newFactorRef(), kind: "totp" }));
@@ -279,7 +283,7 @@ export async function bindPasskey(d: EnrolDeps, session: PageSession, reg: Regis
     if (set) record.recoveryHashes = set.hashes;
     // Lock order: the guard row (not touched by a passkey), the sessions (none revoked on a binding), the passkey state row, then the notices.
     await tx.query("insert into passkey_state (credential_ref, person_handle, sign_count) values ($1, $2, $3) on conflict do nothing", [ref, handle, reg.counter]);
-    await announceBinding(tx, handle, first, now);
+    await announceBinding(tx, handle, first, session, now);
     const actor = pageActor(session);
     const audit: AuditEntry[] = [actions.factorBind({ actor, subject: handle, factor: ref, kind: "passkey" })];
     if (set) audit.push(actions.recoveryCodesIssue({ actor, subject: handle, cause: "first_factor" }));

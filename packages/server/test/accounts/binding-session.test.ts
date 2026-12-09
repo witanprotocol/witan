@@ -111,4 +111,107 @@ describe("the binding session (REQ-SEC-063)", () => {
     w.clock.advance(10 * 60 + 1);
     expect(await w.sessions.getPageOrBindingSession(again.b.session() ?? "")).toBeNull();
   });
+
+  // ---- BP-35 (plan Task 9): the sign-out scope (REQ-SEC-016, Kai B2), the binding notices (REQ-SEC-063, REQ-SEC-076 item 5), the way in (Uma I2) ----
+
+  /** Every revocation of the account's OAuth families and other kinds runs through the registered revokers; this one records the handles it was run for. */
+  const revokerRuns = (): string[] => {
+    const runs: string[] = [];
+    w.sessions.addRevoker(async (handle) => {
+      runs.push(handle);
+    });
+    return runs;
+  };
+  const recipients = async (h: string, kind: string): Promise<string[]> =>
+    (await pool().query<{ p: string }>("select person_handle as p from notices where subject_handle = $1 and kind = $2 order by 1", [h, kind])).rows.map((r) => r.p);
+  const admins = async (): Promise<string[]> =>
+    (await pool().query<{ h: string }>("select p.person_handle as h from users u join persons p on p.id = u.person_id where u.is_admin and u.status = 'active' order by 1")).rows.map((r) => r.h);
+  const bindTotpIn = async (b: ReturnType<FactorWorld["browser"]>, h: string): Promise<void> => {
+    await b.req("GET", "/account/factors");
+    expect((await b.req("POST", "/account/factors/totp/start", {})).statusCode).toBe(200);
+    const pending = (await w.store.openRecord(h as never)) as { record?: { pendingTotp?: { secret: string } | null } };
+    expect((await b.req("POST", "/account/factors/totp/confirm", { code: w.code(pending.record?.pendingTotp?.secret ?? "") })).statusCode).toBe(200);
+  };
+
+  it("a binding session's sign-out ends that session only: another page session and the OAuth families stay live", async () => {
+    const { b, h } = await binding();
+    const other = await w.sessions.createPageSession(h as never, {});
+    const runs = revokerRuns();
+    expect((await b.req("POST", "/signout", {})).statusCode).toBe(303);
+    expect(await w.sessions.getPageSession(other.cookie)).not.toBeNull();
+    expect(await w.liveSessions(h)).toBe(1);
+    expect(runs).toEqual([]);
+  });
+
+  it("a recovery session's sign-out revokes that recovery session server-side and leaves the others live", async () => {
+    const h = await w.mkUser(uniq("rec"));
+    const other = await w.sessions.createPageSession(h, {});
+    const rec = await w.sessions.createPageSession(h, { kind: "recovery" });
+    const runs = revokerRuns();
+    const b = w.browser();
+    await b.req("GET", "/signin");
+    b.jar.set("__Host-witan_session", rec.cookie);
+    expect((await b.req("POST", "/signout", {})).statusCode).toBe(303);
+    expect(await w.sessions.getRecoverySession(rec.cookie)).toBeNull();
+    expect(await w.sessions.getPageSession(other.cookie)).not.toBeNull();
+    expect(runs).toEqual([]);
+  });
+
+  it("a full session's sign-out revokes every session of the account and runs every revoker", async () => {
+    const name = uniq("full");
+    const h = await w.mkUser(name);
+    const other = await w.sessions.createPageSession(h, {});
+    const runs = revokerRuns();
+    const b = w.browser();
+    expect((await b.signin(name, "a long enough passphrase")).statusCode).toBe(303);
+    await b.req("GET", "/");
+    expect((await b.req("POST", "/signout", {})).statusCode).toBe(303);
+    expect(await w.sessions.getPageSession(other.cookie)).toBeNull();
+    expect(await w.liveSessions(h)).toBe(0);
+    expect(runs).toEqual([h]);
+  });
+
+  it("a member's binding in a binding session reaches every admin; in an ordinary session only the holder", async () => {
+    const { b, h } = await binding();
+    await bindTotpIn(b, h);
+    expect(await recipients(h, "factor_bound")).toEqual([...new Set([h, ...(await admins())])].sort());
+    const name = uniq("member");
+    const m = await w.mkUser(name);
+    const mb = w.browser();
+    expect((await mb.signin(name, "a long enough passphrase")).statusCode).toBe(303);
+    await bindTotpIn(mb, m);
+    expect(await recipients(m, "factor_bound")).toEqual([m]);
+    expect(await recipients(m, "first_factor_privileged")).toEqual([]);
+  });
+
+  it("an admin's first binding reaches every admin", async () => {
+    const name = uniq("adm");
+    const a = await w.mkUser(name, { admin: true });
+    const ab = w.browser();
+    expect((await ab.signin(name, "a long enough passphrase")).statusCode).toBe(303);
+    await bindTotpIn(ab, a);
+    expect(await recipients(a, "factor_bound")).toEqual([a]);
+    expect(await recipients(a, "first_factor_privileged")).toEqual(await admins());
+  });
+
+  it("Home shows Administration first to an enabled admin, and never to a member or a disabled admin", async () => {
+    const home = async (h: string): Promise<string> => {
+      const s = await w.sessions.createPageSession(h as never, {});
+      const b = w.browser();
+      b.jar.set("__Host-witan_session", s.cookie);
+      const res = await b.req("GET", "/");
+      expect(res.statusCode).toBe(200);
+      return res.body;
+    };
+    const a = await w.mkUser(uniq("adm"), { admin: true });
+    const body = await home(a);
+    expect(body).toMatch(/<ul>\s*<li><a href="\/admin">Administration<\/a><\/li>/);
+    expect(await home(await w.mkUser(uniq("mem")))).not.toContain('href="/admin"');
+    const off = await w.mkUser(uniq("off"), { admin: true });
+    const s = await w.sessions.createPageSession(off, {});
+    await pool().query("update users u set status = 'disabled' from persons p where p.id = u.person_id and p.person_handle = $1", [off]);
+    const b = w.browser();
+    b.jar.set("__Host-witan_session", s.cookie);
+    expect((await b.req("GET", "/")).body).not.toContain('href="/admin"');
+  });
 });
