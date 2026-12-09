@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { AuditActor } from "../../src/audit/actor.js";
 import type { ActorKind, AuditRef } from "../../src/audit/record.js";
 import { actions } from "../../src/audit/index.js";
+import { MAX_REFS_PER_RECORD } from "../../src/audit/append.js";
 import { ACTIONS, AuditInputRefused, REASONS, VERIFY_REASONS, validateEntry, type AuditEntry } from "../../src/audit/vocabulary.js";
 
 interface SchemaDefs {
@@ -39,7 +40,7 @@ const SPEC: Record<string, { actors: ActorKind[]; required: string[]; optional: 
   "version.system_reject": { actors: ["system"], required: ["cause"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.restore_return": { actors: ["system"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   "person.erase": { actors: ["person"], required: [], optional: [], counts: ["versions_to_delete", "withheld"], requiredCounts: [], detail: [] },
-  "account.create": { actors: ["local_operator"], required: ["role"], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "account.create": { actors: ["local_operator", "person"], required: ["role"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "account.email": { actors: ["person", "local_operator", "provider_staff", "system"], required: ["change"], optional: [], counts: [], requiredCounts: [], detail: ["request_ref"] },
   "account.display_name": { actors: ["person"], required: ["change"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "account.password_change": { actors: ["person"], required: ["cause"], optional: [], counts: [], requiredCounts: [], detail: [] },
@@ -47,7 +48,7 @@ const SPEC: Record<string, { actors: ActorKind[]; required: string[]; optional: 
   "account.password_reenable": { actors: ["person", "local_operator", "provider_staff"], required: [], optional: [], counts: [], requiredCounts: [], detail: ["request_ref"] },
   "factor.bind": { actors: ["person"], required: ["kind"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "factor.remove": { actors: ["person"], required: ["kind"], optional: [], counts: [], requiredCounts: [], detail: [] },
-  "factor.reset": { actors: ["person", "provider_staff", "local_operator"], required: [], optional: [], counts: ["factors_removed", "recovery_codes_removed"], requiredCounts: [], detail: ["request_ref"] },
+  "factor.reset": { actors: ["person", "provider_staff", "local_operator"], required: [], optional: ["reason"], counts: ["factors_removed", "recovery_codes_removed"], requiredCounts: [], detail: ["request_ref"] },
   "factor.disable": { actors: ["system"], required: ["kind"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "recovery_codes.issue": { actors: ["person"], required: ["cause"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "account.recovery": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
@@ -61,6 +62,26 @@ const SPEC: Record<string, { actors: ActorKind[]; required: string[]; optional: 
   "version.declassify_reject": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.reject": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.withhold": { actors: ["system"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  // Slice 3 (BP-39): the admin page rows of REQ-AUD-070 and 071.
+  "account.setup_code": { actors: ["person", "system"], required: ["change"], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "account.disable": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "account.enable": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "account.role": { actors: ["person"], required: ["change"], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "account.sessions_revoke": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "steward.add": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "steward.remove": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "group.create": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "group.change": { actors: ["person"], required: ["change"], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "group.delete": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "group.member_add": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "group.member_remove": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "scope.create": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "scope.change": { actors: ["person"], required: ["change"], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "scope.map": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "scope.unmap": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "agent.status": { actors: ["person", "system"], required: ["change", "status"], optional: ["cause"], counts: ["grants_removed"], requiredCounts: [], detail: [] },
+  "agent.grant": { actors: ["person"], required: ["effect", "change", "selector", "actions"], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "setting.org_name": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
 };
 
 describe("the vocabulary table is the spec table", () => {
@@ -128,7 +149,7 @@ const valid: Record<string, AuditEntry> = {
   "account.password_reenable": { action: "account.password_reenable", actor: local, refs: [ref("person", "usr_alice", "subject")] },
   "factor.bind": { action: "factor.bind", actor: person, refs: [ref("person", "usr_alice", "subject"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")], attrs: { kind: "totp" } },
   "factor.remove": { action: "factor.remove", actor: person, refs: [ref("person", "usr_alice", "subject"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")], attrs: { kind: "passkey" } },
-  "factor.reset": { action: "factor.reset", actor: local, refs: [ref("person", "usr_alice", "subject")], counts: { factors_removed: 2 } },
+  "factor.reset": { action: "factor.reset", actor: local, refs: [ref("person", "usr_alice", "subject")], attrs: { reason: "factors_lost" }, counts: { factors_removed: 2 } },
   "factor.disable": { action: "factor.disable", actor: system, refs: [ref("person", "usr_alice", "subject"), ref("factor", "fac_AAAAAAAAAAAAAAAAAAAAAA")], attrs: { kind: "totp" } },
   "recovery_codes.issue": { action: "recovery_codes.issue", actor: person, refs: [ref("person", "usr_alice", "subject")], attrs: { cause: "requested" } },
   "account.recovery": { action: "account.recovery", actor: recovery, refs: [ref("person", "usr_alice", "subject")] },
@@ -145,6 +166,30 @@ const valid: Record<string, AuditEntry> = {
   "version.declassify_reject": { action: "version.declassify_reject", actor: person, refs: [ref("version", "iv_1", "returned"), ref("scope", "sc_1", "source")] },
   "version.reject": { action: "version.reject", actor: person, refs: [ref("version", "iv_1", "returned"), ref("scope", "sc_1", "target")] },
   "version.withhold": { action: "version.withhold", actor: system, refs: [ref("version", "iv_1", "withheld"), ref("version", "iv_2", "withheld")] },
+  "account.setup_code": { action: "account.setup_code", actor: person, refs: [ref("person", "usr_bob", "subject")], attrs: { change: "issued" } },
+  "account.disable": { action: "account.disable", actor: person, refs: [ref("person", "usr_bob", "subject")] },
+  "account.enable": { action: "account.enable", actor: person, refs: [ref("person", "usr_bob", "subject")] },
+  "account.role": { action: "account.role", actor: person, refs: [ref("person", "usr_bob", "subject")], attrs: { change: "granted" } },
+  "account.sessions_revoke": { action: "account.sessions_revoke", actor: person, refs: [ref("person", "usr_bob", "subject")] },
+  "steward.add": { action: "steward.add", actor: person, refs: [ref("person", "usr_bob", "subject"), ref("scope", "sc_1")] },
+  "steward.remove": { action: "steward.remove", actor: person, refs: [ref("person", "usr_bob", "subject"), ref("scope", "sc_1")] },
+  "group.create": { action: "group.create", actor: person, refs: [ref("group", "grp_1", "subject")] },
+  "group.change": { action: "group.change", actor: person, refs: [ref("group", "grp_1", "subject")], attrs: { change: "renamed" } },
+  "group.delete": { action: "group.delete", actor: person, refs: [ref("group", "grp_1", "subject")] },
+  "group.member_add": { action: "group.member_add", actor: person, refs: [ref("group", "grp_1", "subject"), ref("person", "usr_bob", "member"), ref("person", "usr_carol", "member")] },
+  "group.member_remove": { action: "group.member_remove", actor: person, refs: [ref("group", "grp_1", "subject"), ref("person", "usr_bob", "member")] },
+  "scope.create": { action: "scope.create", actor: person, refs: [ref("scope", "sc_1", "subject")] },
+  "scope.change": { action: "scope.change", actor: person, refs: [ref("scope", "sc_1", "subject")], attrs: { change: "description" } },
+  "scope.map": { action: "scope.map", actor: person, refs: [ref("scope", "sc_1", "subject"), ref("group", "grp_1", "mapped")] },
+  "scope.unmap": { action: "scope.unmap", actor: person, refs: [ref("scope", "sc_1", "subject"), ref("group", "grp_1", "mapped")] },
+  "agent.status": { action: "agent.status", actor: person, refs: [ref("agent", "client-1", "subject")], attrs: { change: "approve", status: "approved" } },
+  "agent.grant": {
+    action: "agent.grant",
+    actor: person,
+    refs: [ref("agent", "client-1", "subject"), ref("scope", "sc_1", "selector")],
+    attrs: { effect: "allow", change: "added", selector: "scope", actions: "propose+read" },
+  },
+  "setting.org_name": { action: "setting.org_name", actor: person },
 };
 
 const refused = (e: AuditEntry, code?: string) => {
@@ -209,14 +254,15 @@ describe("validateEntry", () => {
     refused({ ...valid["factor.disable"]!, attrs: { kind: "passkey" } });
   });
 
-  it("the reason of signing_key.rotate and revoke is one of the five and nothing else, and rotate by a local operator requires it", () => {
+  it("the reason of signing_key.rotate and revoke is one of the five and nothing else, and rotate by an admin or a local operator requires it", () => {
     for (const r of REASONS) {
       expect(() => validateEntry({ ...valid["signing_key.rotate"]!, attrs: { reason: r } })).not.toThrow();
     }
     refused({ ...valid["signing_key.rotate"]!, attrs: { reason: "someone left the company" } });
     refused({ ...valid["signing_key.rotate"]!, attrs: { reason: "Key_Exposed" } });
     refused({ ...valid["signing_key.rotate"]!, attrs: {} }, "attr_missing");
-    expect(() => validateEntry({ ...valid["signing_key.rotate"]!, actor: person, attrs: {} })).not.toThrow();
+    // Slice 3 (REQ-AUD-070 as revised, REQ-ADM-071): an admin gives a reason too.
+    refused({ ...valid["signing_key.rotate"]!, actor: person, attrs: {} }, "attr_missing");
     refused({ ...valid["signing_key.revoke"]!, attrs: { was_current: "true", private_part: "destroyed", reason: "free text" } });
   });
 
@@ -294,10 +340,12 @@ describe("validateEntry", () => {
   });
 
   it("refuses an empty or over-long reference ID and a control character", () => {
-    // account.create (OI-35): the first admin only, by the local operator, with role admin.
+    // account.create (OI-35, REQ-PRIN-029): role admin for the local operator's first admin, member for an account an admin creates.
     refused({ ...valid["account.create"]!, attrs: { role: "member" } }, "attr_value");
     refused({ ...valid["account.create"]!, attrs: {} }, "attr_missing");
-    refused({ ...valid["account.create"]!, actor: person }, "actor");
+    refused({ ...valid["account.create"]!, actor: person }, "attr_value:role");
+    expect(() => validateEntry({ ...valid["account.create"]!, actor: person, attrs: { role: "member" } })).not.toThrow();
+    refused({ ...valid["account.create"]!, actor: system, attrs: { role: "member" } }, "actor");
     refused({ ...valid["account.create"]!, refs: [] }, "ref_missing");
     // A factor reference has the shape newFactorRef makes (fix round 1 item 12): a credential ID, a nickname or a wrong length is refused whatever the type said.
     for (const bad of ["fct_1", "AAAAAAAAAAAAAAAAAAAAAA", "fac_short", "fac_" + "A".repeat(23), "fac_AAAAAAAAAAAAAAAAAAAAA!", "my phone", "fac_AAAAAAAAAAAAAAAAAAAAAA\n"]) {
@@ -360,5 +408,66 @@ describe("the builders of slice 2c (REQ-AUD-070: account.password_change and dep
     const change = JSON.stringify(actions.passwordChange({ actor: person, subject: handle, cause: "holder" }));
     expect(change.match(/usr_[a-z]+/g)).toEqual(["usr_alice", "usr_alice"]); // the actor and the one subject reference, nothing more
     expect(change).not.toMatch(/\$argon2|password"|hash/);
+  });
+});
+
+// Slice 3 (BP-39, plan Task 4): the rules between fields of the admin rows, and the split constant.
+describe("the slice 3 rows", () => {
+  it("account.setup_code: an admin issues, replaces or cancels; only the server voids", () => {
+    for (const change of ["issued", "replaced", "cancelled"]) expect(() => validateEntry({ ...valid["account.setup_code"]!, attrs: { change } })).not.toThrow();
+    refused({ ...valid["account.setup_code"]!, attrs: { change: "voided" } }, "attr_value:change");
+    expect(() => validateEntry({ ...valid["account.setup_code"]!, actor: system, attrs: { change: "voided" } })).not.toThrow();
+    refused({ ...valid["account.setup_code"]!, actor: system, attrs: { change: "issued" } }, "attr_value:change");
+  });
+
+  it("factor.reset: the reason is required for an admin and the local operator, from its own list, and never written for provider staff", () => {
+    const base = valid["factor.reset"]!;
+    for (const reason of ["factors_lost", "factors_compromised", "other"]) expect(() => validateEntry({ ...base, actor: person, attrs: { reason } })).not.toThrow();
+    refused({ ...base, attrs: {} }, "attr_missing:reason");
+    refused({ ...base, actor: person, attrs: {} }, "attr_missing:reason");
+    refused({ ...base, attrs: { reason: "precaution" } }, "attr_value:reason");
+    expect(() => validateEntry({ ...base, actor: staff, attrs: {}, detail: { request_ref: "R-1" } })).not.toThrow();
+    refused({ ...base, actor: staff, attrs: { reason: "other" } }, "attr_key:reason");
+  });
+
+  it("account.password_change takes the cause setup", () => {
+    expect(() => validateEntry({ ...valid["account.password_change"]!, attrs: { cause: "setup" } })).not.toThrow();
+  });
+
+  it("agent.status: only the server resets, with its cause and count; an admin's change gives its resulting status", () => {
+    const base = valid["agent.status"]!;
+    refused({ ...base, attrs: { change: "approve", status: "blocked" } }, "attr_value:status");
+    expect(() => validateEntry({ ...base, attrs: { change: "block", status: "blocked" } })).not.toThrow();
+    expect(() => validateEntry({ ...base, attrs: { change: "unblock", status: "new" } })).not.toThrow();
+    expect(() => validateEntry({ ...base, attrs: { change: "unblock", status: "approved" } })).not.toThrow();
+    refused({ ...base, attrs: { change: "unblock", status: "blocked" } }, "attr_value:status");
+    refused({ ...base, attrs: { change: "reset", status: "new" } }, "attr_value:change");
+    refused({ ...base, attrs: { change: "approve", status: "approved", cause: "metadata_changed" } }, "attr_key:cause");
+    refused({ ...base, counts: { grants_removed: 1 } }, "count_key:grants_removed");
+    const reset = { ...base, actor: system, attrs: { change: "reset", status: "blocked", cause: "metadata_changed" }, counts: { grants_removed: 2 } };
+    expect(() => validateEntry(reset)).not.toThrow();
+    refused({ ...reset, attrs: { change: "reset", status: "blocked" } }, "attr_missing:cause");
+    refused({ ...reset, attrs: { change: "reset", status: "approved", cause: "metadata_changed" } }, "attr_value:status");
+    refused({ ...reset, attrs: { change: "approve", status: "approved", cause: "metadata_changed" } }, "attr_value:change");
+  });
+
+  it("agent.grant: actions sorted and joined with +, each once; the scope reference exactly for the selector scope", () => {
+    const base = valid["agent.grant"]!;
+    for (const actions of ["read+propose", "propose+propose+read", "read+approve", "", "read+"]) refused({ ...base, attrs: { ...base.attrs, actions } }, "attr_value:actions");
+    expect(() => validateEntry({ ...base, attrs: { ...base.attrs, actions: "delete+propose+read+reject+supersede+write_private" } })).not.toThrow();
+    refused({ ...base, attrs: { ...base.attrs, selector: "org" } }, "ref_role:scope:selector");
+    expect(() => validateEntry({ ...base, refs: [ref("agent", "client-1", "subject")], attrs: { ...base.attrs, selector: "org" } })).not.toThrow();
+    refused({ ...base, refs: [ref("agent", "client-1", "subject")] }, "ref_role:scope:selector");
+  });
+
+  it("group references take the type group; setting.org_name has no reference and no attribute; no row is open to an agent token alone", () => {
+    refused({ ...valid["group.create"]!, refs: [ref("scope", "sc_1", "subject")] }, "ref_role");
+    refused({ ...valid["setting.org_name"]!, attrs: { change: "renamed" } }, "attr_key");
+    refused({ ...valid["setting.org_name"]!, refs: [ref("scope", "sc_1", "subject")] }, "ref_role");
+    refused({ ...valid["account.disable"]!, actor: personMcp }, "session");
+  });
+
+  it("splits one action's references at a documented constant of at least 500 (REQ-AUD-010)", () => {
+    expect(MAX_REFS_PER_RECORD).toBeGreaterThanOrEqual(500);
   });
 });
