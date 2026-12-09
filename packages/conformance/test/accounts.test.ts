@@ -6,6 +6,7 @@
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { AccountDriver, recoveryCodesIn } from "../src/accounts.js";
+import { SoftwareAuthenticator, verifyAssertion } from "../src/authenticator.js";
 import { base32Encode, stepOf, totpAt } from "../src/totp.js";
 
 let server: Server | undefined;
@@ -85,6 +86,103 @@ describe("account driver against the page contract", () => {
     const badPw = await d.signIn("carol", { password: "nope" });
     expect(badPw.page.status).toBe(401);
     expect(badPw.askedForCode).toBe(false);
+  });
+});
+
+/**
+ * A double of the passkey sign-in routes (REQ-SEC-074 item 8; the contract at the top of src/pages.ts): options with purpose `passkey` and no account name, then a
+ * verify that signs the browser in when the assertion verifies against the registered credential and its user handle is the account's. It also records, per
+ * source, what it saw, so the test can check the driver sends one challenge per attempt and names no account.
+ */
+const startPasskeyDouble = async (authenticator: SoftwareAuthenticator, userId: Buffer): Promise<{ d: AccountDriver; seen: { purpose: string; source: string | undefined; named: boolean }[]; verifies: { source: string | undefined; ok: boolean }[] }> => {
+  const seen: { purpose: string; source: string | undefined; named: boolean }[] = [];
+  const verifies: { source: string | undefined; ok: boolean }[] = [];
+  let issued = 0;
+  const challenges = new Map<string, string>();
+  server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString();
+      const json = (o: unknown, code = 200, h: Record<string, string> = {}): void => void res.writeHead(code, { "content-type": "application/json", ...h }).end(JSON.stringify(o));
+      const html = (s: string, code = 200): void => void res.writeHead(code, { "content-type": "text/html" }).end(s);
+      const url = req.url ?? "";
+      const source = req.headers["x-forwarded-for"] as string | undefined;
+      const signedIn = (req.headers.cookie ?? "").includes("sid=1");
+      if (url === "/signin" && req.method === "GET") return html(`<meta name="csrf-token" content="T"><form action="/signin" method="post"><input type="hidden" name="csrf" value="T"><input name="username"><input name="password"></form>`);
+      if (url === "/account/factors") return signedIn ? html("<p>factors</p>") : html("<p>sign in</p>", 302);
+      if (url === "/webauthn/options") {
+        const b = JSON.parse(body) as { purpose: string };
+        seen.push({ purpose: b.purpose, source, named: /username|name/.test(body) });
+        const challenge = Buffer.from(`challenge-${String(++issued)}`).toString("base64url");
+        challenges.set(challenge, source ?? "");
+        return json({ options: { challenge, rpId: "127.0.0.1", allowCredentials: [], userVerification: "required" } });
+      }
+      if (url === "/webauthn/verify") {
+        const b = JSON.parse(body) as { purpose: string; response: ReturnType<SoftwareAuthenticator["assert"]> };
+        const cred = authenticator.credentials()[0];
+        const cd = JSON.parse(Buffer.from(b.response.response.clientDataJSON, "base64url").toString()) as { challenge: string };
+        const handle = b.response.response.userHandle === undefined ? undefined : Buffer.from(b.response.response.userHandle, "base64url");
+        const ok = b.purpose === "passkey" && cred !== undefined && b.response.id === cred.id && challenges.has(cd.challenge) && handle?.equals(userId) === true
+          && verifyAssertion(b.response, cred.cosePublicKey, { origin: authenticator.origin, rpId: "127.0.0.1", challenge: cd.challenge, requireUv: true }).ok;
+        verifies.push({ source, ok });
+        return ok ? json({ ok: true }, 200, { "set-cookie": "sid=1; Path=/" }) : json({ error: "wrong" }, 401);
+      }
+      return html("", 404);
+    });
+  }).listen(0);
+  await new Promise((r) => server?.once("listening", r));
+  const base = new URL(`http://127.0.0.1:${(server?.address() as { port: number }).port}`);
+  return { d: new AccountDriver(base, () => new Date("2026-12-09T10:00:00Z"), async () => undefined, () => "", base.origin), seen, verifies };
+};
+
+describe("passkey sign-in driver (REQ-SEC-074 item 8)", () => {
+  const registered = (origin: string): { authenticator: SoftwareAuthenticator; userId: Buffer } => {
+    const authenticator = new SoftwareAuthenticator(origin);
+    const userId = Buffer.alloc(32, 3);
+    authenticator.register({ challenge: "Y2g", rp: { id: "127.0.0.1" }, user: { id: userId.toString("base64url"), name: "frank" } });
+    return { authenticator, userId };
+  };
+  const boot = async (): Promise<{ d: AccountDriver; seen: { purpose: string; source: string | undefined; named: boolean }[]; verifies: { source: string | undefined; ok: boolean }[]; authenticator: SoftwareAuthenticator }> => {
+    const probe = createServer().listen(0);
+    await new Promise((r) => probe.once("listening", r));
+    const origin = `http://127.0.0.1:${(probe.address() as { port: number }).port}`;
+    await new Promise((r) => probe.close(r));
+    // The origin is only the string the authenticator signs; the double reads it back from the authenticator, so any consistent value serves.
+    const { authenticator, userId } = registered(origin);
+    return { ...(await startPasskeyDouble(authenticator, userId)), authenticator };
+  };
+
+  it("asks for options with purpose passkey and no account name, and signs in on a correct assertion with the user handle", async () => {
+    const { d, seen, authenticator } = await boot();
+    d.holder("frank").authenticator = authenticator;
+    const r = await d.signInWithPasskey({ as: "frank" });
+    expect(r.refused).toBe(false);
+    expect(r.signedIn).toBe(true);
+    expect(await d.signedIn(r.browser)).toBe(true);
+    expect(seen).toEqual([{ purpose: "passkey", source: expect.any(String), named: false }]);
+  });
+
+  it("refuses a missing user handle, another user handle and an unknown credential, each with no session", async () => {
+    const { d, authenticator } = await boot();
+    d.holder("frank").authenticator = authenticator;
+    for (const bend of [{ userHandle: "omit" as const }, { userHandle: Buffer.alloc(32, 9) }, { unknownCredential: true }, { corruptSignature: true }, { uv: false }]) {
+      const r = await d.signInWithPasskey({ as: "frank", bend });
+      expect(r.refused, JSON.stringify(bend)).toBe(true);
+      expect(r.signedIn, JSON.stringify(bend)).toBe(false);
+    }
+  });
+
+  it("posts several assertions in one attempt (one challenge) and from a named source", async () => {
+    const { d, seen, verifies, authenticator } = await boot();
+    d.holder("frank").authenticator = authenticator;
+    const b = d.browserFrom("198.18.7.7");
+    const attempt = await d.passkeyAttempt({ browser: b });
+    for (let i = 0; i < 3; i++) expect((await d.passkeyAssert(attempt, { as: "frank", bend: { corruptSignature: true } })).refused).toBe(true);
+    expect((await d.passkeyAssert(attempt, { as: "frank" })).refused, "the same attempt accepts the correct assertion").toBe(false);
+    expect(seen, "one challenge was issued for the four assertions").toHaveLength(1);
+    expect(verifies.map((v) => v.source)).toEqual(Array(4).fill("198.18.7.7"));
+    expect(verifies.map((v) => v.ok)).toEqual([false, false, false, true]);
   });
 });
 

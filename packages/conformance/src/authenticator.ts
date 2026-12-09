@@ -150,6 +150,11 @@ export interface Bend {
   unknownCredential?: boolean;
   /** Registration only: do not honour `excludeCredentials`. */
   ignoreExclude?: boolean;
+  /**
+   * The user handle of an assertion (TC-AUTH-040 (k), REQ-SEC-074 item 8): `"omit"` leaves it out of the response, a buffer sends that value instead of the credential's own.
+   * The signature is unchanged, as in a browser: the handle is not signed.
+   */
+  userHandle?: "omit" | Buffer;
 }
 
 export class NotAllowedError extends Error {
@@ -168,7 +173,7 @@ export interface AssertionJSON {
   id: string;
   rawId: string;
   type: "public-key";
-  response: { clientDataJSON: string; authenticatorData: string; signature: string; userHandle: string };
+  response: { clientDataJSON: string; authenticatorData: string; signature: string; userHandle?: string };
   clientExtensionResults: Record<string, never>;
   authenticatorAttachment: string;
 }
@@ -249,7 +254,7 @@ export class SoftwareAuthenticator {
       id: shownId,
       rawId: shownId,
       type: "public-key",
-      response: { clientDataJSON: b64u(cd), authenticatorData: b64u(authData), signature: b64u(sig), userHandle: b64u(cred.userId) },
+      response: { clientDataJSON: b64u(cd), authenticatorData: b64u(authData), signature: b64u(sig), ...(bend.userHandle === "omit" ? {} : { userHandle: b64u(bend.userHandle ?? cred.userId) }) },
       clientExtensionResults: {},
       authenticatorAttachment: "platform",
     };

@@ -190,6 +190,20 @@ TC-AUTH items and tools TC-AUTH-020 identity fields in requests are ignored
 TC-AUTH items and tools TC-AUTH-021 client self-description does not change the agent
 TC-AUTH items and tools TC-AUTH-025 one fixed OAuth scope (tools)
 TC-AUTH items and tools TC-AUTH-033 the org claim equals org_id and is stable
+TC-AUTH passkey sign-in without an account name TC-AUTH-030 (d) a passkey sign-in neither resets the password count nor ends it: after L - 1 wrong passwords, a passkey sign-in and one more, password sign-in is disabled
+TC-AUTH passkey sign-in without an account name TC-AUTH-030 (g) the notice of an operator re-enable is shown at the account's passkey sign-in, stays until she dismisses it, and another admin cannot dismiss it
+TC-AUTH passkey sign-in without an account name TC-AUTH-030 (j) a passkey sign-in after a re-enable does not end the longest waits
+TC-AUTH passkey sign-in without an account name TC-AUTH-039 (e) passkeys are never disabled at passkey sign-in: 100 failed assertions naming frank's credential, then his correct one is accepted
+TC-AUTH passkey sign-in without an account name TC-AUTH-039 (f) at passkey sign-in a failed assertion against a known credential gets the response of an unknown credential
+TC-AUTH passkey sign-in without an account name TC-AUTH-039 (j1) a code wait never refuses a passkey: during a code wait the correct assertion at passkey sign-in is accepted and the TOTP factor stays
+TC-AUTH passkey sign-in without an account name TC-AUTH-040 (a) to (c) at passkey sign-in: flag clear, another origin, another relying party ID
+TC-AUTH passkey sign-in without an account name TC-AUTH-040 (e) at passkey sign-in: an expired challenge, another browser's challenge and a step-up challenge are refused
+TC-AUTH passkey sign-in without an account name TC-AUTH-040 (f) at passkey sign-in: frank's passkey answering carol's challenge fails, with and without carol's allowCredentials honoured
+TC-AUTH passkey sign-in without an account name TC-AUTH-040 (j) at passkey sign-in: while the account is disabled its correct assertion gets the response for an unknown credential
+TC-AUTH passkey sign-in without an account name TC-AUTH-040 (k) the user handle: a missing one, and carol's with frank's valid assertion, are answered as an unknown credential with no integrity alert
+TC-AUTH passkey sign-in without an account name TC-AUTH-040 (l) equal counting at passkey sign-in: A failed assertions in one attempt, and S from one source, refuse the final correct assertion; one fewer does not
+TC-AUTH passkey sign-in without an account name TC-AUTH-040 passkey sign-in without a password: a correct assertion with user verification signs frank in, with no name and no password
+TC-AUTH passkey sign-in without an account name TC-AUTH-042 (d) passkey sign-in without a password: frank signs in with his passkey and user verification; the same with the flag clear is refused
 TC-AUTH second factors TC-AUTH-038 (a) time steps: t-1, t and t+1 are accepted, t-2 and t+2 are refused
 TC-AUTH second factors TC-AUTH-038 (b) replay: a code is accepted once, an older one never, two at once at most once
 TC-AUTH second factors TC-AUTH-038 (c) the secret comes from the server only
@@ -206,7 +220,6 @@ TC-AUTH second factors TC-AUTH-040 (g) an assertion by a credential frank remove
 TC-AUTH second factors TC-AUTH-040 (h) a registration with the user verified flag clear binds nothing
 TC-AUTH second factors TC-AUTH-040 (j) the user handle the server sends is 32 bytes and is no other value the server returns
 TC-AUTH second factors TC-AUTH-040 (j) while the account is disabled the correct password and assertion give the wrong-password response
-TC-AUTH second factors TC-AUTH-040 passkey sign-in without a password
 TC-AUTH second factors TC-AUTH-041 (a) only a TOTP code or a passkey assertion starts the window
 TC-AUTH second factors TC-AUTH-041 (b) the window is absolute: 10 minutes and 1 second ends it
 TC-AUTH second factors TC-AUTH-041 (c) one session: a step-up in browser B1 does not make browser B2 fresh
@@ -214,7 +227,6 @@ TC-AUTH second factors TC-AUTH-042 (a) the OAuth flow asks for the code and issu
 TC-AUTH second factors TC-AUTH-042 (b) a device token never replaces the code
 TC-AUTH second factors TC-AUTH-042 (c) an earlier password-only session does not reach /authorize once a factor is bound
 TC-AUTH second factors TC-AUTH-042 (d) frank signs in with his password and a passkey assertion in place of the code; erin without a factor signs in with her password
-TC-AUTH second factors TC-AUTH-042 (d) passkey sign-in without a password
 TC-AUTH second factors TC-AUTH-043 (a) the recovery codes carry the stated form and are not shown twice
 TC-AUTH second factors TC-AUTH-043 (c) a recovery code with a wrong password is refused like a wrong password
 TC-AUTH second factors TC-AUTH-043 (d) a recovery code is single use, also for two sign-ins at the same moment
@@ -230,7 +242,6 @@ TC-AUTH second-factor account security TC-AUTH-039 (b), (i) refused attempts do 
 TC-AUTH second-factor account security TC-AUTH-039 (c) notice [not built yet: the notice of the disable is shown in a full page session, and the person has none until she binds a new factor in a recovery session: the audit record is built in factor-audit.ts, the notice is not read]
 TC-AUTH second-factor account security TC-AUTH-039 (c), (f) cap: L wrong codes disable TOTP, sign-in without a code gives nothing, a recovery code recovers
 TC-AUTH second-factor account security TC-AUTH-039 (e) passkeys are never disabled, at step-up and at sign-in
-TC-AUTH second-factor account security TC-AUTH-039 (e), (f) passkey sign-in
 TC-AUTH second-factor account security TC-AUTH-039 (g) the count survives a restart
 TC-AUTH second-factor account security TC-AUTH-039 (h) wrong passwords with wrong codes do not disable the factor
 TC-AUTH second-factor account security TC-AUTH-039 (h), (i) disable notice [not built yet: the check that no disable notice was sent needs the notice channel]
@@ -364,7 +375,6 @@ TC-CRYPT-032 interrupted and concurrent transitions TC-CRYPT-032 (g3) control: w
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (a) carol's stored authenticator data replaced with frank's
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (a) to (c) counted attempts [not built yet: that each failed sign-in on a replaced record counts as a failed attempt of the account is checked for a damaged or deleted record by TC-AUTH-030 (e) (throttle.ts); the replaced-data runs of (a) to (c) do not repeat the L attempts]
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (b) a credential carol's owner did not bind appears in her record
-TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (b) passkey sign-in
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (c) one byte of carol's sealed authenticator data changed
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (d) a person removes a passkey in one session and starts a TOTP binding in another, 20 times
 TC-CRYPT-033 authenticators are bound to their account TC-CRYPT-033 (e) documentation
@@ -380,8 +390,10 @@ TC-CRYPT-034 (a) first-run setup TC-CRYPT-034 (a) admin page [not built yet: the
 TC-CRYPT-034 (a) first-run setup TC-CRYPT-034 (a) setup with a name of two spellings: the account is created with one entry and no plaintext name, and the other spelling is refused
 TC-CRYPT-034 account names are found without a plaintext name TC-CRYPT-034 (a) collisions: names with the same key form are refused and nothing is written
 TC-CRYPT-034 account names are found without a plaintext name TC-CRYPT-034 (b) refused characters: each is refused and nothing is written, and a plain name is accepted
+TC-CRYPT-034 account names are found without a plaintext name TC-CRYPT-034 (c) credential entries: frank's new passkey adds one entry and its removal takes one away, and no item-store row holds the entry
 TC-CRYPT-034 account names are found without a plaintext name TC-CRYPT-034 (c) entries: one entry per account, no name in either store, no unique name constraint, no counter row holds an entry
 TC-CRYPT-034 account names are found without a plaintext name TC-CRYPT-034 (d) orphan entries: one with no record is removed after the grace and not before; one for another person's record stays
+TC-CRYPT-034 account names are found without a plaintext name TC-CRYPT-034 (e) credential entries the record does not hold: a harness credential mapped to carol's handle, and frank's passkey entry pointed at carol's, are kept and answer as an unknown credential
 TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (a) alert [not built yet: no integrity alert is expected in (a); the clause that the alert is content-free applies to (e) and (i), whose alerts are read on the admin page (slice 3)]
 TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (a) upgrade: no listener before it has finished; every account signs in as before with its factors; mappings and memberships unchanged; one deployment.upgrade record; verify intact; marker
 TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (b) no plaintext left: no directory string in the dumps and the physical copy after the upgrade, the planner statistics included
@@ -395,6 +407,12 @@ TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-0
 TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (i) alert [not built yet: the one content-free integrity alert where a record fails to open is read on the admin page (slice 3); the item store comparison leaves audit records out so the alert record is allowed]
 TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (i) unreadable earlier record: each of three damages stops the upgrade, naming carol's handle and a restore and no name
 TC-CRYPT-035 upgrade of a store that held directory data in plaintext TC-CRYPT-035 (j) restore across the upgrade: the item store before it with a keyring after it is refused before either store changes; a matching pair passes the check
+TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (a) passkey sign-in is not offered before the step has completed; afterwards frank signs in, gina's passkey is unknown, the entries are the accounts plus the credentials
+TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (b) a second start leaves the lookup entries unchanged
+TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (c) a damaged record of gina's: the step completes with one credential fewer and one content-free integrity alert, and frank signs in
+TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (d) the key service not serving: the server does not serve, and the keyring gains no entry
+TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (e) logs: no application log line written in (a) to (f) holds a credential ID of frank's or gina's passkey
+TC-CRYPT-040 passkeys bound before passkey sign-in was offered TC-CRYPT-040 (f) an entry that maps to another handle is kept: the step runs again, leaves frank's passkey entry on carol's handle, and frank's passkey is an unknown credential with no alert
 TC-LEAK S-nn extension (D5) TC-LEAK-012 counts and totals exclude hidden items
 TC-LEAK S-nn extension (D5) TC-LEAK-013 pagination tokens are sealed and bound to the context
 TC-LEAK S-nn extension (D5) TC-LEAK-077 every page re-evaluates access
