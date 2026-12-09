@@ -139,6 +139,9 @@ export function crypt040Cases(a: ServerAdapter, w: World): void {
       expect(r.listening, "the server does not serve").toBe(false);
       logs.push(r.output);
       expect(await entryDump(), "the keyring gained no entry").toBe(before);
+      // Control: the refusal is of the step and not of the storage: with the key service back the server starts, completes the step, and frank signs in at passkey sign-in.
+      await started("(d) with the key service back");
+      await frankSignsIn("(d) with the key service back");
     });
 
     it("TC-CRYPT-040 (f) an entry that maps to another handle is kept: the step runs again, leaves frank's passkey entry on carol's handle, and frank's passkey is an unknown credential with no alert", { timeout: 900_000 }, async () => {
