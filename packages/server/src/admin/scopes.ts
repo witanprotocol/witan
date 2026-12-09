@@ -105,8 +105,9 @@ export async function scopeDetail(d: ScopeServiceDeps, actor: AdminActor, id: Sc
   // The map form also binds the generation of every group it may show, so a group whose members changed since is refused (Rex; REQ-SEC-049).
   const { rows: groupGens } = await d.pool.query<{ id: string; generation: string }>("select id::text as id, generation from groups");
   detail.forms["scope.map"] = await issueForm(d.pool, actor.pageSessionId, "scope.map", id, { ...bound, ...Object.fromEntries(groupGens.map((g) => [groupKey(g.id), Number(g.generation)])) });
-  for (const g of summary.groups) detail.unmapForms[g.id] = await issueForm(d.pool, actor.pageSessionId, "scope.unmap", pairRef(id, g.id), {});
-  for (const s of summary.stewards) detail.stewardRemoveForms[s.account.handle] = await issueForm(d.pool, actor.pageSessionId, "steward.remove", pairRef(id, s.account.handle), {});
+  // Unmap and steward remove are bound to the scope's generation as well (#290 item 2, REQ-SEC-049).
+  for (const g of summary.groups) detail.unmapForms[g.id] = await issueForm(d.pool, actor.pageSessionId, "scope.unmap", pairRef(id, g.id), bound);
+  for (const s of summary.stewards) detail.stewardRemoveForms[s.account.handle] = await issueForm(d.pool, actor.pageSessionId, "steward.remove", pairRef(id, s.account.handle), bound);
   return detail;
 }
 
@@ -198,8 +199,8 @@ export async function mapGroup(d: ScopeServiceDeps, actor: AdminActor, token: Fo
 }
 
 export async function unmapGroup(d: ScopeServiceDeps, actor: AdminActor, token: FormToken, id: ScopeId, group: GroupId): Promise<AdminResult> {
-  return act(d, actor, token, "scope.unmap", pairRef(id, group), { org: "share" }, async (tx) => {
-    if (!(await scopeRow(tx.client, id, true))) return stale();
+  return act(d, actor, token, "scope.unmap", pairRef(id, group), { org: "share" }, async (tx, bound) => {
+    await boundScope(tx, id, bound);
     const r = await tx.client.query("delete from scope_groups where scope_id = $1 and group_id::text = $2", [id, group]);
     if ((r.rowCount ?? 0) === 0) return stale();
     await tx.append(adminActions.scopeUnmap({ actor: who(actor), scope: id, group }));
@@ -229,8 +230,8 @@ export async function addSteward(d: ScopeServiceDeps, actor: AdminActor, token: 
 }
 
 export async function removeSteward(d: ScopeServiceDeps, actor: AdminActor, token: FormToken, id: ScopeId, handle: PersonHandle): Promise<AdminResult> {
-  return act(d, actor, token, "steward.remove", pairRef(id, handle), { org: "share", target: handle }, async (tx) => {
-    if (!(await scopeRow(tx.client, id, true))) return stale();
+  return act(d, actor, token, "steward.remove", pairRef(id, handle), { org: "share", target: handle }, async (tx, bound) => {
+    await boundScope(tx, id, bound);
     const r = await tx.client.query("delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)", [id, handle]);
     if ((r.rowCount ?? 0) === 0) return stale();
     await tx.append(adminActions.stewardRemove({ actor: who(actor), subject: handle, scope: id }));

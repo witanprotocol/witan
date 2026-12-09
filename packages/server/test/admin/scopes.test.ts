@@ -168,6 +168,23 @@ describe("the scopes section", () => {
     expect(await mapGroup(d, a, await form(id, "scope.map"), id, g)).toEqual({ kind: "done", line: "group_mapped" });
   });
 
+  // #290 (2), Kai M2 (REQ-SEC-049): unmap and steward remove are bound to the scope's generation; a form from before another change is stale.
+  it("an unmap or steward remove form from before another change of the scope is stale and changes nothing", async () => {
+    const g = await group();
+    const id = await scope(uniq("Bound"), { existing: g });
+    const s = await w.mkUser(uniq("stew"));
+    await join(g, s);
+    expect(await addSteward(d, a, await form(id, "steward.add"), id, s)).toMatchObject({ kind: "done" });
+    const before = await scopeDetail(d, a, id);
+    expect(await renameScope(d, a, await form(id, "scope.rename"), id, { name: uniq("Renamed") })).toMatchObject({ kind: "done" });
+    expect(await unmapGroup(d, a, before?.unmapForms[g] as FormToken, id, g)).toMatchObject({ kind: "stale" });
+    expect(await removeSteward(d, a, before?.stewardRemoveForms[s] as FormToken, id, s)).toMatchObject({ kind: "stale" });
+    const after = await scopeDetail(d, a, id);
+    expect(after?.groups.map((x) => x.id)).toEqual([g]);
+    expect(after?.stewards.map((x) => x.account.handle)).toEqual([s]);
+    expect(await removeSteward(d, a, after?.stewardRemoveForms[s] as FormToken, id, s)).toMatchObject({ kind: "done" });
+  });
+
   it("a scope with no effective steward shows its pending count, without the versions that wait on a declassification", async () => {
     const id = await scope();
     const writer = await w.mkUser(uniq("writer"));
