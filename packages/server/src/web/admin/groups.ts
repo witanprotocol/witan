@@ -5,6 +5,7 @@
 // needs no freshness; adding people, renaming and deleting do. The person search is a POST: the term never goes in a URL (REQ-ADM-004).
 import type { FastifyInstance } from "fastify";
 import type { AccountSummary, AccountRef, FormToken, GroupDetail, GroupId, PersonHandle } from "../../admin/api.js";
+import { NEW_GROUP_REF } from "../../admin/groups.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
 import { reference, actions, cancelLink, choice, confirmBody, dataTable, errorSummary, field, focusBox, link, postForm, textControl, type Column } from "./components.js";
@@ -90,7 +91,7 @@ function groupBody(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra): Html {
 }
 
 async function groupPage(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra = {}) {
-  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft() : NONE;
+  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: "group.member_add", objectRef: d.group.id }) : NONE;
   const line = extra.line ?? drafted.line;
   return ctx.page({ h1: groupName(d.group.name), section: SECTION, line, ...(extra.status ? { status: extra.status } : {}), body: groupBody(ctx, d, extra) });
 }
@@ -123,7 +124,7 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
 
   const createPage = async (ctx: AdminCtx, extra: PageExtra = {}) => {
     const list = await ctx.services.groups.list(ctx.actor);
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft();
+    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "group.create", objectRef: NEW_GROUP_REF });
     const kept = extra.kept ?? drafted.kept;
     const line = extra.line ?? drafted.line;
     const err = extra.errors?.name ? fieldError(extra.errors.name, "group") : undefined;
@@ -216,7 +217,7 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
     const token = d.forms["group.rename"];
     const name = groupName(d.group.name);
     if (token === undefined) return ctx.fixed(409, GROUPS.renameH1(name), ACCOUNTS.notOffered, back(d), SECTION);
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft();
+    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "group.rename", objectRef: d.group.id });
     const kept = extra.kept ?? drafted.kept;
     const line = extra.line ?? drafted.line;
     const err = extra.errors?.name ? fieldError(extra.errors.name, "group") : undefined;
@@ -262,7 +263,7 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
     if (d.mappedTo.length > 0) return ctx.fixed(409, GROUPS.deleteH1(name), GROUPS.deleteLead(scopeList(d.mappedTo)), back(d), SECTION);
     const token = d.forms["group.delete"];
     if (token === undefined) return ctx.fixed(409, GROUPS.deleteH1(name), ACCOUNTS.notOffered, back(d), SECTION);
-    const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft() : NONE;
+    const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: "group.delete", objectRef: d.group.id }) : NONE;
     const line = extra.line ?? drafted.line;
     return ctx.page({
       h1: GROUPS.deleteH1(name),

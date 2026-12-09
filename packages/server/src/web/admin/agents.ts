@@ -85,7 +85,8 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
 }
 
 async function detailPage(ctx: AdminCtx, d: AgentDetail, extra: PageExtra = {}) {
-  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft() : NONE;
+  // No agent form keeps a draft: a draft key here is only ever another form's, so it shows as expired.
+  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: d.agent.status === "blocked" ? "agent.unblock" : "agent.block", objectRef: d.agent.ref }) : NONE;
   const line = extra.line ?? drafted.line;
   return ctx.page({ h1: agentName(d.agent), section: SECTION, line, ...(extra.status ? { status: extra.status } : {}), body: detailBody(ctx, d, extra) });
 }
@@ -115,7 +116,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
   }
   if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back, SECTION);
 
-  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft() : NONE;
+  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: d.agent.ref }) : NONE;
   const line = extra.line ?? drafted.line;
   const posted = ctx.form ? ctx.form.withPrefix("c__") : null;
   const postedCells = posted ? Object.fromEntries(Object.entries(posted).map(([k, v]) => [`c__${k}`, v])) : null;

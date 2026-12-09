@@ -133,7 +133,7 @@ async function confirmPage(ctx: AdminCtx, spec: ConfirmSpec, d: AccountDetail, e
   const token = d.forms[spec.kind];
   if (token === undefined) return ctx.fixed(409, spec.h1(name), ACCOUNTS.notOffered, back, SECTION);
 
-  const drafted: Awaited<ReturnType<AdminCtx["draft"]>> = extra.kept || ctx.form ? {} : await ctx.draft();
+  const drafted: Awaited<ReturnType<AdminCtx["draft"]>> = extra.kept || ctx.form ? {} : await ctx.draft({ kind: spec.kind, objectRef: a.handle });
   const kept = extra.kept ?? drafted.kept;
   const line = extra.line ?? drafted.line;
   const problems = [

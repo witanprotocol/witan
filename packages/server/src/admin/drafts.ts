@@ -57,10 +57,14 @@ export class DraftStore {
     return key as DraftKey;
   }
 
-  /** The draft to refill a form with, for its own session only; null when unknown, of another session, or older than 30 minutes. */
-  get(sessionId: string, key: string): KeptDraft | null {
+  /**
+   * The draft to refill a form with, for its own session only; null when unknown, of another session, older than 30 minutes, or kept for another form
+   * than `form` (REQ-ADM-005: keyed to the page session and the form, its kind and object).
+   */
+  get(sessionId: string, key: string, form?: { kind: FormKind; objectRef: string }): KeptDraft | null {
     const d = this.bySession.get(sessionId)?.get(key);
     if (!d) return null;
+    if (form && (form.kind !== d.kind || form.objectRef !== d.objectRef)) return null;
     if (this.clock.now().getTime() - d.at > DRAFT_TTL_MS) {
       this.drop(sessionId, key);
       return null;
@@ -73,6 +77,14 @@ export class DraftStore {
     const drafts = this.bySession.get(sessionId);
     if (!drafts) return;
     drafts.delete(key);
+    if (drafts.size === 0) this.bySession.delete(sessionId);
+  }
+
+  /** Drops every draft this page session kept for the form `kind` on `objectRef`: that form was submitted (REQ-ADM-005 item 1), whatever the outcome. */
+  dropForm(sessionId: string, kind: FormKind, objectRef: string): void {
+    const drafts = this.bySession.get(sessionId);
+    if (!drafts) return;
+    for (const [key, d] of drafts) if (d.kind === kind && d.objectRef === objectRef) drafts.delete(key);
     if (drafts.size === 0) this.bySession.delete(sessionId);
   }
 

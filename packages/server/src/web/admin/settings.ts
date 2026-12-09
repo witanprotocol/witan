@@ -5,6 +5,7 @@
 // lifetimes and email are not editable. Replace and revoke are confirmation pages with a reason from the closed list, no free text (REQ-AUD-070).
 import type { FastifyInstance } from "fastify";
 import { SIGNING_KEY_REASONS, type FormToken, type KeyList, type SettingsView, type SigningKeyId, type SigningKeyReason } from "../../admin/api.js";
+import { ORG_NAME_REF, WINDOW_REF } from "../../admin/settings.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
 import { whenText } from "../time.js";
@@ -60,7 +61,7 @@ function keysSection(ctx: AdminCtx, k: KeyList): Html {
 export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
   const main = async (ctx: AdminCtx, extra: PageExtra = {}) => {
     const [v, k] = await Promise.all([ctx.services.settings.view(ctx.actor), ctx.services.keys.list(ctx.actor)]);
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft();
+    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "setting.window", objectRef: WINDOW_REF });
     const kept = extra.kept ?? drafted.kept;
     const err = extra.errors?.window_hours ? fieldError(extra.errors.window_hours) : undefined;
     const hours = ctx.form?.get("window_hours") ?? kept?.window_hours ?? String(v.window.hours);
@@ -95,7 +96,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
     const v = await ctx.services.settings.view(ctx.actor);
     const token = v.forms["setting.org_name"];
     if (!token) return ctx.fixed(409, SETTINGS.orgH1, SETTINGS.notOffered, BACK, SECTION);
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft();
+    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "setting.org_name", objectRef: ORG_NAME_REF });
     const kept = extra.kept ?? drafted.kept;
     const err = extra.errors?.name ? fieldError(extra.errors.name, "org") : undefined;
     return ctx.page({

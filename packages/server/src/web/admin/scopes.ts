@@ -5,6 +5,7 @@
 // combined create form. The last-group and last-steward warnings stand next to the act-at-once removal, before it, not after.
 import type { FastifyInstance } from "fastify";
 import type { FormToken, GroupId, PersonHandle, ScopeDetail, ScopeId, StewardView } from "../../admin/api.js";
+import { NEW_SCOPE_REF } from "../../admin/scopes.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
 import { actions, cancelLink, dataTable, errorSummary, field, focusBox, link, postForm, selectControl, statusChip, textControl, type Column } from "./components.js";
@@ -78,7 +79,7 @@ async function scopeBody(ctx: AdminCtx, d: ScopeDetail, extra: PageExtra): Promi
 }
 
 async function scopePage(ctx: AdminCtx, d: ScopeDetail, extra: PageExtra = {}) {
-  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft() : NONE;
+  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: "steward.add", objectRef: d.scope.id }) : NONE;
   const line = extra.line ?? drafted.line;
   const body = await scopeBody(ctx, d, extra);
   return ctx.page({ h1: scopeName(d.scope), section: SECTION, line, ...(extra.status ? { status: extra.status } : {}), body });
@@ -121,7 +122,7 @@ export function registerScopes(app: FastifyInstance, deps: AdminDeps): void {
 
   const createPage = async (ctx: AdminCtx, extra: PageExtra = {}) => {
     const [list, groups] = await Promise.all([ctx.services.scopes.list(ctx.actor), ctx.services.groups.list(ctx.actor)]);
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft();
+    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "scope.create", objectRef: NEW_SCOPE_REF });
     const kept = extra.kept ?? drafted.kept;
     const line = extra.line ?? drafted.line;
     const errs = extra.errors ?? {};
@@ -207,7 +208,7 @@ export function registerScopes(app: FastifyInstance, deps: AdminDeps): void {
     const name = scopeName(d.scope);
     const h1 = kind === "rename" ? SCOPES.renameH1(name) : SCOPES.describeH1(name);
     if (token === undefined) return ctx.fixed(409, h1, ACCOUNTS.notOffered, back(d), SECTION);
-    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft();
+    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: kind === "rename" ? "scope.rename" : "scope.describe", objectRef: d.scope.id });
     const kept = extra.kept ?? drafted.kept;
     const line = extra.line ?? drafted.line;
     const key = kind === "rename" ? "name" : "description";

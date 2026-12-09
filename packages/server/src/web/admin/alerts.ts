@@ -78,6 +78,7 @@ const byLast = (x: AlertView, y: AlertView): number => Date.parse(y.lastAt) - Da
 
 export function registerAlerts(app: FastifyInstance, deps: AdminDeps): void {
   const show = async (ctx: AdminCtx, status?: number) => {
+    // No form of this page keeps a draft: only the `stepped` line can come back here; any draft key shows as expired.
     const drafted: Drafted = ctx.form === null ? await ctx.draft() : {};
     const all = (await ctx.services.alerts.list(ctx.actor)).slice().sort(byLast);
     const unseen = all.filter((a) => !a.seen);

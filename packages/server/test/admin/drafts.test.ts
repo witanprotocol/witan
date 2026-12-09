@@ -4,7 +4,10 @@
 // most, no secret field, no reset tick, and gone when its page session is revoked or signs out.
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { AdminActor, DraftKey, FormToken } from "../../src/admin/api.js";
 import { DraftStore, MAX_DRAFT_BYTES } from "../../src/admin/drafts.js";
+import { issueForm } from "../../src/admin/forms.js";
+import { buildAdminServices, type AdminServiceDeps } from "../../src/admin/services.js";
 import { createSessions } from "../../src/auth/sessions.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { insertBareUser } from "../helpers/accounts.js";
@@ -28,6 +31,21 @@ describe("the draft store", () => {
     expect(drafts.get("s1", old)).not.toBeNull();
     c.advanceMinutes(1 / 60_000);
     expect(drafts.get("s1", old)).toBeNull();
+  });
+
+  // REQ-ADM-005 item 1 (Rex, Remy I1, Kai I2): a draft is keyed to its form, and the submit of that form discards it whatever the outcome.
+  it("refills only the form it was kept for, and its form's submit drops it", () => {
+    const drafts = new DraftStore(clock());
+    const key = drafts.keep("s1", "group.rename", "g1", { group_name: "Sales EU" }) ?? "";
+    const other = drafts.keep("s1", "scope.rename", "sc1", { name: "Ops" }) ?? "";
+    expect(drafts.get("s1", key, { kind: "group.rename", objectRef: "g2" })).toBeNull();
+    expect(drafts.get("s1", key, { kind: "group.create", objectRef: "g1" })).toBeNull();
+    expect(drafts.get("s1", key, { kind: "group.rename", objectRef: "g1" })?.input).toEqual({ group_name: "Sales EU" });
+    drafts.dropForm("s2", "group.rename", "g1");
+    expect(drafts.get("s1", key, { kind: "group.rename", objectRef: "g1" })).not.toBeNull();
+    drafts.dropForm("s1", "group.rename", "g1");
+    expect(drafts.get("s1", key, { kind: "group.rename", objectRef: "g1" })).toBeNull();
+    expect(drafts.get("s1", other, { kind: "scope.rename", objectRef: "sc1" })).not.toBeNull();
   });
 
   it("refuses the 21st draft of a session and a draft over 16 KiB", () => {
@@ -76,5 +94,27 @@ describe("drafts go with their page session, by its ID", () => {
     expect(drafts.get(there.id, theirs)).toBeNull();
     await sessions.revokeSessionsFor(handle);
     expect(drafts.get(here.id, mine)).toBeNull();
+  });
+
+  it("the services refill a draft only on its own form, and a post of that form's token drops it before the action runs", async () => {
+    const c = clock();
+    const sessions = createSessions(db.app, c);
+    const drafts = new DraftStore(c);
+    const handle = `h-${randomUUID()}` as PersonHandle;
+    await insertBareUser(db.pool, handle);
+    const here = await sessions.createPageSession(handle, {});
+    const actor = { handle, pageSessionId: here.id } as AdminActor;
+    const s = buildAdminServices({ pool: db.app, drafts, sessions } as unknown as AdminServiceDeps);
+    const key = drafts.keep(here.id, "group.rename", "g1", { group_name: "Sales EU" }) as DraftKey;
+    expect(await s.draft(actor, key, { kind: "group.rename", objectRef: "g2" })).toBeNull();
+    expect(await s.draft(actor, key, { kind: "group.rename", objectRef: "g1" })).toEqual({ group_name: "Sales EU" });
+    // A token of another form, or of another session, drops nothing.
+    const elsewhere = await sessions.createPageSession(handle, {});
+    await s.dropDrafts(actor, await issueForm(db.app, here.id, "group.rename", "g2", {}));
+    await s.dropDrafts(actor, await issueForm(db.app, elsewhere.id, "group.rename", "g1", {}));
+    await s.dropDrafts(actor, "not-a-token" as FormToken);
+    expect(await s.draft(actor, key, { kind: "group.rename", objectRef: "g1" })).not.toBeNull();
+    await s.dropDrafts(actor, await issueForm(db.app, here.id, "group.rename", "g1", {}));
+    expect(await s.draft(actor, key, { kind: "group.rename", objectRef: "g1" })).toBeNull();
   });
 });

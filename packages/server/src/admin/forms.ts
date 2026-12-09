@@ -43,6 +43,17 @@ export async function issueForm(db: Db, sessionId: string, kind: FormKind, objec
   return token;
 }
 
+/** The form kind and object a token of this page session was issued for, or null (unknown, malformed, another session). Reads, locks nothing. */
+export async function formTarget(db: Db, sessionId: string, token: string): Promise<{ kind: FormKind; objectRef: string } | null> {
+  if (typeof token !== "string" || !/^[0-9a-z]{26}$/.test(token)) return null;
+  const { rows } = await db.query<{ kind: FormKind; object_ref: string }>("select kind, object_ref from admin_forms where token_hash = $1 and page_session_id = $2", [
+    formTokenHash(token),
+    sessionId,
+  ]);
+  const r = rows[0];
+  return r ? { kind: r.kind, objectRef: r.object_ref } : null;
+}
+
 /**
  * Locks the form row `for update` (lock order item 5) and checks it belongs to this live page session, kind and object. It does not mark the form used:
  * `markFormUsed` does, only when the action goes ahead (a step-up leaves the form unused, REQ-ADM-005). An unknown token, a token of another session,

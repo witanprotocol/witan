@@ -7,6 +7,7 @@ import type { Sessions } from "../auth/sessions.js";
 import { resolveAdminAccess } from "./actor.js";
 import { markAlertSeen } from "./alerts.js";
 import type { DraftStore } from "./drafts.js";
+import { formTarget } from "./forms.js";
 import { alertsFor, banners, changeStatus, overview, type ShellServiceDeps } from "./overview.js";
 import { cancelAccountSetupCode, createAccount, reissueSetupCode } from "./accounts-create.js";
 import {
@@ -31,7 +32,7 @@ import { addSteward, createScope, describeScope, listScopes, mapGroup, removeSte
 export interface AdminServiceDeps extends ShellServiceDeps {
   /** The page session getters the route wrapper's class decision reads (REQ-SEC-082 items 2 and 3). */
   sessions: AuditServiceDeps["sessions"] & Pick<Sessions, "getPageOrBindingSession" | "getRecoverySession">;
-  drafts?: AuditServiceDeps["drafts"] & Pick<DraftStore, "get">;
+  drafts?: AuditServiceDeps["drafts"] & Pick<DraftStore, "get" | "dropForm">;
 }
 
 export function buildAdminServices(d: AdminServiceDeps): AdminServices {
@@ -43,7 +44,12 @@ export function buildAdminServices(d: AdminServiceDeps): AdminServices {
   s.alerts.list = (actor) => alertsFor(d, actor);
   s.alerts.markSeen = async (actor, id: AlertId) =>
     (await markAlertSeen(d.pool, actor.handle, id, d.clock.now())) ? { kind: "done", line: "alert_seen" } : { kind: "stale", why: "changed" };
-  s.draft = async (actor, key): Promise<KeptInput | null> => d.drafts?.get(actor.pageSessionId, key)?.input ?? null;
+  s.draft = async (actor, key, form): Promise<KeptInput | null> => d.drafts?.get(actor.pageSessionId, key, form)?.input ?? null;
+  s.dropDrafts = async (actor, token) => {
+    if (!d.drafts) return;
+    const target = await formTarget(d.pool, actor.pageSessionId, token);
+    if (target) d.drafts.dropForm(actor.pageSessionId, target.kind, target.objectRef);
+  };
   s.accounts.create = (actor, token, input) => createAccount(d, actor, token, input);
   s.accounts.issueSetupCode = (actor, token, handle) => reissueSetupCode(d, actor, token, handle);
   s.accounts.cancelSetupCode = (actor, token, handle) => cancelAccountSetupCode(d, actor, token, handle);

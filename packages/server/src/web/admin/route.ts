@@ -14,6 +14,7 @@ import {
   type DraftKey,
   type FieldErrorKey,
   type FieldName,
+  type FormKind,
   type FormToken,
   type KeptInput,
   type WarningKey,
@@ -93,8 +94,11 @@ export interface AdminCtx {
   fixed(status: number, h1: string, message: string, next: { href: string; label: string }, section?: NavKey): Promise<FastifyReply>;
   /** 303 to a path, with the done key as the only query when there is one. */
   redirect(to: string, done?: DoneKey): FastifyReply;
-  /** The draft a step-up kept for this form: the kept values, and the line to show (`stepped`, or `draft_expired` when `?draft=` names none). */
-  draft(): Promise<{ kept?: KeptInput; line?: FormLine }>;
+  /**
+   * The draft a step-up kept for this form, its kind and object: the kept values, and the line to show (`stepped`, or `draft_expired` when `?draft=`
+   * names none for this form). No form: the page takes no draft.
+   */
+  draft(form?: { kind: FormKind; objectRef: string }): Promise<{ kept?: KeptInput; line?: FormLine }>;
   /** Maps an `AdminResult` to its page (Uma 7.3). */
   result<T>(r: AdminResult<T>, h: ResultHandlers<T>): Promise<FastifyReply>;
 }
@@ -169,6 +173,8 @@ export function adminRoute(app: FastifyInstance, deps: AdminDeps, spec: AdminRou
           const f = FIXED.unreadableForm;
           return sendHtml(reply, 400, page(f.h1, html`<h1>${f.h1}</h1><p>${f.text}</p><p><a href="/admin">${COMMON.backToOverview}</a></p>`), { adminHeaders: true });
         }
+        // REQ-ADM-005 item 1: submitting a form discards its draft, whatever the outcome; a step-up of this post keeps a new one afterwards.
+        if (form.token !== undefined) await deps.services.dropDrafts(access.actor, form.token as FormToken);
       }
       return await handler(makeCtx(req, reply, deps, access.actor, params, path, form));
     } catch (e) {
@@ -237,11 +243,12 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
     redirect(to, done) {
       return reply.code(303).header("location", done ? `${to}?done=${done}` : to).header("cache-control", "no-store").send();
     },
-    async draft() {
+    async draft(target) {
       const key = query["draft"];
       const stepped = query["stepped"] === "1";
       if (typeof key !== "string" || key === "") return stepped ? { line: "stepped" } : {};
-      const kept = await services.draft(actor, key as DraftKey);
+      // A page with no form of its own takes no draft: a key on it is another form's.
+      const kept = target ? await services.draft(actor, key as DraftKey, target) : null;
       if (kept === null) return { line: "draft_expired" };
       return stepped ? { kept, line: "stepped" } : { kept };
     },

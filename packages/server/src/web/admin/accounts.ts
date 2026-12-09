@@ -5,6 +5,7 @@
 // An account whose record does not open is named by its reference, and only the narrowing actions are offered (REQ-ADM-013). No email column or section (Uma N6).
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { AccountDetail, AccountSummary, FormToken, GroupId, PersonHandle, ScopeId, SetupCodeIssued } from "../../admin/api.js";
+import { CREATE_FORM_REF } from "../../admin/accounts-create.js";
 import { html, type Html } from "../html.js";
 import { notFoundPage, forbiddenPage } from "../layout.js";
 import { whenText } from "../time.js";
@@ -99,7 +100,7 @@ export function setupCodePage(ctx: AdminCtx, name: string, issued: SetupCodeIssu
 
 async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
   const none: Awaited<ReturnType<AdminCtx["draft"]>> = {};
-  const [list, groups, drafted] = await Promise.all([ctx.services.accounts.list(ctx.actor, { page: 1 }), ctx.services.groups.list(ctx.actor), extra.kept || ctx.form ? Promise.resolve(none) : ctx.draft()]);
+  const [list, groups, drafted] = await Promise.all([ctx.services.accounts.list(ctx.actor, { page: 1 }), ctx.services.groups.list(ctx.actor), extra.kept || ctx.form ? Promise.resolve(none) : ctx.draft({ kind: "account.create", objectRef: CREATE_FORM_REF })]);
   const kept = extra.kept ?? drafted.kept;
   const line = extra.line ?? drafted.line;
   const token = list.forms["account.create"];
