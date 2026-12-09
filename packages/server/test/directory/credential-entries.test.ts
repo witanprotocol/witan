@@ -17,7 +17,7 @@ import { createKeyringOwner, type KeyringOwner } from "../../src/keyring/store.j
 import { directoryGate } from "../../src/upgrade/gate.js";
 import { UpgradeRefusal } from "../../src/upgrade/plan.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
-import { startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { passkeySignin, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 
@@ -39,12 +39,17 @@ describe("builtin-cred entries for passkeys bound before passkey sign-in (slice 
     return r.record.passkeys.map((p) => ({ ref: p.ref, credentialId: p.credentialId }));
   };
   /** A user with `n` passkeys, bound as 2c bound them: no entry for the credentials. */
-  const preTwoD = async (n = 1): Promise<{ h: PersonHandle; ids: string[] }> => {
+  const preTwoD = async (n = 1): Promise<{ h: PersonHandle; ids: string[]; auths: SoftAuthenticator[] }> => {
     const h = await w.mkUser(uniq("pre"));
-    for (let i = 0; i < n; i++) await w.bindPasskey(h, new SoftAuthenticator(), `key ${String(i)}`);
+    const auths: SoftAuthenticator[] = [];
+    for (let i = 0; i < n; i++) {
+      const a = new SoftAuthenticator();
+      auths.push(a);
+      await w.bindPasskey(h, a, `key ${String(i)}`);
+    }
     const ids = (await credentialsOf(h)).map((c) => c.credentialId);
     for (const id of ids) await kr.query("delete from builtin_lookup where mac = $1", [mac(id)]);
-    return { h, ids };
+    return { h, ids, auths };
   };
   /** Seals a credential into a second record, as only a tampered or restored store could hold it: the entry is pointed at it for the change, then put back. */
   const alsoHeldBy = async (h: PersonHandle, credentialId: string): Promise<void> => {
@@ -104,6 +109,17 @@ describe("builtin-cred entries for passkeys bound before passkey sign-in (slice 
     for (const a of accounts) for (const id of a.ids) expect(await entryOf(id)).toBe(a.h);
     expect(await ready()).toBe(true);
     expect(await alerts()).toBe(0);
+    // Each of them now signs in with a passkey and no name: a sign-in, not only a count of entries (Cass I4).
+    for (const [i, a] of accounts.entries()) {
+      const r = await w.store.openRecord(a.h);
+      if (r.kind !== "ok" || !r.record.webauthnUserId) throw new Error("no user id");
+      for (const [j, auth] of a.auths.entries()) {
+        const b = w.browser(`10.73.${String(i)}.${String(j)}`);
+        const res = await passkeySignin(b, auth, r.record.webauthnUserId);
+        expect(res.statusCode, `account ${String(i)} passkey ${String(j)}`).toBe(200);
+        expect(b.session()).toBeDefined();
+      }
+    }
   });
 
   it("a second start opens no record", async () => {
@@ -158,12 +174,13 @@ describe("builtin-cred entries for passkeys bound before passkey sign-in (slice 
     for (const otherFirst of [true, false]) {
       await kr.query("delete from credential_entries_ready");
       await w.k.db.pool.query("delete from integrity_alerts");
-      const x = await preTwoD(1);
-      const id = x.ids[0] as string;
-      // The second holder's handle sorts before or after the first's, so the step meets the two records in both orders.
-      let y = await w.mkUser(uniq("twin"));
-      for (let i = 0; i < 40 && y < x.h !== otherFirst; i++) y = await w.mkUser(uniq("twin"));
-      expect(y < x.h).toBe(otherFirst);
+      // Two accounts in handle order; the copy goes to the one that sorts first or last, so the step meets the two records in both orders.
+      const pair = [await w.mkUser(uniq("twin")), await w.mkUser(uniq("twin"))].sort();
+      const [h, y] = (otherFirst ? [pair[1], pair[0]] : [pair[0], pair[1]]) as [PersonHandle, PersonHandle];
+      await w.bindPasskey(h, new SoftAuthenticator());
+      const id = (await credentialsOf(h))[0]?.credentialId as string;
+      await kr.query("delete from builtin_lookup where mac = $1", [mac(id)]);
+      expect(y < h).toBe(otherFirst);
       await alsoHeldBy(y, id);
       const out = await backfillCredentialEntries(deps());
       expect(out.shared, `other first: ${String(otherFirst)}`).toBe(1);

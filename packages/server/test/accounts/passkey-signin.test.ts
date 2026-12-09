@@ -9,8 +9,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { credentialMac } from "../../src/accounts/credential-mac.js";
 import type { FactorOutcome, PasskeySigninAttempt } from "../../src/accounts/guard.js";
 import { issueAfterPasskey } from "../../src/accounts/issue.js";
-import { PASSKEY_SIGNINS_PER_SOURCE, PasskeySignins } from "../../src/accounts/passkey-signin.js";
-import { SigninAttempts } from "../../src/accounts/signin.js";
+import { notify } from "../../src/accounts/notices.js";
+import { PASSKEY_SIGNIN_COOKIE, PASSKEY_SIGNINS_PER_SOURCE, PasskeySignins } from "../../src/accounts/passkey-signin.js";
+import { ATTEMPT_COOKIE, SigninAttempts } from "../../src/accounts/signin.js";
 import { AccountRecordStore } from "../../src/accounts/store.js";
 import { challengeHash, challengeOf, claimChallenge, dummyPasskeyEntry, issueChallenge, relyingParty, verifyAssertion, type ChallengeOwner } from "../../src/accounts/webauthn.js";
 import type { KeyService } from "../../src/crypto/key-service.js";
@@ -18,7 +19,9 @@ import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { withErasureBlock } from "../../src/directory/erasure-block.js";
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
-import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { registerClient } from "../../src/oauth/clients.js";
+import { NO_WAIT, PASSWORD, startFactorWorld, type Browser, type FactorWorld } from "../helpers/factors.js";
+import { CLIENT_ID, REDIRECT_URI, authorizeUrl, pkce } from "../helpers/oauth.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const sha256 = (t: string): string => createHash("sha256").update(t).digest("hex");
@@ -485,3 +488,341 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
 });
 
 const original = pg.Client.prototype.query;
+
+describe("passkey sign-in through the routes and the sign-in page (slice 2d Task 7)", () => {
+  let w: FactorWorld;
+  let ring: pg.Pool;
+  let n = 0;
+  /** A browser of its own address: every source may hold at most five live owners. */
+  const fresh = () => {
+    n += 1;
+    return w.browser(`10.71.${String(n >> 8)}.${String(n & 255)}`);
+  };
+  const userIdOf = async (h: string): Promise<string> => {
+    const r = await w.store.openRecord(h as PersonHandle);
+    if (r.kind !== "ok" || !r.record.webauthnUserId) throw new Error("no user id");
+    return r.record.webauthnUserId;
+  };
+  async function frank(prefix = "frank") {
+    const name = uniq(prefix);
+    const h = await w.mkUser(name);
+    const auth = new SoftAuthenticator();
+    await w.bindPasskey(h, auth);
+    return { name, h, auth, userHandle: await userIdOf(h) };
+  }
+  type Opts = { challenge: string; allowCredentials?: unknown; userVerification: string; rpId: string };
+  const options = async (b: Browser, returnTo = "/") => b.json("/webauthn/options", { purpose: "passkey", return_to: returnTo });
+  const verify = (b: Browser, response: unknown) => b.json("/webauthn/verify", { purpose: "passkey", response });
+  const startAt = async (b: Browser, returnTo = "/"): Promise<Opts> => {
+    await b.req("GET", `/signin?return_to=${encodeURIComponent(returnTo)}`);
+    const r = await options(b, returnTo);
+    expect(r.statusCode).toBe(200);
+    return r.json<Opts>();
+  };
+  const noToken = (html: string): string => html.replace(/(name="csrf" value=")[^"]*"/g, '$1"');
+  const disable = (h: string) => w.k.db.pool.query("update users set status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [h]);
+  async function eraseBlock(h: string) {
+    const actionId = `act_${randomUUID()}`;
+    await w.k.db.pool.query(
+      `insert into audit_records (seq, org_id, epoch, time_text, action_id, actor_kind, actor, agent, action, refs, attrs, counts, trace_id, detail, mac)
+       values ((select coalesce(max(seq), 0) + 1000000 from audit_records), 'o', 1, 't', $1, 'system', '', '', 'person.erase', '[]', '{}', '{}', '', null, decode(repeat('00', 32), 'hex'))`,
+      [actionId],
+    );
+    await w.k.db.pool.query("insert into actions_in_progress (action_id, kind, subject_handle, step, state) values ($1, 'person.erase', $2, 0, 'running')", [actionId, h]);
+  }
+  const PASSKEY_LINE = "Sign-in with that passkey failed. Try again, or choose another passkey.";
+
+  beforeAll(async () => {
+    w = await startFactorWorld();
+    await w.boot({ throttle: NO_WAIT });
+    await registerClient(w.k.db.pool, { clientId: CLIENT_ID, name: "Test Client", redirectUris: [REDIRECT_URI] });
+    ring = new pg.Pool({ connectionString: w.k.db.cfg.keyringDatabaseUrl, max: 2 });
+  });
+  afterAll(async () => {
+    await ring.end();
+    await w.stop();
+  });
+
+  it("GET /signin offers the passkey after the password form, as a secondary button with its help line, and loads only the first-party script", async () => {
+    const res = await fresh().req("GET", "/signin?return_to=/approvals");
+    expect(res.statusCode).toBe(200);
+    const after = res.body.slice(res.body.indexOf("</form>") + "</form>".length);
+    expect(after).toContain(`<p class="muted" aria-hidden="true">or</p>
+<p><button type="button" class="secondary" data-passkey="passkey" hidden aria-describedby="passkey-help">Sign in with a passkey</button></p>
+<p class="muted" id="passkey-help" hidden>For people who added a passkey to their Witan account.</p>
+<p class="error" id="passkey-status" role="alert"></p>`);
+    // Enter in the password field submits the password: the passkey button is outside the form, and the form's one button is the primary "Sign in".
+    const inForm = res.body.slice(res.body.indexOf("<form"), res.body.indexOf("</form>"));
+    expect(inForm).not.toContain("data-passkey");
+    expect(res.body.match(/<button type="submit">Sign in<\/button>/g)).toHaveLength(1);
+    expect(res.body.match(/<script[^>]*>/g)).toEqual(['<script src="/assets/webauthn.js" defer>']);
+    expect(res.headers["content-security-policy"]).toMatch(/^default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'/);
+  });
+
+  it("the options of a passkey sign-in name no credential, require user verification and carry a 32-byte challenge, uncached and with no referrer", async () => {
+    const b = fresh();
+    await b.req("GET", "/signin");
+    const r = await options(b);
+    expect(r.statusCode).toBe(200);
+    expect(r.headers["cache-control"]).toBe("no-store");
+    expect(r.headers["referrer-policy"]).toBe("no-referrer");
+    const o = r.json<Opts>();
+    expect("allowCredentials" in o).toBe(false);
+    expect(o.userVerification).toBe("required");
+    expect(Buffer.from(o.challenge, "base64url")).toHaveLength(32);
+    expect(b.jar.has(PASSKEY_SIGNIN_COOKIE)).toBe(true);
+  });
+
+  it("frank signs in with his passkey and no name from /signin?return_to=/approvals and lands there, or first on his notices", async () => {
+    const f = await frank();
+    const b = fresh();
+    const o = await startAt(b, "/approvals");
+    const res = await verify(b, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }));
+    expect([res.statusCode, res.json()]).toEqual([200, { ok: true, next: "/approvals" }]);
+    expect(b.session()).toBeDefined();
+    expect(b.jar.has(PASSKEY_SIGNIN_COOKIE)).toBe(false);
+    const row = (await w.k.db.pool.query("select s.factor_kind, s.second_factor_at from page_sessions s join persons p on p.id = s.person_id where p.person_handle = $1", [f.h])).rows[0];
+    expect(row.factor_kind).toBe("passkey");
+    expect(row.second_factor_at).not.toBeNull();
+    // With an unread notice, the notices page comes first.
+    const g = await frank("noticed");
+    const c = await w.k.db.pool.connect();
+    try {
+      await c.query("begin");
+      await notify(c, { recipients: [g.h], subject: g.h, kind: "factor_bound", actorRole: "holder", at: w.clock.now() });
+      await c.query("commit");
+    } finally {
+      c.release();
+    }
+    const b2 = fresh();
+    const o2 = await startAt(b2, "/approvals");
+    const res2 = await verify(b2, g.auth.assert(o2.challenge, { counter: 0, userHandle: g.userHandle }));
+    expect(res2.statusCode).toBe(200);
+    expect(res2.json<{ next: string }>().next).toBe("/notices?return_to=%2Fapprovals");
+  });
+
+  it("options asked again from another page of the same browser move the return address: frank lands on /declassifications (Uma I2)", async () => {
+    const f = await frank("moved");
+    const b = fresh();
+    await startAt(b, "/approvals");
+    const o = await startAt(b, "/declassifications");
+    const res = await verify(b, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }));
+    expect(res.json()).toEqual({ ok: true, next: "/declassifications" });
+  });
+
+  it("an owner older than five minutes is replaced at options, and the sign-in succeeds at the first try", async () => {
+    const f = await frank("stale-owner");
+    const b = fresh();
+    await startAt(b);
+    const old = b.jar.get(PASSKEY_SIGNIN_COOKIE);
+    w.clock.advance(6 * 60);
+    const o = await startAt(b);
+    expect(b.jar.get(PASSKEY_SIGNIN_COOKIE)).not.toBe(old);
+    expect((await verify(b, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }))).statusCode).toBe(200);
+  });
+
+  it("TC-AUTH-042 (d): the OAuth flow with no session sends frank to /signin, he signs in with his passkey, and the flow issues the code", async () => {
+    const f = await frank("oauth");
+    const p = pkce();
+    const url = authorizeUrl({ client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, code_challenge: p.challenge, code_challenge_method: "S256" });
+    const b = fresh();
+    const toSignin = await b.req("GET", url);
+    expect(toSignin.statusCode).toBe(302);
+    expect(String(toSignin.headers["location"])).toMatch(/^\/signin/);
+    const o = await startAt(b, url);
+    const res = await verify(b, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }));
+    expect(res.json()).toEqual({ ok: true, next: url });
+    const consent = await b.req("GET", url);
+    expect(consent.statusCode).toBe(200);
+    const fields = Object.fromEntries([...consent.body.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((m) => [m[1], (m[2] as string).replace(/&#(\d+);/g, (_, d: string) => String.fromCharCode(Number(d)))]));
+    const post = await b.req("POST", "/authorize", { ...(fields as Record<string, string>), decision: "approve" });
+    expect(post.statusCode).toBe(303);
+    expect(String(post.headers["location"])).toContain("code=");
+  });
+
+  it("every refusal gives the same response and the same next page, which carries the passkey line; the wrong-password page keeps its own (Uma B1)", async () => {
+    const carol = await frank("carol");
+    const causes: Array<[string, () => Promise<{ b: Browser; response: unknown }>]> = [
+      ["an unknown credential", async () => { const b = fresh(); const o = await startAt(b, "/approvals"); return { b, response: new SoftAuthenticator().assert(o.challenge) }; }],
+      ["a removed passkey", async () => {
+        const f = await frank("removed");
+        await w.store.changeRecord(f.h as PersonHandle, (rec) => void (rec.passkeys = []));
+        const b = fresh(); const o = await startAt(b, "/approvals");
+        return { b, response: f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }) };
+      }],
+      ["another account's entry", async () => {
+        const f = await frank("pointed");
+        await ring.query("update builtin_lookup set person_handle = $2 where mac = $1", [credentialMac(w.k.keys, f.auth.id), carol.h]);
+        const b = fresh(); const o = await startAt(b, "/approvals");
+        return { b, response: f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }) };
+      }],
+      ["a disabled account", async () => {
+        const f = await frank("disabled");
+        await disable(f.h);
+        const b = fresh(); const o = await startAt(b, "/approvals");
+        return { b, response: f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }) };
+      }],
+      ["an account being erased", async () => {
+        const f = await frank("erasing");
+        await eraseBlock(f.h);
+        const b = fresh(); const o = await startAt(b, "/approvals");
+        return { b, response: f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }) };
+      }],
+      ["a bad signature", async () => {
+        const f = await frank("badsig");
+        const b = fresh(); const o = await startAt(b, "/approvals");
+        return { b, response: f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle, badSignature: true }) };
+      }],
+      ["a wrong user handle", async () => {
+        const f = await frank("wronguh");
+        const b = fresh(); const o = await startAt(b, "/approvals");
+        return { b, response: f.auth.assert(o.challenge, { counter: 0, userHandle: carol.userHandle }) };
+      }],
+    ];
+    const seen: Array<{ label: string; status: number; body: string; page: string; pageStatus: number; headers: Record<string, unknown> }> = [];
+    for (const [label, make] of causes) {
+      const { b, response } = await make();
+      const res = await verify(b, response);
+      expect(b.session(), label).toBeUndefined();
+      const next = res.json<{ next: string }>().next;
+      const page = await b.req("GET", next);
+      seen.push({ label, status: res.statusCode, body: res.body, page: noToken(page.body), pageStatus: page.statusCode, headers: { ...res.headers, date: 0 } });
+    }
+    const first = seen[0];
+    expect(first?.status).toBe(401);
+    expect(JSON.parse(first?.body ?? "")).toEqual({ error: "failed", next: "/signin/refused?with=passkey&return_to=%2Fapprovals" });
+    expect(first?.page).toContain(PASSKEY_LINE);
+    for (const s of seen) expect({ ...s, label: "" }, s.label).toEqual({ ...first, label: "" });
+    // The page of a wrong password, and of a refused second factor, are unchanged: the old line, not the passkey one.
+    const wrong = await fresh().signin(uniq("nobody"), "nope");
+    expect(wrong.body).toContain("Sign-in failed. Check your username, password and code");
+    expect(wrong.body).not.toContain(PASSKEY_LINE);
+    const plain = await fresh().req("GET", "/signin/refused");
+    expect(noToken(plain.body)).toBe(noToken(wrong.body));
+  });
+
+  it("a refusal clears the passkey cookie only, leaves the password attempt alone, and the same challenge is refused again", async () => {
+    const f = await frank("cookies");
+    const b = fresh();
+    expect((await b.signin(f.name, PASSWORD)).statusCode).toBe(200); // at the code page: a password attempt is open
+    const attempt = b.jar.get(ATTEMPT_COOKIE);
+    expect(attempt).toBeDefined();
+    const attempts = async () => (await w.k.db.pool.query("select id, used_at, assertion_failures from signin_attempts order by id")).rows;
+    const before = await attempts();
+    const r = await options(b);
+    const o = r.json<Opts>();
+    const token = b.jar.get(PASSKEY_SIGNIN_COOKIE) ?? "";
+    const res = await verify(b, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle, badSignature: true }));
+    expect(res.statusCode).toBe(401);
+    expect(b.jar.has(PASSKEY_SIGNIN_COOKIE)).toBe(false);
+    expect(b.jar.get(ATTEMPT_COOKIE)).toBe(attempt);
+    expect(await attempts()).toEqual(before);
+    b.jar.set(PASSKEY_SIGNIN_COOKIE, token);
+    const again = await verify(b, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }));
+    expect(again.statusCode).toBe(401);
+    expect(b.session()).toBeUndefined();
+  });
+
+  it("a passkey verify with no owner cookie, or with a password attempt's cookie, is refused the same way", async () => {
+    const f = await frank("noowner");
+    const ref = fresh();
+    const o = await startAt(ref);
+    const refused = await verify(ref, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle, badSignature: true }));
+    const none = fresh();
+    await none.req("GET", "/signin");
+    const a = await verify(none, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }));
+    const withAttempt = fresh();
+    await withAttempt.signin(f.name, PASSWORD);
+    withAttempt.jar.set(PASSKEY_SIGNIN_COOKIE, withAttempt.jar.get(ATTEMPT_COOKIE) ?? "");
+    const c = await verify(withAttempt, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }));
+    for (const r of [a, c]) expect([r.statusCode, r.body]).toEqual([refused.statusCode, refused.body]);
+    expect(withAttempt.session()).toBeUndefined();
+  });
+
+  it("with the key service down, options and verify answer 503 unavailable with no next, for every credential alike", async () => {
+    const f = await frank("down");
+    const b = fresh();
+    const o = await startAt(b);
+    const other = fresh();
+    await other.req("GET", "/signin");
+    const spy = vi.spyOn(w.k.keys, "serving").mockReturnValue(false);
+    try {
+      const opt = await options(other);
+      expect([opt.statusCode, opt.json()]).toEqual([503, { error: "unavailable" }]);
+      for (const response of [f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }), new SoftAuthenticator().assert(o.challenge)]) {
+        const r = await verify(b, response);
+        expect([r.statusCode, r.json()]).toEqual([503, { error: "unavailable" }]);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("while the owner is in its wait, a verify looks up no entry and opens no record, and answers 429 for every credential alike (REQ-SEC-075 item 3)", async () => {
+    const f = await frank("waiting");
+    const b = fresh();
+    const o = await startAt(b);
+    const token = b.jar.get(PASSKEY_SIGNIN_COOKIE) ?? "";
+    await w.k.db.pool.query("update passkey_signins set assertion_wait_until = $2 where token_hash = $1", [createHash("sha256").update(token).digest("hex"), new Date(w.clock.now().getTime() + 60_000)]);
+    const lookup = vi.spyOn(w.store, "credentialHolder");
+    const open = vi.spyOn(w.store, "openRecord");
+    try {
+      for (const response of [f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }), new SoftAuthenticator().assert(o.challenge)]) {
+        const r = await verify(b, response);
+        expect([r.statusCode, r.json()]).toEqual([429, { error: "wait" }]);
+      }
+      expect(lookup).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+      open.mockRestore();
+    }
+  });
+
+  it("L - 1 wrong passwords, a passkey sign-in, then one more wrong password: password sign-in is disabled; the passkey changed no count (open question 6, TC-AUTH-030 d)", async () => {
+    const L = 3;
+    await w.boot({ throttle: { ...NO_WAIT, maxFailures: L } });
+    try {
+      const f = await frank("counted");
+      for (let i = 0; i < L - 1; i++) expect((await fresh().signin(f.name, "wrong password")).statusCode).toBe(401);
+      const before = await w.guardRow(f.h);
+      const b = fresh();
+      const o = await startAt(b);
+      expect((await verify(b, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }))).statusCode).toBe(200);
+      expect(await w.guardRow(f.h)).toEqual(before);
+      expect((await fresh().signin(f.name, "wrong password")).statusCode).toBe(401);
+      expect((await w.guardRow(f.h))?.pw_disabled).toBe(true);
+      // With password sign-in disabled the passkey still signs frank in.
+      const again = fresh();
+      const o2 = await startAt(again);
+      expect((await verify(again, f.auth.assert(o2.challenge, { userHandle: f.userHandle }))).statusCode).toBe(200);
+    } finally {
+      await w.boot({ throttle: NO_WAIT });
+    }
+  });
+
+  it("a source over its failure limit gets no owner row, and the sixth live owner of one source gets 429", async () => {
+    const rows = async () => Number((await w.k.db.pool.query<{ n: string }>("select count(*) as n from passkey_signins")).rows[0]?.n);
+    const many = Array.from({ length: PASSKEY_SIGNINS_PER_SOURCE + 1 }, () => w.browser("10.72.0.1"));
+    for (const [i, b] of many.entries()) {
+      await b.req("GET", "/signin");
+      expect((await options(b)).statusCode, `owner ${String(i + 1)}`).toBe(i < PASSKEY_SIGNINS_PER_SOURCE ? 200 : 429);
+    }
+    await w.boot({ throttle: { ...NO_WAIT, sourceFailureLimit: 2 } });
+    try {
+      const f = await frank("limit");
+      for (let i = 0; i < 2; i++) {
+        const b = w.browser("10.72.0.2");
+        const o = await startAt(b);
+        expect((await verify(b, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle, badSignature: true }))).statusCode).toBe(401);
+      }
+      const before = await rows();
+      const b = w.browser("10.72.0.2");
+      await b.req("GET", "/signin");
+      expect((await options(b)).statusCode).toBe(429);
+      expect(await rows()).toBe(before);
+    } finally {
+      await w.boot({ throttle: NO_WAIT });
+    }
+  });
+});

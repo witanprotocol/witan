@@ -18,8 +18,11 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { failureClass } from "../authz/context.js";
-import { csrfHeaderOk, establishSession, safeReturnTo } from "./signin.js";
-import { issueAfterPassword } from "../accounts/issue.js";
+import { COOKIE_OPTS, csrfHeaderOk, establishSession, safeReturnTo } from "./signin.js";
+import { issueAfterPasskey, issueAfterPassword } from "../accounts/issue.js";
+import { CredentialIdInvalid } from "../accounts/credential-mac.js";
+import { PASSKEY_SIGNIN_COOKIE, PASSKEY_SIGNIN_LIFETIME_MS, type PasskeySignin, type PasskeySignins } from "../accounts/passkey-signin.js";
+import type { KeyService } from "../crypto/key-service.js";
 import { afterStepup, openWindow } from "./stepup.js";
 
 export interface WebauthnDeps {
@@ -37,6 +40,9 @@ export interface WebauthnDeps {
   isTrusted: (addr: string) => boolean;
   /** The operator log: a fixed phrase and a failure class. */
   log?: (message: string) => void;
+  /** Slice 2d: the owners of passkey sign-ins with no account name, and the key service whose state they need. Without them the `passkey` purpose is refused. */
+  passkeySignins?: PasskeySignins;
+  keys?: Pick<KeyService, "serving">;
 }
 
 /** Who the ceremony is for: the sign-in attempt after a correct password, or the signed-in page session. */
@@ -56,6 +62,9 @@ const refusal = async (deps: WebauthnDeps, reply: FastifyReply, purpose: unknown
   return reply.code(401).header("cache-control", "no-store").header("referrer-policy", "no-referrer").send({ error: "failed", next });
 };
 const json = (reply: FastifyReply, status: number, body: unknown): FastifyReply => reply.code(status).header("cache-control", "no-store").header("referrer-policy", "no-referrer").send(body);
+
+/** Slice 2d: the cookie of a passkey sign-in owner, as the attempt cookie (secure, http only, five minutes). */
+const PK_COOKIE_OPTS = { ...COOKIE_OPTS, maxAge: PASSKEY_SIGNIN_LIFETIME_MS / 1000 };
 
 export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void {
   const { cfg, directory, sessions, guard, accounts, attempts, clock } = deps;
@@ -123,10 +132,89 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     return json(reply, 200, { ok: true, next: session.kind === "recovery" ? "/recover" : "/account/factors", ...(out.value.recoveryCodes ? { recoveryCodes: out.value.recoveryCodes } : {}) });
   }
 
+  // ---- Passkey sign-in with no account name (slice 2d; REQ-SEC-074 items 2 and 8, REQ-SEC-075 item 3) ------------------------------------------------
+
+  /**
+   * Every refusal of a passkey sign-in, whatever its cause, is this one answer (Uma B1): the owner is used up and its cookie cleared, never the password
+   * attempt's (Kai N6), and the browser goes to the page of a failed passkey sign-in with the owner's return address.
+   */
+  const passkeyRefused = async (reply: FastifyReply, owner: PasskeySignin | null): Promise<FastifyReply> => {
+    if (owner && deps.passkeySignins) await deps.passkeySignins.consume(deps.pool, owner.id).catch(() => false);
+    reply.clearCookie(PASSKEY_SIGNIN_COOKIE, { path: "/", secure: true });
+    const back = owner && owner.returnTo !== "/" ? `&return_to=${encodeURIComponent(owner.returnTo)}` : "";
+    return json(reply, 401, { error: "failed", next: `/signin/refused?with=passkey${back}` });
+  };
+
+  async function passkeyOptions(req: FastifyRequest, reply: FastifyReply, body: Record<string, unknown>): Promise<FastifyReply> {
+    const signins = deps.passkeySignins;
+    if (!signins || !deps.keys) return failed(reply);
+    if (!deps.keys.serving()) return json(reply, 503, { error: "unavailable" });
+    const source = sourceOf(req);
+    // Over its limit, a source gets no owner row at all (Kai I5).
+    if (await guard.sourceBlocked(source)) return json(reply, 429, { error: "wait" });
+    const begun = await guard.beginPasskeySignin(signins, req.cookies[PASSKEY_SIGNIN_COOKIE] ?? null, source, safeReturnTo(body["return_to"], cfg.publicBaseUrl));
+    if (!begun.ok) return json(reply, 429, { error: "wait" });
+    reply.setCookie(PASSKEY_SIGNIN_COOKIE, begun.token, PK_COOKIE_OPTS);
+    const owner: ChallengeOwner = { kind: "passkey", id: begun.id };
+    if (!(await guard.assertionAllowed(owner, source))) return json(reply, 429, { error: "wait" });
+    const { bytes } = await issueChallenge(deps.pool, clock, "signin", owner);
+    // No account is known here and none is asked for: the options name no credential.
+    return json(reply, 200, await authenticationOptions(rp, [], bytes));
+  }
+
+  async function passkeyVerify(req: FastifyRequest, reply: FastifyReply, body: Record<string, unknown>): Promise<FastifyReply> {
+    const signins = deps.passkeySignins;
+    if (!signins || !deps.keys) return failed(reply);
+    const response = body["response"];
+    if (!assertionShapeOk(response)) return json(reply, 400, { error: "bad_request" });
+    if (!deps.keys.serving()) return json(reply, 503, { error: "unavailable" });
+    const owner = await signins.find(req.cookies[PASSKEY_SIGNIN_COOKIE] ?? "");
+    if (!owner) return passkeyRefused(reply, null);
+    const source = sourceOf(req);
+    const ownerRef: ChallengeOwner = { kind: "passkey", id: owner.id };
+    // A wait in force is answered before any entry is looked up or any record opened, the same for every credential (REQ-SEC-075 item 3).
+    if (!(await guard.assertionAllowed(ownerRef, source))) return json(reply, 429, { error: "wait" });
+    // The handle comes from the credential's entry, never from the client. An ID that is not one canonical text, or that differs from the raw ID, has no
+    // entry and goes through the guard as an unknown credential (Kai N1).
+    let handle: PersonHandle | null = null;
+    try {
+      if (response.id === response.rawId) handle = await accounts.credentialHolder(response.rawId);
+    } catch (e) {
+      if (!(e instanceof CredentialIdInvalid)) {
+        deps.log?.(`passkey sign-in: lookup unavailable: ${failureClass(e)}`);
+        return json(reply, 503, { error: "unavailable" });
+      }
+    }
+    const challenge = challengeOf(response);
+    const now = clock.now();
+    const out = await guard.attemptPasskeySignin(handle, {
+      accounts,
+      owner: ownerRef,
+      challengeHash: challengeHash(challenge),
+      source,
+      credentialId: response.rawId,
+      userHandle: typeof response.response.userHandle === "string" ? response.response.userHandle : null,
+      verify: (entry, stored) => verifyAssertion(rp, response, challenge, entry, stored),
+      facts: (h, tx) => directory.facts(h, tx),
+      onSuccess: async (tx, v, h, entry) => {
+        const made = await issueAfterPasskey(accounts, directory, tx, h, entry.credentialId, () =>
+          sessions.createPageSession(h, { ...(v.heldUntil ? {} : { secondFactorAt: now }), factorKind: "passkey", passwordUnheld: !v.passwordHeld }, tx),
+        );
+        return made === "wrong" || made === "unavailable" ? null : made;
+      },
+    });
+    if (out.kind === "unavailable") return json(reply, 503, { error: "unavailable" });
+    if (out.kind === "refused") return json(reply, 429, { error: "wait" });
+    if (out.kind !== "ok") return passkeyRefused(reply, owner);
+    reply.clearCookie(PASSKEY_SIGNIN_COOKIE, { path: "/", secure: true });
+    return json(reply, 200, { ok: true, next: await establishSession(reply, out.value, owner.returnTo, deps.notices) });
+  }
+
   app.post("/webauthn/options", async (req, reply) => {
     if (!csrfHeaderOk(req)) return json(reply, 403, { error: "forbidden" });
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (body["purpose"] === "register") return registerOptions(req, reply);
+    if (body["purpose"] === "passkey") return passkeyOptions(req, reply, body);
     const who = await subjectOf(req, body["purpose"]);
     if (!who) return failed(reply);
     if (!(await guard.assertionAllowed(who.owner, sourceOf(req)))) return json(reply, 429, { error: "wait" });
@@ -141,6 +229,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     if (!csrfHeaderOk(req)) return json(reply, 403, { error: "forbidden" });
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (body["purpose"] === "register") return registerVerify(req, reply, body);
+    if (body["purpose"] === "passkey") return passkeyVerify(req, reply, body);
     const who = await subjectOf(req, body["purpose"]);
     if (!who) return refusal(deps, reply, body["purpose"], who);
     // A body that is not an assertion at all is a client error, answered before any lock and counted nowhere (it is not a failed assertion).

@@ -277,6 +277,15 @@ export class AccountRecordStore {
     }
   }
 
+  /**
+   * Slice 2d: the handle the `builtin-cred` entry of a credential maps to, or null (REQ-CRYPT-111 item 2). A keyring read only, made before any item-store
+   * lock. Throws `CredentialIdInvalid` for an ID that is not one canonical base64url text, and the key service's or the keyring's error on an outage.
+   */
+  async credentialHolder(credentialId: string): Promise<PersonHandle | null> {
+    if (!this.d.keys.serving()) throw new KeyServiceUnavailable();
+    return (await this.d.ring.findLookupEntry(credentialMac(this.d.keys, credentialId))) as PersonHandle | null;
+  }
+
   /** Raises the content-free alert for a record whose name is not the one its lookup entry was found by (sign-in, REQ-CRYPT-111 item 5). Never throws. */
   async reportNameMismatch(handle: PersonHandle): Promise<void> {
     await this.alert(handle, "name_mismatch");

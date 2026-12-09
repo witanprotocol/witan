@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { credentialMac } from "../../src/accounts/credential-mac.js";
 import { keyForm } from "../../src/accounts/name.js";
 import { AccountRecordStore } from "../../src/accounts/store.js";
+import { relyingParty, verifyAssertion } from "../../src/accounts/webauthn.js";
 import { newFactorRef } from "../../src/audit/index.js";
 import { runRestoreCli } from "../../src/cli/restore.js";
 import { unlockKeys, type KeyService } from "../../src/crypto/key-service.js";
@@ -16,6 +17,7 @@ import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { plaintextHeld } from "../../src/directory/restore.js";
 import { createKeyringOwner } from "../../src/keyring/store.js";
 import { checkBeforeMigrations, directoryGate } from "../../src/upgrade/gate.js";
+import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { startLegacy2b, type Legacy2b } from "../helpers/legacy-2b.js";
 
 const log = () => undefined;
@@ -180,7 +182,7 @@ describe("witan restore and the sealed directory", () => {
 
   describe("credential entries (slice 2d, REQ-CRYPT-062, REQ-CRYPT-111 items 2 and 4)", () => {
     /** Seals a credential into `handle`'s record, its entry pointed at `handle` for the change (as a binding does) and then set to `entry` (null: none). */
-    async function holdCredential(x: Legacy2b, keys: KeyService, handle: string, id: string, entry: string | null = handle): Promise<void> {
+    async function holdCredential(x: Legacy2b, keys: KeyService, handle: string, id: string, entry: string | null = handle, publicKey = "AA"): Promise<void> {
       const ring = await createKeyringOwner(x.cfg);
       try {
         const mac = credentialMac(keys, id);
@@ -188,7 +190,7 @@ describe("witan restore and the sealed directory", () => {
         await ring.insertLookupEntry(mac, handle);
         const accounts = new AccountRecordStore({ pool: x.owner, keys, ring, clock: x.clock, report: async () => undefined });
         const r = await accounts.changeRecord(handle as never, (rec) => {
-          rec.passkeys.push({ ref: newFactorRef(), credentialId: id, publicKey: "AA", alg: -7, backupEligible: false, name: "key", addedAt: x.clock.now().toISOString() });
+          rec.passkeys.push({ ref: newFactorRef(), credentialId: id, publicKey, alg: -7, backupEligible: false, name: "key", addedAt: x.clock.now().toISOString() });
         });
         if (r.kind !== "ok") throw new Error(`could not seal: ${r.kind}`);
         await x.ringPool.query("delete from builtin_lookup where mac = $1", [mac]);
@@ -202,8 +204,9 @@ describe("witan restore and the sealed directory", () => {
 
     it("keeps the credential entries of the restored records and deletes the entry of a credential bound after the item store's backup", async () => {
       const { x, keys, ben } = await upgraded();
-      const kept = credId();
-      await holdCredential(x, keys, ben, kept);
+      const auth = new SoftAuthenticator();
+      const kept = auth.id;
+      await holdCredential(x, keys, ben, kept, ben, auth.publicKey);
       // Bound after the backup: the keyring has its entry, the restored record does not hold it.
       const later = credId();
       await x.ringPool.query("insert into builtin_lookup (mac, person_handle) values ($1, $2)", [credentialMac(keys, later), ben]);
@@ -213,6 +216,22 @@ describe("witan restore and the sealed directory", () => {
       expect(e.get(credentialMac(keys, kept).toString("hex"))).toBe(ben);
       expect(e.has(credentialMac(keys, later).toString("hex"))).toBe(false);
       expect(await alerts(x)).toBe(0);
+      // After the restore ben's passkey resolves to him with no name, and his restored record verifies its assertion (Cass I4). The guard's own part
+      // of a sign-in is the same for any handle the entry gives; the routes are covered in passkey-signin.test.ts.
+      const ring = await createKeyringOwner(x.cfg);
+      try {
+        const accounts = new AccountRecordStore({ pool: x.owner, keys, ring, clock: x.clock, report: async () => undefined });
+        expect(await accounts.credentialHolder(kept)).toBe(ben);
+        const rec = await accounts.openRecord(ben as never);
+        if (rec.kind !== "ok") throw new Error(`record ${rec.kind}`);
+        const entry = rec.record.passkeys.find((p) => p.credentialId === kept);
+        if (!entry) throw new Error("not held");
+        const challenge = randomBytes(32).toString("base64url");
+        const verdict = await verifyAssertion(relyingParty(x.cfg.publicBaseUrl), auth.assert(challenge, { userHandle: "u" }), challenge, entry, 0);
+        expect(verdict.kind).toBe("ok");
+      } finally {
+        await ring.close();
+      }
     });
 
     it("a restored record that fails to authenticate keeps every entry of its handle, its credentials' included", async () => {

@@ -57,7 +57,8 @@ describe("sign-in page and sessions", () => {
     expect(res.headers["content-type"]).toContain("text/html");
     expect(res.body).toContain('<form method="post" action="/signin"');
     expect(res.body).toMatch(/name="csrf" value="[A-Za-z0-9_-]{20,}"/);
-    expect(res.body).not.toContain("<script");
+    // Slice 2d: the page offers passkey sign-in, so it loads the one first-party script and nothing else.
+    expect(res.body.match(/<script[^>]*>/g)).toEqual(['<script src="/assets/webauthn.js" defer>']);
     expect(res.headers["cache-control"]).toBe("no-store");
   });
 

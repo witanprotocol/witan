@@ -94,14 +94,17 @@ export async function sweepChallenges(db: Pick<Pool | PoolClient, "query">, cloc
 }
 
 /** Options for a sign-in or step-up assertion. `allowCredentials` lists only the credentials of the account's record; the server does not rely on it. */
-export function authenticationOptions(rp: RelyingParty, creds: readonly PasskeyEntry[], challenge: Bytes): Promise<PublicKeyCredentialRequestOptionsJSON> {
-  return generateAuthenticationOptions({
+export async function authenticationOptions(rp: RelyingParty, creds: readonly PasskeyEntry[], challenge: Bytes): Promise<PublicKeyCredentialRequestOptionsJSON> {
+  const options = await generateAuthenticationOptions({
     rpID: rp.rpId,
     allowCredentials: creds.map((c) => ({ id: c.credentialId })),
     challenge,
     timeout: CEREMONY_TIMEOUT_MS,
     userVerification: "required",
   });
+  // With no credential to name (a passkey sign-in, slice 2d), no `allowCredentials` key at all: the browser offers the passkeys it holds for this site.
+  if (creds.length === 0) delete options.allowCredentials;
+  return options;
 }
 
 export type Verdict = { kind: "ok"; counter: number; flags: number } | { kind: "regression" } | { kind: "failed" };

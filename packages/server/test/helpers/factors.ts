@@ -110,6 +110,17 @@ export class Browser {
   }
 }
 
+/**
+ * Slice 2d: a passkey sign-in with no account name through the routes, as the page script makes it: the sign-in page, the options, then the assertion
+ * with the record's WebAuthn user ID as its user handle. Returns the verify response.
+ */
+export async function passkeySignin(b: Browser, auth: SoftAuthenticator, userHandle: string, returnTo = "/"): Promise<LightMyRequestResponse> {
+  await b.req("GET", `/signin?return_to=${encodeURIComponent(returnTo)}`);
+  const o = await b.json("/webauthn/options", { purpose: "passkey", return_to: returnTo });
+  if (o.statusCode !== 200) return o;
+  return b.json("/webauthn/verify", { purpose: "passkey", response: auth.assert(o.json<{ challenge: string }>().challenge, { userHandle }) });
+}
+
 export interface FactorWorld {
   k: Keyed;
   /** The audit log's append path on the serving role (Task 3R and later: the cap disable and the factor actions write their records through it). */

@@ -71,13 +71,28 @@ export function csrfHeaderOk(req: FastifyRequest): boolean {
 }
 
 /** The control of a page that offers a passkey; `webauthn.js` finds it by the attribute and reports in the status line (as text). */
-export function passkeyControl(purpose: "signin" | "stepup", alone = false): Html {
+export function passkeyControl(purpose: "signin" | "stepup" | "passkey", alone = false): Html {
+  // Slice 2d: the sign-in page's own passkey sign-in, with its explicit label and help line (Uma I1); outside the password form, so Enter in the password
+  // field always submits the password.
+  if (purpose === "passkey") {
+    return html`<p class="muted" aria-hidden="true">or</p>
+<p><button type="button" class="secondary" data-passkey="passkey" hidden aria-describedby="passkey-help">Sign in with a passkey</button></p>
+<p class="muted" id="passkey-help" hidden>For people who added a passkey to their Witan account.</p>
+<p class="error" id="passkey-status" role="alert"></p>`;
+  }
   return html`<p><button type="button" class="${alone ? "" : "secondary"}" data-passkey="${purpose}" hidden>${alone ? "Use your passkey" : "Or use your passkey"}</button></p>
 <p class="error" id="passkey-status" role="alert"></p>`;
 }
 
 /** The one line of every failed sign-in, whatever failed (REQ-SEC-062 item 5): static guidance only, so it says nothing about the cause (final review I5). */
 const FAILED = "Sign-in failed. Check your username, password and code, then try again. If your authenticator app keeps failing, sign in with a recovery code instead. If you are sure everything is right, ask the person who runs your Witan server.";
+
+/** The line of a refused passkey sign-in (slice 2d, Uma B1): the same for every cause, and it names nothing about the cause. */
+const PASSKEY_FAILED =
+  "Sign-in with that passkey failed. Try again, or choose another passkey. If you removed this passkey from your Witan account, it no longer works: delete it from your device too. You can always sign in with your username and password. If you are sure everything is right, ask the person who runs your Witan server.";
+
+/** Every page built from the sign-in form loads the passkey script, so the refused page and the wrong password's page stay the same page (REQ-SEC-074 item 5). */
+const signinPage = (body: Html): string => page("Sign in", body, { passkeyScript: true });
 
 function form(csrf: string, returnTo: string, error?: string, notice?: string): Html {
   return html`<h1>Sign in to Witan</h1>
@@ -88,7 +103,8 @@ ${notice ? html`<p class="notice" role="note">${notice}</p>\n` : ""}${error ? ht
 <label>Username <input type="text" name="username" autocomplete="username" required autofocus></label>
 <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
 <button type="submit">Sign in</button>
-</form>`;
+</form>
+${passkeyControl("passkey")}`;
 }
 
 const unavailablePage = (): string => page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`);
@@ -222,15 +238,17 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   humanRoute(app, { method: "GET", path: "/signin", session: "none" }, async (req, reply) => {
     const q = req.query as Record<string, unknown>;
     const returnTo = safeReturnTo(q["return_to"], cfg.publicBaseUrl);
-    return sendHtml(reply, 200, page("Sign in", form(issueCsrf(reply), returnTo, undefined, notice)));
+    return sendHtml(reply, 200, signinPage(form(issueCsrf(reply), returnTo, undefined, notice)));
   });
 
   // Where the browser goes after a refused passkey at sign-in (REQ-SEC-074 item 5, TC-AUTH-040 (f), (j)): the page of a wrong password, the same for an
   // unknown credential, another account's credential, a disabled account and a bad signature. The attempt was ended, and its cookie cleared, when the refusal was answered.
   humanRoute(app, { method: "GET", path: "/signin/refused", session: "none" }, async (req, reply) => {
-    const returnTo = safeReturnTo((req.query as Record<string, unknown>)["return_to"], cfg.publicBaseUrl);
+    const q = req.query as Record<string, unknown>;
+    const returnTo = safeReturnTo(q["return_to"], cfg.publicBaseUrl);
     // No cookie is cleared here: the refusal cleared the attempt cookie when it was answered, and the response of this page sets what a wrong password's does.
-    return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, FAILED, notice)));
+    // After a refused passkey sign-in (slice 2d) only the line differs.
+    return sendHtml(reply, 401, signinPage(form(issueCsrf(reply), returnTo, q["with"] === "passkey" ? PASSKEY_FAILED : FAILED, notice)));
   });
 
   humanRoute(app, { method: "POST", path: "/signin", session: "none" }, async (req, reply) => {
@@ -243,7 +261,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const oversize = rawUser.length > MAX_USERNAME_LENGTH || rawPassword.length > MAX_PASSWORD_LENGTH;
     const username = oversize ? "" : rawUser;
     const password = oversize ? "" : rawPassword;
-    const failed = () => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, FAILED, notice)));
+    const failed = () => sendHtml(reply, 401, signinPage(form(issueCsrf(reply), returnTo, FAILED, notice)));
     let handle: PersonHandle | null;
     if (!throttle) {
       if (!deps.unthrottled) return sendHtml(reply, 503, unavailablePage());
@@ -380,11 +398,11 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const code = typeof body["code"] === "string" ? body["code"] : "";
     // The answer to a wrong code is the answer to a wrong password, byte for byte: the sign-in form with the one failure line (REQ-SEC-062 item 5, TC-AUTH-030 (e),
     // TC-AUTH-042 (a)). It carries the return address of the attempt, as the form of a wrong password carries the one it was posted with.
-    const failedStep = (returnTo = "/") => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, FAILED, notice)));
+    const failedStep = (returnTo = "/") => sendHtml(reply, 401, signinPage(form(issueCsrf(reply), returnTo, FAILED, notice)));
     if (!throttle || !accounts || !attempts) return failedStep();
     if (!throttle.keysServing()) return sendHtml(reply, 503, unavailablePage());
     const attempt = await attempts.find(req.cookies[ATTEMPT_COOKIE] ?? "");
-    if (!attempt) return sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), "/", FAILED, notice)));
+    if (!attempt) return sendHtml(reply, 401, signinPage(form(issueCsrf(reply), "/", FAILED, notice)));
     // The account's enabled state is read again here: a disabled account never gets a session from an attempt made while it was enabled (Kai PN6).
     let facts;
     try {

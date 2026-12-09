@@ -15,7 +15,7 @@ import { runtimeConfig } from "../src/db/roles.js";
 import { makeIntegrityReporter } from "../src/items/integrity.js";
 import { transitionVersion } from "../src/items/transition.js";
 import { SoftAuthenticator } from "./helpers/authenticator.js";
-import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "./helpers/factors.js";
+import { passkeySignin, NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "./helpers/factors.js";
 import { firstLocks, lockedTable, outOfOrder, traced } from "./helpers/lock-trace.js";
 import { startToolEnv, type ToolEnv } from "./helpers/tools.js";
 import { proposeSpec } from "./helpers/transitions.js";
@@ -178,6 +178,31 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
       expect(locks.indexOf("source_guard")).toBeLessThan(locks.indexOf("webauthn_challenges"));
       expect(outOfOrder(locks)).toEqual([]);
     }
+  });
+  it("slice 2d: a passkey sign-in with no name, right, refused and with an unknown credential, takes persons, the record, users, the owner row, source_guard, the challenge, then passkey_state", async () => {
+    const t = traced(w.k.db.app);
+    await w.boot({ throttle: NO_WAIT, guardPool: t.pool });
+    const h = await w.mkUser(uniq("pkn"));
+    const auth = new SoftAuthenticator();
+    await w.bindPasskey(h, auth);
+    const r = await w.store.openRecord(h);
+    if (r.kind !== "ok" || !r.record.webauthnUserId) throw new Error("no user id");
+    const userHandle = r.record.webauthnUserId;
+    expect((await passkeySignin(w.browser("10.74.0.1"), auth, userHandle)).statusCode).toBe(200);
+    const refused = w.browser("10.74.0.2");
+    await refused.req("GET", "/signin");
+    const o = (await refused.json("/webauthn/options", { purpose: "passkey" })).json<{ challenge: string }>();
+    expect((await refused.json("/webauthn/verify", { purpose: "passkey", response: auth.assert(o.challenge, { userHandle, badSignature: true }) })).statusCode).toBe(401);
+    expect((await passkeySignin(w.browser("10.74.0.3"), new SoftAuthenticator(), userHandle)).statusCode).toBe(401);
+    const runs = verifications(t.trace).filter((locks) => locks.includes("passkey_signins"));
+    expect(runs.length).toBe(3);
+    for (const locks of runs) {
+      expect(locks.slice(0, 4)).toEqual(["persons", "account_records", "users", "passkey_signins"]);
+      expect(locks.indexOf("source_guard")).toBeLessThan(locks.indexOf("webauthn_challenges"));
+      expect(locks.indexOf("webauthn_challenges")).toBeLessThan(locks.indexOf("passkey_state"));
+      expect(outOfOrder(locks)).toEqual([]);
+    }
+    await w.boot({ throttle: NO_WAIT });
   });
   it("Task 12: every enrolment action (start, confirm that replaces, passkey bind, removal, new recovery codes) locks persons, the record, the guard row, the sessions, the passkey state, then the notices", async () => {
     const t = traced(w.k.db.app);

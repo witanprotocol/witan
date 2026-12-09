@@ -78,7 +78,7 @@ describe("passkeys", () => {
     expect((await b.req("GET", "/")).body).toContain("You are signed in");
   });
 
-  it("the sign-in page of the code step and the step-up page load the one script; the sign-in form and the other pages do not", async () => {
+  it("the sign-in pages (the form, slice 2d, and the code step) and the step-up page load the one script; the other pages do not", async () => {
     const { b } = await atCodePage("script");
     const code = await b.signin(uniq("x"), "y").catch(() => null);
     void code;
@@ -92,7 +92,10 @@ describe("passkeys", () => {
     expect(step.body).toContain('<script src="/assets/webauthn.js" defer></script>');
     // Final review U1: a script in <head> runs before the body exists and finds no button. Every script tag of every page is deferred.
     for (const res of [page, step]) for (const tag of res.body.match(/<script[^>]*>/g) ?? []) expect(tag).toMatch(/\sdefer[\s>]/);
-    for (const path of ["/signin", "/", "/notices"]) expect((await s.req("GET", path)).body, path).not.toContain("<script");
+    for (const path of ["/", "/notices"]) expect((await s.req("GET", path)).body, path).not.toContain("<script");
+    // Slice 2d: the sign-in form offers passkey sign-in, so it loads the same one script.
+    const form = await w.browser().req("GET", "/signin");
+    expect((form.body.match(/<script[^>]*>/g) ?? [])).toEqual(['<script src="/assets/webauthn.js" defer>']);
     const js = await w.browser().req("GET", "/assets/webauthn.js");
     expect(js.statusCode).toBe(200);
     expect(js.headers["content-type"]).toBe("text/javascript; charset=utf-8");
@@ -102,6 +105,24 @@ describe("passkeys", () => {
     const src = readFileSync(new URL("../../src/web/assets/webauthn.js", import.meta.url), "utf8");
     for (const bad of [/innerHTML/, /outerHTML/, /insertAdjacentHTML/, /\beval\s*\(/, /\bnew\s+Function\b/, /\bFunction\s*\(/, /document\.write/, /\bimport\b/, /setTimeout\s*\(\s*["'`]/]) expect(src).not.toMatch(bad);
     expect(src).toContain("textContent");
+  });
+
+  it("the page script as served holds the passkey sign-in branch, Uma's four lines and the busy state, and never disables its button (slice 2d, Uma B2, N5)", async () => {
+    const js = (await w.browser().req("GET", "/assets/webauthn.js")).body;
+    expect(js).toContain('purpose === "passkey"');
+    for (const line of [
+      "No passkey was used. Try again, or sign in with your username and password.",
+      "Sign-in is unavailable. Try again in a few minutes.",
+      "Too many sign-in attempts. Try again in a few seconds.",
+      "Passkey sign-in could not start. Try again, or sign in with your username and password.",
+      "Waiting for your passkey…",
+    ])
+      expect(js).toContain(line);
+    expect(js).toContain('setAttribute("aria-disabled", "true")');
+    expect(js).not.toMatch(/innerHTML|\.disabled\s*=/);
+    // The release image serves what the build copied from this folder.
+    const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { scripts: { build: string } };
+    expect(pkg.scripts.build).toContain("cp -R src/web/assets dist/web/");
   });
 
   // Every refusal gives the one answer and binds nothing.
