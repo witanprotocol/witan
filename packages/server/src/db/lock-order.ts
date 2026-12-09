@@ -20,18 +20,39 @@
 //     transaction begins, and the generation floor is raised after it commits (a raise that fails is retried by the next open or change). A keyring READ
 //     (the person key and the floor in one statement) may be made while the record row is held `for share` or `for update`: that read is what the lock
 //     exists for (Cass I1). The upgrade's advisory lock comes before everything in this list.
+//  8. (Slice 3) Before every row below: the transaction-scoped advisory lock `NAMES_LOCK(org)` (group and scope name uniqueness, `src/admin/names.ts`),
+//     then the `org` row (`for share` by every admin action, `for update` by those that grant or remove the admin role or disable or enable an account:
+//     the last-admin lock, REQ-PRIN-031 item 3), then the `admin_forms` row `for update` (single use, REQ-SEC-049). `runAdminAction` takes all three
+//     itself, in this order, before its body (Cass I5). A child row's generation trigger updates its parent row, which comes earlier in the order and which
+//     every path has locked already.
 
 /** Tables in the order their rows are locked. Version rows are locked in ascending version ID when a path locks several. */
 export const LOCK_ORDER = [
+  // Slice 3: the last-admin lock and the single-use form row (rule 8). The names advisory lock comes before both.
+  "org",
+  "admin_forms",
   "persons",
   "account_records",
   "account_guard",
+  // Slice 3: the directory and authorisation rows an admin action changes.
+  "groups",
+  "users",
+  "group_members",
+  "scopes",
+  "scope_groups",
+  "scope_stewards",
+  "agents",
+  "agent_grants",
+  "agent_grants_before_reset",
   "item_versions",
   // The rows that hang off a version come right after it.
   "proposals",
   "declassifications",
   "signin_attempts",
   "page_sessions",
+  // Slice 3: the OAuth session families and refresh tokens an admin revocation or a block ends (REQ-SEC-016).
+  "oauth_sessions",
+  "oauth_refresh_tokens",
   "source_guard",
   "webauthn_challenges",
   "passkey_state",

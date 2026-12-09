@@ -22,34 +22,54 @@ import { whenText } from "./time.js";
  */
 const WRONG_CODE = "That code was not accepted. Wait for the next code in your app and try again. After several wrong codes you have to wait longer before you can try again.";
 
-/** What the person is confirming it is them for, from the page they came from (final review Ivy I3). */
-function purposeOf(returnTo: string): string {
-  if (returnTo === "/account/password") return "change your password";
-  if (returnTo.startsWith("/account/")) return "change your second factors";
-  if (returnTo.startsWith("/declassifications")) return "declassify";
-  return "approve";
+/** The pages a step-up may return to (#277 item 1): each prefix itself, or followed by `/` or `?` (so `/administrator` is not `/admin`). */
+const STEPUP_RETURNS = ["/admin", "/approvals", "/declassifications", "/account/password", "/account/factors"];
+const DRAFT_KEY = /^[0-9a-z]{26}$/;
+
+/**
+ * The step-up return address: `safeReturnTo` first (same origin, printable ASCII, no network-path), then only a page that asks for a step-up; anything
+ * else returns to `/`. The sign-in and OAuth returns keep `safeReturnTo` alone.
+ */
+export function stepupReturnTo(raw: unknown, base: URL): string {
+  const safe = safeReturnTo(raw, base);
+  return STEPUP_RETURNS.some((p) => safe === p || safe.startsWith(`${p}/`) || safe.startsWith(`${p}?`)) ? safe : "/";
 }
 
-function form(csrf: string, returnTo: string, opts: { error?: string; app: boolean }): Html {
+/** A draft key as `DraftStore` makes them, or undefined: anything else in the field is dropped, never echoed. */
+export const draftKeyOf = (raw: unknown): string | undefined => (typeof raw === "string" && DRAFT_KEY.test(raw) ? raw : undefined);
+
+/** What the person is confirming it is them for, from the page they came from (final review Ivy I3). */
+function leadOf(returnTo: string): string {
+  if (returnTo === "/admin" || returnTo.startsWith("/admin/") || returnTo.startsWith("/admin?")) return "Confirm it is you to continue. You then return to the page you were on.";
+  if (returnTo === "/account/password") return "Confirm it is you before you change your password.";
+  if (returnTo.startsWith("/account/")) return "Confirm it is you before you change your second factors.";
+  if (returnTo.startsWith("/declassifications")) return "Confirm it is you before you declassify.";
+  return "Confirm it is you before you approve.";
+}
+
+function form(csrf: string, returnTo: string, opts: { error?: string; app: boolean; passkey: boolean; draft?: string | undefined }): Html {
   const { error } = opts;
-  const purpose = purposeOf(returnTo);
-  return html`<h1>Confirm it is you</h1>
-<p class="muted">${opts.app ? `Confirm it is you before you ${purpose}. Enter the 6-digit code from your authenticator app, or use your passkey.` : `Confirm it is you before you ${purpose}. Use your passkey.`} This lasts 10 minutes in this browser.</p>
-${error ? html`<p class="error" id="code-error" role="alert">${error}</p>` : ""}${opts.app ? html`<form method="post" action="/stepup" autocomplete="off">
-<input type="hidden" name="csrf" value="${csrf}">
+  const how = opts.app ? (opts.passkey ? "Enter the 6-digit code from your authenticator app, or use your passkey." : "Enter the 6-digit code from your authenticator app.") : "Use your passkey.";
+  const hidden = html`<input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="return_to" value="${returnTo}">
-<label>6-digit code <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required autofocus${error ? html` aria-invalid="true" aria-describedby="code-error"` : ""}></label>
+${opts.draft ? html`<input type="hidden" name="draft" value="${opts.draft}">\n` : ""}`;
+  return html`<h1>Confirm it is you</h1>
+<p class="muted">${leadOf(returnTo)} ${how} This lasts 10 minutes in this browser.</p>
+${error ? html`<p class="error" id="code-error" role="alert">${error}</p>` : ""}${opts.app ? html`<form method="post" action="/stepup" autocomplete="off">
+${hidden}<label>6-digit code <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required autofocus${error ? html` aria-invalid="true" aria-describedby="code-error"` : ""}></label>
 <button type="submit">Confirm</button>
 </form>
-` : html`<input type="hidden" name="csrf" value="${csrf}">
-<input type="hidden" name="return_to" value="${returnTo}">
-`}${passkeyControl("stepup", !opts.app)}`;
+` : hidden}${opts.passkey ? passkeyControl("stepup", !opts.app) : ""}`;
 }
 
-/** Where a person goes once the step-up has passed: back to the page they came from, which says that they did confirm and what is left to do (final review U3). */
-export function afterStepup(returnTo: string): string {
-  if (returnTo !== "/account/password" && !/^\/(approvals|declassifications)\/[^?]+$/.test(returnTo)) return returnTo;
-  return `${returnTo}?stepped=1`;
+/**
+ * Where a person goes once the step-up has passed: back to the page they came from, which says that they did confirm and what is left to do (final review
+ * U3), with the key of the input kept for it (REQ-ADM-005). The parameters join an existing query with `&`.
+ */
+export function afterStepup(returnTo: string, draft?: string): string {
+  if (returnTo === "/") return returnTo;
+  const key = draftKeyOf(draft);
+  return `${returnTo}${returnTo.includes("?") ? "&" : "?"}stepped=1${key ? `&draft=${key}` : ""}`;
 }
 
 /** Starts the freshness window of one live session, on the caller's transaction. False when that session is revoked or past its lifetime. */
@@ -65,17 +85,21 @@ export async function openWindow(tx: Pick<PoolClient, "query">, sessionId: strin
 
 export function registerStepup(app: FastifyInstance, deps: { cfg: Config; sessions: Sessions; guard: Guard; accounts: AccountRecordStore; clock: Clock }): void {
   const { cfg, sessions, guard, accounts, clock } = deps;
-  /** Whether the account has an authenticator app: a person with a passkey only is not asked for a code. An unreadable record shows the code form as before. */
-  const hasApp = async (handle: PersonHandle): Promise<boolean> => {
+  /**
+   * The factors the page offers: a person with a passkey only is not asked for a code, and the passkey control is offered only to an account with a passkey
+   * (BP-38 U5n). An unreadable record shows both, as before.
+   */
+  const factorsOf = async (handle: PersonHandle): Promise<{ app: boolean; passkey: boolean }> => {
     const rec = await accounts.openRecord(handle);
-    return rec.kind !== "ok" || rec.record.totp !== null;
+    return rec.kind !== "ok" ? { app: true, passkey: true } : { app: rec.record.totp !== null, passkey: rec.record.passkeys.length > 0 };
   };
 
   humanRoute(app, { method: "GET", path: "/stepup", session: "page" }, async (req, reply) => {
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) return reply.code(302).header("location", `/signin?return_to=${encodeURIComponent(req.url)}`).send();
-    const returnTo = safeReturnTo((req.query as Record<string, unknown>)["return_to"], cfg.publicBaseUrl);
-    return sendHtml(reply, 200, page("Confirm it is you", form(issueCsrf(reply), returnTo, { app: await hasApp(session.handle) }), { passkeyScript: true }));
+    const q = req.query as Record<string, unknown>;
+    const returnTo = stepupReturnTo(q["return_to"], cfg.publicBaseUrl);
+    return sendHtml(reply, 200, page("Confirm it is you", form(issueCsrf(reply), returnTo, { ...(await factorsOf(session.handle)), draft: draftKeyOf(q["draft"]) }), { passkeyScript: true }));
   });
 
   humanRoute(app, { method: "POST", path: "/stepup", session: "page" }, async (req, reply) => {
@@ -83,7 +107,8 @@ export function registerStepup(app: FastifyInstance, deps: { cfg: Config; sessio
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) return forbiddenPage(reply);
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const returnTo = safeReturnTo(body["return_to"], cfg.publicBaseUrl);
+    const returnTo = stepupReturnTo(body["return_to"], cfg.publicBaseUrl);
+    const draft = draftKeyOf(body["draft"]);
     const code = typeof body["code"] === "string" ? body["code"] : "";
     const now = clock.now();
     const out = await guard.attemptTotp(session.handle, code, {
@@ -98,9 +123,12 @@ export function registerStepup(app: FastifyInstance, deps: { cfg: Config; sessio
       },
     });
     if (out.kind === "unavailable") return sendHtml(reply, 503, page("Confirm it is you", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
-    if (out.kind !== "ok") return sendHtml(reply, 401, page("Confirm it is you", form(issueCsrf(reply), returnTo, { error: WRONG_CODE, app: true }), { passkeyScript: true }));
+    if (out.kind !== "ok") {
+      const offered = await factorsOf(session.handle);
+      return sendHtml(reply, 401, page("Confirm it is you", form(issueCsrf(reply), returnTo, { error: WRONG_CODE, app: true, passkey: offered.passkey, draft }), { passkeyScript: true }));
+    }
     if (out.value instanceof Date) return heldPage(reply, out.value);
-    return reply.code(303).header("location", afterStepup(returnTo)).send();
+    return reply.code(303).header("location", afterStepup(returnTo, draft)).send();
   });
 
   // Where a held verification at step-up ends (the passkey path reaches it by redirect, with the end time in the query).
@@ -119,8 +147,8 @@ function heldPage(reply: FastifyReply, until: Date): FastifyReply {
     page(
       "Confirm it is you",
       html`<h1>This factor cannot confirm yet</h1>
-<p>It was added after a recovery of this account, so for now it signs you in but does not unlock approvals or administration. It can do so from <time datetime="${until.toISOString()}">${whenText(until)}</time>.</p>
-<p>Until then, another steward of the scope can approve, or you can use a factor you added before the recovery.</p>
+<p>It was added after a recovery or a reset of this account, so for now it signs you in but does not unlock approvals or administration. It can do so from <time datetime="${until.toISOString()}">${whenText(until)}</time>.</p>
+<p>Until then, another steward or administrator can do this for you, or you can use a factor you added before.</p>
 <p><a href="/">Back</a></p>`,
     ),
   );

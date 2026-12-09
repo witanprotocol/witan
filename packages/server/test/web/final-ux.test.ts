@@ -81,6 +81,8 @@ describe("the pages after the final review", () => {
     const appPage = await app.b.req("GET", "/stepup");
     expect(appPage.body).toContain("6-digit code");
     expect(appPage.body).toContain('name="code"');
+    // BP-38 U5n: an account with an authenticator app and no passkey is not offered the passkey.
+    expect(appPage.body).not.toContain('data-passkey="stepup"');
     const wrong = await app.b.req("POST", "/stepup", { code: "000000", return_to: "/" });
     expect(wrong.statusCode).toBe(401);
     expect(wrong.body).toContain("That code was not accepted. Wait for the next code in your app and try again.");
