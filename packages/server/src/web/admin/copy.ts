@@ -887,7 +887,7 @@ export const SETTINGS = {
   rotateBody: "Witan makes a new signing key and uses it from now on. Tokens signed with the current key keep working until they end.",
   rotateButton: "Replace signing key",
   revokeH1: (id: string): string => `Revoke signing key ${id}?`,
-  revokeCurrent: "This is the key in use. Revoking it makes a new key at once, and every agent has to sign in again.",
+  revokeCurrent: "This is the key in use. Revoking it makes a new key at once. The access tokens it signed stop working; agents get new ones on their own, and nobody has to sign in again.",
   revokeRetired: "This key is no longer used to sign. Tokens signed with it stop working.",
   revokeButton: "Revoke signing key",
   why: "Why?",
