@@ -64,12 +64,6 @@ export interface GuardDeps {
    * read the account's status and erasure block on its transaction and before the owner row is locked. Absent in the release entry point.
    */
   step?: (name: GuardStep) => Promise<void> | void;
-  /**
-   * Test build only, the unchecked-entry fault (decision #287): at a passkey sign-in whose record does not hold the credential, the entry
-   * of the record that does hold it, or null. When it gives one, the guard verifies against that key and skips the user-handle check, so the account the
-   * credential's lookup entry names gets a session: the negative control of TC-CRYPT-033 (b). Absent in the release entry point.
-   */
-  entryHandleUnchecked?: (credentialId: string) => Promise<PasskeyEntry | null>;
 }
 
 /** The outcome of one second-factor attempt. `refused` is a wait in force or a disabled factor: nothing was checked and nothing was counted. */
@@ -137,8 +131,6 @@ export interface VerifiedContext {
   heldUntil: Date | null;
   /** The factor is held, whatever the role (REQ-SEC-080 item 4): the session or step-up it starts must not authorise a password change. */
   passwordHeld: boolean;
-  /** Test build only: the guard took the credential from another record (the unchecked-entry fault, decision #287). Never set in a release build. */
-  entryUnchecked?: true;
 }
 
 // Owner tables: the row an assertion's failures are counted on, and the condition for it to still be usable. Fixed text, never built from input.
@@ -867,9 +859,7 @@ export class Guard {
       // 4. The credential's counter row, read without a lock: the record's own reference when it holds the credential, else a random one. Never an insert.
       //    It is locked only once every check passed (below), so a failed assertion never waits on a known credential's row and contention tells nobody
       //    whether an ID is registered (Sol 1).
-      const own = record?.passkeys.find((p) => p.credentialId === a.credentialId);
-      const unchecked = !own && mode === "passkey_signin" && this.d.entryHandleUnchecked ? await this.d.entryHandleUnchecked(a.credentialId) : null;
-      const entry = own ?? unchecked ?? undefined;
+      const entry = record?.passkeys.find((p) => p.credentialId === a.credentialId);
       const ref = entry?.ref ?? randomBytes(16).toString("base64url");
       const st = (await c.query<{ sign_count: string }>("select sign_count from passkey_state where credential_ref = $1 and person_handle = $2", [ref, subject])).rows[0];
       // 5. One signature verification: the record's key when it holds the credential, else the dummy key.
@@ -878,7 +868,7 @@ export class Guard {
       // let anyone who captured one raise the alert at will (Cass I-A1). Only the key holder can sign a fresh challenge.
       if (entry && (used.rowCount ?? 0) === 1 && verdict.kind === "regression") alert = true;
       // 6. Every check, each evaluated whatever an earlier one gave.
-      const checks = [(used.rowCount ?? 0) === 1, record !== null, entry !== undefined, mode === "second_factor" || unchecked !== null || userHandleMatches(a.userHandle, record), verdict.kind === "ok", active];
+      const checks = [(used.rowCount ?? 0) === 1, record !== null, entry !== undefined, mode === "second_factor" || userHandleMatches(a.userHandle, record), verdict.kind === "ok", active];
       let verified = false;
       // Every check passed: the counter row is locked now and compared with what was verified against. A sign-in with the same credential that committed
       // in between moved it, and this assertion then fails as a replay would (REQ-SEC-074 item 7, Sol 1).
@@ -890,7 +880,7 @@ export class Guard {
         await this.d.step?.("after_factor_verified");
         const value = await a.onSuccess(
           c,
-          { heldUntil: await freshnessHeldUntil(c, handle, record as PersonRecord, { kind: "passkey", entry }, now), passwordHeld: passwordHeldNow(record as PersonRecord, { kind: "passkey", entry }, now), ...(unchecked ? { entryUnchecked: true as const } : {}) },
+          { heldUntil: await freshnessHeldUntil(c, handle, record as PersonRecord, { kind: "passkey", entry }, now), passwordHeld: passwordHeldNow(record as PersonRecord, { kind: "passkey", entry }, now) },
           handle,
           entry,
         );

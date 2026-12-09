@@ -48,12 +48,10 @@ export async function issueAfterPasskey<T>(
   handle: PersonHandle,
   credentialId: string,
   issue: (record: PersonRecord) => Promise<T>,
-  /** Test build only: the guard's unchecked-entry fault (decision #287) took the credential from another record, so this check is skipped too. */
-  entryUnchecked = false,
 ): Promise<T | "wrong" | "unavailable"> {
   const again = await accounts.openRecord(handle, { tx, lock: "share" });
   if (again.kind !== "ok") return "unavailable";
-  if (!entryUnchecked && !again.record.passkeys.some((p) => p.credentialId === credentialId)) return "wrong";
+  if (!again.record.passkeys.some((p) => p.credentialId === credentialId)) return "wrong";
   if ((await directory.facts(handle, tx)).status !== "active") return "wrong";
   return issue(again.record);
 }

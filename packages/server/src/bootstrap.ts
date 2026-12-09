@@ -3,7 +3,6 @@
 import { sweepOrphanEntries } from "./directory/entry-sweep.js";
 import { configureBlocklist } from "./accounts/blocklist.js";
 import { sweepChallenges } from "./accounts/webauthn.js";
-import type { PasskeyEntry } from "./accounts/record.js";
 import { PasskeySignins } from "./accounts/passkey-signin.js";
 import { failureClass } from "./authz/context.js";
 import type { FastifyInstance } from "fastify";
@@ -86,8 +85,8 @@ export async function createServer(
     transitionStep?: NonNullable<ToolDeps["transition"]>["step"];
     /** The named point inside a verified factor check, for the test build's fault seam (`after_factor_verified`). Never set by the release entry point. */
     guardStep?: (name: GuardStep) => Promise<void> | void;
-    /** The test build's unchecked-entry fault (decision #287). Never set by the release entry point. */
-    entryHandleUnchecked?: (credentialId: string) => Promise<PasskeyEntry | null>;
+    /** Test build only: wraps the account record store the routes read through (decision #287's fault). The release entry point passes none. */
+    wrapAccounts?: (a: AccountRecordStore) => AccountRecordStore;
     /** The test build's fault injection (Task 9): each wraps one collaborator. The release entry point passes none of them. */
     wrapDirectory?: (d: Directory) => Directory;
     wrapEmbedder?: (e: Embedder) => Embedder;
@@ -254,13 +253,13 @@ export async function createServer(
     alarm: (a) => log(`search: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,
   };
-  const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, audit, ...(extra.log ? { log: extra.log } : {}), ...(extra.guardStep ? { step: extra.guardStep } : {}), ...(extra.entryHandleUnchecked ? { entryHandleUnchecked: extra.entryHandleUnchecked } : {}) });
+  const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, audit, ...(extra.log ? { log: extra.log } : {}), ...(extra.guardStep ? { step: extra.guardStep } : {}) });
   const app = buildApp({
     cfg,
     pool,
     keys,
     guard,
-    accounts,
+    accounts: extra.wrapAccounts ? extra.wrapAccounts(accounts) : accounts,
     audit,
     signer: lazy.signer,
     clock,

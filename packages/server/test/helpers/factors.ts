@@ -7,7 +7,6 @@ import { newFactorRef } from "../../src/audit/index.js";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import type { Pool } from "pg";
 import { Guard, type GuardStep } from "../../src/accounts/guard.js";
-import type { PasskeyEntry } from "../../src/accounts/record.js";
 import type { Gate } from "../../src/util/gate.js";
 import type { PersonRecord } from "../../src/accounts/record.js";
 import { AccountRecordStore } from "../../src/accounts/store.js";
@@ -142,7 +141,7 @@ export interface FactorWorld {
   logs: string[];
   /** Runs inside each password verification, to hold it. */
   verifyHook: { current: ((password: string) => Promise<void>) | undefined };
-  boot(over?: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: GuardStep) => Promise<void> | void; stepNames?: GuardStep[]; entryHandleUnchecked?: (credentialId: string) => Promise<PasskeyEntry | null>; failRecount?: boolean }): Promise<void>;
+  boot(over?: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: GuardStep) => Promise<void> | void; stepNames?: GuardStep[]; wrapAccounts?: (a: AccountRecordStore) => AccountRecordStore; failRecount?: boolean }): Promise<void>;
   mkUser(name: string, opts?: { admin?: boolean; status?: string }): Promise<PersonHandle>;
   bindTotp(handle: PersonHandle): Promise<string>;
   bindPasskey(handle: PersonHandle, auth: SoftAuthenticator, name?: string): Promise<void>;
@@ -173,7 +172,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
     factsFail: { current: undefined as Error | undefined },
     logs: [] as string[],
     verifyHook: { current: undefined as ((password: string) => Promise<void>) | undefined },
-    async boot(over: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: GuardStep) => Promise<void> | void; stepNames?: GuardStep[]; entryHandleUnchecked?: (credentialId: string) => Promise<PasskeyEntry | null>; failRecount?: boolean } = {}) {
+    async boot(over: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: GuardStep) => Promise<void> | void; stepNames?: GuardStep[]; wrapAccounts?: (a: AccountRecordStore) => AccountRecordStore; failRecount?: boolean } = {}) {
       await w.app?.close();
       const throttle = over.throttle ?? BASE_THROTTLE;
       const inner = new BuiltinDirectory(k.db.app, {
@@ -219,13 +218,13 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       // The hook fires at the named points only (default: after_factor_verified, the point the 2c race tests hold at).
       const names = over.stepNames ?? ["after_factor_verified"];
       const step = over.step;
-      w.guard = new Guard({ pool: guardPool, clock, keys: k.keys, throttle, audit: audit.audit, ...(step ? { step: (n: GuardStep) => (names.includes(n) ? step(n) : undefined) } : {}), ...(over.entryHandleUnchecked ? { entryHandleUnchecked: over.entryHandleUnchecked } : {}) });
+      w.guard = new Guard({ pool: guardPool, clock, keys: k.keys, throttle, audit: audit.audit, ...(step ? { step: (n: GuardStep) => (names.includes(n) ? step(n) : undefined) } : {}) });
       // as the server does before it serves (decision 265: until a recount succeeds the count is unknown)
       await w.guard.recountUnknown().catch((e: unknown) => {
         if (!over.failRecount) throw e;
       });
       w.sessions = createSessions(k.db.app, clock);
-      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
+      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: over.wrapAccounts ? over.wrapAccounts(store) : store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
       await w.app.ready();
     },
     async mkUser(name: string, opts: { admin?: boolean; status?: string } = {}) {

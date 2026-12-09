@@ -21,8 +21,7 @@ import { withErasureBlock } from "../directory/erasure-block.js";
 import { AuditSeamControl, auditHooks } from "./audit-seam.js";
 import { Faults, type StepName, upgradeFaultsFromEnv, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
-import { holderEntryLookup } from "./entry-unchecked.js";
-import type { PasskeyEntry } from "../accounts/record.js";
+import { uncheckedEntryRecords } from "./entry-unchecked.js";
 import { registerTestSeam } from "./index.js";
 
 /**
@@ -62,7 +61,7 @@ async function main(): Promise<void> {
   const step = (name: StepName): Promise<void> => faults.steps.hook(name);
   const control = new AuditSeamControl();
   // Set once the seam's own connections exist, below; the fault reads it only while it is on.
-  const unchecked: { lookup?: (credentialId: string) => Promise<PasskeyEntry | null> } = {};
+  const unchecked: { scan?: { pool: pg.Pool; store: AccountRecordStore } } = {};
   const upgradeFaults = upgradeFaultsFromEnv(env);
   const { cfg, app, sessions, signer, keys, embedder, audit, gate, pool: appPool } = await createServer(env, clock, {
     throttle,
@@ -70,7 +69,7 @@ async function main(): Promise<void> {
     transitionStep: step,
     guardStep: step,
     accountStep: (name) => (name === "after_row_read" ? undefined : step(name)),
-    entryHandleUnchecked: (credentialId) => (faults.get("sign_in_entry_handle_unchecked") && unchecked.lookup ? unchecked.lookup(credentialId) : Promise.resolve(null)),
+    wrapAccounts: (accounts) => uncheckedEntryRecords(accounts, () => faults.get("sign_in_entry_handle_unchecked") !== undefined, () => unchecked.scan),
     auditHooks: auditHooks(faults, control),
     ...(cimd ? { cimd } : {}),
     wrapPdp: wrapPdp(faults),
@@ -89,7 +88,7 @@ async function main(): Promise<void> {
   // app role cannot select from. In the release build no owner connection exists after startup.
   const pool = createPool(cfg);
   const ring = await createKeyringOwner(cfg);
-  unchecked.lookup = holderEntryLookup({ pool, store: new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }) }) });
+  unchecked.scan = { pool, store: new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }) }) };
   const keyringPool = new pg.Pool({ connectionString: cfg.keyringDatabaseUrl, max: 2, connectionTimeoutMillis: 2000, statement_timeout: 10_000 });
   keyringPool.on("error", () => undefined);
   app.addHook("onClose", async () => {

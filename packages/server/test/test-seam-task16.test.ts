@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -296,6 +299,24 @@ describe("the release code names nothing of the test build (TC-AUTH-034 (a))", (
     const hits = walk(root).flatMap((f) => names.filter((n) => readFileSync(f, "utf8").includes(n)).map((n) => `${f.slice(root.pathname.length)}: ${n}`));
     expect(hits).toEqual([]);
   });
+
+  it("the release build emits none of the unchecked-entry fault's hook, lookup or skip (decision #287; Rex 3, Kai N4, Cass N-A5)", () => {
+    const pkg = fileURLToPath(new URL("..", import.meta.url));
+    // Under node_modules (ignored by git), as the flush test builds.
+    const out = join(pkg, "node_modules", ".cache", `release-scan-${String(process.pid)}`);
+    mkdirSync(out, { recursive: true });
+    try {
+      execFileSync(join(pkg, "..", "..", "node_modules", ".bin", "tsc"), ["-p", "tsconfig.build.json", "--outDir", out], { cwd: pkg, stdio: "pipe" });
+      const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(join(dir, d.name)) : d.name.endsWith(".js") ? [join(dir, d.name)] : []));
+      const files = walk(out);
+      expect(files.some((f) => f.endsWith(join("accounts", "guard.js")))).toBe(true);
+      const names = ["sign_in_entry_handle_unchecked", "entryHandleUnchecked", "entryUnchecked", "holderEntryLookup", "uncheckedEntryRecords", "unchecked-entry"];
+      const hits = files.flatMap((f) => names.filter((n) => readFileSync(f, "utf8").includes(n)).map((n) => `${f.slice(out.length + 1)}: ${n}`));
+      expect(hits).toEqual([]);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  }, 120_000);
 });
 
 describe("what the seam must not do (REQ-SEC-068 item 7)", () => {
@@ -328,8 +349,8 @@ describe("what the seam must not do (REQ-SEC-068 item 7)", () => {
     }
     const release = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
     expect(/accountStep|upgradeFault|upgradeAfterCutover|WITAN_TEST_FAULT/.test(release)).toBe(false);
-    // Slice 2d (decision #287, AB44): the guard's step points and the unchecked-entry fault, and the start-time backfill fault, are never handed over by the
+    // Slice 2d (decision #287, AB44): the guard's step points, the store wrapper of the unchecked-entry fault, and the start-time backfill fault, are never handed over by the
     // release entry point, so each is undefined there.
-    expect(/guardStep|entryHandleUnchecked|credentialBackfillFault|transitionStep/.test(release)).toBe(false);
+    expect(/guardStep|wrapAccounts|credentialBackfillFault|transitionStep/.test(release)).toBe(false);
   });
 });

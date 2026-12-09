@@ -20,7 +20,7 @@ import { withErasureBlock } from "../../src/directory/erasure-block.js";
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { registerClient } from "../../src/oauth/clients.js";
-import { holderEntryLookup } from "../../src/test-seam/entry-unchecked.js";
+import { uncheckedEntryRecords } from "../../src/test-seam/entry-unchecked.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type Browser, type FactorWorld } from "../helpers/factors.js";
 import { CLIENT_ID, REDIRECT_URI, authorizeUrl, pkce } from "../helpers/oauth.js";
 
@@ -931,7 +931,7 @@ describe("passkey sign-in through the routes and the sign-in page (slice 2d Task
       return { res, b };
     };
     expect((await run()).res.statusCode).toBe(401);
-    await w.boot({ throttle: NO_WAIT, entryHandleUnchecked: holderEntryLookup({ pool: w.k.db.pool, store: w.store }) });
+    await w.boot({ throttle: NO_WAIT, wrapAccounts: (s) => uncheckedEntryRecords(s, () => true, () => ({ pool: w.k.db.pool, store: w.store })) });
     try {
       const { res, b } = await run();
       expect(res.statusCode).toBe(200);
