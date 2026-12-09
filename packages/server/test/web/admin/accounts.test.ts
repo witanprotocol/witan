@@ -214,7 +214,7 @@ describe("create (wireframe 04)", () => {
     const a = await app({ ...base(create), draft: draft as never });
     const r = await a.post("/admin/accounts/new", { token: "tok-create", name: "carol" }, "admin");
     expect(r.status).toBe(303);
-    expect(r.headers["location"]).toBe(`/stepup?return_to=${encodeURIComponent("/admin/accounts/new?draft=dk1")}`);
+    expect(r.headers["location"]).toBe(`/stepup?return_to=${encodeURIComponent("/admin/accounts/new")}&draft=dk1`);
     const back = await a.get("/admin/accounts/new?draft=dk1&stepped=1", "admin");
     expect(back.body).toContain('value="carol"');
     expect(textOf(back.body)).toContain("You confirmed it is you");

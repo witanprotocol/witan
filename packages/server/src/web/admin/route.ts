@@ -241,7 +241,7 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
         case "stepup":
           return reply
             .code(303)
-            .header("location", `/stepup?return_to=${encodeURIComponent(`${h.formPath}?draft=${encodeURIComponent(r.draftKey)}`)}`)
+            .header("location", `/stepup?return_to=${encodeURIComponent(h.formPath)}&draft=${encodeURIComponent(r.draftKey)}`)
             .header("cache-control", "no-store")
             .send();
         case "held": {

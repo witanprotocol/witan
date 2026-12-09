@@ -10,7 +10,9 @@ import type { Config } from "../../config.js";
 import { registerSetupAccount } from "../setup-account.js";
 import { registerAccountConfirm } from "./account-confirm.js";
 import { registerAccounts } from "./accounts.js";
+import { registerGroups } from "./groups.js";
 import { registerOverview } from "./overview.js";
+import { registerScopes } from "./scopes.js";
 
 export interface AdminDeps {
   cfg: Config;
@@ -29,5 +31,7 @@ export function registerAdmin(app: FastifyInstance, deps: AdminDeps): void {
   registerOverview(app, deps);
   registerAccounts(app, deps);
   registerAccountConfirm(app, deps);
+  registerGroups(app, deps);
+  registerScopes(app, deps);
   registerSetupAccount(app, deps);
 }
