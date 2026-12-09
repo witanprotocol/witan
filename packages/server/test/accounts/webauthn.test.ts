@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ensureUserId, registrationOptions, relyingParty, sweepChallenges, verifyRegistration } from "../../src/accounts/webauthn.js";
 import { SESSION_COOKIE } from "../../src/auth/sessions.js";
@@ -107,17 +108,113 @@ describe("passkeys", () => {
     expect(src).toContain("textContent");
   });
 
-  it("the page script as served holds the passkey sign-in branch, Uma's four lines and the busy state, and never disables its button (slice 2d, Uma B2, N5)", async () => {
+  /**
+   * Runs the page script as served in a stub page: one button of `purpose`, the code field when `code`, the options and verify answers given (a number is
+   * a status with an empty body, "network" a failed fetch) and a passkey prompt that is cancelled or answered. Returns what the person reads.
+   */
+  async function scriptSays(js: string, purpose: "passkey" | "signin" | "stepup", code: boolean, steps: { options: number | "network"; prompt?: "cancel" | "ok"; verify?: number | "network" | { status: number; next: string } }) {
+    const el = () => ({ textContent: "", hidden: true, attrs: new Map<string, string>() });
+    const nodes: Record<string, ReturnType<typeof el>> = { "passkey-status": el(), "passkey-wait": el(), "passkey-help": el(), "passkey-or": el() };
+    let click: (() => Promise<void>) | undefined;
+    const waited: string[] = [];
+    const button = {
+      hidden: true,
+      getAttribute: (n: string) => (n === "data-passkey" ? purpose : null),
+      setAttribute: () => undefined,
+      removeAttribute: () => undefined,
+      addEventListener: (_: string, fn: () => Promise<void>) => void (click = fn),
+    };
+    const inputs: Record<string, { value: string } | null> = { csrf: { value: "t" }, return_to: null, code: code ? { value: "" } : null };
+    let assigned: string | undefined;
+    const answer = (a: number | "network" | { status: number; next: string }, body: unknown) =>
+      a === "network" ? Promise.reject(new Error("offline")) : typeof a === "number" ? Promise.resolve({ ok: a === 200, status: a, json: async () => body }) : Promise.resolve({ ok: false, status: a.status, json: async () => ({ error: "failed", next: a.next }) });
+    const credential = { id: "AQ", rawId: new Uint8Array([1]).buffer, type: "public-key", getClientExtensionResults: () => ({}), response: { clientDataJSON: new Uint8Array([1]).buffer, authenticatorData: new Uint8Array([1]).buffer, signature: new Uint8Array([1]).buffer, userHandle: null } };
+    runInNewContext(js, {
+      document: {
+        querySelector: (q: string) => (q === "[data-passkey]" ? button : (inputs[/name="(\w+)"/.exec(q)?.[1] ?? ""] ?? null)),
+        getElementById: (id: string) => {
+          const n = nodes[id];
+          if (n && id === "passkey-wait") return new Proxy(n, { set: (t, k, v) => (k === "textContent" && v && waited.push(String(v)), Reflect.set(t, k, v)) });
+          return n ?? null;
+        },
+      },
+      window: { PublicKeyCredential: {}, location: { assign: (u: string) => void (assigned = u) } },
+      navigator: { credentials: { get: () => (steps.prompt === "ok" ? Promise.resolve(credential) : Promise.reject(new Error("NotAllowedError"))) } },
+      fetch: (path: string) => (path === "/webauthn/options" ? answer(steps.options, { challenge: "AQ", rpId: "localhost", timeout: 1, userVerification: "required" }) : answer(steps.verify ?? 200, steps.verify === undefined || steps.verify === 200 ? { ok: true, next: "/after" } : { error: "failed" })),
+      atob: (b: string) => Buffer.from(b, "base64").toString("binary"),
+      btoa: (b: string) => Buffer.from(b, "binary").toString("base64"),
+    });
+    await click?.();
+    return { line: nodes["passkey-status"]?.textContent ?? "", waited, assigned, shown: [button.hidden, nodes["passkey-help"]?.hidden, nodes["passkey-or"]?.hidden] };
+  }
+
+  it("the page script as served says the line of its page for every state: the sign-in page, the code page and step-up with and without the code field (slice 2d, Uma B2, U1, U2, U5)", async () => {
     const js = (await w.browser().req("GET", "/assets/webauthn.js")).body;
-    expect(js).toContain('purpose === "passkey"');
-    for (const line of [
-      "No passkey was used. Try again, or sign in with your username and password.",
-      "Sign-in is unavailable. Try again in a few minutes.",
-      "Too many sign-in attempts. Try again in a few seconds.",
-      "Passkey sign-in could not start. Try again, or sign in with your username and password.",
-      "Waiting for your passkey…",
-    ])
-      expect(js).toContain(line);
+    // Uma's table (ux.md U2) and the I-R2 lines (U1), verbatim. `refused` is a verify answered 401 with no `next`.
+    const TABLE: Record<string, Record<"cancelled" | "start" | "refused" | "unavailable" | "wait", string | null>> = {
+      passkey: {
+        cancelled: "No passkey was used. Try again, or sign in with your username and password.",
+        start: "Passkey sign-in could not start. Try again, or sign in with your username and password.",
+        refused: null,
+        unavailable: "Sign-in is unavailable. Try again in a few minutes.",
+        wait: "Too many sign-in attempts. Try again in a few seconds.",
+      },
+      signin: {
+        cancelled: "No passkey was used. Try again, or enter a code from your authenticator app or a recovery code.",
+        start: "Your passkey could not be checked. Try again, or enter a code from your authenticator app or a recovery code.",
+        refused: null,
+        unavailable: "Sign-in is unavailable. Try again in a few minutes.",
+        wait: "Too many sign-in attempts. Try again in a few seconds.",
+      },
+      "stepup+code": {
+        cancelled: "No passkey was used. Try again, or enter the code from your authenticator app.",
+        start: "Your passkey could not be checked. Try again, or enter the code from your authenticator app.",
+        refused: "That passkey could not confirm it is you. Try again, choose another passkey that you added to your Witan account, or enter the code from your authenticator app.",
+        unavailable: "Witan cannot check your passkey right now. Try again in a few minutes.",
+        wait: "Too many attempts. Try again in a few seconds.",
+      },
+      stepup: {
+        cancelled: "No passkey was used. Try again.",
+        start: "Your passkey could not be checked. Try again.",
+        refused: "That passkey could not confirm it is you. Try again, or choose another passkey that you added to your Witan account.",
+        unavailable: "Witan cannot check your passkey right now. Try again in a few minutes.",
+        wait: "Too many attempts. Try again in a few seconds.",
+      },
+    };
+    for (const [page, lines] of Object.entries(TABLE)) {
+      const purpose = page.startsWith("stepup") ? "stepup" : (page as "passkey" | "signin");
+      const code = page !== "passkey" && page !== "stepup";
+      const run = (steps: Parameters<typeof scriptSays>[3]) => scriptSays(js, purpose, code, steps);
+      const states: Array<[keyof typeof lines, Parameters<typeof scriptSays>[3]]> = [
+        ["cancelled", { options: 200, prompt: "cancel" }],
+        ["start", { options: 403 }],
+        ["start", { options: 400 }],
+        ["start", { options: "network" }],
+        ["start", { options: 200, prompt: "ok", verify: "network" }],
+        ["start", { options: 200, prompt: "ok", verify: 400 }],
+        ["refused", { options: 200, prompt: "ok", verify: 401 }],
+        ["unavailable", { options: 503 }],
+        ["unavailable", { options: 200, prompt: "ok", verify: 503 }],
+        ["wait", { options: 429 }],
+        ["wait", { options: 200, prompt: "ok", verify: 429 }],
+      ];
+      for (const [state, steps] of states) {
+        const expected = lines[state];
+        if (expected === null) continue;
+        const said = await run(steps);
+        expect(said.line, `${page} ${state} ${JSON.stringify(steps)}`).toBe(expected);
+        expect(js).toContain(expected);
+        // Only the sign-in page, which has the password form, sends the person to their username and password (U2).
+        if (purpose !== "passkey") expect(said.line.toLowerCase(), `${page} ${state}`).not.toContain("username and password");
+      }
+      // A refusal that names a next page goes there, whatever the page.
+      expect((await run({ options: 200, prompt: "ok", verify: { status: 401, next: "/signin/refused" } })).assigned).toBe("/signin/refused");
+      // The waiting line goes to its own polite region, never the alert (U5); the button, its help line and the "or" line show only with the script (U3).
+      const ok = await run({ options: 200, prompt: "ok", verify: 200 });
+      expect(ok.waited).toEqual(["Waiting for your passkey…"]);
+      expect([ok.line, ok.assigned]).toEqual(["", "/after"]);
+      expect(ok.shown).toEqual([false, false, false]);
+    }
     expect(js).toContain('setAttribute("aria-disabled", "true")');
     expect(js).not.toMatch(/innerHTML|\.disabled\s*=/);
     // The release image serves what the build copied from this folder.

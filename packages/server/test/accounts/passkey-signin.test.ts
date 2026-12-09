@@ -580,9 +580,10 @@ describe("passkey sign-in through the routes and the sign-in page (slice 2d Task
     const res = await fresh().req("GET", "/signin?return_to=/approvals");
     expect(res.statusCode).toBe(200);
     const after = res.body.slice(res.body.indexOf("</form>") + "</form>".length);
-    expect(after).toContain(`<p class="muted" aria-hidden="true">or</p>
+    expect(after).toContain(`<p class="muted" id="passkey-or" aria-hidden="true" hidden>or</p>
 <p><button type="button" class="secondary" data-passkey="passkey" hidden aria-describedby="passkey-help">Sign in with a passkey</button></p>
 <p class="muted" id="passkey-help" hidden>For people who added a passkey to their Witan account.</p>
+<p class="muted" id="passkey-wait" role="status"></p>
 <p class="error" id="passkey-status" role="alert"></p>`);
     // Enter in the password field submits the password: the passkey button is outside the form, and the form's one button is the primary "Sign in".
     const inForm = res.body.slice(res.body.indexOf("<form"), res.body.indexOf("</form>"));

@@ -75,12 +75,16 @@ export function passkeyControl(purpose: "signin" | "stepup" | "passkey", alone =
   // Slice 2d: the sign-in page's own passkey sign-in, with its explicit label and help line (Uma I1); outside the password form, so Enter in the password
   // field always submits the password.
   if (purpose === "passkey") {
-    return html`<p class="muted" aria-hidden="true">or</p>
+    // The "or" stays hidden with the button until the script shows both: without WebAuthn the page does not end in a stray "or" (Uma U3).
+    return html`<p class="muted" id="passkey-or" aria-hidden="true" hidden>or</p>
 <p><button type="button" class="secondary" data-passkey="passkey" hidden aria-describedby="passkey-help">Sign in with a passkey</button></p>
 <p class="muted" id="passkey-help" hidden>For people who added a passkey to their Witan account.</p>
+<p class="muted" id="passkey-wait" role="status"></p>
 <p class="error" id="passkey-status" role="alert"></p>`;
   }
+  // The waiting line has its own polite region; the alert region holds the error lines only (Uma U5).
   return html`<p><button type="button" class="${alone ? "" : "secondary"}" data-passkey="${purpose}" hidden>${alone ? "Use your passkey" : "Or use your passkey"}</button></p>
+<p class="muted" id="passkey-wait" role="status"></p>
 <p class="error" id="passkey-status" role="alert"></p>`;
 }
 
