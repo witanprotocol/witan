@@ -9,7 +9,7 @@ import { ORG_NAME_REF, WINDOW_REF } from "../../admin/settings.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
 import { whenText } from "../time.js";
-import { actions, cancelLink, choice, confirmBody, dataTable, errorSummary, factsList, field, focusBox, link, postForm, reference, textControl } from "./components.js";
+import { actions, cancelLink, choice, confirmBody, dataTable, errorSummary, factsList, field, focusBox, link, postForm, textControl } from "./components.js";
 import { COMMON, SETTINGS, fieldError } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";
@@ -19,7 +19,8 @@ const SECTION = "settings" as const;
 type Drafted = Awaited<ReturnType<AdminCtx["draft"]>>;
 const NONE: Drafted = {};
 const BACK = { href: P.settings, label: SETTINGS.back };
-const grouped = (ref: string): string => (ref.replace(/\s+/g, "").match(/.{1,4}/g) ?? []).join(" ");
+/** A signing key ID is shown whole, never in groups, so it can be pasted into `witan keys revoke` (Uma S9, Ivy). */
+const keyRef = (id: string): Html => html`<code class="ref">${id}</code>`;
 
 /** Where the main key is held, in words. The service names the mode; anything else is said as not known rather than guessed. */
 function keyOwnership(v: string): string {
@@ -48,9 +49,9 @@ function keysSection(ctx: AdminCtx, k: KeyList): Html {
     caption: SETTINGS.keysCaption,
     empty: SETTINGS.noKeys,
     columns: [
-      { header: SETTINGS.colKey, rowHeader: true, cell: (key) => reference(key.keyId) },
+      { header: SETTINGS.colKey, rowHeader: true, cell: (key) => keyRef(key.keyId) },
       { header: SETTINGS.colState, cell: (key) => (key.state === "current" ? SETTINGS.stateCurrent : SETTINGS.stateRetired) },
-      { header: "", cell: (key) => (k.revokeForms[key.keyId] ? html`<a class="button secondary" href="${P.keyRevoke(key.keyId)}" aria-label="${SETTINGS.revokeLabel(grouped(key.keyId))}">${SETTINGS.revoke}</a>` : "") },
+      { header: "", cell: (key) => (k.revokeForms[key.keyId] ? html`<a class="button secondary" href="${P.keyRevoke(key.keyId)}" aria-label="${SETTINGS.revokeLabel(key.keyId)}">${SETTINGS.revoke}</a>` : "") },
     ],
     rows: k.keys,
   });
@@ -159,7 +160,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
     const k = await ctx.services.keys.list(ctx.actor);
     const key = k.keys.find((x) => x.keyId === id);
     if (!key) return notFoundPage(ctx.reply);
-    const shown = grouped(id);
+    const shown = id;
     const token = k.revokeForms[id];
     if (!token) return ctx.fixed(409, SETTINGS.revokeH1(shown), SETTINGS.notOffered, BACK, SECTION);
     return ctx.page({

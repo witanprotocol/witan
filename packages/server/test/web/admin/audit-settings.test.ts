@@ -267,7 +267,10 @@ describe("settings (wireframe 21)", () => {
     expect(t).toContain("Agents can register themselves: no.");
     expect(t).toContain("In use");
     expect(t).toContain("Retired");
-    expect(r.body).toContain('aria-label="Revoke signing key 2KF9 X7QA B3"');
+    // Shown whole, so it can be pasted into `witan keys revoke` (Uma S9, Ivy).
+    expect(r.body).toContain('aria-label="Revoke signing key 2KF9X7QAB3"');
+    expect(r.body).toContain('<code class="ref">2KF9X7QAB3</code>');
+    expect(r.body).not.toContain("2KF9 X7QA");
     expect(r.body).toContain('href="/admin/settings/keys/2KF9X7QAB3/revoke"');
     expect(r.body).toContain('href="/admin/settings/keys/rotate"');
     expect(hiddenOf(r.body, "/admin/settings/window", "token")).toBe("tok-win");
@@ -342,7 +345,7 @@ describe("settings (wireframe 21)", () => {
     const revoke = vi.fn(async (_a: unknown, _t: unknown, _k: unknown, i: { reason: string | null }): Promise<AdminResult> => ({ kind: "done", line: i.reason === "key_exposed" ? "key_revoked_rotate_org" : "key_revoked" }));
     const a = await set(view(), keys(), { keys: { revoke } });
     const cur = textOf((await a.get("/admin/settings/keys/2KF9X7QAB3/revoke", "admin")).body);
-    expect(cur).toContain("Revoke signing key 2KF9 X7QA B3?");
+    expect(cur).toContain("Revoke signing key 2KF9X7QAB3?");
     expect(cur).toContain("This is the key in use. Revoking it makes a new key at once, and every agent has to sign in again.");
     expect(cur).not.toMatch(/\bsessions?\b.*\d/);
     const old = await a.get("/admin/settings/keys/8MZT4RCEQ7/revoke", "admin");
