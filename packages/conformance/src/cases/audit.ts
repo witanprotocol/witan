@@ -698,6 +698,87 @@ export function auditCases(a: ServerAdapter, w: World): void {
       });
     });
 
-    notBuilt("TC-AUD-007 signing key revoke", "signing-key rotate and revoke are not built (REQ-SEC-067, call 17)");
+    describe("TC-AUD-007 keyring-only actions are recorded first", () => {
+      // Through the setup CLI (`witan keys revoke <kid> --reason key_exposed`, REQ-SEC-067 item 1), which runs in its own process: its fault points are
+      // made in storage (the adapter's `operatorFault` and `operatorKilledWhen`), not through the seam. Each run starts from a copy of the intact log.
+      const currentKid = async (): Promise<string> => (await sqlKeyring("select kid from signing_keys where state = 'current'")).trim();
+      const revoked = async (kid: string): Promise<string> =>
+        (await sqlKeyring(`select count(*) from key_log where event = 'signing_key_revoked' and key_id = '${kid}'`)).trim();
+      const revokeArgs = (kid: string): string[] => ["keys", "revoke", kid, "--reason", "key_exposed"];
+      /** A token the current key signed, and whether the server still accepts it. */
+      const signedToken = async (): Promise<() => Promise<number>> => {
+        const t = (await a.signIn("alice", DEFAULT_CLIENT)).access_token;
+        const status = async (): Promise<number> =>
+          (
+            await a.request("/mcp", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${t}` },
+              body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+            })
+          ).status;
+        expect(await status(), "the token verifies before the command").toBe(200);
+        return status;
+      };
+      const stillUsable = async (kid: string, status: () => Promise<number>): Promise<void> => {
+        expect(await revoked(kid), "the key lifecycle log has no revocation").toBe("0");
+        expect((await sqlKeyring(`select state from signing_keys where kid = '${kid}'`)).trim(), "the key is not revoked").toBe("current");
+        expect(await status(), "a token the key signed still verifies").toBe(200);
+      };
+
+      it("TC-AUD-007 (a) the audit append fails: the key is not revoked, no record, the command reports failure", { timeout: 300_000 }, async () => {
+        await a.rollbackTo("intact");
+        const kid = await currentKid();
+        const status = await signedToken();
+        const n = await count();
+        const clear = await a.operatorFault("audit_append");
+        let r: Awaited<ReturnType<ServerAdapter["operator"]>>;
+        try {
+          r = await a.operator("witan", revokeArgs(kid));
+        } finally {
+          await clear();
+        }
+        expect(r.code, `the command reports failure: ${r.stdout}${r.stderr}`).not.toBe(0);
+        expect(await count(), "no record").toBe(n);
+        await stillUsable(kid, status);
+        await verifyIntact();
+      });
+
+      it("TC-AUD-007 (b) the keyring change fails after the record committed: not revoked, signing_key.revoke then action.failed, failure reported", { timeout: 300_000 }, async () => {
+        await a.rollbackTo("intact");
+        const kid = await currentKid();
+        const status = await signedToken();
+        const n = await count();
+        const clear = await a.operatorFault("signing_key_change");
+        let r: Awaited<ReturnType<ServerAdapter["operator"]>>;
+        try {
+          r = await a.operator("witan", revokeArgs(kid));
+        } finally {
+          await clear();
+        }
+        expect(r.code, `the command reports failure: ${r.stdout}${r.stderr}`).not.toBe(0);
+        const added = (await records()).slice(n);
+        expect(added.map((x) => x["action"])).toEqual(["signing_key.revoke", "action.failed"]);
+        const [rec, failed] = added as [AuditRecordOut, AuditRecordOut];
+        expect(rec["actor_kind"]).toBe("local_operator");
+        expect(failed["action_id"], "the same action_id").toBe(rec["action_id"]);
+        expect(failed["attrs"]).toMatchObject({ failed_action: "signing_key.revoke" });
+        await stillUsable(kid, status);
+        await verifyIntact();
+      });
+
+      it("TC-AUD-007 (c) stopped between the record's commit and the keyring change: the record is there, no revocation, the key still verifies", { timeout: 300_000 }, async () => {
+        await a.rollbackTo("intact");
+        const kid = await currentKid();
+        const n = await count();
+        const recorded = async (): Promise<boolean> => (await sqlItem(`select count(*) from audit_records where seq > ${String(n)} and action = 'signing_key.revoke'`)).trim() === "1";
+        expect(await a.operatorKilledWhen("witan", revokeArgs(kid), recorded), "the command was stopped after its record committed").toBe(true);
+        await a.stopServer();
+        await started(a.startServer());
+        const status = await signedToken();
+        expect((await records()).slice(n).map((x) => x["action"])).toEqual(["signing_key.revoke"]);
+        await stillUsable(kid, status);
+        await verifyIntact();
+      });
+    });
   });
 }
