@@ -65,14 +65,18 @@ function agentCard(a: AgentSummary): Html {
 
 const methodOf = (m: AgentDetail["method"]): string => AGENTS.method[m];
 const hostsOf = (h: string[]): string => h.join(", ");
+/** Where the agent comes from and returns to: its website (a metadata document) or its client ID, then its redirect hosts. */
+const hostFacts = (a: AgentSummary): [string, string][] => [
+  a.registration === "cimd" ? [AGENTS.website, a.clientHost] : [AGENTS.clientId, a.address],
+  [AGENTS.returnsTo, hostsOf(a.redirectHosts)],
+];
 
 function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
   const a = d.agent;
   const n = agentName(a);
   const reg = d.registration === "cimd" ? AGENTS.published(d.metadataUrl ?? "") : d.registration === "dcr" ? AGENTS.dcr : AGENTS.preregistered;
   const identity = html`<section class="block"><h2>${AGENTS.identityH}</h2>${factsList([
-    ...(a.registration === "cimd" ? [[AGENTS.website, a.clientHost] as [string, string]] : [[AGENTS.clientId, a.address] as [string, string]]),
-    [AGENTS.returnsTo, hostsOf(a.redirectHosts)],
+    ...hostFacts(a),
     [AGENTS.signInMethod, methodOf(d.method)],
     [AGENTS.registration, reg],
     [AGENTS.identityCheck, AGENTS.level[a.level]],
@@ -237,6 +241,12 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
       const h1 = kind === "block" ? AGENTS.blockH1(n) : AGENTS.unblockH1(n);
       const back = { href: P.agent(d.agent.ref), label: AGENTS.back(n) };
       if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back, SECTION);
+      // Unblocking shows the client ID host, the redirect hosts and, at A3 or A4, the warning of REQ-ADM-040 (REQ-ADM-043, Quinn Q4).
+      const a = d.agent;
+      const hosts =
+        kind === "unblock"
+          ? html`${factsList(hostFacts(a))}${levelWarning(a)}`
+          : "";
       const body =
         kind === "block"
           ? [AGENTS.blockBody(n)]
@@ -246,7 +256,7 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
         section: SECTION,
         narrow: true,
         ...(extra.status ? { status: extra.status } : {}),
-        body: html`${extra.box ? focusBox(extra.box) : ""}${confirmBody({ consequences: body, form: { action: P.agent(d.agent.ref, `/${kind}`), csrf: ctx.csrf, token, label: kind === "block" ? AGENTS.blockButton : AGENTS.unblockButton, ...(kind === "block" ? { danger: true } : {}) }, cancelHref: back.href, cancelLabel: AGENTS.cancel })}`,
+        body: html`${extra.box ? focusBox(extra.box) : ""}${hosts}${confirmBody({ consequences: body, form: { action: P.agent(d.agent.ref, `/${kind}`), csrf: ctx.csrf, token, label: kind === "block" ? AGENTS.blockButton : AGENTS.unblockButton, ...(kind === "block" ? { danger: true } : {}) }, cancelHref: back.href, cancelLabel: AGENTS.cancel })}`,
       });
     };
     adminRoute(app, deps, { method: "GET", path: `/admin/agents/:entryRef/${kind}` }, async (ctx) => {

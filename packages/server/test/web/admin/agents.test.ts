@@ -328,6 +328,21 @@ describe("block and unblock (wireframe 15)", () => {
     expect(textOf((await b.get("/admin/agents/OLD/unblock", "admin")).body)).toContain("Old Sync goes back to New. It can use only each person's private notes until you approve it.");
   });
 
+  it("unblock shows the agent's hosts and, at A3 or A4, the warning (REQ-ADM-043, Quinn Q4)", async () => {
+    const desk = agent("DESK", { displayName: "Notes Bot", status: "blocked", level: "A3", levelReason: "loopback_only", clientHost: "bot.example.com", redirectHosts: ["127.0.0.1"] });
+    const a = await one(detail(desk, { returnsTo: "approved", forms: { "agent.unblock": tok("u") } }));
+    const r = await a.get("/admin/agents/DESK/unblock", "admin");
+    const t = textOf(r.body);
+    expect(r.body).toMatch(/<dt>Website<\/dt>\s*<dd>bot\.example\.com<\/dd>/);
+    expect(r.body).toMatch(/<dt>Returns to<\/dt>\s*<dd>127\.0\.0\.1<\/dd>/);
+    expect(t).toContain("this agent returns only to the person's own computer (127.0.0.1). Any other program on that computer could claim to be it.");
+    const pre = agent("PRE", { displayName: "Sync", status: "blocked", registration: "preregistered", address: "sync-client", clientHost: "sync.example.com", redirectHosts: ["sync.example.com"] });
+    const p = await (await one(detail(pre, { returnsTo: "new", forms: { "agent.unblock": tok("u") } }))).get("/admin/agents/PRE/unblock", "admin");
+    expect(p.body).toMatch(/<dt>Client ID<\/dt>\s*<dd>sync-client<\/dd>/);
+    expect(p.body).toMatch(/<dt>Returns to<\/dt>\s*<dd>sync\.example\.com<\/dd>/);
+    expect(textOf(p.body)).not.toContain("Warning");
+  });
+
   it("a member never reaches an agent page", async () => {
     const a = await one(null);
     for (const p of ["/admin/agents", "/admin/agents/X", "/admin/agents/X/approve", "/admin/agents/X/block"]) expect((await a.get(p, "member")).status).toBe(403);
