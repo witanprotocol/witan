@@ -632,6 +632,17 @@ export class KeyringOwner extends KeyringStore {
     await this.pool.query("insert into sealed_directory_marker default values on conflict do nothing");
   }
 
+  /** Whether the start-time step that adds the entries of credentials bound before 2d has completed (REQ-CRYPT-111 item 2, REQ-CRYPT-129). */
+  async credentialEntriesReady(): Promise<boolean> {
+    const { rows } = await this.pool.query<{ present: boolean }>("select exists (select 1 from credential_entries_ready) as present");
+    return rows[0]?.present === true;
+  }
+
+  /** Records that step as complete, once: its last write. The serving role cannot create or remove this row (#280 item 2). */
+  async markCredentialEntriesReady(): Promise<void> {
+    await this.pool.query("insert into credential_entries_ready default values on conflict do nothing");
+  }
+
   /** Sets a record floor to exactly `generation`, lowering it or creating it. Only the restore procedure calls it (REQ-CRYPT-128 item 7). */
   async lowerFloor(handle: string, generation: number): Promise<void> {
     await this.pool.query(
