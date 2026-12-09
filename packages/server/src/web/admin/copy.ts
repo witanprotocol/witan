@@ -419,7 +419,7 @@ export const ACCOUNTS = {
   setupPasswordHelp: "At least 15 characters. A few unrelated words make a strong password that is easy to type.",
   setupRepeat: "Repeat new password",
   setupButton: "Set password",
-  setupFailed: "This account name and setup code do not work together. Check both and try again. A setup code works once and ends after a few days. If yours does not work, ask your administrator for a new one.",
+  setupFailed: "This account name and setup code do not work together. Wait a minute, then check both and try again. A setup code works once and ends after a few days. If yours still does not work, ask your administrator for a new one.",
   setupShort: "Choose a password with at least 15 characters.",
   setupBlocklisted: "This password is on the list of common or guessable passwords. Choose another.",
   setupMismatch: "The two entries of the new password are not the same. Nothing was changed.",

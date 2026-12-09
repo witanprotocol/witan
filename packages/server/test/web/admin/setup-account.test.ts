@@ -75,13 +75,14 @@ describe("the setup page", () => {
     const wrong = await h.post("/setup-account", fields);
     const twice = await h.post("/setup-account", { ...fields, code: ["a", "b"] });
     expect(complete).toHaveBeenLastCalledWith({ kind: "malformed" });
-    const msg = "This account name and setup code do not work together. Check both and try again.";
+    // Uma S6: a retry within the REQ-SEC-062 wait gets the same answer, so the answer says to wait.
+    const msg = "This account name and setup code do not work together. Wait a minute, then check both and try again.";
     for (const r of [wrong, twice]) {
       expect(r.status).toBe(400);
       expect(textOf(r.body)).toContain(msg);
       expect(r.body).toContain('role="alert"');
     }
-    expect(textOf(wrong.body)).toContain("If yours does not work, ask your administrator for a new one.");
+    expect(textOf(wrong.body)).toContain("If yours still does not work, ask your administrator for a new one.");
   });
 
   it.each([
