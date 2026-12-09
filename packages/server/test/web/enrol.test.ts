@@ -106,6 +106,12 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
   };
 
   describe("who may reach it", () => {
+    it("a session sent here from an admin address by key is told why, and an unknown key says nothing (REQ-SEC-082 item 3, Uma I1)", async () => {
+      const { b } = await fresh();
+      expect((await b.req("GET", `${FACTORS}?notice=admin`)).body).toContain("Administration opens after you sign in normally.");
+      expect((await b.req("GET", `${FACTORS}?notice=other`)).body).not.toContain("Administration opens after you sign in normally.");
+    });
+
     it("a request with no session is sent to sign in; a POST with no session, a session but no token, or a bearer token only changes nothing", async () => {
       const { h, b } = await fresh();
       const anon = w.browser();

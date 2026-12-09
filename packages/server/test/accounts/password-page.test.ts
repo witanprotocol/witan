@@ -127,7 +127,8 @@ describe("changing your own password (REQ-SEC-081)", () => {
         const realNow = w.realVerified.length;
         const res = await change(b, a.password, NEW);
         expect(res.statusCode).toBe(400);
-        expect(res.body).toContain("<code>witan reenable</code>");
+        expect(res.body).toContain("Ask an administrator to turn it back on. Nothing was changed.");
+        expect(res.body).not.toContain("witan reenable");
         expect(res.body).not.toContain("`");
         expect(res.body).not.toContain("An admin");
         expect(w.realVerified.length).toBe(realNow);
@@ -213,6 +214,7 @@ describe("changing your own password (REQ-SEC-081)", () => {
       expect(res.body).toContain("at least 8 characters, and at least 15 if you want to be able to remove your last second factor");
       expect(res.body).toContain("disconnected");
       expect(res.body).toContain("Wrong current passwords count");
+      expect(res.body).toContain("until an administrator turns it back on.");
       expect(res.body).toContain('name="new_password_again"');
     });
 

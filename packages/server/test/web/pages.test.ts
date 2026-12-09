@@ -113,6 +113,8 @@ describe("human pages", () => {
     const csp = String(consent.res.headers["content-security-policy"]);
     expect(csp).toBe(CSP.replace("form-action 'self'", "form-action 'self' http://localhost:8080"));
     expect(csp).not.toMatch(/unsafe-inline|unsafe-eval|\*/);
+    // BP-38 V1: Cancel is the quiet button, never the filled one.
+    expect(consent.res.body).toContain('<button type="submit" class="secondary" name="decision" value="deny">Cancel</button>');
   });
 
   it("self-hosted stylesheet: served from a fixed allow-list, nothing else is reachable, no inline style on any page", async () => {
@@ -121,6 +123,8 @@ describe("human pages", () => {
     expect(css.headers["content-type"]).toBe("text/css; charset=utf-8");
     expect(css.headers["x-content-type-options"]).toBe("nosniff");
     expect(css.body).not.toMatch(/@import|url\(|expression\(/i);
+    // BP-38: a second form is never indented; only buttons that share a line get a gap.
+    expect(css.body).not.toContain("form + form");
     for (const bad of ["/assets/missing.css", "/assets/..%2Fpackage.json", "/assets/%2e%2e%2fpackage.json", "/assets/__proto__", "/assets/constructor", "/assets/witan.css%00"]) {
       const res = await env.app.inject({ method: "GET", url: bad });
       expect(res.statusCode, bad).toBe(404);

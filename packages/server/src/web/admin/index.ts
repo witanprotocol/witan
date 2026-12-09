@@ -7,6 +7,16 @@ import type { AdminServices, SetupPageService } from "../../admin/api.js";
 import type { Sessions } from "../../auth/sessions.js";
 import type { Clock } from "../../clock.js";
 import type { Config } from "../../config.js";
+import { registerSetupAccount } from "../setup-account.js";
+import { registerAccountConfirm } from "./account-confirm.js";
+import { registerAccounts } from "./accounts.js";
+import { registerAgents } from "./agents.js";
+import { registerAlerts } from "./alerts.js";
+import { registerAudit } from "./audit.js";
+import { registerSettings } from "./settings.js";
+import { registerGroups } from "./groups.js";
+import { registerOverview } from "./overview.js";
+import { registerScopes } from "./scopes.js";
 
 export interface AdminDeps {
   cfg: Config;
@@ -15,8 +25,21 @@ export interface AdminDeps {
   services: AdminServices;
   /** The public setup page's service (REQ-PRIN-029 item 4), when the build has it. */
   setup?: SetupPageService;
+  /** True only in the test build. */
+  testBuild?: boolean;
+  /** The services are a test fake: allowed only with `testBuild` (plan Task 1). */
+  fakeResolver?: boolean;
 }
 
-export function registerAdmin(_app: FastifyInstance, _deps: AdminDeps): void {
-  // Routes arrive with plan Tasks 1 and 15 to 21.
+export function registerAdmin(app: FastifyInstance, deps: AdminDeps): void {
+  registerOverview(app, deps);
+  registerAccounts(app, deps);
+  registerAccountConfirm(app, deps);
+  registerGroups(app, deps);
+  registerScopes(app, deps);
+  registerAgents(app, deps);
+  registerAlerts(app, deps);
+  registerAudit(app, deps);
+  registerSettings(app, deps);
+  registerSetupAccount(app, deps);
 }

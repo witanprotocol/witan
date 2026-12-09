@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// Task 18: the agent pages and the access matrix (wireframes 12 to 15; REQ-ADM-040 to 043, REQ-AUTHZ-044; Uma 14.1, Kai I8). Against in-memory fakes of AdminServices.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AdminResult, AgentDetail, AgentSummary, FormToken } from "../../../src/admin/api.js";
+import { registerAdmin } from "../../../src/web/admin/index.js";
+import { agent, agentDetail, hiddenOf, inAttribute, scope, tok } from "./fixtures.js";
+import { ACTOR, makeApp, textOf, type Harness, type Over } from "./harness.js";
+
+let h: Harness | undefined;
+afterEach(async () => void (await h?.close()));
+const app = async (over: Over): Promise<Harness> => (h = await makeApp(registerAdmin, over));
+const done = (line: string): AdminResult<never> => ({ kind: "done", line }) as never;
+
+const salesRow: AgentDetail["selectors"][number] = { selector: { kind: "scope", scopeId: "SCOPESALES" as never }, scope: scope("SCOPESALES", "Sales") };
+const detail = (a: AgentSummary, over: Partial<AgentDetail> = {}): AgentDetail =>
+  agentDetail(a, { selectors: [{ selector: { kind: "private" } }, { selector: { kind: "groups" } }, { selector: { kind: "org" }, scope: scope("org", "Example Ltd", "org") }, salesRow], ...over });
+const one = (d: AgentDetail | null, svc: Record<string, unknown> = {}) => app({ agents: { detail: vi.fn(async () => d), ...svc } as never });
+const notes = agent("NOTESREF", { displayName: "Notes Assistant" });
+
+describe("agents list (wireframe 12)", () => {
+  const list = (agents: AgentSummary[]) => app({ agents: { list: vi.fn(async () => agents) } as never });
+
+  it("groups agents as New, Approved and Blocked with counts, and shows what each calls itself, its website, its return addresses and its identity check", async () => {
+    const a = await list([notes, agent("MAILREF", { displayName: "Mail Sorter", status: "approved" }), agent("OLDREF", { displayName: "Old Sync", status: "blocked" })]);
+    const r = await a.get("/admin/agents", "admin");
+    const t = textOf(r.body);
+    expect(t).toContain("New (1)");
+    expect(t).toContain("Approved (1)");
+    expect(t).toContain("Blocked (1)");
+    expect(t).toContain("Calls itself: Notes Assistant");
+    expect(t).toContain("Website notes.example.com");
+    expect(t).toContain("Returns to notes.example.com");
+    expect(t).toContain("A2: its identity is tied to its own website");
+    expect(r.body.indexOf("New (1)")).toBeLessThan(r.body.indexOf("Approved (1)"));
+  });
+
+  it("buttons are named per agent, and each agent page is reached by the entry reference only", async () => {
+    const a = await list([notes, agent("MAILREF", { displayName: "Mail Sorter", status: "approved" }), agent("OLDREF", { displayName: "Old Sync", status: "blocked" })]);
+    const r = await a.get("/admin/agents", "admin");
+    expect(r.body).toContain('aria-label="Approve and set access: Notes Assistant"');
+    expect(r.body).toContain('aria-label="Block Notes Assistant"');
+    expect(r.body).toContain('aria-label="Change access: Mail Sorter"');
+    expect(r.body).toContain('aria-label="Unblock Old Sync"');
+    expect(r.body).toContain('href="/admin/agents/NOTESREF/approve"');
+    expect(r.body).toContain('href="/admin/agents/OLDREF/unblock"');
+  });
+
+  it("each of the four A3 and A4 reasons is its own warning, with the hosts as text", async () => {
+    const a = await list([
+      agent("R1", { displayName: "Desk Helper", level: "A3", levelReason: "loopback_only", redirectHosts: ["127.0.0.1"] }),
+      agent("R2", { displayName: "Team Writer", level: "A4", levelReason: "redirect_other_origin", clientHost: "writer.example.com", redirectHosts: ["writer.example.com:8443"] }),
+      agent("R3", { displayName: "Both", level: "A4", levelReason: "loopback_and_other", redirectHosts: ["127.0.0.1", "app.example.com"] }),
+      agent("R4", { displayName: "Self", level: "A4", levelReason: "dynamic_registration" }),
+    ]);
+    const t = textOf((await a.get("/admin/agents", "admin")).body);
+    expect(t).toContain("Warning: this agent returns only to the person's own computer (127.0.0.1). Any other program on that computer could claim to be it.");
+    expect(t).toContain("Warning: this agent sends people back to writer.example.com:8443, which is not where it published its description (writer.example.com). Witan cannot tell whether that address belongs to the same app.");
+    expect(t).toContain("Warning: this agent returns both to the person's own computer and to a website.");
+    expect(t).toContain("Warning: this agent registered itself with Witan. Nobody has checked its name or website.");
+  });
+
+  it("a reset agent says it changed how it signs in and links to what changed; an agent with no name shows its website", async () => {
+    const a = await list([agent("R1", { displayName: "Team Writer", reset: true }), agent("R2", { clientHost: "noname.example.org" })]);
+    const r = await a.get("/admin/agents", "admin");
+    expect(textOf(r.body)).toContain("It changed how it signs in, so it was set back to New and its access was removed.");
+    expect(r.body).toContain('href="/admin/agents/R1"');
+    expect(textOf(r.body)).toContain("It gave no name");
+    expect(r.body).toContain('aria-label="Block noname.example.org"');
+  });
+
+  it("no agents yet: the empty text", async () => {
+    const a = await list([]);
+    expect(textOf((await a.get("/admin/agents", "admin")).body)).toContain("No agent has signed in yet.");
+  });
+
+  it("a website, a return address and a name that are hostile are text and never inside an attribute outside the label", async () => {
+    const evil = `"><script>alert(1)</script>`;
+    const a = await list([agent("R1", { displayName: evil, clientHost: evil, redirectHosts: [evil] })]);
+    const r = await a.get("/admin/agents", "admin");
+    expect(r.body).not.toContain("<script>alert");
+    expect(r.body.match(/\s(?:href|src|action|value|id)="[^"]*alert\(1\)[^"]*"/)?.[0]).toBeUndefined();
+    expect(r.body).not.toMatch(/href="https?:/);
+  });
+});
+
+describe("one agent (wireframe 13)", () => {
+  it("shows identity as text: the website, the return addresses, the sign-in method, the description address (not a link) and the identity check", async () => {
+    const a = await one(detail(agent("TW", { displayName: "Team Writer", level: "A4", levelReason: "redirect_other_origin", clientHost: "writer.example.com", redirectHosts: ["writer.example.com:8443"] }), { method: "none", metadataUrl: "https://writer.example.com/client.json" }));
+    const r = await a.get("/admin/agents/TW", "admin");
+    const t = textOf(r.body);
+    expect(t).toContain("Sign-in method Public app, no secret");
+    expect(t).toContain("Published its own description at https://writer.example.com/client.json");
+    expect(r.body).not.toMatch(/href="https:\/\/writer/);
+    expect(inAttribute(r.body, "client.json")).toBe(false);
+    expect(t).toContain("Warning: this agent sends people back to writer.example.com:8443");
+  });
+
+  it("a reset entry shows the Before and Now table with hosts as text, the earlier access as words, and approve and block", async () => {
+    const earlier = [{ selector: salesRow.selector, action: "read", effect: "allow" }, { selector: salesRow.selector, action: "propose", effect: "allow" }] as AgentDetail["earlierGrants"];
+    const a = await one(detail(agent("TW", { displayName: "Team Writer", reset: true }), { method: "none", before: { method: "private_key_jwt", redirectHosts: ["writer.example.com"] }, now: { method: "none", redirectHosts: ["writer.example.com:8443"] }, earlierGrants: earlier }));
+    const r = await a.get("/admin/agents/TW", "admin");
+    const t = textOf(r.body);
+    expect(t).toContain("Before Now");
+    expect(t).toContain("Sign-in method Proves its identity with a key Public app, no secret");
+    expect(t).toContain("Returns to writer.example.com writer.example.com:8443");
+    expect(t).toContain("Because of this, it was set back to New and its access was removed.");
+    expect(t).toContain("Read in Sales");
+    expect(t).toContain("Propose for sharing in Sales");
+    expect(t).toContain("New. It can use only each person's private notes.");
+    expect(r.body).toContain("/approve");
+    expect(r.body).toContain("/block");
+  });
+
+  it("an approved agent shows its access in words; a blocked one says it is blocked, narrows what can be changed, and offers Unblock and Change access", async () => {
+    const grants = [{ selector: salesRow.selector, action: "read", effect: "allow" }, { selector: { kind: "private" }, action: "delete", effect: "deny" }] as AgentDetail["grants"];
+    const approved = await one(detail(agent("A1", { displayName: "Mail Sorter", status: "approved" }), { grants, forms: { "agent.grants": tok("g"), "agent.block": tok("b") } }));
+    const t = textOf((await approved.get("/admin/agents/A1", "admin")).body);
+    expect(t).toContain("Allowed: Read in Sales.");
+    expect(t).toContain("Denied: Delete in Each person's private notes.");
+    await approved.close();
+    const blocked = await one(detail(agent("A2", { displayName: "Old Sync", status: "blocked" }), { forms: { "agent.unblock": tok("u"), "agent.grants": tok("g") } }));
+    const b = await blocked.get("/admin/agents/A2", "admin");
+    const bt = textOf(b.body);
+    expect(bt).toContain("Blocked. Its sessions were ended. It cannot read or write anything.");
+    expect(bt).toContain("While Old Sync is blocked you can only remove access or add a Deny. Unblock it to give it more.");
+    expect(b.body).toContain("/unblock");
+    expect(b.body).toContain("/access");
+  });
+
+  it("changed while looking: the page with a focused box naming the agent", async () => {
+    const a = await one(detail(notes, { forms: { "agent.approve": tok("ap") } }), { approve: vi.fn(async () => ({ kind: "stale", why: "changed" }) as AdminResult<never>) });
+    const r = await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "personal" }, "admin");
+    expect(r.status).toBe(409);
+    expect(textOf(r.body)).toContain("Notes Assistant changed while you were looking at it. Nothing was changed.");
+    expect(r.body).toMatch(/id="focus-box"/);
+  });
+
+  it("an unknown entry is not found", async () => {
+    const a = await one(null);
+    expect((await a.get("/admin/agents/NOPE", "admin")).status).toBe(404);
+  });
+});
+
+describe("approve and the access matrix (wireframe 14)", () => {
+  const approveDetail = (a = notes, over: Partial<AgentDetail> = {}) => detail(a, { forms: { "agent.approve": tok("ap"), "agent.grants": tok("gr") }, ...over });
+
+  it("is one table with a caption, a row per place, a select per cell named by its visible word and row, 'Does not apply' in words and no group role on rows", async () => {
+    const a = await one(approveDetail());
+    const r = await a.get("/admin/agents/NOTESREF/approve", "admin");
+    expect(r.body).toContain("<caption>Access by scope</caption>");
+    expect(r.body).toContain('aria-label="Read in Each person&#39;s private notes"');
+    expect(r.body).toContain('aria-label="Read in Sales"');
+    expect(r.body).toContain('aria-label="Delete in Sales"');
+    expect(r.body).not.toContain('aria-label="Write personal notes in Sales"');
+    expect(r.body).not.toContain('role="group"');
+    expect(r.body).not.toMatch(/>\s*n\/a\s*</i);
+    expect(textOf(r.body)).toContain("Does not apply");
+    expect(r.body.match(/<select/g)?.length).toBe(3 + 5 + 5 + 5);
+    expect(r.body).toContain("Deny wins over Allow.");
+    expect(hiddenOf(r.body, "/admin/agents/NOTESREF/approve", "token")).toBe("tok-ap");
+  });
+
+  it("each cell starts at the grant the agent has: Allow, Deny or Not set", async () => {
+    const grants = [{ selector: salesRow.selector, action: "read", effect: "allow" }, { selector: salesRow.selector, action: "delete", effect: "deny" }] as AgentDetail["grants"];
+    const a = await one(approveDetail(notes, { grants }));
+    const r = await a.get("/admin/agents/NOTESREF/approve", "admin");
+    expect(r.body).toMatch(/name="c__s-SCOPESALES\.read"[^>]*>[\s\S]*?<option value="allow" selected>/);
+    expect(r.body).toMatch(/name="c__s-SCOPESALES\.delete"[^>]*>[\s\S]*?<option value="deny" selected>/);
+  });
+
+  it("the three ways to approve: personal only, the preset, or the table; the preset is aria-disabled with its reason for an A3 or A4 agent", async () => {
+    const a = await one(approveDetail());
+    const r = await a.get("/admin/agents/NOTESREF/approve", "admin");
+    const t = textOf(r.body);
+    expect(t).toContain("How much may Notes Assistant do?");
+    expect(t).toContain("Personal notes only");
+    expect(t).toContain("Read, propose and propose corrections in every shared scope the person belongs to");
+    expect(t).toContain("Choose scopes and actions");
+    expect(r.body).not.toMatch(/value="preset"[^>]*aria-disabled/);
+    await a.close();
+    const b = await one(approveDetail(agent("D1", { displayName: "Desk Helper", level: "A3", levelReason: "loopback_only" }), { presetAllowed: false }));
+    const rb = await b.get("/admin/agents/D1/approve", "admin");
+    expect(rb.body).toMatch(/value="preset"[^>]*aria-disabled="true"/);
+    expect(textOf(rb.body)).toContain("Not available for this agent, because its identity is not checked well enough. Choose specific scopes below.");
+    expect(textOf(rb.body)).toContain("Warning: this agent returns only to the person's own computer");
+  });
+
+  it("after a reset the earlier grants are unticked 'Give again' choices inside the approve form", async () => {
+    const earlier = [{ selector: salesRow.selector, action: "read", effect: "allow" }, { selector: salesRow.selector, action: "propose", effect: "allow" }] as AgentDetail["earlierGrants"];
+    const approve = vi.fn(async () => done("agent_approved"));
+    const a = await one(approveDetail(agent("TW", { displayName: "Team Writer", reset: true }), { earlierGrants: earlier }), { approve });
+    const r = await a.get("/admin/agents/TW/approve", "admin");
+    expect(textOf(r.body)).toContain("Give again: Read in Sales");
+    expect(textOf(r.body)).toContain("Give again: Propose for sharing in Sales");
+    expect(r.body).not.toMatch(/name="ga__0"[^>]*checked/);
+    const p = await a.post("/admin/agents/TW/approve", { token: "tok-ap", access: "personal", ga__1: "1" }, "admin");
+    expect(approve).toHaveBeenCalledWith(ACTOR, "tok-ap", "TW", { cells: [], preset: false, giveAgain: [earlier[1]] });
+    expect(p.headers["location"]).toBe("/admin/agents/TW?done=agent_approved");
+  });
+
+  it("the posted choice decides what is sent: personal sends no cells, the preset sends the flag, the table sends only the cells that apply", async () => {
+    const approve = vi.fn(async () => done("agent_approved"));
+    const a = await one(approveDetail(), { approve });
+    await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "preset", "c__private.read": "allow" }, "admin");
+    expect(approve).toHaveBeenLastCalledWith(ACTOR, "t", "NOTESREF", { cells: [], preset: true, giveAgain: [] });
+    await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "choose", "c__s-SCOPESALES.read": "allow", "c__s-SCOPESALES.delete": "deny", "c__s-SCOPESALES.write_private": "allow", "c__s-OTHER.read": "allow", "c__private.propose": "allow", "c__private.read": "weird" }, "admin");
+    const sent = (approve.mock.calls.at(-1) as unknown as [unknown, unknown, unknown, { cells: unknown[] }])[3].cells;
+    expect(sent).toEqual([
+      { selector: salesRow.selector, action: "read", effect: "allow" },
+      { selector: salesRow.selector, action: "delete", effect: "deny" },
+    ]);
+  });
+
+  it("the preset refused for an A3 or A4 agent is its page, and a blocked agent cannot be widened", async () => {
+    const a = await one(approveDetail(), { approve: vi.fn(async () => ({ kind: "refused", reason: "preset_not_allowed" }) as AdminResult<never>) });
+    const r = await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "preset" }, "admin");
+    expect(textOf(r.body)).toContain("This agent's identity is not checked well enough for that option. Choose specific scopes instead. Nothing was changed.");
+    await a.close();
+    const b = await one(approveDetail(), { saveGrants: vi.fn(async () => ({ kind: "refused", reason: "blocked_widening" }) as AdminResult<never>) });
+    const rb = await b.post("/admin/agents/NOTESREF/access", { token: "t" }, "admin");
+    expect(textOf(rb.body)).toContain("Notes Assistant is blocked. Unblock it before you give it more access. Nothing was changed.");
+  });
+
+  it("the A3 and A4 widening warning page carries every posted choice and the new token, and says the agent's reason", async () => {
+    const desk = agent("D1", { displayName: "Desk Helper", level: "A3", levelReason: "loopback_only", redirectHosts: ["127.0.0.1"] });
+    const save = vi.fn(async () => ({ kind: "confirm", warning: "a3_a4_widening", token: "tok-new" as FormToken }) as AdminResult<never>);
+    const a = await one(approveDetail(desk), { saveGrants: save });
+    const r = await a.post("/admin/agents/D1/access", { token: "tok-gr", "c__org.read": "allow", "c__s-SCOPESALES.delete": "deny" }, "admin");
+    const t = textOf(r.body);
+    expect(t).toContain("Give Desk Helper access to every shared scope?");
+    expect(t).toContain("Warning: this agent returns only to the person's own computer (127.0.0.1).");
+    expect(t).toContain("Anything it reads there, any other program that claims to be it can read too.");
+    expect(t).toContain("Save access");
+    expect(t).toContain("Go back and change it");
+    expect(hiddenOf(r.body, "/admin/agents/D1/access", "token")).toBe("tok-new");
+    expect(hiddenOf(r.body, "/admin/agents/D1/access", "c__org.read")).toBe("allow");
+    expect(hiddenOf(r.body, "/admin/agents/D1/access", "c__s-SCOPESALES.delete")).toBe("deny");
+  });
+
+  it("change access for an approved agent is the same table with Save access and the note on what saves at once", async () => {
+    const a = await one(approveDetail(agent("A1", { displayName: "Mail Sorter", status: "approved" })));
+    const r = await a.get("/admin/agents/A1/access", "admin");
+    expect(textOf(r.body)).toContain("Change the access of Mail Sorter");
+    expect(textOf(r.body)).toContain("Removing access and adding a Deny save straight away. Giving more access asks you to confirm it is you.");
+    expect(r.body).toContain(">Save access<");
+    expect(r.body).not.toContain("How much may");
+  });
+
+  it("an action the server does not offer is said, and a post with no token is forbidden", async () => {
+    const a = await one(detail(notes, { forms: {} }));
+    const r = await a.get("/admin/agents/NOTESREF/approve", "admin");
+    expect(r.status).toBe(409);
+    expect(textOf(r.body)).toContain("This action is not offered for this agent. Nothing was changed.");
+    expect((await a.post("/admin/agents/NOTESREF/approve", { access: "personal" }, "admin")).status).toBe(403);
+  });
+
+  it("a form that is not fresh goes to step-up with the draft key as its own parameter", async () => {
+    const a = await one(approveDetail(), { saveGrants: vi.fn(async () => ({ kind: "stepup", draftKey: "dk" }) as AdminResult<never>) });
+    const r = await a.post("/admin/agents/NOTESREF/access", { token: "t" }, "admin");
+    expect(r.headers["location"]).toBe(`/stepup?return_to=${encodeURIComponent("/admin/agents/NOTESREF/access")}&draft=dk`);
+  });
+});
+
+describe("block and unblock (wireframe 15)", () => {
+  it("block names the consequence, says people are not signed out of Witan, and acts with no step-up page of its own", async () => {
+    const block = vi.fn(async () => done("agent_blocked"));
+    const a = await one(detail(notes, { forms: { "agent.block": tok("b") } }), { block });
+    const g = await a.get("/admin/agents/NOTESREF/block", "admin");
+    const t = textOf(g.body);
+    expect(t).toContain("Block Notes Assistant?");
+    expect(t).toContain("every session through it ends, and it can no longer read or write anything.");
+    expect(t).toContain("Proposals it already made stay, but stewards cannot publish them while it is blocked. You can unblock it later.");
+    expect(g.body).toContain('<button type="submit" class="danger">Block agent</button>');
+    const p = await a.post("/admin/agents/NOTESREF/block", { token: "tok-b" }, "admin");
+    expect(block).toHaveBeenCalledWith(ACTOR, "tok-b", "NOTESREF");
+    expect(p.headers["location"]).toBe("/admin/agents/NOTESREF?done=agent_blocked");
+    const shown = await a.get("/admin/agents/NOTESREF?done=agent_blocked", "admin");
+    expect(textOf(shown.body)).toContain("Agent blocked. Its sessions have ended.");
+  });
+
+  it("unblock says where the agent goes back to: Approved with its access, or New", async () => {
+    const grants = [{ selector: salesRow.selector, action: "read", effect: "allow" }] as AgentDetail["grants"];
+    const unblock = vi.fn(async () => done("agent_unblocked"));
+    const blocked = agent("OLD", { displayName: "Old Sync", status: "blocked" });
+    const a = await one(detail(blocked, { returnsTo: "approved", grants, forms: { "agent.unblock": tok("u") } }), { unblock });
+    const t = textOf((await a.get("/admin/agents/OLD/unblock", "admin")).body);
+    expect(t).toContain("Unblock Old Sync?");
+    expect(t).toContain("Old Sync goes back to Approved with the access it had before it was blocked.");
+    expect(t).toContain("Allowed: Read in Sales.");
+    expect((await a.post("/admin/agents/OLD/unblock", { token: "tok-u" }, "admin")).headers["location"]).toBe("/admin/agents/OLD?done=agent_unblocked");
+    await a.close();
+    const b = await one(detail(blocked, { returnsTo: "new", forms: { "agent.unblock": tok("u") } }));
+    expect(textOf((await b.get("/admin/agents/OLD/unblock", "admin")).body)).toContain("Old Sync goes back to New. It can use only each person's private notes until you approve it.");
+  });
+
+  it("a member never reaches an agent page", async () => {
+    const a = await one(null);
+    for (const p of ["/admin/agents", "/admin/agents/X", "/admin/agents/X/approve", "/admin/agents/X/block"]) expect((await a.get(p, "member")).status).toBe(403);
+  });
+});
