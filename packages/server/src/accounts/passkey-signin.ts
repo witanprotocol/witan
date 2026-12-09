@@ -37,12 +37,15 @@ export class PasskeySignins {
    * claimed owner (a verify of it is under way or broke off; Kai I1) is replaced through `create`, never refused.
    */
   async reuse(tx: Tx, token: string, source: string, returnTo: string): Promise<PasskeyBegin | null> {
-    const live = await tx.query<{ id: string }>(
-      "update passkey_signins set return_to = $3 where token_hash = $1 and used_at is null and claimed_at is null and expires_at > $2 and source = $4 returning id",
-      [hash(token), this.clock.now(), returnTo, source],
+    const live = await tx.query<{ id: string; expires_at: Date }>(
+      "select id, expires_at from passkey_signins where token_hash = $1 and used_at is null and claimed_at is null and expires_at > $2 and source = $3 for update",
+      [hash(token), this.clock.now(), source],
     );
     const row = live.rows[0];
-    return row ? { ok: true, id: row.id, token } : null;
+    // The clock is read again once the row is held: an owner that expired while this request waited for its lock is replaced, not reused (Sol nit).
+    if (!row || row.expires_at.getTime() <= this.clock.now().getTime()) return null;
+    await tx.query("update passkey_signins set return_to = $2 where id = $1", [row.id, returnTo]);
+    return { ok: true, id: row.id, token };
   }
 
   /**

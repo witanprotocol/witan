@@ -119,6 +119,22 @@ describe("passkey sign-in: the owner of the challenge (slice 2d Task 5)", () => 
     const later = await begin(source, expiring.token);
     expect(later.ok && later.id !== expiring.id).toBe(true);
     expect(await signins.find(expiring.token)).toBeNull();
+    // Sol nit: one that expires while its options request waits for the owner's row lock is replaced too, the clock read again under the lock.
+    const queuedSource = uniq("src");
+    const queued = await owned(queuedSource);
+    const holder = await w.k.db.pool.connect();
+    try {
+      await holder.query("begin");
+      await holder.query("select 1 from passkey_signins where id = $1 for update", [queued.id]);
+      const waiting = begin(queuedSource, queued.token);
+      for (let i = 0; i < 500 && Number((await w.k.db.pool.query<{ n: string }>("select count(*) as n from pg_locks where not granted")).rows[0]?.n) === 0; i++) await new Promise((r) => setTimeout(r, 10));
+      w.clock.advance(5 * 60 + 1);
+      await holder.query("commit");
+      const replaced = await waiting;
+      expect(replaced.ok && replaced.id !== queued.id && replaced.token !== queued.token).toBe(true);
+    } finally {
+      holder.release();
+    }
   });
 
   it("the sixth live owner of one source is refused and creates no row; 20 parallel requests leave at most five (Kai I5)", async () => {
