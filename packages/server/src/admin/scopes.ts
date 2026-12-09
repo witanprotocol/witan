@@ -101,7 +101,10 @@ export async function scopeDetail(d: ScopeServiceDeps, actor: AdminActor, id: Sc
   const detail: ScopeDetail = { ...summary, description, forms: {}, unmapForms: {}, stewardRemoveForms: {} };
   if (row.kind !== "group") return detail;
   const bound = { scopes: row.generation };
-  for (const kind of ["scope.rename", "scope.describe", "scope.map", "steward.add"] as const) detail.forms[kind] = await issueForm(d.pool, actor.pageSessionId, kind, id, bound);
+  for (const kind of ["scope.rename", "scope.describe", "steward.add"] as const) detail.forms[kind] = await issueForm(d.pool, actor.pageSessionId, kind, id, bound);
+  // The map form also binds the generation of every group it may show, so a group whose members changed since is refused (Rex; REQ-SEC-049).
+  const { rows: groupGens } = await d.pool.query<{ id: string; generation: string }>("select id::text as id, generation from groups");
+  detail.forms["scope.map"] = await issueForm(d.pool, actor.pageSessionId, "scope.map", id, { ...bound, ...Object.fromEntries(groupGens.map((g) => [groupKey(g.id), Number(g.generation)])) });
   for (const g of summary.groups) detail.unmapForms[g.id] = await issueForm(d.pool, actor.pageSessionId, "scope.unmap", pairRef(id, g.id), {});
   for (const s of summary.stewards) detail.stewardRemoveForms[s.account.handle] = await issueForm(d.pool, actor.pageSessionId, "steward.remove", pairRef(id, s.account.handle), {});
   return detail;
@@ -174,11 +177,18 @@ export async function describeScope(d: ScopeServiceDeps, actor: AdminActor, toke
   });
 }
 
-/** Maps a group to a group scope: every member of the group can read the scope from the commit (REQ-PRIN-007). */
+/** The bound key of a group's generation in the map form. */
+const groupKey = (id: string): string => `group:${id}`;
+
+/**
+ * Maps a group to a group scope: every member of the group can read the scope from the commit (REQ-PRIN-007). The group must be one the form showed, at
+ * the generation it showed (its name and members), read under its row lock.
+ */
 export async function mapGroup(d: ScopeServiceDeps, actor: AdminActor, token: FormToken, id: ScopeId, group: GroupId): Promise<AdminResult> {
   return act(d, actor, token, "scope.map", id, { org: "share" }, async (tx, bound) => {
-    const { rows } = await tx.client.query("select 1 from groups where id::text = $1 for share", [group]);
-    if (rows.length === 0) return stale();
+    const { rows } = await tx.client.query<{ generation: string }>("select generation from groups where id::text = $1 for share", [group]);
+    const shown = bound[groupKey(group)];
+    if (rows.length === 0 || shown === undefined || shown !== Number(rows[0]?.generation)) return stale();
     await boundScope(tx, id, bound);
     const r = await tx.client.query("insert into scope_groups (scope_id, group_id) values ($1, $2) on conflict do nothing", [id, group]);
     if ((r.rowCount ?? 0) === 0) return stale();

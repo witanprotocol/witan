@@ -153,6 +153,21 @@ describe("the scopes section", () => {
     expect(await generation(id)).toBeGreaterThan(g1);
   });
 
+  // Rex (REQ-SEC-049): the map form is bound to the membership of the groups it showed; a group whose members changed since, or that it did not show,
+  // is refused as stale and nothing is mapped.
+  it("a map form from before a member joined the chosen group, or that did not show the group, is stale and maps nothing", async () => {
+    const id = await scope();
+    const g = await group();
+    const token = await form(id, "scope.map");
+    await join(g, await w.mkUser(uniq("late")));
+    expect(await mapGroup(d, a, token, id, g)).toMatchObject({ kind: "stale" });
+    const unseen = await form(id, "scope.map");
+    const newer = await group();
+    expect(await mapGroup(d, a, unseen, id, newer)).toMatchObject({ kind: "stale" });
+    expect((await scopeDetail(d, a, id))?.groups).toEqual([]);
+    expect(await mapGroup(d, a, await form(id, "scope.map"), id, g)).toEqual({ kind: "done", line: "group_mapped" });
+  });
+
   it("a scope with no effective steward shows its pending count, without the versions that wait on a declassification", async () => {
     const id = await scope();
     const writer = await w.mkUser(uniq("writer"));
