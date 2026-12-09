@@ -3,6 +3,7 @@
 import { sweepOrphanEntries } from "./directory/entry-sweep.js";
 import { configureBlocklist } from "./accounts/blocklist.js";
 import { sweepChallenges } from "./accounts/webauthn.js";
+import { sweepForms } from "./admin/forms.js";
 import { failureClass } from "./authz/context.js";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
@@ -300,6 +301,8 @@ export async function createServer(
     // A cap (password or factor) whose disable never committed is tried again (Task 3R, S2): the hourly tick of the account guard.
     void guard.retryStaleCaps({ accounts, sessions }).catch((e: unknown) => extra.log?.(`cap retry failed: ${failureClass(e)}`));
     void sweepChallenges(pool, clock).catch((e: unknown) => extra.log?.(`challenge sweep failed: ${failureClass(e)}`));
+    // Admin forms older than a day and the forms of revoked page sessions (REQ-SEC-049, plan Task 2).
+    void sweepForms(pool, clock.now()).catch((e: unknown) => extra.log?.(`admin form sweep failed: ${failureClass(e)}`));
     // Lookup entries that map to no account (a creation that stopped half way) leave after their grace, so the name can be used again (REQ-CRYPT-111 item 2).
     void sweepOrphanEntries({ pool, ring, keys, writesPaused: async () => (await writesPausedUntil(pool, clock)) !== null, ...(extra.log ? { log: extra.log } : {}) });
   }, SWEEP_INTERVAL_MS);

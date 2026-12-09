@@ -453,26 +453,27 @@ export class AccountRecordStore {
     return withAuditRetries(() => this.changeOnce(handle, mutate, audited));
   }
 
-  private async changeOnce<T>(handle: PersonHandle, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T, audited?: ChangeAudit<T>): Promise<ChangeOutcome<T>> {
-    if (!this.d.keys.serving()) return { kind: "unavailable" };
-    // Read before the transaction takes any snapshot of its own; `AuditUnavailable` here means the change failed with no effect.
-    const floorRead = audited ? await audited.audit.beginFloor() : undefined;
-    const tx = await this.d.pool.connect();
-    let done = false;
-    let head: AppendedHead | undefined;
-    // The generation the locked open authenticated above its floor, until a commit raises the floor past it. Whatever the exit (a commit that writes no new
-    // generation, a rollback by `mutate`, a throw), the floor catches up to it after the transaction ends and before the caller answers (REQ-CRYPT-128
-    // item 6; BP-43).
-    let catchUp: number | undefined;
+  /**
+   * The locked read, change and seal of one person record on the caller's transaction (REQ-CRYPT-111 item 1, REQ-CRYPT-128 item 1): the `persons` row and
+   * the record row `for update`, open, `mutate`, seal at generation n + 1. The caller commits or rolls back. Floors go to `collector`, never to the
+   * keyring under the row locks: the opened generation n, when above its floor, to `catchUps` (raised on every exit, REQ-CRYPT-128 item 6); the sealed
+   * n + 1 to `sealed` (raised only after a commit, item 5). A record that fails to open is alerted and answered `unreadable`; an outage `unavailable`;
+   * in both cases nothing was written, and the caller ends its transaction. A throw of `mutate` passes through.
+   */
+  async changeWithin<T>(
+    tx: PoolClient,
+    handle: PersonHandle,
+    mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T,
+    collector: FloorCollector,
+    opts: { savepoint?: string } = {},
+  ): Promise<{ kind: "ok"; record: PersonRecord; value: T } | { kind: "unavailable" } | { kind: "unreadable" }> {
     try {
-      await tx.query("begin");
+      if (!this.d.keys.serving()) return { kind: "unavailable" };
       // Lock order: persons, then account_records.
       const person = await tx.query("select 1 from persons where person_handle = $1 for update", [handle]);
       if (person.rows.length === 0) throw new Error("no such person");
       const row = await this.lockedRow(tx, handle, "update");
       if (!row) {
-        await tx.query("rollback");
-        done = true;
         await this.alert(handle, "missing_record");
         return { kind: "unreadable" };
       }
@@ -481,13 +482,11 @@ export class AccountRecordStore {
       const kf = current && current.key.version === row.person_key_version ? current : await this.keyAndFloor(handle, row.person_key_version);
       const res = this.openRow(handle, row, kf, parseRecord);
       if (!("record" in res)) {
-        await tx.query("rollback");
-        done = true;
         await this.alert(handle, res.reason);
         return { kind: "unreadable" };
       }
       const record = res.record;
-      if (kf && record.generation > kf.floor) catchUp = record.generation;
+      if (kf && record.generation > kf.floor) collector.catchUp(handle, record.generation);
       let sealKey;
       try {
         // `current` is non-null: `kf` was read for the same person and found a key.
@@ -495,8 +494,6 @@ export class AccountRecordStore {
       } catch (e) {
         // A person key wrap that does not open is tampering in the keyring: the same alert and answer as the read path, not a server error.
         if (e instanceof CryptoError) {
-          await tx.query("rollback");
-          done = true;
           await this.alert(handle, e.reason);
           return { kind: "unreadable" };
         }
@@ -505,7 +502,7 @@ export class AccountRecordStore {
       const sealVersion = (current as NonNullable<KeyAndFloor>).key.version;
       // A pending secret that has expired is dropped by the next change (Cass PN4).
       if (record.pendingTotp && Date.parse(record.pendingTotp.expiresAt) <= this.d.clock.now().getTime()) record.pendingTotp = null;
-      if (audited?.deferOnRefusal) await tx.query("savepoint change_record");
+      if (opts.savepoint) await tx.query(`savepoint ${opts.savepoint}`);
       const value = await mutate(record, tx);
       const next = Number(row.generation) + 1;
       record.generation = next;
@@ -519,6 +516,44 @@ export class AccountRecordStore {
         plain.fill(0);
       }
       await tx.query("update account_records set person_key_version = $2, generation = $3, sealed = $4, updated_at = now() where person_handle = $1", [handle, sealVersion, next, sealed]);
+      collector.sealed.set(handle, next);
+      return { kind: "ok", record, value };
+    } catch (e) {
+      if (e instanceof Away) return { kind: "unavailable" };
+      throw e;
+    }
+  }
+
+  /** Raises every catch-up floor of a collector (REQ-CRYPT-128 item 6), on any exit, after the transaction ended. Never throws. */
+  async raiseCatchUps(collector: FloorCollector): Promise<void> {
+    for (const [handle, generation] of collector.catchUps) await this.raiseFloorAfterCommit(handle, generation);
+    collector.catchUps.clear();
+  }
+
+  /** Raises the floor of every newly sealed generation (REQ-CRYPT-128 item 5). Only after a commit; never on a rollback or an unknown outcome. */
+  async raiseSealed(collector: FloorCollector): Promise<void> {
+    for (const [handle, generation] of collector.sealed) {
+      await this.raiseFloorAfterCommit(handle, generation, "after_commit_before_floor");
+      // The committed n + 1 is above the opened n: no catch-up is left to do for this record.
+      collector.catchUps.delete(handle);
+    }
+  }
+
+  private async changeOnce<T>(handle: PersonHandle, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T, audited?: ChangeAudit<T>): Promise<ChangeOutcome<T>> {
+    if (!this.d.keys.serving()) return { kind: "unavailable" };
+    // Read before the transaction takes any snapshot of its own; `AuditUnavailable` here means the change failed with no effect.
+    const floorRead = audited ? await audited.audit.beginFloor() : undefined;
+    const tx = await this.d.pool.connect();
+    let done = false;
+    let head: AppendedHead | undefined;
+    // Whatever the exit (a commit, a rollback by `mutate`, a throw), the opened generation's floor catches up after the transaction ends and before the
+    // caller answers (REQ-CRYPT-128 item 6; BP-43); the sealed generation is raised only after the commit.
+    const collector = new FloorCollector();
+    try {
+      await tx.query("begin");
+      const changed = await this.changeWithin(tx, handle, mutate, collector, audited?.deferOnRefusal ? { savepoint: "change_record" } : {});
+      if (changed.kind !== "ok") return changed;
+      const { record, value } = changed;
       // The last statement of the change on the client: nothing but the commit may follow (the interface refuses it).
       // An action that has nothing to record (a pending secret is not a binding) commits without an audit record.
       const entries = audited && floorRead ? ([] as AuditEntry[]).concat(audited.entries(value, record)) : [];
@@ -529,6 +564,7 @@ export class AccountRecordStore {
           const instead = audited.deferOnRefusal?.(value);
           if (!instead) throw e;
           await tx.query("rollback to savepoint change_record");
+          collector.sealed.clear();
           await instead(tx);
           await tx.query("commit");
           done = true;
@@ -538,8 +574,7 @@ export class AccountRecordStore {
       await tx.query("commit");
       done = true;
       // The locks are released by the commit; the floor raise is its own short keyring statement after it, never inside the transaction.
-      catchUp = undefined;
-      await this.raiseFloorAfterCommit(handle, next, "after_commit_before_floor");
+      await this.raiseSealed(collector);
       if (head && audited) await audited.audit.afterCommit(head);
       return { kind: "ok", record, value };
     } catch (e) {
@@ -547,7 +582,22 @@ export class AccountRecordStore {
       throw e;
     } finally {
       await rollbackAndRelease(tx, done);
-      if (catchUp !== undefined) await this.raiseFloorAfterCommit(handle, catchUp);
+      await this.raiseCatchUps(collector);
     }
+  }
+}
+
+/**
+ * The floors of the records one transaction opened or sealed, and the steps only its commit may run (Cass R2-I1). `catchUps`: generations opened and
+ * authenticated above their floor, raised on every exit. `sealed`: the new generations n + 1, raised only after a successful commit. `afterCommit`: steps
+ * that must not run under the transaction's row locks or on a rollback (a keyring statement, a lookup entry removal); they run after the sealed raises.
+ */
+export class FloorCollector {
+  readonly catchUps = new Map<PersonHandle, number>();
+  readonly sealed = new Map<PersonHandle, number>();
+  readonly afterCommit: Array<() => Promise<void>> = [];
+
+  catchUp(handle: PersonHandle, generation: number): void {
+    this.catchUps.set(handle, Math.max(this.catchUps.get(handle) ?? 0, generation));
   }
 }

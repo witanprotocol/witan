@@ -26,7 +26,8 @@ const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 // and these tests trace the statements of the paths of Tasks 1, 6 and 7 and fail if one takes a lock out of it. Tasks 11 to 15 add theirs when built.
 describe("the lock order", () => {
   it("is the order Cass wrote: persons, record, guard, versions, attempts, sessions, source, challenges, passkey state, notices, audit head", () => {
-    expect(LOCK_ORDER.filter((t) => !["proposals", "declassifications"].includes(t))).toEqual([
+    const slice3 = ["org", "admin_forms", "groups", "users", "group_members", "scopes", "scope_groups", "scope_stewards", "agents", "agent_grants", "agent_grants_before_reset", "oauth_sessions", "oauth_refresh_tokens"];
+    expect(LOCK_ORDER.filter((t) => !["proposals", "declassifications", ...slice3].includes(t))).toEqual([
       "persons",
       "account_records",
       "account_guard",
@@ -41,6 +42,14 @@ describe("the lock order", () => {
     ]);
     expect(lockRank("persons")).toBeLessThan(lockRank("account_records"));
     expect(lockRank("no_such_table")).toBe(-1);
+  });
+
+  // Slice 3 plan, "Lock order" items 4 to 6: the org row, the form row, then the 2c rows, then the directory and authorisation rows, before versions.
+  it("places the slice 3 rows: org, admin form, persons ... guard, groups, users, members, scopes, mappings, stewards, agents, grants, then versions", () => {
+    const order = ["org", "admin_forms", "persons", "account_records", "account_guard", "groups", "users", "group_members", "scopes", "scope_groups", "scope_stewards", "agents", "agent_grants", "agent_grants_before_reset", "item_versions"];
+    expect(LOCK_ORDER.filter((t) => order.includes(t))).toEqual(order);
+    expect(lockRank("page_sessions")).toBeLessThan(lockRank("oauth_sessions"));
+    expect(lockRank("oauth_refresh_tokens")).toBeLessThan(lockRank("notices"));
   });
 
   it("the tracer reads locks and writes, not plain reads or plain inserts", () => {
