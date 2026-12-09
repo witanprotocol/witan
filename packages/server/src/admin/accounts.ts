@@ -103,7 +103,7 @@ const hasWorkingFactor = (record: PersonRecord, g: GuardFacts | undefined): bool
 
 async function summaries(d: AccountServiceDeps, listings: readonly AccountListing[]): Promise<AccountSummary[]> {
   const guard = await readGuardFacts(d.pool, listings.map((l) => l.handle));
-  const scopes = await scopeRefs(d.keys, d.pool, [...new Set(listings.flatMap((l) => l.stewardOf))]);
+  const scopes = await scopeRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock }, [...new Set(listings.flatMap((l) => l.stewardOf))]);
   const now = d.clock.now();
   return listings.map((l): AccountSummary => {
     const stewardOf = l.stewardOf.flatMap((id) => scopes.get(id as ScopeId) ?? []);
@@ -210,7 +210,7 @@ export async function accountDetail(d: AccountServiceDeps, actor: AdminActor, ha
   if (!account) return null;
   const u = await userRow(d.pool, handle);
   const { rows: memberOf } = await d.pool.query<{ id: string }>("select gm.group_id as id from group_members gm join persons p on p.id = gm.person_id where p.person_handle = $1", [handle]);
-  const refs = await groupRefs(d.keys, d.pool);
+  const refs = await groupRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock });
   const groups = memberOf.flatMap((g) => refs.get(g.id as never) ?? []);
   const own = handle === actor.handle;
   const now = d.clock.now();

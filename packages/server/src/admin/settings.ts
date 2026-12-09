@@ -10,6 +10,7 @@ import { ObservationWindowRefused, setWindowWithin, windowState } from "../audit
 import { SESSION_LIFETIME_MS } from "../auth/sessions.js";
 import type { Config } from "../config.js";
 import { openScopeNames, sealScopeName } from "../items/sealing.js";
+import { scopeNameFailed } from "./refs.js";
 import { act, stale } from "./act.js";
 import type { AdminActor, AdminResult, FormToken, SettingsView } from "./api.js";
 import { AdminAbort } from "./commit.js";
@@ -40,7 +41,7 @@ async function orgScope(db: Db, orgId: string, lock = false): Promise<{ id: stri
 export async function settingsView(d: SettingsServiceDeps, actor: AdminActor): Promise<SettingsView> {
   const w = await windowState(d.pool);
   const org = await orgScope(d.pool, d.keys.currentOrgId);
-  const orgName = org && d.keys.serving() ? ((await openScopeNames(d.keys, d.pool, [org.id])).get(org.id) ?? null) : null;
+  const orgName = org && d.keys.serving() ? ((await openScopeNames(d.keys, d.pool, [org.id], scopeNameFailed({ pool: d.pool, clock: d.clock }))).get(org.id) ?? null) : null;
   return {
     window: { hours: w.seconds / 3600, ...(w.pending ? { pending: { hours: w.pending.seconds / 3600, at: w.pending.at.toISOString() } } : {}) },
     orgName,
@@ -91,7 +92,7 @@ export async function setOrgName(d: SettingsServiceDeps, actor: AdminActor, toke
   return act(d, actor, token, "setting.org_name", ORG_NAME_REF, { org: "share", names: true, draft: { name: input.name } }, async (tx, bound) => {
     const org = await orgScope(tx.client, d.keys.currentOrgId, true);
     if (!org || org.generation !== bound["scopes"]) return stale();
-    if (await scopeNameTaken(d.keys, tx.client, name.name, org.id)) throw new AdminAbort({ kind: "invalid", fields: { name: "scope_name_taken" }, input: { name: input.name } });
+    if (await scopeNameTaken(d.keys, tx.client, { pool: d.pool, clock: d.clock }, name.name, org.id)) throw new AdminAbort({ kind: "invalid", fields: { name: "scope_name_taken" }, input: { name: input.name } });
     await tx.client.query("update scopes set sealed_name = $2 where id = $1", [org.id, sealScopeName(d.keys, org.id, name.name)]);
     await tx.append(adminActions.settingOrgName({ actor: who(actor) }));
     return { kind: "done", line: "org_renamed" };

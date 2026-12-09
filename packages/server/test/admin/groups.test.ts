@@ -8,7 +8,10 @@ import { keyForm } from "../../src/accounts/name.js";
 import type { AccountServiceDeps } from "../../src/admin/accounts.js";
 import type { AdminActor, FormToken, GroupId } from "../../src/admin/api.js";
 import { issueForm } from "../../src/admin/forms.js";
-import { addMembers, createGroup, deleteGroup, groupDetail, listGroups, memberRef, NEW_GROUP_REF, removeMember } from "../../src/admin/groups.js";
+import { unseenAlerts } from "../../src/admin/alerts.js";
+import { addMembers, createGroup, deleteGroup, groupDetail, listGroups, memberRef, NEW_GROUP_REF, removeMember, renameGroup } from "../../src/admin/groups.js";
+import { alertsFor, type ShellServiceDeps } from "../../src/admin/overview.js";
+import { settleAlerts } from "../../src/alerts/raise.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
@@ -67,6 +70,25 @@ describe("the groups section", () => {
     expect(results.map((r) => r.kind).sort()).toEqual(["done", "invalid"]);
     expect(results.find((r) => r.kind === "invalid")).toMatchObject({ fields: { name: "group_name_taken" } });
     expect((await listGroups(d, a)).groups.filter((g) => g.name !== null && keyForm(g.name) === keyForm(base))).toHaveLength(1);
+  });
+
+  // Cass on Quinn Q10 (REQ-CRYPT-130 items 1, 4, 7): a group name that fails to open on any admin page is stored as an alert at once, so renaming the
+  // group from its page clears the condition but never the record: the alert stays listed, as no longer holding, and every other admin still has it unseen.
+  it("a tampered group name seen on the admin page stays a stored alert after the group is renamed (TC-CRYPT style)", async () => {
+    const a = await admin();
+    const other = await admin();
+    const donor = await make(a, uniq("Donor"));
+    const g = await make(a, uniq("Victim"));
+    const sealed = (await pool().query<{ s: Buffer }>("select sealed_name as s from groups where id = $1", [donor])).rows[0]?.s;
+    await pool().query("update groups set sealed_name = $2 where id = $1", [g, sealed]);
+    const unseen = await unseenAlerts(w.k.db.app, other.handle);
+    expect((await groupDetail(d, a, g))?.group.name).toBeNull();
+    expect(await renameGroup(d, a, await detailForm(a, g, "group.rename"), g, { name: uniq("Renamed") })).toMatchObject({ kind: "done" });
+    await settleAlerts(w.k.db.app);
+    expect((await pool().query("select 1 from integrity_alerts where kind = 'group_name' and subject = $1", [g])).rows).toHaveLength(1);
+    const listed = (await alertsFor(d as ShellServiceDeps, other)).filter((v) => v.kind === "group_name" && v.subject?.type === "group" && v.subject.group.id === g);
+    expect(listed.map((v) => ({ live: v.live, seen: v.seen }))).toEqual([{ live: "cleared", seen: false }]);
+    expect(await unseenAlerts(w.k.db.app, other.handle)).toBeGreaterThan(unseen);
   });
 
   it("a damaged group name does not block a new group with its old name; both are listed, the damaged one as unknown with its short reference", async () => {

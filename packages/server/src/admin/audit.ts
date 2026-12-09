@@ -55,8 +55,8 @@ async function render(d: AuditServiceDeps, entries: readonly ViewEntry[]): Promi
       scopeIds.add(r.scope_id);
     }
   }
-  const scopes = await scopeRefs(d.keys, d.pool, [...scopeIds]);
-  const groups: Map<GroupId, GroupRef> = entries.some((e) => e.refs.some((r) => r.type === "group")) ? await groupRefs(d.keys, d.pool) : new Map();
+  const scopes = await scopeRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock }, [...scopeIds]);
+  const groups: Map<GroupId, GroupRef> = entries.some((e) => e.refs.some((r) => r.type === "group")) ? await groupRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock }) : new Map();
   const account = (h: string): AccountRef => people.get(h) ?? { handle: h as PersonHandle, unreadable: true };
   // An agent is named as the agent pages name it: the name it gives now, and its client ID (Uma M1).
   const agentNames = new Map<string, string>();

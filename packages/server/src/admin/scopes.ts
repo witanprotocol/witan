@@ -44,8 +44,8 @@ const accountRef = (l: AccountListing | undefined, handle: string): AccountRef =
   !l || l.unreadable ? { handle: handle as PersonHandle, unreadable: true } : { handle: handle as PersonHandle, name: l.name };
 
 export async function scopeSummaries(d: ScopeServiceDeps, ids: readonly string[]): Promise<ScopeSummary[]> {
-  const refs = await scopeRefs(d.keys, d.pool, ids);
-  const groups = await groupRefs(d.keys, d.pool);
+  const refs = await scopeRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock }, ids);
+  const groups = await groupRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock });
   const { rows: maps } = await d.pool.query<{ scope_id: string; group_id: string }>("select scope_id, group_id from scope_groups where scope_id = any($1::text[])", [[...ids]]);
   const listing = new Map((await listAccounts({ pool: d.pool, accounts: d.accounts })).map((l) => [l.handle as string, l]));
   const facts = await stewardFacts(d.pool, ids);
@@ -106,7 +106,7 @@ export async function scopeDetail(d: ScopeServiceDeps, actor: AdminActor, id: Sc
   for (const kind of ["scope.rename", "scope.describe", "steward.add"] as const) detail.forms[kind] = await issueForm(d.pool, actor.pageSessionId, kind, id, bound);
   // The map form offers the groups that do not read the scope yet and binds the generation of each, all from one snapshot, so the form shows what it
   // is bound to and a group whose name or members changed since is refused (Rex; REQ-SEC-049).
-  const snap = await snapshotOf(d, (c) => groupSnapshot(d.keys, c));
+  const snap = await snapshotOf(d, (c) => groupSnapshot(d.keys, c, { pool: d.pool, clock: d.clock }));
   const mapped = new Set<string>(summary.groups.map((g) => g.id));
   detail.mapChoices = [...snap.refs.values()]
     .filter((g) => !mapped.has(g.id))
@@ -149,7 +149,7 @@ export async function createScope(d: ScopeServiceDeps, actor: AdminActor, token:
   }
   if (!d.keys.serving()) return { kind: "unavailable" };
   return act<{ id: ScopeId }>(d, actor, token, "scope.create", NEW_SCOPE_REF, { org: "share", names: true, draft: kept }, async (tx) => {
-    if (await scopeNameTaken(d.keys, tx.client, name.name)) throw new AdminAbort({ kind: "invalid", fields: { name: "scope_name_taken" }, input: kept });
+    if (await scopeNameTaken(d.keys, tx.client, { pool: d.pool, clock: d.clock }, name.name)) throw new AdminAbort({ kind: "invalid", fields: { name: "scope_name_taken" }, input: kept });
     const actionId = tx.newActionId();
     const entries: AuditEntry[] = [];
     let group: GroupId | undefined;
@@ -182,7 +182,7 @@ export async function renameScope(d: ScopeServiceDeps, actor: AdminActor, token:
   if (!d.keys.serving()) return { kind: "unavailable" };
   return act(d, actor, token, "scope.rename", id, { org: "share", names: true, draft: { name: input.name } }, async (tx, bound) => {
     await boundScope(tx, id, bound);
-    if (await scopeNameTaken(d.keys, tx.client, name.name, id)) throw new AdminAbort({ kind: "invalid", fields: { name: "scope_name_taken" }, input: { name: input.name } });
+    if (await scopeNameTaken(d.keys, tx.client, { pool: d.pool, clock: d.clock }, name.name, id)) throw new AdminAbort({ kind: "invalid", fields: { name: "scope_name_taken" }, input: { name: input.name } });
     await tx.client.query("update scopes set sealed_name = $2 where id = $1", [id, sealScopeName(d.keys, id, name.name)]);
     await tx.append(adminActions.scopeChange({ actor: who(actor), scope: id, change: "renamed" }));
     return { kind: "done", line: "scope_saved" };

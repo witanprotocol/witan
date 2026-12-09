@@ -37,9 +37,9 @@ async function mappings(d: GroupServiceDeps, ids?: readonly string[]): Promise<M
 }
 
 export async function listGroups(d: GroupServiceDeps, actor: AdminActor): Promise<GroupList> {
-  const refs = await groupRefs(d.keys, d.pool);
+  const refs = await groupRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock });
   const mapped = await mappings(d);
-  const scopes = await scopeRefs(d.keys, d.pool, [...new Set([...mapped.values()].flat())]);
+  const scopes = await scopeRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock }, [...new Set([...mapped.values()].flat())]);
   const groups = [...refs.values()]
     .sort((a, b) => ((a.name === null) !== (b.name === null) ? (a.name === null ? 1 : -1) : (a.name ?? a.shortRef).localeCompare(b.name ?? b.shortRef)))
     .map((g) => ({ ...g, mappedTo: (mapped.get(g.id) ?? []).flatMap((s) => scopes.get(s) ?? []) }));
@@ -55,7 +55,7 @@ export async function groupDetail(d: GroupServiceDeps, actor: AdminActor, id: Gr
   if (!isUuid(id)) return null;
   const gen = await generation(d.pool, id);
   if (gen === null) return null;
-  const group = (await groupRefs(d.keys, d.pool)).get(id);
+  const group = (await groupRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock })).get(id);
   if (!group) return null;
   const { rows } = await d.pool.query<{ h: string }>("select p.person_handle as h from group_members gm join persons p on p.id = gm.person_id where gm.group_id = $1", [id]);
   const listing = new Map((await listAccounts({ pool: d.pool, accounts: d.accounts })).map((l) => [l.handle as string, l]));
@@ -65,7 +65,7 @@ export async function groupDetail(d: GroupServiceDeps, actor: AdminActor, id: Gr
       return !l || l.unreadable ? { handle: r.h as PersonHandle, unreadable: true } : { handle: r.h as PersonHandle, name: l.name };
     })
     .sort((a, b) => (a.unreadable ? `~${a.handle}` : a.name).localeCompare(b.unreadable ? `~${b.handle}` : b.name));
-  const mappedTo = [...(await scopeRefs(d.keys, d.pool, (await mappings(d, [id])).get(id) ?? [])).values()];
+  const mappedTo = [...(await scopeRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock }, (await mappings(d, [id])).get(id) ?? [])).values()];
   const bound = { groups: gen };
   const forms: GroupDetail["forms"] = {
     "group.rename": await issueForm(d.pool, actor.pageSessionId, "group.rename", id, bound),

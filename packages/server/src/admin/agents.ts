@@ -175,7 +175,7 @@ export async function agentDetail(d: AgentServiceDeps, actor: AdminActor, ref: A
   if (!r) return null;
   const method: AgentMethod = r.auth_method;
   const groupScopes = (await d.pool.query<{ id: string }>("select id from scopes where kind = 'group' order by id")).rows.map((s) => s.id);
-  const named = await scopeRefs(d.keys, d.pool, groupScopes);
+  const named = await scopeRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock }, groupScopes);
   const earlier = await earlierGrants(d.pool, r.client_id);
   const bound = { agents: Number(r.generation) };
   const form = (kind: FormKind) => issueForm(d.pool, actor.pageSessionId, kind, ref, bound);

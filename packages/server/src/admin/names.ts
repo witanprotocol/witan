@@ -11,6 +11,7 @@ import type { KeyService } from "../crypto/key-service.js";
 import { assertScopeNameAllowed, MAX_NAME_CHARS, ReservedScopeName } from "../items/scope-names.js";
 import { openGroupNames, openScopeNames } from "../items/sealing.js";
 import type { FieldErrorKey } from "./api.js";
+import { scopeNameFailed } from "./refs.js";
 
 const REMOVED = /^[\p{Cc}\p{Default_Ignorable_Code_Point}]$/u;
 
@@ -51,21 +52,22 @@ type Db = Pick<PoolClient, "query">;
 export async function groupNameTaken(keys: KeyService, db: Db, alerts: AlertDeps, name: string, except?: string): Promise<boolean> {
   const want = keyForm(name);
   for (const [id, n] of await openGroupNames(keys, db, "all")) {
-    if (id === except) continue;
+    // The group being renamed is checked too: its alert is stored before the rename clears the condition (Cass on Quinn Q10).
     if (n === undefined) {
       raiseAlert(alerts, { kind: "group_name", subject: { type: "group", id } });
       continue;
     }
+    if (id === except) continue;
     if (keyForm(n) === want) return true;
   }
   return false;
 }
 
 /** Whether another group or org scope has the same name (a private scope's name is the fixed `Private`, refused by the scope name rule). */
-export async function scopeNameTaken(keys: KeyService, db: Db, name: string, except?: string): Promise<boolean> {
+export async function scopeNameTaken(keys: KeyService, db: Db, alerts: AlertDeps, name: string, except?: string): Promise<boolean> {
   const want = keyForm(name);
   const { rows } = await db.query<{ id: string }>("select id from scopes where kind <> 'private'");
-  for (const [id, n] of await openScopeNames(keys, db, rows.map((r) => r.id))) {
+  for (const [id, n] of await openScopeNames(keys, db, rows.map((r) => r.id), scopeNameFailed(alerts))) {
     if (id === except || n === undefined) continue;
     if (keyForm(n) === want) return true;
   }

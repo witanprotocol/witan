@@ -114,7 +114,7 @@ async function withClient<T>(d: ShellServiceDeps, f: (c: PoolClient) => Promise<
 export async function alertsFor(d: ShellServiceDeps, actor: AdminActor): Promise<AlertView[]> {
   const listing = await listAccounts({ pool: d.pool, accounts: d.accounts });
   const byHandle = new Map(listing.map((l) => [l.handle as string, l]));
-  const groups = await groupRefs(d.keys, d.pool);
+  const groups = await groupRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock });
   return listAlerts(d.pool, actor.handle, {
     account: (h: PersonHandle): AccountRef => {
       const l = byHandle.get(h);

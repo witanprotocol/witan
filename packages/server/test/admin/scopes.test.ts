@@ -10,6 +10,7 @@ import type { AdminActor, FormToken, GroupId, ScopeId } from "../../src/admin/ap
 import { issueForm } from "../../src/admin/forms.js";
 import { addMembers, createGroup, groupDetail, NEW_GROUP_REF, removeMember } from "../../src/admin/groups.js";
 import { addSteward, createScope, describeScope, listScopes, mapGroup, NEW_SCOPE_REF, pairRef, removeSteward, renameScope, scopeDetail, unmapGroup } from "../../src/admin/scopes.js";
+import { settleAlerts } from "../../src/alerts/raise.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
@@ -166,6 +167,20 @@ describe("the scopes section", () => {
     expect(await mapGroup(d, a, unseen, id, newer)).toMatchObject({ kind: "stale" });
     expect((await scopeDetail(d, a, id))?.groups).toEqual([]);
     expect(await mapGroup(d, a, await form(id, "scope.map"), id, g)).toEqual({ kind: "done", line: "group_mapped" });
+  });
+
+  // Cass on Quinn Q10: a scope name that fails to open on the admin page is stored as an alert, so renaming the scope there leaves the record.
+  it("a tampered scope name seen on the admin page is a stored alert that a rename does not remove", async () => {
+    const donor = await scope();
+    const id = await scope();
+    const sealed = (await pool().query<{ s: Buffer }>("select sealed_name as s from scopes where id = $1", [donor])).rows[0]?.s;
+    await pool().query("update scopes set sealed_name = $2 where id = $1", [id, sealed]);
+    const before = Number((await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'scope_name'")).rows[0]?.n);
+    expect((await scopeDetail(d, a, id))?.scope.name).toBeNull();
+    expect(await renameScope(d, a, await form(id, "scope.rename"), id, { name: uniq("Renamed") })).toMatchObject({ kind: "done" });
+    await settleAlerts(w.k.db.app);
+    const after = Number((await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'scope_name'")).rows[0]?.n);
+    expect(after).toBeGreaterThan(before);
   });
 
   // Rex round 2: the groups the map form offers, with their member counts, and the generations it binds come from one read. A member who joins
