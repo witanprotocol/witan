@@ -21,6 +21,7 @@ import {
 } from "../../admin/api.js";
 import { AdminAbort } from "../../admin/commit.js";
 import { KeyServiceUnavailable } from "../../crypto/key-service.js";
+import { ListUnavailable } from "../../directory/list.js";
 import { SESSION_COOKIE } from "../../auth/sessions.js";
 import { html, type Html } from "../html.js";
 import { failurePage, forbiddenPage, notFoundPage, page, sendHtml } from "../layout.js";
@@ -121,9 +122,12 @@ export interface AdminRouteSpec {
 export type AdminHandler = (ctx: AdminCtx) => FastifyReply | Promise<FastifyReply>;
 
 // By class: KeyServiceUnavailable sets no name of its own, so a check by name never matched it; a read model that meets a record it cannot open in an
-// outage ends with the unavailable abort, which only runAdminAction catches (REQ-CRYPT-034).
+// outage ends with the unavailable abort, which only runAdminAction catches, and the account list (the last-admin count) with ListUnavailable (REQ-CRYPT-034).
 const isUnavailable = (e: unknown): boolean =>
-  e instanceof KeyServiceUnavailable || (e instanceof AdminAbort && e.result.kind === "unavailable") || (e instanceof Error && e.name === "Unavailable");
+  e instanceof KeyServiceUnavailable ||
+  e instanceof ListUnavailable ||
+  (e instanceof AdminAbort && e.result.kind === "unavailable") ||
+  (e instanceof Error && e.name === "Unavailable");
 
 const pathOf = (req: FastifyRequest): string => req.url.split("?")[0] ?? "/admin";
 

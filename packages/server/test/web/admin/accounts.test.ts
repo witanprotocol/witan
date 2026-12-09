@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountActionKind, AccountDetail, AccountSummary, AdminResult, DraftKey, FormToken, SetupCodeIssued } from "../../../src/admin/api.js";
 import { registerAdmin } from "../../../src/web/admin/index.js";
+import { KeyServiceUnavailable } from "../../../src/crypto/key-service.js";
 import { H, detail, group, hiddenOf, inAttribute, ref, scope, summary, tok, unreadable } from "./fixtures.js";
 import { makeApp, textOf, ACTOR, type Harness, type Over } from "./harness.js";
 
@@ -98,7 +99,8 @@ describe("the list (wireframe 02)", () => {
   });
 
   it("the key service down is the whole-page unavailable answer, with no partial list", async () => {
-    const e = Object.assign(new Error("down"), { name: "KeyServiceUnavailable" });
+    // The class the key service throws (it sets no name of its own: a check by name never met it in a running server).
+    const e = new KeyServiceUnavailable();
     const a = await app({ accounts: { list: vi.fn(async () => Promise.reject(e)) } as never });
     const r = await a.get("/admin/accounts", "admin");
     expect(r.status).toBe(503);

@@ -8,6 +8,7 @@ import { ADMIN_PATH_PARAMS, adminRoute, checkAdminPath } from "../../../src/web/
 import { html } from "../../../src/web/html.js";
 import { KeyServiceUnavailable } from "../../../src/crypto/key-service.js";
 import { AdminAbort } from "../../../src/admin/commit.js";
+import { ListUnavailable } from "../../../src/directory/list.js";
 import type { AdminDeps } from "../../../src/web/admin/index.js";
 import { makeApp, type Harness } from "./harness.js";
 
@@ -129,6 +130,16 @@ describe("one answer per class, before any lookup of the identifier", () => {
     const aborted = await h.post("/admin/agents/abc/block", {}, "admin");
     expect(aborted.status).toBe(503);
     expect(aborted.body).toContain("Administration is unavailable");
+    // The account list behind the last-admin check opens every record; in the outage it ends with ListUnavailable (TC-AUTH-051 (d)).
+    await h.close();
+    h = await makeApp(
+      routes(async () => {
+        throw new ListUnavailable();
+      }),
+    );
+    const listed = await h.post("/admin/agents/abc/block", {}, "admin");
+    expect(listed.status).toBe(503);
+    expect(listed.body).toContain("Administration is unavailable");
   });
 });
 
