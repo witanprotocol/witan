@@ -45,7 +45,7 @@ export interface Column<T> {
  * One real table at every width; below 40rem the stylesheet shows each row as a card, with the column name in `data-label`. The roles are written out because
  * `display: block` on table parts can strip them in some browsers (Ivy 8.1).
  */
-export function dataTable<T>(o: { caption: string; columns: readonly Column<T>[]; rows: readonly T[]; empty?: string }): Html {
+export function dataTable<T>(o: { caption: string; columns: readonly Column<T>[]; rows: readonly T[]; empty?: string; className?: string }): Html {
   if (o.rows.length === 0 && o.empty !== undefined) return html`<p class="notice">${o.empty}</p>`;
   const head = o.columns.map((c) => html`<th scope="col" role="columnheader">${c.header}</th>`);
   const body = o.rows.map(
@@ -53,7 +53,7 @@ export function dataTable<T>(o: { caption: string; columns: readonly Column<T>[]
       c.rowHeader ? html`<th scope="row" role="rowheader" class="rowhead" data-label="${c.header}">${c.cell(row)}</th>` : html`<td role="cell" data-label="${c.header}">${c.cell(row)}</td>`,
     )}</tr>`,
   );
-  return html`<table class="data" role="table"><caption>${o.caption}</caption><thead role="rowgroup"><tr role="row">${head}</tr></thead><tbody role="rowgroup">${body}</tbody></table>`;
+  return html`<table class="data${o.className ? ` ${o.className}` : ""}" role="table"><caption>${o.caption}</caption><thead role="rowgroup"><tr role="row">${head}</tr></thead><tbody role="rowgroup">${body}</tbody></table>`;
 }
 
 /** Facts of one object as a definition list (Ivy 8.5). */
@@ -108,7 +108,7 @@ export const errorSummary = (problems: readonly FieldProblem[], title: string = 
   problems.length === 0 ? html`` : html`<div class="error-summary focus-target" id="error-summary" role="alert" tabindex="-1" autofocus><h2>${title}</h2><ul>${problems.map((p) => html`<li><a href="#${p.id}">${p.text}</a></li>`)}</ul></div>`;
 
 /** The box of "changed while you were looking": it takes focus so the reason is read before the current state (Uma 7.3, WCAG 2.4.3). */
-export const focusBox = (message: string): Html => html`<div class="warning focus-target" id="focus-box" role="status" tabindex="-1" autofocus>${message}</div>`;
+export const focusBox = (message: string | Html): Html => html`<div class="warning focus-target" id="focus-box" role="status" tabindex="-1" autofocus>${message}</div>`;
 
 export const actions = (...items: (Html | string)[]): Html => html`<div class="actions">${items}</div>`;
 export const cancelLink = (href: string, label: string = COMMON.cancelKeep): Html => html`<a class="cancel" href="${href}">${label}</a>`;

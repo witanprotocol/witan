@@ -85,9 +85,12 @@ describe("audit log (wireframe 19)", () => {
           ],
         }),
         entry({ actions: [{ action: "agent.status", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: ["approve"], status: ["approved"] } }], refs: [{ type: "agent", role: "subject", address: "https://acme.example/b.json" }] }),
+        entry({ actions: [{ action: "agent.status", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: ["approve"], status: ["approved"] } }], refs: [{ type: "agent", role: "subject", address: "desk-01", name: "Desk helper", given: true }] }),
       ]),
     );
     const t = textOf((await a.get("/admin/audit", "admin")).body);
+    // A name an administrator gave when registering the client is not the agent's own claim (Uma N1).
+    expect(t).toContain("sam approved the agent desk-01 (Desk helper).");
     // The agent is named as the agent pages name it (Uma M1).
     expect(t).toContain("sam allowed the agent https://acme.example/a.json (calls itself Acme Notes) to propose and read in Finance.");
     expect(t).toContain("sam approved the agent https://acme.example/b.json.");

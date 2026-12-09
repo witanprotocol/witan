@@ -10,7 +10,7 @@ import { html, type Html } from "../html.js";
 import { notFoundPage, forbiddenPage } from "../layout.js";
 import { whenText } from "../time.js";
 import { actions, cancelLink, choice, dataTable, errorSummary, factsList, field, focusBox, hidden, link, pager, postForm, reference, setupCode, statusChip, textControl, type Column } from "./components.js";
-import { ACCOUNTS, COMMON, PAGER, WARNING, fieldError } from "./copy.js";
+import { ACCOUNTS, COMMON, PAGER, STALE, WARNING, fieldError } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";
 import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
@@ -117,7 +117,7 @@ async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
     narrow: true,
     line,
     ...(extra.status ? { status: extra.status } : {}),
-    body: html`${extra.box ? focusBox(extra.box) : ""}${nameError ? errorSummary([{ id: "name", text: nameError }]) : ""}${postForm({
+    body: html`${extra.box ? focusBox(extra.box === STALE.used ? html`${STALE.created.before}<a href="${P.accounts}">${STALE.created.link}</a>${STALE.created.after}` : extra.box) : ""}${nameError ? errorSummary([{ id: "name", text: nameError }]) : ""}${postForm({
       action: `${P.accountNew}`,
       csrf: ctx.csrf,
       ...(token ? { token } : {}),

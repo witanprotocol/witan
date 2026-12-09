@@ -24,7 +24,8 @@ export function rowsOf(d: AgentDetail): MatrixRow[] {
   return d.selectors.map(({ selector, scope }) => ({
     key: rowKey(selector),
     selector,
-    label: selector.kind === "private" ? AGENTS.rowPrivate : selector.kind === "groups" ? AGENTS.rowGroups : (scope?.name ?? COMMON.unknown),
+    // The organisation row is "Organisation" as on Settings and Scopes (Uma S3); "Unknown" is only a group scope whose name fails to open.
+    label: selector.kind === "private" ? AGENTS.rowPrivate : selector.kind === "groups" ? AGENTS.rowGroups : selector.kind === "org" ? (scope?.name ?? AGENTS.rowOrg) : (scope?.name ?? COMMON.unknown),
   }));
 }
 
@@ -60,7 +61,8 @@ export function matrixTable(d: AgentDetail, posted: Record<string, string> | nul
       },
     })),
   ];
-  return dataTable({ caption: AGENTS.matrixCaption, columns: cols, rows });
+  // Its own class: it takes the wide layout only where every column fits, and stacks as cards below that (Ivy N1, design 8.2).
+  return dataTable({ caption: AGENTS.matrixCaption, columns: cols, rows, className: "matrix" });
 }
 
 /** The cells a posted form sets: only cells the page offered (a row of the agent's selectors, an action that applies), with a value of the three. */

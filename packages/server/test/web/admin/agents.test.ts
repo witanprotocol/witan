@@ -105,6 +105,21 @@ describe("one agent (wireframe 13)", () => {
     expect(r.body.match(/\s(?:href|src|action)="[^"]*client\.json[^"]*"/)?.[0]).toBeUndefined();
     expect(t).toContain("Team Writer (name chosen by the agent) Identity");
     expect(t).toContain("Warning: this agent sends people back to writer.example.com:8443");
+    // The page does not link to itself (Ivy).
+    expect(r.body).not.toContain('href="/admin/agents/TW"');
+  });
+
+  // Uma N1: a client an administrator registered with its name is not labelled as naming itself, on the list, the page or a button.
+  it("a pre-registered client's name is the one given when it was registered, never one the agent chose", async () => {
+    const desk = agent("DESK", { displayName: "Desk helper", registration: "preregistered", address: "desk-01", clientHost: "desk.example.com" });
+    const a = await one(detail(desk, { registration: "preregistered", forms: { "agent.block": tok("b") } }), { list: vi.fn(async () => [desk]) });
+    const page = await a.get("/admin/agents/DESK", "admin");
+    expect(textOf(page.body)).toContain("(given when it was registered)");
+    expect(page.body).not.toContain("chosen by the agent");
+    const list = await a.get("/admin/agents", "admin");
+    expect(textOf(list.body)).toContain("Name: Desk helper (given when it was registered)");
+    expect(list.body).not.toContain("chosen by the agent");
+    expect(list.body).not.toContain("Calls itself");
   });
 
   it("a reset entry shows the Before and Now table with hosts as text, the earlier access as words, and approve and block", async () => {
@@ -160,6 +175,8 @@ describe("approve and the access matrix (wireframe 14)", () => {
     const a = await one(approveDetail());
     const r = await a.get("/admin/agents/NOTESREF/approve", "admin");
     expect(r.body).toContain("<caption>Access by scope</caption>");
+    // Its own class, so it stacks as cards until the screen is wide enough for every column (Ivy N1).
+    expect(r.body).toContain('<table class="data matrix"');
     expect(r.body).toContain('aria-label="Read in Each person&#39;s private notes"');
     expect(r.body).toContain('aria-label="Read in Sales"');
     expect(r.body).toContain('aria-label="Delete in Sales"');
@@ -170,6 +187,11 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(r.body.match(/<select/g)?.length).toBe(3 + 5 + 5 + 5);
     expect(r.body).toContain("Deny wins over Allow.");
     expect(hiddenOf(r.body, "/admin/agents/NOTESREF/approve", "token")).toBe("tok-ap");
+  });
+
+  it("the organisation row is called Organisation, never Unknown (Uma S3)", async () => {
+    const a = await one(approveDetail(notes, { selectors: [{ selector: { kind: "private" } }, { selector: { kind: "org" } }] }));
+    expect((await a.get("/admin/agents/NOTESREF/approve", "admin")).body).toContain('aria-label="Read in Organisation"');
   });
 
   it("each cell starts at the grant the agent has: Allow, Deny or Not set", async () => {
@@ -311,6 +333,17 @@ describe("block and unblock (wireframe 15)", () => {
     expect(p.headers["location"]).toBe("/admin/agents/NOTESREF?done=agent_blocked");
     const shown = await a.get("/admin/agents/NOTESREF?done=agent_blocked", "admin");
     expect(textOf(shown.body)).toContain("Agent blocked. Its sessions have ended.");
+  });
+
+  // Uma N2 (REQ-PRIN-013): both confirmations show the address that tells two agents of one name apart.
+  it.each(["block", "unblock"] as const)("the %s confirmation shows the agent's own description address, or its client ID", async (kind) => {
+    const status = kind === "block" ? "approved" : "blocked";
+    const forms = { [`agent.${kind}`]: tok("x") };
+    const cimd = await one(detail(agent("ACME", { displayName: "Acme Notes", status, address: "https://acme.example/a.json" }), { returnsTo: "new", forms }));
+    expect((await cimd.get(`/admin/agents/ACME/${kind}`, "admin")).body).toMatch(/<dt>Its own description<\/dt>\s*<dd>https:\/\/acme\.example\/a\.json<\/dd>/);
+    await cimd.close();
+    const pre = await one(detail(agent("PRE", { displayName: "Sync", status, registration: "preregistered", address: "sync-client" }), { returnsTo: "new", forms }));
+    expect((await pre.get(`/admin/agents/PRE/${kind}`, "admin")).body).toMatch(/<dt>Client ID<\/dt>\s*<dd>sync-client<\/dd>/);
   });
 
   it("unblock says where the agent goes back to: Approved with its access, or New", async () => {

@@ -126,15 +126,26 @@ table.data tr { display: block; margin-block: .75rem; padding: .75rem 1rem; back
 table.data td, table.data th.rowhead { display: block; padding: .15rem 0; text-align: left; }
 table.data th.rowhead { font-weight: 700; margin-bottom: .25rem; }
 table.data td::before { content: attr(data-label) ": "; content: attr(data-label) ": " / ""; font-weight: 600; }
+/* A column with no header (a lone button) shows no ": " in front of it (Ivy). */
+table.data td[data-label=""]::before { content: none; }
 /* A select in a cell shows its whole value, so "Not set" never reads "No" (Ivy M1). */
 table.data td select { width: auto; min-width: max-content; }
 /* A time in the browser's zone may be long; on a phone it wraps rather than scroll sideways (Ivy M5). */
 @media (max-width: 39.99rem) { table.data time.nowrap { white-space: normal; } }
 @media (min-width: 40rem) {
-  table.data thead { position: static; width: auto; height: auto; overflow: visible; clip-path: none; display: table-header-group; }
-  table.data tr { display: table-row; margin: 0; padding: 0; background: none; border: 0; border-radius: 0; }
-  table.data th, table.data td { display: table-cell; padding: .6rem .75rem; vertical-align: top; border-bottom: 1px solid var(--line); }
-  table.data thead th { background: var(--surface); border-bottom: 1px solid var(--field); }
-  table.data td::before { content: none; }
-  table.data th.rowhead { margin: 0; display: table-cell; }
+  table.data:not(.matrix) thead { position: static; width: auto; height: auto; overflow: visible; clip-path: none; display: table-header-group; }
+  table.data:not(.matrix) tr { display: table-row; margin: 0; padding: 0; background: none; border: 0; border-radius: 0; }
+  table.data:not(.matrix) th, table.data:not(.matrix) td { display: table-cell; padding: .6rem .75rem; vertical-align: top; border-bottom: 1px solid var(--line); }
+  table.data:not(.matrix) thead th { background: var(--surface); border-bottom: 1px solid var(--field); }
+  table.data:not(.matrix) td::before { content: none; }
+  table.data:not(.matrix) th.rowhead { margin: 0; display: table-cell; padding: .6rem .75rem; }
+}
+/* The access matrix has a column per action: it takes the wide layout only where they all fit, and stays cards below (Ivy N1, design 8.2). */
+@media (min-width: 52rem) {
+  table.data.matrix thead { position: static; width: auto; height: auto; overflow: visible; clip-path: none; display: table-header-group; }
+  table.data.matrix tr { display: table-row; margin: 0; padding: 0; background: none; border: 0; border-radius: 0; }
+  table.data.matrix th, table.data.matrix td { display: table-cell; padding: .6rem .75rem; vertical-align: top; border-bottom: 1px solid var(--line); }
+  table.data.matrix thead th { background: var(--surface); border-bottom: 1px solid var(--field); }
+  table.data.matrix td::before { content: none; }
+  table.data.matrix th.rowhead { margin: 0; display: table-cell; padding: .6rem .75rem; }
 }

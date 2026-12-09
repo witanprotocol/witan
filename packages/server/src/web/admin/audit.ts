@@ -61,10 +61,10 @@ const theScope = (e: AuditEntryView): string => {
   const name = scopeNameOf(e);
   return name === null ? "a scope" : `the scope ${name}`;
 };
-/** The agent an entry is about, as the agent pages name it: the name it gives, marked as its own choice, and its client ID (Uma M1). */
+/** The agent an entry is about, as the agent pages name it: its client ID and its name, marked when the agent chose it (Uma M1, N1). */
 const agentOf = (e: AuditEntryView): string => {
   const r = refsOf(e, "agent")[0];
-  return r && r.type === "agent" ? AUDIT.agentRef(r.name, r.address) : "an agent";
+  return r && r.type === "agent" ? AUDIT.agentRef(r.name, r.address, r.given === true) : "an agent";
 };
 const attr = (a: AuditEntryView["actions"][number], k: string): string => a.attrs[k]?.[0] ?? "";
 const reasonOf = (a: AuditEntryView["actions"][number]): string => {

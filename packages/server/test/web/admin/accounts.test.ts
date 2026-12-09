@@ -216,7 +216,10 @@ describe("create (wireframe 04)", () => {
     const create = vi.fn(async () => ({ kind: "stale", why: "used" }) as AdminResult<never>);
     const r = await (await app(base(create))).post("/admin/accounts/new", { token: "tok-create", name: "carol" }, "admin");
     expect(r.status).toBe(409);
-    expect(textOf(r.body)).toContain("This form was already sent. Nothing more was changed.");
+    // Uma N3: the account exists, its code is gone, and a new one is made from the account (linked from Accounts).
+    expect(textOf(r.body)).toContain("This form was already sent, so the account was created. Its setup code was shown only once. If you did not note it, open the account from Accounts and make a new setup code.");
+    expect(r.body).toMatch(/id="focus-box"[^>]*>[^<]*<a href="\/admin\/accounts">Accounts<\/a>/);
+    expect(textOf(r.body)).not.toContain("Check the current details below");
     expect(textOf(r.body)).not.toContain("already taken");
   });
 
@@ -258,13 +261,6 @@ describe("create (wireframe 04)", () => {
     expect(textOf((await b.post("/admin/accounts/new", { token: "t", name: "carol" }, "admin")).body)).toContain("Add a second factor first");
   });
 
-  it("stale 'used' says the form was already sent, with nothing more changed", async () => {
-    const a = await app(base(vi.fn(async () => ({ kind: "stale", why: "used" }) as AdminResult<never>)));
-    const r = await a.post("/admin/accounts/new", { token: "t", name: "carol" }, "admin");
-    expect(r.status).toBe(409);
-    expect(textOf(r.body)).toContain("This form was already sent. Nothing more was changed.");
-    expect(r.body).toMatch(/id="focus-box"/);
-  });
 });
 
 describe("one account (wireframe 03)", () => {

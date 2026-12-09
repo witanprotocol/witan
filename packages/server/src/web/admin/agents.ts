@@ -22,8 +22,13 @@ const NONE: Drafted = {};
 
 /** What the agent calls itself, or its client ID when it gave no name (Uma M1: never the host, which two agents may share). */
 export const agentName = (a: AgentSummary): string => a.displayName ?? a.address;
+/** Whether an administrator gave the name when registering the client, so it is not the agent's own claim (Uma N1). */
+const nameGiven = (a: AgentSummary): boolean => a.registration === "preregistered";
 /** The accessible name of a button about the agent: its name with the qualifier and its client ID (Uma M1). */
-const agentLabel = (a: AgentSummary): string => AGENTS.labelOf(a.displayName, a.address);
+const agentLabel = (a: AgentSummary): string => AGENTS.labelOf(a.displayName, a.address, nameGiven(a));
+/** The agent's name as a heading line: "Calls itself" for a name the agent chose, "Name" for one an administrator gave. */
+const nameLine = (a: AgentSummary, name: string): Html =>
+  nameGiven(a) ? html`${AGENTS.nameGiven(name)} <span class="muted">${AGENTS.nameGivenNote}</span>` : html`${AGENTS.callsItself(name)} <span class="muted">${AGENTS.nameChosen}</span>`;
 /** Where the agent comes from: its website and description for a metadata document client, its client ID otherwise (never labelled a website). */
 const origin = (a: AgentSummary): [string, string][] =>
   a.registration === "cimd"
@@ -43,18 +48,19 @@ function levelWarning(a: AgentSummary): Html {
   return html`<div class="warning"><strong>${AGENTS.warningLead}</strong> ${text}</div>`;
 }
 
-function actionsOf(a: AgentSummary): Html {
+/** The agent's buttons; `details` is left out on the agent's own page, which would link to itself (Ivy). */
+function actionsOf(a: AgentSummary, details = true): Html {
   const n = agentLabel(a);
   return actions(
     a.status === "new" ? btn(P.agent(a.ref, "/approve"), AGENTS.approve, AGENTS.approveLabel(n)) : "",
     a.status === "approved" ? btn(P.agent(a.ref, "/access"), AGENTS.changeAccess, AGENTS.changeAccessLabel(n)) : "",
     a.status === "blocked" ? btn(P.agent(a.ref, "/unblock"), AGENTS.unblock, AGENTS.unblockLabel(n)) : btn(P.agent(a.ref, "/block"), AGENTS.block, AGENTS.blockLabel(n), true),
-    btn(P.agent(a.ref), AGENTS.details, AGENTS.detailsLabel(n)),
+    details ? btn(P.agent(a.ref), AGENTS.details, AGENTS.detailsLabel(n)) : "",
   );
 }
 
 function agentCard(a: AgentSummary): Html {
-  return html`<div class="block"><h3>${a.displayName !== undefined ? html`${AGENTS.callsItself(a.displayName)} <span class="muted">${AGENTS.nameChosen}</span>` : AGENTS.noName}</h3>${factsList([
+  return html`<div class="block"><h3>${a.displayName !== undefined ? nameLine(a, a.displayName) : AGENTS.noName}</h3>${factsList([
     ...origin(a),
     [AGENTS.returnsTo, a.redirectHosts.join(", ")],
     [AGENTS.identityCheck, AGENTS.level[a.level]],
@@ -94,9 +100,9 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
         ? html`<p>${AGENTS.statusApproved}</p>`
         : html`<p>${AGENTS.statusBlocked}</p><p class="muted">${AGENTS.blockedNarrow(n)}</p>`;
   const access = accessSummary(d).map((s) => html`<p>${s}</p>`);
-  // The heading is the name the agent gives; it is marked as its own choice right below it (wireframe 13, REQ-PRIN-013).
-  const chosen = a.displayName !== undefined ? html`<p class="muted">${AGENTS.nameChosen}</p>` : "";
-  return html`${chosen}${extra.box ? focusBox(extra.box) : ""}${identity}${changed}<section class="block"><h2>${AGENTS.statusH}</h2>${status}${actionsOf(a)}</section><section class="block"><h2>${AGENTS.accessH}</h2>${access}${
+  // The heading is the agent's name; right below it, whether the agent chose it or an administrator gave it (wireframe 13, REQ-PRIN-013, Uma N1).
+  const chosen = a.displayName !== undefined ? html`<p class="muted">${nameGiven(a) ? AGENTS.nameGivenNote : AGENTS.nameChosen}</p>` : "";
+  return html`${chosen}${extra.box ? focusBox(extra.box) : ""}${identity}${changed}<section class="block"><h2>${AGENTS.statusH}</h2>${status}${actionsOf(a, false)}</section><section class="block"><h2>${AGENTS.accessH}</h2>${access}${
     a.status === "blocked" && d.forms["agent.grants"] ? actions(btn(P.agent(a.ref, "/access"), AGENTS.changeAccess, AGENTS.changeAccessLabel(agentLabel(a)))) : ""
   }</section>`;
 }
@@ -241,12 +247,13 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
       const h1 = kind === "block" ? AGENTS.blockH1(n) : AGENTS.unblockH1(n);
       const back = { href: P.agent(d.agent.ref), label: AGENTS.back(n) };
       if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back, SECTION);
-      // Unblocking shows the client ID host, the redirect hosts and, at A3 or A4, the warning of REQ-ADM-040 (REQ-ADM-043, Quinn Q4).
+      // Both show the address that tells two agents of one name apart: its own description, or its client ID (REQ-PRIN-013, Uma N2). Unblocking also
+      // shows the redirect hosts and, at A3 or A4, the warning of REQ-ADM-040 (REQ-ADM-043, Quinn Q4).
       const a = d.agent;
       const hosts =
         kind === "unblock"
-          ? html`${factsList(hostFacts(a))}${levelWarning(a)}`
-          : "";
+          ? html`${factsList([...origin(a), [AGENTS.returnsTo, hostsOf(a.redirectHosts)]])}${levelWarning(a)}`
+          : factsList(origin(a));
       const body =
         kind === "block"
           ? [AGENTS.blockBody(n)]
