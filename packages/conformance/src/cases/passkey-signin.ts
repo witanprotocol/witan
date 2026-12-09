@@ -131,6 +131,7 @@ export function passkeySignInCases(w: World): void {
         ["(b) another host", { origin: "http://example.test" }],
         ["(c) another relying party ID", { rpId: "example.test" }],
       ];
+      expect((await acc.signInWithPasskey({ as: "frank", bend: frank() })).signedIn, "control: frank's correct assertion at passkey sign-in signs him in, so a refusal below is a refusal of the bend").toBe(true);
       for (const [label, bend] of bends) {
         const r = await acc.signInWithPasskey({ as: "frank", bend: frank(bend) });
         expect(r.refused, `${label} at passkey sign-in is refused`).toBe(true);
@@ -166,6 +167,7 @@ export function passkeySignInCases(w: World): void {
 
     it("TC-AUTH-040 (f) at passkey sign-in: frank's passkey answering carol's challenge fails, with and without carol's allowCredentials honoured", async () => {
       // REQ-SEC-074 items 5 and 8 (see the interpretation at the top of this file)
+      expect((await acc.signInWithPasskey({ as: "frank", bend: frank() })).signedIn, "control: frank's correct assertion at passkey sign-in signs him in, so a refusal below is a refusal of the bend").toBe(true);
       await carolUserId();
       const carolSession = (await acc.pageSession("carol")).browser;
       const carolsOptions = await acc.ceremonyOptions(carolSession, "stepup");
@@ -264,6 +266,7 @@ export function passkeySignInCases(w: World): void {
       // REQ-SEC-074 item 8, REQ-SEC-075 item 3: equal as compared in TC-AUTH-030 (e)
       const unknown = await unknownAnswer();
       const kinds: [string, Bend][] = [["a wrong signature", frank({ corruptSignature: true })], ["the flag clear", frank({ uv: false })], ["another relying party ID", frank({ rpId: "example.test" })]];
+      expect((await acc.signInWithPasskey({ as: "frank", bend: frank() })).signedIn, "control: frank's correct assertion at passkey sign-in signs him in, so a refusal below is a refusal of the bend").toBe(true);
       for (const [label, bend] of kinds) {
         const r = await acc.signInWithPasskey({ as: "frank", bend });
         expect(r.refused, `${label} is refused`).toBe(true);
