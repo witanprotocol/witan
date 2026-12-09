@@ -7,32 +7,9 @@ import { keyForm } from "../accounts/name.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { openGroupNames, openScopeNames } from "../items/sealing.js";
 import type { GroupId, GroupRef, ScopeId, ScopeRef } from "./api.js";
+import { shortRefs } from "./short-ref.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
-const CROCKFORD = "0123456789abcdefghjkmnpqrstvwxyz";
-
-/** Lower-case Crockford base32 of the random part of a group's ID: the last 48 bits of the UUID, never a time prefix (REQ-ADM-021). */
-export function randomPartBase32(id: string): string {
-  let value = BigInt(`0x${id.replace(/-/g, "").slice(-12)}`);
-  let out = "";
-  for (let i = 0; i < 10; i++) {
-    out = (CROCKFORD[Number(value & 31n)] as string) + out;
-    value >>= 5n;
-  }
-  return out;
-}
-
-/** The short references of the org's groups: 4 characters, more only where needed to tell two groups apart (REQ-ADM-021). */
-export function shortRefs(ids: readonly string[]): Map<string, string> {
-  const full = new Map(ids.map((id) => [id, randomPartBase32(id)]));
-  const out = new Map<string, string>();
-  for (const [id, b32] of full) {
-    let n = 4;
-    while (n < b32.length && [...full].some(([other, o]) => other !== id && o.startsWith(b32.slice(0, n)))) n++;
-    out.set(id, b32.slice(0, n));
-  }
-  return out;
-}
 
 /** Every group of the org as a `GroupRef`, by ID. A name that fails to open is null (shown as an unknown group); its alert is raised by the open. */
 export async function groupRefs(keys: KeyService, db: Db): Promise<Map<GroupId, GroupRef>> {

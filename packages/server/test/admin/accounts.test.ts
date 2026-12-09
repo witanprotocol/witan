@@ -185,13 +185,20 @@ describe("the accounts section", () => {
       expect(await disableAccount(d, actor, disable, h)).toEqual({ kind: "stale", why: "changed" });
     });
 
-    it("granting and removing the admin role tells the holder and every admin and records it; the steward roles of the org scope save with it", async () => {
+    it("granting and removing the admin role tells the holder and every admin and records it; a steward role of a group scope saves with it, never one of the org scope", async () => {
       const actor = await newAdmin();
       const h = await w.mkUser(uniq("role"));
       const org = (await pool().query<{ id: string }>("select id from scopes where kind = 'org' limit 1")).rows[0]?.id as ScopeId;
-      expect(await saveRoles(d, actor, await formFor(actor, h, "account.roles"), h, { admin: true, stewardOf: [org] })).toEqual({ kind: "done", line: "admin_role_changed" });
+      const scope = `sc_${randomUUID().replace(/-/g, "").slice(0, 26)}` as ScopeId;
+      const group = randomUUID();
+      await pool().query("insert into scopes (id, org_id, kind) values ($1, $2, 'group')", [scope, w.k.keys.currentOrgId]);
+      await pool().query("insert into groups (id, sealed_name) values ($1, decode('00', 'hex'))", [group]);
+      await pool().query("insert into scope_groups (scope_id, group_id) values ($1, $2)", [scope, group]);
+      await pool().query("insert into group_members (group_id, person_id) select $1, id from persons where person_handle = $2", [group, h]);
+      expect(await saveRoles(d, actor, await formFor(actor, h, "account.roles"), h, { admin: false, stewardOf: [org] })).toEqual({ kind: "stale", why: "changed" });
+      expect(await saveRoles(d, actor, await formFor(actor, h, "account.roles"), h, { admin: true, stewardOf: [scope] })).toEqual({ kind: "done", line: "admin_role_changed" });
       expect(await noticeRecipients(h, "admin_granted")).toEqual(await holderAndAdmins(h));
-      expect((await accountDetail(d, actor, h))?.account.stewardOf.map((s) => s.id)).toEqual([org]);
+      expect((await accountDetail(d, actor, h))?.account.stewardOf.map((s) => s.id)).toEqual([scope]);
       expect(await saveRoles(d, actor, await formFor(actor, h, "account.roles"), h, { admin: false, stewardOf: [] })).toEqual({ kind: "done", line: "admin_role_changed" });
       expect(await noticeRecipients(h, "admin_removed")).toContain(h);
       expect(await actionsOf(h)).toEqual(expect.arrayContaining(["account.role", "steward.add", "steward.remove"]));

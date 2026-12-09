@@ -13,10 +13,10 @@ import { hasPassword, type PersonRecord } from "../accounts/record.js";
 import { reenablePasswordWithin } from "../accounts/reenable.js";
 import { resetAccountFactors, ResetRefused, revokeEverySession } from "../accounts/reset.js";
 import { pendingSetupCode } from "../accounts/setup-code.js";
-import type { FloorCollector } from "../accounts/store.js";
 import { actions, adminActions, pageActor } from "../audit/index.js";
 import type { Sessions } from "../auth/sessions.js";
 import { listAccounts, type AccountListing } from "../directory/list.js";
+import { memberOfScope } from "../directory/stewards.js";
 import type { PersonHandle } from "../directory/types.js";
 import type {
   AccountActionKind,
@@ -35,7 +35,8 @@ import type {
   ScopeId,
 } from "./api.js";
 import { CREATE_FORM_REF, type AccountAdminDeps } from "./accounts-create.js";
-import { AdminAbort, runAdminAction, type AdminTx, type BodyResult } from "./commit.js";
+import { act, stale, type Body } from "./act.js";
+import { AdminAbort, type AdminTx } from "./commit.js";
 import { issueForm, type Bound } from "./forms.js";
 import { groupRefs, scopeRefs } from "./refs.js";
 
@@ -50,9 +51,6 @@ export const SEARCH_MAX = 20;
 export const FAILURES_SHOWN = 10;
 
 const who = (actor: AdminActor) => pageActor({ handle: actor.handle, kind: "full" });
-const stale = (): never => {
-  throw new AdminAbort({ kind: "stale", why: "changed" });
-};
 
 // ---- Read models ----------------------------------------------------------------------------------------------------------------------------------
 
@@ -278,11 +276,8 @@ async function targetRecord(d: AccountServiceDeps, tx: AdminTx, handle: PersonHa
   return opened.kind === "ok" ? opened.record : null;
 }
 
-type Body<T> = (tx: AdminTx, bound: Bound, collector: FloorCollector) => Promise<BodyResult<T>>;
-
 function run<T = undefined>(d: AccountServiceDeps, actor: AdminActor, token: FormToken, kind: FormKind, handle: PersonHandle, org: "share" | "update", body: Body<T>, draft?: Record<string, string>): Promise<AdminResult<T>> {
-  const keep = d.drafts && draft ? { draft: () => d.drafts?.keep(actor.pageSessionId, kind, handle, draft) ?? ("" as never) } : {};
-  return runAdminAction<T>(d, actor, token, kind, handle, { locks: { org }, target: handle, ...keep }, body);
+  return act<T>(d, actor, token, kind, handle, { org, target: handle, ...(draft ? { draft } : {}) }, body);
 }
 
 /** Turns an account off (REQ-PRIN-030): every session ends; refused for the actor's own account and for the last readable enabled admin. */
@@ -317,13 +312,6 @@ export async function enableAccount(d: AccountServiceDeps, actor: AdminActor, to
   });
 }
 
-/** Whether the account is a member of a group mapped to the scope; every account is a member of the org scope (REQ-PRIN-032 item 3). */
-async function scopeMember(db: Pick<PoolClient, "query">, scope: { id: string; kind: string }, personId: string): Promise<boolean> {
-  if (scope.kind === "org") return true;
-  const { rows } = await db.query("select 1 from scope_groups sg join group_members gm on gm.group_id = sg.group_id where sg.scope_id = $1 and gm.person_id = $2 limit 1", [scope.id, personId]);
-  return rows.length > 0;
-}
-
 /**
  * Saves the admin role and the steward roles (REQ-PRIN-031, 032). An account awaiting setup gets no role (REQ-PRIN-029 item 6); an account whose record does
  * not open may only lose roles (REQ-ADM-013 item 1). Removing the role of the last readable enabled admin is refused; a save that leaves no admin with a
@@ -344,9 +332,10 @@ export async function saveRoles(d: AccountServiceDeps, actor: AdminActor, token:
     if (record && !hasPassword(record) && (input.admin || adds.length > 0)) throw new AdminAbort({ kind: "refused", reason: "role_before_setup" });
     if (!record && (grant || adds.length > 0)) throw new AdminAbort({ kind: "refused", reason: "not_readable" });
     if (adds.length > 0) {
-      const { rows } = await tx.client.query<{ id: string; kind: string }>("select id, kind from scopes where id = any($1::text[]) and kind <> 'private' and org_id = $2", [adds, d.keys.currentOrgId]);
+      // Only a group scope has steward roles to give: the stewards of the org scope are the admins (REQ-PRIN-032 item 4).
+      const { rows } = await tx.client.query<{ id: string }>("select id from scopes where id = any($1::text[]) and kind = 'group' and org_id = $2", [adds, d.keys.currentOrgId]);
       if (rows.length !== adds.length) return stale();
-      for (const s of rows) if (!(await scopeMember(tx.client, s, u.personId))) throw new AdminAbort({ kind: "refused", reason: "steward_not_member" });
+      for (const s of rows) if (!(await memberOfScope(tx.client, s.id, u.personId))) throw new AdminAbort({ kind: "refused", reason: "steward_not_member" });
     }
     if (remove || grant) {
       const others = await readableAdmins(d, tx, handle);

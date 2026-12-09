@@ -17,6 +17,8 @@ import {
   searchAccounts,
   type AccountServiceDeps,
 } from "./accounts.js";
+import { addMembers, createGroup, deleteGroup, groupDetail, listGroups, removeMember, renameGroup } from "./groups.js";
+import { addSteward, createScope, describeScope, listScopes, mapGroup, removeSteward, renameScope, scopeDetail, unmapGroup } from "./scopes.js";
 
 export type AdminServiceDeps = AccountServiceDeps;
 
@@ -35,5 +37,21 @@ export function buildAdminServices(d: AdminServiceDeps): AdminServices {
   s.accounts.revokeSessions = (actor, token, handle) => revokeAccountSessions(d, actor, token, handle);
   s.accounts.reenablePassword = (actor, token, handle) => reenableAccountPassword(d, actor, token, handle);
   s.accounts.reset = (actor, token, handle, input) => resetAccount(d, actor, token, handle, input);
+  s.groups.list = (actor) => listGroups(d, actor);
+  s.groups.detail = (actor, id) => groupDetail(d, actor, id);
+  s.groups.create = (actor, token, input) => createGroup(d, actor, token, input);
+  s.groups.rename = (actor, token, id, input) => renameGroup(d, actor, token, id, input);
+  s.groups.delete = (actor, token, id) => deleteGroup(d, actor, token, id);
+  s.groups.addMembers = (actor, token, id, input) => addMembers(d, actor, token, id, input);
+  s.groups.removeMember = (actor, token, id, handle) => removeMember(d, actor, token, id, handle);
+  s.scopes.list = (actor) => listScopes(d, actor);
+  s.scopes.detail = (actor, id) => scopeDetail(d, actor, id);
+  s.scopes.create = (actor, token, input) => createScope(d, actor, token, input);
+  s.scopes.rename = (actor, token, id, input) => renameScope(d, actor, token, id, input);
+  s.scopes.describe = (actor, token, id, input) => describeScope(d, actor, token, id, input);
+  s.scopes.map = (actor, token, id, group) => mapGroup(d, actor, token, id, group);
+  s.scopes.unmap = (actor, token, id, group) => unmapGroup(d, actor, token, id, group);
+  s.scopes.addSteward = (actor, token, id, handle) => addSteward(d, actor, token, id, handle);
+  s.scopes.removeSteward = (actor, token, id, handle) => removeSteward(d, actor, token, id, handle);
   return s;
 }

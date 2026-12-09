@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The groups section (plan Task 10; REQ-PRIN-033, REQ-ADM-020, 021, REQ-CRYPT-124; TC-CRYPT-038, TC-CRYPT-007 group runs display, TC-LEAK-023).
+import { createHash, randomUUID } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { keyForm } from "../../src/accounts/name.js";
+import type { AccountServiceDeps } from "../../src/admin/accounts.js";
+import type { AdminActor, FormToken, GroupId } from "../../src/admin/api.js";
+import { issueForm } from "../../src/admin/forms.js";
+import { addMembers, createGroup, deleteGroup, groupDetail, listGroups, memberRef, NEW_GROUP_REF, removeMember } from "../../src/admin/groups.js";
+import type { PersonHandle } from "../../src/directory/types.js";
+import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+
+const uniq = (p: string): string => `${p}${randomUUID().slice(0, 8)}`;
+
+/** Every row of every table of a database as lowercase JSON text, with bytea values as hex (as test/oauth/signer.test.ts). */
+async function dumpAll(url: string): Promise<string> {
+  const c = new pg.Client({ connectionString: url });
+  await c.connect();
+  try {
+    const t = await c.query<{ s: string; t: string }>("select table_schema as s, table_name as t from information_schema.tables where table_schema not in ('pg_catalog','information_schema') and table_type = 'BASE TABLE'");
+    let out = "";
+    for (const r of t.rows) out += (await c.query<{ j: string }>(`select row_to_json(x)::text as j from "${r.s}"."${r.t}" x`)).rows.map((x) => x.j).join("\n").toLowerCase();
+    return out;
+  } finally {
+    await c.end();
+  }
+}
+
+describe("the groups section", () => {
+  let w: FactorWorld;
+  let d: AccountServiceDeps;
+
+  beforeAll(async () => {
+    w = await startFactorWorld();
+    await w.boot({ throttle: NO_WAIT });
+    d = { pool: w.k.db.app, audit: w.audit.audit, accounts: w.store, ring: w.ring, keys: w.k.keys, clock: w.clock, records: w.store, totpDisabled: (h) => w.guard.totpDisabled(h), sessions: w.sessions };
+  });
+  afterAll(async () => {
+    await w?.stop();
+  });
+
+  const pool = () => w.k.db.pool;
+  const admin = async (o: { fresh?: boolean } = {}): Promise<AdminActor> => {
+    const handle = await w.mkUser(uniq("adm"), { admin: true });
+    await w.bindTotp(handle);
+    const s = await w.sessions.createPageSession(handle, o.fresh === false ? { factorKind: "totp" } : { factorKind: "totp", secondFactorAt: w.clock.now() });
+    return { handle, pageSessionId: s.id } as AdminActor;
+  };
+  const createForm = (a: AdminActor): Promise<FormToken> => issueForm(w.k.db.app, a.pageSessionId, "group.create", NEW_GROUP_REF, {});
+  const make = async (a: AdminActor, name: string): Promise<GroupId> => {
+    const r = await createGroup(d, a, await createForm(a), { name });
+    if (r.kind !== "done" || !r.value) throw new Error(JSON.stringify(r));
+    return r.value.id;
+  };
+  const detailForm = async (a: AdminActor, id: GroupId, kind: "group.rename" | "group.delete" | "group.member_add"): Promise<FormToken> => {
+    const t = (await groupDetail(d, a, id))?.forms[kind];
+    if (!t) throw new Error(`${kind} is not offered`);
+    return t;
+  };
+
+  it("two concurrent creates of `Sales` and `SALES` give one group", async () => {
+    const a = await admin();
+    const base = uniq("Sales");
+    const results = await Promise.all([createGroup(d, a, await createForm(a), { name: base }), createGroup(d, a, await createForm(a), { name: base.toUpperCase() })]);
+    expect(results.map((r) => r.kind).sort()).toEqual(["done", "invalid"]);
+    expect(results.find((r) => r.kind === "invalid")).toMatchObject({ fields: { name: "group_name_taken" } });
+    expect((await listGroups(d, a)).groups.filter((g) => g.name !== null && keyForm(g.name) === keyForm(base))).toHaveLength(1);
+  });
+
+  it("a damaged group name does not block a new group with its old name; both are listed, the damaged one as unknown with its short reference", async () => {
+    const a = await admin();
+    const name = uniq("Ops");
+    const old = await make(a, name);
+    await pool().query("update groups set sealed_name = decode('00', 'hex') where id = $1", [old]);
+    const again = await make(a, name);
+    const list = (await listGroups(d, a)).groups;
+    expect(list.find((g) => g.id === old)).toMatchObject({ name: null, sameName: false });
+    expect(list.find((g) => g.id === old)?.shortRef.length).toBeGreaterThanOrEqual(4);
+    expect(list.find((g) => g.id === again)).toMatchObject({ name });
+    await vi.waitFor(async () => expect((await pool().query("select 1 from integrity_alerts where kind = 'group_name' and subject = $1", [old])).rows.length).toBeGreaterThan(0));
+  });
+
+  it("a dump of both stores after creating a canary group holds no form of its name", async () => {
+    const a = await admin();
+    const name = `Canary-G-${randomUUID().slice(0, 12)}`;
+    await make(a, name);
+    const forms = [name, keyForm(name), name.toUpperCase()];
+    const needles = [...forms, ...forms.map((f) => createHash("sha256").update(f).digest("hex"))].map((s) => s.toLowerCase());
+    for (const url of [w.k.db.cfg.databaseUrl, w.k.db.cfg.keyringDatabaseUrl]) {
+      const all = await dumpAll(url);
+      for (const n of needles) expect(all.includes(n), n).toBe(false);
+    }
+  });
+
+  it("a group mapped to a scope is not deleted (`group_in_use`) and offers no delete; unmapped it is deleted with its memberships", async () => {
+    const a = await admin();
+    const id = await make(a, uniq("Mapped"));
+    const deleteToken = await detailForm(a, id, "group.delete");
+    const scope = `sc_${randomUUID().replace(/-/g, "").slice(0, 26)}`;
+    await pool().query("insert into scopes (id, org_id, kind) values ($1, $2, 'group')", [scope, w.k.keys.currentOrgId]);
+    await pool().query("insert into scope_groups (scope_id, group_id) values ($1, $2)", [scope, id]);
+    expect((await groupDetail(d, a, id))?.forms["group.delete"]).toBeUndefined();
+    const crafted = await issueForm(w.k.db.app, a.pageSessionId, "group.delete", id, {});
+    expect(await deleteGroup(d, a, crafted, id)).toEqual({ kind: "refused", reason: "group_in_use" });
+    await pool().query("delete from scope_groups where group_id = $1", [id]);
+    const m = await w.mkUser(uniq("mem"));
+    // The form issued before the member was added is stale: the membership raised the group's generation.
+    await addMembers(d, a, await detailForm(a, id, "group.member_add"), id, { handles: [m] });
+    expect((await deleteGroup(d, a, deleteToken, id)).kind).toBe("stale");
+    expect(await deleteGroup(d, a, await detailForm(a, id, "group.delete"), id)).toEqual({ kind: "done", line: "group_deleted" });
+    expect((await pool().query("select 1 from group_members where group_id = $1", [id])).rows).toEqual([]);
+  });
+
+  it("adds members and removes one; an account whose record does not open is refused and nothing is added", async () => {
+    const a = await admin();
+    const id = await make(a, uniq("Team"));
+    const m1 = await w.mkUser(uniq("m1"));
+    const gone = await w.mkUser(uniq("gone"));
+    await pool().query("delete from account_records where person_handle = $1", [gone]);
+    expect(await addMembers(d, a, await detailForm(a, id, "group.member_add"), id, { handles: [m1, gone] })).toEqual({ kind: "refused", reason: "not_readable" });
+    expect((await groupDetail(d, a, id))?.members).toEqual([]);
+    expect(await addMembers(d, a, await detailForm(a, id, "group.member_add"), id, { handles: [m1] })).toEqual({ kind: "done", line: "members_added" });
+    const detail = await groupDetail(d, a, id);
+    expect(detail?.group.members).toBe(1);
+    expect(detail?.members.map((x) => x.handle)).toEqual([m1]);
+    expect(await removeMember(d, a, detail?.removeForms[m1] as FormToken, id, m1)).toEqual({ kind: "done", line: "member_removed" });
+    expect((await groupDetail(d, a, id))?.members).toEqual([]);
+  });
+
+  it("freshness per K2: adding a member and deleting a group need it, removing a member does not", async () => {
+    const fresh = await admin();
+    const id = await make(fresh, uniq("Fresh"));
+    const m = await w.mkUser(uniq("m"));
+    await addMembers(d, fresh, await detailForm(fresh, id, "group.member_add"), id, { handles: [m] });
+    const notFresh = await admin({ fresh: false });
+    expect((await addMembers(d, notFresh, await detailForm(notFresh, id, "group.member_add"), id, { handles: [await w.mkUser(uniq("x"))] })).kind).toBe("stepup");
+    expect((await deleteGroup(d, notFresh, await detailForm(notFresh, id, "group.delete"), id)).kind).toBe("stepup");
+    const remove = await issueForm(w.k.db.app, notFresh.pageSessionId, "group.member_remove", memberRef(id, m as PersonHandle), {});
+    expect(await removeMember(d, notFresh, remove, id, m)).toEqual({ kind: "done", line: "member_removed" });
+  });
+});

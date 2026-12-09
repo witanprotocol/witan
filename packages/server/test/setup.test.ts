@@ -76,7 +76,7 @@ describe("first-run setup (sealed directory)", () => {
     const r = await rig();
     await r.setup({ admin: "CanaryName-Zed" });
     const cols = await r.db.pool.query<{ column_name: string }>("select column_name from information_schema.columns where table_name = 'users'");
-    expect(cols.rows.map((c) => c.column_name).sort()).toEqual(["created_at", "is_admin", "person_id", "status"]);
+    expect(cols.rows.map((c) => c.column_name).sort()).toEqual(["created_at", "generation", "is_admin", "person_id", "status"]);
     const kr = await keyring(r.db);
     try {
       const forms = (s: string) => [s, s.toLowerCase(), Buffer.from(s).toString("hex"), Buffer.from(s).toString("base64"), Buffer.from(s).toString("base64url"), "$argon2id"];

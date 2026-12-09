@@ -26,9 +26,8 @@ import { clientAddress, trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { notBuiltServices } from "../admin/api.js";
 import { DraftStore } from "../admin/drafts.js";
-import { buildAdminServices } from "../admin/services.js";
+import { buildAdminServices, type AdminServiceDeps } from "../admin/services.js";
 import { createSetupPage } from "../accounts/setup-page.js";
-import type { KeyringStore } from "../keyring/store.js";
 import { registerAdmin } from "../web/admin/index.js";
 import { registerAssets } from "../web/assets.js";
 import { failurePage, notFoundPage } from "../web/layout.js";
@@ -58,7 +57,7 @@ export interface AppDeps {
   /** Absent in tests of slice 1 routes that need no keys. */
   keys?: KeyService;
   /** The keyring store: the admin page's account creation writes the person key and the lookup entry (slice 3 Task 7). */
-  ring?: KeyringStore;
+  ring?: AdminServiceDeps["ring"];
   directory?: Directory;
   sessions?: Sessions;
   /** Source of "now" for expiry decisions; the test seam moves it. */

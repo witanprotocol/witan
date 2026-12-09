@@ -16,13 +16,30 @@ import { wrapSpecOf, type WrapSpec, type WrapState, type WrapValues } from "./wr
 type Db = Pick<Pool | PoolClient, "query">;
 
 const scopeKeyId = (orgKeyVersion: number): string => `scope-meta_${orgKeyVersion}`;
-const scopeAad = (orgId: string, scopeId: string, orgKeyVersion: number): Buffer =>
-  aad("scope", { org_id: orgId, scope_id: scopeId, field: "name", org_key_version: orgKeyVersion });
+const scopeAad = (orgId: string, scopeId: string, orgKeyVersion: number, field: "name" | "description" = "name"): Buffer =>
+  aad("scope", { org_id: orgId, scope_id: scopeId, field, org_key_version: orgKeyVersion });
 
 /** A group or org scope name, sealed under the scope metadata key (REQ-CRYPT-124). The org key version rides in the sealed value's key ID. */
 export function sealScopeName(keys: KeyService, scopeId: string, name: string): Buffer {
   const v = keys.orgKeyVersion;
   return seal(keys.scopeMetadataKey(v), scopeKeyId(v), Buffer.from(name, "utf8"), scopeAad(keys.currentOrgId, scopeId, v));
+}
+
+/** A group scope's description (slice 3, REQ-ADM-030), sealed as the name is but with `field` `description`, so neither value opens as the other. */
+export function sealScopeDescription(keys: KeyService, scopeId: string, text: string): Buffer {
+  const v = keys.orgKeyVersion;
+  return seal(keys.scopeMetadataKey(v), scopeKeyId(v), Buffer.from(text, "utf8"), scopeAad(keys.currentOrgId, scopeId, v, "description"));
+}
+
+/** Opens a group scope's description: null when none is set, `undefined` when it fails to open. */
+export function openScopeDescription(keys: KeyService, scopeId: string, sealed: Buffer | null): string | null | undefined {
+  if (sealed === null) return null;
+  try {
+    const v = Number(/^scope-meta_(\d+)$/.exec(sealedKeyIdOf(sealed))?.[1]);
+    return open(keys.scopeMetadataKey(v), sealed, scopeAad(keys.currentOrgId, scopeId, v, "description"), scopeKeyId(v)).toString("utf8");
+  } catch {
+    return undefined;
+  }
 }
 
 /**

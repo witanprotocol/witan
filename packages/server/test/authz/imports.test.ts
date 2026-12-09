@@ -101,6 +101,8 @@ describe("decrypt and permit structure", () => {
       // The audit log reads its keys, floor and start marker from the keyring (BP-27).
       // The directory restore and the one-time upgrade set floors and entries and read the keyring as its owner (BP-33).
       "directory/restore.ts", "upgrade/gate.ts", "upgrade/precheck.ts", "upgrade/seal.ts",
+      // The admin page's account creation writes the person key and the lookup entry, as `directory/accounts.ts` does (BP-39 Task 7).
+      "admin/accounts-create.ts",
       "cli/audit.ts", "cli/restore.ts", "audit/append.ts", "audit/floor.ts", "audit/gate.ts", "audit/restore.ts", "audit/scheduled-verify.ts", "audit/setup.ts", "audit/verify.ts",
     ]);
     const importers = FILES.filter((f) => importsOf(f.text).some((i) => /(^|\/)keyring\/store\.js$/.test(i.from))).map((f) => f.path);

@@ -32,7 +32,7 @@ export function keyForm(typed: string): string {
 }
 
 // Code points of the bidirectional formatting characters (REQ-PRIN-026 item 5).
-const BIDI = new Set([0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069]);
+export const BIDI = new Set([0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069]);
 // RFC 5892 CONTEXTJ and CONTEXTO: refused outright, since the contextual rules are not implemented (the spec allows refusing more than it requires).
 const CONTEXT = new Set([0x200c, 0x200d, 0x00b7, 0x0375, 0x05f3, 0x05f4, 0x30fb, ...range(0x0660, 0x0669), ...range(0x06f0, 0x06f9)]);
 // RFC 5892 section 2.6 exceptions: PVALID despite their category, and DISALLOWED despite theirs.
