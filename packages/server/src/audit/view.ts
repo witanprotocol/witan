@@ -156,7 +156,8 @@ function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" 
     // The grants of one action are kept apart by place, scope, effect and change, else an approval would show only its first permission (Quinn Q2).
     // An access configuration entry names its scope to every admin (REQ-AUD-051 item 4), so this shows nothing the entry's references do not.
     const grantScope = r.action === "agent.grant" ? safeRefs(r).find(([type]) => type === "scope")?.[1] : undefined;
-    const grantKey = r.action === "agent.grant" ? ["selector", "effect", "change"].map((n) => safeAttrs(r)[n] ?? "").concat(grantScope ?? "") : [];
+    // Only there: elsewhere a split by a scope the viewer may not read would show how many hidden scopes there are (Kai N2).
+    const grantKey = r.action === "agent.grant" ? ["selector", "effect", "change"].map((n) => safeAttrs(r)[n] ?? "").concat(configuration ? (grantScope ?? "") : "") : [];
     const key = [r.action, r.actor_kind, r.actor, r.agent, ...grantKey].join("\u0000");
     let a = actions.get(key);
     if (!a) {

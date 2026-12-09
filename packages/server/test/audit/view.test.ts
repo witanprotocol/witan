@@ -393,6 +393,25 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     ]);
   });
 
+  // Kai T1 and N2: an entry that mixes grants with a record naming a version dave cannot read is not access configuration, so it keeps the marker, shows
+  // no scope on a grant, and splits grant lines only by place, effect and change, never by a hidden scope (the marker does not show how many).
+  it("grants next to a record naming a hidden version keep the marker, show no scope, and are not split by hidden scope (REQ-AUD-051)", async () => {
+    const mixed = h.audit.newActionId();
+    await tick();
+    const [hidden] = await versions(1, { scopeId: w.scopes.fin, scopeKind: "group", status: "withheld", writer: w.alice });
+    for (const scope of [w.scopes.fin, w.scopes.other]) {
+      await append({ actionId: mixed, action: "agent.grant", actor: actor(w.carol), refs: [{ type: "agent", id: "ag-t1", role: "subject" }, { type: "scope", id: scope, role: "selector" }], attrs: { effect: "allow", change: "added", selector: "scope", actions: "read" } });
+    }
+    await append({ actionId: mixed, action: "version.restore", actor: actor(w.carol), refs: [...refsOf("version", [hidden!], "restored"), ...refsOf("scope", [w.scopes.fin], "")], attrs: { status: "published" } });
+    const e = byId(await viewAll(dave), mixed);
+    expect(e?.hasHidden).toBe(true);
+    const grants = e?.actions.filter((a) => a.action === "agent.grant") ?? [];
+    expect(grants).toHaveLength(1);
+    expect(grants[0]).not.toHaveProperty("scope");
+    expect(JSON.stringify(e)).not.toContain(w.scopes.fin);
+    expect(JSON.stringify(e)).not.toContain(hidden!);
+  });
+
   it("filters narrow only: a group of actions, an exact handle as actor or subject (a partial handle finds nothing), and a range of days", async () => {
     const own = h.audit.newActionId();
     const subject = h.audit.newActionId();
