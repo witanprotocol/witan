@@ -26,6 +26,9 @@ import { clientAddress, trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { notBuiltServices } from "../admin/api.js";
 import { DraftStore } from "../admin/drafts.js";
+import { buildAdminServices } from "../admin/services.js";
+import { createSetupPage } from "../accounts/setup-page.js";
+import type { KeyringStore } from "../keyring/store.js";
 import { registerAdmin } from "../web/admin/index.js";
 import { registerAssets } from "../web/assets.js";
 import { failurePage, notFoundPage } from "../web/layout.js";
@@ -53,6 +56,8 @@ export interface AppDeps {
   pool: Pool;
   /** Absent in tests of slice 1 routes that need no keys. */
   keys?: KeyService;
+  /** The keyring store: the admin page's account creation writes the person key and the lookup entry (slice 3 Task 7). */
+  ring?: KeyringStore;
   directory?: Directory;
   sessions?: Sessions;
   /** Source of "now" for expiry decisions; the test seam moves it. */
@@ -159,7 +164,29 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const notices = new Notices(pool, clock);
       registerAssets(scope);
       registerNotices(scope, { cfg, sessions, notices });
-      registerAdmin(scope, { cfg, sessions, clock, services: notBuiltServices() });
+      // One gate for every Argon2 hash of a password request (REQ-SEC-081 item 3, last sentence; BP-42): sign-in, the change page, the removal that sets a
+      // password and the setup page (REQ-SEC-080 item 1).
+      const hashGate = deps.hashGate ?? defaultHashGate();
+      const adminServices =
+        deps.keys && deps.ring && deps.accounts && deps.audit && guard
+          ? buildAdminServices({ pool, audit: deps.audit, accounts: deps.accounts, ring: deps.ring, keys: deps.keys, clock, records: deps.accounts, totpDisabled: (h) => guard.totpDisabled(h), drafts })
+          : notBuiltServices();
+      const setup =
+        deps.keys && deps.accounts && deps.audit && throttle
+          ? createSetupPage({
+              keysServing: () => throttle.keysServing(),
+              guard: throttle.guard,
+              directory,
+              accounts: deps.accounts,
+              hashGate,
+              hash: deps.hash ?? hashPassword,
+              orgName: () => readOrgName(deps.keys as KeyService, pool),
+              audit: deps.audit,
+              clock,
+              ...(deps.log ? { log: deps.log } : {}),
+            })
+          : undefined;
+      registerAdmin(scope, { cfg, sessions, clock, services: adminServices, ...(setup ? { setup } : {}) });
       const attempts = new SigninAttempts(pool, clock);
       if (throttle && deps.accounts && deps.tools && deps.audit) registerApprovals(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts && deps.tools && deps.audit) registerDeclassifications(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
@@ -169,7 +196,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       // The checks of a password change (REQ-SEC-081): the current password is checked on the sign-in counter, inside the sign-in's hash bound. The change page
       // and the removal of a last factor that sets a new password (REQ-SEC-076 item 3) share them. One gate for all three, built here whatever the caller
       // passes, so every Argon2 hash of a password request takes a place in the same bound (REQ-SEC-081 item 3, last sentence; BP-42).
-      const hashGate = deps.hashGate ?? defaultHashGate();
       const passwordDeps: PasswordDeps | undefined = throttle && enrol && deps.accounts
         ? {
             enrol,

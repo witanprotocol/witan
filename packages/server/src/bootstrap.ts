@@ -255,6 +255,7 @@ export async function createServer(
     cfg,
     pool,
     keys,
+    ring,
     guard,
     accounts,
     audit,

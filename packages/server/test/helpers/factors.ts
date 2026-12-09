@@ -180,6 +180,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
         lookupAccount: (u) => inner.lookupAccount(u),
         verifyPassword: (h, p) => inner.verifyPassword(h, p),
         verifyAccount: (hd, n, p) => inner.verifyAccount(hd, n, p),
+        openForSetup: (hd, n) => inner.openForSetup(hd, n),
         credentialUnchanged: (h, epoch, tx) => inner.credentialUnchanged(h, epoch, tx),
         facts: (h, within) => {
           if (w.factsFail.current) return Promise.reject(w.factsFail.current);
@@ -209,7 +210,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
         if (!over.failRecount) throw e;
       });
       w.sessions = createSessions(k.db.app, clock);
-      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
+      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, ring, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
       await w.app.ready();
     },
     async mkUser(name: string, opts: { admin?: boolean; status?: string } = {}) {

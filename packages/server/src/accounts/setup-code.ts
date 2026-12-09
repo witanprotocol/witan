@@ -110,3 +110,40 @@ export async function voidSetupCode(record: PersonRecord, tx: Pick<PoolClient, "
   delete record.setupCodeExpiry;
   return true;
 }
+
+/** The completing change found the code gone, replaced, expired or voided, or a password already set: the one response, nothing written (Cass N3). */
+export class SetupLost extends Error {
+  constructor() {
+    super("setup did not complete");
+  }
+}
+
+/**
+ * Completion (REQ-PRIN-029 item 5, REQ-CRYPT-111 item 12.4) on the record held locked: the presented code is checked again against the sealed hash and
+ * expiry and the count read under the lock, then the password is set, the code removed, and every count of the account starts again with the disable of
+ * REQ-SEC-062 item 3 cleared (#277 item 8), all on this transaction. Throws `SetupLost` when anything no longer holds.
+ */
+export async function completeSetup(
+  record: PersonRecord,
+  tx: Pick<PoolClient, "query">,
+  handle: PersonHandle,
+  presented: string,
+  next: { hash: string; long: boolean },
+  now: Date,
+): Promise<void> {
+  if (hasPassword(record) || !setupCodeMatches(record, handle, presented, now)) throw new SetupLost();
+  await tx.query("select set_config('witan.guard', '1', true)");
+  const { rows } = await tx.query<{ n: number }>("select setup_failures as n from account_guard where subject = $1 for update", [handle]);
+  if ((rows[0]?.n ?? 0) >= SETUP_VOID_AFTER) throw new SetupLost();
+  delete record.setupCodeHash;
+  delete record.setupCodeExpiry;
+  record.passwordHash = next.hash;
+  record.passwordLong = next.long;
+  record.passwordEpoch = 1;
+  await tx.query(
+    `update account_guard set pw_failures = 0, pw_wait_until = null, pw_disabled = false, pw_cap_reservation = null, pw_cap_at = null, pw_longest_wait = false,
+            setup_failures = 0, updated_at = $2
+      where subject = $1`,
+    [handle, now],
+  );
+}

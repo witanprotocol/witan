@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { randomUUID } from "node:crypto";
-import type { VerifyResult } from "../accounts/credentials.js";
+import type { SetupOpen, VerifyResult } from "../accounts/credentials.js";
 import type { Pool, PoolClient } from "pg";
 import type { AccountLookup, Directory, DirectoryFacts, PersonHandle } from "./types.js";
 
@@ -47,6 +47,7 @@ export function withErasureBlock(inner: Directory, pool: Pick<Pool, "query">): D
       return (await blocked(account.handle, pool)) ? { ...account, status: "disabled" } : account;
     },
     verifyPassword: (passwordHash: string | null, password: string): Promise<boolean> => inner.verifyPassword(passwordHash, password),
+    ...(inner.openForSetup ? { openForSetup: (handle: PersonHandle | null, typedName: string) => inner.openForSetup?.(handle, typedName) as Promise<SetupOpen> } : {}),
     ...(inner.verifyAccount ? { verifyAccount: (handle: PersonHandle | null, typedName: string, password: string) => inner.verifyAccount?.(handle, typedName, password) as Promise<VerifyResult> } : {}),
     async credentialUnchanged(handle: PersonHandle, passwordEpoch: number, within: Pick<PoolClient, "query">): Promise<boolean> {
       if (await blocked(handle, within)) return false;

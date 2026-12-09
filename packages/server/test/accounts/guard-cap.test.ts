@@ -135,10 +135,11 @@ describe("the password cap and its record (Task 3R)", () => {
     expect(rows.rowCount).toBe(0);
   });
 
-  it("nothing but the re-enable paths of Task 14 writes pw_disabled = false (import scan)", () => {
+  it("nothing but the re-enable paths of Task 14 and the setup completion (REQ-PRIN-029 item 5) writes pw_disabled = false (import scan)", () => {
     const SRC = new URL("../../src", import.meta.url).pathname;
     const walk = (d: string): string[] => readdirSync(d).flatMap((n) => (statSync(join(d, n)).isDirectory() ? walk(join(d, n)) : n.endsWith(".ts") ? [join(d, n)] : []));
-    const allowed = new Set(["cli/reenable.ts"]);
+    // The completed setup clears the item 3 disable in its one transaction (#277 item 8).
+    const allowed = new Set(["cli/reenable.ts", "accounts/setup-code.ts"]);
     const hits = walk(SRC)
       .filter((f) => /pw_disabled\s*=\s*(false|\$)/.test(readFileSync(f, "utf8").replace(/pw_disabled\s*=\s*true/g, "")))
       .map((f) => f.slice(SRC.length + 1))

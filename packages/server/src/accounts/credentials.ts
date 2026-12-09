@@ -14,7 +14,7 @@ import type { PersonHandle } from "../directory/types.js";
 import type { KeyringStore } from "../keyring/store.js";
 import { keyForm } from "./name.js";
 import { phcParams, sameParams } from "./phc.js";
-import { hasPassword } from "./record.js";
+import { hasPassword, type PersonRecord } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
 
 export interface CredentialDeps {
@@ -34,6 +34,9 @@ const codePoints = (s: string): number => [...s].length;
 
 /** Dropped by the re-seal when the record no longer holds the hash that was verified. */
 class Dropped extends Error {}
+
+/** What the setup page reads before it compares a code (REQ-CRYPT-111 items 2, 5 and 12.5): the opened record, or the answer of a name that leads nowhere. */
+export type SetupOpen = { kind: "ok"; record: PersonRecord } | { kind: "wrong"; mismatch?: true } | { kind: "unavailable" };
 
 export type VerifyResult =
   /** `epoch` is the record's password epoch, for the in-flight check of a password change (Task 9). `long` is the record's flag. */
@@ -96,6 +99,22 @@ export class Credentials {
     if (!ok) return { kind: "wrong" };
     await this.reSealAfterVerify(handle, opened.record.passwordHash, opened.record.passwordLong, password);
     return { kind: "ok", epoch: opened.record.passwordEpoch, long: opened.record.passwordLong };
+  }
+
+  /**
+   * The reads of `verify` for the setup page, without the hash: the caller compares the code and runs one hash on every path. With `handle` null, the
+   * equal-work reads; an unreadable record and a record of another name answer `wrong` (the open raised its alert; a mismatch raises its own).
+   */
+  async openForSetup(handle: PersonHandle | null, typedName: string): Promise<SetupOpen> {
+    if (handle === null) return (await this.d.accounts.equalWork()) === "unavailable" ? { kind: "unavailable" } : { kind: "wrong" };
+    const opened = await this.d.accounts.openRecord(handle);
+    if (opened.kind === "unavailable") return { kind: "unavailable" };
+    if (opened.kind === "unreadable") return { kind: "wrong" };
+    if (keyForm(opened.record.name) !== keyForm(typedName)) {
+      await this.d.accounts.reportNameMismatch(handle);
+      return { kind: "wrong", mismatch: true };
+    }
+    return { kind: "ok", record: opened.record };
   }
 
   /**

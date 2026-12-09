@@ -210,7 +210,9 @@ export class Guard {
 
   /**
    * The atomic step before a password check. Returns a reservation to verify against, or `{ ok: false }` when the attempt must be refused without
-   * checking the password and without counting (a wait in force, a disabled account, a source over its limit).
+   * checking the password and without counting (a wait in force, a disabled account, a source over its limit). `setup`: an attempt of the setup page
+   * (REQ-PRIN-029 item 4.3, #277 item 8): the same statements, the waits and the source limit of REQ-SEC-062 items 1 and 2, and the setup count; the
+   * disable of item 3 neither refuses it nor is reached by it.
    */
   async reservePassword(subject: Subject, source: string, opts: { setup?: boolean } = {}): Promise<Reservation> {
     const r = await this.reserve(subject, source, opts.setup === true);
@@ -263,13 +265,13 @@ export class Guard {
       const srcExpired = windowEnd(src.window_started) <= now.getTime();
       const srcFailures = srcExpired ? 0 : src.failures;
       const refused =
-        (subject.kind === "person" && acc.pw_disabled) || (waitUntil !== null && waitUntil.getTime() > now.getTime()) || srcFailures >= this.d.throttle.sourceFailureLimit;
+        (subject.kind === "person" && acc.pw_disabled && !setup) || (waitUntil !== null && waitUntil.getTime() > now.getTime()) || srcFailures >= this.d.throttle.sourceFailureLimit;
       // While a cap reservation stands, every attempt on the account is refused without checking and without counting.
       if (capReservation !== null && acc.pw_cap_at !== null && now.getTime() - acc.pw_cap_at.getTime() >= CAP_RETRY_AFTER_MS) return { ok: false, staleCap: { id: capReservation } } as const;
       if (refused || capReservation !== null) return { ok: false } as const;
       const n = failures + 1;
       const id = randomUUID();
-      const cap = n >= this.d.throttle.maxFailures;
+      const cap = !setup && n >= this.d.throttle.maxFailures;
       const wait = waitAfter(n, this.d.throttle.waitsSeconds, acc.pw_longest_wait);
       // At the cap the count stays at L minus 1 and the cap reservation is set instead of the disable: the disable and its record commit together
       // after the check (`passwordFailed`), never alone. A setup attempt also counts on `setup_failures` in this same statement, for every subject kind, and
@@ -316,6 +318,21 @@ export class Guard {
     await this.tx(async (c) => {
       await c.query(
         `update account_guard set pw_failures = 0, pw_wait_until = null, pw_cap_reservation = null, pw_cap_at = null, updated_at = $3
+          where subject = $1 and pw_reservation = $2`,
+        [r.subject.key, r.id, this.d.clock.now()],
+      );
+      await c.query("update source_guard set failures = greatest(failures - 1, 0) where source = $1", [r.source]);
+    });
+  }
+
+  /**
+   * A setup attempt whose code verified (REQ-PRIN-029 item 4.3: a failed attempt is one whose code is not verified): as `passwordSucceeded`, and the setup
+   * count this reservation raised is given back. Completion then starts every count again in its own transaction.
+   */
+  async setupVerified(r: Extract<Reservation, { ok: true }>): Promise<void> {
+    await this.tx(async (c) => {
+      await c.query(
+        `update account_guard set pw_failures = 0, pw_wait_until = null, pw_cap_reservation = null, pw_cap_at = null, setup_failures = greatest(setup_failures - 1, 0), updated_at = $3
           where subject = $1 and pw_reservation = $2`,
         [r.subject.key, r.id, this.d.clock.now()],
       );
