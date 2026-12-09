@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { SETUP_CODE, idsIn, setupCodeIn, nextPageHref, outcomeOf, rowsOf } from "../src/admin-driver.js";
+import { SETUP_CODE, cardsOf, idsIn, setupCodeIn, nextPageHref, outcomeOf, rowsOf } from "../src/admin-driver.js";
 import { Pg } from "../src/pages.js";
 
 const page = (html: string, o: { status?: number; path?: string; chain?: string[] } = {}): Pg => {
@@ -23,6 +23,13 @@ describe("admin driver", () => {
     expect(outcomeOf(page("<h1>You cannot make this change yet</h1><p>Another administrator can make this change for you.</p>"))).toBe("held");
     expect(outcomeOf(page("<p>carol changed while you were looking at it.</p>"))).toBe("stale");
     expect(outcomeOf(page("<p>Roles saved.</p>"))).toBe("ok");
+    // REQ-SEC-082 item 3: a recovery or binding session is sent from the admin page to its own page, which answers 200: no admin page was served.
+    expect(outcomeOf(page("<h1>Use a recovery code</h1>", { path: "/recover", chain: ["/admin", "/recover?notice=admin"] }))).toBe("elsewhere");
+    expect(outcomeOf(page("<h1>Your factors</h1>", { path: "/account/factors", chain: ["/admin", "/account/factors?notice=admin"] }))).toBe("elsewhere");
+    // REQ-ADM-042: a widening for a weak entry is answered by the warning step, a 200 that saved nothing; the level warning alone is no such step.
+    expect(outcomeOf(page("<h1>Give claude access to every shared scope?</h1><div class=\"warning\"><strong>Warning:</strong> Anything it reads there</div>"))).toBe("confirm");
+    expect(outcomeOf(page("<h1>No administrator would have a working second factor</h1>"))).toBe("confirm");
+    expect(outcomeOf(page("<div class=\"warning\"><strong>Warning:</strong> this agent sends people back to x</div><p>Access saved.</p>"))).toBe("ok");
   });
   it("follows the pager link onward that carries a cursor, and none on the last page", () => {
     const pager = (inner: string) => page(`<nav class="pager"><a href="/admin/audit?cursor=N1">Newer entries</a>${inner}</nav>`);
@@ -37,5 +44,11 @@ describe("admin driver", () => {
     const list = page('<a href="/admin/groups/abc123">A</a><a href="/admin/groups/abc123">again</a><a href="/admin/groups/new">new</a><a href="/admin/scopes/zzz">z</a>');
     expect(idsIn(list, "groups")).toEqual(["abc123"]);
     expect(rowsOf(page("<table><tr><th>Kind</th></tr><tr><td>version_unwrap</td><td>3</td></tr></table>"))).toEqual(["version_unwrap 3"]);
+    // The alerts page shows each alert as a card (REQ-ADM-051), the unseen ones first.
+    const alerts = page(
+      '<main><h2>Not seen yet</h2><div class="block"><p>Witan found data it could not open.</p><p>Once at 10:00.</p><div class="actions"><a href="/admin/audit">Open the audit log</a><form method="post" action="/admin/alerts/seen"><button>Mark as seen</button></form></div></div>' +
+        '<div class="block"><p>A signing key was revoked.</p><p>3 times.</p></div><h2>Seen</h2><div class="block"><p>Old one.</p></div></main>',
+    );
+    expect(cardsOf(alerts)).toEqual(["Witan found data it could not open. Once at 10:00. Open the audit log Mark as seen", "A signing key was revoked. 3 times.", "Old one."]);
   });
 });

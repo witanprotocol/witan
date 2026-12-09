@@ -187,9 +187,14 @@ export function adminCryptCases(w: World): void {
       const p = await created("p36f");
       expect((await setup(p.name, p.code, ADMIN_FIXTURE.password20)).status, "setup completes").toBeLessThan(400);
       sameAsWrong(await wrongCodeBaseline(ADMIN_FIXTURE.password20), await setup(p.name, p.code, ADMIN_FIXTURE.password20), p.name, "the setup page");
-      const typed = await acc.signIn(p.name, { password: ADMIN_FIXTURE.password20, factor: "typed", code: p.code });
-      expect(await acc.signedIn(typed.browser), "the code is not accepted at sign-in as a second factor").toBe(false);
+      // A sign-in asks for a code only of an account with a factor: paul binds TOTP first (his long password alone signs him in), so the setup code is
+      // tried where a second factor's code goes.
       const session = (await acc.signIn(p.name, { password: ADMIN_FIXTURE.password20, factor: "none" })).browser;
+      await acc.enrolTotp(session, p.name);
+      await acc.settle(p.name);
+      const typed = await acc.signIn(p.name, { password: ADMIN_FIXTURE.password20, factor: "typed", code: p.code });
+      expect(typed.askedForCode, "control: the sign-in asks for a code").toBe(true);
+      expect(await acc.signedIn(typed.browser), "the code is not accepted at sign-in as a second factor").toBe(false);
       for (const path of ["/recover", "/stepup"]) {
         const page = await session.get(path);
         if (!page.hasForm({ field: "code" })) continue;

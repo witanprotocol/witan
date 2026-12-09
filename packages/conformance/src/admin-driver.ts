@@ -10,6 +10,7 @@
 // it there.
 import type { AccountDriver } from "./accounts.js";
 import type { Browser, FieldValue, FormPick, Pg } from "./pages.js";
+import type { Form } from "./forms.js";
 
 export const ADMIN_PATH = {
   overview: "/admin",
@@ -18,8 +19,10 @@ export const ADMIN_PATH = {
   account: (handle: string): string => `/admin/accounts/${handle}`,
   accountAction: (handle: string, what: "setup-code" | "reset" | "reenable" | "signout" | "turn-off" | "turn-on" | "roles"): string => `/admin/accounts/${handle}/${what}`,
   groups: "/admin/groups",
+  groupNew: "/admin/groups/new",
   group: (id: string): string => `/admin/groups/${id}`,
   scopes: "/admin/scopes",
+  scopeNew: "/admin/scopes/new",
   scope: (id: string): string => `/admin/scopes/${id}`,
   agents: "/admin/agents",
   agent: (ref: string): string => `/admin/agents/${ref}`,
@@ -63,7 +66,9 @@ export const SETUP_CODE = /\b[0-9A-HJKMNP-TV-Z]{4}(?:\s*-\s*[0-9A-HJKMNP-TV-Z]{4
 export const setupCodeIn = (text: string): string | undefined => SETUP_CODE.exec(text)?.[0].replace(/\s+/g, "");
 
 /** What an admin or setup POST came back as. Decided from the response (status, path), then from the fixed words of the pages; never from state the server holds. */
-export type Outcome = "stepup" | "forbidden" | "unavailable" | "not_admin" | "signin" | "held" | "no_factor" | "stale" | "invalid" | "refused" | "ok" | "other";
+// `not_offered`: the page for the action offers no form for it, a refusal shown before any POST (set by the helpers that load the page, never by outcomeOf).
+// `elsewhere`: an admin request answered by a redirect out of the admin page (a recovery or binding session, REQ-SEC-082 item 3): no admin page served.
+export type Outcome = "stepup" | "forbidden" | "unavailable" | "not_admin" | "signin" | "held" | "no_factor" | "stale" | "invalid" | "refused" | "ok" | "other" | "not_offered" | "elsewhere" | "confirm";
 
 const WORDS = {
   notAdmin: /This page is for administrators/i,
@@ -73,12 +78,16 @@ const WORDS = {
   stale: /changed while you were looking|already sent/i,
   invalid: /There is a problem/i,
   refused: /Nothing was changed\./i,
+  // The warning step before a save (REQ-ADM-042, the last-factor warning): the page asks again and has saved nothing.
+  confirm: /access to every shared scope\?|No administrator would have a working second factor/i,
 };
 
 /** The classes of REQ-SEC-082 items 2 and 3 and the results of an admin POST, decided from the page alone. */
 export function outcomeOf(p: Pg): Outcome {
   if (p.chain.some((u) => u.pathname === "/stepup" || u.pathname.startsWith("/stepup/"))) return "stepup";
   if (p.chain.some((u) => u.pathname.startsWith("/signin"))) return "signin";
+  const underAdmin = (u: URL | undefined): boolean => u !== undefined && (u.pathname === "/admin" || u.pathname.startsWith("/admin/"));
+  if (underAdmin(p.chain[0]) && !underAdmin(p.chain[p.chain.length - 1])) return "elsewhere";
   const t = p.text;
   // The page for a person who is not an admin and the freshness refusals (no factor, a held factor) are 403s of their own: they are told apart from a
   // refused form token by their words.
@@ -88,10 +97,23 @@ export function outcomeOf(p: Pg): Outcome {
   if (p.status === 403) return "forbidden";
   if (p.status === 503) return "unavailable";
   if (WORDS.stale.test(t)) return "stale";
+  if (WORDS.confirm.test(t)) return "confirm";
   if (WORDS.invalid.test(t)) return "invalid";
   if (p.status >= 400) return "other";
   if (WORDS.refused.test(t)) return "refused";
   return "ok";
+}
+
+/** The field values that set grant cells of an access or approval form: a cell is a select whose name carries the selector and the action (`<selector>:<action>`). */
+export function cellOverrides(form: Form, cells: Record<string, "allow" | "deny" | "unset">): Record<string, FieldValue> {
+  const overrides: Record<string, FieldValue> = {};
+  for (const [n] of form.fields) {
+    for (const [cell, value] of Object.entries(cells)) {
+      const [sel, action] = cell.split(":") as [string, string];
+      if (n.includes(sel) && n.includes(action)) overrides[n] = value;
+    }
+  }
+  return overrides;
 }
 
 /** The whole action path of an account action: the page header's own sign-out form (`/signout`) must never be taken for the account's "sign out everywhere". */
@@ -129,15 +151,18 @@ export class AdminDriver {
   }
 
   /** The account's own screen, and the form that makes a new code (REQ-ADM-013) when it offers one. */
-  async newSetupCode(b: Browser, handle: string): Promise<{ from: Pg; out: Pg; code: string | undefined }> {
-    const from = await b.get(ADMIN_PATH.account(handle));
-    const out = await b.submit(from, { action: /setup-code/, button: /new|make|code/i });
-    return { from, out, code: setupCodeIn(out.text) };
+  async newSetupCode(b: Browser, handle: string): Promise<{ from: Pg; out: Pg; code: string | undefined; offered: boolean }> {
+    // "New code" leads to its own confirm page; the account screen's inline form is the cancel (`/setup-code/cancel`), never taken for it.
+    const from = await b.get(ADMIN_PATH.accountAction(handle, "setup-code"));
+    const pick = { action: accountActionPattern(handle, "setup-code") };
+    const offered = from.hasForm(pick);
+    const out = offered ? await b.submit(from, pick) : from;
+    return { from, out, code: setupCodeIn(out.text), offered };
   }
 
   async cancelSetupCode(b: Browser, handle: string): Promise<{ from: Pg; out: Pg }> {
     const from = await b.get(ADMIN_PATH.account(handle));
-    return { from, out: await b.submit(from, { action: /setup-code/, button: /cancel|stop/i }) };
+    return { from, out: await b.submit(from, { action: new RegExp(`^${ADMIN_PATH.account(handle)}/setup-code/cancel(?:[?#]|$)`) }) };
   }
 
   /** Posts one of the account actions through its own page (the confirm pages of the page map). Returns the page it posted from and the answer. */
@@ -171,7 +196,8 @@ export class AdminDriver {
   /** Finds an account by its full handle (REQ-ADM-011): the accounts page's find form, a POST. */
   async findByHandle(b: Browser, text: string): Promise<Pg> {
     const from = await b.get(ADMIN_PATH.accounts);
-    return b.submit(from, { action: /accounts/, field: "handle" }, { handle: text });
+    // The find-by-reference form (`/admin/accounts/find`, field `reference`), not the name search beside it.
+    return b.submit(from, { action: /^\/admin\/accounts\/find(?:[?#]|$)/, field: "reference" }, { reference: text });
   }
 
   // ---- the setup page (public) --------------------------------------------------------------------------------------------------------------------
@@ -204,8 +230,9 @@ export class AdminDriver {
   /** Creates a group (REQ-ADM-022) and returns its ID: the one new `/admin/groups/<id>` link after the create. */
   async createGroup(b: Browser, name: string): Promise<{ out: Pg; id: string | undefined }> {
     const before = new Set(await this.groupIds(b));
-    const from = await b.get(ADMIN_PATH.groups);
-    const out = await b.submit(from, { action: /\/admin\/groups/, field: ADMIN_FORM.groupName }, { [ADMIN_FORM.groupName]: name });
+    // The create form has its own page (the page map: `/admin/groups/new`).
+    const from = await b.get(ADMIN_PATH.groupNew);
+    const out = await b.submit(from, { action: /^\/admin\/groups\/new(?:[?#]|$)/, field: ADMIN_FORM.groupName }, { [ADMIN_FORM.groupName]: name });
     const after = await this.groupIds(b);
     return { out, id: after.find((i) => !before.has(i)) };
   }
@@ -213,16 +240,20 @@ export class AdminDriver {
   /** Creates a group scope (REQ-ADM-031), optionally with a mapped group, and returns its ID. */
   async createScope(b: Browser, name: string, o: { groupId?: string } = {}): Promise<{ out: Pg; id: string | undefined }> {
     const before = new Set(await this.scopeIds(b));
-    const from = await b.get(ADMIN_PATH.scopes);
-    const out = await b.submit(from, { action: /\/admin\/scopes/, field: ADMIN_FORM.name }, { [ADMIN_FORM.name]: name, ...(o.groupId ? { group: o.groupId } : {}) });
+    const from = await b.get(ADMIN_PATH.scopeNew);
+    const out = await b.submit(from, { action: /^\/admin\/scopes\/new(?:[?#]|$)/, field: ADMIN_FORM.name }, { [ADMIN_FORM.name]: name, ...(o.groupId ? { group: o.groupId } : {}) });
     const after = await this.scopeIds(b);
     return { out, id: after.find((i) => !before.has(i)) };
   }
 
-  /** Adds an account to a group on the group's page (an exact handle, REQ-ADM-011). */
-  async addMember(b: Browser, groupId: string, handle: string): Promise<{ from: Pg; out: Pg }> {
-    const from = await b.get(ADMIN_PATH.group(groupId));
-    return { from, out: await b.submit(from, { action: /member/, field: "handle" }, { handle }) };
+  /**
+   * Adds an account to a group on the group's page: a search by `term` (the account's name), then the members form with the account's box ticked
+   * (`p__<handle>`, an exact handle, REQ-ADM-011). `from` is the page with the members form, so a case can send that one form again.
+   */
+  async addMember(b: Browser, groupId: string, handle: string, term: string): Promise<{ from: Pg; out: Pg }> {
+    const page = await b.get(ADMIN_PATH.group(groupId));
+    const from = await b.submit(page, { action: /\/search(?:[?#]|$)/ }, { term });
+    return { from, out: await b.submit(from, { action: /\/members(?:[?#]|$)/ }, { [`p__${handle}`]: "1" }) };
   }
 
   /** Adds a steward on the scope's page. */
@@ -243,19 +274,18 @@ export class AdminDriver {
    * The access form of an agent (REQ-ADM-042): a grant cell is a select whose name carries the selector and the action; `cells` sets each by the pair `<selector>:<action>`
    * (selector `private`, `groups`, `org` or a scope ID). Every cell the page shows keeps its value unless named here.
    */
-  async setAccess(b: Browser, ref: string, cells: Record<string, "allow" | "deny" | "unset">, o: { approve?: boolean; preset?: boolean } = {}): Promise<{ from: Pg; out: Pg }> {
+  async setAccess(b: Browser, ref: string, cells: Record<string, "allow" | "deny" | "unset">, o: { approve?: boolean; preset?: boolean; confirm?: boolean } = {}): Promise<{ from: Pg; out: Pg; offered: boolean }> {
     const what = o.approve === true ? "approve" : "access";
     const from = await b.get(ADMIN_PATH.agentAction(ref, what));
-    const form = from.form({ action: new RegExp(`/${what}`) });
-    const overrides: Record<string, FieldValue> = {};
-    for (const [n] of form.fields) {
-      for (const [cell, value] of Object.entries(cells)) {
-        const [sel, action] = cell.split(":") as [string, string];
-        if (n.includes(sel) && n.includes(action)) overrides[n] = value;
-      }
-    }
-    if (o.preset !== undefined) overrides["preset"] = o.preset ? "on" : null;
-    return { from, out: await b.submit(from, { action: new RegExp(`/${what}`) }, overrides) };
+    // A page that offers no form for the change (for example the access page of a `new` entry) refuses it before any POST: `out` is that page.
+    if (!from.hasForm({ action: new RegExp(`/${what}`) })) return { from, out: from, offered: false };
+    const overrides = cellOverrides(from.form({ action: new RegExp(`/${what}`) }), cells);
+    // The approval's mode is the `access` radio: `preset`, `choose` (the cells as set) or the default `personal`, which takes no cells.
+    if (what === "approve") overrides["access"] = o.preset === true ? "preset" : Object.keys(cells).length > 0 ? "choose" : "personal";
+    const out = await b.submit(from, { action: new RegExp(`/${what}`) }, overrides);
+    // `confirm`: the admin answers the warning step for a weak entry's widening with its save button (the form carries everything posted).
+    if (o.confirm === true && outcomeOf(out) === "confirm") return { from, out: await b.submit(out, { action: new RegExp(`/${what}`) }), offered: true };
+    return { from, out, offered: true };
   }
   block(b: Browser, ref: string): Promise<{ from: Pg; out: Pg }> {
     return this.agentConfirm(b, ref, "block");
@@ -286,9 +316,9 @@ export class AdminDriver {
 
   // ---- alerts, audit, settings, keys --------------------------------------------------------------------------------------------------------------
 
-  /** The rows of the alerts page, each as its visible text (REQ-ADM-051). */
+  /** The alerts of the alerts page, each card as its visible text (REQ-ADM-051). */
   async alertRows(b: Browser): Promise<string[]> {
-    return rowsOf(await b.get(ADMIN_PATH.alerts));
+    return cardsOf(await b.get(ADMIN_PATH.alerts));
   }
 
   /** Marks the alert at `rowIndex` seen (a POST with the anti-CSRF token, no freshness, REQ-ADM-051). */
@@ -353,6 +383,14 @@ export function nextPageHref(page: Pg): string | undefined {
 }
 
 /** The visible text of every `<tr>` that has a data cell (the header row is left out). */
+/** The cards of a page (`<div class="block">`), each as its visible text: the alerts page shows one per alert, unseen first (REQ-ADM-051). */
+export function cardsOf(page: Pg): string[] {
+  return page.html
+    .split(/<div class="block">/i)
+    .slice(1)
+    .map((part) => (part.split(/<h2\b|<\/main>/i)[0] ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+}
+
 export function rowsOf(page: Pg): string[] {
   const rows: string[] = [];
   for (const m of page.html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {

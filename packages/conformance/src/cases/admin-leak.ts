@@ -68,8 +68,13 @@ export function adminLeakCases(w: World): void {
       await S.makeAdmin(await S.fresh("dave"), erin.user);
       try {
         // Make entries as dave and erin until the view has at least four pages: three times the page size and one more.
+        const made: string[] = [];
         const makeEntries = async (n: number): Promise<void> => {
-          for (let i = 0; i < n; i++) await adm.createAccount(await S.fresh(i % 2 === 0 ? "dave" : erin.user), uniq("l86"));
+          for (let i = 0; i < n; i++) {
+            const name = uniq("l86");
+            made.push(name);
+            await adm.createAccount(await S.fresh(i % 2 === 0 ? "dave" : erin.user), name);
+          }
         };
         await makeEntries(20);
         let pages = await pagesOf(await S.fresh("dave"));
@@ -82,8 +87,10 @@ export function adminLeakCases(w: World): void {
         expect(pages.length, "the audit view has at least four pages").toBeGreaterThanOrEqual(4);
         const rowsPerPage = pages.map((p) => rowsOf(p).length);
         for (const n of rowsPerPage.slice(0, -1)) expect(n, `every page but the last is full (${rowsPerPage.join(",")})`).toBe(size);
+        // Rows of different entries can read the same (the same action by the same person in the same minute), so the entries made here, which name
+        // their own account and span the pages, are the ones counted: each is on exactly one row of one page.
         const all = pages.flatMap(rowsOf);
-        expect(new Set(all).size, "no entry is shown twice: every page boundary falls between entries").toBe(all.length);
+        for (const name of made) expect(all.filter((r) => r.includes(name)).length, `no entry is shown twice: every page boundary falls between entries (${name})`).toBe(1);
 
         const fin = [w.scope("S-fin"), w.id("F1"), w.id("ORG1"), w.items["F1"]?.versionId ?? "", "CANARY-F1", "CANARY-ORG1"].filter((s) => s !== "");
         const versionIds = (await a.sql("item", "select id from item_versions limit 300")).trim().split(/\s+/).filter((x) => x !== "");

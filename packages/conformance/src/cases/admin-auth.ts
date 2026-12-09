@@ -9,8 +9,8 @@
 // has no out-of-band channel (REQ-SEC-062 item 4: the clause is the expected failure listed in `expected-failures.txt`).
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ADMIN_FORM, ADMIN_PATH, SETUP_CODE, accountActionPattern, outcomeOf, type Outcome } from "../admin-driver.js";
-import { ADMIN_FIXTURE } from "../fixture.js";
+import { ADMIN_FORM, ADMIN_PATH, SETUP_CODE, accountActionPattern, cellOverrides, outcomeOf, type Outcome } from "../admin-driver.js";
+import { ADMIN_FIXTURE, FIXTURE_AGENT_GRANTS } from "../fixture.js";
 import type { Browser, Pg } from "../pages.js";
 import { shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { adminSupport, UNREADABLE_WORDS } from "./admin-support.js";
@@ -45,6 +45,35 @@ export function adminAuthCases(w: World): void {
     await fixtureSanity(w, where);
   };
   const daveHandle = (): Promise<string> => w.handle("dave");
+  /**
+   * Sets an entry back to `new` the way the server does (REQ-PRIN-022): its metadata document names another redirect origin and the server fetches it
+   * on the next sign-in. The fixture's own document is served again afterwards. Used to leave newbie as the fixture sanity check expects it.
+   */
+  /** Sets claude's grants back to the fixture's through the admin page (fresh), and takes away the cells the cases of TC-AUTH-054 add. */
+  const restoreClaude = async (): Promise<void> => {
+    const cells: Record<string, "allow" | "deny" | "unset"> = { [`${w.scope("S-fin")}:reject`]: "unset" };
+    for (const g of FIXTURE_AGENT_GRANTS["claude"] ?? []) for (const act of g.actions) cells[`${g.selector}:${act}`] = g.effect === "deny" ? "deny" : "allow";
+    const r = await adm.setAccess(await S.fresh("dave"), await entryOf(await S.fresh("dave"), "claude"), cells);
+    expect(["ok", "stale"], "claude's fixture grants are set back").toContain(outcomeOf(r.out));
+  };
+  const resetEntry = async (agent: "newbie"): Promise<void> => {
+    await documentGainsOtherOrigin(agent);
+    w.serveClientDocument(agent, { redirectUris: [w.client(agent).redirectUri] });
+  };
+  /**
+   * The agent's metadata document gains a redirect URI on another origin and the server fetches it: past the cache lifetime of the fetched document,
+   * at alice's next sign-in through the agent, whose redemption resets the entry (REQ-PRIN-022; as TC-AUTH-032's third run). The clock is set back after.
+   * Each call names an origin of its own, so the hosts differ from the entry's stored ones every time. Returns that origin's host.
+   */
+  const documentGainsOtherOrigin = async (agent: "newbie"): Promise<string> => {
+    const host = `other${uniq("")}.example.test`;
+    w.serveClientDocument(agent, { redirectUris: [w.client(agent).redirectUri, `https://${host}/cb`] });
+    await D.jump(48 * 3600 * 1000);
+    await a.signIn("alice", w.client(agent));
+    await a.resetTime();
+    w.forget();
+    return host;
+  };
   const hostOf = (agent: "claude" | "newbie" | "loopy" | "chatgpt"): string => new URL(w.client(agent).clientId).host;
   const entryOf = async (b: Browser, agent: "claude" | "newbie" | "loopy" | "chatgpt"): Promise<string> => {
     const r = await adm.refOfClient(b, w.client(agent).clientId);
@@ -439,14 +468,15 @@ export function adminAuthCases(w: World): void {
       const lim = await S.limits();
       const p = await created("p52h");
       expect(outcomeOf((await adm.turnOff(await S.fresh("dave"), p.handle)).out), "dave disables the account").toBe("ok");
-      const baseline = await setup(`${ADMIN_FIXTURE.unknownName}${uniq("")}`, p.code, ADMIN_FIXTURE.password20);
+      const unknown = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
+      const baseline = await setup(unknown, p.code, ADMIN_FIXTURE.password20);
       for (let i = 0; i < lim.N; i++) {
         if (i > 0) await waitOut();
-        D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), `request ${String(i + 1)} for the disabled account`);
+        D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), `request ${String(i + 1)} for the disabled account`, [unknown, p.name]);
       }
       expect(await signsInWith(p.name, ADMIN_FIXTURE.password20), "the password does not sign the account in").toBe(false);
       expect(outcomeOf((await adm.turnOn(await S.fresh("dave"), p.handle)).out), "dave enables the account during the wait").toBe("ok");
-      D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), "at once, the same response: a wait is in force");
+      D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), "at once, the same response: a wait is in force", [unknown, p.name]);
       await waitOut();
       if (lim.N >= (lim.setupVoidFailures ?? 10)) return; // the code was voided by those failures: the spec's last sentence, covered by the void record of (e)
       expect((await setup(p.name, p.code, ADMIN_FIXTURE.password20)).status, "after the wait, C is accepted as in (c): it was not used while disabled").toBeLessThan(400);
@@ -474,8 +504,9 @@ export function adminAuthCases(w: World): void {
         if (i < lim.N - 1) await waitOut();
       }
       const m = await S.mark();
-      const baseline = await setup(`${ADMIN_FIXTURE.unknownName}${uniq("")}`, randomCode(), ADMIN_FIXTURE.password20);
-      for (let i = 0; i < 20; i++) D.expectSameResponse(baseline, await setup(p.name, randomCode(), ADMIN_FIXTURE.password20), `refused request ${String(i + 1)}`);
+      const unknown = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
+      const baseline = await setup(unknown, randomCode(), ADMIN_FIXTURE.password20);
+      for (let i = 0; i < 20; i++) D.expectSameResponse(baseline, await setup(p.name, randomCode(), ADMIN_FIXTURE.password20), `refused request ${String(i + 1)}`, [unknown, p.name]);
       await waitOut();
       expect((await setup(p.name, p.code, ADMIN_FIXTURE.password20)).status, "C is accepted after the wait").toBeLessThan(400);
       expect((await S.records(m, "account.setup_code")).some((r) => r.attrs["change"] === "voided"), "no voided record").toBe(false);
@@ -550,13 +581,11 @@ export function adminAuthCases(w: World): void {
       const ref = await entryOf(d, "newbie");
       const form = await d.get(ADMIN_PATH.agentAction(ref, "approve"));
       const m = await S.mark();
-      w.serveClientDocument("newbie", { redirectUris: ["https://other.example.test/cb"] });
       try {
-        // The server fetches the document on the client's next sign-in, which resets the entry (REQ-PRIN-022).
-        await a.signIn("alice", w.client("newbie")).catch(() => undefined);
-        const out = await d.submit(form, { action: /approve/ }, { "groups:read": "allow" });
+        const other = await documentGainsOtherOrigin("newbie");
+        const out = await d.submit(form, { action: /approve/ }, { access: "choose", ...cellOverrides(form.form({ action: /approve/ }), { "groups:read": "allow" }) });
         expect(outcomeOf(out), "the form is refused as changed").toBe("stale");
-        expect(out.text, "the page shows the entry's current state with both sets of hosts").toContain("other.example.test");
+        expect(out.text, "the page shows the entry's current state with both sets of hosts").toContain(other);
         const byDave = (await S.since(m)).filter((r) => r.actorKind === "person" && /^agent\.(status|grant)$/.test(r.action));
         expect(byDave, "export holds no agent.status or agent.grant record by dave").toEqual([]);
       } finally {
@@ -586,20 +615,25 @@ export function adminAuthCases(w: World): void {
       const g = await adm.createGroup(d, `G54c${sfx}${uniq("")}`);
       expect(g.id, "the group was made on the admin page").toBeDefined();
       const member = await D.plainAccount("e54c");
-      const memberForm = await d.get(ADMIN_PATH.group(g.id as string));
+      // The members form is the result of a search on the group's page (the page map); the same form is sent twice.
+      const memberForm = await d.submit(await d.get(ADMIN_PATH.group(g.id as string)), { action: /\/search(?:[?#]|$)/ }, { term: member.user });
       const m = await S.mark();
-      await d.submit(memberForm, { action: /member/ }, { handle: member.handle });
-      await d.submit(memberForm, { action: /member/ }, { handle: member.handle });
+      const tick = { [`p__${member.handle}`]: "1" };
+      expect(outcomeOf(await d.submit(memberForm, { action: /\/members(?:[?#]|$)/ }, tick)), "the first submission adds the member").toBe("ok");
+      await d.submit(memberForm, { action: /\/members(?:[?#]|$)/ }, tick);
       expect((await S.records(m, "group.member_add")).length, "the second submission writes no record").toBe(1);
-      const scopeForm = await d.get(ADMIN_PATH.scopes);
+      const scopeForm = await d.get(ADMIN_PATH.scopeNew);
       const name = `S54c${uniq("")}`;
-      await d.submit(scopeForm, { action: /\/admin\/scopes/, field: "name" }, { name });
-      expect(outcomeOf(await d.submit(scopeForm, { action: /\/admin\/scopes/, field: "name" }, { name })), "the second creation is answered as used").toBe("stale");
+      await d.submit(scopeForm, { action: /^\/admin\/scopes\/new(?:[?#]|$)/, field: "name" }, { name });
+      expect(outcomeOf(await d.submit(scopeForm, { action: /^\/admin\/scopes\/new(?:[?#]|$)/, field: "name" }, { name })), "the second creation is answered as used").toBe("stale");
       expect((await S.records(m, "scope.create")).length, "one scope.create").toBe(1);
       const approve = await d.get(ADMIN_PATH.agentAction(await entryOf(d, "newbie"), "approve"));
       await d.submit(approve, { action: /approve/ });
-      expect(outcomeOf(await d.submit(approve, { action: /approve/ })), "the second approval is answered as used").toBe("stale");
+      // The spec asks only that the second submission change nothing and write no record: the reference server answers it as an action no longer offered
+      // (the entry is not `new` any more), which it decides before the token.
+      expect(outcomeOf(await d.submit(approve, { action: /approve/ })), "the second approval is refused").not.toBe("ok");
       expect((await S.records(m, "agent.status")).filter((r) => r.attrs["change"] === "approve").length, "one approval").toBe(1);
+      await resetEntry("newbie"); // (d) approves newbie as a new entry
     }, 900_000);
 
     it("TC-AUTH-054 (d) defaults: approving newbie with no other grant writes the default grants under one action id; a removed default takes effect", async () => {
@@ -618,6 +652,7 @@ export function adminAuthCases(w: World): void {
       expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), ref, { "private:read": "unset" })).out), "narrowing needs no fresh window").toBe("ok");
       w.forget();
       expect((await w.call("alice", "newbie", "brain_get", { id: w.id("PA") })).isError, "alice's private note is not readable through newbie once read is removed").toBe(true);
+      await resetEntry("newbie");
     }, 900_000);
 
     it("TC-AUTH-054 (e) preset: a crafted POST through the preset for loopy (A3) is refused and writes nothing; the same grants one by one are accepted", async () => {
@@ -636,7 +671,15 @@ export function adminAuthCases(w: World): void {
       const d = await S.fresh("dave");
       const ref = await entryOf(d, "chatgpt");
       const m = await S.mark();
-      expect(outcomeOf((await adm.setAccess(d, ref, { "org:read": "allow" })).out), "a grant on a new entry").not.toBe("ok");
+      const r = await adm.setAccess(d, ref, { "org:read": "allow" });
+      expect(outcomeOf(r.out), "a grant on a new entry").not.toBe("ok");
+      if (!r.offered) {
+        // The page offers no access form for a new entry: a crafted POST to the access action with the approve form's token and fields is refused too.
+        const approve = await d.get(ADMIN_PATH.agentAction(ref, "approve"));
+        const form = approve.form({ action: /\/approve/ });
+        const crafted = await d.submitForm(approve, { ...form, action: ADMIN_PATH.agentAction(ref, "access") });
+        expect(outcomeOf(crafted), "a crafted grant on the new entry").not.toBe("ok");
+      }
       expect(await S.actionsSince(m), "nothing was written").toEqual([]);
     }, 300_000);
 
@@ -650,23 +693,30 @@ export function adminAuthCases(w: World): void {
       expect(outcomeOf((await adm.setAccess(await S.fresh("dave"), claude, mixed)).out), "fresh: both applied").toBe("ok");
       expect((await S.records(m, "agent.grant")).length, "both grants are recorded").toBeGreaterThanOrEqual(2);
       expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), claude, { "groups:read": "unset", "org:propose": "deny" })).out), "a save that only removes allows and adds denies is applied outside the window").toBe("ok");
+      await restoreClaude(); // (h) and the sanity check need claude as the fixture has it
     }, 900_000);
 
     it("TC-AUTH-054 (h) blocking and unblocking: a blocked entry takes no widening, the unblock page shows what returns, and the unblock restores the status", async () => {
       const claude = await entryOf(await S.fresh("dave"), "claude");
       expect(outcomeOf((await adm.block(await S.fresh("dave"), claude)).out), "dave blocks claude").toBe("ok");
-      w.forget();
-      expect((await w.callWith(await w.token("alice", "claude").catch(() => "x"), "brain_search", { query: "x" })).http, "ctx(alice, claude) is refused").not.toBe(200);
-      expect(outcomeOf((await adm.setAccess(await S.fresh("dave"), claude, { "org:propose": "allow" })).out), "adding allow propose on org is refused").not.toBe("ok");
-      expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), claude, { "org:read": "unset" })).out), "removing allow read on org (not fresh) is applied").toBe("ok");
-      const page = await (await S.fresh("dave")).get(ADMIN_PATH.agentAction(claude, "unblock"));
-      expect(page.text, "the unblock page shows the status claude returns to").toMatch(/approved/i);
-      expect(page.text, "and its client ID host").toContain(hostOf("claude"));
-      const m = await S.mark();
-      expect(outcomeOf((await adm.unblock(await S.fresh("dave"), claude)).out), "dave, fresh, unblocks claude").toBe("ok");
-      const un = (await S.records(m, "agent.status"))[0];
-      expect(un?.attrs["change"], "agent.status change unblock").toBe("unblock");
-      expect(un?.attrs["status"], "status approved").toBe("approved");
+      try {
+        w.forget();
+        expect((await w.callWith(await w.token("alice", "claude").catch(() => "x"), "brain_search", { query: "x" })).http, "ctx(alice, claude) is refused").not.toBe(200);
+        expect(outcomeOf((await adm.setAccess(await S.fresh("dave"), claude, { "org:propose": "allow" })).out), "adding allow propose on org is refused").not.toBe("ok");
+        expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), claude, { "org:read": "unset" })).out), "removing allow read on org (not fresh) is applied").toBe("ok");
+        const page = await (await S.fresh("dave")).get(ADMIN_PATH.agentAction(claude, "unblock"));
+        expect(page.text, "the unblock page shows the status claude returns to").toMatch(/approved/i);
+        expect(page.text, "and its client ID host").toContain(hostOf("claude"));
+        const m = await S.mark();
+        expect(outcomeOf((await adm.unblock(await S.fresh("dave"), claude)).out), "dave, fresh, unblocks claude").toBe("ok");
+        const un = (await S.records(m, "agent.status"))[0];
+        expect(un?.attrs["change"], "agent.status change unblock").toBe("unblock");
+        expect(un?.attrs["status"], "status approved").toBe("approved");
+      } finally {
+        // Later suites read through claude: it must not stay blocked, and its allow read on org (the fixture's) comes back.
+        await adm.unblock(await S.fresh("dave"), claude).catch(() => undefined);
+        await restoreClaude();
+      }
     }, 900_000);
   });
 
@@ -769,17 +819,30 @@ export function adminAuthCases(w: World): void {
 
     it("TC-AUTH-057 (a) a draft comes back as text after the step-up, with no value in any URL, and is not applied until the form is saved", async () => {
       const claude = await entryOf(await S.fresh("dave"), "claude");
-      const stale = await S.notFresh("dave");
-      const m = await S.mark();
-      const form = await stale.get(ADMIN_PATH.agentAction(claude, "access"));
-      const out = await stale.submit(form, { action: /access/ }, { "org:read": "allow" }, [["probe", "<img src=x>"]]);
-      expect(outcomeOf(out), "the post is sent to step up").toBe("stepup");
-      expect(await S.actionsSince(m), "nothing changed").toEqual([]);
-      const back = await stale.submit(out, { field: "code" }, { code: await acc.code("dave") });
-      const page = back.url.pathname.startsWith(`/admin`) ? back : await stale.get(ADMIN_PATH.agentAction(claude, "access"));
-      expect(page.html, "no element is made from the entered value").not.toMatch(/<img[^>]*src=x/i);
-      expect(stale.requested.some((u) => /img|src=x/.test(decodeURIComponent(u))), "no request URL holds a value dave entered").toBe(false);
-      expect(await S.records(m, "agent.grant"), "the grant is absent until he clicks save").toEqual([]);
+      // The fixture's claude already holds allow read on org; dave first removes it (a narrowing, applied outside the window), so that the grant the
+      // case fills in is a widening that needs the step-up. claude gets the fixture's grants back at the end.
+      expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), claude, { "org:read": "unset" })).out), "setup: read on org removed").toBe("ok");
+      try {
+        const stale = await S.notFresh("dave");
+        const m = await S.mark();
+        const form = await stale.get(ADMIN_PATH.agentAction(claude, "access"));
+        // A field of the form changed to hold the probe: the access form has no hidden field but its tokens, and a field the form does not have makes the
+        // whole form unreadable (REQ-ADM-005), so another cell of the form carries it.
+        const grant = form.form({ action: /access/ });
+        const cells = cellOverrides(grant, { "org:read": "allow" });
+        const carrier = grant.fields.map(([n]) => n).find((n) => n.startsWith("c__") && !(n in cells));
+        expect(carrier, "the form has another cell to carry the probe").toBeDefined();
+        const out = await stale.submit(form, { action: /access/ }, { ...cells, [carrier as string]: "<img src=x>" });
+        expect(outcomeOf(out), "the post is sent to step up").toBe("stepup");
+        expect(await S.actionsSince(m), "nothing changed").toEqual([]);
+        const back = await stale.submit(out, { field: "code" }, { code: await acc.code("dave") });
+        const page = back.url.pathname.startsWith(`/admin`) ? back : await stale.get(ADMIN_PATH.agentAction(claude, "access"));
+        expect(page.html, "no element is made from the entered value").not.toMatch(/<img[^>]*src=x/i);
+        expect(stale.requested.some((u) => /img|src=x/.test(decodeURIComponent(u))), "no request URL holds a value dave entered").toBe(false);
+        expect(await S.records(m, "agent.grant"), "the grant is absent until he clicks save").toEqual([]);
+      } finally {
+        await restoreClaude();
+      }
     }, 600_000);
 
     it("TC-AUTH-057 (b) a kept draft is gone after 30 minutes, after sign-out, and after one submit", async () => {

@@ -3,7 +3,7 @@
 // Helpers the slice 3 admin cases share (TC-AUTH-050 to 057, TC-LEAK-086, 087, TC-CRYPT-036 to 038). Written from the spec text. Every role, group, scope, grant and
 // setup code is made through the admin page and the setup page; storage is changed with the owner credentials, as the slice 2c cases do, and never through a seam route.
 import { expect } from "vitest";
-import { ADMIN_PATH, outcomeOf, type Outcome } from "../admin-driver.js";
+import { ADMIN_PATH, accountActionPattern, outcomeOf, type Outcome } from "../admin-driver.js";
 import type { Limits } from "../adapter.js";
 import type { Browser, Pg } from "../pages.js";
 import { auditReader, type AuditRec } from "./audit-read.js";
@@ -52,6 +52,9 @@ export function adminSupport(w: World) {
 
   /** The roles form saved with the admin role set or cleared; the warning step of REQ-PRIN-031 item 4 (a second form on the answer) is confirmed once. */
   const saveRoles = async (b: Browser, handle: string, admin: boolean): Promise<{ out: Pg; outcome: Outcome }> => {
+    // An account that cannot hold a role yet (it has not set up) gets a roles page with no form: a refusal before any POST.
+    const page = await b.get(ADMIN_PATH.accountAction(handle, "roles"));
+    if (!page.hasForm({ action: accountActionPattern(handle, "roles") })) return { out: page, outcome: "not_offered" };
     let { out } = await adm.setAdmin(b, handle, admin);
     if (out.hasForm({ action: /roles/ })) out = await b.submit(out, { action: /roles/ });
     return { out, outcome: outcomeOf(out) };

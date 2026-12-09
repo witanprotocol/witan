@@ -64,8 +64,9 @@ export class World {
       const h = this.harness();
       const path = `/agents/${agent}`;
       const clientId = h.serverUrl(path);
-      // A2 (REQ-PRIN-012) needs every redirect on the document's own host, so the redirect is on the harness host too.
-      const redirectUri = new URL("/cb", clientId).href;
+      // A2 (REQ-PRIN-012) needs every redirect on the document's own host, so the redirect is on the harness host too. loopy is the fixture's A3 entry
+      // (registration cimd-loopback): its only redirect is loopback, which the harness reads from the Location header without following it.
+      const redirectUri = agent === "loopy" ? "http://127.0.0.1:8123/cb" : new URL("/cb", clientId).href;
       h.serve(path, {
         status: 200,
         headers: { "content-type": "application/json" },

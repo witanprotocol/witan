@@ -7,6 +7,7 @@
 // is made on the admin page, never through the seam. Clauses that need a setup this file does not build stay declared in the earlier files, with the reason reworded.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ADMIN_PATH, outcomeOf } from "../admin-driver.js";
+import { FIXTURE_AGENT_GRANTS } from "../fixture.js";
 import { nameCanary } from "../grep.js";
 import { uniq } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
@@ -53,12 +54,23 @@ export function adminClauseCases(w: World): void {
       expect(outcomeOf((await adm.setAccess(await S.fresh("dave"), ref, {}, { approve: true })).out), "dave approves claude again").toBe("ok");
       w.forget();
       await f1Hidden((await a.signIn("alice", original)).access_token, "after re-approval alone, alice still cannot read F1");
-      expect(outcomeOf((await adm.setAccess(await S.fresh("dave"), ref, { "groups:read": "allow" })).out), "dave grants read on groups again").toBe("ok");
+      expect(outcomeOf((await adm.setAccess(await S.fresh("dave"), ref, { "groups:read": "allow" }, { confirm: true })).out), "dave grants read on groups again (through the warning step of a weak entry)").toBe("ok");
       w.forget();
       expect((await w.callWith((await a.signIn("alice", original)).access_token, "brain_get", { item_id: w.id("F1") })).isError, "alice reads F1 again").toBe(false);
     } finally {
+      // claude's own document again, fetched past the cache lifetime: the entry resets once more (its hosts change back), and dave approves it with the
+      // fixture's grants, so the next run and the sanity check start from the fixture (on the admin page, as every grant of this file).
       w.serveClientDocument("claude", { redirectUris: [original.redirectUri] });
+      await D.jump(48 * 3600 * 1000);
+      await a.signIn("alice", original).catch(() => undefined);
       await a.resetTime();
+      w.forget();
+      const cells: Record<string, "allow" | "deny" | "unset"> = {};
+      for (const g of FIXTURE_AGENT_GRANTS["claude"] ?? []) for (const act of g.actions) cells[`${g.selector}:${act}`] = g.effect === "deny" ? "deny" : "allow";
+      const d = await S.fresh("dave");
+      const ref = (await adm.refOfClient(d, original.clientId)) as string;
+      const approved = await adm.setAccess(d, ref, cells, { approve: true });
+      if (!approved.offered) await adm.setAccess(await S.fresh("dave"), ref, cells, { confirm: true });
       w.forget();
     }
   };
@@ -177,21 +189,25 @@ export function adminClauseCases(w: World): void {
 
     it("TC-LEAK-081 (a) and (b) admin page: a window of 59 minutes or 24 hours and 1 minute is refused; a change to 1 hour needs the freshness window and is applied inside it (REQ-SEC-072, 048)", { timeout: 900_000 }, async () => {
       const windowNow = async (): Promise<string> => (await a.sql("item", "select window_seconds from read_log_state")).trim();
+      // The test build runs with a window of 600 seconds, which no setting.observation_window record can name (3600 to 86400): the case starts from 2
+      // hours, set with owner SQL, and puts the test build's window back the same way at the end.
+      const testWindow = Number(await windowNow());
+      await a.sql("item", "update read_log_state set window_seconds = 7200, pending_seconds = null, pending_at = null");
       const start = Number(await windowNow());
-      const d = await S.fresh("dave");
-      for (const hours of ["0.98", "24.02"]) {
-        const m = await S.mark();
-        expect(outcomeOf((await adm.setWindow(d, hours)).out), `${hours} hours is refused`).not.toBe("ok");
-        expect(await windowNow(), "the window is unchanged").toBe(String(start));
-        expect(await S.actionsSince(m), "and no record is written").toEqual([]);
-      }
-      expect(outcomeOf((await adm.setWindow(await S.notFresh("dave"), "1")).out), "a change from a session that is not fresh is sent to step up").toBe("stepup");
-      const m = await S.mark();
       try {
+        const d = await S.fresh("dave");
+        for (const hours of ["0.98", "24.02"]) {
+          const m = await S.mark();
+          expect(outcomeOf((await adm.setWindow(d, hours)).out), `${hours} hours is refused`).not.toBe("ok");
+          expect(await windowNow(), "the window is unchanged").toBe(String(start));
+          expect(await S.actionsSince(m), "and no record is written").toEqual([]);
+        }
+        expect(outcomeOf((await adm.setWindow(await S.notFresh("dave"), "1")).out), "a change from a session that is not fresh is sent to step up").toBe("stepup");
+        const m = await S.mark();
         expect(outcomeOf((await adm.setWindow(await S.fresh("dave"), "1")).out), "a change to 1 hour inside the window is applied").toBe("ok");
         expect((await S.records(m, "setting.observation_window")).length, "with a setting.observation_window record").toBe(1);
       } finally {
-        await adm.setWindow(await S.fresh("dave"), String(start / 3600));
+        await a.sql("item", `update read_log_state set window_seconds = ${String(testWindow)}, pending_seconds = null, pending_at = null`);
       }
     });
 
@@ -216,14 +232,18 @@ export function adminClauseCases(w: World): void {
       const d = await S.fresh("dave");
       await a.fault({ target: "key_provider", mode: "error" });
       try {
+        // The key service keeps serving from what it holds until its refresh bound passes without a refresh (as in TC-AUTH-051 (d)).
+        await D.jump(16 * 60_000);
         await w.call("carol", "claude", "brain_get", { item_id: w.id("F1") }).catch(() => undefined);
-        expect((await d.get(ADMIN_PATH.settings)).text, "the admin page shows the provider as unreachable").toMatch(/unreachable|not reachable|cannot be reached|unavailable/i);
+        expect((await d.get(ADMIN_PATH.settings)).text, "the admin page shows the provider as unreachable").toMatch(/unreachable|not reachable|cannot be reached|cannot reach|unavailable/i);
       } finally {
         await a.clearFaults();
       }
+      await D.jump(16 * 60_000); // the next refresh, with the provider back
       w.forget();
       await w.call("carol", "claude", "brain_get", { item_id: w.id("F1") });
-      expect((await (await S.fresh("dave")).get(ADMIN_PATH.settings)).text, "and as reachable again after it is restored").not.toMatch(/unreachable|not reachable|cannot be reached/i);
+      expect((await (await S.fresh("dave")).get(ADMIN_PATH.settings)).text, "and as reachable again after it is restored").not.toMatch(/unreachable|not reachable|cannot be reached|cannot reach/i);
+      await a.resetTime();
     });
   });
 }
