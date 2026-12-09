@@ -4,10 +4,10 @@
 // page driven as a person drives them (GET the page, take its form with its single-use token, POST it), and a classifier for what came back. No admin state
 // is set through the seam: roles, groups, scopes, grants and mappings are made through these pages only (plan Task 22, Kai M5).
 //
-// The paths are the page map of the reference server (`ux-design.md` section 2). Field names are the ones the services contract fixes (`FIELD_NAMES` of
-// `packages/server/src/admin/api.ts`: name, group_name, description, reason, reset_tick, window_hours, heads); every other field is taken from the form as the
-// page rendered it (its hidden token, its checkboxes' values), so a form's token is never typed by the harness. `ADMIN_FORM` is the one place that names a
-// field this file has to choose itself; a deployment whose form uses another name changes it there.
+// The paths are the page map of the reference server (`ux-design.md` section 2). Field names are the ones the reference server's forms render (aligned at the
+// BP-39 integration); every other field is taken from the form as the page rendered it (its hidden token, its checkboxes' values), so a form's token is never
+// typed by the harness. `ADMIN_FORM` is the one place that names a field this file has to choose itself; a deployment whose form uses another name changes
+// it there.
 import type { AccountDriver } from "./accounts.js";
 import type { Browser, FieldValue, FormPick, Pg } from "./pages.js";
 
@@ -36,21 +36,24 @@ export const ADMIN_PATH = {
 /** The field names this file chooses itself (see the header). */
 export const ADMIN_FORM = {
   name: "name",
-  groupName: "group_name",
+  groupName: "name",
   description: "description",
   reason: "reason",
-  resetTick: "reset_tick",
+  resetTick: "tick",
   windowHours: "window_hours",
   heads: "heads",
-  /** The group checkboxes of the account creation form, one value per group ID. */
-  groups: "group",
+  /** The group checkboxes of the account creation form: one field per group, this prefix and the group ID, value `1`. */
+  groupPrefix: "g__",
   /** The admin role checkbox of the roles form. */
   admin: "admin",
   /** The setup page: the account name, the code and the new password twice. */
   setupName: "name",
   setupCode: "code",
-  setupPassword: "new_password",
-  setupPasswordAgain: "new_password_again",
+  setupPassword: "password",
+  setupPasswordAgain: "repeat",
+  /** The audit page's filter form (a GET): the action group, an exact account reference, and the days. */
+  auditGroup: "what",
+  auditPerson: "person",
 } as const;
 
 /** A setup code as the page shows it: 16 Crockford base32 characters in four groups (REQ-PRIN-029 item 2, REQ-ADM-014). */
@@ -61,7 +64,7 @@ export type Outcome = "stepup" | "forbidden" | "unavailable" | "not_admin" | "si
 
 const WORDS = {
   notAdmin: /This page is for administrators/i,
-  held: /can do so from|it signs you in but does not unlock/i,
+  held: /You cannot make this change yet|You cannot make most changes until/i,
   noFactor: /Add a second factor first/i,
   stale: /changed while you were looking|already sent/i,
   invalid: /There is a problem/i,
@@ -110,7 +113,8 @@ export class AdminDriver {
   /** The creation form (REQ-ADM-014). The response is the setup code page itself, never a redirect; the code is read from it. */
   async createAccount(b: Browser, name: string, o: { groupIds?: string[]; extra?: [string, string][] } = {}): Promise<{ from: Pg; out: Pg; code: string | undefined }> {
     const from = await b.get(ADMIN_PATH.accountNew);
-    const out = await b.submit(from, { action: /\/admin\/accounts/ }, { [ADMIN_FORM.name]: name, ...(o.groupIds ? { [ADMIN_FORM.groups]: o.groupIds } : {}) }, o.extra ?? []);
+    const groups = Object.fromEntries((o.groupIds ?? []).map((id) => [`${ADMIN_FORM.groupPrefix}${id}`, "1"]));
+    const out = await b.submit(from, { action: /\/admin\/accounts/ }, { [ADMIN_FORM.name]: name, ...groups }, o.extra ?? []);
     return { from, out, code: SETUP_CODE.exec(out.text)?.[0] };
   }
 
@@ -139,7 +143,7 @@ export class AdminDriver {
 
   /** The reset form of REQ-ADM-015: a reason of the list and the tick. */
   reset(b: Browser, handle: string, reason: "factors_lost" | "factors_compromised" | "other" = "factors_lost"): Promise<{ from: Pg; out: Pg }> {
-    return this.accountAction(b, handle, "reset", { [ADMIN_FORM.reason]: reason, [ADMIN_FORM.resetTick]: "on" });
+    return this.accountAction(b, handle, "reset", { [ADMIN_FORM.reason]: reason, [ADMIN_FORM.resetTick]: "1" });
   }
   revokeSessions(b: Browser, handle: string): Promise<{ from: Pg; out: Pg }> {
     return this.accountAction(b, handle, "signout");
@@ -279,11 +283,11 @@ export class AdminDriver {
     return b.submit(from, { action: /seen/, nth: rowIndex });
   }
 
-  /** The audit page, with filters sent as a POST form, never as a term in a URL (REQ-ADM-004). */
+  /** The audit page, with filters sent through its filter form (a GET of the action group, an exact account reference and days; never a name, REQ-ADM-004). */
   async auditPage(b: Browser, filters: Record<string, string> = {}): Promise<Pg> {
     const from = await b.get(ADMIN_PATH.audit);
     if (Object.keys(filters).length === 0) return from;
-    return b.submit(from, { action: /audit/, nth: 0 }, filters);
+    return b.submit(from, { action: /audit/, field: ADMIN_FORM.auditGroup }, filters);
   }
 
   /** The check form of REQ-ADM-061, with kept heads pasted as text. */
@@ -323,6 +327,15 @@ export function idsIn(page: Pg, section: string): string[] {
     if (m && m[1] !== "new" && !out.includes(m[1] as string)) out.push(m[1] as string);
   }
   return out;
+}
+
+/**
+ * The link to the next page of a paged list (the audit view's older entries, the approval queue's next page): the last link of the page that carries a
+ * `cursor` query field and is labelled onward. Undefined on the last page.
+ */
+export function nextPageHref(page: Pg): string | undefined {
+  const onward = page.links().filter((l) => /[?&]cursor=/.test(l.href) && /older|next/i.test(l.text));
+  return onward[onward.length - 1]?.href;
 }
 
 /** The visible text of every `<tr>` that has a data cell (the header row is left out). */

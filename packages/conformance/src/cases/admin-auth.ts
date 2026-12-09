@@ -9,7 +9,7 @@
 // has no out-of-band channel (REQ-SEC-062 item 4: the clause is the expected failure listed in `expected-failures.txt`).
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ADMIN_PATH, SETUP_CODE, outcomeOf, type Outcome } from "../admin-driver.js";
+import { ADMIN_FORM, ADMIN_PATH, SETUP_CODE, outcomeOf, type Outcome } from "../admin-driver.js";
 import { ADMIN_FIXTURE } from "../fixture.js";
 import type { Browser, Pg } from "../pages.js";
 import { shape, stepUpAccepted, uniq } from "./approval-support.js";
@@ -550,10 +550,10 @@ export function adminAuthCases(w: World): void {
       const first = await d.get(ADMIN_PATH.accountAction(t.handle, "reset"));
       const second = await d.get(ADMIN_PATH.accountAction(t.handle, "reset"));
       const m = await S.mark();
-      expect(outcomeOf(await d.submit(first, { action: /reset/ }, { reason: "factors_lost", reset_tick: "on" })), "the first reset is applied").toBe("ok");
+      expect(outcomeOf(await d.submit(first, { action: /reset/ }, { reason: "factors_lost", [ADMIN_FORM.resetTick]: "1" })), "the first reset is applied").toBe("ok");
       // The holder binds a new factor (her password alone opens a binding session).
       await acc.enrolTotp((await acc.pageSession(t.user)).browser, t.user);
-      const out2 = await d.submit(second, { action: /reset/ }, { reason: "factors_lost", reset_tick: "on" });
+      const out2 = await d.submit(second, { action: /reset/ }, { reason: "factors_lost", [ADMIN_FORM.resetTick]: "1" });
       expect(["stale", "forbidden"], `the second form is refused (${outcomeOf(out2)})`).toContain(outcomeOf(out2));
       expect(await acc.signedIn((await acc.signIn(t.user, { factor: "totp" })).browser), "the new factor still verifies").toBe(true);
       const resets = await S.records(m, "factor.reset");

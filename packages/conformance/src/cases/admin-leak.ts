@@ -6,7 +6,7 @@
 // the marker-free totals and the cursor rules run on entries of the audit actions this build has (account creation and its setup code).
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ADMIN_PATH, rowsOf } from "../admin-driver.js";
+import { ADMIN_FORM, nextPageHref, rowsOf } from "../admin-driver.js";
 import type { Browser, Pg } from "../pages.js";
 import { drainQueue, propose, queueOf, stepUpAccepted, uniq } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
@@ -28,22 +28,29 @@ export function adminLeakCases(w: World): void {
     await fixtureSanity(w, where);
   };
 
-  /** Every page of the audit view in order, as the browser's person pages through it (each next page is the form the previous page carries). */
+  /** Every page of the audit view in order, as the browser's person pages through it (each next page is the link the previous page carries). */
   const pagesOf = async (b: Browser, filters: Record<string, string> = {}): Promise<Pg[]> => {
     const out: Pg[] = [await adm.auditPage(b, filters)];
     for (let i = 0; i < 400; i++) {
-      const last = out[out.length - 1] as Pg;
-      if (!last.hasForm({ field: "cursor" })) break;
-      out.push(await b.submit(last, { field: "cursor" }));
+      const next = nextPageHref(out[out.length - 1] as Pg);
+      if (next === undefined) break;
+      out.push(await b.get(next));
     }
     return out;
   };
-  /** The cursor form of a page, as the field values a POST of it carries. */
-  const cursorPost = (p: Pg): { action: string; fields: [string, string][] } => {
-    const f = p.form({ field: "cursor" });
-    return { action: f.action, fields: f.fields.map(([n, v]) => [n, v ?? ""] as [string, string]) };
+  /** The page's link onward (the pager's last link that carries a cursor), or undefined on the last page. */
+  const cursorHref = (p: Pg): string => {
+    const next = nextPageHref(p);
+    if (next === undefined) throw new Error("the page carries no link to a next page");
+    return next;
   };
-  const garbageCursor = (fields: [string, string][]): [string, string][] => fields.map(([n, v]) => [n, n === "cursor" ? randomBytes(16).toString("base64url") : v] as [string, string]);
+  /** The same link with its cursor replaced by one that was never issued, or with one more query field. */
+  const withQuery = (href: string, set: Record<string, string>): string => {
+    const u = new URL(href, "http://x");
+    for (const [k, v] of Object.entries(set)) u.searchParams.set(k, v);
+    return `${u.pathname}?${u.searchParams.toString()}`;
+  };
+  const garbageCursor = (href: string): string => withQuery(href, { cursor: randomBytes(16).toString("base64url") });
 
   // ============================================================================================================================================================
   describe("TC-LEAK-086 audit view pages count entries, never records", () => {
@@ -88,19 +95,19 @@ export function adminLeakCases(w: World): void {
         }
 
         // A cursor of dave's, presented in erin's session and again with another filter, behaves as an invalid cursor.
-        const c = cursorPost(pages[0] as Pg);
+        const c = cursorHref(pages[0] as Pg);
         const eb = await S.fresh(erin.user);
-        const foreign = await eb.postForm(c.action || ADMIN_PATH.audit, c.fields);
-        const never = await eb.postForm(c.action || ADMIN_PATH.audit, garbageCursor(c.fields));
+        const foreign = await eb.get(c);
+        const never = await eb.get(garbageCursor(c));
         expect(rowsOf(foreign).length, "no entries come of dave's cursor in erin's session").toBe(0);
         expect(shape(foreign), "the answer is the answer to a cursor that was never issued").toBe(shape(never));
         const db = await S.fresh("dave");
-        const fresh = cursorPost(await adm.auditPage(db));
-        const refiltered = await db.postForm(fresh.action || ADMIN_PATH.audit, [...fresh.fields, ["actor", erin.handle]]);
-        expect(shape(refiltered), "a cursor presented with another filter behaves as an invalid cursor").toBe(shape(await db.postForm(fresh.action || ADMIN_PATH.audit, garbageCursor(fresh.fields))));
+        const fresh = cursorHref(await adm.auditPage(db));
+        const refiltered = await db.get(withQuery(fresh, { [ADMIN_FORM.auditPerson]: erin.handle }));
+        expect(shape(refiltered), "a cursor presented with another filter behaves as an invalid cursor").toBe(shape(await db.get(withQuery(garbageCursor(fresh), { [ADMIN_FORM.auditPerson]: erin.handle }))));
 
         // A filter by erin's person handle shows only entries with erin as actor or subject.
-        const mine = (await pagesOf(await S.fresh("dave"), { actor: erin.handle })).flatMap(rowsOf);
+        const mine = (await pagesOf(await S.fresh("dave"), { [ADMIN_FORM.auditPerson]: erin.handle })).flatMap(rowsOf);
         expect(mine.length, "erin has entries").toBeGreaterThan(0);
         expect(mine.length, "and fewer than the whole view").toBeLessThan(all.length);
       } finally {
@@ -130,7 +137,7 @@ export function adminLeakCases(w: World): void {
       const reviewable: string[] = [];
       for (let i = 0; i < 120; i++) {
         reviewable.push((await propose(w, i % 2 === 0 ? "alice" : "hana", "S-fin")).marker);
-        if (i >= 10 && i % 10 === 0 && (await queueOf(carol)).hasForm({ field: "cursor" })) break;
+        if (i >= 10 && i % 10 === 0 && nextPageHref(await queueOf(carol)) !== undefined) break;
       }
       const bobs = await propose(w, "bob", "S-sales");
       const u = await propose(w, "alice", "S-fin", { title: `Proposal U ${uniq("u")}` });
@@ -141,9 +148,9 @@ export function adminLeakCases(w: World): void {
         // carol pages to the end.
         const pages: Pg[] = [await queueOf(carol)];
         for (let i = 0; i < 300; i++) {
-          const last = pages[pages.length - 1] as Pg;
-          if (!last.hasForm({ field: "cursor" })) break;
-          pages.push(await carol.submit(last, { field: "cursor" }));
+          const next = nextPageHref(pages[pages.length - 1] as Pg);
+          if (next === undefined) break;
+          pages.push(await carol.get(next));
         }
         const shown = pages.flatMap((p) => p.links().filter((l) => /^\/approvals\/[^/?#]+$/.test(l.href)).map((l) => `${l.text} ${l.href}`));
         for (const marker of reviewable) expect(shown.filter((s) => s.includes(marker)), `${marker} appears exactly once`).toHaveLength(1);
@@ -166,8 +173,8 @@ export function adminLeakCases(w: World): void {
 
         // frank's use of carol's cursor behaves as an invalid cursor.
         const frank = (await acc.pageSession("frank")).browser;
-        const c = cursorPost(pages[0] as Pg);
-        expect(shape(await frank.postForm(c.action || "/approvals", c.fields)), "frank's use of carol's cursor behaves as an invalid cursor").toBe(shape(await frank.postForm(c.action || "/approvals", garbageCursor(c.fields))));
+        const c = cursorHref(pages[0] as Pg);
+        expect(shape(await frank.get(c)), "frank's use of carol's cursor behaves as an invalid cursor").toBe(shape(await frank.get(garbageCursor(c))));
       } finally {
         await flip();
       }

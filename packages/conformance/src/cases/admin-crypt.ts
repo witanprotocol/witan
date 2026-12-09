@@ -251,7 +251,8 @@ export function adminCryptCases(w: World): void {
         const state = async (): Promise<string> => (await a.sql("item", "select coalesce(md5(string_agg(t::text, ',' order by t::text)), 'none') from integrity_alerts t")).trim();
         const before = await state();
         expect(before, "control: an alert exists").not.toBe("none");
-        for (const stmt of ["update integrity_alerts set kind = 'other'", "update integrity_alerts set key_id = 'other'", "update integrity_alerts set hour = hour - 1", "delete from integrity_alerts"]) {
+        // The columns of the alert store (migration 0064): kind, subject_type, subject, operator_ref, first_at, last_at, occurrences.
+        for (const stmt of ["update integrity_alerts set kind = 'other'", "update integrity_alerts set subject = 'other' where subject is not null", "update integrity_alerts set first_at = first_at - interval '1 hour'", "delete from integrity_alerts"]) {
           expect((await a.sqlAsServing(stmt)).ok, `refused: ${stmt}`).toBe(false);
         }
         expect(await state(), "the alerts are unchanged").toBe(before);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { SETUP_CODE, idsIn, outcomeOf, rowsOf } from "../src/admin-driver.js";
+import { SETUP_CODE, idsIn, nextPageHref, outcomeOf, rowsOf } from "../src/admin-driver.js";
 import { Pg } from "../src/pages.js";
 
 const page = (html: string, o: { status?: number; path?: string; chain?: string[] } = {}): Pg => {
@@ -16,9 +16,18 @@ describe("admin driver", () => {
     expect(outcomeOf(page("<p>x</p>", { status: 403 }))).toBe("forbidden");
     expect(outcomeOf(page("<h1>This page is for administrators</h1>"))).toBe("not_admin");
     expect(outcomeOf(page("<h1>Add a second factor first</h1>"))).toBe("no_factor");
+    // The reference server's held page (BP-39 integration: the words track B renders).
+    expect(outcomeOf(page("<h1>You cannot make this change yet</h1><p>Another administrator can make this change for you.</p>"))).toBe("held");
     expect(outcomeOf(page("<p>carol changed while you were looking at it.</p>"))).toBe("stale");
     expect(outcomeOf(page("<p>Roles saved.</p>"))).toBe("ok");
   });
+  it("follows the pager link onward that carries a cursor, and none on the last page", () => {
+    const pager = (inner: string) => page(`<nav class="pager"><a href="/admin/audit?cursor=N1">Newer entries</a>${inner}</nav>`);
+    expect(nextPageHref(pager('<a href="/admin/audit?what=accounts&amp;cursor=O1">Older entries</a>'))).toBe("/admin/audit?what=accounts&cursor=O1");
+    expect(nextPageHref(pager("<span>These are the oldest entries.</span>"))).toBeUndefined();
+    expect(nextPageHref(page('<a href="/approvals?cursor=P1">Previous page</a> <a href="/approvals?cursor=Q2">Next page</a>'))).toBe("/approvals?cursor=Q2");
+  });
+
   it("reads a setup code, the identifiers a list links to and the rows of a table", () => {
     expect(SETUP_CODE.exec("code H7QK-2M9D-XW4R-P3TN ends")?.[0]).toBe("H7QK-2M9D-XW4R-P3TN");
     const list = page('<a href="/admin/groups/abc123">A</a><a href="/admin/groups/abc123">again</a><a href="/admin/groups/new">new</a><a href="/admin/scopes/zzz">z</a>');

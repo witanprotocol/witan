@@ -3,7 +3,7 @@
 // TC-AUTH-014 (CIMD validation) and TC-AUTH-026 (loopback redirect port), through documents on the harness host.
 import { beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../adapter.js";
-import { notBuilt, type CaseEnv } from "./support.js";
+import type { CaseEnv } from "./support.js";
 
 const name = (envVar: string, fallback: string): string => process.env[envVar] ?? fallback;
 /** A name the server container resolves to a private address (run script: --add-host, nothing listens there). */
