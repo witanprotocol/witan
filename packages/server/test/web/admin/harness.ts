@@ -82,4 +82,4 @@ export async function makeApp(register: (app: FastifyInstance, deps: AdminDeps) 
 }
 
 /** The text of a page with the markup removed, for assertions on what a person reads. */
-export const textOf = (body: string): string => body.replace(/<[^>]*>/g, " ").replace(/&#39;/g, "'").replace(/&#34;/g, '"').replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+export const textOf = (body: string): string => body.replace(/<[^>]*>/g, " ").replace(/&#39;/g, "'").replace(/&#34;/g, '"').replace(/&#60;/g, "<").replace(/&#62;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();

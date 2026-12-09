@@ -7,6 +7,9 @@ import type { AdminServices, SetupPageService } from "../../admin/api.js";
 import type { Sessions } from "../../auth/sessions.js";
 import type { Clock } from "../../clock.js";
 import type { Config } from "../../config.js";
+import { registerSetupAccount } from "../setup-account.js";
+import { registerAccountConfirm } from "./account-confirm.js";
+import { registerAccounts } from "./accounts.js";
 import { registerOverview } from "./overview.js";
 
 export interface AdminDeps {
@@ -24,4 +27,7 @@ export interface AdminDeps {
 
 export function registerAdmin(app: FastifyInstance, deps: AdminDeps): void {
   registerOverview(app, deps);
+  registerAccounts(app, deps);
+  registerAccountConfirm(app, deps);
+  registerSetupAccount(app, deps);
 }
