@@ -25,6 +25,9 @@ export const NOTICE_KINDS = [
   "account_enabled",
   "account_disabled",
   "signed_out_everywhere",
+  // Slice 3 Task 12, to every admin: a signing key was rotated, or revoked (with the revoked key ID), from the page or by the local operator.
+  "signing_key_rotated",
+  "signing_key_revoked",
 ] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 export type ActorRole = "holder" | "admin" | "local_operator" | "system";
@@ -36,6 +39,8 @@ export interface Notice {
   /** True when the event was about the recipient's own account; otherwise the page says "another account" (slice 3 may resolve a display name). */
   aboutSelf: boolean;
   createdAt: Date;
+  /** The signing key a key notice is about (the revoked key, or the one rotated out). */
+  keyId?: string;
 }
 
 /** The handles of every admin of the org at this moment: the recipients of a notice that goes to "every admin". */
@@ -52,11 +57,18 @@ export async function adminHandles(tx: Pick<PoolClient, "query">): Promise<strin
  */
 export async function notify(
   tx: Pick<PoolClient, "query">,
-  n: { recipients: readonly string[]; subject: string; kind: NoticeKind; actorRole: ActorRole; at: Date },
+  n: { recipients: readonly string[]; subject: string; kind: NoticeKind; actorRole: ActorRole; at: Date; keyId?: string },
 ): Promise<void> {
   await tx.query("select set_config('witan.notify', '1', true)");
   for (const r of new Set(n.recipients)) {
-    await tx.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at) values ($1, $2, $3, $4, $5)", [r, n.subject, n.kind, n.actorRole, n.at]);
+    await tx.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at, key_id) values ($1, $2, $3, $4, $5, $6)", [
+      r,
+      n.subject,
+      n.kind,
+      n.actorRole,
+      n.at,
+      n.keyId ?? null,
+    ]);
   }
 }
 
@@ -83,11 +95,18 @@ export class Notices {
 
   async unreadFor(handle: string): Promise<Notice[]> {
     return this.asRecipient(handle, async (c) => {
-      const { rows } = await c.query<{ id: string; kind: NoticeKind; actor_role: ActorRole; subject_handle: string; created_at: Date }>(
-        "select id, kind, actor_role, subject_handle, created_at from notices where person_handle = $1 and dismissed_at is null order by created_at, id",
+      const { rows } = await c.query<{ id: string; kind: NoticeKind; actor_role: ActorRole; subject_handle: string; created_at: Date; key_id: string | null }>(
+        "select id, kind, actor_role, subject_handle, created_at, key_id from notices where person_handle = $1 and dismissed_at is null order by created_at, id",
         [handle],
       );
-      return rows.map((r) => ({ id: r.id, kind: r.kind, actorRole: r.actor_role, aboutSelf: r.subject_handle === handle, createdAt: r.created_at }));
+      return rows.map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        actorRole: r.actor_role,
+        aboutSelf: r.subject_handle === handle,
+        createdAt: r.created_at,
+        ...(r.key_id !== null ? { keyId: r.key_id } : {}),
+      }));
     });
   }
 

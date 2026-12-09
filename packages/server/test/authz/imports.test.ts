@@ -103,6 +103,9 @@ describe("decrypt and permit structure", () => {
       "directory/restore.ts", "upgrade/gate.ts", "upgrade/precheck.ts", "upgrade/seal.ts",
       // The admin page's account creation writes the person key and the lookup entry, as `directory/accounts.ts` does (BP-39 Task 7).
       "admin/accounts-create.ts",
+      // The local operator's signing key command opens the keyring as its owner, as `cli/reenable.ts` does, and the signing key service it shares with
+      // the admin page calls the store's rotate and revoke (BP-39 Task 12).
+      "cli/keys.ts", "keys/signing-admin.ts",
       "cli/audit.ts", "cli/restore.ts", "audit/append.ts", "audit/floor.ts", "audit/gate.ts", "audit/restore.ts", "audit/scheduled-verify.ts", "audit/setup.ts", "audit/verify.ts",
     ]);
     const importers = FILES.filter((f) => importsOf(f.text).some((i) => /(^|\/)keyring\/store\.js$/.test(i.from))).map((f) => f.path);

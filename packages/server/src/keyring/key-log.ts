@@ -12,6 +12,8 @@ export type KeyEvent =
   | "unwrap_failed"
   | "signing_key_created"
   | "signing_key_destroyed"
+  | "signing_key_retired"
+  | "signing_key_revoked"
   | "signing_hook_use"
   | "rebuild_start"
   | "rebuild_end";

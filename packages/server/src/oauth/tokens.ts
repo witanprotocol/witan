@@ -84,8 +84,9 @@ export function createTokenService(deps: { cfg: Config; pool: Pool; clock: Clock
         if (FORBIDDEN_HEADER_PARAMS.some((p) => p in header)) throw new InvalidToken("forbidden header parameter");
         const res = await jwtVerify(
           token,
-          (header) => {
-            const key = header.kid ? signer.verificationKey(header.kid) : undefined;
+          async (header) => {
+            // A `kid` this instance does not know makes it re-read the keys at once (Task 12): a key rotated in by another instance verifies.
+            const key = header.kid ? (signer.verificationKey(header.kid) ?? (await signer.lookup?.(header.kid))) : undefined;
             if (!key) throw new InvalidToken("unknown key");
             return key;
           },

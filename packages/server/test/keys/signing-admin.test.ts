@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// Signing key rotation and revocation from the admin page (plan Task 12; REQ-ADM-071, REQ-SEC-065 items 2 and 3, REQ-SEC-067, REQ-CRYPT-114, REQ-AUD-021;
+// #277 item 4; Cass R2-I2, R3-N1). The command of the local operator runs the same service and is covered on the built CLI in test/cli/keys.test.ts.
+import { randomUUID } from "node:crypto";
+import { jwtVerify } from "jose";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { AdminActor, FormToken, SigningKeyId } from "../../src/admin/api.js";
+import { listKeys, revokeKey, rotateKey, type KeyServiceDeps } from "../../src/admin/keys.js";
+import { runtimeConfig } from "../../src/db/roles.js";
+import { createSigner, newSigningKey, type Signer } from "../../src/oauth/signer.js";
+import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+
+const uniq = (p: string): string => `${p}${randomUUID().slice(0, 8)}`;
+
+describe("signing keys on the admin page", () => {
+  let w: FactorWorld;
+  let d: KeyServiceDeps;
+  let a: AdminActor;
+  let here: Signer;
+  let other: Signer;
+  let ringOwner: pg.Pool;
+
+  beforeAll(async () => {
+    w = await startFactorWorld();
+    await w.boot({ throttle: NO_WAIT });
+    const signer = () => createSigner({ keys: w.k.keys, ring: w.ring, clock: w.clock, log: () => undefined, reloadMs: 0 });
+    here = await signer();
+    other = await signer();
+    d = {
+      pool: w.k.db.app,
+      audit: w.audit.audit,
+      accounts: w.store,
+      ring: w.ring,
+      keys: w.k.keys,
+      clock: w.clock,
+      records: w.store,
+      totpDisabled: (h) => w.guard.totpDisabled(h),
+      sessions: w.sessions,
+      signer: here,
+    };
+    a = await admin();
+    ringOwner = new pg.Pool({ connectionString: w.k.db.cfg.keyringDatabaseUrl, max: 2 });
+  });
+  afterAll(async () => {
+    here?.stop?.();
+    other?.stop?.();
+    await ringOwner?.end();
+    await w?.stop();
+  });
+
+  const pool = () => w.k.db.pool;
+  async function admin(): Promise<AdminActor> {
+    const handle = await w.mkUser(uniq("adm"), { admin: true });
+    await w.bindTotp(handle);
+    const s = await w.sessions.createPageSession(handle, { factorKind: "totp", secondFactorAt: w.clock.now() });
+    return { handle, pageSessionId: s.id } as AdminActor;
+  }
+  const states = async () => Object.fromEntries((await w.ring.signingKeyRows()).map((r) => [r.kid, r.state]));
+  const current = async () => (await w.ring.signingKeyRows()).find((r) => r.state === "current")?.kid as string;
+  const rotateForm = async (): Promise<FormToken> => (await listKeys(d, a)).forms["key.rotate"] as FormToken;
+  const revokeForm = async (kid: string): Promise<FormToken> => (await listKeys(d, a)).revokeForms[kid as SigningKeyId] as FormToken;
+  const record = async (action: string, kid: string) =>
+    (
+      await pool().query<{ action_id: string; attrs: Record<string, string>; refs: [string, string, string][] }>(
+        "select action_id, attrs, refs from audit_records where action = $1 and refs::text like '%' || $2 || '%' order by seq desc limit 1",
+        [action, kid],
+      )
+    ).rows[0];
+  const keyLog = async (actionId: string) =>
+    (
+      await ringOwner.query<{ event: string; key_id: string; trigger: string; detail: Record<string, string> }>(
+        "select event, key_id, trigger, detail from key_log where action_id = $1 order by id",
+        [actionId],
+      )
+    ).rows;
+  const sign = (s: Signer) => s.sign({}, { sub: "t", iat: Math.floor(w.clock.now().getTime() / 1000) });
+  const verifies = async (s: Signer, token: string): Promise<boolean> => {
+    try {
+      await jwtVerify(
+        token,
+        async (h) => {
+          const key = s.verificationKey(h.kid as string) ?? (await s.lookup?.(h.kid as string));
+          if (!key) throw new Error("no key");
+          return key;
+        },
+        { currentDate: w.clock.now() },
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const insertCurrent = async (p: pg.Pool) => {
+    const k = await newSigningKey(w.k.keys);
+    return p.query("insert into signing_keys (kid, alg, public_jwk, sealed_private, org_key_version, state) values ($1, $2, $3, $4, $5, 'current')", [
+      k.kid,
+      k.alg,
+      JSON.stringify(k.publicJwk),
+      k.sealedPrivate,
+      k.orgKeyVersion,
+    ]);
+  };
+
+  it("lists every key of the set by ID with current or retired, and offers rotate and revoke", async () => {
+    const list = await listKeys(d, a);
+    expect(list.keys).toEqual([{ keyId: await current(), state: "current" }]);
+    expect(list.forms["key.rotate"]).toBeTruthy();
+    expect(Object.keys(list.revokeForms)).toEqual([await current()]);
+  });
+
+  it("refuses a rotation without a reason from the list, and writes nothing", async () => {
+    const before = await current();
+    expect(await rotateKey(d, a, await rotateForm(), { reason: null })).toMatchObject({ kind: "invalid", fields: { reason: "reason_missing" } });
+    expect(await rotateKey(d, a, await rotateForm(), { reason: "because" as never })).toMatchObject({ kind: "invalid" });
+    expect(await current()).toBe(before);
+  });
+
+  it("rotates: the record first, then one keyring change with the actor and action_id; every admin gets the notice with the key ID", async () => {
+    const old = await current();
+    const oldToken = await sign(here);
+    expect(await rotateKey(d, a, await rotateForm(), { reason: "precaution" })).toEqual({ kind: "done", line: "key_rotated" });
+    const now = await current();
+    expect(now).not.toBe(old);
+    expect((await states())[old]).toBe("retired");
+    const rec = await record("signing_key.rotate", old);
+    expect(rec?.attrs).toEqual({ reason: "precaution" });
+    expect(rec?.refs).toEqual([
+      ["signing_key", old, "retired"],
+      ["signing_key", now, "new"],
+    ]);
+    expect(await keyLog(rec?.action_id as string)).toEqual([
+      { event: "signing_key_retired", key_id: old, trigger: "rotate", detail: { actor: a.handle } },
+      { event: "signing_key_created", key_id: now, trigger: "rotate", detail: { actor: a.handle } },
+    ]);
+    // This instance signs with the new key at once; the retired key still verifies here and on another instance after its re-read.
+    expect(here.currentKid()).toBe(now);
+    await other.refresh?.();
+    expect(other.currentKid()).toBe(now);
+    expect(await verifies(here, oldToken)).toBe(true);
+    expect(await verifies(other, oldToken)).toBe(true);
+    // REQ-SEC-007: the JWK Set holds the current key and the retired one within its 20 minutes, public parameters only.
+    expect(new Set(here.publicJwks().map((j) => j.kid))).toEqual(new Set([old, now]));
+    expect(here.publicJwks().every((j) => !("d" in j))).toBe(true);
+    const notices = (
+      await pool().query<{ person_handle: string; key_id: string; actor_role: string }>("select person_handle, key_id, actor_role from notices where kind = 'signing_key_rotated'")
+    ).rows;
+    expect(notices.map((n) => n.person_handle)).toContain(a.handle);
+    expect(new Set(notices.map((n) => n.key_id))).toEqual(new Set([old]));
+    expect(new Set(notices.map((n) => n.actor_role))).toEqual(new Set(["admin"]));
+  });
+
+  it("a rotate form from before another rotation is stale and changes nothing", async () => {
+    const token = await rotateForm();
+    expect(await rotateKey(d, a, await rotateForm(), { reason: "staff_change" })).toEqual({ kind: "done", line: "key_rotated" });
+    const after = await states();
+    expect(await rotateKey(d, a, token, { reason: "staff_change" })).toMatchObject({ kind: "stale" });
+    expect(await states()).toEqual(after);
+  });
+
+  it("revoking the current key destroys it with its private part and makes a new one at once; this instance stops trusting it at once", async () => {
+    const victim = await current();
+    const token = await sign(here);
+    await other.refresh?.();
+    expect(await verifies(other, token)).toBe(true);
+    expect(await revokeKey(d, a, await revokeForm(victim), victim as SigningKeyId, { reason: "key_exposed" })).toEqual({ kind: "done", line: "key_revoked_rotate_org" });
+    expect((await w.ring.signingKeyRows()).find((r) => r.kid === victim)).toMatchObject({ state: "destroyed", sealedPrivate: null });
+    const replacement = await current();
+    expect(replacement).not.toBe(victim);
+    const rec = await record("signing_key.revoke", victim);
+    expect(rec?.attrs).toEqual({ was_current: "true", private_part: "destroyed", reason: "key_exposed" });
+    expect(await keyLog(rec?.action_id as string)).toEqual([
+      { event: "signing_key_revoked", key_id: victim, trigger: "revoke", detail: { actor: a.handle, replacing_key_id: replacement } },
+      { event: "signing_key_created", key_id: replacement, trigger: "revoke", detail: { actor: a.handle } },
+    ]);
+    expect(await verifies(here, token)).toBe(false);
+    expect(here.publicJwks().map((j) => j.kid)).not.toContain(victim);
+    // Another instance stops at its next re-read (the bound of one interval, docs/operators.md).
+    await other.refresh?.();
+    expect(await verifies(other, token)).toBe(false);
+    expect(other.publicJwks().map((j) => j.kid)).not.toContain(victim);
+    const n = (await pool().query<{ key_id: string }>("select key_id from notices where kind = 'signing_key_revoked' and person_handle = $1", [a.handle])).rows;
+    expect(n).toEqual([{ key_id: victim }]);
+  });
+
+  it("revoking a retired key leaves the current one", async () => {
+    const before = await current();
+    expect(await rotateKey(d, a, await rotateForm(), { reason: "precaution" })).toMatchObject({ kind: "done" });
+    const now = await current();
+    expect(await revokeKey(d, a, await revokeForm(before), before as SigningKeyId, { reason: "staff_change" })).toEqual({ kind: "done", line: "key_revoked" });
+    expect(await current()).toBe(now);
+    expect((await states())[before]).toBe("destroyed");
+    expect((await record("signing_key.revoke", before))?.attrs).toMatchObject({ was_current: "false" });
+  });
+
+  it("a keyring change that fails after its record: action.failed with the same action_id, the answer is unavailable, nothing changed", async () => {
+    const before = await states();
+    const broken: KeyServiceDeps = {
+      ...d,
+      ring: Object.assign(Object.create(w.ring) as typeof w.ring, { rotateSigningKey: async () => Promise.reject(new Error("keyring down")) }),
+    };
+    expect(await rotateKey(broken, a, await rotateForm(), { reason: "other" })).toEqual({ kind: "unavailable" });
+    const rows = (await pool().query<{ action: string; action_id: string; attrs: Record<string, string> }>("select action, action_id, attrs from audit_records order by seq desc limit 2")).rows.reverse();
+    expect(rows.map((r) => r.action)).toEqual(["signing_key.rotate", "action.failed"]);
+    expect(rows[1]?.action_id).toBe(rows[0]?.action_id);
+    expect(rows[1]?.attrs).toEqual({ failed_action: "signing_key.rotate" });
+    expect(await states()).toEqual(before);
+  });
+
+  it("two concurrent rotations of the same current key: one wins, the other is refused, one current key remains", async () => {
+    const cur = await current();
+    const change = { actionId: randomUUID() as never, actor: "t", at: w.clock.now() };
+    const [k1, k2] = [await newSigningKey(w.k.keys), await newSigningKey(w.k.keys)];
+    const results = await Promise.allSettled([w.ring.rotateSigningKey(cur, k1, change), w.ring.rotateSigningKey(cur, k2, change)]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(Object.values(await states()).filter((s) => s === "current")).toHaveLength(1);
+  });
+
+  it("the key states are one-way for the serving credentials, and there is at most one current key", async () => {
+    const app = new pg.Pool({ connectionString: runtimeConfig(w.k.db.cfg).keyringDatabaseUrl, max: 1 });
+    try {
+      const rows = await w.ring.signingKeyRows();
+      const destroyed = rows.find((r) => r.state === "destroyed")?.kid as string;
+      const cur = rows.find((r) => r.state === "current")?.kid as string;
+      await expect(app.query("update signing_keys set state = 'retired' where kid = $1", [destroyed])).rejects.toThrow(/a destroyed signing key does not change/);
+      await expect(app.query("update signing_keys set sealed_private = $2 where kid = $1", [destroyed, Buffer.alloc(32)])).rejects.toThrow(/does not change/);
+      await expect(insertCurrent(app)).rejects.toThrow(/signing_keys_one_current/);
+      await app.query("update signing_keys set state = 'retired' where kid = $1", [cur]);
+      await expect(app.query("update signing_keys set state = 'current' where kid = $1", [cur])).rejects.toThrow(/does not become current again/);
+      await expect(app.query("update signing_keys set retired_at = retired_at + interval '1 hour' where kid = $1", [cur])).rejects.toThrow(/does not move later/);
+      await expect(app.query("update signing_keys set retired_at = null where kid = $1", [cur])).rejects.toThrow(/does not move later/);
+      await insertCurrent(app);
+    } finally {
+      await app.end();
+    }
+  });
+
+  it("a retired key verifies for 20 minutes by the database clock, then leaves the set; the scheduled destroy writes its key log entry", async () => {
+    await here.refresh?.();
+    const old = await current();
+    const token = await sign(here);
+    expect(await rotateKey(d, a, await rotateForm(), { reason: "precaution" })).toMatchObject({ kind: "done" });
+    expect(await verifies(here, token)).toBe(true);
+    // 21 minutes later by the database clock: the row's time is moved back as the owner, which the serving role may not do.
+    await ringOwner.query("update signing_keys set retired_at = now() - interval '21 minutes' where kid = $1", [old]);
+    expect((await w.ring.signingKeyRows()).find((r) => r.kid === old)?.usable).toBe(false);
+    await here.refresh?.();
+    expect(await verifies(here, token)).toBe(false);
+    expect(here.publicJwks().map((j) => j.kid)).not.toContain(old);
+    expect((await listKeys(d, a)).keys.map((k) => k.keyId)).not.toContain(old);
+    expect(await w.ring.destroyExpiredSigningKeys(w.clock.now())).toContain(old);
+    expect((await w.ring.signingKeyRows()).find((r) => r.kid === old)).toMatchObject({ state: "destroyed", sealedPrivate: null });
+    const log = (await ringOwner.query<{ trigger: string; reason: string }>("select trigger, reason from key_log where event = 'signing_key_destroyed' and key_id = $1", [old])).rows;
+    expect(log).toEqual([{ trigger: "periodic", reason: "retired_expired" }]);
+  });
+});

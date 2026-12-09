@@ -171,6 +171,12 @@ export async function createServer(
   };
   if (keys.serving()) await startSigner();
   keys.onReady(startSigner);
+  // A retired signing key verifies for 20 minutes after its rotation and is then destroyed with its private part (REQ-SEC-065 item 2): the signer
+  // already stops trusting it at that time; this destroys the row and writes the `signing_key_destroyed` key log entry within a minute of it.
+  const signingKeyTimer = setInterval(() => {
+    void ring.destroyExpiredSigningKeys(clock.now()).catch((e: unknown) => extra.log?.(`signing key expiry failed: ${failureClass(e)}`));
+  }, 60_000);
+  signingKeyTimer.unref();
   // The audit log (BP-27): the head pool is one connection used only by the holder of the audit lock; the start gate only reads and creates nothing.
   // It is evaluated before the server listens, again when the key service picks up a key that setup created, and every hour.
   const log0 = extra.log ?? (() => undefined);
@@ -323,6 +329,8 @@ export async function createServer(
     clearInterval(sweepTimer);
     stopRecount();
     clearInterval(gateTimer);
+    clearInterval(signingKeyTimer);
+    lazy.signer.stop?.();
     maintenance.stop();
     await projection?.idle();
     await verifier.idle();

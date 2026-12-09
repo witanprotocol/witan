@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// `witan keys rotate` and `witan keys revoke` on the built CLI (plan Task 12; REQ-SEC-067 items 1 and 3, REQ-ADM-071, REQ-AUD-021, #277 item 5): the actor is
+// the local operator with no operating system user, a reason from the list is required, the record commits before the keyring change, and every admin
+// is told at the next sign-in. The page path of the same service is covered in test/keys/signing-admin.test.ts.
+import { execFile, execFileSync } from "node:child_process";
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { KeysUsage, parseKeysArgs } from "../../src/cli/keys.js";
+import { createSigner } from "../../src/oauth/signer.js";
+import { createTestAccount } from "../helpers/accounts.js";
+import { startAuditForTest, type AuditHarness } from "../helpers/audit.js";
+import { startKeyed, type Keyed } from "../helpers/keys.js";
+
+const PACKAGE_DIR = fileURLToPath(new URL("../..", import.meta.url));
+/** The compiled CLI, as the image ships it. Under node_modules (ignored by git) so that `pg` and the other packages resolve from here. */
+const BUILD_DIR = join(PACKAGE_DIR, "node_modules", ".cache", `keys-test-${String(process.pid)}`);
+const run = promisify(execFile);
+
+describe("witan keys (built CLI)", () => {
+  let k: Keyed;
+  let h: AuditHarness;
+  let ringOwner: pg.Pool;
+  let adminHandle: string;
+
+  beforeAll(async () => {
+    mkdirSync(BUILD_DIR, { recursive: true });
+    execFileSync(join(PACKAGE_DIR, "..", "..", "node_modules", ".bin", "tsc"), ["-p", "tsconfig.build.json", "--outDir", BUILD_DIR], { cwd: PACKAGE_DIR, stdio: "pipe" });
+    k = await startKeyed();
+    h = await startAuditForTest(k);
+    // The first start of a server creates the first signing key.
+    (await createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined, reloadMs: 0 })).stop?.();
+    adminHandle = await createTestAccount({ pool: k.db.pool, ring: k.ring, keys: k.keys, clock: k.clock }, { name: "keyadmin", password: "unchanged", isAdmin: true });
+    ringOwner = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 1 });
+  }, 180_000);
+  afterAll(async () => {
+    await ringOwner?.end();
+    await h?.stop();
+    await k?.stop();
+    rmSync(BUILD_DIR, { recursive: true, force: true });
+  });
+
+  const witan = async (args: string[]): Promise<{ code: number; out: string; err: string }> => {
+    const env = {
+      PATH: process.env["PATH"] ?? "",
+      WITAN_PUBLIC_BASE_URL: "http://localhost:3000",
+      DATABASE_URL: k.db.cfg.databaseUrl,
+      WITAN_KEYRING_DATABASE_URL: k.db.cfg.keyringDatabaseUrl,
+      WITAN_APP_DB_PASSWORD: k.db.cfg.appDbPassword ?? "",
+      WITAN_INDEXER_DB_PASSWORD: k.db.cfg.indexerDbPassword ?? "",
+      WITAN_KEK_FILE: k.kf.path,
+    };
+    try {
+      const r = await run(process.execPath, [join(BUILD_DIR, "cli", "witan.js"), "keys", ...args], { env, timeout: 60_000 });
+      return { code: 0, out: r.stdout, err: r.stderr };
+    } catch (e) {
+      const f = e as { code: number; stdout: string; stderr: string };
+      return { code: f.code, out: f.stdout, err: f.stderr };
+    }
+  };
+  const keys = async () => (await k.ring.signingKeyRows()).map((r) => ({ kid: r.kid, state: r.state }));
+  const current = async () => (await keys()).find((r) => r.state === "current")?.kid as string;
+  const lastRecord = async () =>
+    (
+      await k.db.pool.query<{ action: string; action_id: string; actor: string; actor_kind: string; attrs: Record<string, string> }>(
+        "select action, action_id, actor, actor_kind, attrs from audit_records order by seq desc limit 1",
+      )
+    ).rows[0];
+
+  it("parses strictly: a reason from the list is required, no free text, revoke needs one key ID", () => {
+    expect(parseKeysArgs(["rotate", "--reason", "precaution"])).toEqual({ op: "rotate", reason: "precaution" });
+    expect(parseKeysArgs(["revoke", "k1", "--reason", "key_exposed"])).toEqual({ op: "revoke", kid: "k1", reason: "key_exposed" });
+    for (const bad of [
+      [],
+      ["rotate"],
+      ["rotate", "--reason", "lost laptop"],
+      ["rotate", "--reason", "precaution", "extra words"],
+      ["rotate", "--reason", "precaution", "--reason", "other"],
+      ["revoke", "--reason", "other"],
+      ["revoke", "k1", "k2", "--reason", "other"],
+      ["rotate", "--reason", "other", "--user", "x"],
+      ["destroy", "--reason", "other"],
+    ]) {
+      expect(() => parseKeysArgs(bad), bad.join(" ")).toThrow(KeysUsage);
+    }
+  });
+
+  it("a usage error exits 64 and writes nothing", async () => {
+    const before = await lastRecord();
+    const r = await witan(["rotate", "--reason", "free text"]);
+    expect(r.code).toBe(64);
+    expect(r.err).toContain("unknown reason");
+    expect(await lastRecord()).toEqual(before);
+  }, 60_000);
+
+  it("rotate: the local operator with no operating system user, the record and its key log entries under one action_id, every admin told", async () => {
+    const old = await current();
+    const r = await witan(["rotate", "--reason", "staff_change"]);
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("signing key rotated");
+    const now = await current();
+    expect(now).not.toBe(old);
+    expect((await keys()).find((x) => x.kid === old)?.state).toBe("retired");
+    const rec = await lastRecord();
+    expect(rec).toMatchObject({ action: "signing_key.rotate", attrs: { reason: "staff_change" }, actor_kind: "local_operator", actor: "" });
+    const log = (await ringOwner.query<{ event: string; detail: Record<string, string> }>("select event, detail from key_log where action_id = $1 order by id", [rec?.action_id])).rows;
+    expect(log).toEqual([
+      { event: "signing_key_retired", detail: { actor: "local_operator" } },
+      { event: "signing_key_created", detail: { actor: "local_operator" } },
+    ]);
+    const n = (await k.db.pool.query("select kind, actor_role, key_id from notices where person_handle = $1 and kind = 'signing_key_rotated'", [adminHandle])).rows;
+    expect(n).toEqual([{ kind: "signing_key_rotated", actor_role: "local_operator", key_id: old }]);
+  }, 60_000);
+
+  it("revoke of the current key: destroyed at once, a new current key, and the advice to rotate the org key for key_exposed", async () => {
+    const victim = await current();
+    const r = await witan(["revoke", victim, "--reason", "key_exposed"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("every agent signs in again");
+    expect(r.out).toContain("Rotate the org key as well");
+    expect((await keys()).find((x) => x.kid === victim)?.state).toBe("destroyed");
+    expect(await current()).not.toBe(victim);
+    expect(await lastRecord()).toMatchObject({ action: "signing_key.revoke", attrs: { was_current: "true", private_part: "destroyed", reason: "key_exposed" } });
+  }, 60_000);
+
+  it("revoke of a key not in the set is refused with exit 1 and writes no record", async () => {
+    const before = await lastRecord();
+    const r = await witan(["revoke", "no-such-key", "--reason", "other"]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("no signing key in the set has that key ID");
+    expect(await lastRecord()).toEqual(before);
+  }, 60_000);
+});

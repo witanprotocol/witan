@@ -17,9 +17,21 @@ export interface Signer {
   verificationKey(kid: string): CryptoKey | undefined;
   /** Signs `claims` as a compact JWS. `header` members are added to the default `alg`, `kid` and `typ` (the test hook may override them). */
   sign(header: Record<string, unknown>, claims: Record<string, unknown>): Promise<string>;
+  /** Reads the keyring again now: a key that is no longer current stops signing, one no longer usable stops verifying (REQ-SEC-067 item 3). */
+  refresh?(): Promise<void>;
+  /** Re-reads for a token whose `kid` is not known, at most once a second, and gives its key if it is usable now. */
+  lookup?(kid: string): Promise<CryptoKey | undefined>;
+  /** Stops signing with and verifying against `kid` at once, before the keyring says so (REQ-SEC-067 item 3: the instance handling a revocation). */
+  drop?(kid: string): void;
+  /** Ends the periodic re-read. */
+  stop?(): void;
 }
 
 const ALG = "ES256";
+/** How often every instance re-reads the keys, off the request path (Task 12): the bound of one interval is a residual in docs/operators.md. */
+export const SIGNER_RELOAD_MS = 10_000;
+/** An unknown `kid` makes the instance re-read at once, but not more than once a second, so random `kid` values cannot load the keyring. */
+const UNKNOWN_KID_MS = 1_000;
 const sealedKeyIdOf = (orgKeyVersion: number): string => `signing-kw_${orgKeyVersion}`;
 const aadFor = (orgId: string, kid: string, orgKeyVersion: number): Buffer =>
   aad("signing_key", { org_id: orgId, kid, alg: ALG, org_key_version: orgKeyVersion });
@@ -31,98 +43,182 @@ export interface SignerDeps {
   log: (line: string) => void;
   /** How many slice 1 plain signing keys migration 0008 destroyed; logged once, when the first sealed key is created. */
   legacyDestroyedCount?: () => Promise<number>;
+  /** The re-read interval; 0 turns the timer off (tests call `refresh`). Default `SIGNER_RELOAD_MS`. */
+  reloadMs?: number;
 }
 
-/** Loads the sealed signing key, creating one when the keyring holds none. Throws when a stored key does not open. */
+/** A new ES256 key, its private part sealed under the signing-key wrapping key (REQ-CRYPT-031): for the first start, a rotation and a revocation. */
+export async function newSigningKey(keys: KeyService): Promise<Omit<SigningKeyRecord, "createdAt" | "state">> {
+  const orgId = keys.currentOrgId;
+  const orgKeyVersion = keys.orgKeyVersion;
+  const { publicKey, privateKey } = await generateKeyPair(ALG, { extractable: true });
+  const kid = randomUUID();
+  const pub = await exportJWK(publicKey);
+  const publicJwk = { kty: pub.kty, crv: pub.crv, x: pub.x, y: pub.y, kid, alg: ALG, use: "sig" };
+  const sealedPrivate = seal(
+    keys.signingKeyWrappingKey(orgKeyVersion),
+    sealedKeyIdOf(orgKeyVersion),
+    Buffer.from(await exportPKCS8(privateKey), "utf8"),
+    aadFor(orgId, kid, orgKeyVersion),
+  );
+  return { kid, alg: ALG, publicJwk, sealedPrivate, orgKeyVersion };
+}
+
+interface Opened {
+  jwk: JWK;
+  verify: CryptoKey;
+  sign?: CryptoKey;
+}
+
+interface State {
+  current: string;
+  signKey: CryptoKey;
+  verify: Map<string, CryptoKey>;
+  published: JWK[];
+}
+
+/** Loads the sealed signing key, creating one when the keyring holds none. Throws when the current key does not open. */
 export async function createSigner(d: SignerDeps): Promise<Signer> {
   const { keys, ring, clock } = d;
   let rows = await ring.signingKeyRows();
   if (!rows.some((r) => r.state === "current")) {
-    const orgId = keys.currentOrgId;
-    const orgKeyVersion = keys.orgKeyVersion;
-    const { publicKey, privateKey } = await generateKeyPair(ALG, { extractable: true });
-    const kid = randomUUID();
-    const pub = await exportJWK(publicKey);
-    const publicJwk = { kty: pub.kty, crv: pub.crv, x: pub.x, y: pub.y, kid, alg: ALG, use: "sig" };
-    const sealed = seal(
-      keys.signingKeyWrappingKey(orgKeyVersion),
-      sealedKeyIdOf(orgKeyVersion),
-      Buffer.from(await exportPKCS8(privateKey), "utf8"),
-      aadFor(orgId, kid, orgKeyVersion),
-    );
+    const rec = await newSigningKey(keys);
     const at = clock.now();
     const legacy = (await d.legacyDestroyedCount?.()) ?? 0;
     const entries = [
-      { event: "signing_key_created" as const, at, keyId: kid, orgId, trigger: "startup" },
+      { event: "signing_key_created" as const, at, keyId: rec.kid, orgId: keys.currentOrgId, trigger: "startup" },
       ...(legacy > 0
-        ? [{ event: "signing_key_destroyed" as const, at, orgId, reason: "pre_2a_unsealed_migration_0008", count: legacy }]
+        ? [{ event: "signing_key_destroyed" as const, at, orgId: keys.currentOrgId, reason: "pre_2a_unsealed_migration_0008", count: legacy }]
         : []),
     ];
-    const made = await ring.createSigningKeyIfNone({ kid, alg: ALG, publicJwk, sealedPrivate: sealed, orgKeyVersion }, entries);
-    if (made) d.log(`signing key ${kid} created`);
+    const made = await ring.createSigningKeyIfNone(rec, entries);
+    if (made) d.log(`signing key ${rec.kid} created`);
     rows = await ring.signingKeyRows();
   }
 
-  const live = rows.filter((r): r is SigningKeyRecord & { state: "current" | "retired" } => r.state !== "destroyed");
-  const current = live.filter((r) => r.state === "current").at(-1);
-  if (!current?.sealedPrivate) throw new Error("no current signing key");
   const orgId = keys.currentOrgId;
-  const refuse = async (kid: string, reason: string): Promise<void> => {
+  // Keys already opened and checked, and keys refused, by key ID: a re-read opens only a row it has not seen, and logs a refusal once.
+  const opened = new Map<string, Opened>();
+  const refused = new Set<string>();
+  const dropped = new Set<string>();
+  const refuse = async (kid: string, reason: string, trigger: string): Promise<void> => {
+    if (refused.has(kid)) return;
+    refused.add(kid);
     // Content-free: the key ID and a fixed reason, never a key or any part of one.
-    await ring.log({ event: "unwrap_failed", at: clock.now(), keyId: kid, reason, trigger: "startup" }).catch(() => undefined);
+    await ring.log({ event: "unwrap_failed", at: clock.now(), keyId: kid, reason, trigger }).catch(() => undefined);
     d.log(`signing key ${kid} refused: ${reason}`);
   };
 
   // REQ-CRYPT-123 item 5: a public key is trusted, published and used to verify a token only if it is derived from a private part that opens under
   // the AAD (org, kid, algorithm, org key version) and equals the stored public part. Anyone who can write the keyring can add a row, but cannot
-  // make a private part that opens. In slice 2a a row with no private part that opens is ignored: the tag for a retired key comes with rotation.
-  const trusted = new Map<string, JWK>();
-  let signKey: CryptoKey | undefined;
-  for (const r of live) {
+  // make a private part that opens.
+  const open1 = async (r: SigningKeyRecord, isCurrent: boolean, trigger: string): Promise<Opened | undefined> => {
+    const known = opened.get(r.kid);
+    if (known && (!isCurrent || known.sign)) return known;
+    if (refused.has(r.kid) && !isCurrent) return undefined;
     if (!r.sealedPrivate) {
-      await refuse(r.kid, "signing_key_untrusted");
-      continue;
+      await refuse(r.kid, "signing_key_untrusted", trigger);
+      return undefined;
     }
     let plain: Buffer;
     try {
       plain = open(keys.signingKeyWrappingKey(r.orgKeyVersion), r.sealedPrivate, aadFor(orgId, r.kid, r.orgKeyVersion), sealedKeyIdOf(r.orgKeyVersion));
     } catch (e) {
-      if (r === current) throw e;
-      await refuse(r.kid, "signing_key_untrusted");
-      continue;
+      if (isCurrent) throw e;
+      await refuse(r.kid, "signing_key_untrusted", trigger);
+      return undefined;
     }
     try {
       const pem = plain.toString("utf8");
       const derived = createPublicKey(createPrivateKey(pem)).export({ format: "jwk" });
       const stored = r.publicJwk as JWK;
       if (derived.crv !== stored.crv || derived.x !== stored.x || derived.y !== stored.y) {
-        await refuse(r.kid, "signing_public_mismatch");
-        if (r === current) throw new Error("the signing key's public part does not match its sealed private part");
-        continue;
+        await refuse(r.kid, "signing_public_mismatch", trigger);
+        if (isCurrent) throw new Error("the signing key's public part does not match its sealed private part");
+        return undefined;
       }
-      trusted.set(r.kid, { kty: derived.kty, crv: derived.crv, x: derived.x, y: derived.y, kid: r.kid, alg: ALG, use: "sig" });
-      if (r === current) signKey = (await importPKCS8(pem, ALG, { extractable: false })) as CryptoKey;
+      const jwk: JWK = { kty: derived.kty, crv: derived.crv, x: derived.x, y: derived.y, kid: r.kid, alg: ALG, use: "sig" };
+      const o: Opened = { jwk, verify: (await importJWK(jwk, ALG)) as CryptoKey };
+      if (isCurrent) o.sign = (await importPKCS8(pem, ALG, { extractable: false })) as CryptoKey;
+      opened.set(r.kid, o);
+      return o;
     } finally {
       plain.fill(0);
     }
-  }
-  if (!signKey) throw new Error("no current signing key");
+  };
 
-  const verify = new Map<string, CryptoKey>();
-  const published: JWK[] = [];
-  for (const [kid, j] of trusted) {
-    verify.set(kid, (await importJWK(j, ALG)) as CryptoKey);
-    published.push({ kty: j.kty, crv: j.crv, x: j.x, y: j.y, kid, alg: ALG, use: "sig" });
-  }
+  /** Builds the state from the rows: signs only with the one current row; verifies and publishes only the usable rows (Cass R2-I2). */
+  const build = async (list: SigningKeyRecord[], trigger: string): Promise<State> => {
+    const current = list.filter((r) => r.state === "current").at(-1);
+    if (!current?.sealedPrivate || dropped.has(current.kid)) throw new Error("no current signing key");
+    const verify = new Map<string, CryptoKey>();
+    const published: JWK[] = [];
+    let signKey: CryptoKey | undefined;
+    // Before this slice a row carried no `usable`: a current or retired row with a private part counts as usable then.
+    for (const r of list.filter((x) => x.state !== "destroyed" && !dropped.has(x.kid))) {
+      // A live row with no private part is refused (and logged once); a retired key past its 20 minutes is simply no longer used.
+      if (r.sealedPrivate && !(r.usable ?? true)) continue;
+      const o = await open1(r, r === current, trigger);
+      if (!o) continue;
+      verify.set(r.kid, o.verify);
+      published.push({ ...o.jwk });
+      if (r === current) signKey = o.sign;
+    }
+    if (!signKey) throw new Error("no current signing key");
+    return { current: current.kid, signKey, verify, published };
+  };
 
+  let state = await build(rows, "startup");
+  let reading: Promise<void> | undefined;
+  let lastUnknown = 0;
+  const refresh = (): Promise<void> => {
+    reading ??= (async () => {
+      try {
+        state = await build(await ring.signingKeyRows(), "periodic");
+      } catch (e) {
+        // A failed read keeps the keys it has, less any dropped one; a current key that does not open is logged, never served from a stale read.
+        d.log(`signing keys not re-read: ${e instanceof Error ? e.message : "error"}`);
+        throw e;
+      } finally {
+        reading = undefined;
+      }
+    })();
+    return reading;
+  };
+  const timer = (d.reloadMs ?? SIGNER_RELOAD_MS) > 0 ? setInterval(() => void refresh().catch(() => undefined), d.reloadMs ?? SIGNER_RELOAD_MS) : undefined;
+  timer?.unref();
+
+  const usableKey = (kid: string): CryptoKey | undefined => (dropped.has(kid) ? undefined : state.verify.get(kid));
   return {
-    currentKid: () => current.kid,
-    publicJwks: () => published,
-    verificationKey: (kid) => verify.get(kid),
+    currentKid: () => {
+      if (dropped.has(state.current)) throw new KeyServiceUnavailable();
+      return state.current;
+    },
+    publicJwks: () => state.published.filter((j) => !dropped.has(j.kid as string)),
+    verificationKey: usableKey,
+    async lookup(kid) {
+      const known = usableKey(kid);
+      if (known || dropped.has(kid)) return known;
+      const now = Date.now();
+      if (now - lastUnknown < UNKNOWN_KID_MS) return undefined;
+      lastUnknown = now;
+      await refresh().catch(() => undefined);
+      return usableKey(kid);
+    },
+    refresh,
+    drop(kid) {
+      dropped.add(kid);
+    },
+    stop() {
+      if (timer) clearInterval(timer);
+    },
     async sign(header, claims) {
+      const s = state;
+      // A dropped current key signs nothing until the re-read finds its replacement (REQ-SEC-067 item 3).
+      if (dropped.has(s.current)) throw new KeyServiceUnavailable();
       return new CompactSign(new TextEncoder().encode(JSON.stringify(claims)))
-        .setProtectedHeader({ alg: ALG, kid: current.kid, typ: "at+jwt", ...header } as { alg: string })
-        .sign(signKey);
+        .setProtectedHeader({ alg: ALG, kid: s.current, typ: "at+jwt", ...header } as { alg: string })
+        .sign(s.signKey);
     },
   };
 }
@@ -146,6 +242,10 @@ export function lazySigner(): { signer: Signer; set(s: Signer): void } {
       publicJwks: () => get().publicJwks(),
       verificationKey: (kid) => get().verificationKey(kid),
       sign: (h, c) => get().sign(h, c),
+      refresh: async () => get().refresh?.(),
+      lookup: async (kid) => (get().lookup ? get().lookup?.(kid) : get().verificationKey(kid)),
+      drop: (kid) => get().drop?.(kid),
+      stop: () => inner?.stop?.(),
     },
   };
 }
