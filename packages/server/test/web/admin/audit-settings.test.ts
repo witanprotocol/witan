@@ -166,6 +166,9 @@ describe("log check and kept heads (wireframe 20, Uma Q15)", () => {
     expect(textOf(r.body)).toContain("A check is already running. Try again when it has finished.");
     const d = await a.get("/admin/audit/head", "admin");
     expect(d.headers["content-disposition"]).toBe('attachment; filename="witan-chain-head-1204.json"');
+    // REQ-ADM-002 (Rex, Cass M1): the download is an admin response too.
+    expect(d.headers["cache-control"]).toBe("no-store");
+    expect(d.headers["referrer-policy"]).toBe("no-referrer");
     expect(JSON.parse(d.body)).toEqual(head);
   });
 

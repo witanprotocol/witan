@@ -163,6 +163,8 @@ export function adminRoute(app: FastifyInstance, deps: AdminDeps, spec: AdminRou
         case "admin":
           break;
       }
+      // REQ-ADM-002: every response to an admin from here on, a download and a redirect included, is no-store and no-referrer (Rex, Cass M1).
+      noCache(reply);
       const params = (req.params ?? {}) as Record<string, string>;
       if (Object.values(params).some((v) => !ID_SHAPE.test(v))) return notFoundPage(reply);
       let form: ParsedForm | null = null;

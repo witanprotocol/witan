@@ -275,7 +275,7 @@ export function adminCryptCases(w: World): void {
       const d = await S.fresh("dave");
       const clientId = w.client("claude").clientId;
       const ref = await adm.refOfClient(d, clientId);
-      const paths = [ADMIN_PATH.overview, ADMIN_PATH.accounts, ADMIN_PATH.accountNew, ADMIN_PATH.groups, ADMIN_PATH.scopes, ADMIN_PATH.agents, ADMIN_PATH.alerts, ADMIN_PATH.audit, ADMIN_PATH.settings, ...(ref ? [ADMIN_PATH.agent(ref)] : [])];
+      const paths = [ADMIN_PATH.overview, ADMIN_PATH.accounts, ADMIN_PATH.accountNew, ADMIN_PATH.groups, ADMIN_PATH.scopes, ADMIN_PATH.agents, ADMIN_PATH.alerts, ADMIN_PATH.audit, ADMIN_PATH.auditHead, ADMIN_PATH.settings, ...(ref ? [ADMIN_PATH.agent(ref)] : [])];
       const attr = new RegExp(`(?:href|src|action)\\s*=\\s*["'][^"']*${clientId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i");
       for (const path of paths) {
         const p = await d.get(path);

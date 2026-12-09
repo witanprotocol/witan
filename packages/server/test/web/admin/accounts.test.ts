@@ -147,6 +147,8 @@ describe("search and find (REQ-ADM-011)", () => {
     const ok = await a.post("/admin/accounts/find", { reference: "carol ref" }, "admin");
     expect(ok.status).toBe(303);
     expect(ok.headers["location"]).toBe(`/admin/accounts/${H.carol}`);
+    // REQ-ADM-002: a redirect of the admin page carries the admin headers as well.
+    expect([ok.headers["cache-control"], ok.headers["referrer-policy"]]).toEqual(["no-store", "no-referrer"]);
     const no = await a.post("/admin/accounts/find", { reference: "SECRET-LOOKING-VALUE" }, "admin");
     expect(textOf(no.body)).toContain("No account has this reference. Check that you copied the whole reference from the notice.");
     expect(no.body).not.toContain("SECRET-LOOKING-VALUE");

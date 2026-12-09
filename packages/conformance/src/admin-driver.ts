@@ -29,6 +29,7 @@ export const ADMIN_PATH = {
   agentAction: (ref: string, what: "approve" | "access" | "block" | "unblock"): string => `/admin/agents/${ref}/${what}`,
   alerts: "/admin/alerts",
   audit: "/admin/audit",
+  auditHead: "/admin/audit/head",
   settings: "/admin/settings",
   keyRotate: "/admin/settings/keys/rotate",
   keyRevoke: (kid: string): string => `/admin/settings/keys/${kid}/revoke`,
