@@ -4,8 +4,9 @@
 // TC-AUTH-030 (e), TC-AUTH-049 (a), (b), TC-CRYPT-034 (c), TC-CRYPT-033 (f), (h).
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { keyForm } from "../../src/accounts/name.js";
+import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
 const uniq = (p: string): string => `${p}${randomUUID().slice(0, 8).replace(/-/g, "")}`;
@@ -116,9 +117,9 @@ describe("sign-in by lookup entry and sealed record", () => {
     expect(cols.rowCount).toBe(0);
   });
 
-  it("a throttled attempt opens no record and reads no person key; a throttled hit and a throttled miss do the same reads", async () => {
+  it("a throttled attempt never opens the account's record or reads its person key; a throttled hit and a throttled miss do the same reads on a random handle, one dummy check against nothing, and count nothing (BP-49 C6)", async () => {
     const name = uniq("held");
-    await w.mkUser(name);
+    const h = await w.mkUser(name);
     await w.boot({ throttle: { ...NO_WAIT, waitsSeconds: [3600] } });
     expect((await w.browser("10.5.0.1").signin(name, "first wrong one")).statusCode).toBe(401);
     const missName = uniq("heldmiss");
@@ -127,14 +128,19 @@ describe("sign-in by lookup entry and sealed record", () => {
     const equal = vi.spyOn(w.store, "equalWork");
     const find = vi.spyOn(w.ring, "findLookupEntry");
     const keyRead = vi.spyOn(w.ring, "personKeyAndFloor");
+    const dummy = vi.spyOn(BuiltinDirectory.prototype, "verifyPassword");
+    const before = [await pw(h), await sourceFailures()];
     try {
       const hit = await w.browser("10.5.0.3").signin(name, PASSWORD);
       const miss = await w.browser("10.5.0.4").signin(missName, PASSWORD);
       expect(shape(hit)).toBe(shape(miss));
       expect(open).not.toHaveBeenCalled();
-      expect(equal).not.toHaveBeenCalled();
-      expect(keyRead).not.toHaveBeenCalled();
+      expect(equal).toHaveBeenCalledTimes(2);
+      expect(keyRead).toHaveBeenCalledTimes(2);
+      for (const [handle] of keyRead.mock.calls) expect(handle, "never the account's own key").not.toBe(h);
+      expect(dummy.mock.calls.map(([hash]) => hash)).toEqual([null, null]);
       expect(find).toHaveBeenCalledTimes(2);
+      expect([await pw(h), await sourceFailures()], "the refusals counted nothing").toEqual(before);
     } finally {
       vi.restoreAllMocks();
       await w.boot({ throttle: NO_WAIT });
@@ -161,6 +167,30 @@ describe("sign-in by lookup entry and sealed record", () => {
     }
   }
   const statementsOf = async (typed: string, address: string): Promise<string[]> => (await traced(typed, address)).seen;
+  // BP-49 (Cass ruling, decision 272): every refusal does the credential reads of a name that leads nowhere, then the dummy hash. These are the statement shapes of
+  // those reads (the item store's record row and the keyring's key row), and of the two counter writes a refused attempt must not make (REQ-SEC-062 item 1).
+  const READS = [/set_config\('witan\.account'/, /from account_records .* for share/, /from person_keys k/];
+  const COUNTS = [/^update account_guard set pw_failures = \$2/, /^update source_guard set failures = \$2/];
+  const times = (seen: string[], re: RegExp): number => seen.filter((x) => re.test(x)).length;
+  const minus = (a: string[], b: string[]): string[] => {
+    const rest = [...b];
+    return a.filter((x) => {
+      const i = rest.indexOf(x);
+      if (i < 0) return true;
+      rest.splice(i, 1);
+      return false;
+    });
+  };
+  /** `refused` made the reads `checked` made, once each; `checked` made exactly the two counter writes more, and `refused` nothing more. */
+  const expectSameReadsDifferByCounts = (refused: string[], checked: string[]): void => {
+    for (const re of READS) {
+      expect(times(checked, re), `a checked attempt makes ${re}`).toBeGreaterThan(0);
+      expect(times(refused, re), `a refused attempt makes ${re} as often as a checked one`).toBe(times(checked, re));
+    }
+    expect(minus(refused, checked), "a refused attempt sends nothing a checked one does not").toEqual([]);
+    expect(minus(checked, refused).map((x) => COUNTS.findIndex((re) => re.test(x))).sort(), "a checked attempt sends the two counter writes more").toEqual([0, 1]);
+  };
+  const clearUnknownRows = (): Promise<unknown> => w.k.db.pool.query("delete from account_guard where kind = 'unknown'");
 
   it("a hit and a miss send the same statements to the keyring and the item store before the hash, on the production directory (REQ-SEC-062 item 5)", async () => {
     const name = uniq("trace");
@@ -184,6 +214,8 @@ describe("sign-in by lookup entry and sealed record", () => {
       const miss = await statementsOf(missName, "10.6.1.4");
       expect(hit.some((s) => /actions_in_progress/.test(s))).toBe(true);
       expect(miss).toEqual(hit);
+      // Both refusals do the credential reads of a name that leads nowhere (BP-49).
+      for (const re of READS) expect(times(hit, re), `${re}`).toBe(1);
     } finally {
       await w.boot({ throttle: NO_WAIT });
     }
@@ -205,10 +237,124 @@ describe("sign-in by lookup entry and sealed record", () => {
       const guardWrites = (seen: string[]) => seen.filter((x) => /^(insert into|update) (account|source)_guard|(account|source)_guard .*for update/.test(x));
       expect(guardWrites(hit.seen), "no guard write or lock for the known name").toEqual([]);
       expect(hit.seen).toEqual(miss.seen);
+      // The refusal does the credential reads of a name that leads nowhere, for both names (BP-49).
+      for (const re of READS) expect(times(hit.seen, re), `${re}`).toBe(1);
     } finally {
       vi.restoreAllMocks();
       await w.boot({ throttle: NO_WAIT });
     }
+  });
+
+  // BP-49 (Sol round 3 Z4; Cass ruling, decision 272): a refusal of any kind does the reads a checked attempt does and the dummy hash, and counts nothing.
+  describe("a refused attempt does the credential reads of a checked one (BP-49)", () => {
+    const fresh = async (prefix: string): Promise<{ name: string; handle: string }> => {
+      const name = uniq(prefix);
+      return { name, handle: await w.mkUser(name) };
+    };
+    afterEach(async () => {
+      vi.restoreAllMocks();
+      await clearUnknownRows();
+      await w.boot({ throttle: NO_WAIT });
+    });
+
+    it("C1: with the count of unknown-name rows unavailable and the overflow row waiting, a fresh unknown name and a known name with no wait make the same reads", async () => {
+      await clearUnknownRows();
+      await w.boot({ throttle: { ...NO_WAIT, waitsSeconds: [3600] }, failRecount: true });
+      expect(w.guard.cachedUnknownRows()).toBeNull();
+      const known = await fresh("o1k");
+      expect((await w.browser("10.9.1.1").signin(uniq("o1a"), "first wrong one")).statusCode, "the first fresh name sets the overflow wait").toBe(401);
+      const refused = await traced(uniq("o1b"), "10.9.1.2");
+      const checked = await traced(known.name, "10.9.1.3");
+      expect(refused.res.statusCode).toBe(401);
+      expect(shape(refused.res)).toBe(shape(checked.res));
+      expectSameReadsDifferByCounts(refused.seen, checked.seen);
+    });
+
+    it("C2: with the count at the cap, the same", async () => {
+      await clearUnknownRows();
+      const cap = 2;
+      await w.boot({ throttle: { ...NO_WAIT, waitsSeconds: [3600], unknownRowCap: cap } });
+      await w.k.db.pool.query("insert into account_guard (subject, kind) select 'bp49-' || i, 'unknown' from generate_series(1, $1::int) i", [cap]);
+      expect(await w.guard.recountUnknown()).toBeGreaterThanOrEqual(cap);
+      const known = await fresh("o2k");
+      expect((await w.browser("10.9.2.1").signin(uniq("o2a"), "first wrong one")).statusCode).toBe(401);
+      const refused = await traced(uniq("o2b"), "10.9.2.2");
+      const checked = await traced(known.name, "10.9.2.3");
+      expect(shape(refused.res)).toBe(shape(checked.res));
+      expectSameReadsDifferByCounts(refused.seen, checked.seen);
+    });
+
+    it("C3: a known name whose password sign-in is disabled makes the reads of a known name that is checked, and counts nothing", async () => {
+      await w.boot({ throttle: { ...NO_WAIT, maxFailures: 2 } });
+      const disabled = await fresh("o3d");
+      for (const address of ["10.9.3.1", "10.9.3.2"]) expect((await w.browser(address).signin(disabled.name, "wrong one")).statusCode).toBe(401);
+      expect(await w.guardRow(disabled.handle)).toMatchObject({ pw_disabled: true });
+      const other = await fresh("o3k");
+      const before = [await pw(disabled.handle), await sourceFailures()];
+      const refused = await traced(disabled.name, "10.9.3.3");
+      expect([await pw(disabled.handle), await sourceFailures()], "the refusal counted nothing").toEqual(before);
+      const checked = await traced(other.name, "10.9.3.4");
+      expect(shape(refused.res)).toBe(shape(checked.res));
+      expectSameReadsDifferByCounts(refused.seen, checked.seen);
+    });
+
+    it("C7: when the reads report an outage, a refused attempt answers the unavailable page like a checked one, and runs no hash", async () => {
+      await w.boot({ throttle: { ...NO_WAIT, waitsSeconds: [3600] } });
+      const held = await fresh("o7h");
+      const other = await fresh("o7k");
+      expect((await w.browser("10.9.7.1").signin(held.name, "first wrong one")).statusCode).toBe(401);
+      const dummy = vi.spyOn(BuiltinDirectory.prototype, "verifyPassword");
+      const equal = vi.spyOn(w.store, "equalWork").mockResolvedValue("unavailable");
+      const refused = await w.browser("10.9.7.2").signin(held.name, PASSWORD);
+      expect(equal).toHaveBeenCalledTimes(1);
+      expect(dummy).not.toHaveBeenCalled();
+      equal.mockRestore();
+      vi.spyOn(w.store, "openRecord").mockResolvedValue({ kind: "unavailable" });
+      const checked = await w.browser("10.9.7.3").signin(other.name, PASSWORD);
+      expect(refused.statusCode).toBe(503);
+      expect(shape(refused)).toBe(shape(checked));
+
+      // The key service stops serving during the real keyring read (Sol S1): it served at the page's check and at the start of the read. A checked known name
+      // finds out when it unwraps its person key, after its transaction; a refused attempt and a checked name that leads nowhere unwrap nothing, so they check
+      // after their own read, and every one of them answers the 503 page and runs no hash. The checked known name is a fresh account: the attempt on `other`
+      // above left it in its wait, so it would be refused (Sol R2-2); its keyring read must be for its own handle, which only a checked attempt reads.
+      vi.restoreAllMocks();
+      const checkedKnown = await fresh("o7c");
+      const answers: { statusCode: number; body: string }[] = [];
+      for (const [typed, address, who] of [[held.name, "10.9.7.4", "the refused"], [uniq("o7u"), "10.9.7.5", "the checked unknown"], [checkedKnown.name, "10.9.7.6", "the checked known"]] as const) {
+        const hash = vi.spyOn(BuiltinDirectory.prototype, "verifyPassword");
+        const read = w.ring.personKeyAndFloor.bind(w.ring);
+        const serving = vi.spyOn(w.k.keys, "serving");
+        const keyRead = vi.spyOn(w.ring, "personKeyAndFloor").mockImplementation(async (...args) => {
+          const answer = await read(...args);
+          serving.mockReturnValue(false);
+          return answer;
+        });
+        answers.push(await w.browser(address).signin(typed, PASSWORD));
+        expect(keyRead, `one keyring read for ${who} name`).toHaveBeenCalledTimes(1);
+        if (typed === checkedKnown.name) expect(keyRead.mock.calls[0]?.[0], "the checked known name reads its own person key").toBe(checkedKnown.handle);
+        else expect(keyRead.mock.calls[0]?.[0], `${who} name reads no account's key`).not.toBe(held.handle);
+        expect(hash, `no hash for ${who} name`).not.toHaveBeenCalled();
+        vi.restoreAllMocks();
+      }
+      expect(answers.map((a) => a.statusCode), "refused, checked unknown, checked known").toEqual([503, 503, 503]);
+      expect(new Set(answers.map(shape)).size, "the same page").toBe(1);
+    });
+
+    it("C8: after a recount succeeds below the cap a fresh unknown name has its own row and makes the reads and the counter writes of a checked known name", async () => {
+      await clearUnknownRows();
+      await w.boot({ throttle: { ...NO_WAIT, waitsSeconds: [3600] }, failRecount: true });
+      expect(w.guard.cachedUnknownRows()).toBeNull();
+      const known = await fresh("o8k");
+      expect((await w.browser("10.9.8.1").signin(uniq("o8a"), "first wrong one")).statusCode).toBe(401);
+      expect(await w.guard.recountUnknown(), "the recount counts the overflow row").toBe(1);
+      const own = uniq("o8b");
+      const admitted = await traced(own, "10.9.8.2");
+      const checked = await traced(known.name, "10.9.8.3");
+      expect(await guardFor(own), "the fresh name has its own row").toBeDefined();
+      expect(shape(admitted.res)).toBe(shape(checked.res));
+      expect(admitted.seen).toEqual(checked.seen);
+    });
   });
 
   it("with the key service not serving every name gets the one unavailable page, and with it serving no answer says unavailable for one account", async () => {

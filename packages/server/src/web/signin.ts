@@ -266,8 +266,18 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       try {
         reservation = await throttle.guard.reservePassword(subject, source);
         if (!reservation.ok) {
-          // A throttled or disabled attempt does the same work as a wrong password and is checked against nothing (REQ-SEC-062 item 5).
-          await directory.verifyPassword(null, password);
+          // Every refusal (a wait, a disabled password, a cap reservation, the shared overflow row, a source over its limit) does the reads of a name that
+          // leads nowhere, with no handle (never the account's own record or key), and then the dummy hash, against nothing. It counts nothing (REQ-SEC-062
+          // item 1), so it differs from a checked attempt with a wrong password on a name that leads nowhere only by the writes that count a failure, and from
+          // one on a known name also by the opening of that name's record (the unwrap of its person key and the open of the sealed record). Whether a row
+          // refuses is not a property of the name: the same history refuses a known and an unknown name in different states (the overflow row, a disable that
+          // only a person row honours, a window that only an unknown name's row ends), so the work must not show it more than that (REQ-SEC-062 item 5, BP-49).
+          // An outage answers as a checked attempt's does.
+          if (directory.verifyAccount) {
+            if ((await directory.verifyAccount(null, username, password)).kind === "unavailable") return sendHtml(reply, 503, unavailablePage());
+          } else {
+            await directory.verifyPassword(null, password);
+          }
           return failed();
         }
         // The record is opened and the password checked inside the gate slot, as the hash is (REQ-CRYPT-111 item 5): a name that leads nowhere does the same

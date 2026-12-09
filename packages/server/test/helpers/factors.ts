@@ -129,7 +129,7 @@ export interface FactorWorld {
   logs: string[];
   /** Runs inside each password verification, to hold it. */
   verifyHook: { current: ((password: string) => Promise<void>) | undefined };
-  boot(over?: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void }): Promise<void>;
+  boot(over?: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void; failRecount?: boolean }): Promise<void>;
   mkUser(name: string, opts?: { admin?: boolean; status?: string }): Promise<PersonHandle>;
   bindTotp(handle: PersonHandle): Promise<string>;
   bindPasskey(handle: PersonHandle, auth: SoftAuthenticator, name?: string): Promise<void>;
@@ -160,7 +160,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
     factsFail: { current: undefined as Error | undefined },
     logs: [] as string[],
     verifyHook: { current: undefined as ((password: string) => Promise<void>) | undefined },
-    async boot(over: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void } = {}) {
+    async boot(over: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void; failRecount?: boolean } = {}) {
       await w.app?.close();
       const throttle = over.throttle ?? BASE_THROTTLE;
       const inner = new BuiltinDirectory(k.db.app, {
@@ -187,8 +187,27 @@ export async function startFactorWorld(): Promise<FactorWorld> {
         },
       };
       const directory = withErasureBlock(unwrapped, k.db.app);
-      w.guard = new Guard({ pool: over.guardPool ?? k.db.app, clock, keys: k.keys, throttle, audit: audit.audit, ...(over.step ? { step: over.step } : {}) });
-      await w.guard.recountUnknown(); // as the server does before it serves (decision 265: until then the count is unknown)
+      let guardPool = over.guardPool ?? k.db.app;
+      if (over.failRecount) {
+        // The boot recount cannot reach the database (its first connection fails), so the count of unknown-name rows stays unknown (decision 265); later connections work.
+        const reachable = guardPool;
+        let first = true;
+        guardPool = new Proxy(reachable, {
+          get(target, prop) {
+            if (prop !== "connect") return Reflect.get(target, prop, target) as unknown;
+            return (...a: unknown[]) => {
+              if (!first) return (target.connect as (...x: unknown[]) => unknown)(...a);
+              first = false;
+              return Promise.reject(new Error("the database is not reachable"));
+            };
+          },
+        });
+      }
+      w.guard = new Guard({ pool: guardPool, clock, keys: k.keys, throttle, audit: audit.audit, ...(over.step ? { step: over.step } : {}) });
+      // as the server does before it serves (decision 265: until a recount succeeds the count is unknown)
+      await w.guard.recountUnknown().catch((e: unknown) => {
+        if (!over.failRecount) throw e;
+      });
       w.sessions = createSessions(k.db.app, clock);
       w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
       await w.app.ready();

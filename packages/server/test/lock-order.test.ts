@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { randomUUID } from "node:crypto";
+import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { bindPasskey, confirmTotp, issueRecoveryCodes, removeFactor, startTotp } from "../src/accounts/enrol.js";
 import { Guard } from "../src/accounts/guard.js";
@@ -51,6 +52,31 @@ describe("the lock order", () => {
     expect(lockedTable("select 1 from persons where person_handle = $1")).toBeNull();
     expect(outOfOrder(["persons", "account_records", "account_guard"])).toEqual([]);
     expect(outOfOrder(["account_guard", "persons"])).toEqual(["persons"]);
+  });
+
+  // BP-51 (Sol Z6): pg-pool installs a fresh `release` on every checkout, so the tracer must wrap it on every traced checkout, not only the first, or a
+  // later lease of the same client by code that does not use the tracer (the store, the sessions) lands in the log of the last traced transaction.
+  it("the tracer stops logging when any traced lease is released, so a later untraced lease reaches no traced log", async () => {
+    const statements: string[] = [];
+    const client = { query: (text: string) => (statements.push(text), Promise.resolve({ rows: [] })), release: () => undefined } as unknown as PoolClient;
+    // Like pg-pool: one idle client, and a new `release` function on every checkout.
+    const checkout = (): PoolClient => {
+      client.release = () => undefined;
+      return client;
+    };
+    const real = { connect: () => Promise.resolve(checkout()) } as unknown as Pool;
+    const t = traced(real);
+    for (let lease = 1; lease <= 3; lease++) {
+      const c = await t.pool.connect();
+      await c.query(`select ${lease} from persons for share`);
+      c.release();
+      // The same client, taken without the tracer.
+      const u = await real.connect();
+      await u.query(`update page_sessions set id = ${lease}`);
+      u.release();
+    }
+    expect(t.trace.transactions).toEqual([["select 1 from persons for share"], ["select 2 from persons for share"], ["select 3 from persons for share"]]);
+    expect(statements).toHaveLength(6);
   });
 });
 

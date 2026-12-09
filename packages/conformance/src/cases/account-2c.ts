@@ -1054,7 +1054,7 @@ export function account2cCases(w: World): void {
           ["(4) P10 alone", { current: p10, next: null }],
           ["(5) P1 alone", { current: null, next: p1 }],
           ["(6) P1 in the repeat of the new password alone", { current: null, next: null, extra: [["new_password_again", p1]] }],
-          ["(7) the current password field sent twice, P10 both times", { current: null, next: null, extra: [["current_password", p10], ["current_password", p10]] }],
+          ["(7) the current password field sent twice, a wrong current password both times", { current: null, next: null, extra: [["current_password", wrong], ["current_password", wrong]] }],
         ],
         "(o3)",
       )) as [Pg, Pg, Pg, Pg, Pg, Pg, Pg];
@@ -1090,7 +1090,7 @@ export function account2cCases(w: World): void {
           ["(4) P1 alone", { current: p1, next: null }],
           ["(5) NP alone", { current: null, next: np }],
           ["(6) NP in the repeat of the new password alone", { current: null, next: null, extra: [["new_password_again", np]] }],
-          ["(7) the current password field sent twice, P1 both times", { current: null, next: null, extra: [["current_password", p1], ["current_password", p1]] }],
+          ["(7) the current password field sent twice, a wrong current password both times", { current: null, next: null, extra: [["current_password", wrong], ["current_password", wrong]] }],
         ],
         "(o3) further run",
       )) as [Pg, Pg, Pg, Pg, Pg, Pg, Pg];
