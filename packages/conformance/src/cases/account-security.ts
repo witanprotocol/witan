@@ -11,7 +11,7 @@ import { grep } from "../grep.js";
 import { totpAt, base32Encode } from "../totp.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { otpauthUris, parseOtpauth } from "../totp.js";
-import { cspViolations, propose, QUEUE_NEWEST, shape, stateOf, stepUpAccepted, uniq, versionPage } from "./approval-support.js";
+import { cspViolations, listsMarker, propose, readQueue, shape, stateOf, stepUpAccepted, uniq, versionPage } from "./approval-support.js";
 import { auditReader } from "./audit-read.js";
 import { ADMIN_FORM, ADMIN_PATH, outcomeOf } from "../admin-driver.js";
 import { adminSupport } from "./admin-support.js";
@@ -332,14 +332,14 @@ export function accountSecurityCases(w: World): void {
       const c2 = await account("t41");
       await a.addSteward(w.scope("S-fin"), c2.user).catch(onlyExists);
       const p = await propose(w, "alice", "S-fin");
-      const queue = await c2.browser.get(QUEUE_NEWEST);
+      const queue = await readQueue(c2.browser, { live: false, until: listsMarker(p.marker) });
       // The page that asks the steward to bind a factor: the binding page itself, or the refusal page that says a second factor is needed and points to the account settings.
       const onBinding = (pg: Pg): boolean => /\/account\/factors/.test(pg.url.pathname) || pg.hasForm({ action: /totp\/start/ }) || (pg.status === 403 && /second factor is needed/i.test(pg.text) && /account settings|recover/i.test(pg.text));
-      if (!onBinding(queue)) {
+      if (!onBinding(queue.pages[0] as Pg)) {
         // the queue is shown: it lists the version, and the confirm leaves it pending and answers with the binding page
         const link = queue.links().find((l) => l.text.includes(p.marker) || l.href.includes(p.marker));
         expect(link, "the queue lists the version").toBeDefined();
-        const res = await c2.browser.submit(await c2.browser.get(new URL((link as NonNullable<typeof link>).href, queue.url)), { action: /confirm/ });
+        const res = await c2.browser.submit(await c2.browser.get(new URL((link as NonNullable<typeof link>).href, (queue.pages[0] as Pg).url)), { action: /confirm/ });
         expect(onBinding(res), `the confirm response is the page that asks the steward to bind a factor (${res.status} ${res.url.pathname}: ${res.text.replace(/\s+/g, " ").slice(0, 300)})`).toBe(true);
       }
       expect(await stateOf(w, p), "no password-only path confirms").toBe("pending");
@@ -353,7 +353,7 @@ export function accountSecurityCases(w: World): void {
       expect(await acc.recoveryLive(r.browser), "a recovery session starts").toBe(true);
       const p = await propose(w, "alice", "S-fin");
       await a.addSteward(w.scope("S-fin"), user).catch(onlyExists);
-      const queue = await r.browser.get(QUEUE_NEWEST);
+      const queue = await readQueue(r.browser, { live: false });
       expect(queue.text, "the queue shows no version in a recovery session").not.toContain(p.marker);
       // A confirm and a reject of W2, posted with the recovery session's own token (taken from a page it can load) and the real page's fields.
       const own = (await r.browser.get("/recover")).csrf();

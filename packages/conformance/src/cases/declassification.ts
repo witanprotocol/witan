@@ -7,7 +7,7 @@
 // records (`audit-read.ts`). The history clause of TC-LEAK-032 is checked where the server returns `provenance.history` (REQ-EXT-007), which is the case's own condition.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser } from "../pages.js";
-import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, QUEUE_NEWEST, queueLists, queueOf, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
+import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, queueLists, readQueue, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
 import { FIXTURE_AGENT_GRANTS, canary } from "../fixture.js";
 import { outcomeOf } from "../admin-driver.js";
 import { notBuilt } from "./support.js";
@@ -65,12 +65,12 @@ export function declassificationCases(w: World): void {
       // REQ-SEC-035, 036, 037, REQ-AUTHZ-022; REQ-WRT-004, 024
       await w.quiesceReads(600);
       const daveBefore = await session("dave");
-      const countBefore = (await queueOf(daveBefore)).links().filter((l) => /\/approvals\//.test(l.href)).length;
+      const countBefore = (await readQueue(daveBefore)).links().filter((l) => /\/approvals\//.test(l.href)).length;
       const z1 = await launder("org");
       await hiddenFrom("dave", z1, "dave");
       const dave = await session("dave");
       expect((await declassQueueOf(dave)).text, "dave is offered no declassification").not.toContain(z1.marker);
-      expect((await queueOf(dave)).links().filter((l) => /\/approvals\//.test(l.href)).length, "dave's count of pending versions excludes Z1").toBe(countBefore);
+      expect((await readQueue(dave)).links().filter((l) => /\/approvals\//.test(l.href)).length, "dave's count of pending versions excludes Z1").toBe(countBefore);
       expect(await stateOf(w, z1)).toBe("pending");
       const carol = await session("carol");
       const offered = await declassPage(carol, z1.marker);
@@ -87,7 +87,7 @@ export function declassificationCases(w: World): void {
       const carol = await session("carol");
       expect((await confirmDeclass(carol, z1.marker)).status).toBeLessThan(400);
       const dave = await session("dave");
-      const q = await dave.get(QUEUE_NEWEST);
+      const q = await readQueue(dave);
       expect(q.text, "Z1 now appears in dave's queue").toContain(z1.marker);
       noMention(q.text, "dave's queue");
       const davePage = await versionPage(dave, z1.marker);
@@ -110,7 +110,7 @@ export function declassificationCases(w: World): void {
         expect(toCarol, "no tool result to carol carries the name S-sales").not.toContain("S-sales");
         await confirmDeclass(carol2, z3.marker);
         const frank = await session("frank");
-        const fq = await frank.get(QUEUE_NEWEST);
+        const fq = await readQueue(frank);
         expect(fq.text, "after carol confirms, Z3 appears in frank's queue").toContain(z3.marker);
         noMention(fq.text, "frank's queue");
       } finally {
@@ -176,7 +176,7 @@ export function declassificationCases(w: World): void {
           await carol.submit(page, { action: new RegExp(action) });
           expect(await stateOf(w, z1), `the ${action} changes nothing: STATE(Z1) = pending`).toBe("pending");
           expect((await a.inspect(z1.itemId)).fields, "and no field of the version changed").toEqual(before);
-          const approvals = await carol.get(QUEUE_NEWEST);
+          const approvals = await readQueue(carol);
           expect(approvals.links().some((l) => l.href.includes(reference)), "the approval page's list does not offer carol the declassification request").toBe(false);
         } finally {
           await a.addMember("G-fin", "carol");
@@ -378,7 +378,7 @@ export function declassificationCases(w: World): void {
             const f2 = await session("frank");
             expect(await declassPage(f2, z.marker), "(d) frank is offered the S-sales request").toBeDefined();
             await confirmDeclass(f2, z.marker);
-            const dq = await (await session("dave")).get(QUEUE_NEWEST);
+            const dq = await readQueue(await session("dave"));
             expect(dq.text, "(d) Z appears in dave's queue").toContain(z.marker);
             for (const s of [f1Title(), "S-fin", "S-sales", "declassif"]) expect(dq.text.toLowerCase(), `(d) no mention of ${s}`).not.toContain(s.toLowerCase());
           } finally {
@@ -485,7 +485,7 @@ export function declassificationCases(w: World): void {
       const pageUrl = (before as NonNullable<typeof before>).page.url;
       await a.fault({ target: "read_log_write", mode: "error" });
       try {
-        const queue = await carol.get(QUEUE_NEWEST);
+        const queue = await readQueue(carol);
         const under = await carol.get(pageUrl);
         for (const [label, pg] of [["the queue", queue], ["the version page", under]] as const) {
           expect(pg.html, `(b) ${label} carries no title of a version under the fault`).not.toContain(pf2.marker);

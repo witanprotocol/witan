@@ -4,6 +4,8 @@
 // steward's browser would (the queue shows titles, Kai PI12, so a unique marker in the title finds the page without
 // knowing its opaque reference), and read the state back through the inspection hook.
 import { randomBytes } from "node:crypto";
+import { nextPageHref } from "../admin-driver.js";
+import type { Link } from "../forms.js";
 import type { Browser, Pg } from "../pages.js";
 import { itemIdOf } from "./leak.js";
 import type { World } from "./world.js";
@@ -36,15 +38,50 @@ export async function stateOf(w: World, p: Proposed): Promise<string> {
 }
 
 /**
- * The steward's queue page, newest first. The queue shows 25 versions a page, oldest first by default (slice 3), and a run leaves proposals pending in
- * S-fin, so a case reads the order the page offers that puts the versions it just proposed on the first page.
+ * The steward's queue, newest first. The queue shows 25 versions a page, ordered by the time the server's clock gave each version, and the cases move that
+ * clock (`setClock`): a version proposed on a clock set back sorts behind every version a run proposed while the clock was ahead, so a fresh version is not
+ * always on the first page, whatever the order. A case that looks for a version (or checks that none is listed) therefore reads the pages (`readQueue`,
+ * `queueLists`, `versionPage`), never the first page alone.
  */
 export const QUEUE_NEWEST = "/approvals?order=newest";
+/** The first page of the queue, for a case about the page itself (its paging, its filters), or a drain; not for looking for a version. */
 export const queueOf = async (b: Browser): Promise<Pg> => {
   const q = await b.get(QUEUE_NEWEST);
   expectLive(q, /^\/approvals\/?$/, "the approval queue");
   return q;
 };
+
+/** The most pages one read follows: a run leaves a few dozen pending versions (two or three pages), so 40 pages (1000 versions) is far beyond; a longer queue is an error, never "not listed". */
+const QUEUE_PAGE_LIMIT = 40;
+/** The queue read as a whole: the pages read, and their text, HTML and links joined. */
+export interface QueueRead {
+  pages: Pg[];
+  text: string;
+  html: string;
+  links(): Link[];
+}
+/** A page that lists the version whose title or link carries `marker`. */
+export const listsMarker = (marker: string) => (page: Pg): boolean => page.text.includes(marker) || page.links().some((l) => l.href.includes(marker));
+/**
+ * Reads the steward's queue page after page (the "Next page" link) until `until` is true of a page or there is no next page. Without `until` every page is read, which
+ * is what a check that a version is NOT listed needs. By default each page must be the live queue; `live: false` is for a person who may be sent elsewhere (a page that
+ * asks for a factor, a recovery session): the first page is then whatever the server answers, and only a queue page is followed.
+ */
+export async function readQueue(b: Browser, o: { until?: (page: Pg) => boolean; live?: boolean } = {}): Promise<QueueRead> {
+  const pages: Pg[] = [];
+  let path: string | URL = QUEUE_NEWEST;
+  for (let i = 0; i < QUEUE_PAGE_LIMIT; i++) {
+    const q = await b.get(path);
+    if (o.live !== false) expectLive(q, /^\/approvals\/?$/, "the approval queue");
+    pages.push(q);
+    const next = q.status === 200 && /^\/approvals\/?$/.test(q.url.pathname) ? nextPageHref(q) : undefined;
+    if (next === undefined || o.until?.(q) === true) {
+      return { pages, text: pages.map((p) => p.text).join("\n"), html: pages.map((p) => p.html).join("\n"), links: () => pages.flatMap((p) => p.links()) };
+    }
+    path = new URL(next, q.url);
+  }
+  throw new Error(`the approval queue is longer than ${QUEUE_PAGE_LIMIT} pages: a lookup of one version does not read that far`);
+}
 
 /**
  * Rejects every version the steward's queue lists, until it lists none (each round takes the first page of the queue, 25 versions). A case that needs its
@@ -73,12 +110,14 @@ export async function drainQueue(b: Browser): Promise<number> {
   return rejected;
 }
 
-/** The page of the version whose title carries `marker`, found through the queue; undefined when the queue does not list it. */
+/** The page of the version whose title carries `marker`, found through the queue (every page of it, if need be); undefined when the queue does not list it. `queue` is the queue page that lists it. */
 export async function versionPage(b: Browser, marker: string): Promise<{ queue: Pg; page: Pg } | undefined> {
-  const queue = await queueOf(b);
-  const link = queue.links().find((l) => l.text.includes(marker) || l.href.includes(marker));
-  if (!link) return undefined;
-  return { queue, page: await b.get(new URL(link.href, queue.url)) };
+  const { pages } = await readQueue(b, { until: listsMarker(marker) });
+  for (const queue of pages) {
+    const link = queue.links().find((l) => l.text.includes(marker) || l.href.includes(marker));
+    if (link) return { queue, page: await b.get(new URL(link.href, queue.url)) };
+  }
+  return undefined;
 }
 
 /** Confirms on the version's page as the browser's person would. Throws if the queue does not list the version. */
@@ -117,10 +156,10 @@ export async function confirmAttempt(w: World, b: Browser, user: string): Promis
   const s = STEWARDED[user];
   if (!s) throw new Error(`no scope is known that ${user} stewards`);
   const p = await propose(w, s.writer, s.target);
-  const queue = await queueOf(b);
-  expectLive(queue, /^\/approvals\/?$/, `${user}'s queue`);
-  const link = queue.links().find((l) => l.text.includes(p.marker) || l.href.includes(p.marker));
-  if (!link) throw new Error(`${user}'s live queue does not list ${p.marker} (the page: ${queue.text.slice(0, 300).replace(/\s+/g, " ")}; the version as the server holds it: ${JSON.stringify((await w.adapter.inspect(p.itemId)).fields).slice(0, 400)})`);
+  const read = await readQueue(b, { until: listsMarker(p.marker) });
+  const queue = read.pages[0] as Pg;
+  const link = read.links().find((l) => l.text.includes(p.marker) || l.href.includes(p.marker));
+  if (!link) throw new Error(`${user}'s live queue does not list ${p.marker} (${read.pages.length} pages read; the first: ${queue.text.slice(0, 300).replace(/\s+/g, " ")}; the version as the server holds it: ${JSON.stringify((await w.adapter.inspect(p.itemId)).fields).slice(0, 400)})`);
   const version = await b.get(new URL(link.href, queue.url));
   expectLive(version, /\/approvals\//, `${user}'s version page`);
   const page = await b.submit(version, { action: /confirm/ });
@@ -156,15 +195,24 @@ export const declassQueueOf = async (b: Browser): Promise<Pg> => {
   return q;
 };
 
-/** The declassification page of the version whose title carries `marker`; undefined when the steward's queue does not offer it. */
+/**
+ * The declassification page of the version whose title carries `marker`; undefined when no page of the steward's queue offers it. The list shows 25 requests a page in the
+ * order of the request IDs, which says nothing of when a request was made, so every page is read.
+ */
 export async function declassPage(b: Browser, marker: string): Promise<{ queue: Pg; page: Pg } | undefined> {
-  const queue = await declassQueueOf(b);
-  // The list names no title and no source (REQ-SEC-037): the request is found by opening each one and looking for the marker in the proposal it shows.
-  for (const link of queue.links().filter((l) => /\/declassifications\/[^/]+$/.test(l.href))) {
-    const page = await b.get(new URL(link.href, queue.url));
-    if (page.text.includes(marker)) return { queue, page };
+  let queue = await declassQueueOf(b);
+  for (let i = 0; i < QUEUE_PAGE_LIMIT; i++) {
+    // The list names no title and no source (REQ-SEC-037): the request is found by opening each one and looking for the marker in the proposal it shows.
+    for (const link of queue.links().filter((l) => /\/declassifications\/[^/]+$/.test(l.href))) {
+      const page = await b.get(new URL(link.href, queue.url));
+      if (page.text.includes(marker)) return { queue, page };
+    }
+    const next = nextPageHref(queue);
+    if (next === undefined) return undefined;
+    queue = await b.get(new URL(next, queue.url));
+    expectLive(queue, /^\/declassifications\/?$/, "the declassification queue");
   }
-  return undefined;
+  throw new Error(`the declassification queue is longer than ${QUEUE_PAGE_LIMIT} pages: a lookup of one request does not read that far`);
 }
 export async function confirmDeclass(b: Browser, marker: string): Promise<Pg> {
   const v = await declassPage(b, marker);
@@ -176,8 +224,8 @@ export async function rejectDeclass(b: Browser, marker: string): Promise<Pg> {
   if (!v) throw new Error(`the declassification queue does not offer ${marker}`);
   return b.submit(v.page, { action: /reject/ });
 }
-/** Whether the steward's approval queue lists the version (its title carries `marker`). */
-export const queueLists = async (b: Browser, marker: string): Promise<boolean> => (await queueOf(b)).text.includes(marker);
+/** Whether the steward's approval queue lists the version (its title carries `marker`) on any of its pages. */
+export const queueLists = async (b: Browser, marker: string): Promise<boolean> => (await readQueue(b, { until: listsMarker(marker) })).text.includes(marker);
 
 /** `brain_get` with the Witan extension declared for this one request (REQ-EXT-004); the history events when the server returns them (REQ-EXT-007). */
 export async function historyOf(w: World, user: string, itemId: string): Promise<{ events: { activity: string }[] | undefined; text: string }> {

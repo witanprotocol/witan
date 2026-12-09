@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser, Pg } from "../pages.js";
 import { canary } from "../fixture.js";
 import { fixtureSanity } from "./leak.js";
-import { confirmOnPage, propose, QUEUE_NEWEST, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed, cspViolations, expectFreshHolds, shape } from "./approval-support.js";
+import { confirmOnPage, propose, queueLists, readQueue, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed, cspViolations, expectFreshHolds, shape } from "./approval-support.js";
 import { expectNxEq, type World } from "./world.js";
 import { notBuilt } from "./support.js";
 
@@ -171,14 +171,14 @@ export function approvalCases(w: World): void {
       // REQ-AUTHZ-003
       const marker = uniq("nm");
       const b = await session("carol");
-      const before = (await b.get(QUEUE_NEWEST)).text;
+      const before = (await readQueue(b)).text;
       for (let i = 0; i < 50; i++) {
         const r = await w.call("bob", "claude", "brain_remember", { title: `${marker} ${i}`, content: `Body ${i}.`, target_scope_id: w.scope("S-fin") });
         expect(r.isError, `proposal ${i} fails`).toBe(true);
         const control = await w.call("bob", "claude", "brain_remember", { title: `${marker} c${i}`, content: `Body ${i}.`, target_scope_id: random() });
         expectNxEq(r, control, `proposal ${i} fails like a nonexistent scope (TC-LEAK-016)`);
       }
-      const after = await b.get(QUEUE_NEWEST);
+      const after = await readQueue(b);
       expect(after.text).not.toContain(marker);
       expect(after.text.length, "carol's queue is unchanged").toBe(before.length);
     });
@@ -473,7 +473,7 @@ export function approvalCases(w: World): void {
       expect(await finOf(p), "STATE(W2) = pending").toBe("pending");
       const found = await w.call("hana", "claude", "brain_search", { query: p.marker });
       expect(found.text, "hana cannot find it").not.toContain(p.marker);
-      expect((await (await session("carol")).get(QUEUE_NEWEST)).text, "carol sees it in her queue").toContain(p.marker);
+      expect(await queueLists(await session("carol"), p.marker), "carol sees it in her queue").toBe(true);
     });
   });
 }

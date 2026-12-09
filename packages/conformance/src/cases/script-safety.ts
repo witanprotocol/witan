@@ -78,14 +78,46 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
     const links = await page.evaluate(() => [...document.querySelectorAll("a")].map((l) => ({ href: l.getAttribute("href") ?? "", text: l.textContent ?? "" })));
     return { page, text, schemes, markers, counts, links };
   };
-  /** The declassification request page whose proposal carries `marker`: the list names no title (REQ-SEC-037), so each request is opened in the browser and read. */
-  const openDeclass = async (ctx: BrowserContext, list: { links: { href: string; text: string }[] }, marker: string, csps: { csp: string; consent?: boolean }[]) => {
-    for (const l of list.links.filter((x) => /\/declassifications\/[^/]+$/.test(x.href))) {
-      const one = await open(ctx, l.href, csps);
-      if (one.text.includes(marker)) return one;
-      await one.page.close();
+  /** The link to the next page of a paged list, as `nextPageHref` finds it for a page of the harness's own browser. */
+  const nextOf = (links: { href: string; text: string }[]): string | undefined => links.filter((l) => /[?&]cursor=/.test(l.href) && /older|next/i.test(l.text)).pop()?.href;
+  /**
+   * The steward's approval queue as the browser renders it, page after page ("Next page") until every marker is listed or there is no next page. The server orders the queue
+   * by the time its clock gave each version, and the cases move that clock, so a fresh version is not always on the first page. The text, links, markers and schemes are those
+   * of every page read; the counts and the page are the first page's.
+   */
+  const openQueue = async (ctx: BrowserContext, csps: { csp: string; consent?: boolean }[], markers: string[] = []) => {
+    const first = await open(ctx, QUEUE_NEWEST, csps);
+    const read = [first];
+    for (let i = 0; i < 40; i++) {
+      const last = read[read.length - 1] as typeof first;
+      const next = nextOf(last.links);
+      if (next === undefined || markers.length > 0 && markers.every((m) => read.some((p) => p.text.includes(m)))) break;
+      read.push(await open(ctx, next, csps));
     }
-    return undefined;
+    for (const p of read.slice(1)) await p.page.close();
+    return { ...first, text: read.map((p) => p.text).join("\n"), links: read.flatMap((p) => p.links), markers: read.flatMap((p) => p.markers), schemes: read.flatMap((p) => p.schemes) };
+  };
+  /**
+   * The declassification request page whose proposal carries `marker`: the list names no title (REQ-SEC-037), so each request is opened in the browser and read, page after
+   * page of the list (25 requests a page, in the order of the request IDs).
+   */
+  const openDeclass = async (ctx: BrowserContext, list: Awaited<ReturnType<typeof open>>, marker: string, csps: { csp: string; consent?: boolean }[]) => {
+    let cur = list;
+    for (let i = 0; i < 40; i++) {
+      for (const l of cur.links.filter((x) => /\/declassifications\/[^/]+$/.test(x.href))) {
+        const one = await open(ctx, l.href, csps);
+        if (one.text.includes(marker)) {
+          if (cur !== list) await cur.page.close();
+          return one;
+        }
+        await one.page.close();
+      }
+      const next = nextOf(cur.links);
+      if (cur !== list) await cur.page.close();
+      if (next === undefined) return undefined;
+      cur = await open(ctx, next, csps);
+    }
+    throw new Error("the declassification queue is longer than 40 pages: a lookup of one request does not read that far");
   };
   /** A client ID metadata document on the harness whose `client_name` is the given text; returns its client. */
   const serveClient = (path: string, clientName: string): { clientId: string; redirectUri: string } => {
@@ -137,7 +169,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
         }
         // carol's version pages: the agent field shows each client's name as text, against the plain client's page.
         const ctx = await context(await session("carol"));
-        const queue = await open(ctx, QUEUE_NEWEST, csps);
+        const queue = await openQueue(ctx, csps, made.map((m) => m.marker));
         const pageOf = async (marker: string) => {
           const link = queue.links.find((l) => l.text.includes(marker));
           expect(link, `the queue lists the version written with ${marker}`).toBeDefined();
@@ -251,7 +283,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       const orgControl = await w.call("alice", "claude", "brain_remember", { title: `${orgControlMarker} plain title`, content: `${orgControlMarker} plain content`, target_scope_id: w.scope("org") });
       expect(orgControl.isError, orgControl.text.slice(0, 200)).toBe(false);
       const ctx = await context(await session("carol"));
-      const queue = await open(ctx, QUEUE_NEWEST, csps);
+      const queue = await openQueue(ctx, csps, [controlMarker, ...proposed.filter((x) => x.scope === "S-fin").map((x) => x.marker)]);
       const declass = await open(ctx, "/declassifications", csps);
       for (const p of proposed.filter((x) => x.scope === "S-fin")) expect(queue.text, `the approval queue lists the version ${p.name} (S-fin holds ${leftovers} pending versions from earlier cases)`).toContain(p.marker);
       expect(queue.text, "each payload is shown as text in the queue").toContain("<script");
@@ -315,7 +347,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       const aliceCtx = await context(await session("alice"));
       const consent = await open(aliceCtx, authorizePath(client), csps, true);
       const carolCtx = await context(await session("carol"));
-      const queue = await open(carolCtx, QUEUE_NEWEST, csps);
+      const queue = await openQueue(carolCtx, csps, [finMarker]);
       const declass = await open(carolCtx, "/declassifications", csps);
       const titleM = markedCodePoints(INVISIBLE_TITLE);
       const bodyM = markedCodePoints(INVISIBLE_PAYLOAD);
