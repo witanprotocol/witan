@@ -15,6 +15,7 @@ import { resetAccountFactors, ResetRefused, revokeEverySession } from "../accoun
 import { pendingSetupCode } from "../accounts/setup-code.js";
 import { actions, adminActions, pageActor } from "../audit/index.js";
 import type { Sessions } from "../auth/sessions.js";
+import { erasureRunning } from "../directory/erasure-block.js";
 import { listAccounts, type AccountListing } from "../directory/list.js";
 import { memberOfScope } from "../directory/stewards.js";
 import type { PersonHandle } from "../directory/types.js";
@@ -280,17 +281,6 @@ async function tell(tx: AdminTx, handle: PersonHandle, kind: NoticeKind, admins:
   await notify(tx.client, { recipients, subject: handle, kind, actorRole: "admin", at: now });
 }
 
-async function erasing(db: Pick<PoolClient, "query">, handle: PersonHandle): Promise<boolean> {
-  const { rows } = await db.query(
-    `select 1 from actions_in_progress p
-      where p.subject_handle = $1 and p.kind = 'person.erase' and p.state = 'running'
-        and exists (select 1 from audit_records a where a.action_id = p.action_id and a.action = 'person.erase')
-      limit 1`,
-    [handle],
-  );
-  return rows.length > 0;
-}
-
 /** The target's record on the action's transaction: `null` when it does not open; the key service down ends the action. */
 async function targetRecord(d: AccountServiceDeps, tx: AdminTx, handle: PersonHandle): Promise<PersonRecord | null> {
   const opened = await d.accounts.openRecord(handle, { tx: tx.client, lock: "share" });
@@ -324,7 +314,7 @@ export async function enableAccount(d: AccountServiceDeps, actor: AdminActor, to
   return run(d, actor, token, "account.enable", handle, "update", async (tx, bound) => {
     const u = await boundUser(tx, handle, bound);
     if (u.status !== "disabled") return stale();
-    if (await erasing(tx.client, handle)) throw new AdminAbort({ kind: "refused", reason: "erasing" });
+    if (await erasureRunning(tx.client, handle)) throw new AdminAbort({ kind: "refused", reason: "erasing" });
     if (!(await targetRecord(d, tx, handle))) throw new AdminAbort({ kind: "refused", reason: "not_readable" });
     const now = d.clock.now();
     await writeUser(tx, u, "status = 'active'");

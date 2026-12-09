@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Pool } from "pg";
 import { SESSION_LIFETIME_MS } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
-import type { Audit } from "../audit/append.js";
+import type { Audit } from "../audit/index.js";
 import type { Config } from "../config.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { hashSecret, OAuthError, type OAuthStore } from "./refresh.js";
