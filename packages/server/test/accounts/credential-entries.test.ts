@@ -358,7 +358,8 @@ describe("builtin-cred entries follow the sealed record (slice 2d Task 2)", () =
     it("removeLookupEntry with a credential MAC appears only in accounts/store.ts, accounts/enrol.ts and directory/", () => {
       const files = walk(SRC).map((p) => ({ rel: relative(SRC, p), text: readFileSync(p, "utf8") }));
       const bad = files
-        .filter((f) => /\bremoveLookupEntry\(/.test(f.text) && /credential-mac\.js|credentialMac\(/.test(f.text))
+        // A file that uses the credential MAC and removes an entry other than a name entry (the seam's user delete removes a name entry by its name MAC).
+        .filter((f) => /credential-mac\.js|credentialMac\(/.test(f.text) && f.text.split("\n").some((l) => /\bremoveLookupEntry\(/.test(l) && !/builtinNameMac\(/.test(l)))
         .map((f) => f.rel)
         .filter((rel) => rel !== "accounts/store.ts" && rel !== "accounts/enrol.ts" && !rel.startsWith("directory/"));
       expect(bad).toEqual([]);
