@@ -145,7 +145,8 @@ export interface VerifiedContext {
 const OWNER_SQL = {
   attempt: { table: "signin_attempts", live: "used_at is null and expires_at > $2" },
   // Slice 2d: the owner of a passkey sign-in (REQ-SEC-074 item 2), live as a password sign-in attempt is.
-  passkey: { table: "passkey_signins", live: "used_at is null and expires_at > $2" },
+  // An assertion runs only on an owner one verify has claimed (Kai I1): `claimPasskeySignin`.
+  passkey: { table: "passkey_signins", live: "claimed_at is not null and used_at is null and expires_at > $2" },
   session: { table: "page_sessions", live: "revoked_at is null and session_kind = 'full' and created_at > $2::timestamptz - interval '24 hours' and (expires_at is null or expires_at > $2)" },
 } as const;
 
@@ -773,6 +774,25 @@ export class Guard {
       const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
       const expired = !src || src.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 <= now.getTime();
       return expired || (src?.failures ?? 0) < this.d.throttle.sourceFailureLimit;
+    });
+  }
+
+  /**
+   * Slice 2d: one verify claims a passkey sign-in owner, atomically, before any credential entry is looked up or any record opened (Kai I1,
+   * REQ-CRYPT-111 item 5). The owner row is locked and marked in one statement, only while it is live, unclaimed and in no wait, and the source under its
+   * limit; every other verify of the same owner is refused here, counted nowhere, and does no lookup. With A = 1 (#286) that is one lookup per owner.
+   */
+  async claimPasskeySignin(owner: ChallengeOwner, source: string): Promise<boolean> {
+    const now = this.d.clock.now();
+    return this.tx(async (c) => {
+      const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
+      if (src && src.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 > now.getTime() && src.failures >= this.d.throttle.sourceFailureLimit) return false;
+      const r = await c.query(
+        `update passkey_signins set claimed_at = $2
+          where id = $1 and claimed_at is null and used_at is null and expires_at > $2 and (assertion_wait_until is null or assertion_wait_until <= $2)`,
+        [owner.id, now],
+      );
+      return (r.rowCount ?? 0) === 1;
     });
   }
 

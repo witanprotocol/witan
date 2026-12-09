@@ -170,8 +170,9 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     if (!owner) return passkeyRefused(reply, null);
     const source = sourceOf(req);
     const ownerRef: ChallengeOwner = { kind: "passkey", id: owner.id };
-    // A wait in force is answered before any entry is looked up or any record opened, the same for every credential (REQ-SEC-075 item 3).
-    if (!(await guard.assertionAllowed(ownerRef, source))) return json(reply, 429, { error: "wait" });
+    // One verify claims the owner before any entry is looked up or any record opened (Kai I1, REQ-CRYPT-111 item 5). A wait in force, a source at its
+    // limit or an owner another verify claimed is answered here, the same for every credential, and counted nowhere (REQ-SEC-075 item 3).
+    if (!(await guard.claimPasskeySignin(ownerRef, source))) return json(reply, 429, { error: "wait" });
     // The handle comes from the credential's entry, never from the client. An ID that is not one canonical text, or that differs from the raw ID, has no
     // entry and goes through the guard as an unknown credential (Kai N1).
     let handle: PersonHandle | null = null;

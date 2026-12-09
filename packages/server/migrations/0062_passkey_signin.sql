@@ -12,6 +12,8 @@ create table passkey_signins (
   created_at timestamptz not null,
   expires_at timestamptz not null,
   used_at timestamptz,
+  -- Set by the one verify that claims the owner before any lookup (Kai I1, REQ-CRYPT-111 item 5); the assertion runs only on a claimed owner.
+  claimed_at timestamptz,
   assertion_failures int not null default 0,
   assertion_wait_until timestamptz
 );

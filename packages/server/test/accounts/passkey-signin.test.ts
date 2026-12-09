@@ -145,7 +145,7 @@ describe("passkey sign-in: the owner of the challenge (slice 2d Task 5)", () => 
 
   it("the owner row holds no handle: its columns and the app role's privileges are pinned, and the sweep takes expired owners with their challenges (REQ-CRYPT-013)", async () => {
     const cols = (await w.k.db.pool.query<{ column_name: string }>("select column_name from information_schema.columns where table_schema = current_schema() and table_name = 'passkey_signins' order by ordinal_position")).rows.map((r) => r.column_name);
-    expect(cols).toEqual(["id", "token_hash", "source", "return_to", "created_at", "expires_at", "used_at", "assertion_failures", "assertion_wait_until"]);
+    expect(cols).toEqual(["id", "token_hash", "source", "return_to", "created_at", "expires_at", "used_at", "claimed_at", "assertion_failures", "assertion_wait_until"]);
     const privs = (
       await w.k.db.pool.query<{ grantee: string; priv: string }>(
         "select grantee, privilege_type as priv from information_schema.role_table_grants where table_schema = current_schema() and table_name = 'passkey_signins' and grantee <> current_user order by grantee, privilege_type",
@@ -201,6 +201,8 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
     if (!b.ok) throw new Error("no owner");
     const owner: ChallengeOwner = { kind: "passkey", id: b.id };
     const challenge = t.challenge ? await t.challenge(owner) : (await issueChallenge(w.k.db.app, w.clock, "signin", owner)).challenge;
+    // As the route does: the verify claims the owner before the lookup (Kai I1).
+    if (!(await w.guard.claimPasskeySignin(owner, source))) throw new Error("not claimed");
     const userHandle = t.userHandle === undefined ? (userHandleOf ? await userIdOf(userHandleOf) : undefined) : (t.userHandle ?? undefined);
     const response = auth.assert(challenge, { counter: 0, ...(userHandle ? { userHandle } : {}), ...t.assert });
     const handle = (await w.ring.findLookupEntry(credentialMac(w.k.keys, response.id))) as PersonHandle | null;
@@ -802,6 +804,40 @@ describe("passkey sign-in through the routes and the sign-in page (slice 2d Task
     } finally {
       lookup.mockRestore();
       open.mockRestore();
+    }
+  });
+
+  it("20 verifies at once on one owner: one claims it, looks up the entry and opens the record, one failure is counted, the other 19 answer 429 (Kai I1, REQ-CRYPT-111 item 5)", async () => {
+    const f = await frank("claimed");
+    let release: () => void = () => undefined;
+    let reached: () => void = () => undefined;
+    const held = new Promise<void>((r) => (release = r));
+    const arrived = new Promise<void>((r) => (reached = r));
+    await w.boot({ throttle: NO_WAIT, stepNames: ["after_status_read"], step: async () => { reached(); await held; } });
+    const lookup = vi.spyOn(w.store, "credentialHolder");
+    const open = vi.spyOn(w.store, "openRecord");
+    try {
+      const b = fresh();
+      const o = await startAt(b);
+      const tokenHash = createHash("sha256").update(b.jar.get(PASSKEY_SIGNIN_COOKIE) ?? "").digest("hex");
+      const response = f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle, badSignature: true });
+      const first = verify(b, response);
+      // The first holds the owner inside the guard; the rest arrive while it does.
+      await arrived;
+      const rest = Promise.all(Array.from({ length: 19 }, () => verify(b, response)));
+      await Promise.race([rest, new Promise((r) => setTimeout(r, 1000))]);
+      release();
+      expect((await first).statusCode).toBe(401);
+      for (const r of await rest) expect([r.statusCode, r.json()]).toEqual([429, { error: "wait" }]);
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledTimes(1);
+      const failures = await w.k.db.pool.query("select g.failures from source_guard g join passkey_signins p on p.source = g.source where p.token_hash = $1", [tokenHash]);
+      expect(failures.rows.map((r) => Number(r.failures))).toEqual([1]);
+    } finally {
+      lookup.mockRestore();
+      open.mockRestore();
+      release();
+      await w.boot({ throttle: NO_WAIT });
     }
   });
 

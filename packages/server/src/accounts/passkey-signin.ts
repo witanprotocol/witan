@@ -33,12 +33,12 @@ export class PasskeySignins {
 
   /**
    * The live owner behind `token`, reused for an options request on the caller's transaction: its row is locked here, before any source row (the order of
-   * `LOCK_ORDER`, as the verify takes them; Kai I2), and takes the posted `returnTo` (Uma I2). Null when there is none to reuse: an expired or used owner is
-   * replaced through `create`, never refused.
+   * `LOCK_ORDER`, as the verify takes them; Kai I2), and takes the posted `returnTo` (Uma I2). Null when there is none to reuse: an expired, used or
+   * claimed owner (a verify of it is under way or broke off; Kai I1) is replaced through `create`, never refused.
    */
   async reuse(tx: Tx, token: string, source: string, returnTo: string): Promise<PasskeyBegin | null> {
     const live = await tx.query<{ id: string }>(
-      "update passkey_signins set return_to = $3 where token_hash = $1 and used_at is null and expires_at > $2 and source = $4 returning id",
+      "update passkey_signins set return_to = $3 where token_hash = $1 and used_at is null and claimed_at is null and expires_at > $2 and source = $4 returning id",
       [hash(token), this.clock.now(), returnTo, source],
     );
     const row = live.rows[0];
