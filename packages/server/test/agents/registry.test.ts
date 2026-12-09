@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
+import { AuditUnavailable, type Audit } from "../../src/audit/index.js";
 import { assuranceLevel, getAgent, recordRedemption, redirectHost, setAgentStatus } from "../../src/agents/registry.js";
 import type { Client } from "../../src/oauth/clients.js";
 import { registerClient } from "../../src/oauth/clients.js";
@@ -122,13 +123,41 @@ describe("agent registry at code redemption (REQ-PRIN-011, 022)", () => {
       connect: async () => {
         const c = await db.pool.connect();
         const q = c.query.bind(c) as (...x: unknown[]) => Promise<unknown>;
+        const release = c.release.bind(c);
         (c as unknown as { query: unknown }).query = (...a: unknown[]) =>
           typeof a[0] === "string" && failing.test(a[0]) ? Promise.reject(new Error("injected")) : q(...a);
+        // The client goes back to the shared pool unpatched, so a later test does not meet the injected failure.
+        (c as unknown as { release: unknown }).release = (err?: unknown) => {
+          delete (c as unknown as { query?: unknown }).query;
+          delete (c as unknown as { release?: unknown }).release;
+          return release(err as Error | boolean | undefined);
+        };
         return c;
       },
     } as unknown as Pool;
     const moved: Client = { clientId: CLIENT_ID, name: "n", redirectUris: ["http://localhost:9090/cb"], host: null, source: "registered", tokenEndpointAuthMethod: "none" };
     await expect(recordRedemption(broken, orgId, moved)).rejects.toThrow("injected");
+    expect(await getAgent(db.pool, CLIENT_ID)).toMatchObject({ status: "approved", redirectHosts: ["http://localhost:8080"] });
+    expect((await db.pool.query("select 1 from agent_grants")).rowCount).toBe(1);
+  });
+
+  // CI no-egress, rebuild phase: right after the database restarts, the serving lock is not yet taken again, so the audit log refuses (AuditUnavailable
+  // "serving_lock"). A redemption that resets nothing writes no record and must not need it; a reset still does, and fails closed with nothing changed.
+  it("a redemption that resets nothing succeeds while the audit log is unavailable; a reset fails closed and changes nothing", async () => {
+    await fullFlow(env);
+    await db.pool.query("update agents set status = 'approved'");
+    await db.pool.query("insert into agent_grants (client_id, selector, actions, effect) values ($1, 'org', '{read}', 'allow')", [CLIENT_ID]);
+    const orgId = (await getAgent(db.pool, CLIENT_ID))?.orgId as string;
+    const down = {
+      beginFloor: () => Promise.reject(new AuditUnavailable("serving_lock")),
+      append: () => Promise.reject(new Error("append without a floor")),
+      afterCommit: () => Promise.resolve(),
+      newActionId: () => { throw new Error("no action ID without a floor"); },
+    } as unknown as Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
+    const same: Client = { clientId: CLIENT_ID, name: "n", redirectUris: ["http://localhost:8080/cb"], host: null, source: "registered", tokenEndpointAuthMethod: "none" };
+    await expect(recordRedemption(db.pool, orgId, same, { audit: down })).resolves.toBeUndefined();
+    const moved: Client = { ...same, redirectUris: ["http://localhost:9090/cb"] };
+    await expect(recordRedemption(db.pool, orgId, moved, { audit: down })).rejects.toBeInstanceOf(AuditUnavailable);
     expect(await getAgent(db.pool, CLIENT_ID)).toMatchObject({ status: "approved", redirectHosts: ["http://localhost:8080"] });
     expect((await db.pool.query("select 1 from agent_grants")).rowCount).toBe(1);
   });

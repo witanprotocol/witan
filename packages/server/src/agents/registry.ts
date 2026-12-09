@@ -2,10 +2,7 @@
 // Copyright 2026 The Witan Authors
 // The agent registry (REQ-PRIN-010 to 012, 022). An entry is created only when an authorization code is redeemed, never from an MCP request.
 import type { Pool, PoolClient } from "pg";
-import { adminActions } from "../audit/actions/admin.js";
-import type { Audit } from "../audit/append.js";
-import { withAuditedTx } from "../audit/tx.js";
-import type { AuditEntry } from "../audit/vocabulary.js";
+import { adminActions, withAuditedTx, type Audit, type AuditEntry } from "../audit/index.js";
 import type { Client } from "../oauth/clients.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
@@ -131,29 +128,24 @@ async function redeemWithin(db: PoolClient, orgId: string, client: Client, now: 
  * Called at every authorization code redemption. Creates the entry (status `new`) if absent and leaves an existing entry alone. If the
  * client's authentication method or redirect hosts differ from the entry's, the entry is reset (REQ-PRIN-022, `redeemWithin`), and with `audit` the
  * reset is recorded as `agent.status` `change reset` by the system, as the transaction's last statement.
+ *
+ * A redemption that resets nothing writes no record, so it does not wait on the audit log: it commits in a plain transaction. Only when that
+ * transaction finds a reset to record is it rolled back and the whole redemption run again in `withAuditedTx` (re-runnable by contract), so a reset
+ * still fails closed, with nothing changed, while the audit log is unavailable (for a few seconds after the database restarts, until the serving lock
+ * is taken again: CI no-egress, rebuild phase).
  */
 export async function recordRedemption(pool: Pool, orgId: string, client: Client, o: { audit?: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">; now?: Date } = {}): Promise<void> {
   const now = o.now ?? new Date();
-  if (o.audit) {
-    await withAuditedTx(
-      o.audit,
-      pool,
-      async (c, tx) => {
-        const entries = await redeemWithin(c, orgId, client, now);
-        if (entries.length > 0) await tx.append(entries);
-      },
-      { begin: async (c) => void (await c.query("begin")) },
-    );
-    return;
-  }
   // One transaction (Rex-5): the grants go first and the entry's update follows, so a failure part-way leaves the entry, its status and its grants
   // as they were, and never an entry reset to `new` that still holds the grants it earned before. The row lock serialises two redemptions.
   const db = await pool.connect();
   let unsound = false;
+  let toRecord: boolean;
   try {
     await db.query("begin");
-    await redeemWithin(db, orgId, client, now);
-    await db.query("commit");
+    const entries = await redeemWithin(db, orgId, client, now);
+    toRecord = entries.length > 0 && o.audit !== undefined;
+    await db.query(toRecord ? "rollback" : "commit");
   } catch (e) {
     await db.query("rollback").catch(() => {
       unsound = true;
@@ -162,6 +154,16 @@ export async function recordRedemption(pool: Pool, orgId: string, client: Client
   } finally {
     db.release(unsound);
   }
+  if (!toRecord || !o.audit) return;
+  await withAuditedTx(
+    o.audit,
+    pool,
+    async (c, tx) => {
+      const entries = await redeemWithin(c, orgId, client, now);
+      if (entries.length > 0) await tx.append(entries);
+    },
+    { begin: async (c) => void (await c.query("begin")) },
+  );
 }
 
 export async function getAgent(db: Db, clientId: string): Promise<AgentRow | null> {
