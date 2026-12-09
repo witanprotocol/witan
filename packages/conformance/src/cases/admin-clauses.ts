@@ -376,15 +376,17 @@ export function adminClauseCases(w: World): void {
       const before = (await adm.alertRows(await S.fresh("dave"))).join("\n");
       // The page lists every alert of the run, and an alert about an account names that account (REQ-ADM-051's closed list): an earlier case's alert
       // about carol's account is there. The clause is about this alert, so only the cards the tampering added are read for names.
+      // A card is told apart by its visible text: its HTML holds the page load's anti-CSRF token, so every unseen card's HTML differs between two reads.
       const cardHtml = (html: string): string[] => html.split(/<div class="block">/i).slice(1).map((part) => part.split(/<h2\b|<\/main>/i)[0] ?? "");
-      const beforeCards = new Set(cardHtml((await (await S.fresh("dave")).get(ADMIN_PATH.alerts)).html));
+      const textOf = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      const beforeCards = new Set(cardHtml((await (await S.fresh("dave")).get(ADMIN_PATH.alerts)).html).map(textOf));
       await a.tamper({ store: "item", versionId: pa, set: { scopeId: w.scope("S-fin"), status: "published" } });
       try {
         w.forget();
         await w.call("carol", "claude", "brain_get", { item_id: w.id("PA") });
         const page = await (await S.fresh("dave")).get(ADMIN_PATH.alerts);
         expect((await adm.alertRows(await S.fresh("dave"))).join("\n"), "dave sees a new alert").not.toBe(before);
-        const added = cardHtml(page.html).filter((c) => !beforeCards.has(c));
+        const added = cardHtml(page.html).filter((c) => !beforeCards.has(textOf(c)));
         expect(added.length, "the tampering added an alert card").toBeGreaterThan(0);
         for (const s of [w.id("PA"), pa, "CANARY-PA", await w.handle("carol")]) expect(added.some((c) => c.includes(s)), `the alert names no ${s.slice(0, 12)}`).toBe(false);
       } finally {
