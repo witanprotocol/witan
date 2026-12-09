@@ -155,11 +155,9 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     const begun = await guard.beginPasskeySignin(signins, req.cookies[PASSKEY_SIGNIN_COOKIE] ?? null, source, safeReturnTo(body["return_to"], cfg.publicBaseUrl));
     if (!begun.ok) return json(reply, 429, { error: "wait" });
     reply.setCookie(PASSKEY_SIGNIN_COOKIE, begun.token, PK_COOKIE_OPTS);
-    const owner: ChallengeOwner = { kind: "passkey", id: begun.id };
-    if (!(await guard.assertionAllowed(owner, source))) return json(reply, 429, { error: "wait" });
-    const { bytes } = await issueChallenge(deps.pool, clock, "signin", owner);
-    // No account is known here and none is asked for: the options name no credential.
-    return json(reply, 200, await authenticationOptions(rp, [], bytes));
+    // No account is known here and none is asked for: the options name no credential. The challenge was replaced with the owner (Rex 4, Sol 2). A live
+    // owner has no wait of its own: with A = 1 its first failure uses it up (#286).
+    return json(reply, 200, await authenticationOptions(rp, [], begun.challenge));
   }
 
   async function passkeyVerify(req: FastifyRequest, reply: FastifyReply, body: Record<string, unknown>): Promise<FastifyReply> {

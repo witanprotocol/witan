@@ -96,7 +96,7 @@ describe("passkey sign-in: the owner of the challenge (slice 2d Task 5)", () => 
     const first = await owned(source);
     const pk: ChallengeOwner = { kind: "passkey", id: first.id };
     const old = await issueChallenge(w.k.db.app, w.clock, "signin", pk);
-    expect(await begin(source, first.token, "/second")).toEqual({ ok: true, id: first.id, token: first.token });
+    expect(await begin(source, first.token, "/second")).toMatchObject({ ok: true, id: first.id, token: first.token });
     const fresh = await issueChallenge(w.k.db.app, w.clock, "signin", pk);
     expect(await count("select count(*) as n from webauthn_challenges where passkey_signin_id = $1 and used_at is null", [first.id])).toBe(1);
     expect(await claimChallenge(w.k.db.app, w.clock, "signin", pk, old.challenge)).toBe(false);
@@ -619,6 +619,21 @@ describe("passkey sign-in through the routes and the sign-in page (slice 2d Task
     const o = await startAt(b, "/declassifications");
     const res = await verify(b, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }));
     expect(res.json()).toEqual({ ok: true, next: "/declassifications" });
+  });
+
+  it("20 options requests at once on one cookie leave its owner one live challenge, the one the last answer carried (Rex 4, Sol 2)", async () => {
+    const b = fresh();
+    await startAt(b);
+    const token = b.jar.get(PASSKEY_SIGNIN_COOKIE) ?? "";
+    const answers = await Promise.all(Array.from({ length: 20 }, () => options(b)));
+    for (const r of answers) expect(r.statusCode).toBe(200);
+    expect(b.jar.get(PASSKEY_SIGNIN_COOKIE)).toBe(token);
+    const live = await w.k.db.pool.query<{ challenge_hash: string }>(
+      "select c.challenge_hash from webauthn_challenges c join passkey_signins p on p.id = c.passkey_signin_id where p.token_hash = $1 and c.used_at is null",
+      [createHash("sha256").update(token).digest("hex")],
+    );
+    expect(live.rows).toHaveLength(1);
+    expect(answers.map((r) => challengeHash(r.json<Opts>().challenge))).toContain(live.rows[0]?.challenge_hash);
   });
 
   it("an owner older than five minutes is replaced at options, and the sign-in succeeds at the first try", async () => {

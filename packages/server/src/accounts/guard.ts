@@ -37,7 +37,7 @@ import type { PasskeyEntry, PersonRecord } from "./record.js";
 import type { PasskeyBegin, PasskeySignins } from "./passkey-signin.js";
 import type { AccountRecordStore } from "./store.js";
 import { advanceStep, matchTotp } from "./totp.js";
-import { dummyPasskeyEntry, OWNER_COLUMN, type ChallengeOwner, type ChallengePurpose, type Verdict } from "./webauthn.js";
+import { dummyPasskeyEntry, issueChallenge, OWNER_COLUMN, type ChallengeOwner, type ChallengePurpose, type Verdict } from "./webauthn.js";
 import { keyForm } from "./name.js";
 import { ipv6Prefix } from "./source.js";
 import { DEFAULT_UNKNOWN_ROW_CAP, UNKNOWN_RECOUNT_MS, waitAfter, type ThrottleConfig } from "./waits.js";
@@ -149,6 +149,9 @@ const OWNER_SQL = {
   session: { table: "page_sessions", live: "revoked_at is null and session_kind = 'full' and created_at > $2::timestamptz - interval '24 hours' and (expires_at is null or expires_at > $2)" },
 } as const;
 
+/** An options request's passkey sign-in owner with its new live challenge, or a refusal with a wait (slice 2d). */
+export type PasskeyBegun = (Extract<PasskeyBegin, { ok: true }> & { challenge: Uint8Array<ArrayBuffer> }) | Extract<PasskeyBegin, { ok: false }>;
+
 /** `cap`: this reservation reached the cap, so a wrong password must run the disable transaction (`passwordFailed`). */
 export type Reservation = { ok: true; id: string; subject: Subject; source: string; cap: boolean } | { ok: false };
 
@@ -248,17 +251,22 @@ export class Guard {
    * any source row, the order the verify takes them in (`LOCK_ORDER`; Kai I2, Remy I-R1): reuse changes no count, so it needs no source lock. Only a new
    * owner takes the source's row for update, held across the limit check, the count and the insert, so that one source holds at most
    * `PASSKEY_SIGNINS_PER_SOURCE` live owners however many requests run at once (Kai I5, N2), and a source at its failure limit gets no new owner
-   * (REQ-SEC-074 item 8). Reads and writes no account's row.
+   * (REQ-SEC-074 item 8). The owner's one live challenge is replaced on this transaction, under the owner's row lock, so that concurrent requests on one
+   * cookie leave one live challenge (Rex 4, Sol 2). Reads and writes no account's row.
    */
-  async beginPasskeySignin(signins: PasskeySignins, token: string | null, source: string, returnTo: string): Promise<PasskeyBegin> {
+  async beginPasskeySignin(signins: PasskeySignins, token: string | null, source: string, returnTo: string): Promise<PasskeyBegun> {
     const now = this.d.clock.now();
     return this.tx(async (c) => {
-      const reused = token ? await signins.reuse(c, token, source, returnTo) : null;
-      if (reused) return reused;
-      await c.query("insert into source_guard (source, window_started) values ($1, $2) on conflict do nothing", [source, now]);
-      const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1 for update", [source])).rows[0];
-      if (src && src.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 > now.getTime() && src.failures >= this.d.throttle.sourceFailureLimit) return { ok: false, refused: "wait" };
-      return signins.create(c, source, returnTo);
+      let begun = token ? await signins.reuse(c, token, source, returnTo) : null;
+      if (!begun) {
+        await c.query("insert into source_guard (source, window_started) values ($1, $2) on conflict do nothing", [source, now]);
+        const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1 for update", [source])).rows[0];
+        if (src && src.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 > now.getTime() && src.failures >= this.d.throttle.sourceFailureLimit) return { ok: false, refused: "wait" };
+        begun = await signins.create(c, source, returnTo);
+      }
+      if (!begun.ok) return begun;
+      const { bytes } = await issueChallenge(c, this.d.clock, "signin", { kind: "passkey", id: begun.id });
+      return { ...begun, challenge: bytes };
     });
   }
 
