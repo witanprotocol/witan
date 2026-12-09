@@ -43,21 +43,33 @@ const sha256hex = (s: string): string => createHash("sha256").update(s).digest("
 export const challengeHash = (challenge: string): string => sha256hex(challenge);
 
 type Bytes = Uint8Array<ArrayBuffer>;
-export type ChallengeOwner = { kind: "attempt" | "session"; id: string };
+export type ChallengeOwner = { kind: "attempt" | "session" | "passkey"; id: string };
+
+/** The owner column of a challenge: a page session, a password sign-in attempt, or a passkey sign-in (slice 2d; exactly one is set). */
+export const OWNER_COLUMN = { session: "session_id", attempt: "attempt_id", passkey: "passkey_signin_id" } as const;
 export type ChallengePurpose = "signin" | "stepup" | "register";
 
-/** Makes a challenge of 256 random bits, bound to one purpose and one owner (a sign-in attempt or a page session), valid for five minutes, usable once. */
+/** Makes a challenge of 256 random bits, bound to one purpose and one owner (a sign-in attempt, a passkey sign-in or a page session), valid for five minutes, usable once. */
 export async function issueChallenge(db: Pick<Pool | PoolClient, "query">, clock: Clock, purpose: ChallengePurpose, owner: ChallengeOwner): Promise<{ bytes: Bytes; challenge: string }> {
   const bytes = new Uint8Array(randomBytes(32));
   const challenge = Buffer.from(bytes).toString("base64url");
   const now = clock.now();
   // One live challenge per owner: asking again replaces the one before (so options requests cannot pile up rows). The rows of everyone else are not
   // touched here; `sweepChallenges` removes what has expired.
-  await db.query(`delete from webauthn_challenges where ${owner.kind === "session" ? "session_id" : "attempt_id"} = $1 and used_at is null`, [owner.id]);
+  // The column names are the constants above, never input.
+  await db.query(`delete from webauthn_challenges where ${OWNER_COLUMN[owner.kind]} = $1 and used_at is null`, [owner.id]);
   await db.query(
-    `insert into webauthn_challenges (challenge_hash, purpose, session_id, attempt_id, created_at, expires_at)
-     values ($1, $2, $3, $4, $5, $6)`,
-    [challengeHash(challenge), purpose, owner.kind === "session" ? owner.id : null, owner.kind === "attempt" ? owner.id : null, now, new Date(now.getTime() + CHALLENGE_LIFETIME_MS)],
+    `insert into webauthn_challenges (challenge_hash, purpose, session_id, attempt_id, passkey_signin_id, created_at, expires_at)
+     values ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      challengeHash(challenge),
+      purpose,
+      owner.kind === "session" ? owner.id : null,
+      owner.kind === "attempt" ? owner.id : null,
+      owner.kind === "passkey" ? owner.id : null,
+      now,
+      new Date(now.getTime() + CHALLENGE_LIFETIME_MS),
+    ],
   );
   return { bytes, challenge };
 }
@@ -69,7 +81,7 @@ export async function issueChallenge(db: Pick<Pool | PoolClient, "query">, clock
 export async function claimChallenge(db: Pick<Pool | PoolClient, "query">, clock: Clock, purpose: ChallengePurpose, owner: ChallengeOwner, challenge: string): Promise<boolean> {
   const r = await db.query(
     `update webauthn_challenges set used_at = $2
-      where challenge_hash = $1 and purpose = $3 and used_at is null and expires_at > $2 and ${owner.kind === "session" ? "session_id" : "attempt_id"} = $4`,
+      where challenge_hash = $1 and purpose = $3 and used_at is null and expires_at > $2 and ${OWNER_COLUMN[owner.kind]} = $4`,
     [challengeHash(challenge), clock.now(), purpose, owner.id],
   );
   return (r.rowCount ?? 0) === 1;

@@ -34,9 +34,10 @@ import { freshnessHeldUntil, passwordHeldNow } from "./hold.js";
 import { epochHolds } from "./issue.js";
 import { notify } from "./notices.js";
 import type { PasskeyEntry, PersonRecord } from "./record.js";
+import type { PasskeyBegin, PasskeySignins } from "./passkey-signin.js";
 import type { AccountRecordStore } from "./store.js";
 import { advanceStep, matchTotp } from "./totp.js";
-import type { ChallengeOwner, ChallengePurpose, Verdict } from "./webauthn.js";
+import { OWNER_COLUMN, type ChallengeOwner, type ChallengePurpose, type Verdict } from "./webauthn.js";
 import { keyForm } from "./name.js";
 import { ipv6Prefix } from "./source.js";
 import { DEFAULT_UNKNOWN_ROW_CAP, UNKNOWN_RECOUNT_MS, waitAfter, type ThrottleConfig } from "./waits.js";
@@ -96,6 +97,8 @@ export interface VerifiedContext {
 // Owner tables: the row an assertion's failures are counted on, and the condition for it to still be usable. Fixed text, never built from input.
 const OWNER_SQL = {
   attempt: { table: "signin_attempts", live: "used_at is null and expires_at > $2" },
+  // Slice 2d: the owner of a passkey sign-in (REQ-SEC-074 item 2), live as a password sign-in attempt is.
+  passkey: { table: "passkey_signins", live: "used_at is null and expires_at > $2" },
   session: { table: "page_sessions", live: "revoked_at is null and session_kind = 'full' and created_at > $2::timestamptz - interval '24 hours' and (expires_at is null or expires_at > $2)" },
 } as const;
 
@@ -191,6 +194,18 @@ export class Guard {
       await rollbackAndRelease(c);
       throw e;
     }
+  }
+
+  /**
+   * Slice 2d: the passkey sign-in owner of an options request (REQ-SEC-074 item 2), under the source's row lock so that one source holds at most
+   * `PASSKEY_SIGNINS_PER_SOURCE` live owners however many requests run at once (Kai I5). Reads and writes no account's row.
+   */
+  async beginPasskeySignin(signins: PasskeySignins, token: string | null, source: string, returnTo: string): Promise<PasskeyBegin> {
+    return this.tx(async (c) => {
+      await c.query("insert into source_guard (source, window_started) values ($1, $2) on conflict do nothing", [source, this.d.clock.now()]);
+      await c.query("select 1 from source_guard where source = $1 for update", [source]);
+      return signins.begin(c, token, source, returnTo);
+    });
   }
 
   /**
@@ -732,7 +747,7 @@ export class Guard {
       let verified = false;
       const used = await c.query(
         `update webauthn_challenges set used_at = $2
-          where challenge_hash = $1 and purpose = $3 and used_at is null and expires_at > $2 and ${a.owner.kind === "session" ? "session_id" : "attempt_id"} = $4`,
+          where challenge_hash = $1 and purpose = $3 and used_at is null and expires_at > $2 and ${OWNER_COLUMN[a.owner.kind]} = $4`,
         [a.challengeHash, now, a.purpose, a.owner.id],
       );
       const entry = opened.record.passkeys.find((p) => p.credentialId === a.credentialId);
