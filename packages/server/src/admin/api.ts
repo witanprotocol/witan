@@ -176,6 +176,8 @@ export type AdminResult<T = undefined> =
   | { kind: "stale"; why: "changed" | "used"; current?: unknown }
   /** A token of another session, kind or object: the existing forbidden page. */
   | { kind: "forbidden" }
+  /** The actor is no longer an enabled admin when the action commits (REQ-SEC-082 item 1): the one fixed not-an-admin page, nothing changed. */
+  | { kind: "not_admin" }
   | { kind: "refused"; reason: RefusalKey }
   /** The key service or the database is not serving. */
   | { kind: "unavailable" };
@@ -231,6 +233,12 @@ export type ChangeStatus =
   | { state: "held"; until: string }
   | { state: "no_factor" }
   | { state: "factor_off" };
+
+/** What the shell shows of the signed-in admin: the name for "Signed in as" and the change status. Both come from one open of the actor's record. */
+export interface ShellStatus {
+  name: string;
+  status: ChangeStatus;
+}
 
 // ---- Overview (REQ-ADM-007, 016; Uma section 4) ---------------------------------------------------------------------------------------------------
 
@@ -546,7 +554,7 @@ export interface AdminServices {
   /** Sorts a request into its class before any lookup of the path's identifier (REQ-SEC-082 items 2 and 3). */
   access(sessionCookie: string): Promise<AdminAccess>;
   banners(): Promise<Banners>;
-  changeStatus(actor: AdminActor): Promise<ChangeStatus>;
+  changeStatus(actor: AdminActor): Promise<ShellStatus>;
   overview(actor: AdminActor): Promise<Overview>;
   accounts: {
     list(actor: AdminActor, q: { page: number }): Promise<AccountList>;
