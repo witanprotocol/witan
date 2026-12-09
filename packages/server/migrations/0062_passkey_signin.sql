@@ -21,7 +21,7 @@ create index passkey_signins_expiry on passkey_signins (expires_at);
 create index passkey_signins_source on passkey_signins (source, expires_at);
 grant select, insert, update, delete on passkey_signins to witan_app;
 
-alter table webauthn_challenges add column passkey_signin_id uuid references passkey_signins (id) on delete cascade;
+alter table webauthn_challenges add column passkey_signin_id uuid references passkey_signins (id) on delete cascade; -- class M
 alter table webauthn_challenges drop constraint webauthn_challenges_check;
 -- Exactly one owner: a page session, a password sign-in attempt or a passkey sign-in.
 alter table webauthn_challenges add constraint webauthn_challenges_one_owner check (num_nonnulls(session_id, attempt_id, passkey_signin_id) = 1);
