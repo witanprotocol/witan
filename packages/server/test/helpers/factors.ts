@@ -22,6 +22,7 @@ import { buildApp } from "../../src/http/app.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
 import { ensureUserId, relyingParty, verifyRegistration } from "../../src/accounts/webauthn.js";
+import { credentialMac } from "../../src/accounts/credential-mac.js";
 import type { SoftAuthenticator } from "./authenticator.js";
 import { startAuditForTest, type AuditHarness } from "./audit.js";
 import { startKeyed, type Keyed } from "./keys.js";
@@ -227,6 +228,8 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       const challenge = "bind-" + randomUUID();
       const reg = await verifyRegistration(relyingParty(k.db.cfg.publicBaseUrl), auth.register(challenge), challenge);
       if (!reg.ok) throw new Error("registration refused");
+      // As the binding does (REQ-CRYPT-111 item 2, Order across the two stores): the credential's entry first, then the change that seals the record.
+      await ring.insertLookupEntry(credentialMac(k.keys, reg.credentialId), handle);
       const r = await store.changeRecord(handle, (rec) => {
         rec.passkeys.push({ ref: newFactorRef(), credentialId: reg.credentialId, publicKey: reg.publicKey, alg: reg.alg, backupEligible: reg.backupEligible, name, addedAt: clock.now().toISOString() });
       });

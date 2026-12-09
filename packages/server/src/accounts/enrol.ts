@@ -24,7 +24,7 @@ import { adminHandles, notify } from "./notices.js";
 import type { PersonRecord } from "./record.js";
 import { newRecoverySet } from "./recovery.js";
 import { hasFactors } from "./signin.js";
-import type { AccountRecordStore } from "./store.js";
+import { CredentialEntryMissing, type AccountRecordStore } from "./store.js";
 import { matchTotp, newSecret } from "./totp.js";
 
 /** A pending TOTP secret expires unconfirmed after this long (REQ-SEC-073 item 4, recommended). */
@@ -66,7 +66,8 @@ export type Why =
   | "password_session" // a password change needs a session whose sign-in verified a factor (REQ-SEC-080 item 3)
   | "password_held" // the hold after a recovery refuses every password change but one authorised by a factor that was not held (REQ-SEC-080 item 4)
   | "no_factor" // a new set of recovery codes for an account with no bound factor
-  | "duplicate"; // the credential is already bound
+  | "duplicate" // the credential is already bound to this account
+  | "credential_taken"; // another account's entry holds this credential ID: answered as a stale window, never as `duplicate` (Kai N2)
 
 /** `until` is the time the hold of a refused password change ends (REQ-SEC-080 item 4: the page SHOULD say when). */
 export type Outcome<T> = { kind: "ok"; value: T } | { kind: "refused"; why: Why; until?: Date } | { kind: "unavailable" };
@@ -253,8 +254,37 @@ export function passkeyName(raw: unknown): string {
   return name === "" ? "Passkey" : name;
 }
 
-/** Binds a verified registration (the ceremony and its challenge were checked by the route). The first binding issues the recovery codes. */
+/**
+ * Binds a verified registration (the ceremony and its challenge were checked by the route). The first binding issues the recovery codes. The credential's
+ * `builtin-cred` entry is inserted first, before the locked change (REQ-CRYPT-111 item 2, Order across the two stores); the store's seal step refuses the
+ * change without it.
+ */
 export async function bindPasskey(d: EnrolDeps, session: PageSession, reg: RegisteredPasskey, name: string): Promise<Outcome<Bound>> {
+  const handle = session.handle;
+  // A concurrent binding of the same ID for this account that did not commit may remove the entry this call found, between its claim and its locked change;
+  // the seal step then refuses with `CredentialEntryMissing`, and the claim is made again. Bounded: a lost race repeats only while the other one does.
+  for (let attempt = 1; ; attempt++) {
+    const claim = await d.store.claimCredentialEntry(handle, reg.credentialId);
+    if (claim === "unavailable") return { kind: "unavailable" };
+    // Another account's entry: nothing is written to the item store. Not `duplicate`, which would tell any member that the ID is registered somewhere (Kai N2).
+    if (claim === "taken") return { kind: "refused", why: "credential_taken" };
+    let out: Outcome<Bound> | undefined;
+    try {
+      out = await bindLocked(d, session, reg, name);
+      return out;
+    } catch (e) {
+      if (!(e instanceof CredentialEntryMissing) || attempt >= BIND_CLAIM_ATTEMPTS) throw e;
+    } finally {
+      // Only an entry this call inserted is cleaned up, and only when the record does not hold the ID (Cass N7): a concurrent binding may have committed it.
+      if (claim === "inserted" && out?.kind !== "ok") await d.store.removeCredentialEntries(handle, [reg.credentialId], false);
+    }
+  }
+}
+
+/** How many times a binding claims its entry again after a concurrent binding of the same ID removed it. */
+const BIND_CLAIM_ATTEMPTS = 3;
+
+function bindLocked(d: EnrolDeps, session: PageSession, reg: RegisteredPasskey, name: string): Promise<Outcome<Bound>> {
   const handle = session.handle;
   return run<Bound>(d, session, async (record, tx, now) => {
     await requireGate(tx, session, record, now);

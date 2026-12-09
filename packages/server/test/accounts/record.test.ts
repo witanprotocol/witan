@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AccountRecordStore } from "../../src/accounts/store.js";
+import { credentialMac } from "../../src/accounts/credential-mac.js";
 import type { PersonRecord } from "../../src/accounts/record.js";
 import type { PoolClient } from "pg";
 import { seal } from "../../src/crypto/aead.js";
@@ -71,9 +72,26 @@ describe("the sealed person record", () => {
     return { ...o.record } as unknown as Record<string, unknown>;
   }
   const passkey = (ref: string, over: Partial<PersonRecord["passkeys"][number]> = {}) => ({
-    ref, credentialId: `${CANARY_ID}-${ref}`, publicKey: "cHVibGljLWtleQ", alg: -7, backupEligible: false, name: "laptop", addedAt: "2026-12-05T10:00:00.000Z", ...over,
+    ref, credentialId: credId(ref), publicKey: "cHVibGljLWtleQ", alg: -7, backupEligible: false, name: "laptop", addedAt: "2026-12-05T10:00:00.000Z", ...over,
   });
-  const add = (h: PersonHandle, ref: string) => store.changeRecord(h, (r) => void r.passkeys.push(passkey(ref)));
+  /** A canonical base64url credential ID that carries the canary text, so every form of the canary also finds the ID. */
+  const credId = (ref: string): string => Buffer.from(`${CANARY_ID}-${ref}`).toString("base64url");
+  /**
+   * As a binding does first (slice 2d, REQ-CRYPT-111 item 2): the credential's entry, so the store's seal step accepts the change that adds it. These tests
+   * reuse one ID across accounts, so the entry is pointed at the account in hand.
+   */
+  const entry = (h: PersonHandle, ...refs: string[]) =>
+    Promise.all(
+      refs.map(async (ref) => {
+        const mac = credentialMac(k.keys, credId(ref));
+        await kr.query("delete from builtin_lookup where mac = $1 and person_handle <> $2", [mac, h]);
+        await ring.insertLookupEntry(mac, h);
+      }),
+    );
+  const add = async (h: PersonHandle, ref: string) => {
+    await entry(h, ref);
+    return store.changeRecord(h, (r) => void r.passkeys.push(passkey(ref)));
+  };
   const refs = async (h: PersonHandle) => {
     const o = await store.openRecord(h);
     return o.kind === "ok" ? o.record.passkeys.map((p) => p.ref).sort() : o.kind;
@@ -408,6 +426,7 @@ describe("the sealed person record", () => {
 
     it("passwordHoldEndsAt and holdEndsAt are separate fields; a record with only holdEndsAt is valid", async () => {
       const h = await newPerson();
+      await entry(h, "a", "b");
       await store.changeRecord(h, (r) => void r.passkeys.push(passkey("a", { holdEndsAt: "2026-12-07T10:00:00.000Z" })));
       await store.changeRecord(h, (r) => void r.passkeys.push(passkey("b", { passwordHoldEndsAt: "2026-12-08T10:00:00.000Z" })));
       const o = await store.openRecord(h);
@@ -475,6 +494,7 @@ describe("the sealed person record", () => {
 
   it("no table of the item store or the keyring holds a canary secret or credential ID in any form", async () => {
     const h = await newPerson();
+    await entry(h, "pz");
     await store.changeRecord(h, (r) => {
       r.totp = { secret: CANARY };
       r.passkeys.push(passkey("pz"));
