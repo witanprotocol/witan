@@ -51,12 +51,29 @@ describe("lookup entries, floors and the marker", () => {
       expect(await app.findLookupEntry(m)).toBe(r[0] === "inserted" ? "per_a" : "per_b");
     });
 
-    it("a missing entry finds nothing; removal needs the handle it maps to", async () => {
+    it("a missing entry finds nothing; removal needs the handle it maps to, and the revision when one is given (Rex 2, round 3)", async () => {
       const m = mac();
       expect(await app.findLookupEntry(m)).toBeNull();
+      expect(await app.lookupEntryRevision(m, "per_x")).toBeNull();
       await app.insertLookupEntry(m, "per_x");
       expect(await app.removeLookupEntry(m, "per_other")).toBe(false);
       expect(await app.findLookupEntry(m)).toBe("per_x");
+      // A renewal, by the serving role, keeps the mapping and the age and changes the revision; a removal at the old revision removes nothing.
+      const before = await app.lookupEntryRevision(m, "per_x");
+      const age = async () => (await ownerSql.query("select created_at from builtin_lookup where mac = $1", [m])).rows[0]?.created_at;
+      const created = await age();
+      expect(await app.renewLookupEntry(m, "per_other")).toBe(false);
+      expect(await app.renewLookupEntry(m, "per_x")).toBe(true);
+      expect(await app.findLookupEntry(m)).toBe("per_x");
+      expect(await age()).toEqual(created);
+      const after = await app.lookupEntryRevision(m, "per_x");
+      expect(after).not.toBeNull();
+      expect(after).not.toBe(before);
+      expect(await app.removeLookupEntry(m, "per_x", before as string)).toBe(false);
+      expect(await app.findLookupEntry(m)).toBe("per_x");
+      expect(await app.removeLookupEntry(m, "per_x", after as string)).toBe(true);
+      expect(await app.findLookupEntry(m)).toBeNull();
+      await app.insertLookupEntry(m, "per_x");
       expect(await app.removeLookupEntry(m, "per_x")).toBe(true);
       expect(await app.findLookupEntry(m)).toBeNull();
     });

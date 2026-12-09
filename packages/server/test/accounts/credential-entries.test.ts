@@ -6,10 +6,11 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { credentialMac } from "../../src/accounts/credential-mac.js";
 import { bindPasskey, removeFactor, type EnrolDeps } from "../../src/accounts/enrol.js";
-import { AccountRecordStore, CredentialEntryMissing, type StoreStep } from "../../src/accounts/store.js";
+import { AccountRecordStore, CREDENTIAL_LOCK_CLASS, CredentialEntryMissing, type StoreStep } from "../../src/accounts/store.js";
 import { relyingParty, verifyRegistration } from "../../src/accounts/webauthn.js";
 import type { PageSession } from "../../src/auth/sessions.js";
 import { newFactorRef } from "../../src/audit/index.js";
@@ -272,13 +273,15 @@ describe("builtin-cred entries follow the sealed record (slice 2d Task 2)", () =
       expect(await entryOf(auth.id)).toBe(h);
     });
 
-    // Rex 2 (rounds 1 and 2): a rebind of the same ID that reaches its seal step after the cleanup's re-read. The cleanup holds the credential's lock
+    // Rex 2 (rounds 1 to 3): a rebind of the same ID that reaches its seal step after the cleanup's re-read. The cleanup holds the credential's lock
     // from its re-read through its delete, so the rebind waits for it and then, finding no entry, claims it again; it never commits only to lose its entry,
-    // even when the cleanup stops after its delete.
+    // even when the cleanup stops after its delete. When the cleanup's item-store connection dies while its keyring delete is still in flight, the lock
+    // goes with it and the rebind commits first; the rebind renewed the entry's revision under the lock, so the late delete finds nothing to remove.
     it.each([
-      ["runs to its end", false],
-      ["stops after its delete", true],
-    ])("a rebind that reaches its seal step after the cleanup's re-read keeps its entry when the cleanup %s (Rex 2)", async (_, stops) => {
+      ["runs to its end", "end"],
+      ["stops after its delete", "stops"],
+      ["dies while its delete is in flight", "dies"],
+    ] as const)("a rebind that reaches its seal step after the cleanup's re-read keeps its entry when the cleanup %s (Rex 2)", async (_, mode) => {
       const h = await w.mkUser(uniq("ra2"));
       const auth = new SoftAuthenticator();
       await w.bindPasskey(h, auth);
@@ -286,7 +289,7 @@ describe("builtin-cred entries follow the sealed record (slice 2d Task 2)", () =
       const live = await session(h);
       const real = w.ring.removeLookupEntry.bind(w.ring);
       let rebind: ReturnType<typeof bindPasskey> | undefined;
-      const spy = vi.spyOn(w.ring, "removeLookupEntry").mockImplementation(async (m, handle) => {
+      const spy = vi.spyOn(w.ring, "removeLookupEntry").mockImplementation(async (...args) => {
         if (!rebind) {
           // The cleanup has re-read the record without the credential; the rebind starts and either commits (no lock) or waits on the cleanup's lock.
           let over = false;
@@ -294,14 +297,25 @@ describe("builtin-cred entries follow the sealed record (slice 2d Task 2)", () =
           void rebind.finally(() => (over = true)).catch(() => undefined);
           await advisoryWaiter(() => over);
         }
-        const out = await real(m, handle);
-        if (stops) throw new Error("stopped");
+        if (mode === "dies") {
+          // The cleanup's item-store connection dies before its delete lands: the credential lock is released, the rebind takes it and commits.
+          await w.k.db.pool.query("select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and classid = $1 and objsubid = 2 and granted", [
+            CREDENTIAL_LOCK_CLASS,
+          ]);
+          expect((await rebind).kind).toBe("ok");
+        }
+        const out = await real(...args);
+        if (mode === "stops") throw new Error("stopped");
         return out;
       });
+      // A checked-out client whose backend is terminated between statements emits `error`; the cleanup's connection is the one that dies here.
+      const connect = w.k.db.app.connect.bind(w.k.db.app) as () => Promise<PoolClient>;
+      const quiet = vi.spyOn(w.k.db.app, "connect").mockImplementation((async () => (await connect()).on("error", () => undefined)) as never);
       try {
         expect((await hooked.changeRecord(h, (rec) => void (rec.passkeys = []))).kind).toBe("ok");
       } finally {
         spy.mockRestore();
+        quiet.mockRestore();
       }
       if (!rebind) throw new Error("no rebind");
       expect((await rebind).kind).toBe("ok");

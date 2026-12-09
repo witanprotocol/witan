@@ -23,7 +23,8 @@
 //  8. (Slice 2d, Rex 2) The credential locks (`CREDENTIAL_LOCK_CLASS` in `src/accounts/store.ts`) are transaction advisory locks of the item store, first in
 //     this list: a binding's change takes the lock of the ID it binds before `persons`, and the cleanup of removed IDs takes theirs before it re-reads the
 //     record. The cleanup's re-read holds the record row for share inside a savepoint and rolls back to it before it deletes the entries, so its keyring
-//     write is made under the credential locks only, never under a row lock (rule 7). Several are taken in ascending key order.
+//     write is made under the credential locks only, never under a row lock (rule 7). The binding's renewal of its entry's revision (Rex 2, round 3) is
+//     likewise a keyring write made under its credential lock before it locks `persons`. Several are taken in ascending key order.
 
 /** Tables in the order their rows are locked. Version rows are locked in ascending version ID when a path locks several. */
 export const LOCK_ORDER = [

@@ -96,7 +96,9 @@ export type StoreStep = "after_row_read" | "after_commit_before_floor" | "after_
 /**
  * The class of the credential locks: transaction advisory locks of the item store, one per credential entry, keyed by the first 32 bits of the entry's MAC
  * (a collision only serialises two credentials). The binding's change holds the lock of the ID it binds from before its first row lock through its commit,
- * and the cleanup of a removed ID holds it from its re-read of the record through its delete (REQ-CRYPT-111 item 2; Rex 2). First of all item-store locks
+ * and the cleanup of a removed ID holds it from its re-read of the record through its delete (REQ-CRYPT-111 item 2; Rex 2). Under it, the binding renews
+ * the entry's revision and the cleanup deletes only at the revision it read, so a delete that lands after its lock was lost removes nothing (Rex 2, round
+ * 3). First of all item-store locks
  * (`src/db/lock-order.ts`). The two-key form is used by nothing else, and its key space does not overlap the one-key locks.
  */
 export const CREDENTIAL_LOCK_CLASS = 7_340_301;
@@ -549,7 +551,9 @@ export class AccountRecordStore {
    * a binding whose entry this call inserted did not commit (Cass N7). The record is opened again first and an ID it holds again keeps its entry (Kai N3); a
    * record that does not open keeps every entry (a stale entry answers as an unknown credential, #280 item 1). The re-read and the delete run under the
    * credential locks (Rex 2): a binding of one of these IDs either committed before the re-read, which then sees it, or waits for the delete and its seal
-   * step finds no entry (`CredentialEntryMissing`, so it claims the entry again). Best effort: a failure is logged with a fixed phrase and a failure class,
+   * step finds no entry (`CredentialEntryMissing`, so it claims the entry again). The delete removes an entry only at the revision read under the locks
+   * before the re-read: if this connection dies while the delete is in flight, the lock goes with it, and a binding that then takes the lock renews the
+   * revision before it seals, so the late delete removes nothing (Rex 2, round 3). Best effort: a failure is logged with a fixed phrase and a failure class,
    * and never thrown. The only remover of credential entries outside `src/directory/` (a scan test pins it).
    */
   async removeCredentialEntries(handle: PersonHandle, ids: readonly string[], hook = true): Promise<void> {
@@ -561,6 +565,8 @@ export class AccountRecordStore {
       tx = await this.d.pool.connect();
       await tx.query("begin");
       await this.lockCredentials(tx, ids);
+      const revisions = new Map<string, string | null>();
+      for (const id of ids) revisions.set(id, await this.d.ring.lookupEntryRevision(credentialMac(this.d.keys, id), handle));
       // The re-read holds the record row for share; rolling back to the savepoint releases that row lock before the keyring writes below (lock order rule
       // 7), and keeps the credential locks.
       await tx.query("savepoint entry_recheck");
@@ -571,7 +577,10 @@ export class AccountRecordStore {
         return;
       }
       const held = new Set(credentialIds(now.record));
-      for (const id of ids) if (!held.has(id)) await this.d.ring.removeLookupEntry(credentialMac(this.d.keys, id), handle);
+      for (const id of ids) {
+        const revision = revisions.get(id);
+        if (!held.has(id) && revision) await this.d.ring.removeLookupEntry(credentialMac(this.d.keys, id), handle, revision);
+      }
       await tx.query("commit");
       done = true;
     } catch (e) {
@@ -621,10 +630,12 @@ export class AccountRecordStore {
     let removeAfter: string[] = [];
     try {
       await tx.query("begin");
-      // Lock order: the credential locks of the IDs this change binds (Rex 2), then persons, then account_records.
+      // Lock order: the credential locks of the IDs this change binds (Rex 2), then persons, then account_records. Under the locks and before any row
+      // lock (rule 7), each bound entry gets a new revision, so a cleanup's delete in flight from before the lock was ours removes nothing (Rex 2, round 3).
       if (opts.binds && opts.binds.length > 0) {
         try {
           await this.lockCredentials(tx, opts.binds);
+          for (const id of opts.binds) await this.d.ring.renewLookupEntry(credentialMac(this.d.keys, id), handle);
         } catch (e) {
           throw this.outage(e);
         }
