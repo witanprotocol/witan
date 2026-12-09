@@ -4,8 +4,9 @@
 -- REQ-CRYPT-114, REQ-CRYPT-123 items 2 and 5; #277 item 4 option B; Cass R2-I2, R3-N1). No new column: the scheduled destroy uses `retired_at` and
 -- `private_destroyed_at`, and the app role's grants of 0001 (insert; update of state, sealed_private, retired_at, private_destroyed_at) are already exact.
 
--- At most one current key: of two concurrent rotations the second insert is refused.
-create unique index signing_keys_one_current on signing_keys ((true)) where state = 'current';
+-- At most one current key: of two concurrent rotations the second insert is refused. On the column, not on an expression: the keyring holds no unique
+-- index on an expression (TC-CRYPT-034 (c) refuses any, since a name-derived one cannot be told apart).
+create unique index signing_keys_one_current on signing_keys (state) where state = 'current';
 
 -- The key states are one-way for the serving credentials: a destroyed key never changes, a private part never comes back, a state never moves
 -- backward, and a retired key's time never moves later (which would keep it verifying longer). A key that leaves `current` for `retired` takes its
