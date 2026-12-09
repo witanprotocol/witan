@@ -243,7 +243,9 @@ TC-AUTH second-factor account security TC-AUTH-043 (b) declassification confirm 
 TC-AUTH second-factor account security TC-AUTH-043 (e) notices [not built yet: the notice to carol and the admins of the recovery is shown in a full page session after the recovery: not read here; the audit records are built in factor-audit.ts and the revocation of the other sessions as TC-AUTH-043 (e) sessions]
 TC-AUTH second-factor account security TC-AUTH-043 (e) sessions: a recovery revokes the person's other page sessions and MCP session
 TC-AUTH second-factor account security TC-AUTH-043 (f), (g) a recovery session ends 10 minutes after it started; a new set invalidates the old
-TC-AUTH second-factor account security TC-AUTH-044 (a) to (c) [not built yet: applies now that the server offers an admin reset (REQ-SEC-076 item 3); the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on]
+TC-AUTH second-factor account security TC-AUTH-044 (a) dave resets carol's factors: no factor or recovery code verifies, her sessions end, she and every admin are told, the audit names dave, carol, the action and the time with no secret, nothing is bound and her password stays
+TC-AUTH second-factor account security TC-AUTH-044 (b) FRESH(dave resets carol's factors): a session past the window is sent to verify and nothing changes; after a step-up in the same session the reset is applied
+TC-AUTH second-factor account security TC-AUTH-044 (c) refusals: hana's fresh session, an access token in ctx(dave, claude), no session and every documented local operator command reset nothing
 TC-AUTH second-factor account security TC-AUTH-044 (d) no binding for another: an admin cannot bind a factor for carol through the admin pages
 TC-AUTH second-factor account security TC-AUTH-045 factor secrets never leak: no page the harness collected carries a secret, code, URI or credential
 TC-AUTH second-factor account security TC-AUTH-045 notices [not built yet: the notices of the collection are not read here; the audit records of the factor actions are built in factor-audit.ts]
@@ -636,7 +638,7 @@ slice 2c account cases TC-AUTH-047 (c2) steward: the removal giving a new passwo
 slice 2c account cases TC-AUTH-047 (c3) password-only session: a step-up in a session that signed in with the password alone does not allow the change during the hold
 slice 2c account cases TC-AUTH-047 (d1), (d2), (g) [not built yet: (d2) and the second part of (g) need the local operator command of REQ-SEC-079 (BP-30); (d1) and the first part of (g) are written at the first run against the merged admin page (BP-39 Step 3)]
 slice 2c account cases TC-AUTH-047 (e) a factor bound before the recovery: both removals are accepted at once before r + H
-slice 2c account cases TC-AUTH-047 (f) after a reset, no factor [not built yet: applies now that the server offers an admin reset (REQ-SEC-076 item 3); the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on]
+slice 2c account cases TC-AUTH-047 (f) after a reset, no factor: the password change is refused before and after r + H; after a binding at b it is refused until the later of r + H and b + Hb with the end on the page, then accepted with a fresh verification
 slice 2c account cases TC-AUTH-048 (a) accepted: the new password signs in, the old does not, every other session and token ends, one record, a notice, no password in the export
 slice 2c account cases TC-AUTH-048 (a) device tokens and (h) device token
 slice 2c account cases TC-AUTH-048 (a) mail sink [not built yet: the notice at erin's address at the mail sink: the conformance deployment has no mail sink (REQ-SEC-081 item 6)]

@@ -17,6 +17,7 @@ import { auditReader, type AuditRec } from "./audit-read.js";
 import { confirmOnPage, cspViolations, propose, shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { LONG_PASSWORD, dirSupport, holdsOf } from "./dir-support.js";
 import { totpAt } from "../totp.js";
+import { outcomeOf } from "../admin-driver.js";
 import { fixtureSanity } from "./leak.js";
 import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
@@ -1277,7 +1278,38 @@ export function account2cCases(w: World): void {
       const lastOut = await signIn47(user, p1);
       expect(lastOut.ok, `afterwards P1 alone signs her in (${lastOut.text})`).toBe(true);
     });
-    notBuilt("TC-AUTH-047 (f) after a reset, no factor", "applies now that the server offers an admin reset (REQ-SEC-076 item 3); the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
+    it("TC-AUTH-047 (f) after a reset, no factor: the password change is refused before and after r + H; after a binding at b it is refused until the later of r + H and b + Hb with the end on the page, then accepted with a fresh verification", { timeout: 2_400_000 }, async () => {
+      // REQ-SEC-080 items 4 and 5, 076 items 3 and 5, 077 item 4. erin's password P1 has 15 or more code points; "that way" is the page of REQ-SEC-081.
+      const { user, handle, p0: p1 } = await erin("e47f");
+      const reset = await a.admin.reset(await a.admin.fresh("dave"), handle);
+      expect(outcomeOf(reset.out), `dave resets erin's factors (${reset.out.text.replace(/\s+/g, " ").slice(0, 200)})`).toBe("ok");
+      acc.forget(user);
+      const m = await mark();
+      const before = await acc.signIn(user, { password: p1, factor: "none" });
+      expect(await acc.signedIn(before.browser), "she signs in with P1 alone").toBe(true);
+      await change(before.browser, p1, LONG_PASSWORD("f1"));
+      expect(await changeRecords(m, handle), "before r + H: refused").toHaveLength(0);
+      await D.jump(H.afterRecovery);
+      const after = await acc.signIn(user, { password: p1, factor: "none" });
+      expect(await acc.signedIn(after.browser), "after r + H she signs in with P1 alone").toBe(true);
+      await change(after.browser, p1, LONG_PASSWORD("f2"));
+      expect(await changeRecords(m, handle), "after r + H: still refused, she has no active factor and so no freshness window").toHaveLength(0);
+      expect(await signsIn(user, p1, { factor: "none" }), "her password is unchanged").toBe(true);
+      // In that session she binds a TOTP factor at b; r + H has passed, so the later of the two is b + Hb.
+      await acc.enrolTotp(after.browser, user);
+      const b = a.serverNow();
+      await acc.settle(user);
+      const held = await session(user, p1);
+      const refused = await change(held, p1, LONG_PASSWORD("f3"));
+      expectHoldEnd(refused.page.text, new Date(b.getTime() + H.first), "(f) the page says when the hold ends");
+      expect(await changeRecords(m, handle), "before b + Hb: refused").toHaveLength(0);
+      await D.jump(H.afterFirst);
+      const p2 = LONG_PASSWORD("f4");
+      const ok = await session(user, p1);
+      await change(ok, p1, p2);
+      expect((await changeRecords(m, handle)).length, "after b + Hb, with a fresh verification of that factor: accepted").toBe(1);
+      expect(await signsIn(user, p2), "P2 and a code sign her in").toBe(true);
+    });
     notBuilt("TC-AUTH-047 (d1), (d2), (g)", "(d2) and the second part of (g) need the local operator command of REQ-SEC-079 (BP-30); (d1) and the first part of (g) are written at the first run against the merged admin page (BP-39 Step 3)");
   });
 }

@@ -14,7 +14,6 @@ import { ADMIN_FIXTURE } from "../fixture.js";
 import type { Browser, Pg } from "../pages.js";
 import { shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { adminSupport, UNREADABLE_WORDS } from "./admin-support.js";
-import { LONG_PASSWORD } from "./dir-support.js";
 import { fixtureSanity } from "./leak.js";
 import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
