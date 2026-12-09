@@ -22,7 +22,7 @@ import { sendHtml } from "../../src/web/layout.js";
 const COPY_DECK_7_2 = [
   "setup_cancelled", "factors_reset", "password_reenabled", "signed_out", "account_off", "account_on", "roles_saved", "admin_role_changed",
   "display_name_saved", "group_created", "group_renamed", "members_added", "member_removed", "group_deleted", "scope_created", "scope_saved",
-  "group_mapped", "group_unmapped", "steward_added", "steward_removed", "agent_approved", "access_saved", "agent_blocked", "agent_unblocked",
+  "group_mapped", "group_unmapped", "steward_added", "steward_removed", "agent_approved", "access_saved", "access_unchanged", "agent_blocked", "agent_unblocked",
   "alert_seen", "org_renamed", "window_raised", "window_lowered", "key_rotated", "key_revoked", "key_revoked_rotate_org", "stepped", "draft_expired",
 ];
 

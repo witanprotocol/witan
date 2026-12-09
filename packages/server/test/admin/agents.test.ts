@@ -149,6 +149,15 @@ describe("the agents section", () => {
     expect(await grants(loop.c)).toEqual([]);
   });
 
+  it("saving the access as it is answers that nothing changed, with no record (Uma S1, Remy N1)", async () => {
+    const { c, ref } = await approved();
+    const before = (await records(c)).length;
+    const same = await grants(c);
+    expect(await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [allow("private", "read")] })).toEqual({ kind: "done", line: "access_unchanged" });
+    expect(await grants(c)).toEqual(same);
+    expect(await records(c)).toHaveLength(before);
+  });
+
   it("a grant form is stale after another admin changed a grant; a save that adds an allow needs a fresh session, one that only removes does not", async () => {
     const { c, ref } = await approved();
     const erin = await admin();

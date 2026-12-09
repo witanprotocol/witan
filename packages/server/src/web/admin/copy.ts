@@ -111,6 +111,7 @@ export const DONE: Record<DoneKey, string> = {
   steward_removed: "Steward removed.",
   agent_approved: "Agent approved.",
   access_saved: "Access saved.",
+  access_unchanged: "Nothing to save: the access is as it was.",
   agent_blocked: "Agent blocked. Its sessions have ended.",
   agent_unblocked: "Agent unblocked.",
   alert_seen: "Marked as seen. Other administrators still see it.",

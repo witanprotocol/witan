@@ -346,7 +346,8 @@ export async function saveAgentGrants(d: AgentServiceDeps, actor: AdminActor, to
     if (weak(r.level) && widensBroad(stored, wanted) && bound["confirmed"] !== "a3_a4_widening") return { kind: "confirm", warning: "a3_a4_widening" };
     const c: Change = { tx, actor, clientId: r.client_id, actionId: tx.newActionId(), entries: [] };
     for (const s of input.cells) await setCell(c, s.selector, s.action, s.effect);
-    if (c.entries.length === 0) return stale();
+    // Saving the access as it is changes nothing and records nothing; it is said so, not called a change by someone else (Uma S1).
+    if (c.entries.length === 0) return { kind: "done", line: "access_unchanged" };
     await tx.append(c.entries);
     return { kind: "done", line: "access_saved" };
   });

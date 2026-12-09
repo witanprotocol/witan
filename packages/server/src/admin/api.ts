@@ -54,6 +54,7 @@ export const DONE_KEYS = [
   "steward_removed",
   "agent_approved",
   "access_saved",
+  "access_unchanged",
   "agent_blocked",
   "agent_unblocked",
   "alert_seen",
