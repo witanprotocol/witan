@@ -16,7 +16,7 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
-import { createKeyringOwner } from "../keyring/store.js";
+import { createKeyringOwner, type KeyringStore } from "../keyring/store.js";
 import { planUpgrade, plaintextColumnsPresent, UPGRADE_LOCK, UpgradeRefusal } from "./plan.js";
 import { precheckUpgrade } from "./precheck.js";
 import { openSetupAudit } from "../audit/setup.js";
@@ -43,6 +43,27 @@ export interface PreCheckDeps {
   unlock: () => Promise<KeyService>;
 }
 
+/**
+ * The integrity alert of an earlier record that does not open, raised before any migration of this release (REQ-CRYPT-129 items 3 and 5, TC-CRYPT-035 (i)). The
+ * store still has the earlier release's alert table (kind, key ID, hour, count) and not yet the raise function of migration 0064, which keeps the row and maps
+ * it to an alert about a person record. One `unwrap_failed` key log entry for a new row, holding no person handle (REQ-CRYPT-072). It never throws.
+ */
+function earlierLayoutReporter(owner: Pick<pg.Pool, "query">, ring: Pick<KeyringStore, "log">, clock: Clock): (reason: "bad_person_record", keyId: string) => Promise<void> {
+  return async (reason, keyId) => {
+    const at = clock.now();
+    try {
+      const { rows } = await owner.query<{ inserted: boolean }>(
+        `insert into integrity_alerts (kind, key_id, hour) values ($1, $2, date_trunc('hour', $3::timestamptz))
+         on conflict (kind, key_id, hour) do update set occurrences = integrity_alerts.occurrences + 1 returning (xmax = 0) as inserted`,
+        [reason, keyId, at],
+      );
+      if (rows[0]?.inserted === true) await ring.log({ event: "unwrap_failed", at, keyId, reason, trigger: "read" });
+    } catch {
+      // A failure to record must not change the refusal.
+    }
+  };
+}
+
 /** The checks that write nothing, on an earlier store, before any migration of this release. Throws `UpgradeRefusal` or the key refusals. */
 export async function checkBeforeMigrations(d: PreCheckDeps): Promise<void> {
   const owner = new pg.Pool({ connectionString: d.cfg.databaseUrl, max: 2 });
@@ -61,7 +82,7 @@ export async function checkBeforeMigrations(d: PreCheckDeps): Promise<void> {
       const keys = await d.unlock();
       try {
         if (!keys.serving()) return;
-        await precheckUpgrade({ owner, ring, keys, report: makeIntegrityReporter({ pool: owner, ring, clock: d.clock, wait: true }) }, plan);
+        await precheckUpgrade({ owner, ring, keys, report: earlierLayoutReporter(owner, ring, d.clock) }, plan);
       } finally {
         await keys.close();
       }
