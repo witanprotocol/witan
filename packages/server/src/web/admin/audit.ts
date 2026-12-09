@@ -142,8 +142,9 @@ export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]):
     }
     case "agent.grant": {
       const sel = attr(a, "selector");
-      const where = sel === "scope" ? scopeOf(e) : sel === "private" ? "each person's private notes" : sel === "groups" ? "every group scope" : "the organisation scope";
-      const what = plainActions(attr(a, "actions"));
+      const where = sel === "scope" ? (a.scope ? (a.scope.name ?? "a scope") : scopeOf(e)) : sel === "private" ? "each person's private notes" : sel === "groups" ? "every group scope" : "the organisation scope";
+      // Every action of the grant, however many records carried them (Quinn Q2).
+      const what = plainActions([...new Set((a.attrs["actions"] ?? []).flatMap((v) => v.split("+")))].sort().join("+"));
       const removed = attr(a, "change") === "removed";
       const ag = agentOf(e);
       return attr(a, "effect") === "deny" ? `${removed ? "removed the ban on" : "banned"} ${ag} from being able to ${what} in ${where}` : `${removed ? "removed the permission of" : "allowed"} ${ag} to ${what} in ${where}`;

@@ -374,6 +374,25 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     expect(byId(entries, rollback)).toMatchObject({ hasHidden: true, refs: [{ type: "agent", id: "ag-z" }] });
   });
 
+  it("the grants of one approval stay apart by place, effect and change, each with its own scope, so none is lost (Quinn Q2)", async () => {
+    const approve = h.audit.newActionId();
+    await tick();
+    const grant = (selector: string, effect: string, actions: string, scope?: string) =>
+      append({ actionId: approve, action: "agent.grant", actor: actor(w.carol), refs: [{ type: "agent", id: "ag-q2", role: "subject" }, ...(scope ? [{ type: "scope" as const, id: scope, role: "selector" }] : [])], attrs: { effect, change: "added", selector, actions } });
+    await append({ actionId: approve, action: "agent.status", actor: actor(w.carol), refs: [{ type: "agent", id: "ag-q2", role: "subject" }], attrs: { change: "approve", status: "approved" } });
+    await grant("private", "allow", "read+write_private");
+    await grant("scope", "allow", "read", w.scopes.fin);
+    await grant("scope", "allow", "propose", w.scopes.fin);
+    await grant("org", "deny", "read");
+    const e = byId(await viewAll(dave), approve);
+    const grants = e?.actions.filter((a) => a.action === "agent.grant") ?? [];
+    expect(grants.map((a) => ({ ...a.attrs, scope: a.scope }))).toEqual([
+      { effect: ["allow"], change: ["added"], selector: ["private"], actions: ["read+write_private"], scope: undefined },
+      { effect: ["allow"], change: ["added"], selector: ["scope"], actions: ["read", "propose"], scope: w.scopes.fin },
+      { effect: ["deny"], change: ["added"], selector: ["org"], actions: ["read"], scope: undefined },
+    ]);
+  });
+
   it("filters narrow only: a group of actions, an exact handle as actor or subject (a partial handle finds nothing), and a range of days", async () => {
     const own = h.audit.newActionId();
     const subject = h.audit.newActionId();

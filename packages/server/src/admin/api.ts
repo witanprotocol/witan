@@ -529,7 +529,8 @@ export type AuditRefView =
 export interface AuditEntryView {
   time: string;
   actionId: string;
-  actions: { action: string; actorKind: string; actor?: AccountRef; agent?: string; attrs: Record<string, string[]> }[];
+  /** `scope` is the place of an `agent.grant` on a scope, so each grant of an approval is shown with its own place (Quinn Q2). */
+  actions: { action: string; actorKind: string; actor?: AccountRef; agent?: string; attrs: Record<string, string[]>; scope?: ScopeRef }[];
   /** References the viewer may read, with names opened at render; the hidden ones are the single marker (REQ-AUD-051 item 3). */
   refs: AuditRefView[];
   hasHidden: boolean;

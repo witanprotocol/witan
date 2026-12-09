@@ -10,7 +10,7 @@ import { adminViewerFor, auditEntriesFor, type AdminViewer, type ViewEntry } fro
 import { listAccounts } from "../directory/list.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { InvalidCursor } from "../web/page-cursor.js";
-import type { AccountRef, AdminActor, AdminResult, AuditEntryView, AuditPage, AuditPageQuery, AuditRefView, GroupId, GroupRef, ScopeId } from "./api.js";
+import type { AccountRef, AdminActor, AdminResult, AuditEntryView, AuditPage, AuditPageQuery, AuditRefView, GroupId, GroupRef, ScopeId, ScopeRef } from "./api.js";
 import { groupRefs, scopeRefs } from "./refs.js";
 import type { SettingsServiceDeps } from "./settings.js";
 
@@ -30,7 +30,10 @@ async function render(d: AuditServiceDeps, entries: readonly ViewEntry[]): Promi
   const versionIds = new Set<string>();
   const agentIds = new Set<string>();
   for (const e of entries) {
-    for (const a of e.actions) if (a.actorKind === "person" && a.actor !== "") handles.add(a.actor);
+    for (const a of e.actions) {
+      if (a.actorKind === "person" && a.actor !== "") handles.add(a.actor);
+      if (a.scope !== undefined) scopeIds.add(a.scope);
+    }
     for (const r of e.refs) {
       if (r.type === "agent") agentIds.add(r.id);
       if (r.type === "person") handles.add(r.id);
@@ -96,6 +99,7 @@ async function render(d: AuditServiceDeps, entries: readonly ViewEntry[]): Promi
         ...(a.actorKind === "person" && a.actor !== "" ? { actor: account(a.actor) } : {}),
         ...(a.agent !== "" ? { agent: a.agent } : {}),
         attrs: a.attrs,
+        ...(a.scope !== undefined && scopes.has(a.scope as ScopeId) ? { scope: scopes.get(a.scope as ScopeId) as ScopeRef } : {}),
       })),
       refs,
       hasHidden: e.hasHidden,

@@ -53,6 +53,8 @@ export interface ViewAction {
   agent: string;
   /** The distinct values of each attribute, in order of first appearance. A `version.restore` `status` is left out when the entry names anything hidden. */
   attrs: Record<string, string[]>;
+  /** The scope an `agent.grant` is about, when its selector is a scope: the grants of one action are told apart by place, effect and change (Quinn Q2). */
+  scope?: string;
 }
 
 /** An entry: every record with one `action_id`. It carries no `seq`, no count of records and nothing per record. */
@@ -147,12 +149,18 @@ function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" 
   const refs = new Map<string, ViewRef>();
   const counts: Record<string, number> = {};
   let hasHidden = false;
-  const configuration = rows.some((r) => ACCESS_CONFIGURATION.has(r.action)) && rows.every((r) => ACCESS_CONFIGURATION.has(r.action) || r.action === "action.failed");
+  // A record that names no version or scope (the `agent.approve` of an approval with its grants) leaves the entry one of access configuration (Quinn Q2).
+  const namesNone = (r: AuditRow): boolean => safeRefs(r).every(([type]) => type !== "version" && type !== "scope");
+  const configuration = rows.some((r) => ACCESS_CONFIGURATION.has(r.action)) && rows.every((r) => ACCESS_CONFIGURATION.has(r.action) || r.action === "action.failed" || namesNone(r));
   for (const r of rows) {
-    const key = [r.action, r.actor_kind, r.actor, r.agent].join("\u0000");
+    // The grants of one action are kept apart by place, scope, effect and change, else an approval would show only its first permission (Quinn Q2).
+    // An access configuration entry names its scope to every admin (REQ-AUD-051 item 4), so this shows nothing the entry's references do not.
+    const grantScope = r.action === "agent.grant" ? safeRefs(r).find(([type]) => type === "scope")?.[1] : undefined;
+    const grantKey = r.action === "agent.grant" ? ["selector", "effect", "change"].map((n) => safeAttrs(r)[n] ?? "").concat(grantScope ?? "") : [];
+    const key = [r.action, r.actor_kind, r.actor, r.agent, ...grantKey].join("\u0000");
     let a = actions.get(key);
     if (!a) {
-      a = { action: r.action, actorKind: r.actor_kind, actor: r.actor, agent: r.agent, attrs: {}, attrMap: new Map() };
+      a = { action: r.action, actorKind: r.actor_kind, actor: r.actor, agent: r.agent, attrs: {}, attrMap: new Map(), ...(grantScope !== undefined && configuration ? { scope: grantScope } : {}) };
       actions.set(key, a);
     }
     for (const [name, value] of Object.entries(safeAttrs(r))) {

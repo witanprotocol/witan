@@ -93,6 +93,31 @@ describe("audit log (wireframe 19)", () => {
     expect(t).toContain("sam approved the agent https://acme.example/b.json.");
   });
 
+  it("an approval lists every grant, each in its own place (Quinn Q2)", async () => {
+    const sam = ref(H.sam, "sam");
+    const g = (attrs: Record<string, string[]>, sc?: ReturnType<typeof scope>) => ({ action: "agent.grant", actorKind: "person", actor: sam, attrs, ...(sc ? { scope: sc } : {}) });
+    const a = await auditApp(
+      pageOf([
+        entry({
+          actions: [
+            { action: "agent.status", actorKind: "person", actor: sam, attrs: { change: ["approve"], status: ["approved"] } },
+            g({ effect: ["allow"], change: ["added"], selector: ["private"], actions: ["read+write_private"] }),
+            g({ effect: ["allow"], change: ["added"], selector: ["scope"], actions: ["read", "propose"] }, scope("S2", "Finance")),
+            g({ effect: ["deny"], change: ["added"], selector: ["org"], actions: ["read"] }),
+          ],
+          refs: [
+            { type: "agent", role: "subject", address: "https://acme.example/a.json" },
+            { type: "scope", role: "selector", scope: scope("S2", "Finance") },
+          ],
+        }),
+      ]),
+    );
+    const t = textOf((await a.get("/admin/audit", "admin")).body);
+    expect(t).toContain("allowed the agent https://acme.example/a.json to read and write personal notes in each person's private notes");
+    expect(t).toContain("allowed the agent https://acme.example/a.json to propose and read in Finance");
+    expect(t).toContain("banned the agent https://acme.example/a.json from being able to read in the organisation scope");
+  });
+
   it("the pager has Newer and Older by sealed cursor with the filters kept, and the last page says it is the oldest", async () => {
     const q = vi.fn((x: { cursor?: string }): AuditPage => (x.cursor === "older1" ? pageOf([entry()], { newer: "newer1" }) : pageOf([entry()], { older: "older1" })));
     const a = await auditApp(q);
