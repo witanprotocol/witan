@@ -27,7 +27,7 @@ const NO_HANDLE = "ph_00000000000000000000000000" as PersonHandle;
 
 export interface SetupPageDeps {
   keysServing(): boolean;
-  guard: Pick<Guard, "sourceKey" | "sourceBlocked" | "subjectFor" | "reservePassword" | "setupVerified" | "countNameFailure" | "setupNotCharged">;
+  guard: Pick<Guard, "sourceKey" | "sourceBlocked" | "subjectFor" | "reservePassword" | "setupVerified">;
   directory: Pick<Directory, "lookupAccount" | "verifyPassword" | "openForSetup" | "facts">;
   accounts: Pick<AccountRecordStore, "changeRecord" | "openRecord">;
   /** The one gate of `buildApp` (REQ-SEC-080 item 1: the setup page is a declared password request). */
@@ -82,27 +82,24 @@ export function createSetupPage(d: SetupPageDeps): SetupPageService {
     if (await d.guard.sourceBlocked(source)) return failed;
     const account = name ? await d.directory.lookupAccount(name) : null;
     const handle = account?.handle ?? null;
-    const subject = d.guard.subjectFor(name, handle);
     // A request the gate turns away has reserved and counted nothing.
     const slot = await d.hashGate.acquire(source);
     if (!slot) return unavailable;
     let next: { hash: string; long: boolean } | undefined;
     let voidFor: PersonHandle | null = null;
     try {
-      const r = await d.guard.reservePassword(subject, source, { setup: true });
-      if (!r.ok) {
-        // A refusal does the reads of a name that leads nowhere and the one hash, and counts nothing (REQ-SEC-062 items 1 and 5).
-        if (!d.directory.openForSetup || (await d.directory.openForSetup(null, name)).kind === "unavailable") return unavailable;
-        await d.directory.verifyPassword(null, password);
-        return failed;
-      }
+      // The record is opened before anything is counted, on every path (REQ-SEC-062 item 5: the same reads whatever follows). A lookup entry that led to a
+      // record of another name (REQ-CRYPT-111, Rex) is counted as an unknown name: on the typed name's own row and the source, never on the account the
+      // entry points at, so it neither makes that account wait nor raises its setup count.
       if (!d.directory.openForSetup) return unavailable;
       const opened = await d.directory.openForSetup(handle, name);
       if (opened.kind === "unavailable") return unavailable;
       const mismatch = opened.kind === "wrong" && opened.mismatch === true;
-      if (mismatch) {
-        await d.guard.countNameFailure(name);
-        await d.guard.setupNotCharged(r);
+      const r = await d.guard.reservePassword(d.guard.subjectFor(name, mismatch ? null : handle), source, { setup: true });
+      if (!r.ok) {
+        // A refusal does the one hash and counts nothing (REQ-SEC-062 items 1 and 5).
+        await d.directory.verifyPassword(null, password);
+        return failed;
       }
       const record = opened.kind === "ok" ? opened.record : NO_RECORD;
       // The comparison runs on every checked path; the count before this attempt decides whether the code still counts (item 12.4).

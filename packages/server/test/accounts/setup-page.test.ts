@@ -101,6 +101,12 @@ describe("the setup page service", () => {
     return o.record;
   };
   const disable = (h: PersonHandle): Promise<unknown> => w.k.db.pool.query("update users u set status = 'disabled' from persons p where p.id = u.person_id and p.person_handle = $1", [h]);
+  const guardRow = async (subject: string) =>
+    (await w.k.db.pool.query<{ pw_failures: number; pw_wait_until: Date | null; setup_failures: number }>("select pw_failures, pw_wait_until, setup_failures from account_guard where subject = $1", [subject])).rows[0] ?? {
+      pw_failures: 0,
+      pw_wait_until: null,
+      setup_failures: 0,
+    };
   const setupFailures = async (h: PersonHandle): Promise<number> => Number((await w.k.db.pool.query<{ n: number }>("select setup_failures as n from account_guard where subject = $1", [h])).rows[0]?.n ?? 0);
   const noticesOf = async (h: PersonHandle, kind: string): Promise<string[]> =>
     (await w.k.db.pool.query<{ person_handle: string }>("select person_handle from notices where subject_handle = $1 and kind = $2 order by 1", [h, kind])).rows.map((r) => r.person_handle);
@@ -342,8 +348,11 @@ describe("the setup page service", () => {
     try {
       expect(await post(b, paul, erin.code)).toEqual({ kind: "failed" });
       expect(mismatch).toHaveBeenCalledWith(erin.handle);
-      expect(count).toHaveBeenCalledWith(paul);
       expect((await open(erin.handle)).passwordHash).toBeUndefined();
+      // Rex round 2: no person-level count or wait on the pointed-at account at all; the typed name's own row takes the failure.
+      expect(await guardRow(erin.handle)).toEqual({ pw_failures: 0, pw_wait_until: null, setup_failures: 0 });
+      expect((await guardRow(w.k.keys.guardMac(keyForm(paul))))?.pw_failures).toBe(1);
+      expect(count).not.toHaveBeenCalled();
       // Rex: the attempt is charged to the typed name only, never to the setup count of the account the entry points at, so a stale entry cannot void
       // that account's code (REQ-CRYPT-111).
       for (let i = 0; i < 10; i++) expect(await post(b, paul, "0000-0000-0000-0000")).toEqual({ kind: "failed" });
