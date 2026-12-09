@@ -84,7 +84,35 @@ describe("generations", () => {
   it("the serving role cannot write a mapping or a steward row outside the admin path", async () => {
     const scopeId = await newScope();
     const groupId = await insertGroup(db.pool, `g-${randomUUID()}`);
-    await expect(db.app.query("insert into scope_groups (scope_id, group_id) values ($1, $2)", [scopeId, groupId])).rejects.toThrow(/permission denied|row-level security/);
+    // Since Task 10 the app role holds `insert` on the mapping, and a guard trigger refuses it outside an admin action (migration 0068).
+    await expect(db.app.query("insert into scope_groups (scope_id, group_id) values ($1, $2)", [scopeId, groupId])).rejects.toThrow(/permission denied|row-level security|only in an admin action/);
     expect(await gen(db.pool, "scopes", "id", scopeId)).toBe(1);
+  });
+
+  // The role catalog of the slice 3 admin writes (plan "Admin writes to the authorisation tables only under `witan.admin_action`", Tasks 10 and 11): every
+  // right the app role holds on these tables, and the guard trigger on each table it may write only inside an admin action. No `delete` on `scopes`, no
+  // `update` on `agent_grants`.
+  it("pins the app role's rights on the admin-written tables and their admin action guards", async () => {
+    const tables = ["scopes", "scope_groups", "scope_stewards", "agents", "agent_grants", "agent_grants_before_reset"];
+    const rights = await db.pool.query<{ t: string; p: string }>(
+      "select table_name as t, string_agg(privilege_type, ',' order by privilege_type) as p from information_schema.role_table_grants where grantee = 'witan_app' and table_name = any($1) group by 1 order by 1",
+      [tables],
+    );
+    expect(Object.fromEntries(rights.rows.map((r) => [r.t, r.p]))).toEqual({
+      agent_grants: "DELETE,INSERT,SELECT",
+      agent_grants_before_reset: "DELETE,INSERT,SELECT",
+      agents: "INSERT,SELECT,UPDATE",
+      scope_groups: "DELETE,INSERT,SELECT",
+      scope_stewards: "DELETE,INSERT,SELECT",
+      scopes: "INSERT,SELECT",
+    });
+    const columns = await db.pool.query<{ c: string }>(
+      "select column_name as c from information_schema.column_privileges where grantee = 'witan_app' and table_name = 'scopes' and privilege_type = 'UPDATE' order by 1",
+    );
+    expect(columns.rows.map((r) => r.c)).toEqual(["generation", "sealed_description", "sealed_name"]);
+    const guards = await db.pool.query<{ t: string }>(
+      "select tgrelid::regclass::text as t from pg_trigger where tgfoid = 'witan_admin_action_guard'::regproc and not tgisinternal",
+    );
+    expect(guards.rows.map((r) => r.t).sort()).toEqual(["agent_grants", "scope_groups", "scope_stewards", "scopes"]);
   });
 });

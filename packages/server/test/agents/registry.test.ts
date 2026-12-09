@@ -86,24 +86,32 @@ describe("agent registry at code redemption (REQ-PRIN-011, 022)", () => {
     expect((await db.pool.query("select 1 from agent_grants")).rowCount).toBe(1);
   });
 
-  it("a changed redirect host set resets the entry to `new`, removes its grants, and keeps `blocked` blocked", async () => {
+  it("a changed redirect host set resets the entry to `new`, snapshots then removes its grants, keeps the earlier values, and keeps `blocked` blocked", async () => {
     await fullFlow(env);
     await db.pool.query("update agents set status = 'approved', redirect_hosts = '{https://old.example}'");
     await db.pool.query("insert into agent_grants (client_id, selector, actions, effect) values ($1, 'org', '{read}', 'allow')", [CLIENT_ID]);
     await fullFlow(env);
     expect(await getAgent(db.pool, CLIENT_ID)).toMatchObject({ status: "new", redirectHosts: ["http://localhost:8080"], level: "A3" });
     expect((await db.pool.query("select 1 from agent_grants")).rowCount).toBe(0);
+    // Plan Task 11 (Kai I4, Uma I6, Q3): the earlier method and hosts, the time, and the removed grants are kept for the admin page.
+    const entry = (await db.pool.query("select earlier_auth_method, earlier_redirect_hosts, reset_at is not null as reset, return_status from agents where client_id = $1", [CLIENT_ID])).rows[0];
+    expect(entry).toEqual({ earlier_auth_method: "none", earlier_redirect_hosts: ["https://old.example"], reset: true, return_status: null });
+    expect((await db.pool.query("select selector, actions, effect from agent_grants_before_reset where client_id = $1", [CLIENT_ID])).rows).toEqual([{ selector: "org", actions: ["read"], effect: "allow" }]);
 
-    await db.pool.query("update agents set status = 'blocked', redirect_hosts = '{https://old.example}'");
+    await db.pool.query("update agents set status = 'blocked', return_status = 'approved', redirect_hosts = '{https://old.example}'");
     await db.pool.query("update oauth_sessions set revoked_at = null");
     await fullFlow(env);
     expect((await getAgent(db.pool, CLIENT_ID))?.status).toBe("blocked");
+    // A reset of a blocked entry makes `new` the status an unblock returns it to (REQ-AUTHZ-044 item 5); the next reset replaces the snapshot.
+    expect((await db.pool.query("select return_status from agents where client_id = $1", [CLIENT_ID])).rows[0]).toEqual({ return_status: "new" });
+    expect((await db.pool.query("select 1 from agent_grants_before_reset where client_id = $1", [CLIENT_ID])).rowCount).toBe(0);
   });
 
   // Rex-5: the reset (grant removal, then the entry's update) is one transaction, so a failure part-way leaves the entry as it was, grants included.
   it.each([
     ["the grant removal", /delete from agent_grants/],
-    ["the entry update", /update agents set auth_method/],
+    ["the snapshot of the grants", /insert into agent_grants_before_reset/],
+    ["the entry update", /update agents set earlier_auth_method/],
   ])("a failure of %s leaves the entry and its grants as they were", async (_n, failing) => {
     await fullFlow(env);
     await db.pool.query("update agents set status = 'approved'");

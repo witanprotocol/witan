@@ -34,7 +34,7 @@ const retryable = (e: unknown): boolean => {
  * access checks, at most 3 times, then `AuditUnavailable`. `work` is therefore re-runnable by contract.
  */
 export async function withAuditedTx<T>(
-  audit: Audit,
+  audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">,
   pool: Pick<Pool, "connect">,
   work: (client: PoolClient, tx: TxAudit) => Promise<T>,
   opts: AuditedTxOptions = {},

@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Pool } from "pg";
 import { SESSION_LIFETIME_MS } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
+import type { Audit } from "../audit/append.js";
 import type { Config } from "../config.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { hashSecret, OAuthError, type OAuthStore } from "./refresh.js";
@@ -23,6 +24,8 @@ export interface TokenDeps {
   store: OAuthStore;
   /** Overrides for the client metadata fetch (tests only), the same as at /authorize. */
   cimd?: CimdDeps;
+  /** Records a registry reset (REQ-PRIN-022, REQ-AUD-071); absent in tests that build the endpoint alone. */
+  audit?: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
 }
 
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
@@ -131,7 +134,7 @@ export function registerToken(app: FastifyInstance, deps: TokenDeps): void {
       if (e instanceof UnknownClient) throw new OAuthError("invalid_client", "The client is not known.", 401);
       throw e;
     }
-    await recordRedemption(pool, orgId, client);
+    await recordRedemption(pool, orgId, client, { now: clock.now(), ...(deps.audit ? { audit: deps.audit } : {}) });
     const consumed =await pool.query("update oauth_codes set used_at = $2 where code_hash = $1 and used_at is null", [
       hashSecret(code),
       clock.now(),

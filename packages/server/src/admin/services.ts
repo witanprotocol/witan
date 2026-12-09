@@ -17,6 +17,7 @@ import {
   searchAccounts,
   type AccountServiceDeps,
 } from "./accounts.js";
+import { agentDetail, approveAgent, blockAgent, giveAgentGrantAgain, listAgents, saveAgentGrants, unblockAgent } from "./agents.js";
 import { addMembers, createGroup, deleteGroup, groupDetail, listGroups, removeMember, renameGroup } from "./groups.js";
 import { addSteward, createScope, describeScope, listScopes, mapGroup, removeSteward, renameScope, scopeDetail, unmapGroup } from "./scopes.js";
 
@@ -53,5 +54,12 @@ export function buildAdminServices(d: AdminServiceDeps): AdminServices {
   s.scopes.unmap = (actor, token, id, group) => unmapGroup(d, actor, token, id, group);
   s.scopes.addSteward = (actor, token, id, handle) => addSteward(d, actor, token, id, handle);
   s.scopes.removeSteward = (actor, token, id, handle) => removeSteward(d, actor, token, id, handle);
+  s.agents.list = (actor) => listAgents(d, actor);
+  s.agents.detail = (actor, ref) => agentDetail(d, actor, ref);
+  s.agents.approve = (actor, token, ref, input) => approveAgent(d, actor, token, ref, input);
+  s.agents.saveGrants = (actor, token, ref, input) => saveAgentGrants(d, actor, token, ref, input);
+  s.agents.giveAgain = (actor, token, ref, cell) => giveAgentGrantAgain(d, actor, token, ref, cell);
+  s.agents.block = (actor, token, ref) => blockAgent(d, actor, token, ref);
+  s.agents.unblock = (actor, token, ref) => unblockAgent(d, actor, token, ref);
   return s;
 }
