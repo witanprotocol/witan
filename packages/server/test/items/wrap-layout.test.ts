@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Permit } from "../../src/authz/permit.js";
@@ -65,7 +66,7 @@ describe("wrap layout 2 against a keyring", () => {
     const permit = permitFor({ ...v.ref, scopeId: row?.scope_id ?? "", status: row?.status as never, writerHandle: row?.writer_handle ?? "" }, w.alice);
     const r = await openVersions([{ ...permit, ...patch } as Permit], openContext(env()));
     if (r.opened.size === 1) return "ok";
-    return (await k.db.pool.query<{ kind: string }>("select kind from integrity_alerts where key_id = $1", [v.dekId])).rows[0]?.kind ?? "no alert";
+    return (await settleAllAlerts(), await k.db.pool.query<{ kind: string }>("select kind from integrity_alerts where operator_ref = $1", [v.dekId])).rows[0]?.kind.replace(/^item_/, "") ?? "no alert";
   }
   const wraps = (v: Seeded) => kr.query("select writer_handle, scope_id, status_class, target_scope_id, aad_layout, wrap_kind from item_data_keys where dek_id = $1 order by wrap_id", [v.dekId]);
 

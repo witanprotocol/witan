@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import type { PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { rlsSettingsOf } from "../../src/authz/context.js";
@@ -402,7 +403,7 @@ describe("reject, system reject and declassification reject", () => {
   // ---- Races (Cass PI6): 20 repetitions each ------------------------------------------------------------------------------------------------------
 
   describe("a wrap that is missing or does not open, found in a transition (final review, Cass N3)", () => {
-    const alerts = async () => Number((await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'missing_data_key'")).rows[0]?.n);
+    const alerts = async () => Number((await settleAllAlerts(), await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'item_missing_data_key'")).rows[0]?.n);
     it("raises the integrity alert with the data key ID and still fails closed: the reject of the root and of a dependant", async () => {
       const p2 = await a.proposal({ writer: bob(), title: "P2 from bob" });
       const z7 = await pendingOf(a.e.w.carol, priv.carol(), org(), "org", "Z7 from carol");

@@ -3,7 +3,7 @@
 import type { Pool } from "pg";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
-import { bumpIntegrityAlert } from "../items/store.js";
+import { raiseAlert } from "../alerts/raise.js";
 import type { KeyringStore } from "../keyring/store.js";
 import type { GateSink } from "./append.js";
 import { UnknownAuditEpoch } from "./errors.js";
@@ -50,16 +50,13 @@ export function createGate(d: GateDeps): AuditGate {
     return next;
   }
 
-  async function alert(reason: string, seq: number): Promise<void> {
-    try {
-      await bumpIntegrityAlert(d.pool, "audit_chain", `${reason}@${seq}`, d.clock.now());
-    } catch {
-      // Best effort: the state change does not depend on it.
-    }
+  /** The alert of a broken chain at `seq` (REQ-CRYPT-130): raised, never awaited; the state change does not depend on it. The reason is in the log line. */
+  function alert(_reason: string, seq: number): void {
+    raiseAlert({ pool: d.pool, clock: d.clock }, { kind: "audit_chain", subject: { type: "audit_seq", seq } });
   }
 
   async function fail(reason: string, alertReason: string, alertSeq: number, line: string): Promise<GateState> {
-    await alert(alertReason, alertSeq);
+    alert(alertReason, alertSeq);
     return set({ state: "failed_closed", reason }, line);
   }
 

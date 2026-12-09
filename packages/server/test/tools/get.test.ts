@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { settleAlerts } from "../../src/alerts/raise.js";
 import { readLogStartup } from "../../src/items/read-log.js";
 import { registerTamper } from "../../src/test-seam/tamper.js";
 import { ContextRejected } from "../../src/authz/context.js";
@@ -164,7 +165,8 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
       const a = await get(id);
       expect(a).toBe(NOT_FOUND);
       expect(JSON.stringify(toCallToolResult(a))).toBe(JSON.stringify(toCallToolResult(await get(RANDOM))));
-      const alerts = await e.k.db.pool.query<{ kind: string; key_id: string }>("select kind, key_id from integrity_alerts");
+      await settleAlerts(e.k.db.app);
+      const alerts = await e.k.db.pool.query<{ kind: string; operator_ref: string }>("select kind, operator_ref from integrity_alerts");
       expect(alerts.rows.length).toBeGreaterThan(0);
       expect(JSON.stringify(alerts.rows)).not.toContain(e.w.bob);
     });
@@ -178,7 +180,7 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
       const tamper = async (id: string, set: object) => (await app.inject({ method: "POST", url: "/__test/tamper", payload: { store: "item", versionId: id, set } })).statusCode;
       /** The integrity alert kinds recorded for the data key of a version (the reason of each failure; aggregated per key and hour). */
       const kindsFor = async (id: string) =>
-        (await e.k.db.pool.query<{ kind: string }>("select a.kind from integrity_alerts a join item_versions v on v.dek_id = a.key_id where v.id = $1 order by a.kind", [id])).rows.map((r) => r.kind);
+        (await settleAlerts(e.k.db.app), await e.k.db.pool.query<{ kind: string }>("select a.kind from integrity_alerts a join item_versions v on v.dek_id = a.operator_ref where v.id = $1 order by a.kind", [id])).rows.map((r) => r.kind);
       const note = (title: string) => e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title, content: "n" });
       const nxEq = JSON.stringify(toCallToolResult(await get(RANDOM, e.w.alice)));
       try {
@@ -187,16 +189,23 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
         expect(await tamper(pa, { status: "published" })).toBe(204);
         expect(JSON.stringify(toCallToolResult(await get(pa, e.w.alice)))).toBe(nxEq);
         expect(await kindsFor(pa)).toEqual([]);
+        // #154 option B (REQ-CRYPT-130 item 9): neither (f) nor (g) reaches the decision point, because row-level security already hides a version in a
+        // state that is not allowed, so neither raises the decision point's `status_scope` alert; `pdp.test.ts` shows the alert for a state that does.
+        const stateAlerts = async (id: string) =>
+          (await settleAlerts(e.k.db.app), await e.k.db.pool.query<{ kind: string; subject: string | null; occurrences: number }>("select kind, subject, occurrences from integrity_alerts where operator_ref = $1", [id])).rows;
+        expect(await stateAlerts(pa)).toEqual([]);
         // (g) a pending proposal moved to the finance scope while it is still pending: pending is readable in a private scope only.
         const pf = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", status: "pending", writer: e.w.alice, title: "PF", content: "x", target: { id: e.w.scopes.fin, kind: "group" } });
         expect(await tamper(pf, { scopeId: e.w.scopes.fin })).toBe(204);
         expect(JSON.stringify(toCallToolResult(await get(pf, e.w.alice)))).toBe(nxEq);
         expect(await kindsFor(pf)).toEqual([]);
+        expect(await stateAlerts(pf)).toEqual([]);
         // The base action: PA to S-fin and published. Alice is a member of Finance, the access decision passes, and no shared wrap with that scope exists.
         const base = await note("base");
         expect(await tamper(base, { scopeId: e.w.scopes.fin, status: "published" })).toBe(204);
         expect(JSON.stringify(toCallToolResult(await get(base, e.w.alice)))).toBe(nxEq);
-        expect(await kindsFor(base)).toEqual(["missing_data_key"]);
+        expect(await kindsFor(base)).toEqual(["item_missing_data_key"]);
+        expect(await stateAlerts(base)).toEqual([]);
       } finally {
         await app.close();
       }

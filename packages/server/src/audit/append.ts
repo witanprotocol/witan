@@ -4,7 +4,7 @@ import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
 import type { KeyringStore } from "../keyring/store.js";
-import { bumpIntegrityAlert } from "../items/store.js";
+import { raiseAlert } from "../alerts/raise.js";
 import { newActionId, type ActionId } from "./action-id.js";
 import { sealDetail } from "./detail.js";
 import { AuditOrderViolation, AuditUnavailable } from "./errors.js";
@@ -53,7 +53,7 @@ export interface AuditDeps {
    */
   headPool: Pick<Pool, "query">;
   /** Where the content-free integrity alert is written: a pool, outside the appending transaction. */
-  alerts: Parameters<typeof bumpIntegrityAlert>[0];
+  alerts: Pick<Pool, "query">;
   clock: Clock;
   log?: (message: string) => void;
   /** Test entry only; `undefined` in the release entry point. */
@@ -166,12 +166,10 @@ export function createAudit(d: AuditDeps): Audit & AuditControl {
   async function failClosed(reason: string, seq: number): Promise<never> {
     stuck = { reason, seq };
     d.gate?.failClosed(reason, seq);
-    try {
-      const first = await bumpIntegrityAlert(d.alerts, "audit_chain", `${reason}@${seq}`, d.clock.now());
-      if (first) log(`audit log integrity alert: ${reason} at seq ${seq}; appends are refused until the log is restored (see docs/audit-log.md)`);
-    } catch {
-      // The alert is best effort; the refusal below is not.
-    }
+    // The alert is raised off the path and never awaited (REQ-CRYPT-130 item 8); the refusal below does not depend on it.
+    raiseAlert({ pool: d.alerts, clock: d.clock }, { kind: "audit_chain", subject: { type: "audit_seq", seq } }, () =>
+      log(`audit log integrity alert: ${reason} at seq ${seq}; appends are refused until the log is restored (see docs/audit-log.md)`),
+    );
     throw new AuditUnavailable(reason);
   }
 

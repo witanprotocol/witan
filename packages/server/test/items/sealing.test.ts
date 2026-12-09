@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Permit } from "../../src/authz/permit.js";
@@ -37,8 +38,8 @@ describe("sealing item versions", () => {
     seedVersion(env(), { orgId: w.orgId, scopeId: scope, scopeKind: "private", status: "private", writer, body });
   const seedPublished = (body: Partial<ItemBody> = {}) =>
     seedVersion(env(), { orgId: w.orgId, scopeId: w.scopes.fin, scopeKind: "group", status: "published", writer: w.carol, versionNumber: 1, body });
-  const alerts = async () => (await k.db.pool.query<{ kind: string; key_id: string; occurrences: number }>("select kind, key_id, occurrences from integrity_alerts order by id")).rows;
-  const failedUnwraps = async () => (await k.ring.allKeyLog()).filter((e) => e.event === "unwrap_failed" && e.trigger === "read");
+  const alerts = async () => (await settleAllAlerts(), await k.db.pool.query<{ kind: string; key_id: string; occurrences: number }>("select kind, operator_ref as key_id, occurrences from integrity_alerts order by id")).rows;
+  const failedUnwraps = async () => (await settleAllAlerts(), await k.ring.allKeyLog()).filter((e) => e.event === "unwrap_failed" && e.trigger === "read");
   const open = (ps: Permit[]) => openVersions(ps, openContext(env()));
 
   it("seals a private version under the writer's person key and opens it again", async () => {
@@ -107,7 +108,8 @@ describe("sealing item versions", () => {
       expect(r.failed).toEqual([id]);
       const all = await alerts();
       expect(all.length).toBe(before + 1);
-      expect(all.at(-1)).toMatchObject({ kind: reason, occurrences: 1 });
+      // The kinds of the closed list (`alerts/raise.ts`): `item_` and the failure, or `status_scope` for a status no wrap fits.
+      expect(all.at(-1)).toMatchObject({ kind: reason === "bad_state" ? "status_scope" : `item_${reason}`, occurrences: 1 });
     };
 
     it("a row that no longer matches the row the access decision used", async () => {
@@ -208,7 +210,7 @@ describe("sealing item versions", () => {
       expect(r.opened.size).toBe(0);
       expect(r.failed).toEqual([v.id]);
       expect((await alerts()).length).toBe(alertsBefore + 1);
-      expect((await alerts()).at(-1)).toEqual({ kind: "missing_data_key", key_id: v.dekId, occurrences: 1 });
+      expect((await alerts()).at(-1)).toEqual({ kind: "item_missing_data_key", key_id: v.dekId, occurrences: 1 });
       const failed = await failedUnwraps();
       expect(failed.length).toBe(failedBefore + 1);
       expect(failed.at(-1)).toMatchObject({ keyId: v.dekId, reason: "missing_data_key", trigger: "read" });
@@ -216,7 +218,7 @@ describe("sealing item versions", () => {
       for (const secret of [w.alice, w.bob, "agent-x", "Quarterly"]) expect(text).not.toContain(secret);
     });
 
-    it("aggregates repeats in the same hour into the alert's count and one key log entry, and starts again the next hour", async () => {
+    it("aggregates repeats into the alert's count, with one key log entry while the alert row lasts (REQ-CRYPT-130 items 1 and 8)", async () => {
       const v = await seedPrivate();
       await appRing.deleteDataKey(v.dekId);
       const failedBefore = (await failedUnwraps()).length;
@@ -228,7 +230,9 @@ describe("sealing item versions", () => {
       k.clock.advanceMinutes(61);
       await k.keys.tick();
       await open([permitFor(v.ref, w.alice)]);
-      expect((await failedUnwraps()).length).toBe(failedBefore + 2);
+      // The next period writes its first occurrence into the same row: the count goes on, and the key log gets no second entry.
+      expect((await failedUnwraps()).length).toBe(failedBefore + 1);
+      expect((await alerts()).find((a) => a.key_id === v.dekId)?.occurrences).toBe(4);
     });
   });
 

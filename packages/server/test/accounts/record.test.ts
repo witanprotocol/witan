@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -78,7 +79,7 @@ describe("the sealed person record", () => {
     const o = await store.openRecord(h);
     return o.kind === "ok" ? o.record.passkeys.map((p) => p.ref).sort() : o.kind;
   };
-  const alerts = async () => Number((await k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where key_id = 'person-record'")).rows[0]?.n);
+  const alerts = async () => Number((await settleAllAlerts(), await k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'person_record'")).rows[0]?.n);
   const rowOf = async (h: string) => (await k.db.pool.query("select * from account_records where person_handle = $1", [h])).rows[0];
   /** Captures everything written to stdout and stderr and the console while `fn` runs. */
   async function captured(fn: () => Promise<void>): Promise<string> {
@@ -235,10 +236,12 @@ describe("the sealed person record", () => {
       }
     });
     expect(errors).toContain("unreadable");
-    for (const text of [errors, log, JSON.stringify((await k.db.pool.query("select * from integrity_alerts")).rows), JSON.stringify(await k.ring.allKeyLog())]) {
-      expect(text).not.toContain(CANARY);
-      expect(text).not.toContain(h);
-    }
+    const alertRows = (await settleAllAlerts(), await k.db.pool.query<{ subject_type: string; subject: string | null }>("select * from integrity_alerts")).rows;
+    for (const text of [errors, log, JSON.stringify(alertRows), JSON.stringify(await k.ring.allKeyLog())]) expect(text).not.toContain(CANARY);
+    // The alert names the account whose record failed as its subject (REQ-CRYPT-130 items 1 and 2, Cass I1); the key lifecycle log, which is not purged at
+    // erasure, never holds the handle; nor do the errors or the log.
+    for (const text of [errors, log, JSON.stringify(await k.ring.allKeyLog())]) expect(text).not.toContain(h);
+    expect(alertRows.filter((r) => r.subject === h).map((r) => r.subject_type)).toEqual(["person"]);
     expect((await alerts()) - before).toBe(1);
   });
 

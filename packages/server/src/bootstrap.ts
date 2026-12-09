@@ -4,6 +4,7 @@ import { sweepOrphanEntries } from "./directory/entry-sweep.js";
 import { configureBlocklist } from "./accounts/blocklist.js";
 import { sweepChallenges } from "./accounts/webauthn.js";
 import { sweepForms } from "./admin/forms.js";
+import { closeAlerts, expireAlerts } from "./alerts/raise.js";
 import { failureClass } from "./authz/context.js";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
@@ -303,6 +304,8 @@ export async function createServer(
     void sweepChallenges(pool, clock).catch((e: unknown) => extra.log?.(`challenge sweep failed: ${failureClass(e)}`));
     // Admin forms older than a day and the forms of revoked page sessions (REQ-SEC-049, plan Task 2).
     void sweepForms(pool, clock.now()).catch((e: unknown) => extra.log?.(`admin form sweep failed: ${failureClass(e)}`));
+    // Integrity alerts whose last occurrence is more than 90 days old (REQ-CRYPT-130 item 4), with their seen marks.
+    void expireAlerts(pool).catch((e: unknown) => extra.log?.(`alert expiry failed: ${failureClass(e)}`));
     // Lookup entries that map to no account (a creation that stopped half way) leave after their grace, so the name can be used again (REQ-CRYPT-111 item 2).
     void sweepOrphanEntries({ pool, ring, keys, writesPaused: async () => (await writesPausedUntil(pool, clock)) !== null, ...(extra.log ? { log: extra.log } : {}) });
   }, SWEEP_INTERVAL_MS);
@@ -323,6 +326,9 @@ export async function createServer(
     await projection?.idle();
     await verifier.idle();
     await keys.close();
+    // What the alert queues counted in this period is written before their pools close (REQ-CRYPT-130 item 8).
+    await closeAlerts(pool).catch(() => undefined);
+    await closeAlerts(alertPool).catch(() => undefined);
     await headPool.end().catch(() => undefined);
     await alertPool.end().catch(() => undefined);
     await ring.close();

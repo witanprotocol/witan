@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { search, SearchUnavailable } from "../../src/search/query.js";
 import { startSearchEnv, type SearchEnv } from "../helpers/search.js";
@@ -19,6 +20,7 @@ describe("projection rebuild", () => {
     await o.query("delete from search.state");
     await o.query("delete from search.entries");
     await o.query("delete from item_versions");
+    await settleAllAlerts();
     await o.query("delete from integrity_alerts");
     await e.kr.query("delete from key_log where event in ('rebuild_start', 'rebuild_end', 'unwrap_failed')");
   });
@@ -33,7 +35,7 @@ describe("projection rebuild", () => {
     "select key_id, reason, trigger, count, detail from key_log where event = $1 order by id",
     [event],
   )).rows;
-  const alertCount = async (kind: string) => Number((await e.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = $1", [kind])).rows[0]?.n);
+  const alertCount = async (kind: string) => Number((await settleAllAlerts(), await e.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = $1", [kind])).rows[0]?.n);
 
   it("indexes every live version, becomes ready, writes no read log entry, and logs start and end with counts and no version IDs", async () => {
     const ids = await seed();
@@ -86,7 +88,7 @@ describe("projection rebuild", () => {
     const failed = await keyLog("unwrap_failed");
     expect(failed).toHaveLength(1);
     expect(failed[0]).toMatchObject({ reason: "auth_failed", trigger: "read" });
-    expect(await alertCount("auth_failed")).toBe(1);
+    expect(await alertCount("item_auth_failed")).toBe(1);
     expect(JSON.stringify(failed)).not.toContain(e.w.alice);
   });
 
@@ -98,7 +100,7 @@ describe("projection rebuild", () => {
       const r = await e.projection.rebuild();
       expect(r).toMatchObject({ ready: false, indexed: 0, reported: 3, expected: 3, reason: "no_data_keys" });
       expect(await isReady()).toBe(false);
-      expect(await alertCount("missing_data_key")).toBe(3);
+      expect(await alertCount("item_missing_data_key")).toBe(3);
       expect(await keyLog("unwrap_failed")).toHaveLength(3);
     } finally {
       await e.kr.query("insert into item_data_keys overriding system value select * from dk_backup");

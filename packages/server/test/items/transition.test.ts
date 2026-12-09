@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import pg from "pg";
@@ -48,7 +49,7 @@ describe("version transitions are safe against wrap loss", () => {
   const ageAll = (v: Seeded) => kr.query("update item_data_keys set created_at = now() - interval '1 hour' where dek_id = $1", [v.dekId]);
   const sweep = (step?: (n: "sweep_after_read") => Promise<void> | void) =>
     sweepStaleWraps(ring, resolveStatesFrom({ query: (sql, params) => k.db.app.query(sql, params) }), step ? { step } : {});
-  const alerts = async () => Number((await k.db.pool.query<{ n: string }>("select count(*) as n from integrity_alerts")).rows[0]?.n);
+  const alerts = async () => Number((await settleAllAlerts(), await k.db.pool.query<{ n: string }>("select count(*) as n from integrity_alerts")).rows[0]?.n);
 
   /** Every reader of the committed state: the row as the owner sees it opens through the real open path. */
   async function readable(v: Seeded): Promise<string> {

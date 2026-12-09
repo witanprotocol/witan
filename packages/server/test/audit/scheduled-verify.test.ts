@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createScheduledVerifier, type ScheduledVerifier } from "../../src/audit/scheduled-verify.js";
 import { allRows, sampleEntry, startAuditForTest, type AuditHarness } from "../helpers/audit.js";
@@ -31,6 +32,7 @@ describe("the server's own verification (REQ-AUD-043)", () => {
   beforeEach(async () => {
     await k.db.pool.query("truncate audit_records");
     await k.db.pool.query("insert into audit_records select * from audit_copy");
+    await settleAllAlerts();
     await k.db.pool.query("delete from integrity_alerts where kind = 'audit_chain'");
     logs = [];
     v = make();
@@ -50,7 +52,7 @@ describe("the server's own verification (REQ-AUD-043)", () => {
     await k.db.pool.query("update audit_records set actor = 'secret-actor-name' where seq = 3");
     const r = await v.run();
     expect(r).toMatchObject({ result: "broken", first_failure: { seq: 3, reason: "mac_mismatch" } });
-    expect((await h.alerts()).map((a) => a.key_id)).toEqual(["mac_mismatch@3"]);
+    expect((await h.alerts()).map((a) => a.seq)).toEqual(["3"]);
     expect(logs.join("\n")).toMatch(/mac_mismatch/);
     expect(logs.join("\n")).not.toMatch(/secret-actor-name|canary-subject/);
     await v.run();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Pdp } from "../../src/authz/pdp.js";
 import { INVALID_INPUT, UNAVAILABLE, type ToolOutcome } from "../../src/tools/result.js";
@@ -208,7 +209,7 @@ describe("brain_search (REQ-TOOL-201, 202, 007, 009; REQ-RET-001 to 013)", () =>
       await e.k.db.pool.query("update item_versions set body = set_byte(body, 20, get_byte(body, 20) # 255) where id = $1", [bad]);
       const r = page(await search({ query: "policy" }));
       expect(r.results.map((x) => x.id)).toEqual([good]);
-      expect((await e.k.db.pool.query("select 1 from integrity_alerts")).rowCount).toBeGreaterThan(0);
+      expect((await settleAllAlerts(), await e.k.db.pool.query("select 1 from integrity_alerts")).rowCount).toBeGreaterThan(0);
     });
   });
 

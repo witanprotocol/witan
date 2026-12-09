@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PersonHandle } from "../../src/directory/types.js";
@@ -385,7 +386,7 @@ describe("the approval page", () => {
 
     it("a writer whose record is gone shows as unknown, the version is still listed, and one alert is raised", async () => {
       const id = await a.proposal();
-      const alerts = async () => Number((await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where key_id = 'person-record'")).rows[0]?.n);
+      const alerts = async () => Number((await settleAllAlerts(), await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'person_record'")).rows[0]?.n);
       const saved = (await pool().query("select * from account_records where person_handle = $1", [a.e.w.alice])).rows[0];
       await pool().query("delete from account_records where person_handle = $1", [a.e.w.alice]);
       try {
@@ -403,7 +404,7 @@ describe("the approval page", () => {
 
     it("an outage of the record store shows the writer as unknown and raises no integrity alert", async () => {
       const id = await a.proposal();
-      const before = Number((await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where key_id = 'person-record'")).rows[0]?.n);
+      const before = Number((await settleAllAlerts(), await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'person_record'")).rows[0]?.n);
       const real = a.store.openRecord.bind(a.store);
       const open = vi.spyOn(a.store, "openRecord").mockImplementation(async (h, o) => (String(h) === a.e.w.alice ? { kind: "unavailable" } : real(h, o)));
       try {
@@ -413,7 +414,7 @@ describe("the approval page", () => {
       } finally {
         open.mockRestore();
       }
-      const after = Number((await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where key_id = 'person-record'")).rows[0]?.n);
+      const after = Number((await settleAllAlerts(), await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'person_record'")).rows[0]?.n);
       expect(after).toBe(before);
     });
 

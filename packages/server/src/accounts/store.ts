@@ -73,7 +73,7 @@ export interface AccountRecordDeps {
   ring: KeyringStore;
   clock: Clock;
   /** Records an integrity failure content-free (`makeIntegrityReporter`). Never throws. */
-  report: (reason: IntegrityReason, keyId: string) => Promise<void>;
+  report: (reason: IntegrityReason, keyId: string, about?: { person: PersonHandle }) => Promise<void>;
   /** The operator log: one content-free line (a fixed phrase and a failure class) when an open fails for a reason that is not the record. */
   log?: (message: string) => void;
   /** Test hook, called at named points. Absent in the release entry point. */
@@ -113,8 +113,9 @@ export class AccountRecordStore {
     for (const [h, at] of this.reported) if (at < hour) this.reported.delete(h);
     if (this.reported.get(handle) === hour) return;
     this.reported.set(handle, hour);
-    // The key ID is constant: neither the alert row nor the key log may carry the person handle (they are not purged at erasure).
-    await this.d.report(reason, "person-record");
+    // The alert names the account as its subject (REQ-CRYPT-130 items 1 and 2: the account whose record failed, never a reader); the key log keeps the
+    // constant key ID and never the handle (it is not purged at erasure).
+    await this.d.report(reason, "person-record", { person: handle });
   }
 
   /** The key of the row's version and the floor, in one keyring statement (F3). Throws `Away` for an outage. */

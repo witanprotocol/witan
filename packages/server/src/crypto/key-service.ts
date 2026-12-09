@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { createHmac, createSecretKey, randomBytes, timingSafeEqual, type KeyObject } from "node:crypto";
 import pg from "pg";
+import { writeAlertNow } from "../alerts/raise.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import { runtimeConfig } from "../db/roles.js";
@@ -489,14 +490,9 @@ async function tableHoldsRow(db: Q, table: string): Promise<boolean> {
   return ((await db.query(`select 1 from ${table} limit 1`)).rowCount ?? 0) > 0;
 }
 
-/** The content-free integrity alert of a lost keyring, counted per hour like every integrity alert (kind `keyring`, key `org_key_lost`). */
+/** The content-free integrity alert of a lost keyring (kind `keyring`, no subject), written at start-up on the owner connection (REQ-CRYPT-130). */
 async function alertKeyringLost(db: pg.Client, at: Date): Promise<void> {
-  const hour = new Date(Math.floor(at.getTime() / 3_600_000) * 3_600_000);
-  await db.query(
-    `insert into integrity_alerts (kind, key_id, hour) values ('keyring', 'org_key_lost', $1)
-     on conflict (kind, key_id, hour) do update set occurrences = integrity_alerts.occurrences + 1`,
-    [hour],
-  );
+  await writeAlertNow(db, { kind: "keyring", subject: { type: "none" } }, at);
 }
 
 /**

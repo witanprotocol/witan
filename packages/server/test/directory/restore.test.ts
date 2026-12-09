@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // `witan restore` and the sealed directory (BP-33 Task 13): REQ-CRYPT-062, REQ-CRYPT-128 item 7.1, REQ-CRYPT-111 item 4, TC-CRYPT-036 (restore of floors and entries).
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { hash } from "@node-rs/argon2";
 import { afterEach, describe, expect, it } from "vitest";
 import { keyForm } from "../../src/accounts/name.js";
@@ -86,7 +87,7 @@ describe("witan restore and the sealed directory", () => {
     expect(await entries(x)).toEqual(entriesBefore);
     expect((await x.owner.query("select count(*)::int as n from audit_records where action = 'deployment.restore'")).rows[0].n).toBe(1);
     // No integrity alert for the records of the earlier format.
-    expect(Number((await x.owner.query("select count(*)::int as n from integrity_alerts where key_id = 'person-record'")).rows[0].n)).toBe(0);
+    expect(Number((await settleAllAlerts(), await x.owner.query("select count(*)::int as n from integrity_alerts where kind = 'person_record'")).rows[0].n)).toBe(0);
   });
 
   it("the restore record is appended before the keyring's directory changes: a stop before it leaves floors and entries as they were (Sol S4)", async () => {
@@ -155,7 +156,7 @@ describe("witan restore and the sealed directory", () => {
     expect((await floors(x)).get(cat)).toBe(before.get(cat));
     expect((await entries(x)).get(keys.builtinNameMac(keyForm("cat")).toString("hex"))).toBe(cat);
     expect((await floors(x)).get(x.handles.get("ana") as string)).toBe((await generations(x)).get(x.handles.get("ana") as string));
-    expect(Number((await x.owner.query("select count(*)::int as n from integrity_alerts where key_id = 'person-record'")).rows[0].n)).toBeGreaterThan(0);
+    expect(Number((await settleAllAlerts(), await x.owner.query("select count(*)::int as n from integrity_alerts where kind = 'person_record'")).rows[0].n)).toBeGreaterThan(0);
   });
 
   it("two restored records with one name: the entry the keyring held keeps its account, the other is named and loses its entry, one alert", async () => {
@@ -172,6 +173,6 @@ describe("witan restore and the sealed directory", () => {
     const e = await entries(x);
     expect(e.get(keys.builtinNameMac(keyForm("ana")).toString("hex"))).toBe(ana);
     expect([...e.values()].filter((h) => h === ben)).toHaveLength(0);
-    expect(Number((await x.owner.query("select count(*)::int as n from integrity_alerts where key_id = 'person-record'")).rows[0].n)).toBeGreaterThan(0);
+    expect(Number((await settleAllAlerts(), await x.owner.query("select count(*)::int as n from integrity_alerts where kind = 'person_record'")).rows[0].n)).toBeGreaterThan(0);
   });
 });

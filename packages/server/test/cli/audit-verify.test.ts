@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -89,6 +90,7 @@ describe("witan audit verify and head (REQ-AUD-040 to 045, TC-CRYPT-013)", () =>
     await k.db.pool.query("insert into audit_records select * from audit_copy");
     await ringSql(k, "delete from audit_chain_floor");
     await h.owner.lowerAuditFloor(floorCopy);
+    await settleAllAlerts();
     await k.db.pool.query("delete from integrity_alerts where kind = 'audit_chain'");
   });
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // Task 7 structure and the "no decrypt before a permit" behaviour at the tool layer (REQ-AUTHZ-043, REQ-TOOL-008, REQ-CRYPT-126).
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -52,7 +53,7 @@ describe("no data key is fetched, and nothing is decrypted, for a version the ca
   });
 
   const tamper = (id: string) => e.k.db.pool.query("update item_versions set body = set_byte(body, 20, get_byte(body, 20) # 255) where id = $1", [id]);
-  const alerts = async () => (await e.k.db.pool.query("select 1 from integrity_alerts")).rowCount;
+  const alerts = async () => (await settleAllAlerts(), await e.k.db.pool.query("select 1 from integrity_alerts")).rowCount;
 
   it("brain_get on a hidden, tampered version is NOT_FOUND, fetches no key and raises no alert: it was never opened", async () => {
     const hidden = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "Finance", content: "secret" });

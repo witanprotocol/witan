@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAlerts } from "../../src/alerts/raise.js";
 import type { Pool } from "pg";
 import { createAudit, type Audit, type AuditControl } from "../../src/audit/append.js";
 import type { AuditHooks } from "../../src/audit/hooks.js";
@@ -22,8 +23,8 @@ export interface AuditHarness {
   /** The keyring as the owner (setup, restore and tests that damage it). */
   owner: KeyringOwner;
   logs: string[];
-  /** The `audit_chain` integrity alert rows, as the owner reads them. */
-  alerts(): Promise<Array<{ key_id: string; occurrences: number }>>;
+  /** The `audit_chain` integrity alert rows, as the owner reads them, after the alert queues have written (REQ-CRYPT-130 item 8): `seq` is the subject. */
+  alerts(): Promise<Array<{ seq: string; occurrences: number }>>;
   stop(): Promise<void>;
 }
 
@@ -83,7 +84,9 @@ export async function startAuditForTest(k: Keyed, extra: { hooks?: AuditHooks } 
     owner,
     logs,
     async alerts() {
-      const r = await k.db.pool.query<{ key_id: string; occurrences: number }>("select key_id, occurrences from integrity_alerts where kind = 'audit_chain' order by key_id");
+      await settleAlerts(k.db.app);
+      await settleAlerts(k.db.pool);
+      const r = await k.db.pool.query<{ seq: string; occurrences: number }>("select subject as seq, occurrences from integrity_alerts where kind = 'audit_chain' order by subject::bigint");
       return r.rows;
     },
     async stop() {

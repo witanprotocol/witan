@@ -241,7 +241,7 @@ describe("the cutover, the storage rewrite and the marker", () => {
     expect(res.kind).toBe("serve");
     expect(await upgrades(l)).toBe(1);
     expect(await count(l, "select count(*)::int as n from account_records")).toBe(before);
-    expect(await count(l, "select count(*)::int as n from integrity_alerts where key_id = 'directory-plaintext'")).toBe(1);
+    expect(await count(l, "select count(*)::int as n from integrity_alerts where kind = 'directory_plaintext'")).toBe(1);
     const ring = await createKeyringOwner(l.cfg);
     expect(await ring.findLookupEntry(keys.builtinNameMac("intruder"))).toBeNull();
     await ring.close();

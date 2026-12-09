@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 // Sign-in through the lookup entry and the sealed record (BP-33 Task 6): REQ-CRYPT-111 items 2, 3 and 5, REQ-SEC-062 item 5, REQ-SEC-016, REQ-PRIN-025.
 // TC-AUTH-030 (e), TC-AUTH-049 (a), (b), TC-CRYPT-034 (c), TC-CRYPT-033 (f), (h).
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -16,7 +17,7 @@ const shape = (r: { statusCode: number; body: string }): string => `${r.statusCo
 describe("sign-in by lookup entry and sealed record", () => {
   let w: FactorWorld;
   let kr: pg.Client;
-  const alerts = async (): Promise<number> => Number((await w.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where key_id = 'person-record'")).rows[0]?.n);
+  const alerts = async (): Promise<number> => Number((await settleAllAlerts(), await w.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'person_record'")).rows[0]?.n);
   const pw = async (handle: string): Promise<number> => Number((await w.guardRow(handle))?.["pw_failures"] ?? 0);
   const guardFor = async (name: string): Promise<Record<string, unknown> | undefined> => w.guardRow(w.k.keys.guardMac(keyForm(name)));
   const sourceFailures = async (): Promise<number> => Number((await w.k.db.pool.query<{ n: string }>("select coalesce(sum(failures), 0) as n from source_guard")).rows[0]?.n);

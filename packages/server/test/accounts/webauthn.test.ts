@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -357,6 +358,7 @@ describe("passkeys", () => {
         expect([res.statusCode, res.json()]).toEqual([401, { error: "failed" }]);
       }
       expect(await windowAt(h)).toEqual(before);
+      await settleAllAlerts();
       const alerts = await w.k.db.pool.query("select * from integrity_alerts where kind = 'passkey_counter'");
       expect(alerts.rowCount).toBeGreaterThanOrEqual(1);
       expect(JSON.stringify(alerts.rows)).not.toContain(h);
@@ -469,8 +471,8 @@ describe("passkeys", () => {
     });
   });
 
-  describe("the counter regression alert is part of the verification (fix round 1, item 9, Rex I4)", () => {
-    it("if the alert cannot be written the attempt is not kept: nothing is counted and the request errors instead of a quiet generic failure", async () => {
+  describe("the counter regression alert is raised off the request path (REQ-CRYPT-130 item 8, reversing fix round 1 item 9)", () => {
+    it("if the alert cannot be written the answer is still the wrong-assertion one: the failure is counted and the counter does not move", async () => {
       const { h, auth, b } = await signedIn("alertfail");
       expect((await verify(b, "stepup", auth.assert((await options(b, "stepup")).challenge, { counter: 5 }))).statusCode).toBe(200);
       w.clock.advance(11 * 60);
@@ -479,9 +481,10 @@ describe("passkeys", () => {
       try {
         const o = await options(b, "stepup");
         const res = await verify(b, "stepup", auth.assert(o.challenge, { counter: 3 }));
-        expect(res.statusCode).toBeGreaterThanOrEqual(500);
+        expect([res.statusCode, res.json()]).toEqual([401, { error: "failed" }]);
+        await settleAllAlerts();
         const owner = await w.k.db.pool.query("select assertion_failures from page_sessions where person_id = (select id from persons where person_handle = $1) order by created_at desc limit 1", [h]);
-        expect(Number(owner.rows[0]?.assertion_failures)).toBe(0); // the failure was not counted: the attempt rolled back
+        expect(Number(owner.rows[0]?.assertion_failures)).toBe(1); // the failure is counted as any wrong assertion is
         const st = await w.k.db.pool.query("select sign_count from passkey_state where person_handle = $1", [h]);
         expect(Number(st.rows[0]?.sign_count)).toBe(5);
       } finally {

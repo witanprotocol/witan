@@ -6,7 +6,7 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { OwnerAuditKeys } from "../crypto/key-service.js";
 import { APP_ROLE, INDEXER_ROLE, KEYRING_INDEXER_ROLE } from "../db/roles.js";
-import { bumpIntegrityAlert } from "../items/store.js";
+import { writeAlertNow } from "../alerts/raise.js";
 import type { KeyringOwner } from "../keyring/store.js";
 import { newActionId } from "./action-id.js";
 import type { AuditActor } from "./actor.js";
@@ -94,7 +94,7 @@ export async function restoreAuditStep(d: RestoreAuditDeps): Promise<RestoreAudi
 
   const verify = await verifyChain({ keys: verifyKeysFromOwner(keys), ring: d.owner, pool: d.pool }, { floorTagOnly: true });
   if (verify.result === "broken") {
-    await bumpIntegrityAlert(d.pool, "audit_chain", `${verify.first_failure.reason}@${verify.first_failure.seq}`, d.clock.now()).catch(() => false);
+    await writeAlertNow(d.pool, { kind: "audit_chain", subject: { type: "audit_seq", seq: verify.first_failure.seq } }, d.clock.now()).catch(() => false);
   }
   await d.hooks?.afterVerify?.();
 

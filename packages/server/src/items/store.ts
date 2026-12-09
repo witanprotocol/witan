@@ -182,21 +182,6 @@ export async function scanSealedRows(db: Db, afterId: string, limit: number): Pr
   return rows.map(toSealed);
 }
 
-/**
- * Counts one integrity failure in its hour (REQ-CRYPT-044: aggregated per key ID and hour). Content-free: a kind code and a key ID, no reader.
- * Returns true for the first failure of that kind and key in the hour.
- */
-export async function bumpIntegrityAlert(db: Db, kind: string, keyId: string, at: Date): Promise<boolean> {
-  const hour = new Date(Math.floor(at.getTime() / 3_600_000) * 3_600_000);
-  const { rows } = await db.query<{ inserted: boolean }>(
-    `insert into integrity_alerts (kind, key_id, hour) values ($1, $2, $3)
-     on conflict (kind, key_id, hour) do update set occurrences = integrity_alerts.occurrences + 1
-     returning (xmax = 0) as inserted`,
-    [kind, keyId, hour],
-  );
-  return rows[0]?.inserted === true;
-}
-
 /** The agent facts a version records at write time (REQ-PROV-002, 013, REQ-ITEM-020): its assurance level and display name, as the registry holds them now. */
 export async function agentSnapshot(db: Db, clientId: string): Promise<{ level: string; name: string } | null> {
   const { rows } = await db.query<{ level: string; name: string }>(

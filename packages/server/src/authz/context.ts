@@ -4,6 +4,7 @@
 // who is calling (token `sub` and `client_id`, never `clientInfo`), whether this server can decide for them right now, and the readable scope set
 // (user AND agent). It then holds one REPEATABLE READ transaction that the tool's own queries run in, with the row-level security settings applied.
 import pg, { type Pool, type PoolClient } from "pg";
+import { raiseAlert } from "../alerts/raise.js";
 import type { Clock } from "../clock.js";
 import { KeyServiceUnavailable, type KeyService } from "../crypto/key-service.js";
 import { getOrgId } from "../directory/org.js";
@@ -183,7 +184,7 @@ export async function establishContext(deps: ContextDeps, token: TokenContext, n
   };
   try {
     await client.query("begin isolation level repeatable read");
-    const basePdp = createPdp({ db: client, directory, orgId });
+    const basePdp = createPdp({ db: client, directory, orgId, onBadState: (id) => raiseAlert({ pool: deps.pool, clock: deps.clock }, { kind: "status_scope", subject: { type: "item", operatorRef: id } }) });
     const pdp = deps.wrapPdp ? deps.wrapPdp(basePdp) : basePdp;
     if (!(await pdp.health())) throw new ContextUnavailable("decision_point");
     const ctx: PepContext = {

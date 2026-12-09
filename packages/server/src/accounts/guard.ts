@@ -23,13 +23,13 @@ import { rollbackAndRelease } from "../db/release.js";
 import type { PersonHandle } from "../directory/types.js";
 import { createHmac, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { raiseAlert } from "../alerts/raise.js";
 import type { Clock } from "../clock.js";
 import { lp } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { actions, AuditUnavailable, factorRefFromStore, newFactorRef, withAuditedTx, withAuditRetries, type Audit, type AuditEntry, type AppendedHead } from "../audit/index.js";
 import type { Sessions } from "../auth/sessions.js";
 import { failureClass } from "../authz/context.js";
-import { bumpIntegrityAlert } from "../items/store.js";
 import { freshnessHeldUntil, passwordHeldNow } from "./hold.js";
 import { epochHolds } from "./issue.js";
 import { notify } from "./notices.js";
@@ -757,15 +757,16 @@ export class Guard {
         await c.query(`update ${o.table} set assertion_failures = $2, assertion_wait_until = $3 where id = $1`, [a.owner.id, n, new Date(now.getTime() + wait * 1000)]);
         await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [a.source, srcFailures + 1, srcExpired, now]);
       }
-      // The alert of a regression is content-free and is written on this transaction: it commits with the bookkeeping of the failure, or neither does, so it
-      // cannot be lost on its own (a failed write ends the request in an error and the attempt is not kept; fix round 1, item 9, Rex I4).
-      if (alert) await bumpIntegrityAlert(c, "passkey_counter", "", now);
       await c.query("commit");
       committed = true;
       return outcome;
     } finally {
       await rollbackAndRelease(c, committed);
       await a.accounts.settleFloors(c);
+      // The alert of a regression is raised after the transaction, off the request path (REQ-CRYPT-130 item 8; this reverses fix round 1 item 9): its
+      // write cannot change the answer, which stays the wrong-assertion one, and a crash before the write can lose it (item 9). It names no account: the
+      // account is also the person of the request that found the failure (item 2).
+      if (alert) raiseAlert({ pool: this.d.pool, clock: this.d.clock }, { kind: "passkey_counter", subject: { type: "person", handle: null } });
     }
   }
 }

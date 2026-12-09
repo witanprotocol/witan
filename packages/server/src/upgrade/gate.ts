@@ -61,7 +61,7 @@ export async function checkBeforeMigrations(d: PreCheckDeps): Promise<void> {
       const keys = await d.unlock();
       try {
         if (!keys.serving()) return;
-        await precheckUpgrade({ owner, ring, keys, report: makeIntegrityReporter({ pool: owner, ring, clock: d.clock }) }, plan);
+        await precheckUpgrade({ owner, ring, keys, report: makeIntegrityReporter({ pool: owner, ring, clock: d.clock, wait: true }) }, plan);
       } finally {
         await keys.close();
       }
@@ -105,7 +105,7 @@ export async function directoryGate(d: GateDeps): Promise<GateResult> {
     if (!(await lock.query<{ ok: boolean }>("select pg_try_advisory_lock($1) as ok", [UPGRADE_LOCK])).rows[0]?.ok) {
       throw new UpgradeRefusal("upgrade_running", "witan: cannot start. Another start is upgrading the account directory right now. Wait for it to finish, then start again.");
     }
-    const report = makeIntegrityReporter({ pool: owner, ring, clock: d.clock });
+    const report = makeIntegrityReporter({ pool: owner, ring, clock: d.clock, wait: true });
     if (await markerPresent(ring)) {
       // REQ-CRYPT-129 item 9: with the marker the sealed directory is authoritative; a plaintext column found again (restored, or put back with storage
       // access) is ignored, one content-free alert is raised and the server serves.

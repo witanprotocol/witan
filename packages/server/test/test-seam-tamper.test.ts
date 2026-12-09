@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../src/alerts/raise.js";
 import Fastify, { type FastifyInstance } from "fastify";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -183,7 +184,7 @@ describe("test seam: tamper", () => {
     });
 
     it("the states (f) and (g) reach the server's integrity check: a permit for the row as it stands does not open it, and the reason is bad_state; the base action's is missing_data_key", async () => {
-      const kinds = async (v: Seeded) => (await k.db.pool.query<{ kind: string }>("select kind from integrity_alerts where key_id = $1 order by kind", [v.dekId])).rows.map((r) => r.kind);
+      const kinds = async (v: Seeded) => (await settleAllAlerts(), await k.db.pool.query<{ kind: string }>("select kind from integrity_alerts where operator_ref = $1 order by kind", [v.dekId])).rows.map((r) => r.kind);
       const pa = await priv();
       const pf = await pending();
       const base = await priv();
@@ -193,9 +194,9 @@ describe("test seam: tamper", () => {
       expect(await opens(pa)).toBe(false);
       expect(await opens(pf)).toBe(false);
       expect(await opens(base)).toBe(false);
-      expect(await kinds(pa)).toEqual(["bad_state"]);
-      expect(await kinds(pf)).toEqual(["bad_state"]);
-      expect(await kinds(base)).toEqual(["missing_data_key"]);
+      expect(await kinds(pa)).toEqual(["status_scope"]);
+      expect(await kinds(pf)).toEqual(["status_scope"]);
+      expect(await kinds(base)).toEqual(["item_missing_data_key"]);
     });
 
     it("a refused tamper puts the checks back too: a typo leaves them in place and unchanged", async () => {
