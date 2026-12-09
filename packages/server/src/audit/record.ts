@@ -3,7 +3,7 @@
 import { lp } from "../crypto/encoding.js";
 
 export type ActorKind = "person" | "local_operator" | "provider_staff" | "system";
-export type RefType = "person" | "version" | "scope" | "agent" | "signing_key" | "factor";
+export type RefType = "person" | "version" | "scope" | "group" | "agent" | "signing_key" | "factor";
 
 export interface AuditRef {
   type: RefType;

@@ -13,6 +13,12 @@ import type { ActorKind, AuditRef, RefType } from "./record.js";
 /** The closed reason list of `signing_key.rotate` and `signing_key.revoke` (REQ-AUD-070). A plain attribute; the server refuses any other value. */
 export const REASONS = ["key_exposed", "host_compromised", "staff_change", "precaution", "other"] as const;
 
+/** The closed reason list of `factor.reset` (REQ-AUD-070, REQ-SEC-076 item 3, REQ-SEC-079 item 3). */
+export const FACTOR_RESET_REASONS = ["factors_lost", "factors_compromised", "other"] as const;
+
+/** The actions a grant can carry (REQ-AUTHZ-011); `agent.grant` writes them sorted and joined with `+`. */
+export const GRANT_ACTION_NAMES = ["delete", "propose", "read", "reject", "supersede", "write_private"] as const;
+
 /** The reasons verification reports (REQ-AUD-040, REQ-AUD-045), in the schema's `first_failure.reason`. */
 export const VERIFY_REASONS = [
   "missing_start",
@@ -58,6 +64,8 @@ export interface ActionDef {
   detailRequired?: boolean;
   /** Present as data so the table is complete; refused by `validateEntry` while false (Kai N3, call 17, OI-32). */
   enabledInThisBuild: boolean;
+  /** A rule between fields the columns above cannot state (an attribute value only for one actor kind, for example). Returns the refusal reason, or null. */
+  rule?: (e: AuditEntry) => string | null;
 }
 
 const all = (values?: readonly string[], check?: (v: string) => boolean): AttrDef => ({ requiredFor: "all", ...(values ? { values } : {}), ...(check ? { check } : {}) });
@@ -73,6 +81,11 @@ export function isRfc3339(v: string): boolean {
   const t = new Date(Date.UTC(y!, mo! - 1, d!));
   return t.getUTCFullYear() === y && t.getUTCMonth() === mo! - 1 && t.getUTCDate() === d;
 }
+/** `agent.grant` `actions`: one or more grant actions, each once, sorted, joined with `+`. */
+const isGrantActions = (v: string): boolean => {
+  const parts = v.split("+");
+  return parts.every((p) => (GRANT_ACTION_NAMES as readonly string[]).includes(p)) && parts.join("+") === [...new Set(parts)].sort().join("+");
+};
 const isWindow = (v: string): boolean => /^[1-9][0-9]{3,4}$/.test(v) && Number(v) >= 3600 && Number(v) <= 86400;
 
 const page: SessionKind[] = ["page"];
@@ -84,7 +97,17 @@ const rd = (type: RefType, role: string, card: Card = "1"): RefDef => ({ type, r
 export const ACTIONS: Readonly<Record<string, ActionDef>> = {
   "audit.start": { actors: ["system"], sessions: [], refs: [], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
   // The first admin, by first-run setup, in the transaction that creates the account (REQ-PRIN-017, REQ-AUD-025, OI-35). Slice 3 widens the actor.
-  "account.create": { actors: ["local_operator"], sessions: [], refs: [subject], attrs: { role: all(["admin"]) }, counts: {}, detail: [], enabledInThisBuild: true },
+  // The first admin, by first-run setup, or any other built-in account by an admin on the admin page (REQ-PRIN-029): `admin` for the one, `member` for the other.
+  "account.create": {
+    actors: ["local_operator", "person"],
+    sessions: page,
+    refs: [subject],
+    attrs: { role: all(["admin", "member"]) },
+    counts: {},
+    detail: [],
+    enabledInThisBuild: true,
+    rule: (e) => ((e.actor.kind === "local_operator") === (e.attrs?.["role"] === "admin") ? null : "attr_value:role"),
+  },
   // The one-time upgrade that seals the built-in directory (REQ-CRYPT-129 item 7): written by the server itself at start, by the cutover, never for a
   // refused upgrade. `step` is a closed list; a later upgrade adds a value, not an action.
   "deployment.upgrade": {
@@ -183,7 +206,7 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
   },
   // The holder changes their own password (REQ-SEC-081), or sets the new password that removing the last factor needs (REQ-SEC-076 item 3).
   // It names no password, hash or length (REQ-AUD-011).
-  "account.password_change": { actors: ["person"], sessions: page, refs: [subject], attrs: { cause: all(["holder", "last_factor_removed"]) }, counts: {}, detail: [], enabledInThisBuild: true },
+  "account.password_change": { actors: ["person"], sessions: page, refs: [subject], attrs: { cause: all(["holder", "last_factor_removed", "setup"]) }, counts: {}, detail: [], enabledInThisBuild: true },
   "account.password_disable": { actors: ["system"], sessions: [], refs: [subject], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
   "account.password_reenable": {
     actors: ["person", "local_operator", "provider_staff"],
@@ -200,7 +223,9 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
     actors: ["person", "provider_staff", "local_operator"],
     sessions: page,
     refs: [subject],
-    attrs: {},
+    // Required for an admin and the local operator, never written for provider staff (REQ-AUD-070).
+    attrs: { reason: { requiredFor: ["person", "local_operator"], values: FACTOR_RESET_REASONS } },
+    rule: (e) => (e.actor.kind === "provider_staff" && e.attrs?.["reason"] !== undefined ? "attr_key:reason" : null),
     counts: { factors_removed: { required: false }, recovery_codes_removed: { required: false } },
     detail: ["request_ref"],
     enabledInThisBuild: true,
@@ -221,7 +246,7 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
     actors: ["person", "local_operator"],
     sessions: page,
     refs: [rd("signing_key", "retired"), rd("signing_key", "new", "?")],
-    attrs: { reason: { requiredFor: ["local_operator"], values: REASONS } },
+    attrs: { reason: { requiredFor: ["person", "local_operator"], values: REASONS } },
     counts: {},
     detail: [],
     enabledInThisBuild: true,
@@ -269,6 +294,77 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
   // A source steward rejects a declassification (REQ-SEC-037, REQ-WRT-040): it never names the target scope (REQ-AUD-071, REQ-AUD-051).
   "version.declassify_reject": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "returned"), rd("scope", "source")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
   "version.withhold": { actors: ["system"], sessions: [], refs: [rd("version", "withheld", "+")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+
+  // Slice 3, the admin page (REQ-AUD-070 and 071 as revised for BP-39). None names an account, group, scope or org by name (REQ-AUD-011).
+  "account.setup_code": {
+    actors: ["person", "system"],
+    sessions: page,
+    refs: [subject],
+    attrs: { change: all(["issued", "replaced", "cancelled", "voided"]) },
+    counts: {},
+    detail: [],
+    enabledInThisBuild: true,
+    // The server itself only voids a code after failed attempts; an admin never voids one.
+    rule: (e) => ((e.actor.kind === "system") === (e.attrs?.["change"] === "voided") ? null : "attr_value:change"),
+  },
+  "account.disable": { actors: ["person"], sessions: page, refs: [subject], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "account.enable": { actors: ["person"], sessions: page, refs: [subject], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "account.role": { actors: ["person"], sessions: page, refs: [subject], attrs: { change: all(["granted", "removed"]) }, counts: {}, detail: [], enabledInThisBuild: true },
+  "account.sessions_revoke": { actors: ["person"], sessions: page, refs: [subject], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "steward.add": { actors: ["person"], sessions: page, refs: [subject, rd("scope", "")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "steward.remove": { actors: ["person"], sessions: page, refs: [subject, rd("scope", "")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "group.create": { actors: ["person"], sessions: page, refs: [rd("group", "subject")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "group.change": { actors: ["person"], sessions: page, refs: [rd("group", "subject")], attrs: { change: all(["renamed"]) }, counts: {}, detail: [], enabledInThisBuild: true },
+  "group.delete": { actors: ["person"], sessions: page, refs: [rd("group", "subject")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "group.member_add": { actors: ["person"], sessions: page, refs: [rd("group", "subject"), rd("person", "member", "+")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "group.member_remove": { actors: ["person"], sessions: page, refs: [rd("group", "subject"), rd("person", "member", "+")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "scope.create": { actors: ["person"], sessions: page, refs: [rd("scope", "subject")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "scope.change": { actors: ["person"], sessions: page, refs: [rd("scope", "subject")], attrs: { change: all(["renamed", "description"]) }, counts: {}, detail: [], enabledInThisBuild: true },
+  "scope.map": { actors: ["person"], sessions: page, refs: [rd("scope", "subject"), rd("group", "mapped")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "scope.unmap": { actors: ["person"], sessions: page, refs: [rd("scope", "subject"), rd("group", "mapped")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  "agent.status": {
+    actors: ["person", "system"],
+    sessions: page,
+    refs: [rd("agent", "subject")],
+    attrs: {
+      change: all(["approve", "block", "unblock", "reset"]),
+      status: all(["approved", "blocked", "new"]),
+      cause: { requiredFor: ["system"], values: ["metadata_changed"] },
+    },
+    counts: { grants_removed: { required: false } },
+    detail: [],
+    enabledInThisBuild: true,
+    // The server only resets (REQ-PRIN-022), with its cause and count; an admin approves, blocks or unblocks, with neither.
+    rule: (e) => {
+      const system = e.actor.kind === "system";
+      if (system !== (e.attrs?.["change"] === "reset")) return "attr_value:change";
+      if (!system && e.attrs?.["cause"] !== undefined) return "attr_key:cause";
+      if (!system && e.counts?.["grants_removed"] !== undefined) return "count_key:grants_removed";
+      const expected: Record<string, string> = { approve: "approved", block: "blocked", unblock: "" };
+      const change = e.attrs?.["change"] ?? "";
+      if (expected[change] && e.attrs?.["status"] !== expected[change]) return "attr_value:status";
+      // An unblock returns the entry to its status before the block (REQ-AUTHZ-044 item 5); a reset keeps a block and otherwise makes it new.
+      if ((change === "unblock" || change === "reset") && e.attrs?.["status"] === (change === "unblock" ? "blocked" : "approved")) return "attr_value:status";
+      return null;
+    },
+  },
+  "agent.grant": {
+    actors: ["person"],
+    sessions: page,
+    refs: [rd("agent", "subject"), rd("scope", "selector", "?")],
+    attrs: {
+      effect: all(["allow", "deny"]),
+      change: all(["added", "removed"]),
+      selector: all(["private", "groups", "org", "scope"]),
+      actions: all(undefined, isGrantActions),
+    },
+    counts: {},
+    detail: [],
+    enabledInThisBuild: true,
+    // The scope reference is there exactly for the selector `scope`.
+    rule: (e) => (((e.refs ?? []).some((r) => r.type === "scope") === (e.attrs?.["selector"] === "scope")) ? null : "ref_role:scope:selector"),
+  },
+  "setting.org_name": { actors: ["person"], sessions: page, refs: [], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
 };
 
 /** What a caller hands to `append`: the action's whole entry, before any split over records. The actor is an `AuditActor` of `actor.ts`. */
@@ -378,4 +474,7 @@ export function validateEntry(e: AuditEntry): void {
     if (typeof v !== "string" || v.length < 1 || v.length > MAX_DETAIL_VALUE) throw new AuditInputRefused(`detail_value:${k}`);
   }
   if (def.detailRequired) for (const k of def.detail) if (!(k in detail)) throw new AuditInputRefused(`detail_missing:${k}`);
+
+  const broken = def.rule?.(e);
+  if (broken) throw new AuditInputRefused(broken);
 }

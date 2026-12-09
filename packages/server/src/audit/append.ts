@@ -29,7 +29,7 @@ function failureClass(e: unknown): string {
 
 /** Room left below the largest safe integer for the records one append may add: a tail closer than this is refused (it cannot be a log this server wrote). */
 const MAX_ENTRIES_BOUND = 1_000_000;
-/** The number of references at which one action's references go over several records (a constant of this build, never an error). */
+/** The number of references at which one action's references go over several records (a constant of this build, never an error; at least 500, REQ-AUD-010). */
 export const MAX_REFS_PER_RECORD = 500;
 
 /** The head of the chain after an append: what `afterCommit` raises the floor to. */
