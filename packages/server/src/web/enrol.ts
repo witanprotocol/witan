@@ -21,6 +21,7 @@ import type { AccountRecordStore } from "../accounts/store.js";
 import { otpauthUri, toBase32 } from "../accounts/totp.js";
 import { isBinding, SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
 import type { Config } from "../config.js";
+import { FIXED } from "./admin/copy.js";
 import { html, markerNote, showText, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, signOutForm } from "./layout.js";
 import { humanRoute } from "./pages.js";
@@ -169,7 +170,9 @@ ${!recovery && !binding && bound ? html`<h2>Password</h2>
     if (!session) return toSignin(req, reply);
     const q = req.query as Record<string, unknown>;
     const returnTo = q["return_to"] !== undefined ? safeReturnTo(q["return_to"], cfg.publicBaseUrl) : undefined;
-    return factorsPage(reply, session, { prompt: q["prompt"] === "1", done: doneLine(q), ...(returnTo ? { returnTo } : {}) });
+    // A binding or recovery session that tried an admin address is sent here with a fixed key and told why (REQ-SEC-082 item 3; Uma I1).
+    const adminNote = q["notice"] === "admin" ? html`<p class="notice" role="note">${FIXED.afterSignin}</p>\n` : "";
+    return factorsPage(reply, session, { prompt: q["prompt"] === "1", done: html`${adminNote}${doneLine(q)}`, ...(returnTo ? { returnTo } : {}) });
   });
 
   // ---- TOTP ------------------------------------------------------------------------------------------------------------------------------------

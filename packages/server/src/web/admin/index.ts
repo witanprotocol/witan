@@ -15,6 +15,10 @@ export interface AdminDeps {
   services: AdminServices;
   /** The public setup page's service (REQ-PRIN-029 item 4), when the build has it. */
   setup?: SetupPageService;
+  /** True only in the test build. */
+  testBuild?: boolean;
+  /** The services are a test fake: allowed only with `testBuild` (plan Task 1). */
+  fakeResolver?: boolean;
 }
 
 export function registerAdmin(_app: FastifyInstance, _deps: AdminDeps): void {
