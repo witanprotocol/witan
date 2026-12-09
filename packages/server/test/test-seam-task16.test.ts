@@ -110,6 +110,10 @@ describe("GET /__test/limits", () => {
     await app.close();
   });
 
+  it("declares the setup code's void count when the entry point hands it in (slice 3: TC-AUTH-052, TC-CRYPT-036 e)", () => {
+    expect(limitsOf({ throttle, productionThrottle: production, setupVoidFailures: 10 }).setupVoidFailures).toBe(10);
+  });
+
   it("declares a first-binding hold of its own when the test build shortens it, and the recovery hold stays 24 hours", () => {
     const l = limitsOf({ throttle, productionThrottle: production, firstBindingHoldSeconds: 3600 });
     expect(l.firstBindingHoldSeconds).toBe(3600);

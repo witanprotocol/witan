@@ -4,11 +4,11 @@
 // short reference and its member count; a group whose name fails to open is listed as unknown with its short reference. A create or rename takes
 // `NAMES_LOCK` and compares key forms in memory (`names.ts`). A group mapped to any scope is not deleted (`group_in_use`); an account whose record does not
 // open is not added (`not_readable`). Every change runs through `runAdminAction` and is recorded as its `group.*` action (REQ-AUD-071).
-import { randomUUID } from "node:crypto";
 import { listAccounts } from "../directory/list.js";
 import type { PersonHandle } from "../directory/types.js";
 import { adminActions, pageActor, type ActionId, type AuditEntry } from "../audit/index.js";
 import { sealGroupName } from "../items/sealing.js";
+import { createGroupRow } from "../items/store.js";
 import { act, stale } from "./act.js";
 import type { AccountServiceDeps } from "./accounts.js";
 import type { AccountRef, AdminActor, AdminResult, FormToken, GroupDetail, GroupId, GroupList, ScopeId } from "./api.js";
@@ -89,8 +89,7 @@ async function boundGroup(tx: AdminTx, id: string, bound: Bound): Promise<void> 
  */
 export async function insertGroup(d: GroupServiceDeps, tx: AdminTx, actor: AdminActor, name: string, actionId?: ActionId): Promise<{ id: GroupId; entry: AuditEntry } | "taken"> {
   if (await groupNameTaken(d.keys, tx.client, { pool: d.pool, clock: d.clock }, name)) return "taken";
-  const id = randomUUID() as GroupId;
-  await tx.client.query("insert into groups (id, sealed_name) values ($1, $2)", [id, sealGroupName(d.keys, id, name)]);
+  const id = (await createGroupRow(tx.client, d.keys, name)) as GroupId;
   return { id, entry: adminActions.groupCreate({ ...(actionId ? { actionId } : {}), actor: who(actor), group: id }) };
 }
 

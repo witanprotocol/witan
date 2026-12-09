@@ -115,6 +115,26 @@ describe("the settings section", () => {
     expect((await settingsView(d, a)).orgName).toBe(name);
   });
 
+  it.each(["admin_after_form_consumed", "admin_before_commit"] as const)(
+    "the seam's %s fault point (test build only, plan Task 23): the action throws, changes nothing, writes no record, and its form still works",
+    async (point) => {
+      const before = (await settingsView(d, a)).orgName;
+      const seq = async () => (await pool().query<{ s: string }>("select max(seq) as s from audit_records")).rows[0]?.s;
+      const lastSeq = await seq();
+      const token = await form("setting.org_name");
+      const faulty: SettingsServiceDeps = {
+        ...d,
+        step: async (name) => {
+          if (name === point) throw new Error(`injected fault: ${point}`);
+        },
+      };
+      await expect(setOrgName(faulty, a, token, { name: uniq("Org ") })).rejects.toThrow("injected fault");
+      expect((await settingsView(d, a)).orgName).toBe(before);
+      expect(await seq()).toBe(lastSeq);
+      expect(await setOrgName(d, a, token, { name: uniq("Org ") })).toMatchObject({ kind: "done" });
+    },
+  );
+
   it("refuses the name of a group scope, and a form from before another rename is stale", async () => {
     const taken = uniq("Sales ");
     expect(await createScope(d, a, (await listScopes(d, a)).forms["scope.create"] as FormToken, { name: taken })).toMatchObject({ kind: "done" });

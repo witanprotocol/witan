@@ -23,6 +23,15 @@ export interface AlertRow {
   operatorRef: string | null;
 }
 
+/**
+ * A named point between an alert's queueing and its write, for the test build's fault seam only (plan Task 23): it shows that no answer waits for the
+ * write (REQ-CRYPT-130 item 8). Only the test entry point sets it; the release build never does.
+ */
+let beforeWrite: (() => Promise<void> | void) | undefined;
+export function setAlertWriteStep(step: (() => Promise<void> | void) | undefined): void {
+  beforeWrite = step;
+}
+
 interface Entry {
   row: AlertRow;
   pending: number;
@@ -83,8 +92,10 @@ export class AlertQueue {
   }
 
   private write(row: AlertRow, count: number, at: Date, onInserted?: () => unknown): void {
-    const p: Promise<unknown> = this.pool
-      .query<{ inserted: boolean }>("select witan_alert_raise($1, $2, $3, $4, $5, $6) as inserted", [row.kind, row.subjectType, row.subject, row.operatorRef, count, at])
+    const query = () =>
+      this.pool.query<{ inserted: boolean }>("select witan_alert_raise($1, $2, $3, $4, $5, $6) as inserted", [row.kind, row.subjectType, row.subject, row.operatorRef, count, at]);
+    const step = beforeWrite;
+    const p: Promise<unknown> = (step ? Promise.resolve().then(step).then(query) : query())
       .then(async (r) => {
         if (r.rows[0]?.inserted === true && onInserted) await onInserted();
       })

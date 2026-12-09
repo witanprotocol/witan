@@ -48,6 +48,7 @@ async function recordThenChange(d: KeyServiceDeps, tx: AdminTx, collector: Floor
   const actionId: ActionId = tx.newActionId();
   collector.afterCommit.push(async () => {
     try {
+      await d.step?.("signing_key_after_audit");
       await p.change(actionId);
     } catch (e) {
       failed.at = e;

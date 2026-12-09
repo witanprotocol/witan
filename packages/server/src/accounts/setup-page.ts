@@ -40,7 +40,7 @@ export interface SetupPageDeps {
   /** Runs work after the response has been answered; the default starts it on the next turn of the event loop and does not wait for it. */
   afterResponse?(work: () => Promise<void>): void;
   /** Test hook: after the code verified and the new password was hashed, before the locked change. Absent in the release entry point. */
-  step?(name: "after_code_verified"): Promise<void> | void;
+  step?(name: "after_code_verified" | "in_locked_change"): Promise<void> | void;
   /** The operator log: a fixed phrase and a failure class. */
   log?(message: string): void;
 }
@@ -132,6 +132,7 @@ export function createSetupPage(d: SetupPageDeps): SetupPageService {
           if ((await d.directory.facts(handle, tx)).status !== "active") throw new SetupLost();
           await completeSetup(record, tx, handle, code, done, d.clock.now());
           await notify(tx, { recipients: await adminHandles(tx), subject: handle, kind: "setup_completed", actorRole: "holder", at: d.clock.now() });
+          await d.step?.("in_locked_change");
         },
         { audit: d.audit, entries: () => [adminActions.passwordSetup({ actor: pageActor({ handle, kind: "full" }), subject: handle })] },
       );

@@ -7,7 +7,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { closeAlerts, raiseAlert, settleAlerts } from "../../src/alerts/raise.js";
-import { ALERT_COUNT_MAX } from "../../src/alerts/queue.js";
+import { ALERT_COUNT_MAX, setAlertWriteStep } from "../../src/alerts/queue.js";
+import { StepFaults } from "../../src/test-seam/faults.js";
 import { ManualClock } from "../helpers/keys.js";
 
 interface Call {
@@ -44,6 +45,25 @@ describe("raiseAlert", () => {
     expect(() => raiseAlert({ pool: failing.pool, clock }, item)).not.toThrow();
     failing.releaseAll();
     await expect(closeAlerts(failing.pool)).resolves.toBeUndefined();
+  });
+
+  it("the seam's alert_before_write hold (test build only) stops the write, never the caller; the write goes on at the release (plan Task 23)", async () => {
+    const slow = fakePool();
+    const steps = new StepFaults();
+    setAlertWriteStep(() => steps.hook("alert_before_write"));
+    try {
+      steps.arm("alert_before_write", "hold");
+      expect(raiseAlert({ pool: slow.pool, clock: new ManualClock() }, item)).toBeUndefined();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(slow.calls).toHaveLength(0);
+      expect(steps.release("alert_before_write")).toBe(true);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(slow.calls).toHaveLength(1);
+      slow.releaseAll();
+      await closeAlerts(slow.pool);
+    } finally {
+      setAlertWriteStep(undefined);
+    }
   });
 
   it("writes the first occurrence at once and 100 occurrences in one period with at most two writes, counting 100", async () => {
@@ -114,7 +134,9 @@ describe("the alert table's writers", () => {
   it("no statement in src/ inserts, updates, deletes or truncates integrity_alerts: every writer goes through the two functions", () => {
     const src = new URL("../../src", import.meta.url).pathname;
     const offenders = files(src).filter((p) => /\b(insert\s+into|update|delete\s+from|truncate)\s+(public\.)?integrity_alerts\b/i.test(readFileSync(p, "utf8")));
-    expect(offenders).toEqual([]);
+    // The one exception: the test seam's alert tamper (test build only, plan Task 23) tries an update and a delete as the serving role to show that the
+    // database refuses them; test-seam-tamper.test.ts asserts the refusal, so it never writes.
+    expect(offenders.map((p) => p.slice(src.length + 1))).toEqual(["test-seam/tamper.ts"]);
     const callers = files(src).filter((p) => readFileSync(p, "utf8").includes("witan_alert_raise("));
     expect(callers.map((p) => p.slice(src.length + 1)).sort()).toEqual(["alerts/queue.ts", "alerts/raise.ts"]);
   });

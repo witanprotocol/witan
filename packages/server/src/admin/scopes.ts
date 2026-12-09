@@ -11,9 +11,9 @@ import { hasPassword } from "../accounts/record.js";
 import { listAccounts, type AccountListing } from "../directory/list.js";
 import { memberOfScope, stewardFacts } from "../directory/stewards.js";
 import type { PersonHandle } from "../directory/types.js";
-import { ID_PREFIXES, mintId } from "../ids.js";
 import { BIDI } from "../accounts/name.js";
 import { openScopeDescription, sealScopeDescription, sealScopeName } from "../items/sealing.js";
+import { createGroupScope } from "../items/store.js";
 import { act, stale } from "./act.js";
 import type { AccountServiceDeps } from "./accounts.js";
 import type { AccountRef, AdminActor, AdminResult, FormToken, GroupId, GroupRef, ScopeCreateInput, ScopeDetail, ScopeId, ScopeList, ScopeSummary, StewardView } from "./api.js";
@@ -138,14 +138,8 @@ export async function createScope(d: ScopeServiceDeps, actor: AdminActor, token:
       entries.push(made.entry);
       group = made.id;
     }
-    const id = mintId(ID_PREFIXES.scope) as ScopeId;
     const description = input.description !== undefined ? cleanDescription(input.description) : null;
-    await tx.client.query("insert into scopes (id, org_id, kind, sealed_name, sealed_description) values ($1, $2, 'group', $3, $4)", [
-      id,
-      d.keys.currentOrgId,
-      sealScopeName(d.keys, id, name.name),
-      description === null ? null : sealScopeDescription(d.keys, id, description),
-    ]);
+    const id = (await createGroupScope(tx.client, d.keys, { orgId: d.keys.currentOrgId, name: name.name, description, groupIds: [] })) as ScopeId;
     entries.push(adminActions.scopeCreate({ actionId, actor: who(actor), scope: id }));
     if (group) {
       await tx.client.query("insert into scope_groups (scope_id, group_id) values ($1, $2)", [id, group]);

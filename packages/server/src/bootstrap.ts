@@ -40,6 +40,7 @@ import { Guard } from "./accounts/guard.js";
 import { AccountRecordStore, type StoreStep } from "./accounts/store.js";
 import { makeIntegrityReporter } from "./items/integrity.js";
 import type { ThrottleConfig } from "./accounts/waits.js";
+import type { AdminStep } from "./admin/commit.js";
 import { buildApp } from "./http/app.js";
 import type { CimdDeps } from "./oauth/cimd.js";
 import type { Embedder } from "./search/embedder.js";
@@ -92,6 +93,9 @@ export async function createServer(
     wrapProvider?: (p: KeyProvider) => KeyProvider;
     /** Test build only: called after each account the one-time directory upgrade seals; it may throw to stop the start. */
     upgradeFault?: (sealedInThisRun: number) => void | Promise<void>;
+    /** Test build only: called at the named points of the admin actions and of the setup page (plan Task 23). */
+    adminStep?: (name: AdminStep) => Promise<void> | void;
+    setupStep?: (name: "after_code_verified" | "in_locked_change") => Promise<void> | void;
     /** Test build only: called at the named points of the account record store (see `StoreStep`). */
     accountStep?: (name: StoreStep) => Promise<void> | void;
     /** Test build only: called after the upgrade's cutover commits and before its storage rewrite. */
@@ -275,6 +279,8 @@ export async function createServer(
     ...(extra.throttle ? { throttle: extra.throttle } : {}),
     ...(extra.firstBindingHoldMs !== undefined ? { firstBindingHoldMs: extra.firstBindingHoldMs } : {}),
     ...(extra.log ? { log: extra.log } : {}),
+    ...(extra.adminStep ? { adminStep: extra.adminStep } : {}),
+    ...(extra.setupStep ? { setupStep: extra.setupStep } : {}),
   });
   // Counters of unknown names and of sources leave with their counting window (REQ-CRYPT-111 item 3).
     // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.

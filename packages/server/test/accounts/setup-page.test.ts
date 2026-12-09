@@ -306,8 +306,8 @@ describe("the setup page service", () => {
     const a = await created();
     let next = "";
     const b = build({
-      step: async () => {
-        next = await reissue(a.handle);
+      step: async (name) => {
+        if (name === "after_code_verified") next = await reissue(a.handle);
       },
     });
     const gen = (await open(a.handle)).generation;
@@ -316,6 +316,20 @@ describe("the setup page service", () => {
     expect(rec.passwordHash).toBeUndefined();
     expect(rec.generation).toBe(gen + 1);
     expect(await post(build(), a.name, next)).toEqual({ kind: "done" });
+  });
+
+  it("a failure inside the locked change (the seam's setup_in_locked_change) keeps nothing: no password, no record, no notice, and the code still works", async () => {
+    const a = await created();
+    const b = build({
+      step: (name) => {
+        if (name === "in_locked_change") throw new Error("injected fault: setup_in_locked_change");
+      },
+    });
+    await expect(post(b, a.name, a.code)).rejects.toThrow("injected fault");
+    expect((await open(a.handle)).passwordHash).toBeUndefined();
+    expect((await actionsOf(a.handle)).filter((x) => x.action === "account.password_change")).toEqual([]);
+    expect(await noticesOf(a.handle, "setup_completed")).toEqual([]);
+    expect(await post(build(), a.name, a.code)).toEqual({ kind: "done" });
   });
 
   it("a lookup entry of one name pointed at another account, posted with that account's code: the one answer, an alert and a count on the typed name", async () => {

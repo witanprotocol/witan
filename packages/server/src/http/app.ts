@@ -27,6 +27,7 @@ import type { ThrottleConfig } from "../accounts/waits.js";
 import { notBuiltServices } from "../admin/api.js";
 import { DraftStore } from "../admin/drafts.js";
 import { buildAdminServices, type AdminServiceDeps } from "../admin/services.js";
+import type { AdminStep as AdminStepName } from "../admin/commit.js";
 import { createSetupPage } from "../accounts/setup-page.js";
 import { registerAdmin } from "../web/admin/index.js";
 import { registerAssets } from "../web/assets.js";
@@ -50,6 +51,9 @@ import { registerNotices } from "../web/notices.js";
 import { defaultHashGate, registerSignin } from "../web/signin.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { registerHealth } from "./health.js";
+
+type AdminStep = (name: AdminStepName) => Promise<void> | void;
+type SetupStep = (name: "after_code_verified" | "in_locked_change") => Promise<void> | void;
 
 export interface AppDeps {
   cfg: Config;
@@ -85,6 +89,9 @@ export interface AppDeps {
   firstBindingHoldMs?: number;
   /** The operational log (REQ-CRYPT-070): one content-free line per request. Absent in most tests. */
   log?: (msg: string) => void;
+  /** Test build only: the named points of the admin actions and of the setup page (plan Task 23). The release entry point sets neither. */
+  adminStep?: AdminStep;
+  setupStep?: SetupStep;
   /** Bounds the password hashing of the sign-in page, the change page and the removal that sets a password (item 7, REQ-SEC-081 item 3). Default: `defaultHashGate()`; tests pass a small one. */
   hashGate?: Gate;
   /** Makes the stored form of a new password for the factor page (Task 12). Default: Argon2id; tests pass a cheap one. */
@@ -169,7 +176,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const hashGate = deps.hashGate ?? defaultHashGate();
       const adminServices =
         deps.keys && deps.ring && deps.accounts && deps.audit && guard
-          ? buildAdminServices({ pool, audit: deps.audit, accounts: deps.accounts, ring: deps.ring, keys: deps.keys, clock, records: deps.accounts, totpDisabled: (h) => guard.totpDisabled(h), drafts, sessions, cfg, directory, ...(deps.signer ? { signer: deps.signer } : {}) })
+          ? buildAdminServices({ pool, audit: deps.audit, accounts: deps.accounts, ring: deps.ring, keys: deps.keys, clock, records: deps.accounts, totpDisabled: (h) => guard.totpDisabled(h), drafts, sessions, cfg, directory, ...(deps.adminStep ? { step: deps.adminStep } : {}), ...(deps.signer ? { signer: deps.signer } : {}) })
           : notBuiltServices();
       const setup =
         deps.keys && deps.accounts && deps.audit && throttle
@@ -184,6 +191,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
               audit: deps.audit,
               clock,
               ...(deps.log ? { log: deps.log } : {}),
+              ...(deps.setupStep ? { step: deps.setupStep } : {}),
             })
           : undefined;
       registerAdmin(scope, { cfg, sessions, clock, services: adminServices, ...(setup ? { setup } : {}) });

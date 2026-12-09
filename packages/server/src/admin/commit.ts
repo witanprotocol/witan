@@ -29,8 +29,16 @@ export interface AdminTx {
   newActionId(): ActionId;
 }
 
+/**
+ * The named points of an admin action, for the test build's fault seam only (plan Task 23): after the form is consumed, after the action's change (and
+ * any record change within it) and before the commit, and after a signing key action's record committed and before its keyring change. The release entry
+ * point sets no step.
+ */
+export type AdminStep = "admin_after_form_consumed" | "admin_before_commit" | "signing_key_after_audit";
+
 export interface AdminTxDeps {
   pool: Pick<Pool, "connect">;
+  step?: (name: AdminStep) => Promise<void> | void;
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
   accounts: Pick<AccountRecordStore, "raiseSealed" | "raiseCatchUps" | "settleFloors">;
 }
@@ -65,6 +73,7 @@ export async function withAdminTransaction<T>(deps: AdminTxDeps, opts: { locks: 
           newActionId: () => deps.audit.newActionId(),
         };
         const out = await body(tx, collector);
+        await deps.step?.("admin_before_commit");
         await client.query("commit");
         done = true;
         await deps.accounts.raiseSealed(collector);
@@ -139,6 +148,7 @@ export async function runAdminAction<T>(
       const form = await consumeForm(db, actor.pageSessionId, token, kind, objectRef);
       if (form === "forbidden") throw new AdminAbort({ kind: "forbidden" });
       if (form === "used") throw new AdminAbort({ kind: "stale", why: "used" });
+      await deps.step?.("admin_after_form_consumed");
       const { bound } = form;
       // REQ-SEC-082 item 1: a plain read under the org lock; a demotion or a disable takes that lock `for update`, so neither commits before this action ends.
       const me = (

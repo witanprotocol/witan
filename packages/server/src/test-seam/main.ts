@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // Entry point of the test image only: node dist/test-seam/main.js
+import { SETUP_VOID_AFTER } from "../accounts/setup-code.js";
+import { setAlertWriteStep } from "../alerts/queue.js";
 import { createServer } from "../bootstrap.js";
 import { loadConfig } from "../config.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
@@ -59,6 +61,7 @@ async function main(): Promise<void> {
   const firstBindingHoldSeconds = Math.max(60, Number(env["WITAN_TEST_FIRST_BINDING_HOLD_SECONDS"] ?? 3600) || 3600);
   const step = (name: StepName): Promise<void> => faults.steps.hook(name);
   const control = new AuditSeamControl();
+  setAlertWriteStep(() => step("alert_before_write"));
   const upgradeFaults = upgradeFaultsFromEnv(env);
   const { cfg, app, sessions, signer, keys, embedder, audit, gate, pool: appPool } = await createServer(env, clock, {
     throttle,
@@ -66,6 +69,8 @@ async function main(): Promise<void> {
     transitionStep: step,
     guardStep: step,
     accountStep: (name) => (name === "after_commit_before_floor" ? step(name) : undefined),
+    adminStep: step,
+    setupStep: (name) => step(name === "after_code_verified" ? "setup_after_code_verified" : "setup_in_locked_change"),
     auditHooks: auditHooks(faults, control),
     ...(cimd ? { cimd } : {}),
     wrapPdp: wrapPdp(faults),
@@ -99,7 +104,7 @@ async function main(): Promise<void> {
   registerTestSeam(app, {
     pool, clock, env: env["WITAN_ENV"], sessions, signer, ring, keys, embedder, faults, keyringPool, sweep,
     entrySweep: () => sweepOrphanEntries({ pool, ring, keys, writesPaused: async () => (await writesPausedUntil(pool, clock)) !== null, log: operationalLog }),
-    limits: { throttle, productionThrottle: production, firstBindingHoldSeconds },
+    limits: { throttle, productionThrottle: production, firstBindingHoldSeconds, setupVoidFailures: SETUP_VOID_AFTER },
     audit: { audit, control, appPool, ring, gate, directory: withErasureBlock(new BuiltinDirectory(appPool, { keys, ring, accounts: new AccountRecordStore({ pool: appPool, keys, ring, clock, report: makeIntegrityReporter({ pool: appPool, ring, clock }) }) }), appPool) },
     ...(hookToken ? { hookToken } : {}),
   });
