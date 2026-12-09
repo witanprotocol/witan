@@ -222,6 +222,9 @@ describe("the scopes section", () => {
     expect(await renameScope(d, a, await form(id, "scope.rename"), id, { name: uniq("Renamed") })).toMatchObject({ kind: "done" });
     expect(await unmapGroup(d, a, before?.unmapForms[g] as FormToken, id, g)).toMatchObject({ kind: "stale" });
     expect(await removeSteward(d, a, before?.stewardRemoveForms[s] as FormToken, id, s)).toMatchObject({ kind: "stale" });
+    // Kai N3: a form whose bound holds no scope generation at all (issued by an earlier build) is stale too: fail closed.
+    expect(await unmapGroup(d, a, await issueForm(w.k.db.app, a.pageSessionId, "scope.unmap", pairRef(id, g), {}), id, g)).toMatchObject({ kind: "stale" });
+    expect(await removeSteward(d, a, await issueForm(w.k.db.app, a.pageSessionId, "steward.remove", pairRef(id, s), {}), id, s)).toMatchObject({ kind: "stale" });
     const after = await scopeDetail(d, a, id);
     expect(after?.groups.map((x) => x.id)).toEqual([g]);
     expect(after?.stewards.map((x) => x.account.handle)).toEqual([s]);
@@ -253,9 +256,8 @@ describe("the scopes section", () => {
     await join(g, notFresh.handle);
     expect((await addSteward(d, notFresh, await form(id, "steward.add", notFresh), id, notFresh.handle)).kind).toBe("stepup");
     expect(await addSteward(d, a, await form(id, "steward.add"), id, notFresh.handle)).toMatchObject({ kind: "done" });
-    const remove = await issueForm(w.k.db.app, notFresh.pageSessionId, "steward.remove", pairRef(id, notFresh.handle), {});
-    expect((await removeSteward(d, notFresh, remove, id, notFresh.handle)).kind).toBe("stepup");
-    const unmap = await issueForm(w.k.db.app, notFresh.pageSessionId, "scope.unmap", pairRef(id, g), {});
-    expect(await unmapGroup(d, notFresh, unmap, id, g)).toEqual({ kind: "done", line: "group_unmapped" });
+    const page = await scopeDetail(d, notFresh, id);
+    expect((await removeSteward(d, notFresh, page?.stewardRemoveForms[notFresh.handle] as FormToken, id, notFresh.handle)).kind).toBe("stepup");
+    expect(await unmapGroup(d, notFresh, page?.unmapForms[g] as FormToken, id, g)).toEqual({ kind: "done", line: "group_unmapped" });
   });
 });

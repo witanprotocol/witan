@@ -133,10 +133,10 @@ async function snapshotOf<T>(d: ScopeServiceDeps, read: (c: PoolClient) => Promi
   }
 }
 
-/** The group scope's row under the action's locks, at the generation the form was bound to. */
+/** The group scope's row under the action's locks, at the generation the form was bound to; a form bound to no generation is stale (Kai N3). */
 async function boundScope(tx: AdminTx, id: string, bound: Bound): Promise<void> {
   const row = await scopeRow(tx.client, id, true);
-  if (!row || row.kind !== "group" || (bound["scopes"] !== undefined && bound["scopes"] !== row.generation)) stale();
+  if (!row || row.kind !== "group" || bound["scopes"] !== row.generation) stale();
 }
 
 /** Creates a group scope (REQ-ADM-022), with an existing group or a new one mapped to it, under one `action_id`; stewards are added afterwards (Uma N4). */
