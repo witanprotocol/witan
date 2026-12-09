@@ -130,6 +130,11 @@ describe("creation rules (REQ-PRIN-027 item 1)", () => {
     expect(MAX_USERNAME_LENGTH).toBe(256);
     expect(refused("a".repeat(MAX_USERNAME_LENGTH + 1))).toBe("too_long");
     expect(refused("a".repeat(MAX_USERNAME_LENGTH))).toBe("ok");
+    // REQ-PRIN-027 item 1: code points of the stored NFC form, not UTF-16 units. U+20000 is one code point and two units; a decomposed é is two code
+    // points typed and one stored.
+    expect(refused(U(0x20000).repeat(MAX_USERNAME_LENGTH))).toBe("ok");
+    expect(refused(U(0x20000).repeat(MAX_USERNAME_LENGTH + 1))).toBe("too_long");
+    expect(refused(("e" + U(0x301)).repeat(MAX_USERNAME_LENGTH))).toBe("ok");
   });
 
   it("an accepted name never has a key form that differs from the key form of its stored form", () => {

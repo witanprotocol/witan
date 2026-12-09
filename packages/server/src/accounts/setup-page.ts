@@ -12,7 +12,7 @@ import type { Directory, PersonHandle } from "../directory/types.js";
 import type { SetupOutcome, SetupPageService, SetupRequest } from "../admin/api.js";
 import { newPasswordAcceptable } from "./blocklist.js";
 import type { Guard } from "./guard.js";
-import { MAX_USERNAME_LENGTH } from "./name.js";
+import { nameTooLong } from "./name.js";
 import { adminHandles, notify } from "./notices.js";
 import type { PersonRecord } from "./record.js";
 import { completeSetup, SETUP_VOID_AFTER, SetupLost, setupCodeMatches, voidSetupCode } from "./setup-code.js";
@@ -74,7 +74,7 @@ export function createSetupPage(d: SetupPageDeps): SetupPageService {
     if (!d.keysServing()) return unavailable;
     // A field sent twice or not as one string: the one answer, nothing read.
     if (req.kind === "malformed") return failed;
-    const oversize = req.name.length > MAX_USERNAME_LENGTH || req.code.length > MAX_CODE_LENGTH || req.password.length > MAX_PASSWORD_LENGTH || req.repeat.length > MAX_PASSWORD_LENGTH;
+    const oversize = nameTooLong(req.name) || req.code.length > MAX_CODE_LENGTH || req.password.length > MAX_PASSWORD_LENGTH || req.repeat.length > MAX_PASSWORD_LENGTH;
     const name = oversize ? "" : req.name;
     const code = oversize ? "" : req.code;
     const password = oversize ? "" : req.password;

@@ -7,8 +7,19 @@
 // deployment. A password never passes through here: its only processing is the hash.
 import { CASE_FOLDING } from "./casefold-table.js";
 
-/** The longest account name, in UTF-16 code units, as the sign-in form already bounds it. */
+/** The longest account name, in code points of its stored NFC form (REQ-PRIN-027 item 1). */
 export const MAX_USERNAME_LENGTH = 256;
+
+/**
+ * Whether a typed name is longer than any account name can be: more than `MAX_USERNAME_LENGTH` code points once in NFC. A canonical decomposition is at
+ * most 4 code points of at most 2 UTF-16 units each, so a longer input is refused before it is normalised.
+ */
+export function nameTooLong(raw: string): boolean {
+  if (raw.length > MAX_USERNAME_LENGTH * 8) return true;
+  let n = 0;
+  for (const _ of raw.normalize("NFC")) if (++n > MAX_USERNAME_LENGTH) return true;
+  return false;
+}
 
 export type NameRefusal = "empty" | "too_long" | "space" | "control" | "bidi" | "unassigned" | "not_identifier" | "compat_variant" | "context";
 
@@ -76,7 +87,7 @@ function refusalOf(cp: number): NameRefusal | null {
  */
 export function checkCreatable(name: string): { ok: true; stored: string } | { ok: false; reason: NameRefusal } {
   if (name === "") return { ok: false, reason: "empty" };
-  if (name.length > MAX_USERNAME_LENGTH) return { ok: false, reason: "too_long" };
+  if (nameTooLong(name)) return { ok: false, reason: "too_long" };
   if (/\p{Surrogate}/u.test(name)) return { ok: false, reason: "not_identifier" };
   const stored = name.normalize("NFC");
   for (const ch of stored) {

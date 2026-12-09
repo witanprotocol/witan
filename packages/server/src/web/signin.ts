@@ -18,7 +18,7 @@ import type { AccountRecordStore } from "../accounts/store.js";
 import type { Config } from "../config.js";
 import type { VerifyResult } from "../accounts/credentials.js";
 import type { AccountLookup, Directory, PersonHandle } from "../directory/types.js";
-import { MAX_USERNAME_LENGTH } from "../accounts/name.js";
+import { nameTooLong } from "../accounts/name.js";
 import { Gate } from "../util/gate.js";
 import { html, type Html } from "./html.js";
 import { forbiddenPage, page, sendHtml, signOutForm } from "./layout.js";
@@ -242,7 +242,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const rawUser = typeof body["username"] === "string" ? body["username"] : "";
     const rawPassword = typeof body["password"] === "string" ? body["password"] : "";
     // Over the cap, the form is treated as an empty one: no name is looked up, and the check that follows (the dummy one) works on nothing long.
-    const oversize = rawUser.length > MAX_USERNAME_LENGTH || rawPassword.length > MAX_PASSWORD_LENGTH;
+    const oversize = nameTooLong(rawUser) || rawPassword.length > MAX_PASSWORD_LENGTH;
     const username = oversize ? "" : rawUser;
     const password = oversize ? "" : rawPassword;
     const failed = () => sendHtml(reply, 401, page("Sign in", form(issueCsrf(reply), returnTo, FAILED, notice)));

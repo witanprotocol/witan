@@ -30,6 +30,12 @@ describe("group and scope names", () => {
     expect(checkGroupName("x".repeat(200))).toEqual({ ok: true, name: "x".repeat(200) });
     expect(checkGroupName("x".repeat(201))).toEqual({ ok: false, key: "name_too_long" });
     expect(checkGroupName("x".repeat(20_000))).toEqual({ ok: false, key: "name_too_long" });
+    // Code points of the cleaned NFC form (decision #295), not UTF-16 units: U+20000 is two units.
+    const wide = String.fromCodePoint(0x20000);
+    expect(checkGroupName(wide.repeat(200))).toEqual({ ok: true, name: wide.repeat(200) });
+    expect(checkScopeName(wide.repeat(200))).toEqual({ ok: true, name: wide.repeat(200) });
+    expect(checkScopeName(wide.repeat(201))).toEqual({ ok: false, key: "name_too_long" });
+    expect(checkGroupName("e\u0301".repeat(200))).toEqual({ ok: true, name: "\u00e9".repeat(200) });
   });
 
   it("two names are the same name when their key forms are equal", () => {
