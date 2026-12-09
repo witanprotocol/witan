@@ -3,11 +3,14 @@
 // The integrity alert store in the database (REQ-CRYPT-130 items 1 to 4, plan Task 5): the serving role only raises through the definer function and never
 // reads the operator reference; the function only raises; only the 90-day expiry removes a row; the checks keep a version alert subject-free; and the
 // migration keeps and maps every earlier row.
+import { readdirSync } from "node:fs";
 import { runner } from "node-pg-migrate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
 
 const ITEM_DIR = new URL("../../migrations", import.meta.url).pathname;
+/** How many migrations to take back to reach the store just before 0064: 0064 and every later one. */
+const FROM_0064 = readdirSync(ITEM_DIR).filter((f) => /^\d{4}_.*\.sql$/.test(f) && Number(f.slice(0, 4)) >= 64).length;
 const raise = (db: TestDb["app"], kind: string, type: string, subject: string | null, ref: string | null, count: number, at: Date | string) =>
   db.query<{ inserted: boolean }>("select witan_alert_raise($1, $2, $3, $4, $5, $6) as inserted", [kind, type, subject, ref, count, at]).then((r) => r.rows[0]?.inserted);
 
@@ -86,7 +89,7 @@ describe("the alert store migration", () => {
   afterAll(async () => db?.stop());
 
   it("keeps and maps one row of each earlier kind, folding the hours of one alert into one row", async () => {
-    await runner({ databaseUrl: db.cfg.databaseUrl, dir: ITEM_DIR, direction: "down", count: 1, migrationsTable: "pgmigrations", log: () => undefined });
+    await runner({ databaseUrl: db.cfg.databaseUrl, dir: ITEM_DIR, direction: "down", count: FROM_0064, migrationsTable: "pgmigrations", log: () => undefined });
     const legacy: Array<[string, string, string, number]> = [
       ["auth_failed", "dek-1", "2026-12-01T10:00:00Z", 3],
       ["auth_failed", "dek-1", "2026-12-01T11:00:00Z", 2],
@@ -99,7 +102,7 @@ describe("the alert store migration", () => {
       ["bad_state", "iv_9", "2026-12-03T10:00:00Z", 1],
     ];
     for (const [kind, key, hour, n] of legacy) await db.pool.query("insert into integrity_alerts (kind, key_id, hour, occurrences) values ($1, $2, $3, $4)", [kind, key, hour, n]);
-    await runner({ databaseUrl: db.cfg.databaseUrl, dir: ITEM_DIR, direction: "up", count: 1, migrationsTable: "pgmigrations", log: () => undefined });
+    await runner({ databaseUrl: db.cfg.databaseUrl, dir: ITEM_DIR, direction: "up", count: FROM_0064, migrationsTable: "pgmigrations", log: () => undefined });
     const rows = (
       await db.pool.query<{ kind: string; subject_type: string; subject: string | null; operator_ref: string | null; first_at: Date; last_at: Date; occurrences: number }>(
         "select kind, subject_type, subject, operator_ref, first_at, last_at, occurrences from integrity_alerts order by kind, subject_type",

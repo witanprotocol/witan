@@ -688,6 +688,10 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
     short: "group name could not be opened",
     text: (s) => `A group name could not be opened${s}. Its members and access are not affected. You can give it a name again.`,
   },
+  scope_name: {
+    short: "scope name could not be opened",
+    text: () => "A scope name could not be opened. The notes of that scope are hidden from everyone until this is fixed. Tell the person who runs the server; restoring from a backup is the way back.",
+  },
   passkey_counter: {
     short: "passkey reported an older use count",
     text: (s, inner) => (s === "" ? "A passkey reported an older use count than before. It may have been copied." : `A passkey of the account ${inner} reported an older use count than before. It may have been copied.`),

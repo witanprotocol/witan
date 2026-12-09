@@ -135,8 +135,9 @@ describe("the alert table's writers", () => {
     const src = new URL("../../src", import.meta.url).pathname;
     const offenders = files(src).filter((p) => /\b(insert\s+into|update|delete\s+from|truncate)\s+(public\.)?integrity_alerts\b/i.test(readFileSync(p, "utf8")));
     // The one exception: the test seam's alert tamper (test build only, plan Task 23) tries an update and a delete as the serving role to show that the
-    // database refuses them; test-seam-tamper.test.ts asserts the refusal, so it never writes.
-    expect(offenders.map((p) => p.slice(src.length + 1))).toEqual(["test-seam/tamper.ts"]);
+    // database refuses them; test-seam-tamper.test.ts asserts the refusal, so it never writes. And the upgrade's checks before any migration of this release:
+    // they run with the owner's rights on the earlier release's alert table, which migration 0064 turns into this one (seal.test.ts, TC-CRYPT-035 (i)).
+    expect(offenders.map((p) => p.slice(src.length + 1)).sort()).toEqual(["test-seam/tamper.ts", "upgrade/gate.ts"]);
     const callers = files(src).filter((p) => readFileSync(p, "utf8").includes("witan_alert_raise("));
     expect(callers.map((p) => p.slice(src.length + 1)).sort()).toEqual(["alerts/queue.ts", "alerts/raise.ts"]);
   });

@@ -171,6 +171,20 @@ describe("brain_get (REQ-TOOL-301, 007, 008, 009; REQ-ITEM-013, 021; REQ-RET-007
       expect(JSON.stringify(alerts.rows)).not.toContain(e.w.bob);
     });
 
+    it("a version whose scope name fails to open is NOT_FOUND and leaves one content-free scope name alert (REQ-CRYPT-002, REQ-AUTHZ-043; TC-CRYPT-007 group runs)", async () => {
+      const id = await org();
+      const own = (await e.k.db.pool.query<{ sealed_name: Buffer }>("select sealed_name from scopes where id = $1", [e.w.scopes.org])).rows[0]?.sealed_name;
+      await e.k.db.pool.query("update scopes set sealed_name = (select sealed_name from scopes where id = $1) where id = $2", [e.w.scopes.fin, e.w.scopes.org]);
+      try {
+        expect(await get(id)).toBe(NOT_FOUND);
+        await settleAlerts(e.k.db.app);
+        const alerts = await e.k.db.pool.query<{ kind: string; subject_type: string; subject: string | null; operator_ref: string | null }>("select kind, subject_type, subject, operator_ref from integrity_alerts");
+        expect(alerts.rows).toEqual([{ kind: "scope_name", subject_type: "none", subject: null, operator_ref: null }]);
+      } finally {
+        await e.k.db.pool.query("update scopes set sealed_name = $2 where id = $1", [e.w.scopes.org, own]);
+      }
+    });
+
     // Cass's ruling on TC-CRYPT-006 (f): the tampered state must reach the server. Over brain_get the access decision comes first, so only the base action
     // (PA to S-fin, published) gets as far as the integrity check; (f) and (g) are an access denial there, and `test-seam-tamper.test.ts` shows their
     // `bad_state` at the sealing layer. Every one of them answers with the NX-EQ bytes.

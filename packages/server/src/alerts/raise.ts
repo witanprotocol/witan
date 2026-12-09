@@ -26,13 +26,14 @@ export type ItemFailure = (typeof ITEM_FAILURES)[number];
 
 /**
  * The closed list of alert kinds (REQ-CRYPT-130 item 1), named as the admin page's text families are: a person record that fails to open (below its
- * floor, missing, under another name, or not authentic), a group name that fails to open, an item version's failure (`item_` and the failure), a status
+ * floor, missing, under another name, or not authentic), a group name that fails to open, a scope name that fails to open (no subject), an item version's failure (`item_` and the failure), a status
  * and scope combination that is not allowed (item 9), a break of the audit chain at a `seq`, a passkey counter that went back, the org key lost from the
  * keyring, and directory columns still in plaintext after the upgrade (REQ-CRYPT-129).
  */
 export const ALERT_KINDS = [
   "person_record",
   "group_name",
+  "scope_name",
   ...ITEM_FAILURES.map((f) => `item_${f}` as const),
   "status_scope",
   "audit_chain",
@@ -40,7 +41,7 @@ export const ALERT_KINDS = [
   "keyring",
   "directory_plaintext",
 ] as const;
-export type AlertKind = "person_record" | "group_name" | `item_${ItemFailure}` | "status_scope" | "audit_chain" | "passkey_counter" | "keyring" | "directory_plaintext";
+export type AlertKind = "person_record" | "group_name" | "scope_name" | `item_${ItemFailure}` | "status_scope" | "audit_chain" | "passkey_counter" | "keyring" | "directory_plaintext";
 
 /**
  * What an alert is about. Only `person` (the account whose record failed, never a reader), `group`, `signing_key` and `audit_seq` are shown on the admin

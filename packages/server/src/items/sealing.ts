@@ -60,9 +60,9 @@ export async function readOrgName(keys: KeyService, db: Db): Promise<string | nu
 /**
  * Opens the names of the given scopes: org and group scopes only (a private scope's name is the fixed `Private`, built by the caller).
  * Callers pass only the scope references REQ-ITEM-013 lets this caller see. A name that fails to open is left out of the map, and the
- * caller treats that as an integrity failure of the version (REQ-AUTHZ-043).
+ * caller treats that as an integrity failure of the version (REQ-AUTHZ-043). `onFail` is told of each name that fails to open, for its alert (REQ-CRYPT-002).
  */
-export async function openScopeNames(keys: KeyService, db: Db, scopeIds: readonly string[]): Promise<Map<string, string | undefined>> {
+export async function openScopeNames(keys: KeyService, db: Db, scopeIds: readonly string[], onFail?: () => void): Promise<Map<string, string | undefined>> {
   const out = new Map<string, string | undefined>();
   if (scopeIds.length === 0) return out;
   const { rows } = await db.query<{ id: string; kind: string; sealed_name: Buffer | null }>(
@@ -79,6 +79,7 @@ export async function openScopeNames(keys: KeyService, db: Db, scopeIds: readonl
       out.set(r.id, open(keys.scopeMetadataKey(v), r.sealed_name, scopeAad(keys.currentOrgId, r.id, v), scopeKeyId(v)).toString("utf8"));
     } catch {
       out.set(r.id, undefined);
+      onFail?.();
     }
   }
   return out;
