@@ -217,6 +217,14 @@ export class AdminDriver {
     return { from, out: await b.submit(from, { action: /steward/, field: "handle" }, { handle }) };
   }
 
+  /** Removes a steward on the scope's page: the removal form of that steward (one form per steward, REQ-ADM-031). */
+  async removeSteward(b: Browser, scopeId: string, handle: string): Promise<{ from: Pg; out: Pg }> {
+    const from = await b.get(ADMIN_PATH.scope(scopeId));
+    const form = from.all({ action: /steward/ }).find((f) => f.action.includes(handle) || f.fields.some(([, v]) => v === handle));
+    if (!form) throw new Error(`the scope page offers no steward removal for ${handle}`);
+    return { from, out: await b.submitForm(from, form) };
+  }
+
   /**
    * The access form of an agent (REQ-ADM-042): a grant cell is a select whose name carries the selector and the action; `cells` sets each by the pair `<selector>:<action>`
    * (selector `private`, `groups`, `org` or a scope ID). Every cell the page shows keeps its value unless named here.

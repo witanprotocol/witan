@@ -163,6 +163,8 @@ export interface Limits {
   firstBindingHoldSeconds?: number;
   recoveryHoldSeconds?: number;
   challengeSeconds: number;
+  /** The failed setup page attempts after which a setup code is voided (REQ-PRIN-029 item 4.3, at most 10). Absent: 10. */
+  setupVoidFailures?: number;
   /** Production values, read from the declared configuration (TC-AUTH-030 (k)). */
   productionLongestWaitSeconds: number;
 }
