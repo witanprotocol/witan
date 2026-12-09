@@ -106,6 +106,15 @@ describe("witan keys (built CLI)", () => {
     const now = await current();
     expect(now).not.toBe(old);
     expect((await keys()).find((x) => x.kid === old)?.state).toBe("retired");
+    // The command writes as the keyring owner: the retired key still takes its time from the database clock, verifies for 20 minutes, then is
+    // destroyed (REQ-SEC-065 item 2, REQ-CRYPT-123 item 2; Cass B1).
+    const retired = (await k.ring.signingKeyRows()).find((x) => x.kid === old);
+    expect(retired?.retiredAt).toBeInstanceOf(Date);
+    expect(retired?.usable).toBe(true);
+    await ringOwner.query("update signing_keys set retired_at = now() - interval '21 minutes' where kid = $1", [old]);
+    expect((await k.ring.signingKeyRows()).find((x) => x.kid === old)?.usable).toBe(false);
+    expect(await k.ring.destroyExpiredSigningKeys(k.clock.now())).toContain(old);
+    expect((await k.ring.signingKeyRows()).find((x) => x.kid === old)).toMatchObject({ state: "destroyed", sealedPrivate: null });
     const rec = await lastRecord();
     expect(rec).toMatchObject({ action: "signing_key.rotate", attrs: { reason: "staff_change" }, actor_kind: "local_operator", actor: "" });
     const log = (await ringOwner.query<{ event: string; detail: Record<string, string> }>("select event, detail from key_log where action_id = $1 order by id", [rec?.action_id])).rows;

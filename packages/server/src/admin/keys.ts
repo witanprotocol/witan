@@ -25,7 +25,7 @@ const signingDeps = (d: KeyServiceDeps): SigningAdminDeps => ({ pool: d.pool, ke
 
 export async function listKeys(d: KeyServiceDeps, actor: AdminActor): Promise<KeyList> {
   // Only the keys of the JWK Set: current, and retired within its 20 minutes with its private part (Cass R2-I2).
-  const rows = (await d.ring.signingKeyRows()).filter((r) => r.state !== "destroyed" && r.usable !== false && r.sealedPrivate !== null);
+  const rows = (await d.ring.signingKeyRows()).filter((r) => r.state !== "destroyed" && r.usable === true && r.sealedPrivate !== null);
   const current = rows.find((r) => r.state === "current");
   const revokeForms: KeyList["revokeForms"] = {};
   for (const r of rows) revokeForms[r.kid as SigningKeyId] = await issueForm(d.pool, actor.pageSessionId, "key.revoke", r.kid, { state: r.state });

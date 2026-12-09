@@ -237,7 +237,7 @@ export class KeyringStore {
   async signingKeyRows(): Promise<SigningKeyRecord[]> {
     const { rows } = await this.pool.query<SigningKeyDbRow>(
       `select kid, alg, public_jwk, sealed_private, org_key_version, state, created_at, retired_at,
-              (state = 'current' or (state = 'retired' and sealed_private is not null and retired_at > now() - make_interval(secs => $1))) as usable
+              coalesce(state = 'current' or (state = 'retired' and sealed_private is not null and retired_at > now() - make_interval(secs => $1)), false) as usable
          from signing_keys order by created_at, kid`,
       [RETIRED_KEY_SECONDS],
     );
@@ -255,7 +255,7 @@ export class KeyringStore {
     await this.signingKeyTx(async (c) => {
       const cur = await c.query<{ kid: string }>("select kid from signing_keys where state = 'current' for update");
       if (cur.rows.length !== 1 || cur.rows[0]?.kid !== expected) throw new Error("the current signing key changed");
-      await c.query("update signing_keys set state = 'retired' where kid = $1", [expected]);
+      await c.query("update signing_keys set state = 'retired', retired_at = now() where kid = $1", [expected]);
       await this.insertCurrent(c, next);
       const detail = { actor: change.actor };
       await writeKeyLog(c, { event: "signing_key_retired", at: change.at, keyId: expected, trigger: "rotate", actionId: change.actionId, detail });
