@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
+import Fastify from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ensureUserId, registrationOptions, relyingParty, sweepChallenges, verifyRegistration } from "../../src/accounts/webauthn.js";
 import { SESSION_COOKIE } from "../../src/auth/sessions.js";
@@ -148,8 +152,40 @@ describe("passkeys", () => {
     return { line: nodes["passkey-status"]?.textContent ?? "", waited, assigned, shown: [button.hidden, nodes["passkey-help"]?.hidden, nodes["passkey-or"]?.hidden] };
   }
 
-  it("the page script as served says the line of its page for every state: the sign-in page, the code page and step-up with and without the code field (slice 2d, Uma B2, U1, U2, U5)", async () => {
-    const js = (await w.browser().req("GET", "/assets/webauthn.js")).body;
+  /**
+   * The page script as the release build serves it (Remy N-R3, Rex 5): the package's own `build` script, run verbatim on a scratch copy of the package (so the
+   * worktree's `dist` is not touched), then the compiled `registerAssets` answering `GET /assets/webauthn.js`.
+   */
+  async function builtScript(): Promise<string> {
+    const pkgDir = fileURLToPath(new URL("../..", import.meta.url));
+    const scratch = join(pkgDir, "node_modules", ".cache", `asset-build-${String(process.pid)}`);
+    const copy = join(scratch, "packages", "server");
+    rmSync(scratch, { recursive: true, force: true });
+    try {
+      mkdirSync(copy, { recursive: true });
+      copyFileSync(join(pkgDir, "..", "..", "tsconfig.base.json"), join(scratch, "tsconfig.base.json"));
+      for (const f of ["package.json", "tsconfig.build.json", "tsconfig.seam.json"]) copyFileSync(join(pkgDir, f), join(copy, f));
+      cpSync(join(pkgDir, "src"), join(copy, "src"), { recursive: true });
+      symlinkSync(join(pkgDir, "node_modules"), join(copy, "node_modules"), "dir");
+      const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as { scripts: { build: string } };
+      const bin = join(pkgDir, "..", "..", "node_modules", ".bin");
+      const env = { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}` };
+      delete env["WITAN_TEST_SEAM"];
+      execFileSync("sh", ["-c", pkg.scripts.build], { cwd: copy, env, stdio: "pipe" });
+      const built = (await import(pathToFileURL(join(copy, "dist", "web", "assets.js")).href)) as { registerAssets: (app: ReturnType<typeof Fastify>) => void };
+      const app = Fastify();
+      built.registerAssets(app);
+      const res = await app.inject({ method: "GET", url: "/assets/webauthn.js" });
+      await app.close();
+      expect(res.statusCode).toBe(200);
+      return res.body;
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+
+  it("the page script as the release build serves it says the line of its page for every state: the sign-in page, the code page and step-up with and without the code field (slice 2d, Uma B2, U1, U2, U5)", { timeout: 180_000 }, async () => {
+    const js = await builtScript();
     // Uma's table (ux.md U2) and the I-R2 lines (U1), verbatim. `refused` is a verify answered 401 with no `next`.
     const TABLE: Record<string, Record<"cancelled" | "start" | "refused" | "unavailable" | "wait", string | null>> = {
       passkey: {
@@ -217,9 +253,6 @@ describe("passkeys", () => {
     }
     expect(js).toContain('setAttribute("aria-disabled", "true")');
     expect(js).not.toMatch(/innerHTML|\.disabled\s*=/);
-    // The release image serves what the build copied from this folder.
-    const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { scripts: { build: string } };
-    expect(pkg.scripts.build).toContain("cp -R src/web/assets dist/web/");
   });
 
   // Every refusal gives the one answer and binds nothing.
