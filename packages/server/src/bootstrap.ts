@@ -94,6 +94,8 @@ export async function createServer(
     accountStep?: (name: StoreStep) => Promise<void> | void;
     /** Test build only: called after the upgrade's cutover commits and before its storage rewrite. */
     upgradeAfterCutover?: () => void | Promise<void>;
+    /** Test build only: runs once the start-time credential entry step has started (slice 2d); it may throw `KeyServiceUnavailable`. */
+    credentialBackfillFault?: () => void;
     wrapHealth?: <H extends { projection?: () => boolean | Promise<boolean> }>(h: H) => H;
     /** The sign-in page's line saying this is a test build. */
     notice?: string;
@@ -147,7 +149,7 @@ export async function createServer(
     ...(extra.wrapProvider ? { provider: extra.wrapProvider(new LocalKeyProvider(cfg.kekFile, (m) => (extra.log ?? (() => undefined))(m))) } : {}),
   });
   // The sealed directory (REQ-CRYPT-129): an earlier release's accounts and group names are sealed here, before the first request is served.
-  await directoryGate({ cfg, clock, log: extra.log ?? (() => undefined), keys, ...(extra.upgradeFault ? { afterAccount: extra.upgradeFault } : {}), ...(extra.upgradeAfterCutover ? { afterCutover: extra.upgradeAfterCutover } : {}) });
+  await directoryGate({ cfg, clock, log: extra.log ?? (() => undefined), keys, ...(extra.upgradeFault ? { afterAccount: extra.upgradeFault } : {}), ...(extra.upgradeAfterCutover ? { afterCutover: extra.upgradeAfterCutover } : {}), ...(extra.credentialBackfillFault ? { credentialBackfillFault: extra.credentialBackfillFault } : {}) });
   const pool = createPool(runtime);
   const sessions = createSessions(pool, clock);
   // The signing key is created or loaded as soon as the keys are unlocked: now, or at pickup once setup has run (Task 1 pickup).

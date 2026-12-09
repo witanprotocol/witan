@@ -74,6 +74,7 @@ async function main(): Promise<void> {
     wrapProvider: wrapProvider(faults),
     ...(upgradeFaults.afterAccount ? { upgradeFault: upgradeFaults.afterAccount } : {}),
     ...(upgradeFaults.afterCutover ? { upgradeAfterCutover: upgradeFaults.afterCutover } : {}),
+    ...(upgradeFaults.credentialBackfill ? { credentialBackfillFault: upgradeFaults.credentialBackfill } : {}),
     wrapHealth: wrapHealth(faults),
     log: operationalLog,
     notice: "Test build: this server has test-only routes and is not for production use.",

@@ -7,6 +7,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { PDP_TIMEOUT_MS } from "../authz/pep.js";
 import type { Pdp } from "../authz/pdp.js";
+import { KeyServiceUnavailable } from "../crypto/key-service.js";
 import type { KeyProvider } from "../crypto/provider.js";
 import type { Directory, DirectoryFacts, PersonHandle } from "../directory/types.js";
 import type { Embedder } from "../search/embedder.js";
@@ -282,6 +283,7 @@ export function registerFaults(app: FastifyInstance, d: { pool: Pool; faults: Fa
 export interface UpgradeFaults {
   afterAccount?: (sealedInThisRun: number) => void;
   afterCutover?: () => void;
+  credentialBackfill?: () => void;
 }
 export function upgradeFaultsFromEnv(env: NodeJS.ProcessEnv): UpgradeFaults {
   const v = env["WITAN_TEST_FAULT"];
@@ -293,5 +295,13 @@ export function upgradeFaultsFromEnv(env: NodeJS.ProcessEnv): UpgradeFaults {
     return { afterAccount: (n) => void (n === k && crash()) };
   }
   if (v === "upgrade_after_cutover") return { afterCutover: () => crash() };
+  // Slice 2d: the start-time credential entry step finds the key service down, so the start refuses before anything listens.
+  if (v === "credential_backfill_unavailable") {
+    return {
+      credentialBackfill: () => {
+        throw new KeyServiceUnavailable();
+      },
+    };
+  }
   throw new Error("WITAN_TEST_FAULT names no start-up fault point");
 }
