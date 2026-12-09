@@ -32,6 +32,8 @@ const ALG = "ES256";
 export const SIGNER_RELOAD_MS = 10_000;
 /** An unknown `kid` makes the instance re-read at once, but not more than once a second, so random `kid` values cannot load the keyring. */
 const UNKNOWN_KID_MS = 1_000;
+/** Time for the timer's own re-read to finish after the interval ends, so a good read is never refused for its own lateness. */
+export const READ_GRACE_MS = 1_000;
 const sealedKeyIdOf = (orgKeyVersion: number): string => `signing-kw_${orgKeyVersion}`;
 const aadFor = (orgId: string, kid: string, orgKeyVersion: number): Buffer =>
   aad("signing_key", { org_id: orgId, kid, alg: ALG, org_key_version: orgKeyVersion });
@@ -45,6 +47,14 @@ export interface SignerDeps {
   legacyDestroyedCount?: () => Promise<number>;
   /** The re-read interval; 0 turns the timer off (tests call `refresh`). Default `SIGNER_RELOAD_MS`. */
   reloadMs?: number;
+  /**
+   * How old the last good read may be before the keys it gave stop signing, verifying and being published (REQ-SEC-067 item 3: a revocation on another
+   * instance takes effect here within this bound even while the keyring cannot be read). Default one re-read interval plus `READ_GRACE_MS`; no bound
+   * when the timer is off and none is given.
+   */
+  maxAgeMs?: number;
+  /** A monotonic clock in milliseconds for that bound, never the server clock a test may move. Default `performance.now`. */
+  monotonic?: () => number;
 }
 
 /** A new ES256 key, its private part sealed under the signing-key wrapping key (REQ-CRYPT-031): for the first start, a rotation and a revocation. */
@@ -154,10 +164,10 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
     const verify = new Map<string, CryptoKey>();
     const published: JWK[] = [];
     let signKey: CryptoKey | undefined;
-    // Before this slice a row carried no `usable`: a current or retired row with a private part counts as usable then.
     for (const r of list.filter((x) => x.state !== "destroyed" && !dropped.has(x.kid))) {
-      // A live row with no private part is refused (and logged once); a retired key past its 20 minutes is simply no longer used.
-      if (r.sealedPrivate && !(r.usable ?? true)) continue;
+      // A live row with no private part is refused (and logged once); a retired key past its 20 minutes, or with no time, is simply no longer used:
+      // only a row the read computed as usable counts (Cass B1).
+      if (r.sealedPrivate && r.usable !== true) continue;
       const o = await open1(r, r === current, trigger);
       if (!o) continue;
       verify.set(r.kid, o.verify);
@@ -168,15 +178,24 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
     return { current: current.kid, signKey, verify, published };
   };
 
+  const reloadMs = d.reloadMs ?? SIGNER_RELOAD_MS;
+  const maxAgeMs = d.maxAgeMs ?? (reloadMs > 0 ? reloadMs + READ_GRACE_MS : Number.POSITIVE_INFINITY);
+  const mono = d.monotonic ?? (() => performance.now());
+  let readAt = mono();
   let state = await build(rows, "startup");
   let reading: Promise<void> | undefined;
   let lastUnknown = 0;
+  /** The keys of a read older than the bound are not used at all until a read succeeds again: fail closed (Rex blocking, Cass M5). */
+  const stale = (): boolean => mono() - readAt > maxAgeMs;
   const refresh = (): Promise<void> => {
     reading ??= (async () => {
       try {
+        const startedAt = mono();
         state = await build(await ring.signingKeyRows(), "periodic");
+        readAt = startedAt;
       } catch (e) {
-        // A failed read keeps the keys it has, less any dropped one; a current key that does not open is logged, never served from a stale read.
+        // A failed read keeps the keys it has, less any dropped one, only until the bound above; a current key that does not open is logged, never
+        // served from a stale read.
         d.log(`signing keys not re-read: ${e instanceof Error ? e.message : "error"}`);
         throw e;
       } finally {
@@ -185,16 +204,16 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
     })();
     return reading;
   };
-  const timer = (d.reloadMs ?? SIGNER_RELOAD_MS) > 0 ? setInterval(() => void refresh().catch(() => undefined), d.reloadMs ?? SIGNER_RELOAD_MS) : undefined;
+  const timer = reloadMs > 0 ? setInterval(() => void refresh().catch(() => undefined), reloadMs) : undefined;
   timer?.unref();
 
-  const usableKey = (kid: string): CryptoKey | undefined => (dropped.has(kid) ? undefined : state.verify.get(kid));
+  const usableKey = (kid: string): CryptoKey | undefined => (dropped.has(kid) || stale() ? undefined : state.verify.get(kid));
   return {
     currentKid: () => {
-      if (dropped.has(state.current)) throw new KeyServiceUnavailable();
+      if (dropped.has(state.current) || stale()) throw new KeyServiceUnavailable();
       return state.current;
     },
-    publicJwks: () => state.published.filter((j) => !dropped.has(j.kid as string)),
+    publicJwks: () => (stale() ? [] : state.published.filter((j) => !dropped.has(j.kid as string))),
     verificationKey: usableKey,
     async lookup(kid) {
       const known = usableKey(kid);
@@ -214,8 +233,8 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
     },
     async sign(header, claims) {
       const s = state;
-      // A dropped current key signs nothing until the re-read finds its replacement (REQ-SEC-067 item 3).
-      if (dropped.has(s.current)) throw new KeyServiceUnavailable();
+      // A dropped current key signs nothing until the re-read finds its replacement (REQ-SEC-067 item 3), nor does a key from a read past the bound.
+      if (dropped.has(s.current) || stale()) throw new KeyServiceUnavailable();
       return new CompactSign(new TextEncoder().encode(JSON.stringify(claims)))
         .setProtectedHeader({ alg: ALG, kid: s.current, typ: "at+jwt", ...header } as { alg: string })
         .sign(s.signKey);

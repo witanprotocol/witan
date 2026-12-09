@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { createHash } from "node:crypto";
-import { decodeProtectedHeader, jwtVerify, importJWK, SignJWT, generateKeyPair, exportJWK } from "jose";
+import { decodeProtectedHeader, jwtVerify, importJWK, SignJWT, generateKeyPair, exportJWK, type CryptoKey } from "jose";
 import pg from "pg";
 import { runner } from "node-pg-migrate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createSigner } from "../../src/oauth/signer.js";
+import { KeyServiceUnavailable } from "../../src/crypto/key-service.js";
+import { createSigner, newSigningKey } from "../../src/oauth/signer.js";
 import { createTokenService, InvalidToken } from "../../src/oauth/tokens.js";
 import { createKeyringOwner } from "../../src/keyring/store.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
@@ -90,6 +91,58 @@ describe("sealed signing key (REQ-CRYPT-031, 123)", () => {
     await expect(createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined })).rejects.toThrow();
     await pool.query("update signing_keys set kid = left(kid, length(kid) - 1)");
     await pool.end();
+  });
+
+  // Cass B1: a row whose `usable` is not true (SQL NULL included) is not trusted; only a usable retired row verifies.
+  it("a retired row with usable null is neither published nor used to verify", async () => {
+    const first = await createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined, reloadMs: 0 });
+    const old = first.currentKid();
+    await k.ring.rotateSigningKey(old, await newSigningKey(k.keys), { actionId: "a-usable-null", actor: "local_operator", at: k.clock.now() });
+    const nulled = new Proxy(k.ring, {
+      get: (t, p, r) =>
+        p === "signingKeyRows"
+          ? async () => (await t.signingKeyRows()).map((x) => (x.state === "retired" ? { ...x, usable: null } : x))
+          : (Reflect.get(t, p, r) as unknown),
+    });
+    const signer = await createSigner({ keys: k.keys, ring: nulled as typeof k.ring, clock: k.clock, log: () => undefined, reloadMs: 0 });
+    expect(signer.verificationKey(old)).toBeUndefined();
+    expect(signer.publicJwks().map((j) => j.kid)).not.toContain(old);
+    const plain = await createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined, reloadMs: 0 });
+    expect(plain.verificationKey(old)).toBeDefined();
+  });
+
+  // Rex blocking, Cass M5 (REQ-SEC-067 item 3): keys read longer than one re-read interval ago are not used while the keyring cannot be read.
+  it("stops signing, verifying and publishing once its last good read is older than one re-read interval, and resumes on the next good read", async () => {
+    let failing = false;
+    const flaky = new Proxy(k.ring, {
+      get: (t, p, r) =>
+        p === "signingKeyRows"
+          ? async () => {
+              if (failing) throw new Error("keyring unreachable");
+              return t.signingKeyRows();
+            }
+          : (Reflect.get(t, p, r) as unknown),
+    });
+    let mono = 0;
+    const signer = await createSigner({ keys: k.keys, ring: flaky as typeof k.ring, clock: k.clock, log: () => undefined, reloadMs: 0, maxAgeMs: 10_000, monotonic: () => mono });
+    const kid = signer.currentKid();
+    const token = await signer.sign({}, { sub: "x" });
+    mono = 9_000;
+    failing = true;
+    await expect(signer.refresh?.()).rejects.toThrow(/unreachable/);
+    // Still within one interval of the last good read.
+    expect(signer.verificationKey(kid)).toBeDefined();
+    mono = 10_001;
+    expect(signer.verificationKey(kid)).toBeUndefined();
+    expect(await signer.lookup?.(kid)).toBeUndefined();
+    expect(signer.publicJwks()).toEqual([]);
+    expect(() => signer.currentKid()).toThrow(KeyServiceUnavailable);
+    await expect(signer.sign({}, { sub: "x" })).rejects.toThrow(KeyServiceUnavailable);
+    failing = false;
+    await signer.refresh?.();
+    expect(signer.verificationKey(kid)).toBeDefined();
+    expect(signer.publicJwks().map((j) => j.kid)).toContain(kid);
+    await expect(jwtVerify(token, signer.verificationKey(kid) as CryptoKey)).resolves.toBeDefined();
   });
 });
 
