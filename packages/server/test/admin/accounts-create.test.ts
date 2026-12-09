@@ -136,7 +136,7 @@ describe("account creation with a setup code", () => {
 
   // Rex, Cass I3: the read-only checks run before any keyring write, so a create that is refused or needs a step-up writes no person key and no key log
   // entry. Only a real race can still leave one (no automatic orphan sweep, ever).
-  it("a step-up, a taken name, a used form, another session's form and a demoted admin write no person key and no key log entry", async () => {
+  it("a step-up, a taken name, a used form, another session's form, a demoted admin and a deleted group write no person key and no key log entry", async () => {
     const ring = new pg.Pool({ connectionString: w.k.db.cfg.keyringDatabaseUrl, max: 1 });
     try {
       const keys = async (): Promise<number> => Number((await ring.query<{ n: string }>("select (select count(*) from person_keys) + (select count(*) from key_log) as n")).rows[0]?.n);
@@ -148,7 +148,9 @@ describe("account creation with a setup code", () => {
       const demoted = await newActor();
       const taken = uniq("Taken");
       await w.mkUser(taken);
-      const forms = { stale: await form(stale, "account.create", CREATE_FORM_REF), taken: await form(actor, "account.create", CREATE_FORM_REF), once: await form(actor, "account.create", CREATE_FORM_REF), other: await form(other, "account.create", CREATE_FORM_REF), demoted: await form(demoted, "account.create", CREATE_FORM_REF) };
+      const forms = { stale: await form(stale, "account.create", CREATE_FORM_REF), taken: await form(actor, "account.create", CREATE_FORM_REF), once: await form(actor, "account.create", CREATE_FORM_REF), other: await form(other, "account.create", CREATE_FORM_REF), demoted: await form(demoted, "account.create", CREATE_FORM_REF), gone: await form(actor, "account.create", CREATE_FORM_REF) };
+      // Rex round 2: a group the form showed and that was deleted before the submit.
+      const gone = randomUUID() as GroupId;
       await w.k.db.pool.query("update admin_forms set used_at = now() where token_hash = $1", [formTokenHash(forms.once)]);
       await w.k.db.pool.query("update users u set is_admin = false from persons p where p.id = u.person_id and p.person_handle = $1", [demoted.handle]);
       const before = await keys();
@@ -157,6 +159,7 @@ describe("account creation with a setup code", () => {
       expect(await createAccount(d, actor, forms.once, { name: uniq("Used"), groups: [] })).toEqual({ kind: "stale", why: "used" });
       expect((await createAccount(d, actor, forms.other, { name: uniq("Other"), groups: [] })).kind).toBe("forbidden");
       expect((await createAccount(d, demoted, forms.demoted, { name: uniq("Demoted"), groups: [] })).kind).toBe("not_admin");
+      expect(await createAccount(d, actor, forms.gone, { name: uniq("Gone"), groups: [gone] })).toEqual({ kind: "stale", why: "changed" });
       expect(await keys()).toBe(before);
     } finally {
       await ring.end();

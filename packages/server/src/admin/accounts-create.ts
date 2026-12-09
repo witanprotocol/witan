@@ -58,6 +58,17 @@ export async function createAccount(d: AccountAdminDeps, actor: AdminActor, toke
     // The read-only checks before any keyring write; each is made again under the locks below.
     const refused = await precheckAdminAction(d, actor, token, "account.create", CREATE_FORM_REF, opts);
     if (refused) return refused;
+    // A group the form showed that is gone since: refused before the key write too (Rex); checked again under the locks below.
+    if (groups.length > 0) {
+      const c = await d.pool.connect();
+      let n: number;
+      try {
+        n = Number((await c.query<{ n: string }>("select count(*) as n from groups where id = any($1::uuid[])", [groups])).rows[0]?.n);
+      } finally {
+        c.release();
+      }
+      if (n !== groups.length) return { kind: "stale", why: "changed" };
+    }
     if ((await d.ring.findLookupEntry(mac)) !== null) return { kind: "invalid", fields: { name: "name_taken" }, input: kept };
     // Keyring first, never under an item-store row lock (lock order rule 7).
     await personKeyFor(d.keys, d.ring, handle, { trigger: "account_create", at: d.clock.now() });
