@@ -31,7 +31,8 @@ describe("projection rebuild", () => {
     note: await e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title: "car note", content: "alice's own" }),
   });
   const isReady = () => e.projection.ready();
-  const keyLog = async (event: string) => (await e.kr.query<{ key_id: string | null; reason: string | null; trigger: string | null; count: number | null; detail: unknown }>(
+  // The failed-unwrap entry is written off the request path, after the alert write (REQ-CRYPT-130 item 8): settle the alerts before reading it.
+  const keyLog = async (event: string) => (await settleAllAlerts(), await e.kr.query<{ key_id: string | null; reason: string | null; trigger: string | null; count: number | null; detail: unknown }>(
     "select key_id, reason, trigger, count, detail from key_log where event = $1 order by id",
     [event],
   )).rows;
