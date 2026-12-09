@@ -15,7 +15,7 @@ import { issueForm } from "./forms.js";
 
 export interface KeyServiceDeps extends AccountServiceDeps {
   /** This instance's signer: a revocation stops it using the key at once (REQ-SEC-067 item 3). */
-  signer?: Pick<Signer, "drop" | "refresh">;
+  signer?: Pick<Signer, "drop" | "refresh" | "pause" | "resume">;
 }
 
 /** The object of the rotate form: there is one current key, bound by its ID. */
@@ -44,12 +44,20 @@ const ROTATE_ORG_TOO: readonly SigningKeyReason[] = ["key_exposed", "host_compro
  * Appends the record as the transaction's last statement and queues the keyring change for after the commit. A failed change appends `action.failed`
  * under the same `action_id` and is reported through `failed`, never thrown, so the commit's own after-steps (the floor raise) still run.
  */
-async function recordThenChange(d: KeyServiceDeps, tx: AdminTx, collector: FloorCollector, actor: AuditActor, p: PreparedKeyAction, failed: { at?: unknown }): Promise<void> {
+async function recordThenChange(
+  d: KeyServiceDeps,
+  tx: AdminTx,
+  collector: FloorCollector,
+  actor: AuditActor,
+  p: PreparedKeyAction,
+  failed: { at?: unknown; changed?: true },
+): Promise<void> {
   const actionId: ActionId = tx.newActionId();
   collector.afterCommit.push(async () => {
     try {
       await d.step?.("signing_key_after_audit");
       await p.change(actionId);
+      failed.changed = true;
     } catch (e) {
       failed.at = e;
       await withAuditedTx(d.audit, d.pool, async (_c, own) => void (await own.append(actions.actionFailed({ actionId, actor, failedAction: p.entry.action })))).catch(() => undefined);
@@ -74,16 +82,25 @@ export async function rotateKey(d: KeyServiceDeps, actor: AdminActor, token: For
   return "at" in failed ? { kind: "unavailable" } : out;
 }
 
-/** Revokes a key as compromised; revoking the current key makes a new one at once and every agent signs in again (REQ-ADM-071, REQ-SEC-067). */
+/** Revokes a key as compromised; revoking the current key makes a new one at once, and agents get new tokens on their own (REQ-ADM-071, REQ-SEC-067). */
 export async function revokeKey(d: KeyServiceDeps, actor: AdminActor, token: FormToken, keyId: SigningKeyId, input: { reason: SigningKeyReason | null }): Promise<AdminResult> {
   const reason = reasonOf(input.reason);
   if (!reason) return { kind: "invalid", fields: { reason: "reason_missing" }, input: {} };
-  const failed: { at?: unknown } = {};
-  const out = await act(d, actor, token, "key.revoke", keyId, { org: "share", draft: { reason } }, async (tx, bound, collector) => {
-    const p = await prepareRevoke(signingDeps(d), { kind: "admin", handle: actor.handle, audit: who(actor) }, keyId, reason);
-    if (!p || bound["state"] !== (p.wasCurrent ? "current" : "retired")) return stale();
-    await recordThenChange(d, tx, collector, who(actor), p, failed);
-    return { kind: "done", line: ROTATE_ORG_TOO.includes(reason) ? "key_revoked_rotate_org" : "key_revoked" };
-  });
-  return "at" in failed ? { kind: "unavailable" } : out;
+  const failed: { at?: unknown; changed?: true } = {};
+  let paused: PreparedKeyAction | undefined;
+  try {
+    const out = await act(d, actor, token, "key.revoke", keyId, { org: "share", draft: { reason } }, async (tx, bound, collector) => {
+      const p = await prepareRevoke(signingDeps(d), { kind: "admin", handle: actor.handle, audit: who(actor) }, keyId, reason);
+      if (!p || bound["state"] !== (p.wasCurrent ? "current" : "retired")) return stale();
+      // REQ-SEC-067 item 3 (Rex): from here this instance issues nothing with the key while the record and the keyring change are in progress.
+      paused = p;
+      p.pause?.();
+      await recordThenChange(d, tx, collector, who(actor), p, failed);
+      return { kind: "done", line: ROTATE_ORG_TOO.includes(reason) ? "key_revoked_rotate_org" : "key_revoked" };
+    });
+    return "at" in failed ? { kind: "unavailable" } : out;
+  } finally {
+    // A revocation that did not commit its keyring change (a failed record, a refused change, an error) resumes the key after a fresh read.
+    if (paused && !failed.changed) await paused.resume?.();
+  }
 }

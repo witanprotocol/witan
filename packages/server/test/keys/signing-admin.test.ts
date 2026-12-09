@@ -251,6 +251,82 @@ describe("signing keys on the admin page", () => {
     await stillSigns(cur);
   });
 
+  // REQ-SEC-067 item 3 (Rex, round 2): once a revocation is accepted, this instance issues and accepts nothing under the key while the record and the
+  // keyring change are under way; the drop is permanent on commit, and a failed action resumes the key only after a fresh read finds it still current.
+  it.each([
+    ["the audit append", "commits"],
+    ["the keyring change", "commits"],
+    ["the audit append", "fails"],
+    ["the keyring change", "fails"],
+  ] as const)("revoke: while %s is in progress the key neither signs nor verifies here; then the action %s", async (stage, outcome) => {
+    await here.refresh?.();
+    const cur = await current();
+    const token = await sign(here);
+    const seen: boolean[] = [];
+    const during = async () => {
+      seen.push(await here.sign({}, { sub: "t" }).then(() => true, () => false));
+      seen.push(here.verificationKey(cur) !== undefined);
+    };
+    const over: Partial<KeyServiceDeps> =
+      stage === "the audit append"
+        ? {
+            audit: Object.assign(Object.create(d.audit) as typeof d.audit, {
+              append: async (...args: Parameters<typeof d.audit.append>) => {
+                await during();
+                if (outcome === "fails") throw new AuditUnavailable();
+                return d.audit.append(...args);
+              },
+            }),
+          }
+        : {
+            ring: Object.assign(Object.create(w.ring) as typeof w.ring, {
+              revokeSigningKey: async (...args: Parameters<typeof w.ring.revokeSigningKey>) => {
+                await during();
+                if (outcome === "fails") throw new Error("keyring down");
+                return w.ring.revokeSigningKey(...args);
+              },
+            }),
+          };
+    const answer = await revokeKey({ ...d, ...over }, a, await revokeForm(cur), cur as SigningKeyId, { reason: "key_exposed" });
+    expect(seen).toEqual([false, false]);
+    if (outcome === "commits") {
+      expect(answer).toMatchObject({ kind: "done" });
+      expect(await verifies(here, token)).toBe(false);
+      expect(here.currentKid()).not.toBe(cur);
+    } else {
+      expect(answer).toEqual({ kind: "unavailable" });
+      await stillSigns(cur);
+      expect(await verifies(here, token)).toBe(true);
+    }
+  });
+
+  it("revoke that fails while the keyring cannot be read: the key stays paused until a read finds it still current", async () => {
+    await here.refresh?.();
+    const cur = await current();
+    let unreadable = false;
+    const ring = Object.assign(Object.create(w.ring) as typeof w.ring, {
+      revokeSigningKey: async () => {
+        unreadable = true;
+        throw new Error("keyring down");
+      },
+    });
+    const real = w.ring.signingKeyRows.bind(w.ring);
+    const rows = w.ring.signingKeyRows;
+    w.ring.signingKeyRows = async () => {
+      if (unreadable) throw new Error("keyring down");
+      return real();
+    };
+    try {
+      expect(await revokeKey({ ...d, ring }, a, await revokeForm(cur), cur as SigningKeyId, { reason: "key_exposed" })).toEqual({ kind: "unavailable" });
+      await expect(here.sign({}, { sub: "t" })).rejects.toThrow();
+      unreadable = false;
+      await here.refresh?.();
+      await stillSigns(cur);
+    } finally {
+      w.ring.signingKeyRows = rows;
+    }
+  });
+
   it("two concurrent rotations of the same current key: one wins, the other is refused, one current key remains", async () => {
     const cur = await current();
     const change = { actionId: randomUUID() as never, actor: "t", at: w.clock.now() };

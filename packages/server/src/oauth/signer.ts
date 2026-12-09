@@ -21,8 +21,15 @@ export interface Signer {
   refresh?(): Promise<void>;
   /** Re-reads for a token whose `kid` is not known, at most once a second, and gives its key if it is usable now. */
   lookup?(kid: string): Promise<CryptoKey | undefined>;
-  /** Stops signing with and verifying against `kid` at once, before the keyring says so (REQ-SEC-067 item 3: the instance handling a revocation). */
+  /** Stops signing with and verifying against `kid` for good, before the keyring says so (REQ-SEC-067 item 3: the instance handling a revocation). */
   drop?(kid: string): void;
+  /**
+   * Stops signing with and verifying against `kid` while a revocation of it is in progress (REQ-SEC-067 item 3), until `drop` or `resume`. No re-read
+   * lifts it: a read during the revocation would still find the key current.
+   */
+  pause?(kid: string): void;
+  /** Ends a pause after the revocation failed, once a fresh read confirms the key is still in use; until such a read succeeds it stays paused. */
+  resume?(kid: string): Promise<void>;
   /** Ends the periodic re-read. */
   stop?(): void;
 }
@@ -116,6 +123,9 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
   const opened = new Map<string, Opened>();
   const refused = new Set<string>();
   const dropped = new Set<string>();
+  // Paused by a revocation in progress ("action"), or after a failed one, waiting for a read to confirm the key ("read").
+  const paused = new Map<string, "action" | "read">();
+  const blocked = (kid: string): boolean => dropped.has(kid) || paused.has(kid);
   const refuse = async (kid: string, reason: string, trigger: string): Promise<void> => {
     if (refused.has(kid)) return;
     refused.add(kid);
@@ -165,11 +175,11 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
   /** Builds the state from the rows: signs only with the one current row; verifies and publishes only the usable rows (Cass R2-I2). */
   const build = async (list: SigningKeyRecord[], trigger: string): Promise<State> => {
     const current = list.filter((r) => r.state === "current").at(-1);
-    if (!current?.sealedPrivate || dropped.has(current.kid)) throw new Error("no current signing key");
+    if (!current?.sealedPrivate || blocked(current.kid)) throw new Error("no current signing key");
     const verify = new Map<string, CryptoKey>();
     const published: JWK[] = [];
     let signKey: CryptoKey | undefined;
-    for (const r of list.filter((x) => x.state !== "destroyed" && !dropped.has(x.kid))) {
+    for (const r of list.filter((x) => x.state !== "destroyed" && !blocked(x.kid))) {
       // A live row with no private part is refused (and logged once); a retired key past its 20 minutes, or with no time, is simply no longer used:
       // only a row the read computed as usable counts (Cass B1).
       if (r.sealedPrivate && r.usable !== true) continue;
@@ -197,7 +207,19 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
       try {
         // The age counts from when the read started: what it returns is at least that fresh, never fresher.
         const startedAt = mono();
-        state = await build(await ring.signingKeyRows(), "periodic");
+        // A key paused by a revocation that failed comes back only if a read that started after the action ended still finds it in use.
+        const confirm = [...paused].filter(([, why]) => why === "read").map(([kid]) => kid);
+        const list = await ring.signingKeyRows();
+        for (const kid of confirm) {
+          if (paused.get(kid) !== "read") continue;
+          const row = list.find((r) => r.kid === kid);
+          if (row && row.state !== "destroyed" && row.usable === true) paused.delete(kid);
+          else {
+            paused.delete(kid);
+            dropped.add(kid);
+          }
+        }
+        state = await build(list, "periodic");
         readAt = startedAt;
       } catch (e) {
         // A failed read keeps the keys it has, less any dropped one, only until the bound above; a current key that does not open is logged, never
@@ -213,17 +235,17 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
   const timer = reloadMs > 0 ? setInterval(() => void refresh().catch(() => undefined), reloadMs) : undefined;
   timer?.unref();
 
-  const usableKey = (kid: string): CryptoKey | undefined => (dropped.has(kid) || stale() ? undefined : state.verify.get(kid));
+  const usableKey = (kid: string): CryptoKey | undefined => (blocked(kid) || stale() ? undefined : state.verify.get(kid));
   return {
     currentKid: () => {
-      if (dropped.has(state.current) || stale()) throw new KeyServiceUnavailable();
+      if (blocked(state.current) || stale()) throw new KeyServiceUnavailable();
       return state.current;
     },
-    publicJwks: () => (stale() ? [] : state.published.filter((j) => !dropped.has(j.kid as string))),
+    publicJwks: () => (stale() ? [] : state.published.filter((j) => !blocked(j.kid as string))),
     verificationKey: usableKey,
     async lookup(kid) {
       const known = usableKey(kid);
-      if (known || dropped.has(kid)) return known;
+      if (known || blocked(kid)) return known;
       const now = Date.now();
       if (now - lastUnknown < UNKNOWN_KID_MS) return undefined;
       lastUnknown = now;
@@ -232,15 +254,27 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
     },
     refresh,
     drop(kid) {
+      paused.delete(kid);
       dropped.add(kid);
+    },
+    pause(kid) {
+      if (!dropped.has(kid)) paused.set(kid, "action");
+    },
+    async resume(kid) {
+      if (paused.get(kid) !== "action") return;
+      paused.set(kid, "read");
+      // A read already under way may have started during the action: wait for it, then read afresh.
+      await reading?.catch(() => undefined);
+      await refresh().catch(() => undefined);
     },
     stop() {
       if (timer) clearInterval(timer);
     },
     async sign(header, claims) {
       const s = state;
-      // A dropped current key signs nothing until the re-read finds its replacement (REQ-SEC-067 item 3), nor does a key from a read past the bound.
-      if (dropped.has(s.current) || stale()) throw new KeyServiceUnavailable();
+      // A dropped or paused current key signs nothing until the re-read finds its replacement (REQ-SEC-067 item 3), nor does a key from a read past
+      // the bound.
+      if (blocked(s.current) || stale()) throw new KeyServiceUnavailable();
       return new CompactSign(new TextEncoder().encode(JSON.stringify(claims)))
         .setProtectedHeader({ alg: ALG, kid: s.current, typ: "at+jwt", ...header } as { alg: string })
         .sign(s.signKey);
@@ -270,6 +304,8 @@ export function lazySigner(): { signer: Signer; set(s: Signer): void } {
       refresh: async () => get().refresh?.(),
       lookup: async (kid) => (get().lookup ? get().lookup?.(kid) : get().verificationKey(kid)),
       drop: (kid) => get().drop?.(kid),
+      pause: (kid) => get().pause?.(kid),
+      resume: async (kid) => get().resume?.(kid),
       stop: () => inner?.stop?.(),
     },
   };

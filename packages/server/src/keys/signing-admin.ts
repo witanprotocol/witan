@@ -3,9 +3,9 @@
 // Signing key rotation and revocation (plan Task 12; REQ-ADM-071, REQ-SEC-065 items 2 and 3, REQ-SEC-067, REQ-CRYPT-114, REQ-AUD-021; #277 item 4).
 // One service for the admin page and the local operator's command. The audit record commits first (inside `runAdminAction` for the page, on its own
 // for the command); then one keyring transaction makes the change with its key log entry, carrying the actor and the `action_id`; a failed change is
-// followed by `action.failed`. Revoking the current key rotates in the same step. The instance that handles a revocation stops using the key as soon
-// as the keyring change commits, never before: a record or change that fails leaves this instance signing (Rex, Cass M6); every other instance stops
-// at its next re-read.
+// followed by `action.failed`. Revoking the current key rotates in the same step. The instance that handles a revocation pauses the key once the
+// request is accepted, drops it for good when the keyring change commits, and resumes it after a record or change that fails only once a fresh read
+// finds the key still in use (Rex, Cass M6; REQ-SEC-067 item 3); every other instance stops at its next re-read.
 import type { Pool, PoolClient } from "pg";
 import { adminHandles, notify, type ActorRole, type NoticeKind } from "../accounts/notices.js";
 import type { SigningKeyReason } from "../admin/api.js";
@@ -23,7 +23,7 @@ export interface SigningAdminDeps {
   ring: Pick<KeyringStore, "signingKeyRows" | "rotateSigningKey" | "revokeSigningKey">;
   clock: Pick<Clock, "now">;
   /** This instance's signer, told at once (REQ-SEC-067 item 3). The command runs without one. */
-  signer?: Pick<Signer, "drop" | "refresh">;
+  signer?: Pick<Signer, "drop" | "refresh" | "pause" | "resume">;
 }
 
 /** Who asks: an admin on the page (with its audit actor) or the local operator (REQ-SEC-067 item 1: no operating system user). */
@@ -41,6 +41,10 @@ export interface PreparedKeyAction {
   entry: AuditEntry;
   change(actionId: ActionId): Promise<void>;
   after(): Promise<void>;
+  /** A revocation: stops this instance using the key while the action is in progress. */
+  pause?(): void;
+  /** A revocation that did not complete: this instance uses the key again once a fresh read finds it still in use. */
+  resume?(): Promise<void>;
 }
 
 const keyLogActor = (a: KeyActor): string => (a.kind === "admin" ? a.handle : "local_operator");
@@ -77,8 +81,8 @@ export async function prepareRotate(d: SigningAdminDeps, actor: KeyActor, reason
 }
 
 /**
- * Revocation as compromised: the key is destroyed with its private part at once; the current key is replaced in the same keyring transaction, so every
- * agent signs in again. Null when the key is not in the set (already destroyed, or unknown).
+ * Revocation as compromised: the key is destroyed with its private part at once; the current key is replaced in the same keyring transaction, and
+ * agents get new tokens on their own. Null when the key is not in the set (already destroyed, or unknown).
  */
 export async function prepareRevoke(
   d: SigningAdminDeps,
@@ -95,9 +99,11 @@ export async function prepareRevoke(
     entry: adminActions.signingKeyRevoke({ actor: actor.audit, revoked: kid, ...(next ? { newKey: next.kid } : {}), wasCurrent, privatePart: "destroyed", reason }),
     change: async (actionId) => {
       await d.ring.revokeSigningKey(kid, next, { actionId, actor: keyLogActor(actor), at: d.clock.now() });
-      // REQ-SEC-067 item 3: this instance stops signing with and verifying against the key as soon as the revocation committed.
+      // REQ-SEC-067 item 3: the pause becomes permanent once the revocation committed.
       d.signer?.drop?.(kid);
     },
+    pause: () => d.signer?.pause?.(kid),
+    resume: async () => d.signer?.resume?.(kid),
     after: async () => {
       await d.signer?.refresh?.().catch(() => undefined);
       await tellAdmins(d, actor, "signing_key_revoked", kid);
