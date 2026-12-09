@@ -32,7 +32,8 @@ function kindOf(reason: IntegrityReason, subject: AlertSubjectRef): AlertKind {
 
 /**
  * One alert per failure kind and subject, raised through `raiseAlert` (REQ-CRYPT-130 item 8: never awaited, written outside the request's transaction,
- * so it survives a rollback and cannot delay the answer), and one `unwrap_failed` entry in the key lifecycle log when the alert row is new. Neither the
+ * so it survives a rollback and cannot delay the answer), and one `unwrap_failed` entry in the key lifecycle log for the first occurrence in the queue's
+ * period, whether or not the alert row already existed (REQ-CRYPT-044; an owner path with `wait` logs every occurrence). Neither the
  * alert's data key ID nor the key log entry holds the reader's handle or agent, and the key log entry never holds a person handle: the key lifecycle log
  * is not purged, and would otherwise become a partial record of who read what. It never throws: a failure to record must not turn a `not_found` into
  * another answer. `wait` is for an owner-run path that is not a request path (an upgrade, a restore): it writes at once and resolves after the write,
@@ -47,7 +48,7 @@ export function makeIntegrityReporter(d: { pool: Pick<Pool, "query">; ring: Keyr
     const keyLog = keyId === undefined ? undefined : () => d.ring.log({ event: "unwrap_failed", at, keyId, reason, trigger: "read" }).catch(() => undefined);
     const subject = subjectOf(keyId, person);
     const alert = { kind: kindOf(reason, subject), subject };
-    if (d.wait) return writeAlertNow(d.pool, alert, at).then(async (inserted) => void (inserted && keyLog ? await keyLog() : undefined)).catch(() => undefined);
+    if (d.wait) return writeAlertNow(d.pool, alert, at).catch(() => undefined).then(async () => void (keyLog ? await keyLog() : undefined)).catch(() => undefined);
     raiseAlert({ pool: d.pool, clock: d.clock }, alert, keyLog);
     return Promise.resolve();
   };

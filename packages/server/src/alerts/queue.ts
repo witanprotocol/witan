@@ -51,8 +51,11 @@ export class AlertQueue {
     this.timer.unref();
   }
 
-  /** Counts one occurrence. The first of its period starts its write now; `onInserted` runs only when that write made a new row. Never throws. */
-  raise(row: AlertRow, onInserted?: () => unknown): void {
+  /**
+   * Counts one occurrence. The first of its period starts its write now, and `onFirst` runs once that write has been tried, whether it made a new row,
+   * found one, or failed (REQ-CRYPT-044: a row written beforehand, by the serving role or an earlier period, must not suppress it). Never throws.
+   */
+  raise(row: AlertRow, onFirst?: () => unknown): void {
     try {
       const now = this.clock.now();
       const period = Math.floor(now.getTime() / ALERT_PERIOD_MS);
@@ -67,7 +70,7 @@ export class AlertQueue {
         return;
       }
       this.entries.set(key, { row, pending: 0 });
-      this.write(row, 1, now, onInserted);
+      this.write(row, 1, now, onFirst);
     } catch {
       // Deliberately silent: raising an alert never changes the caller's answer (REQ-CRYPT-130 item 8).
     }
@@ -91,13 +94,13 @@ export class AlertQueue {
     await this.settle();
   }
 
-  private write(row: AlertRow, count: number, at: Date, onInserted?: () => unknown): void {
-    const query = () =>
-      this.pool.query<{ inserted: boolean }>("select witan_alert_raise($1, $2, $3, $4, $5, $6) as inserted", [row.kind, row.subjectType, row.subject, row.operatorRef, count, at]);
+  private write(row: AlertRow, count: number, at: Date, onFirst?: () => unknown): void {
+    const query = () => this.pool.query("select witan_alert_raise($1, $2, $3, $4, $5, $6)", [row.kind, row.subjectType, row.subject, row.operatorRef, count, at]);
     const step = beforeWrite;
     const p: Promise<unknown> = (step ? Promise.resolve().then(step).then(query) : query())
-      .then(async (r) => {
-        if (r.rows[0]?.inserted === true && onInserted) await onInserted();
+      .catch(() => undefined)
+      .then(async () => {
+        if (onFirst) await onFirst();
       })
       .catch(() => undefined)
       .finally(() => this.inflight.delete(p));

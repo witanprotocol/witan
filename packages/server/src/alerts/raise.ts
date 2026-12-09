@@ -97,12 +97,13 @@ function queueOf(d: AlertDeps): AlertQueue {
 }
 
 /**
- * Raises an alert from a serving path: returns at once and never throws. `onInserted` runs after the write only when it made a new row (the first
- * occurrence of this kind and subject in 90 days), for the key lifecycle log entry of a failed unwrap.
+ * Raises an alert from a serving path: returns at once and never throws. `onFirst` runs after the write is tried, once for the first occurrence of this
+ * kind and subject in the queue's period, whatever the write did: the key lifecycle log entry of a failed unwrap (REQ-CRYPT-044), which a row the serving
+ * role wrote beforehand must not suppress.
  */
-export function raiseAlert(d: AlertDeps, a: AlertInput, onInserted?: () => unknown): void {
+export function raiseAlert(d: AlertDeps, a: AlertInput, onFirst?: () => unknown): void {
   try {
-    queueOf(d).raise(rowOf(a), onInserted);
+    queueOf(d).raise(rowOf(a), onFirst);
   } catch {
     // Never changes the caller's answer (REQ-CRYPT-130 item 8).
   }

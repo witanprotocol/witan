@@ -218,7 +218,7 @@ describe("sealing item versions", () => {
       for (const secret of [w.alice, w.bob, "agent-x", "Quarterly"]) expect(text).not.toContain(secret);
     });
 
-    it("aggregates repeats into the alert's count, with one key log entry while the alert row lasts (REQ-CRYPT-130 items 1 and 8)", async () => {
+    it("aggregates repeats into the alert's count, with one key log entry per period (REQ-CRYPT-130 items 1 and 8, REQ-CRYPT-044)", async () => {
       const v = await seedPrivate();
       await appRing.deleteDataKey(v.dekId);
       const failedBefore = (await failedUnwraps()).length;
@@ -230,9 +230,20 @@ describe("sealing item versions", () => {
       k.clock.advanceMinutes(61);
       await k.keys.tick();
       await open([permitFor(v.ref, w.alice)]);
-      // The next period writes its first occurrence into the same row: the count goes on, and the key log gets no second entry.
-      expect((await failedUnwraps()).length).toBe(failedBefore + 1);
+      // The next period writes its first occurrence into the same row: the count goes on, and the key log records the period's first failed unwrap.
+      expect((await failedUnwraps()).length).toBe(failedBefore + 2);
       expect((await alerts()).find((a) => a.key_id === v.dekId)?.occurrences).toBe(4);
+    });
+
+    it("logs the failed unwrap even when the alert row already exists, so the serving role cannot pre-empt the key log entry (Cass I2)", async () => {
+      const v = await seedPrivate();
+      await appRing.deleteDataKey(v.dekId);
+      await k.db.app.query("select witan_alert_raise('item_missing_data_key', 'item', null, $1, 1, now())", [v.dekId]);
+      const failedBefore = (await failedUnwraps()).length;
+      await open([permitFor(v.ref, w.alice)]);
+      const failed = await failedUnwraps();
+      expect(failed.length).toBe(failedBefore + 1);
+      expect(failed.at(-1)).toMatchObject({ keyId: v.dekId, reason: "missing_data_key", trigger: "read" });
     });
   });
 

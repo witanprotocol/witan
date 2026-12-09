@@ -96,16 +96,18 @@ describe("raiseAlert", () => {
     expect(ALERT_COUNT_MAX).toBe(1_000_000);
   });
 
-  it("runs onInserted only when the write made a new row", async () => {
+  it("runs onFirst once for the period's first occurrence, whether or not the write made a new row or succeeded (REQ-CRYPT-044)", async () => {
     const clock = new ManualClock();
-    for (const inserted of [true, false]) {
-      const f = fakePool({ inserted });
+    for (const opts of [{ inserted: true }, { inserted: false }, { fail: true }]) {
+      const f = fakePool(opts);
       let ran = 0;
       raiseAlert({ pool: f.pool, clock }, item, () => ran++);
+      raiseAlert({ pool: f.pool, clock }, item, () => ran++);
       f.releaseAll();
-      await settleAlerts(f.pool);
-      expect(ran).toBe(inserted ? 1 : 0);
-      await closeAlerts(f.pool);
+      const closing = closeAlerts(f.pool); // writes the counted second occurrence, which runs no onFirst
+      f.releaseAll();
+      await closing;
+      expect(ran, JSON.stringify(opts)).toBe(1);
     }
   });
 
