@@ -43,7 +43,7 @@ export function buildAdminServices(d: AdminServiceDeps): AdminServices {
   s.overview = (actor) => overview(d, actor);
   s.alerts.list = (actor) => alertsFor(d, actor);
   s.alerts.markSeen = async (actor, id: AlertId) =>
-    (await markAlertSeen(d.pool, actor.handle, id, d.clock.now())) ? { kind: "done", line: "alert_seen" } : { kind: "stale", why: "changed" };
+    (await markAlertSeen(d.pool, actor.handle, id)) ? { kind: "done", line: "alert_seen" } : { kind: "stale", why: "changed" };
   s.draft = async (actor, key, form): Promise<KeptInput | null> => d.drafts?.get(actor.pageSessionId, key, form)?.input ?? null;
   s.dropDrafts = async (actor, token) => {
     if (!d.drafts) return;

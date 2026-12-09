@@ -61,13 +61,30 @@ describe("the alerts read model", () => {
     const [first] = await listAlerts(db.app, erin, render());
     const id = first?.id as AlertId;
     const before = await unseenAlerts(db.app, dave);
-    expect(await markAlertSeen(db.app, erin, id, new Date())).toBe(true);
-    expect(await markAlertSeen(db.app, erin, id, new Date())).toBe(true);
+    expect(await markAlertSeen(db.app, erin, id)).toBe(true);
+    expect(await markAlertSeen(db.app, erin, id)).toBe(true);
     expect((await listAlerts(db.app, erin, render())).find((v) => v.id === id)?.seen).toBe(true);
     expect((await listAlerts(db.app, dave, render())).find((v) => v.id === id)?.seen).toBe(false);
     expect(await unseenAlerts(db.app, dave)).toBe(before);
-    expect(await markAlertSeen(db.app, erin, "999999" as AlertId, new Date())).toBe(false);
-    expect(await markAlertSeen(db.app, erin, "live-person-usr_bob" as AlertId, new Date())).toBe(false);
+    expect(await markAlertSeen(db.app, erin, "999999" as AlertId)).toBe(false);
+    expect(await markAlertSeen(db.app, erin, "live-person-usr_bob" as AlertId)).toBe(false);
+  });
+
+  it("counts a seen mark only up to the occurrence it saw: a later occurrence shows the alert unseen again until it is marked again (Cass I1)", async () => {
+    const seq = 9000 + Math.floor(Math.random() * 1000);
+    await writeAlertNow(db.app, { kind: "audit_chain", subject: { type: "audit_seq", seq } }, new Date());
+    const id = (await listAlerts(db.app, erin, render())).find((v) => v.subject?.type === "audit_seq" && v.subject.seq === seq)?.id as AlertId;
+    // The app clock may run behind the database: the mark takes no time from the caller.
+    expect(await markAlertSeen(db.app, erin, id)).toBe(true);
+    const seen = async (): Promise<boolean | undefined> => (await listAlerts(db.app, erin, render())).find((v) => v.id === id)?.seen;
+    expect(await seen()).toBe(true);
+    const unseen = await unseenAlerts(db.app, erin);
+    await writeAlertNow(db.app, { kind: "audit_chain", subject: { type: "audit_seq", seq } }, new Date(Date.now() + 60 * 60_000));
+    expect(await seen(), "a later occurrence is not hidden by the earlier mark").toBe(false);
+    expect(await unseenAlerts(db.app, erin)).toBe(unseen + 1);
+    expect(await markAlertSeen(db.app, erin, id)).toBe(true);
+    expect(await seen()).toBe(true);
+    expect(await unseenAlerts(db.app, erin)).toBe(unseen);
   });
 
   it("shows an unreadable account as a live condition while it lasts, and as cleared once the record opens again", async () => {

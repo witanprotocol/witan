@@ -33,7 +33,7 @@ const liveId = (type: "person" | "group", id: string): AlertId => `live-${type}-
 export async function listAlerts(db: Pick<Pool, "query">, viewer: PersonHandle, r: AlertRender): Promise<AlertView[]> {
   const { rows } = await db.query<Row>(
     `select a.id::text as id, a.kind, a.subject_type, a.subject, a.first_at, a.last_at, a.occurrences,
-            exists (select 1 from alert_seen s where s.alert_id = a.id and s.person_handle = $1) as seen
+            exists (select 1 from alert_seen s where s.alert_id = a.id and s.person_handle = $1 and s.seen_at >= a.last_at) as seen
        from integrity_alerts a
       order by a.last_at desc, a.id desc`,
     [viewer],
@@ -92,23 +92,24 @@ async function subjectOf(row: Row, r: AlertRender): Promise<AlertSubject | undef
 /** How many stored alerts `viewer` has not marked seen (the overview's first entry, REQ-ADM-007). */
 export async function unseenAlerts(db: Pick<Pool, "query">, viewer: PersonHandle): Promise<number> {
   const { rows } = await db.query<{ n: number }>(
-    "select count(*)::int as n from integrity_alerts a where not exists (select 1 from alert_seen s where s.alert_id = a.id and s.person_handle = $1)",
+    "select count(*)::int as n from integrity_alerts a where not exists (select 1 from alert_seen s where s.alert_id = a.id and s.person_handle = $1 and s.seen_at >= a.last_at)",
     [viewer],
   );
   return rows[0]?.n ?? 0;
 }
 
 /**
- * Marks one alert seen for `viewer` only (REQ-CRYPT-130 item 5): no other admin's view changes. Returns false for an alert that does not exist (or no longer
- * does) and for a live condition, which is shown while it holds.
+ * Marks one alert seen for `viewer` only (REQ-CRYPT-130 item 5): no other admin's view changes. The mark covers the occurrences up to now and no later one,
+ * so it counts only while `seen_at >= last_at`; its time is the database clock's, or the alert's last occurrence if that is later (an occurrence timed by an
+ * application clock ahead of the database). Marking again moves it forward. Returns false for an alert that does not exist (or no longer does) and for a
+ * live condition, which is shown while it holds.
  */
-export async function markAlertSeen(db: Pick<Pool, "query">, viewer: PersonHandle, id: AlertId, at: Date): Promise<boolean> {
+export async function markAlertSeen(db: Pick<Pool, "query">, viewer: PersonHandle, id: AlertId): Promise<boolean> {
   if (!/^[0-9]{1,18}$/.test(id)) return false;
   const r = await db.query(
-    `insert into alert_seen (alert_id, person_handle, seen_at) select a.id, $2, $3 from integrity_alerts a where a.id = $1::bigint
-     on conflict (alert_id, person_handle) do nothing`,
-    [id, viewer, at],
+    `insert into alert_seen as s (alert_id, person_handle, seen_at) select a.id, $2, greatest(now(), a.last_at) from integrity_alerts a where a.id = $1::bigint
+     on conflict (alert_id, person_handle) do update set seen_at = greatest(s.seen_at, excluded.seen_at)`,
+    [id, viewer],
   );
-  if ((r.rowCount ?? 0) === 1) return true;
-  return ((await db.query("select 1 from integrity_alerts where id = $1::bigint", [id])).rowCount ?? 0) === 1;
+  return (r.rowCount ?? 0) === 1;
 }
