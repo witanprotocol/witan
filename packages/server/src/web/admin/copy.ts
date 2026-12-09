@@ -119,7 +119,7 @@ export const DONE: Record<DoneKey, string> = {
   window_lowered: "Observation window will change at the time shown.",
   key_rotated: "Signing key replaced.",
   key_revoked: "Signing key revoked.",
-  key_revoked_rotate_org: "Signing key revoked. Ask the person who runs the server to replace the organisation key too.",
+  key_revoked_rotate_org: "Signing key revoked. Tokens it signed no longer work. Tell the person who runs the server, so they can check the server itself.",
 };
 
 export const FORM_LINE: Record<FormLineKey, string> = {
@@ -872,7 +872,7 @@ export const SETTINGS = {
     precaution: { label: "No known exposure, as a precaution", advice: false },
     other: { label: "Other", advice: false },
   } as const,
-  orgKeyAdvice: "If you choose this, also ask the person who runs the server to replace the organisation key.",
+  orgKeyAdvice: "If you choose this, also tell the person who runs the server, so they can check the server itself.",
   cancel: "Cancel",
   back: "Back to settings",
   notOffered: "This action is not offered now. Nothing was changed.",

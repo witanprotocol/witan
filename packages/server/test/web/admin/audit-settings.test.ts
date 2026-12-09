@@ -293,7 +293,9 @@ describe("settings (wireframe 21)", () => {
     expect(t).toContain("Replace the signing key?");
     expect(t).toContain("Tokens signed with the current key keep working until they end.");
     for (const label of ["The key or a backup holding it may have been copied", "The server may have been broken into", "Someone with access left or changed role", "No known exposure, as a precaution", "Other"]) expect(t).toContain(label);
-    expect(t.match(/If you choose this, also ask the person who runs the server to replace the organisation key\./g)?.length).toBe(2);
+    expect(t.match(/If you choose this, also tell the person who runs the server, so they can check the server itself\./g)?.length).toBe(2);
+    // This build has no way to replace the organisation key, so no copy advises it (BP-39 integration step 2).
+    expect(t).not.toMatch(/organisation key/);
     expect(hiddenOf(g.body, "/admin/settings/keys/rotate", "token")).toBe("tok-rot");
     expect((await a.post("/admin/settings/keys/rotate", { token: "tok-rot", reason: "precaution" }, "admin")).headers["location"]).toBe("/admin/settings?done=key_rotated");
     expect(rotate).toHaveBeenLastCalledWith(ACTOR, "tok-rot", { reason: "precaution" });
@@ -318,7 +320,7 @@ describe("settings (wireframe 21)", () => {
     const p = await a.post("/admin/settings/keys/2KF9X7QAB3/revoke", { token: "tok-rv1", reason: "key_exposed" }, "admin");
     expect(revoke).toHaveBeenCalledWith(ACTOR, "tok-rv1", "2KF9X7QAB3", { reason: "key_exposed" });
     expect(p.headers["location"]).toBe("/admin/settings?done=key_revoked_rotate_org");
-    expect(textOf((await a.get("/admin/settings?done=key_revoked_rotate_org", "admin")).body)).toContain("Signing key revoked. Ask the person who runs the server to replace the organisation key too.");
+    expect(textOf((await a.get("/admin/settings?done=key_revoked_rotate_org", "admin")).body)).toContain("Signing key revoked. Tokens it signed no longer work. Tell the person who runs the server, so they can check the server itself.");
     expect((await a.get("/admin/settings/keys/UNKNOWN/revoke", "admin")).status).toBe(404);
   });
 

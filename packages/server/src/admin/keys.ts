@@ -37,7 +37,7 @@ export async function listKeys(d: KeyServiceDeps, actor: AdminActor): Promise<Ke
 }
 
 const reasonOf = (r: SigningKeyReason | null): SigningKeyReason | null => (r !== null && (SIGNING_KEY_REASONS as readonly string[]).includes(r) ? r : null);
-/** For these reasons the page also says that the person who runs the server should rotate the org key (REQ-ADM-071, REQ-CRYPT-123). */
+/** For these reasons the page also says to tell the person who runs the server (REQ-ADM-071). This build cannot rotate the org key (REQ-CRYPT-123), so it does not advise it. */
 const ROTATE_ORG_TOO: readonly SigningKeyReason[] = ["key_exposed", "host_compromised"];
 
 /**
