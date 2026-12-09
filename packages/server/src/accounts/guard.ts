@@ -734,7 +734,8 @@ export class Guard {
    * One passkey assertion for an account, in one transaction with the locks in the server's order (person share, record share, then the owner row and the
    * source row for update). The challenge is used up first, whether or not the assertion then verifies; the credential must be one of this account's own
    * whatever the client sent. A failure is counted on the owner (the page session or sign-in attempt that holds the challenge), never on the account, and on
-   * the source as a wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises the content-free alert in the same transaction.
+   * the source as a wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises an alert, after the transaction,
+   * naming the account the credential is bound to.
    */
   async attemptAssertion<T>(handle: PersonHandle, a: AssertionAttempt<T>): Promise<FactorOutcome<T>> {
     const now = this.d.clock.now();
@@ -795,9 +796,9 @@ export class Guard {
       await rollbackAndRelease(c, committed);
       await a.accounts.settleFloors(c);
       // The alert of a regression is raised after the transaction, off the request path (REQ-CRYPT-130 item 8; this reverses fix round 1 item 9): its
-      // write cannot change the answer, which stays the wrong-assertion one, and a crash before the write can lose it (item 9). It names no account: the
-      // account is also the person of the request that found the failure (item 2).
-      if (alert) raiseAlert({ pool: this.d.pool, clock: this.d.clock }, { kind: "passkey_counter", subject: { type: "person", handle: null } });
+      // write cannot change the answer, which stays the wrong-assertion one, and a crash before the write can lose it (item 9). It names the account the
+      // credential is bound to, the person whose passkey may have been copied (item 2; decision #290(6)), and never the credential ID or the source.
+      if (alert) raiseAlert({ pool: this.d.pool, clock: this.d.clock }, { kind: "passkey_counter", subject: { type: "person", handle } });
     }
   }
 }

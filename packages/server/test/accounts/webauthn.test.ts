@@ -348,7 +348,7 @@ describe("passkeys", () => {
       expect(Number(st.rows[0]?.sign_count)).toBe(7);
     });
 
-    it("an equal non-zero counter and a lower one are refused, with a content-free alert row", async () => {
+    it("an equal non-zero counter and a lower one are refused, with an alert row naming only the account the credential is bound to (#290(6))", async () => {
       const { h, auth, b } = await signedIn("counterEq");
       expect((await verify(b, "stepup", auth.assert((await options(b, "stepup")).challenge, { counter: 5 }))).statusCode).toBe(200);
       w.clock.advance(11 * 60);
@@ -359,10 +359,11 @@ describe("passkeys", () => {
       }
       expect(await windowAt(h)).toEqual(before);
       await settleAllAlerts();
-      const alerts = await w.k.db.pool.query("select * from integrity_alerts where kind = 'passkey_counter'");
-      expect(alerts.rowCount).toBeGreaterThanOrEqual(1);
-      expect(JSON.stringify(alerts.rows)).not.toContain(h);
+      const alerts = await w.k.db.pool.query("select * from integrity_alerts where kind = 'passkey_counter' and subject = $1", [h]);
+      expect(alerts.rowCount).toBe(1);
+      expect(alerts.rows[0]).toMatchObject({ subject_type: "person", subject: h });
       expect(JSON.stringify(alerts.rows)).not.toContain(auth.id);
+      expect(JSON.stringify(alerts.rows)).not.toMatch(/127\.0\.0\.1|::1|::ffff/);
       // The stored counter did not move.
       const st = await w.k.db.pool.query("select sign_count from passkey_state where person_handle = $1", [h]);
       expect(Number(st.rows[0]?.sign_count)).toBe(5);
