@@ -14,7 +14,7 @@
 // the admin page of slice 3 ever set `pw_disabled` back to false.
 import { pathToFileURL } from "node:url";
 import { keyForm } from "../accounts/name.js";
-import { adminHandles, notify } from "../accounts/notices.js";
+import { reenablePasswordWithin } from "../accounts/reenable.js";
 import { AccountRecordStore } from "../accounts/store.js";
 import { createKeyringOwner } from "../keyring/store.js";
 import { actions, AuditUnavailable, localOperatorActor, withAuditedTx } from "../audit/index.js";
@@ -106,15 +106,7 @@ export async function runReenable(argv: readonly string[], deps: ReenableDeps): 
     if (entry === null || record?.kind !== "ok" || keyForm(record.record.name) !== keyForm(user)) throw new Refused("no account has that name");
     await withAuditedTx(opened.audit, pool, async (c, tx) => {
       const handle = entry;
-      const guard = await c.query<{ pw_disabled: boolean }>("select pw_disabled from account_guard where subject = $1 for update", [handle]);
-      if (guard.rows[0]?.pw_disabled !== true) throw new Refused("password sign-in is not disabled for that account");
-      await c.query(
-        `update account_guard set pw_disabled = false, pw_failures = 0, pw_wait_until = null, pw_cap_reservation = null, pw_cap_at = null,
-                pw_longest_wait = true, updated_at = $2
-          where subject = $1`,
-        [handle, now],
-      );
-      await notify(c, { recipients: [handle, ...(await adminHandles(c))], subject: handle, kind: "password_reenabled", actorRole: "local_operator", at: now });
+      if (!(await reenablePasswordWithin(c, handle, now, "local_operator"))) throw new Refused("password sign-in is not disabled for that account");
       await tx.append(actions.accountPasswordReenable({ actor, subject: handle }));
     });
     deps.out(`password sign-in re-enabled for "${user}"`);

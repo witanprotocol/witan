@@ -184,5 +184,19 @@ describe("the pages after the final review", () => {
     const other = describeNotice({ ...own, aboutSelf: false });
     expect(other).toContain("another account");
     expect(other).not.toContain("your account");
+    // The admin account actions of slice 3 (plan Task 8, Uma I4): each reads to its holder as done by an administrator, and to anyone else names no account.
+    const slice3 = {
+      admin_granted: "You were made an administrator, by an administrator, on",
+      admin_removed: "You are no longer an administrator, by an administrator, on",
+      account_enabled: "Your account was turned back on, by an administrator, on",
+      account_disabled: "Your account was turned off, by an administrator, on",
+      signed_out_everywhere: "You were signed out everywhere, by an administrator, on",
+    } as const;
+    for (const [kind, start] of Object.entries(slice3) as Array<[keyof typeof slice3, string]>) {
+      expect(describeNotice({ ...own, kind, actorRole: "admin" }).startsWith(start)).toBe(true);
+      const about = describeNotice({ ...own, kind, actorRole: "admin", aboutSelf: false });
+      expect(about).toMatch(/^Another account/);
+      expect(about).not.toMatch(/\byour?\b/i);
+    }
   });
 });

@@ -110,7 +110,7 @@ export async function resetAccountFactors(
 }
 
 /** Every session of the account, on the caller's transaction: the page sessions and the registered revokers, then the OAuth rows for a caller that registered none. */
-async function revokeEverySession(d: ResetDeps, db: PoolClient, handle: PersonHandle, now: Date): Promise<void> {
+export async function revokeEverySession(d: ResetDeps, db: PoolClient, handle: PersonHandle, now: Date): Promise<void> {
   await d.sessions.revokeSessionsFor(handle, db);
   await db.query("update oauth_sessions set revoked_at = $2 where revoked_at is null and person_id = (select id from persons where person_handle = $1)", [handle, now]);
   await db.query("update oauth_codes set used_at = coalesce(used_at, $2) where person_id = (select id from persons where person_handle = $1)", [handle, now]);

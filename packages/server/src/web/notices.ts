@@ -24,6 +24,11 @@ const WHAT_OWN: Record<NoticeKind, string> = {
   password_changed: "Your password was changed",
   setup_completed: "The first password of your account was set",
   setup_code_stopped: "The setup code of your account stopped working after too many attempts",
+  admin_granted: "You were made an administrator",
+  admin_removed: "You are no longer an administrator",
+  account_enabled: "Your account was turned back on",
+  account_disabled: "Your account was turned off",
+  signed_out_everywhere: "You were signed out everywhere",
 };
 const WHAT_OTHER: Record<NoticeKind, string> = {
   password_reenabled: "Password sign-in was turned back on for another account",
@@ -37,6 +42,11 @@ const WHAT_OTHER: Record<NoticeKind, string> = {
   password_changed: "The password of another account was changed",
   setup_completed: "Another account set its first password with its setup code",
   setup_code_stopped: "The setup code of another account stopped working after too many attempts",
+  admin_granted: "Another account was made an administrator",
+  admin_removed: "Another account is no longer an administrator",
+  account_enabled: "Another account was turned back on",
+  account_disabled: "Another account was turned off",
+  signed_out_everywhere: "Another account was signed out everywhere",
 };
 /** The button name for a screen reader: each notice is told apart from the next. */
 const SHORT: Record<NoticeKind, string> = {
@@ -51,6 +61,11 @@ const SHORT: Record<NoticeKind, string> = {
   password_changed: "password changed",
   setup_completed: "setup completed",
   setup_code_stopped: "setup code stopped",
+  admin_granted: "made an administrator",
+  admin_removed: "no longer an administrator",
+  account_enabled: "account turned back on",
+  account_disabled: "account turned off",
+  signed_out_everywhere: "signed out everywhere",
 };
 const BY = { holder: "you", admin: "an administrator", local_operator: "the person who runs this server", system: "the server" } as const;
 

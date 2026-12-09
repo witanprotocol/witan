@@ -20,6 +20,11 @@ export const NOTICE_KINDS = [
   // Slice 3, to every admin (REQ-PRIN-029 items 4.3 and 5): an account's setup completed; its setup code was voided after too many attempts.
   "setup_completed",
   "setup_code_stopped",
+  "admin_granted",
+  "admin_removed",
+  "account_enabled",
+  "account_disabled",
+  "signed_out_everywhere",
 ] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 export type ActorRole = "holder" | "admin" | "local_operator" | "system";

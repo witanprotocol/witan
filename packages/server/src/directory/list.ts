@@ -6,11 +6,13 @@
 // name column (none exists) or a prefix index. The rows are `persons` left-joined to `users`, so an account whose `users` row a database writer deleted is
 // still listed (as `unreadable` or by its record's name, with `status: "unknown"` and no admin flag).
 import type { Pool } from "pg";
+import type { PersonRecord } from "../accounts/record.js";
 import type { AccountRecordStore } from "../accounts/store.js";
 import type { PersonHandle } from "./types.js";
 
 export type AccountListing =
-  | { handle: PersonHandle; name: string; admin: boolean; status: "active" | "disabled" | "unknown"; stewardOf: string[]; unreadable?: undefined }
+  /** `record` is the opened record the name came from: the admin page reads its facts from it, never from a second open (REQ-ADM-010). */
+  | { handle: PersonHandle; name: string; record: PersonRecord; admin: boolean; status: "active" | "disabled" | "unknown"; stewardOf: string[]; unreadable?: undefined }
   | { handle: PersonHandle; admin: boolean; status: "active" | "disabled" | "unknown"; stewardOf: string[]; unreadable: true };
 
 export interface ListDeps {
@@ -24,12 +26,15 @@ export class ListUnavailable extends Error {
   }
 }
 
-export async function listAccounts(deps: ListDeps): Promise<AccountListing[]> {
+/** Every account, or with `only` the one account of that handle (the account's own screen). */
+export async function listAccounts(deps: ListDeps, only?: PersonHandle): Promise<AccountListing[]> {
   const { rows } = await deps.pool.query<{ handle: string; is_admin: boolean | null; status: string | null; scopes: string[] | null }>(
     `select p.person_handle as handle, u.is_admin, u.status,
             (select array_agg(s.scope_id order by s.scope_id) from scope_stewards s where s.person_id = p.id) as scopes
        from persons p left join users u on u.person_id = p.id
+      where $1::text is null or p.person_handle = $1
       order by coalesce(u.is_admin, false) desc, p.person_handle`,
+    [only ?? null],
   );
   const out: AccountListing[] = [];
   for (const r of rows) {
@@ -38,7 +43,7 @@ export async function listAccounts(deps: ListDeps): Promise<AccountListing[]> {
     const opened = await deps.accounts.openRecord(handle);
     // An outage is not an unreadable record: the page is unavailable, it does not call every account tampered.
     if (opened.kind === "unavailable") throw new ListUnavailable();
-    out.push(opened.kind === "ok" ? { ...common, name: opened.record.name } : { ...common, unreadable: true });
+    out.push(opened.kind === "ok" ? { ...common, name: opened.record.name, record: opened.record } : { ...common, unreadable: true });
   }
   return out;
 }

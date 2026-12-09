@@ -170,7 +170,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const hashGate = deps.hashGate ?? defaultHashGate();
       const adminServices =
         deps.keys && deps.ring && deps.accounts && deps.audit && guard
-          ? buildAdminServices({ pool, audit: deps.audit, accounts: deps.accounts, ring: deps.ring, keys: deps.keys, clock, records: deps.accounts, totpDisabled: (h) => guard.totpDisabled(h), drafts })
+          ? buildAdminServices({ pool, audit: deps.audit, accounts: deps.accounts, ring: deps.ring, keys: deps.keys, clock, records: deps.accounts, totpDisabled: (h) => guard.totpDisabled(h), drafts, sessions })
           : notBuiltServices();
       const setup =
         deps.keys && deps.accounts && deps.audit && throttle
