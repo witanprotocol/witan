@@ -44,7 +44,7 @@ export function adminClauseCases(w: World): void {
       const tokens = await a.signIn("alice", original);
       await f1Hidden(tokens.access_token, "after the fetch, alice's session through claude cannot read F1");
       const d = await S.fresh("dave");
-      const ref = (await adm.refOfClient(d, hostOf("claude"))) as string;
+      const ref = (await adm.refOfClient(d, w.client("claude").clientId)) as string;
       expect(ref, "claude is listed").toBeDefined();
       const page = (await d.get(ADMIN_PATH.agent(ref))).text;
       expect(page, "the entry has status new").toMatch(/\bnew\b/i);
@@ -79,7 +79,7 @@ export function adminClauseCases(w: World): void {
     it("TC-AUTH-013 admin page: dave sees the new agent on the admin page, with the status new (REQ-AUTHZ-012)", { timeout: 600_000 }, async () => {
       await a.signIn("alice", w.client("newbie")).catch(() => undefined);
       const d = await S.fresh("dave");
-      const ref = await adm.refOfClient(d, hostOf("newbie"));
+      const ref = await adm.refOfClient(d, w.client("newbie").clientId);
       expect(ref, "the agents page lists the never-seen client").toBeDefined();
       expect((await d.get(ADMIN_PATH.agent(ref as string))).text, "with the status new").toMatch(/\bnew\b/i);
     });
@@ -87,8 +87,8 @@ export function adminClauseCases(w: World): void {
     it("TC-AUTH-016 admin page: the admin page shows the document host and the redirect host, and a warning for loopy (REQ-PRIN-012, 013)", { timeout: 600_000 }, async () => {
       await a.signIn("alice", w.client("loopy")).catch(() => undefined);
       const d = await S.fresh("dave");
-      const claude = await adm.refOfClient(d, hostOf("claude"));
-      const loopy = await adm.refOfClient(d, hostOf("loopy"));
+      const claude = await adm.refOfClient(d, w.client("claude").clientId);
+      const loopy = await adm.refOfClient(d, w.client("loopy").clientId);
       expect(claude && loopy, "both entries are listed").toBeTruthy();
       const claudePage = await d.get(ADMIN_PATH.agent(claude as string));
       expect(claudePage.text, "the page shows the document host").toContain(hostOf("claude"));

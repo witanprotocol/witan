@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { SETUP_CODE, idsIn, nextPageHref, outcomeOf, rowsOf } from "../src/admin-driver.js";
+import { SETUP_CODE, idsIn, setupCodeIn, nextPageHref, outcomeOf, rowsOf } from "../src/admin-driver.js";
 import { Pg } from "../src/pages.js";
 
 const page = (html: string, o: { status?: number; path?: string; chain?: string[] } = {}): Pg => {
@@ -15,6 +15,9 @@ describe("admin driver", () => {
     expect(outcomeOf(page("<p>x</p>", { chain: ["/admin", "/signin?return_to=/admin"] }))).toBe("signin");
     expect(outcomeOf(page("<p>x</p>", { status: 403 }))).toBe("forbidden");
     expect(outcomeOf(page("<h1>This page is for administrators</h1>"))).toBe("not_admin");
+    expect(outcomeOf(page("<h1>This page is for administrators</h1>", { status: 403 })), "the not-admin page is a 403 of its own").toBe("not_admin");
+    expect(outcomeOf(page("<h1>You cannot make this change yet</h1>", { status: 403 })), "a held refusal is a 403 of its own").toBe("held");
+    expect(outcomeOf(page("<p>You cannot make most changes until 10 December 2026 at 17:19 UTC.</p><h1>Signed out everywhere</h1>")), "the held banner alone is no refusal").toBe("ok");
     expect(outcomeOf(page("<h1>Add a second factor first</h1>"))).toBe("no_factor");
     // The reference server's held page (BP-39 integration: the words track B renders).
     expect(outcomeOf(page("<h1>You cannot make this change yet</h1><p>Another administrator can make this change for you.</p>"))).toBe("held");
@@ -30,6 +33,7 @@ describe("admin driver", () => {
 
   it("reads a setup code, the identifiers a list links to and the rows of a table", () => {
     expect(SETUP_CODE.exec("code H7QK-2M9D-XW4R-P3TN ends")?.[0]).toBe("H7QK-2M9D-XW4R-P3TN");
+    expect(setupCodeIn("code H7QK - 2M9D - XW4R - P3TN ends"), "the groups as the page renders them").toBe("H7QK-2M9D-XW4R-P3TN");
     const list = page('<a href="/admin/groups/abc123">A</a><a href="/admin/groups/abc123">again</a><a href="/admin/groups/new">new</a><a href="/admin/scopes/zzz">z</a>');
     expect(idsIn(list, "groups")).toEqual(["abc123"]);
     expect(rowsOf(page("<table><tr><th>Kind</th></tr><tr><td>version_unwrap</td><td>3</td></tr></table>"))).toEqual(["version_unwrap 3"]);

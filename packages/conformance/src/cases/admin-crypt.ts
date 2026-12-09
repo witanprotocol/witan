@@ -51,7 +51,13 @@ export function adminCryptCases(w: World): void {
   const waitOut = async (): Promise<void> => D.jump(((await S.limits()).longestWaitSeconds + 1) * 1000);
   const alertsText = async (): Promise<string> => (await adm.alertRows(await S.fresh("dave"))).join("\n");
   const alertsRaised = async (before: string, label: string): Promise<void> => expect(await alertsText(), `${label}: the integrity alert is raised`).not.toBe(before);
-  const wrongCodeBaseline = (password: string): Promise<Pg> => setup(`${ADMIN_FIXTURE.unknownName}${uniq("")}`, randomCode(), password);
+  /** The response of a random code for an account name that reaches no account, with the name it sent (the page may give the typed name back). */
+  const wrongCodeBaseline = async (password: string): Promise<{ page: Pg; name: string }> => {
+    const name = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
+    return { page: await setup(name, randomCode(), password), name };
+  };
+  /** The setup answer for `name` is the one response of a wrong code (REQ-CRYPT-128 item 3), the typed names masked. */
+  const sameAsWrong = (b: { page: Pg; name: string }, x: Pg, name: string, label: string): void => D.expectSameResponse(b.page, x, label, [b.name, name]);
 
   // ============================================================================================================================================================
   describe("TC-CRYPT-036 setup codes at rest and in use", () => {
@@ -105,13 +111,13 @@ export function adminCryptCases(w: World): void {
           const out = await act(p);
           await D.putBack(p.handle, copy);
           const baseline = await wrongCodeBaseline(ADMIN_FIXTURE.password20);
-          D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), `${label}: C1 gets the one response of a wrong code`);
+          sameAsWrong(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), p.name, `${label}: C1 gets the one response of a wrong code`);
           await alertsRaised(before, label);
           if (label.startsWith("paul completes")) expect(await acc.signedIn((await acc.signIn(p.name, { password: out as string, factor: "none" })).browser), `${label}: the password set before the roll back does not sign in`).toBe(false);
           if (label.startsWith("a new code") && out !== undefined) {
             // C2 expires at its sealed time whatever any class M column says (REQ-CRYPT-111 item 12): past the expiry it is refused too.
             await D.jump(73 * 3600 * 1000);
-            D.expectSameResponse(await wrongCodeBaseline(ADMIN_FIXTURE.password20), await setup(p.name, out, ADMIN_FIXTURE.password20), `${label}: C2 after its sealed expiry`);
+            sameAsWrong(await wrongCodeBaseline(ADMIN_FIXTURE.password20), await setup(p.name, out, ADMIN_FIXTURE.password20), p.name, `${label}: C2 after its sealed expiry`);
             await a.resetTime();
             w.forget();
           }
@@ -145,25 +151,26 @@ export function adminCryptCases(w: World): void {
     it("TC-CRYPT-036 (e) equal answers: every situation that is not a valid code gets the one response", { timeout: 1_800_000 }, async () => {
       const P = ADMIN_FIXTURE.password20;
       const baseline = await wrongCodeBaseline(P);
-      const same = (x: Pg, label: string): void => D.expectSameResponse(baseline, x, label);
-      same(await setup(`${ADMIN_FIXTURE.unknownName}${uniq("")}`, randomCode(), P), "an unknown name");
+      const same = (x: Pg, name: string, label: string): void => sameAsWrong(baseline, x, name, label);
+      const other = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
+      same(await setup(other, randomCode(), P), other, "an unknown name");
       const none = await D.plainAccount("p36e0"); // an account that has no code
-      same(await setup(none.user, randomCode(), P), "an account with no code");
+      same(await setup(none.user, randomCode(), P), none.user, "an account with no code");
       const cancelled = await created("p36e1");
       await adm.cancelSetupCode(await S.fresh("dave"), cancelled.handle);
-      same(await setup(cancelled.name, cancelled.code, P), "a cancelled code");
+      same(await setup(cancelled.name, cancelled.code, P), cancelled.name, "a cancelled code");
       const wrong = await created("p36e3");
-      same(await setup(wrong.name, randomCode(), P), "a wrong code");
+      same(await setup(wrong.name, randomCode(), P), wrong.name, "a wrong code");
       const used = await created("p36e4");
       expect((await setup(used.name, used.code, ADMIN_FIXTURE.password15)).status, "control: the code works once").toBeLessThan(400);
-      same(await setup(used.name, used.code, P), "a used code");
-      same(await setup(used.name, randomCode(), P), "an account whose setup has completed");
+      same(await setup(used.name, used.code, P), used.name, "a used code");
+      same(await setup(used.name, randomCode(), P), used.name, "an account whose setup has completed");
       // A wrong code sent with a new password that equals the local part of the account's email address (REQ-PRIN-029 item 4.2): this build has no email address, so the account name stands for it.
       const echo = await created("p36e5");
-      same(await setup(echo.name, randomCode(), `${echo.name}${"x".repeat(Math.max(0, 15 - echo.name.length))}`), "a wrong code with a password equal to the account's name");
+      same(await setup(echo.name, randomCode(), `${echo.name}${"x".repeat(Math.max(0, 15 - echo.name.length))}`), echo.name, "a wrong code with a password equal to the account's name");
       const expired = await created("p36e6");
       await D.jump(73 * 3600 * 1000);
-      same(await setup(expired.name, expired.code, P), "an expired code");
+      same(await setup(expired.name, expired.code, P), expired.name, "an expired code");
       await a.resetTime();
       w.forget();
       // A voided code: the number of failures the server documents, then the right code.
@@ -173,13 +180,13 @@ export function adminCryptCases(w: World): void {
         await setup(voided.name, randomCode(), P);
         await waitOut();
       }
-      same(await setup(voided.name, voided.code, P), "a voided code");
+      same(await setup(voided.name, voided.code, P), voided.name, "a voided code");
     });
 
     it("TC-CRYPT-036 (f) a code is never a factor: after setup it is refused on the setup page, as a code at sign-in, as a recovery code and at a step-up", { timeout: 600_000 }, async () => {
       const p = await created("p36f");
       expect((await setup(p.name, p.code, ADMIN_FIXTURE.password20)).status, "setup completes").toBeLessThan(400);
-      D.expectSameResponse(await wrongCodeBaseline(ADMIN_FIXTURE.password20), await setup(p.name, p.code, ADMIN_FIXTURE.password20), "the setup page");
+      sameAsWrong(await wrongCodeBaseline(ADMIN_FIXTURE.password20), await setup(p.name, p.code, ADMIN_FIXTURE.password20), p.name, "the setup page");
       const typed = await acc.signIn(p.name, { password: ADMIN_FIXTURE.password20, factor: "typed", code: p.code });
       expect(await acc.signedIn(typed.browser), "the code is not accepted at sign-in as a second factor").toBe(false);
       const session = (await acc.signIn(p.name, { password: ADMIN_FIXTURE.password20, factor: "none" })).browser;
@@ -199,7 +206,7 @@ export function adminCryptCases(w: World): void {
       const before = await alertsText();
       await D.pointEntry(mac, other.handle);
       try {
-        D.expectSameResponse(await wrongCodeBaseline(ADMIN_FIXTURE.password20), await setup(paul.name, other.code, ADMIN_FIXTURE.password20), "paul with E, the code of the account the entry points at");
+        sameAsWrong(await wrongCodeBaseline(ADMIN_FIXTURE.password20), await setup(paul.name, other.code, ADMIN_FIXTURE.password20), paul.name, "paul with E, the code of the account the entry points at");
         await alertsRaised(before, "the entry points at another account");
       } finally {
         await D.pointEntry(mac, paul.handle);
@@ -262,7 +269,7 @@ export function adminCryptCases(w: World): void {
     it("TC-CRYPT-037 (c) headers and links: every admin page carries no-store and no-referrer, and claude's client ID URL is text, in no href, src or action", { timeout: 600_000 }, async () => {
       const d = await S.fresh("dave");
       const clientId = w.client("claude").clientId;
-      const ref = await adm.refOfClient(d, new URL(clientId).host);
+      const ref = await adm.refOfClient(d, clientId);
       const paths = [ADMIN_PATH.overview, ADMIN_PATH.accounts, ADMIN_PATH.accountNew, ADMIN_PATH.groups, ADMIN_PATH.scopes, ADMIN_PATH.agents, ADMIN_PATH.alerts, ADMIN_PATH.audit, ADMIN_PATH.settings, ...(ref ? [ADMIN_PATH.agent(ref)] : [])];
       const attr = new RegExp(`(?:href|src|action)\\s*=\\s*["'][^"']*${clientId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i");
       for (const path of paths) {

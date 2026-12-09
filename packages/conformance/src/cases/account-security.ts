@@ -437,6 +437,8 @@ export function accountSecurityCases(w: World): void {
     const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
     const resettable = async (prefix: string): Promise<{ user: string; handle: string; browser: Browser; secret: Buffer; codes: string[] }> => {
       const { user, browser } = await withTotp(prefix);
+      // The passkey is bound in a session that has just verified the TOTP factor, as in TC-AUTH-045.
+      expect(stepUpAccepted(await acc.stepUpTotp(browser, user)), `${user} verifies her TOTP factor`).toBe(true);
       expect((await acc.enrolPasskey(browser, user)).status, `${user} binds a passkey`).toBe(200);
       const t = acc.holder(user).totp;
       expect(t, "control: the TOTP factor is bound").toBeDefined();
@@ -470,7 +472,10 @@ export function accountSecurityCases(w: World): void {
       expect(await acc.signedIn(next.browser), "her password is unchanged: it signs her in").toBe(true);
       const factors = await next.browser.get("/account/factors");
       expect(factors.text, "the factors page prompts her to bind a factor and lists none").toMatch(/add|bind|set up/i);
-      expect(stepUpAccepted(await acc.stepUpTotp(next.browser, c.user, { code: totpAt(c.secret, a.serverNow(), 1) })), "a code of the old TOTP factor does not verify").toBe(false);
+      // A code of the old TOTP factor, posted to the step-up as a browser would (the page offers no code field to an account with no factor).
+      const stepPage = await next.browser.get("/stepup");
+      const oldCode = await next.browser.postForm("/stepup", [["csrf", stepPage.csrf() ?? ((await acc.csrfOf(next.browser, "/stepup")) ?? "")], ["return_to", "/account/factors"], ["code", totpAt(c.secret, a.serverNow(), 1)]]);
+      expect(stepUpAccepted(oldCode), "a code of the old TOTP factor does not verify").toBe(false);
       expect(otpauthUris(factors.html), "no factor was bound for her: the page shows no binding in progress").toEqual([]);
       // The notices: carol and every enabled admin of the moment.
       const told = (await a.sql("item", `select person_handle from notices where kind = 'factors_reset' and subject_handle = ${lit(c.handle)} order by person_handle`)).trim().split(/\s+/).filter((x) => x !== "");

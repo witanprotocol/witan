@@ -57,14 +57,18 @@ export const ADMIN_FORM = {
 } as const;
 
 /** A setup code as the page shows it: 16 Crockford base32 characters in four groups (REQ-PRIN-029 item 2, REQ-ADM-014). */
-export const SETUP_CODE = /\b[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}\b/;
+// The page shows the groups as separate elements, so the visible text may carry spaces around each hyphen.
+export const SETUP_CODE = /\b[0-9A-HJKMNP-TV-Z]{4}(?:\s*-\s*[0-9A-HJKMNP-TV-Z]{4}){3}\b/;
+/** The setup code a page shows, as four groups of four joined by hyphens. */
+export const setupCodeIn = (text: string): string | undefined => SETUP_CODE.exec(text)?.[0].replace(/\s+/g, "");
 
 /** What an admin or setup POST came back as. Decided from the response (status, path), then from the fixed words of the pages; never from state the server holds. */
 export type Outcome = "stepup" | "forbidden" | "unavailable" | "not_admin" | "signin" | "held" | "no_factor" | "stale" | "invalid" | "refused" | "ok" | "other";
 
 const WORDS = {
   notAdmin: /This page is for administrators/i,
-  held: /You cannot make this change yet|You cannot make most changes until/i,
+  // The refusal's heading only: "You cannot make most changes until" is the banner every page of a held session carries, on successes too.
+  held: /You cannot make this change yet/i,
   noFactor: /Add a second factor first/i,
   stale: /changed while you were looking|already sent/i,
   invalid: /There is a problem/i,
@@ -75,18 +79,24 @@ const WORDS = {
 export function outcomeOf(p: Pg): Outcome {
   if (p.chain.some((u) => u.pathname === "/stepup" || u.pathname.startsWith("/stepup/"))) return "stepup";
   if (p.chain.some((u) => u.pathname.startsWith("/signin"))) return "signin";
-  if (p.status === 403) return "forbidden";
-  if (p.status === 503) return "unavailable";
   const t = p.text;
+  // The page for a person who is not an admin and the freshness refusals (no factor, a held factor) are 403s of their own: they are told apart from a
+  // refused form token by their words.
   if (WORDS.notAdmin.test(t)) return "not_admin";
   if (WORDS.noFactor.test(t)) return "no_factor";
   if (WORDS.held.test(t)) return "held";
+  if (p.status === 403) return "forbidden";
+  if (p.status === 503) return "unavailable";
   if (WORDS.stale.test(t)) return "stale";
   if (WORDS.invalid.test(t)) return "invalid";
   if (p.status >= 400) return "other";
   if (WORDS.refused.test(t)) return "refused";
   return "ok";
 }
+
+/** The whole action path of an account action: the page header's own sign-out form (`/signout`) must never be taken for the account's "sign out everywhere". */
+export const accountActionPattern = (handle: string, what: Parameters<typeof ADMIN_PATH.accountAction>[1]): RegExp =>
+  new RegExp(`^${ADMIN_PATH.accountAction(handle, what).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:[?#]|$)`);
 
 /** What the harness reads off a page without knowing its copy: forms by action, the form tokens and the identifiers a path carries. */
 export class AdminDriver {
@@ -115,14 +125,14 @@ export class AdminDriver {
     const from = await b.get(ADMIN_PATH.accountNew);
     const groups = Object.fromEntries((o.groupIds ?? []).map((id) => [`${ADMIN_FORM.groupPrefix}${id}`, "1"]));
     const out = await b.submit(from, { action: /\/admin\/accounts/ }, { [ADMIN_FORM.name]: name, ...groups }, o.extra ?? []);
-    return { from, out, code: SETUP_CODE.exec(out.text)?.[0] };
+    return { from, out, code: setupCodeIn(out.text) };
   }
 
   /** The account's own screen, and the form that makes a new code (REQ-ADM-013) when it offers one. */
   async newSetupCode(b: Browser, handle: string): Promise<{ from: Pg; out: Pg; code: string | undefined }> {
     const from = await b.get(ADMIN_PATH.account(handle));
     const out = await b.submit(from, { action: /setup-code/, button: /new|make|code/i });
-    return { from, out, code: SETUP_CODE.exec(out.text)?.[0] };
+    return { from, out, code: setupCodeIn(out.text) };
   }
 
   async cancelSetupCode(b: Browser, handle: string): Promise<{ from: Pg; out: Pg }> {
@@ -133,7 +143,7 @@ export class AdminDriver {
   /** Posts one of the account actions through its own page (the confirm pages of the page map). Returns the page it posted from and the answer. */
   async accountAction(b: Browser, handle: string, what: Parameters<typeof ADMIN_PATH.accountAction>[1], overrides: Record<string, FieldValue> = {}, extra: [string, string][] = []): Promise<{ from: Pg; out: Pg }> {
     const from = await b.get(ADMIN_PATH.accountAction(handle, what));
-    return { from, out: await b.submit(from, { action: new RegExp(`/${what}`) }, overrides, extra) };
+    return { from, out: await b.submit(from, { action: accountActionPattern(handle, what) }, overrides, extra) };
   }
 
   /** The roles form of an account with the admin role set or cleared. The warning step of REQ-PRIN-031 item 4 is a second POST, from `out`. */
@@ -262,10 +272,14 @@ export class AdminDriver {
    * The registry entry of a client: the entry reference is random and never the client ID (REQ-ADM-004), so the harness finds it by the client's host, which every entry shows
    * (REQ-ADM-040).
    */
-  async refOfClient(b: Browser, clientHost: string): Promise<string | undefined> {
+  /**
+   * The entry whose page shows this client ID (a metadata document URL is shown as text, REQ-ADM-040). The whole URL, not its host: the harness serves
+   * every agent's document from one host.
+   */
+  async refOfClient(b: Browser, clientId: string): Promise<string | undefined> {
     const list = await b.get(ADMIN_PATH.agents);
     for (const ref of idsIn(list, "agents")) {
-      if ((await b.get(ADMIN_PATH.agent(ref))).text.includes(clientHost)) return ref;
+      if ((await b.get(ADMIN_PATH.agent(ref))).text.includes(clientId)) return ref;
     }
     return undefined;
   }

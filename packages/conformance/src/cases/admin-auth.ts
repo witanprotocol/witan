@@ -9,7 +9,7 @@
 // has no out-of-band channel (REQ-SEC-062 item 4: the clause is the expected failure listed in `expected-failures.txt`).
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ADMIN_FORM, ADMIN_PATH, SETUP_CODE, outcomeOf, type Outcome } from "../admin-driver.js";
+import { ADMIN_FORM, ADMIN_PATH, SETUP_CODE, accountActionPattern, outcomeOf, type Outcome } from "../admin-driver.js";
 import { ADMIN_FIXTURE } from "../fixture.js";
 import type { Browser, Pg } from "../pages.js";
 import { shape, stepUpAccepted, uniq } from "./approval-support.js";
@@ -47,7 +47,7 @@ export function adminAuthCases(w: World): void {
   const daveHandle = (): Promise<string> => w.handle("dave");
   const hostOf = (agent: "claude" | "newbie" | "loopy" | "chatgpt"): string => new URL(w.client(agent).clientId).host;
   const entryOf = async (b: Browser, agent: "claude" | "newbie" | "loopy" | "chatgpt"): Promise<string> => {
-    const r = await adm.refOfClient(b, hostOf(agent));
+    const r = await adm.refOfClient(b, w.client(agent).clientId);
     expect(r, `the agents page lists ${agent}`).toBeDefined();
     return r as string;
   };
@@ -161,7 +161,9 @@ export function adminAuthCases(w: World): void {
       expect(await S.records(m, "account.role"), "no record was written").toEqual([]);
       const freshErin = await S.fresh(erin.user);
       const before = { dave: await S.noticesOf("dave"), erin: await S.noticesOf(erin.user) };
-      expect((await S.saveRoles(freshErin, erin.handle, false)).outcome, "from a fresh session").toBe("ok");
+      // Accepted: the record below shows it. The answer redirects to erin's account page, which she, no longer an admin, is refused (REQ-ADM-001), so the
+      // page after the save is either the account page or the fixed page for a person who is not an admin.
+      expect(["ok", "not_admin"], "from a fresh session").toContain((await S.saveRoles(freshErin, erin.handle, false)).outcome);
       const recs = await S.records(m, "account.role");
       expect(recs, "export holds account.role").toHaveLength(1);
       expect(recs[0]?.attrs["change"], "with change removed").toBe("removed");
@@ -180,7 +182,11 @@ export function adminAuthCases(w: World): void {
       const dHandle = await daveHandle();
       const m = await S.mark();
       expect(outcomeOf((await S.saveRoles(await S.fresh("dave"), dHandle, false)).out), "his own admin role cannot be removed").not.toBe("ok");
-      expect(outcomeOf((await adm.turnOff(await S.fresh("dave"), dHandle)).out), "his own account cannot be turned off").not.toBe("ok");
+      // The server may refuse by not offering the form at all on his own account's turn-off page; a form it offers must be refused when sent.
+      const d2 = await S.fresh("dave");
+      const offPage = await d2.get(ADMIN_PATH.accountAction(dHandle, "turn-off"));
+      const off = offPage.hasForm({ action: accountActionPattern(dHandle, "turn-off") }) ? outcomeOf(await adm.send(d2, offPage, { action: accountActionPattern(dHandle, "turn-off") })) : "not offered";
+      expect(off, "his own account cannot be turned off").not.toBe("ok");
       expect(await S.actionsSince(m), "no record").toEqual([]);
       expect(await S.canOpenAdmin("dave"), "he is still an enabled administrator").toBe(true);
     }, 300_000);
@@ -204,7 +210,9 @@ export function adminAuthCases(w: World): void {
           // Both administrators again, enabled, before the next round: the survivor makes the other whole.
           const sb = await S.fresh(left[0] === true ? "dave" : erin.user);
           for (const h of [dHandle, erin.handle]) {
-            await adm.turnOn(sb, h);
+            // Turn-on is offered only for an account that is off.
+            const onPage = await sb.get(ADMIN_PATH.accountAction(h, "turn-on"));
+            if (onPage.hasForm({ action: accountActionPattern(h, "turn-on") })) await adm.send(sb, onPage, { action: accountActionPattern(h, "turn-on") });
             await S.saveRoles(sb, h, true);
           }
         }
@@ -236,13 +244,14 @@ export function adminAuthCases(w: World): void {
       const copy2 = await D.copyRow(e2.handle);
       try {
         await D.flipByte(e2.handle);
+        // Each action has its own page: the second tab holds the turn-off form, loaded before the first tab removes the admin role on the roles page.
         const tab1 = await S.fresh("dave");
         const tab2 = tab1.fork();
-        const screen1 = await tab1.get(ADMIN_PATH.account(e2.handle));
-        const screen2 = await tab2.get(ADMIN_PATH.account(e2.handle));
+        expect((await tab1.get(ADMIN_PATH.account(e2.handle))).text, "the first tab shows the unreadable account").toMatch(UNREADABLE_WORDS);
+        const screen2 = await tab2.get(ADMIN_PATH.accountAction(e2.handle, "turn-off"));
         const m = await S.mark();
-        await tab1.submit(screen1, { action: /roles|admin/ }, { admin: null });
-        const disabled = await tab2.submit(screen2, { action: /turn-off|disable/ });
+        expect((await S.saveRoles(tab1, e2.handle, false)).outcome, "the first tab removes her admin role").toBe("ok");
+        const disabled = await tab2.submit(screen2, { action: accountActionPattern(e2.handle, "turn-off") });
         expect(["stale", "refused", "forbidden"], `disable from the older tab is refused (${outcomeOf(disabled)})`).toContain(outcomeOf(disabled));
         expect((await S.records(m, "account.disable")).length, "nothing was disabled from the older tab").toBe(0);
         expect(outcomeOf((await adm.turnOff(await S.fresh("dave"), e2.handle)).out), "disable from a freshly loaded screen is applied").toBe("ok");
@@ -258,15 +267,24 @@ export function adminAuthCases(w: World): void {
       const erin = await scratchAdmin("e51d");
       const bobHandle = await w.handle("bob");
       const d = await S.fresh("dave");
+      // The forms are loaded while the key service serves. The provider then becomes unreachable, and the key service stops serving once the cached key is
+      // past its bound (REQ-CRYPT-034, as in TC-CRYPT-008): only then are the two forms sent. dave's window has ended by then too; the key check comes
+      // first (an action that cannot open a record is refused as unavailable), so the answer names the key service and not the window.
+      const rolesPage = await d.get(ADMIN_PATH.accountAction(erin.handle, "roles"));
+      const offPage = await d.get(ADMIN_PATH.accountAction(bobHandle, "turn-off"));
       const m = await S.mark();
       await a.fault({ target: "key_provider", mode: "error" });
       let outs: Outcome[];
       try {
-        outs = [outcomeOf((await S.saveRoles(d, erin.handle, false)).out), outcomeOf((await adm.turnOff(d, bobHandle)).out)];
+        await D.jump(16 * 60_000);
+        const p1 = await adm.send(d, rolesPage, { action: accountActionPattern(erin.handle, "roles") }, { [ADMIN_FORM.admin]: null });
+        const p2 = await adm.send(d, offPage, { action: accountActionPattern(bobHandle, "turn-off") });
+        outs = [outcomeOf(p1), outcomeOf(p2)];
       } finally {
         await a.clearFaults();
       }
-      for (const o of outs) expect(o, "refused while the key service is not serving").not.toBe("ok");
+      await D.jump(16 * 60_000); // the next refresh, with the provider back
+      for (const o of outs) expect(o, "refused while the key service is not serving").toBe("unavailable");
       expect(await S.actionsSince(m), "no record").toEqual([]);
       expect(await S.canOpenAdmin(erin.user), "erin is still an administrator").toBe(true);
       expect(await signsInWith("bob", "bob-conformance-pw"), "bob is still enabled").toBe(true);
@@ -285,14 +303,15 @@ export function adminAuthCases(w: World): void {
     it("TC-AUTH-052 (a) equal answers: unknown name, wrong code, expired code, another account, and a code used after setup all get one response", async () => {
       const p = await created("p52a");
       const P = ADMIN_FIXTURE.password20;
-      const baseline = await setup(`${ADMIN_FIXTURE.unknownName}${uniq("")}`, p.code, P);
-      const same = (x: Pg, label: string): void => D.expectSameResponse(baseline, x, label);
-      same(await setup(p.name, randomCode(), P), "a wrong code");
-      same(await setup("erin", randomCode(), P), "erin with any code");
+      const unknown = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
+      const baseline = await setup(unknown, p.code, P);
+      const same = (x: Pg, name: string, label: string): void => D.expectSameResponse(baseline, x, label, [unknown, name]);
+      same(await setup(p.name, randomCode(), P), p.name, "a wrong code");
+      same(await setup("erin", randomCode(), P), "erin", "erin with any code");
       const m = await S.mark();
       // the code after its expiry (the sealed expiry, 72 hours by default)
       await D.jump(73 * 3600 * 1000);
-      same(await setup(p.name, p.code, P), "the code after its expiry");
+      same(await setup(p.name, p.code, P), p.name, "the code after its expiry");
       await a.resetTime();
       w.forget();
       expect(await signsInWith(p.name, P), "nothing was set by any of them").toBe(false);
@@ -300,7 +319,7 @@ export function adminAuthCases(w: World): void {
       // a fresh run after (c): the code again after a completed setup
       const q = await created("p52a2");
       expect((await setup(q.name, q.code, ADMIN_FIXTURE.password15)).status, "setup completes").toBeLessThan(400);
-      same(await setup(q.name, q.code, P), "the code after the setup completed");
+      same(await setup(q.name, q.code, P), q.name, "the code after the setup completed");
     }, 900_000);
 
     it("TC-AUTH-052 (b) no code for an account that has a password: refused, no record, the passwords still sign in", async () => {
@@ -371,8 +390,9 @@ export function adminAuthCases(w: World): void {
       const m = await S.mark();
       await setup(p.name, randomCode(), ADMIN_FIXTURE.password20);
       await waitOut();
-      const baseline = await setup(`${ADMIN_FIXTURE.unknownName}${uniq("")}`, p.code, ADMIN_FIXTURE.password20);
-      D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), "C gets the response of a wrong code");
+      const unknown = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
+      const baseline = await setup(unknown, p.code, ADMIN_FIXTURE.password20);
+      D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), "C gets the response of a wrong code", [unknown, p.name]);
       const voided = (await S.records(m, "account.setup_code")).find((r) => r.attrs["change"] === "voided");
       expect(voided?.actorKind, "export holds account.setup_code voided by the system").toBe("system");
       const c2 = await adm.newSetupCode(await S.fresh("dave"), p.handle);
@@ -411,7 +431,8 @@ export function adminAuthCases(w: World): void {
       expect(outcomeOf((await adm.newSetupCode(stale2, p.handle)).out), "a new code from a session past the window").toBe("stepup");
       expect(outcomeOf((await adm.cancelSetupCode(stale2, p.handle)).out), "cancelling the code is applied outside the window").toBe("ok");
       expect((await S.records(m, "account.setup_code")).some((r) => r.attrs["change"] === "cancelled"), "with change cancelled").toBe(true);
-      D.expectSameResponse(await setup(`${ADMIN_FIXTURE.unknownName}${uniq("")}`, p.code, ADMIN_FIXTURE.password20), await setup(p.name, p.code, ADMIN_FIXTURE.password20), "the cancelled code gets the response of a wrong code");
+      const unknownC = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
+      D.expectSameResponse(await setup(unknownC, p.code, ADMIN_FIXTURE.password20), await setup(p.name, p.code, ADMIN_FIXTURE.password20), "the cancelled code gets the response of a wrong code", [unknownC, p.name]);
     }, 600_000);
 
     it("TC-AUTH-052 (h) a disabled account cannot complete setup, and the refused attempts were failures", async () => {
