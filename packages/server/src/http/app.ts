@@ -24,6 +24,8 @@ import { Guard } from "../accounts/guard.js";
 import { Notices } from "../accounts/notices.js";
 import { clientAddress, trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
+import { notBuiltServices } from "../admin/api.js";
+import { registerAdmin } from "../web/admin/index.js";
 import { registerAssets } from "../web/assets.js";
 import { failurePage, notFoundPage } from "../web/layout.js";
 import { HUMAN_PAGES } from "../web/pages.js";
@@ -153,6 +155,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const notices = new Notices(pool, clock);
       registerAssets(scope);
       registerNotices(scope, { cfg, sessions, notices });
+      registerAdmin(scope, { cfg, sessions, clock, services: notBuiltServices() });
       const attempts = new SigninAttempts(pool, clock);
       if (throttle && deps.accounts && deps.tools && deps.audit) registerApprovals(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts && deps.tools && deps.audit) registerDeclassifications(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });

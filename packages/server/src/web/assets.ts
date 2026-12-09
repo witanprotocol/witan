@@ -9,6 +9,10 @@ const FILES: Record<string, { type: string; file: string }> = {
   "witan.css": { type: "text/css; charset=utf-8", file: "witan.css" },
   "webauthn.js": { type: "text/javascript; charset=utf-8", file: "webauthn.js" },
   "passkey-register.js": { type: "text/javascript; charset=utf-8", file: "passkey-register.js" },
+  // The admin page (slice 3): its stylesheet, the optional local-time script (REQ-ADM-002) and the kept-heads reader of the log check (REQ-ADM-061).
+  "admin.css": { type: "text/css; charset=utf-8", file: "admin.css" },
+  "admin-time.js": { type: "text/javascript; charset=utf-8", file: "admin-time.js" },
+  "admin-heads.js": { type: "text/javascript; charset=utf-8", file: "admin-heads.js" },
 };
 
 export function registerAssets(app: FastifyInstance): void {

@@ -33,8 +33,11 @@ ${body}
  */
 export const CSP_BASE = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'";
 
-/** Sends a server-rendered page with the script policy, the no-framing headers and no caching. */
-export function sendHtml(reply: FastifyReply, status: number, body: string, opts: { formAction?: string } = {}): FastifyReply {
+/**
+ * Sends a server-rendered page with the script policy, the no-framing headers and no caching. `adminHeaders` marks an admin page response: its
+ * `no-store` and `no-referrer` are required by REQ-ADM-002 and are set after everything else, so no later change of the defaults can drop them.
+ */
+export function sendHtml(reply: FastifyReply, status: number, body: string, opts: { formAction?: string; adminHeaders?: true } = {}): FastifyReply {
   // The value goes into a header with other directives: one that could end its own directive (`;`) or start another source list (`,`) is refused.
   if (opts.formAction !== undefined && /[;,\s]/.test(opts.formAction)) throw new Error("form-action value is not a single source");
   const formAction = opts.formAction ? `'self' ${opts.formAction}` : "'self'";
@@ -46,6 +49,7 @@ export function sendHtml(reply: FastifyReply, status: number, body: string, opts
     .header("x-frame-options", "DENY")
     .header("x-content-type-options", "nosniff")
     .header("referrer-policy", "no-referrer")
+    .headers(opts.adminHeaders ? { "cache-control": "no-store", "referrer-policy": "no-referrer" } : {})
     .send(body);
 }
 
