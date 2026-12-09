@@ -25,6 +25,21 @@ describe("generations", () => {
     await db.pool.query("insert into scopes (id, org_id, kind, sealed_name) values ($1, $2, 'group', decode('00', 'hex'))", [id, orgId]);
     return id;
   };
+  /** A write by the serving role inside a transaction carrying the flag of an admin action (`runAdminAction`) or of the registry reset. */
+  const flagged = async (flag: "admin_action" | "agent_reset", sql: string, params: unknown[]): Promise<void> => {
+    const c = await db.app.connect();
+    try {
+      await c.query("begin");
+      await c.query(`select set_config('witan.${flag}', '1', true)`);
+      await c.query(sql, params);
+      await c.query("commit");
+    } catch (e) {
+      await c.query("rollback");
+      throw e;
+    } finally {
+      c.release();
+    }
+  };
   const newAgent = async (): Promise<string> => {
     const id = `https://agent-${randomUUID()}.example/client`;
     await db.pool.query("insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level) values ($1, $2, 'client_id_metadata', 'none', '{a.example}', 'A2')", [id, orgId]);
@@ -34,7 +49,7 @@ describe("generations", () => {
   it("an account's status and admin role raise its generation; its creation time does not", async () => {
     const personId = await insertBareUser(db.pool, `h-${randomUUID()}`);
     expect(await gen(db.pool, "users", "person_id", personId)).toBe(1);
-    await db.app.query("update users set status = 'disabled' where person_id = $1", [personId]);
+    await flagged("admin_action", "update users set status = 'disabled' where person_id = $1", [personId]);
     await db.pool.query("update users set is_admin = true where person_id = $1", [personId]);
     expect(await gen(db.pool, "users", "person_id", personId)).toBe(3);
     await db.pool.query("update users set status = 'disabled', created_at = now() where person_id = $1", [personId]);
@@ -44,13 +59,13 @@ describe("generations", () => {
   it("a group's name and every member change raise the group's generation, on the serving role too", async () => {
     const groupId = await insertGroup(db.pool, `g-${randomUUID()}`);
     const personId = await insertBareUser(db.pool, `h-${randomUUID()}`);
-    await db.app.query("update groups set sealed_name = decode('01', 'hex') where id = $1", [groupId]);
+    await flagged("admin_action", "update groups set sealed_name = decode('01', 'hex') where id = $1", [groupId]);
     expect(await gen(db.pool, "groups", "id", groupId)).toBe(2);
-    await db.app.query("insert into group_members (group_id, person_id) values ($1, $2)", [groupId, personId]);
+    await flagged("admin_action", "insert into group_members (group_id, person_id) values ($1, $2)", [groupId, personId]);
     expect(await gen(db.pool, "groups", "id", groupId)).toBe(3);
-    await db.app.query("delete from group_members where group_id = $1", [groupId]);
+    await flagged("admin_action", "delete from group_members where group_id = $1", [groupId]);
     expect(await gen(db.pool, "groups", "id", groupId)).toBe(4);
-    await db.app.query("update groups set sealed_name = decode('01', 'hex'), created_at = now() where id = $1", [groupId]);
+    await flagged("admin_action", "update groups set sealed_name = decode('01', 'hex'), created_at = now() where id = $1", [groupId]);
     expect(await gen(db.pool, "groups", "id", groupId)).toBe(4);
   });
 
@@ -73,7 +88,7 @@ describe("generations", () => {
     await db.pool.query("update agents set redirect_hosts = '{b.example}' where client_id = $1", [clientId]);
     await db.pool.query("insert into agent_grants (client_id, selector, actions, effect) values ($1, 'private', '{read}', 'allow')", [clientId]);
     expect(await gen(db.pool, "agents", "client_id", clientId)).toBe(4);
-    await db.app.query("delete from agent_grants where client_id = $1", [clientId]);
+    await flagged("agent_reset", "delete from agent_grants where client_id = $1", [clientId]);
     expect(await gen(db.pool, "agents", "client_id", clientId)).toBe(5);
     await db.pool.query("update agents set first_seen_at = now(), status = 'approved' where client_id = $1", [clientId]);
     expect(await gen(db.pool, "agents", "client_id", clientId)).toBe(5);
@@ -87,6 +102,67 @@ describe("generations", () => {
     // Since Task 10 the app role holds `insert` on the mapping, and a guard trigger refuses it outside an admin action (migration 0068).
     await expect(db.app.query("insert into scope_groups (scope_id, group_id) values ($1, $2)", [scopeId, groupId])).rejects.toThrow(/permission denied|row-level security|only in an admin action/);
     expect(await gen(db.pool, "scopes", "id", scopeId)).toBe(1);
+  });
+
+  // Decision #290(1), Kai I1: every table whose only release writers are admin actions (and, for the grants and their snapshot, the registry reset) refuses
+  // the serving role's write outside them. One refusal per table and write; the same write with the right flag goes through.
+  describe("the serving role's writes outside an admin action are refused (#290(1))", () => {
+    const refused = /only in an admin action/;
+    it("agent_grants: a delete, unless in an admin action or the registry reset", async () => {
+      const clientId = await newAgent();
+      await db.pool.query("insert into agent_grants (client_id, selector, actions, effect) values ($1, 'private', '{read}', 'allow')", [clientId]);
+      await expect(db.app.query("delete from agent_grants where client_id = $1", [clientId])).rejects.toThrow(refused);
+      await flagged("agent_reset", "delete from agent_grants where client_id = $1", [clientId]);
+      await db.pool.query("insert into agent_grants (client_id, selector, actions, effect) values ($1, 'private', '{read}', 'allow')", [clientId]);
+      await flagged("admin_action", "delete from agent_grants where client_id = $1", [clientId]);
+      expect((await db.pool.query("select 1 from agent_grants where client_id = $1", [clientId])).rowCount).toBe(0);
+    });
+    it("agent_grants_before_reset: an insert, unless in an admin action or the registry reset", async () => {
+      const clientId = await newAgent();
+      const insert = "insert into agent_grants_before_reset (client_id, selector, scope_id, actions, effect, removed_at) values ($1, 'private', null, '{read}', 'allow', now())";
+      await expect(db.app.query(insert, [clientId])).rejects.toThrow(refused);
+      await flagged("agent_reset", insert, [clientId]);
+      await flagged("admin_action", insert, [clientId]);
+      expect((await db.pool.query("select 1 from agent_grants_before_reset where client_id = $1", [clientId])).rowCount).toBe(2);
+    });
+    it("users: an insert, and a change of the admin role or the status; the registry reset flag does not let them through", async () => {
+      const personId = await insertBareUser(db.pool, `h-${randomUUID()}`);
+      await expect(db.app.query("update users set is_admin = true where person_id = $1", [personId])).rejects.toThrow(refused);
+      await expect(db.app.query("update users set status = 'disabled' where person_id = $1", [personId])).rejects.toThrow(refused);
+      await expect(flagged("agent_reset", "update users set is_admin = true where person_id = $1", [personId])).rejects.toThrow(refused);
+      await db.pool.query("delete from users where person_id = $1", [personId]);
+      await expect(db.app.query("insert into users (person_id, is_admin) values ($1, true)", [personId])).rejects.toThrow(refused);
+      await flagged("admin_action", "insert into users (person_id, is_admin) values ($1, false)", [personId]);
+      await flagged("admin_action", "update users set is_admin = true, status = 'disabled' where person_id = $1", [personId]);
+      expect((await db.pool.query("select is_admin, status from users where person_id = $1", [personId])).rows[0]).toEqual({ is_admin: true, status: "disabled" });
+    });
+    it("groups: an insert, an update and a delete", async () => {
+      const groupId = await insertGroup(db.pool, `g-${randomUUID()}`);
+      await expect(db.app.query("insert into groups (id, sealed_name) values ($1, decode('00', 'hex'))", [randomUUID()])).rejects.toThrow(refused);
+      await expect(db.app.query("update groups set sealed_name = decode('01', 'hex') where id = $1", [groupId])).rejects.toThrow(refused);
+      await expect(db.app.query("delete from groups where id = $1", [groupId])).rejects.toThrow(refused);
+      await flagged("admin_action", "delete from groups where id = $1", [groupId]);
+    });
+    it("group_members: an insert and a delete", async () => {
+      const groupId = await insertGroup(db.pool, `g-${randomUUID()}`);
+      const personId = await insertBareUser(db.pool, `h-${randomUUID()}`);
+      await expect(db.app.query("insert into group_members (group_id, person_id) values ($1, $2)", [groupId, personId])).rejects.toThrow(refused);
+      await db.pool.query("insert into group_members (group_id, person_id) values ($1, $2)", [groupId, personId]);
+      await expect(db.app.query("delete from group_members where group_id = $1", [groupId])).rejects.toThrow(refused);
+    });
+    it("agents: a status set to approved, by an insert or an update; other changes of an entry stay with the registry", async () => {
+      const clientId = await newAgent();
+      await expect(db.app.query("update agents set status = 'approved' where client_id = $1", [clientId])).rejects.toThrow(refused);
+      await expect(flagged("agent_reset", "update agents set status = 'approved' where client_id = $1", [clientId])).rejects.toThrow(refused);
+      const other = `https://agent-${randomUUID()}.example/client`;
+      await expect(
+        db.app.query("insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status) values ($1, $2, 'client_id_metadata', 'none', '{a.example}', 'A2', 'approved')", [other, orgId]),
+      ).rejects.toThrow(refused);
+      await db.app.query("update agents set redirect_hosts = '{c.example}' where client_id = $1", [clientId]);
+      await flagged("admin_action", "update agents set status = 'approved' where client_id = $1", [clientId]);
+      // An approved entry whose other fields change stays approved without a new approval.
+      await db.app.query("update agents set redirect_hosts = '{d.example}' where client_id = $1", [clientId]);
+    });
   });
 
   // The role catalog of the slice 3 admin writes (plan "Admin writes to the authorisation tables only under `witan.admin_action`", Tasks 10 and 11): every
@@ -111,8 +187,21 @@ describe("generations", () => {
     );
     expect(columns.rows.map((r) => r.c)).toEqual(["generation", "sealed_description", "sealed_name"]);
     const guards = await db.pool.query<{ t: string }>(
-      "select tgrelid::regclass::text as t from pg_trigger where tgfoid = 'witan_admin_action_guard'::regproc and not tgisinternal",
+      `select tgrelid::regclass::text || ':' || tgfoid::regproc::text as t from pg_trigger
+        where tgfoid in ('witan_admin_action_guard'::regproc, 'witan_admin_or_reset_guard'::regproc, 'witan_users_admin_guard'::regproc, 'witan_agents_approve_guard'::regproc)
+          and not tgisinternal`,
     );
-    expect(guards.rows.map((r) => r.t).sort()).toEqual(["agent_grants", "scope_groups", "scope_stewards", "scopes"]);
+    expect(guards.rows.map((r) => r.t).sort()).toEqual([
+      "agent_grants:witan_admin_action_guard",
+      "agent_grants:witan_admin_or_reset_guard",
+      "agent_grants_before_reset:witan_admin_or_reset_guard",
+      "agents:witan_agents_approve_guard",
+      "group_members:witan_admin_action_guard",
+      "groups:witan_admin_action_guard",
+      "scope_groups:witan_admin_action_guard",
+      "scope_stewards:witan_admin_action_guard",
+      "scopes:witan_admin_action_guard",
+      "users:witan_users_admin_guard",
+    ]);
   });
 });

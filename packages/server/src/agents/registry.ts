@@ -96,7 +96,9 @@ async function redeemWithin(db: PoolClient, orgId: string, client: Client, now: 
     "select selector, scope_id, actions, effect from agent_grants where client_id = $1",
     [client.clientId],
   );
-  // The lock order (src/db/lock-order.ts): the grants, then their snapshot.
+  // The grants and their snapshot are written only in an admin action or here: the reset marks its own transaction for the guard triggers (migration
+  // 0073, decision #290(1)) and clears the mark once its two writes are done. The lock order (src/db/lock-order.ts): the grants, then their snapshot.
+  await db.query("select set_config('witan.agent_reset', '1', true)");
   await db.query("delete from agent_grants where client_id = $1", [client.clientId]);
   await db.query("delete from agent_grants_before_reset where client_id = $1", [client.clientId]);
   for (const g of grants.rows) {
@@ -109,6 +111,7 @@ async function redeemWithin(db: PoolClient, orgId: string, client: Client, now: 
       now,
     ]);
   }
+  await db.query("select set_config('witan.agent_reset', '', true)");
   await db.query(
     `update agents set earlier_auth_method = auth_method, earlier_redirect_hosts = redirect_hosts, reset_at = $5,
                       auth_method = $2, redirect_hosts = $3, level = $4,
