@@ -44,6 +44,14 @@ describe("alerts page (wireframe 17)", () => {
     expect(t).toContain("Alerts stay listed for 90 days after they last happened.");
   });
 
+  it("a scope name alert says how to fix it on the Scopes page and links there (Uma S2)", async () => {
+    const r = await (await list([alert("S1", { kind: "scope_name", count: 1 })])).get("/admin/alerts", "admin");
+    expect(textOf(r.body)).toContain(
+      "A scope name could not be opened, so notes that need to show it are hidden. On the Scopes page it is listed as Unknown scope: open it and give it its name again. This can mean the database was changed outside Witan, so also tell the person who runs the server.",
+    );
+    expect(r.body).toMatch(/<a href="\/admin\/scopes">Open scopes<\/a>/);
+  });
+
   it("an alert about a note shows no reference and no link; the passkey alert names the account only when it has one", async () => {
     const a = await list([
       alert("N1", { kind: "item_unwrap", count: 4 }),

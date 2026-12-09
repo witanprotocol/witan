@@ -501,6 +501,7 @@ export const SCOPES = {
   pending: (n: number): string => `${n} ${n === 1 ? "proposal" : "proposals"} waiting, no steward who can approve ${n === 1 ? "it" : "them"}`,
   empty: "No group scopes yet. Everything published so far is shared with the whole organisation. Create a scope for a team that needs its own shared area.",
   unknownScope: "Unknown scope",
+  unknownBody: "This scope's name cannot be read. Its groups and stewards are not affected. Give it its name again with Rename scope.",
   createH1: "Create a scope",
   nameLabel: "Scope name",
   nameHelp: "People and agents see this name. Choose a name that says who it is for, such as Sales or Finance. Spaces are allowed. Names that differ only in capital letters count as the same name.",
@@ -665,6 +666,7 @@ export const ALERTS = {
   markLabel: (short: string): string => `Mark as seen: ${short}`,
   openAccount: "Open the account",
   openGroup: "Open the group",
+  openScopes: "Open scopes",
   openAudit: "Open the audit log",
   openSettings: "Open the settings",
   unknown: "Witan raised an integrity alert that this page has no description for. Tell the person who runs the server.",
@@ -695,7 +697,8 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
   },
   scope_name: {
     short: "scope name could not be opened",
-    text: () => "A scope name could not be opened. The notes of that scope are hidden from everyone until this is fixed. Tell the person who runs the server; restoring from a backup is the way back.",
+    text: () =>
+      "A scope name could not be opened, so notes that need to show it are hidden. On the Scopes page it is listed as Unknown scope: open it and give it its name again. This can mean the database was changed outside Witan, so also tell the person who runs the server.",
   },
   passkey_counter: {
     short: "passkey reported an older use count",

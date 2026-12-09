@@ -216,6 +216,15 @@ describe("scopes (wireframes 10, 11)", () => {
     expect(r.body).not.toMatch(/delete scope/i);
   });
 
+  it("a scope whose name cannot be read says so and points to Rename scope (Uma S2)", async () => {
+    const a = await scopeApp(detail({ scope: { ...sales, name: null } }));
+    const r = await a.get("/admin/scopes/SCOPESALES", "admin");
+    const t = textOf(r.body);
+    expect(t).toContain("Unknown scope");
+    expect(t).toContain("This scope's name cannot be read. Its groups and stewards are not affected. Give it its name again with Rename scope.");
+    expect(r.body).toContain('href="/admin/scopes/SCOPESALES/rename"');
+  });
+
   it("the last group and the last steward each carry their warning next to the removal control", async () => {
     const a = await scopeApp(detail());
     const t = textOf((await a.get("/admin/scopes/SCOPESALES", "admin")).body);

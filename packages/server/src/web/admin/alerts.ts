@@ -42,7 +42,9 @@ function subjectText(s: AlertSubject | undefined): { phrase: string; inner: stri
   }
 }
 
-function openLink(s: AlertSubject | undefined): Html {
+function openLink(s: AlertSubject | undefined, kind: string): Html {
+  // A scope name alert names no scope (REQ-CRYPT-130 item 1): it leads to the Scopes page, where the scope is listed as unknown (Uma S2).
+  if (kind === "scope_name") return html`<a href="${P.scopes}">${ALERTS.openScopes}</a>`;
   if (s === undefined) return html``;
   switch (s.type) {
     case "person":
@@ -71,7 +73,7 @@ function card(ctx: AdminCtx, a: AlertView): Html {
   const button = a.seen
     ? html``
     : postForm({ action: `${P.alerts}/seen`, csrf: ctx.csrf, inline: true, children: html`${hidden("alert", a.id)}<button type="submit" class="secondary" aria-label="${ALERTS.markLabel(short)}">${ALERTS.markSeen}</button>` });
-  return html`<div class="block"><p>${text}</p>${countLine(a)}${actions(openLink(a.subject), button)}</div>`;
+  return html`<div class="block"><p>${text}</p>${countLine(a)}${actions(openLink(a.subject, a.kind), button)}</div>`;
 }
 
 const byLast = (x: AlertView, y: AlertView): number => Date.parse(y.lastAt) - Date.parse(x.lastAt);

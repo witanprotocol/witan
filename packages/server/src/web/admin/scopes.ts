@@ -61,7 +61,9 @@ async function scopeBody(ctx: AdminCtx, d: ScopeDetail, extra: PageExtra): Promi
     }</li>`;
   });
   const stewardToken = d.forms["steward.add"];
-  return html`${box}<p>${d.description ? SCOPES.descriptionIs(d.description) : SCOPES.noDescription} ${d.forms["scope.rename"] ? btn(P.scope(s.id, "/rename"), SCOPES.rename) : ""} ${d.forms["scope.describe"] ? btn(P.scope(s.id, "/describe"), SCOPES.changeDescription) : ""}</p>${
+  // A name that fails to open is fixed here by giving it its name again, as on the group page (Uma S2).
+  const unreadable = s.name === null ? html`<p>${SCOPES.unknownBody}</p>` : "";
+  return html`${box}${unreadable}<p>${d.description ? SCOPES.descriptionIs(d.description) : SCOPES.noDescription} ${d.forms["scope.rename"] ? btn(P.scope(s.id, "/rename"), SCOPES.rename) : ""} ${d.forms["scope.describe"] ? btn(P.scope(s.id, "/describe"), SCOPES.changeDescription) : ""}</p>${
     d.broken ? html`<p class="notice" role="note">${SCOPES.broken(name)}</p>` : ""
   }<section class="block"><h2>${SCOPES.groupsH(name)}</h2>${d.groups.length === 0 ? html`<p class="notice">${SCOPES.noGroupsHere(name)}</p>` : html`<ul class="stack">${groupRows}</ul>`}${
     mapToken === undefined
