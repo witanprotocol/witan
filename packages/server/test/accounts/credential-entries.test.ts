@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { credentialMac } from "../../src/accounts/credential-mac.js";
 import { bindPasskey, removeFactor, type EnrolDeps } from "../../src/accounts/enrol.js";
 import { AccountRecordStore, CredentialEntryMissing, type StoreStep } from "../../src/accounts/store.js";
@@ -257,6 +257,32 @@ describe("builtin-cred entries follow the sealed record (slice 2d Task 2)", () =
       expect((await w.store.changeRecord(h, (rec) => void rec.passkeys.push(kept))).kind).toBe("ok");
       hold.release();
       expect((await removal).kind).toBe("ok");
+      expect(await credentialsOf(h)).toEqual([auth.id]);
+      expect(await entryOf(auth.id)).toBe(h);
+    });
+
+    it("a re-add that commits after the cleanup's re-read and before its delete keeps its entry too (Rex 2)", async () => {
+      const h = await w.mkUser(uniq("ra2"));
+      const auth = new SoftAuthenticator();
+      await w.bindPasskey(h, auth);
+      const kept = (await recordOf(h)).passkeys[0];
+      if (!kept) throw new Error("no passkey");
+      const real = w.ring.removeLookupEntry.bind(w.ring);
+      let readded = false;
+      const spy = vi.spyOn(w.ring, "removeLookupEntry").mockImplementation(async (m, handle) => {
+        // The cleanup has re-read the record without the credential; the re-add finds the entry still there, passes its seal step and commits.
+        if (!readded) {
+          readded = true;
+          expect((await w.store.changeRecord(h, (rec) => void rec.passkeys.push(kept))).kind).toBe("ok");
+        }
+        return real(m, handle);
+      });
+      try {
+        expect((await hooked.changeRecord(h, (rec) => void (rec.passkeys = []))).kind).toBe("ok");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(readded).toBe(true);
       expect(await credentialsOf(h)).toEqual([auth.id]);
       expect(await entryOf(auth.id)).toBe(h);
     });

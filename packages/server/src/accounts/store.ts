@@ -532,7 +532,16 @@ export class AccountRecordStore {
         return;
       }
       const held = new Set(credentialIds(now.record));
-      for (const id of ids) if (!held.has(id)) await this.d.ring.removeLookupEntry(credentialMac(this.d.keys, id), handle);
+      const removed: string[] = [];
+      for (const id of ids) if (!held.has(id) && (await this.d.ring.removeLookupEntry(credentialMac(this.d.keys, id), handle))) removed.push(id);
+      if (removed.length === 0) return;
+      // A binding of the same ID for this handle may have found the entry after the re-read above, passed its seal step and committed before the delete
+      // (Rex 2). The record is read once more after the delete: that read waits for any change holding the record row, so a binding that passed its seal
+      // step is seen here and its entry is put back. A binding whose seal step comes after the delete finds no entry and is refused (`stale`).
+      const after = await this.openRecord(handle);
+      if (after.kind !== "ok") return;
+      const again = new Set(credentialIds(after.record));
+      for (const id of removed) if (again.has(id)) await this.d.ring.insertLookupEntry(credentialMac(this.d.keys, id), handle);
     } catch (e) {
       this.d.log?.(`credential entry not removed: ${failureClass(e)}`);
     }
