@@ -127,6 +127,11 @@ describe("account creation with a setup code", () => {
     const once = await form(actor, "account.create", CREATE_FORM_REF);
     expect((await createAccount(d, actor, once, { name: uniq("Once"), groups: [] })).kind).toBe("done");
     expect(await createAccount(d, actor, once, { name: uniq("Twice"), groups: [] })).toEqual({ kind: "stale", why: "used" });
+    // A reload of the setup code page sends the same name with the same token: the form was already sent, not a name taken (Quinn Q13).
+    const reload = await form(actor, "account.create", CREATE_FORM_REF);
+    const same = uniq("Reload");
+    expect((await createAccount(d, actor, reload, { name: same, groups: [] })).kind).toBe("done");
+    expect(await createAccount(d, actor, reload, { name: same, groups: [] })).toEqual({ kind: "stale", why: "used" });
   });
 
   // Rex, Cass I3: the read-only checks run before any keyring write, so a create that is refused or needs a step-up writes no person key and no key log

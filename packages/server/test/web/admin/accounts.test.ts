@@ -212,6 +212,14 @@ describe("create (wireframe 04)", () => {
     expect(r.body).toMatch(/name="g__GRPSALES1"[^>]*checked/);
   });
 
+  it("a reload of the setup code page resends a used form: it says the form was already sent, never that the name is taken (Quinn Q13)", async () => {
+    const create = vi.fn(async () => ({ kind: "stale", why: "used" }) as AdminResult<never>);
+    const r = await (await app(base(create))).post("/admin/accounts/new", { token: "tok-create", name: "carol" }, "admin");
+    expect(r.status).toBe(409);
+    expect(textOf(r.body)).toContain("This form was already sent. Nothing more was changed.");
+    expect(textOf(r.body)).not.toContain("already taken");
+  });
+
   it("a form that is not fresh goes to step-up and back to this form with its draft; the return shows the kept name and the stepped line", async () => {
     const create = vi.fn(async () => ({ kind: "stepup", draftKey: "dk1" as DraftKey }) as AdminResult<never>);
     const draft = vi.fn(async (_a: unknown, k: string) => (k === "dk1" ? { name: "carol", groups: ["GRPSALES1"] } : null));
