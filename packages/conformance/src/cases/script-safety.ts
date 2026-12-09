@@ -15,7 +15,7 @@ import { chromium, type Browser as PwBrowser, type BrowserContext, type Page } f
 import { INVISIBLE_CLIENT_NAME, INVISIBLE_PAYLOAD, INVISIBLE_TITLE, SCRIPT_PAYLOAD_NAMES, markedCodePoints, scriptPayload, type ScriptPayloadName } from "../fixture.js";
 import type { HarnessListener } from "../harness.js";
 import type { Browser } from "../pages.js";
-import { cspViolations, stepUpAccepted, uniq } from "./approval-support.js";
+import { cspViolations, QUEUE_NEWEST, stepUpAccepted, uniq } from "./approval-support.js";
 import { signedInContext } from "./playwright-support.js";
 import { fixtureSanity, getItem } from "./leak.js";
 import type { World } from "./world.js";
@@ -136,7 +136,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
         }
         // carol's version pages: the agent field shows each client's name as text, against the plain client's page.
         const ctx = await context(await session("carol"));
-        const queue = await open(ctx, "/approvals", csps);
+        const queue = await open(ctx, QUEUE_NEWEST, csps);
         const pageOf = async (marker: string) => {
           const link = queue.links.find((l) => l.text.includes(marker));
           expect(link, `the queue lists the version written with ${marker}`).toBeDefined();
@@ -250,7 +250,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       const orgControl = await w.call("alice", "claude", "brain_remember", { title: `${orgControlMarker} plain title`, content: `${orgControlMarker} plain content`, target_scope_id: w.scope("org") });
       expect(orgControl.isError, orgControl.text.slice(0, 200)).toBe(false);
       const ctx = await context(await session("carol"));
-      const queue = await open(ctx, "/approvals", csps);
+      const queue = await open(ctx, QUEUE_NEWEST, csps);
       const declass = await open(ctx, "/declassifications", csps);
       for (const p of proposed.filter((x) => x.scope === "S-fin")) expect(queue.text, `the approval queue lists the version ${p.name} (S-fin holds ${leftovers} pending versions from earlier cases)`).toContain(p.marker);
       expect(queue.text, "each payload is shown as text in the queue").toContain("<script");
@@ -314,7 +314,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       const aliceCtx = await context(await session("alice"));
       const consent = await open(aliceCtx, authorizePath(client), csps, true);
       const carolCtx = await context(await session("carol"));
-      const queue = await open(carolCtx, "/approvals", csps);
+      const queue = await open(carolCtx, QUEUE_NEWEST, csps);
       const declass = await open(carolCtx, "/declassifications", csps);
       const titleM = markedCodePoints(INVISIBLE_TITLE);
       const bodyM = markedCodePoints(INVISIBLE_PAYLOAD);

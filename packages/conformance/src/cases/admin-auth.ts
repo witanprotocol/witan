@@ -698,6 +698,9 @@ export function adminAuthCases(w: World): void {
 
     it("TC-AUTH-054 (h) blocking and unblocking: a blocked entry takes no widening, the unblock page shows what returns, and the unblock restores the status", async () => {
       const claude = await entryOf(await S.fresh("dave"), "claude");
+      // The spec's claude holds allow `read` on `org` and no allow `propose` there; the fixture's also holds `propose`, so adding it back would change
+      // nothing. Take it away first (a narrowing), so the later save is a widening. The finally restores the fixture's grants.
+      expect(outcomeOf((await adm.setAccess(await S.fresh("dave"), claude, { "org:propose": "unset" })).out), "setup: claude holds no allow propose on org").toBe("ok");
       expect(outcomeOf((await adm.block(await S.fresh("dave"), claude)).out), "dave blocks claude").toBe("ok");
       try {
         w.forget();

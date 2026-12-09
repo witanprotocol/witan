@@ -606,8 +606,7 @@ TC-POIS approval page TC-POIS-013 (c) a valid confirm submitted twice approves o
 TC-POIS approval page TC-POIS-017 no proposals into non-member scopes: fifty fail and carol's queue is unchanged
 TC-POIS approval page TC-POIS-026 the writer must still be a member at approval
 TC-POIS approval page TC-POIS-038 run 1 the reject form of the approval page has no reason field (REQ-WRT-040, REQ-PROV-010)
-TC-POIS approval page TC-POIS-038 run 2 after the refusal [not built yet: the part of run 2 after the refused call (brain_reject without a reason, and the history events, brain_get, brain_search and brain_list_pending of both contexts) needs brain_reject and brain_list_pending, which are not built (REQ-TOOL-001, slice 2b follow-up)]
-TC-POIS approval page TC-POIS-038 run 2 brain_reject with a reason argument is refused as invalid_input and R1 stays pending (REQ-WRT-040, REQ-TOOL-701)
+TC-POIS approval page TC-POIS-038 run 2 [not built yet: brain_reject is not built (REQ-TOOL-001, slice 2b follow-up)]
 TC-POIS approval page TC-POIS-045 (a) to (e) a page reference gives nothing to a human who may not act on the version
 TC-POIS approval page TC-POIS-045 (f) [not built yet: needs the TC-LEAK-072 setup (not built)]
 TC-POIS approval page TC-POIS-047 a disabled writer's or a blocked agent's proposal cannot be published

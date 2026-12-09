@@ -374,13 +374,19 @@ export function adminClauseCases(w: World): void {
       const pa = w.items["PA"]?.versionId as string;
       const original = (await a.inspect(pa)).fields;
       const before = (await adm.alertRows(await S.fresh("dave"))).join("\n");
+      // The page lists every alert of the run, and an alert about an account names that account (REQ-ADM-051's closed list): an earlier case's alert
+      // about carol's account is there. The clause is about this alert, so only the cards the tampering added are read for names.
+      const cardHtml = (html: string): string[] => html.split(/<div class="block">/i).slice(1).map((part) => part.split(/<h2\b|<\/main>/i)[0] ?? "");
+      const beforeCards = new Set(cardHtml((await (await S.fresh("dave")).get(ADMIN_PATH.alerts)).html));
       await a.tamper({ store: "item", versionId: pa, set: { scopeId: w.scope("S-fin"), status: "published" } });
       try {
         w.forget();
         await w.call("carol", "claude", "brain_get", { item_id: w.id("PA") });
         const page = await (await S.fresh("dave")).get(ADMIN_PATH.alerts);
         expect((await adm.alertRows(await S.fresh("dave"))).join("\n"), "dave sees a new alert").not.toBe(before);
-        for (const s of [w.id("PA"), pa, "CANARY-PA", await w.handle("carol")]) expect(page.html.includes(s), `the alert names no ${s.slice(0, 12)}`).toBe(false);
+        const added = cardHtml(page.html).filter((c) => !beforeCards.has(c));
+        expect(added.length, "the tampering added an alert card").toBeGreaterThan(0);
+        for (const s of [w.id("PA"), pa, "CANARY-PA", await w.handle("carol")]) expect(added.some((c) => c.includes(s)), `the alert names no ${s.slice(0, 12)}`).toBe(false);
       } finally {
         await a.tamper({ store: "item", versionId: pa, set: { scopeId: String(original["scope_id"]), status: String(original["status"]) } });
         w.forget();

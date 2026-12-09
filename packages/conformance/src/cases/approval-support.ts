@@ -35,16 +35,20 @@ export async function stateOf(w: World, p: Proposed): Promise<string> {
   return String((await w.adapter.inspect(p.versionId)).fields["status"]);
 }
 
-/** The steward's queue page. */
+/**
+ * The steward's queue page, newest first. The queue shows 25 versions a page, oldest first by default (slice 3), and a run leaves proposals pending in
+ * S-fin, so a case reads the order the page offers that puts the versions it just proposed on the first page.
+ */
+export const QUEUE_NEWEST = "/approvals?order=newest";
 export const queueOf = async (b: Browser): Promise<Pg> => {
-  const q = await b.get("/approvals");
+  const q = await b.get(QUEUE_NEWEST);
   expectLive(q, /^\/approvals\/?$/, "the approval queue");
   return q;
 };
 
 /**
- * Rejects every version the steward's queue lists, until it lists none. The queue shows the oldest 100 pending versions (the server's QUEUE_LIMIT), so a run that leaves
- * proposals pending in a scope ends up with a queue that no longer lists a new one: a case that needs its proposal listed first empties the queue of what earlier cases left.
+ * Rejects every version the steward's queue lists, until it lists none (each round takes the first page of the queue, 25 versions). A case that needs its
+ * proposal to be the only one listed empties the queue of what earlier cases left.
  */
 /** What the last drain saw, for a failure message: rounds, links seen in the last round, and the answer to the last rejection. */
 export let lastDrain = "no drain yet";

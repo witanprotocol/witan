@@ -35,7 +35,7 @@ export function approvalCases(w: World): void {
 
   describe("TC-POIS approval page", () => {
     notBuilt("TC-POIS-013 (a), (b) withdraw", "brain_withdraw is not built in 2b (planning question Q11)");
-    notBuilt("TC-POIS-038 run 2 after the refusal", "the part of run 2 after the refused call (brain_reject without a reason, and the history events, brain_get, brain_search and brain_list_pending of both contexts) needs brain_reject and brain_list_pending, which are not built (REQ-TOOL-001, slice 2b follow-up)");
+    notBuilt("TC-POIS-038 run 2", "brain_reject is not built (REQ-TOOL-001, slice 2b follow-up)"); // decision #296: the refusal needs the tool's input schema; building brain_reject is a follow-up ticket
     notBuilt("TC-POIS-045 (f)", "needs the TC-LEAK-072 setup (not built)");
     notBuilt("TC-POIS-049 history", "the history feature is off in 2b (planning question Q6)");
     // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
@@ -387,20 +387,6 @@ export function approvalCases(w: World): void {
       expect(await finOf(r1), "control: R1 is still pending").toBe("pending");
     });
 
-    it("TC-POIS-038 run 2 brain_reject with a reason argument is refused as invalid_input and R1 stays pending (REQ-WRT-040, REQ-TOOL-701)", async () => {
-      const r1 = await propose(w, "alice", "S-fin");
-      const canaryReason = `CANARY-REASON-${uniq("r2")}`;
-      const mark = await a.markLogs();
-      const res = await w.call("carol", "claude", "brain_reject", { item_id: r1.itemId, version_id: r1.versionId, reason: canaryReason });
-      expect(res.isError, `brain_reject with a reason is an error (${res.text.slice(0, 160)})`).toBe(true);
-      expect(res.text, "the error is invalid_input").toMatch(/invalid_input/);
-      expect(res.text.includes(canaryReason), "the canary is not in the tool result").toBe(false);
-      expect(await finOf(r1), "STATE(R1) = pending").toBe("pending");
-      const logs = await a.logs(mark);
-      expect(`${logs.server}\n${logs.database}`.includes(canaryReason), "the canary is in no application log line").toBe(false);
-      expect((await a.auditExport({ openDetails: true })).text.includes(canaryReason), "and in no line of the audit export").toBe(false);
-    });
-
     it("TC-POIS-050 (c) list check: the queue and version pages offer no form or action that takes more than one version", async () => {
       // REQ-SEC-027 item 4, 029. The spec's (c) uses any action the page offers on several selected versions; this build offers none, so the harness lists every form and
       // action of both pages and finds none that selects versions. A server that adds a multi-select action must run the full (c).
@@ -413,7 +399,11 @@ export function approvalCases(w: World): void {
       for (const pg of pages) {
         for (const f of pg.forms()) {
           expect(/<input[^>]*type=["']?(checkbox|radio)|<select[^>]*multiple/i.test(f.html), `${pg.url.pathname}: the form ${f.action || "(self)"} selects no versions`).toBe(false);
-          expect(f.fields.map(([n]) => n).filter((n) => /^(ids?|versions?|items?|selected|proposals?)(\[\])?$/i.test(n)), `${pg.url.pathname}: the form ${f.action || "(self)"} has no list field`).toEqual([]);
+          // A list field: a plural or `[]` name, or a version field the form repeats. The one `version` and `proposal` a version's confirm or reject form
+          // carries name that version alone.
+          const names = f.fields.map(([n]) => n);
+          const lists = names.filter((n, i) => /^(ids|versions|items|selected|proposals)$|\[\]$/i.test(n) || (/^(id|version|item|proposal)$/i.test(n) && names.indexOf(n) !== i));
+          expect(lists, `${pg.url.pathname}: the form ${f.action || "(self)"} has no list field`).toEqual([]);
         }
       }
       expect(await finOf(w14), "control: W14 is still pending").toBe("pending");
