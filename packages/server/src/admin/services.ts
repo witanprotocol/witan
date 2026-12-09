@@ -15,7 +15,6 @@ import {
   revokeAccountSessions,
   saveRoles,
   searchAccounts,
-  type AccountServiceDeps,
 } from "./accounts.js";
 import { agentDetail, approveAgent, blockAgent, giveAgentGrantAgain, listAgents, saveAgentGrants, unblockAgent } from "./agents.js";
 import { listKeys, revokeKey, rotateKey } from "./keys.js";

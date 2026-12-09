@@ -101,7 +101,7 @@ describe("the settings section", () => {
 
   it("renames the org scope under the scope name rules, recorded as setting.org_name without the name", async () => {
     const name = uniq("Org ");
-    expect(await setOrgName(d, a, await form("setting.org_name"), { name: `  ${name}​ ` })).toEqual({ kind: "done", line: "org_renamed" });
+    expect(await setOrgName(d, a, await form("setting.org_name"), { name: `  ${name}\u200b ` })).toEqual({ kind: "done", line: "org_renamed" });
     expect((await settingsView(d, a)).orgName).toBe(name);
     const rec = await lastRecord();
     expect(rec).toMatchObject({ action: "setting.org_name", attrs: {}, refs: [] });
