@@ -24,7 +24,7 @@ import { adminHandles, notify } from "./notices.js";
 import type { PersonRecord } from "./record.js";
 import { newRecoverySet } from "./recovery.js";
 import { hasFactors } from "./signin.js";
-import { CredentialEntryMissing, type AccountRecordStore } from "./store.js";
+import { CredentialEntryMissing, type AccountRecordStore, type ChangeOptions } from "./store.js";
 import { matchTotp, newSecret } from "./totp.js";
 
 /** A pending TOTP secret expires unconfirmed after this long (REQ-SEC-073 item 4, recommended). */
@@ -164,9 +164,14 @@ async function announceBinding(tx: PoolClient, handle: PersonHandle, first: bool
   }
 }
 
-export async function run<T>(d: EnrolDeps, session: PageSession, mutate: (record: PersonRecord, tx: PoolClient, now: Date) => Promise<Done<T>>): Promise<Outcome<T>> {
+export async function run<T>(
+  d: EnrolDeps,
+  session: PageSession,
+  mutate: (record: PersonRecord, tx: PoolClient, now: Date) => Promise<Done<T>>,
+  opts: ChangeOptions = {},
+): Promise<Outcome<T>> {
   try {
-    const r = await d.store.changeRecord(session.handle, (record, tx) => mutate(record, tx, d.clock.now()), { audit: d.audit, entries: (v) => v.audit });
+    const r = await d.store.changeRecord(session.handle, (record, tx) => mutate(record, tx, d.clock.now()), { audit: d.audit, entries: (v) => v.audit }, opts);
     return r.kind === "ok" ? { kind: "ok", value: r.value.out } : { kind: "unavailable" };
   } catch (e) {
     if (e instanceof Refused) return { kind: "refused", why: e.why, ...(e.until ? { until: e.until } : {}) };
@@ -286,6 +291,8 @@ const BIND_CLAIM_ATTEMPTS = 3;
 
 function bindLocked(d: EnrolDeps, session: PageSession, reg: RegisteredPasskey, name: string): Promise<Outcome<Bound>> {
   const handle = session.handle;
+  // The credential lock of the ID, before the first row lock and through the commit: a cleanup of the same ID cannot delete its entry between this
+  // change's seal step and its commit (REQ-CRYPT-111 item 2; Rex 2).
   return run<Bound>(d, session, async (record, tx, now) => {
     await requireGate(tx, session, record, now);
     if (record.passkeys.some((p) => p.credentialId === reg.credentialId)) throw new Refused("duplicate");
@@ -314,7 +321,7 @@ function bindLocked(d: EnrolDeps, session: PageSession, reg: RegisteredPasskey, 
     const audit: AuditEntry[] = [actions.factorBind({ actor, subject: handle, factor: ref, kind: "passkey" })];
     if (set) audit.push(actions.recoveryCodesIssue({ actor, subject: handle, cause: "first_factor" }));
     return { out: { recoveryCodes: set ? set.codes : null }, audit };
-  });
+  }, { binds: [reg.credentialId] });
 }
 
 // ---- Removal and new recovery codes ---------------------------------------------------------------------------------------------------------

@@ -7,7 +7,7 @@ import { bindPasskey, confirmTotp, issueRecoveryCodes, removeFactor, startTotp }
 import { Guard } from "../src/accounts/guard.js";
 import { recoverSignin } from "../src/accounts/recover.js";
 import { newRecoverySet } from "../src/accounts/recovery.js";
-import { AccountRecordStore } from "../src/accounts/store.js";
+import { AccountRecordStore, CREDENTIAL_LOCK_CLASS } from "../src/accounts/store.js";
 import { rlsSettingsOf } from "../src/authz/context.js";
 import { LOCK_ORDER, lockRank } from "../src/db/lock-order.js";
 import { createTransitionPool } from "../src/db/pool.js";
@@ -25,8 +25,9 @@ const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 // BP-26 fix round 1, item 5 (Cass I3, Remy 4; plan global constraints "one lock order everywhere"): the order is written once in `src/db/lock-order.ts`,
 // and these tests trace the statements of the paths of Tasks 1, 6 and 7 and fail if one takes a lock out of it. Tasks 11 to 15 add theirs when built.
 describe("the lock order", () => {
-  it("is the order Cass wrote: persons, record, guard, users (slice 2d, where slice 3 has it), versions, attempts, passkey sign-ins (slice 2d), sessions, source, challenges, passkey state, notices, audit head", () => {
+  it("is the order Cass wrote: the credential locks (slice 2d, Rex 2), persons, record, guard, users (slice 2d, where slice 3 has it), versions, attempts, passkey sign-ins (slice 2d), sessions, source, challenges, passkey state, notices, audit head", () => {
     expect(LOCK_ORDER.filter((t) => !["proposals", "declassifications"].includes(t))).toEqual([
+      "credential_locks",
       "persons",
       "account_records",
       "account_guard",
@@ -51,6 +52,8 @@ describe("the lock order", () => {
     expect(lockedTable("update page_sessions set second_factor_at = $2 where id = $1")).toBe("page_sessions");
     expect(lockedTable("insert into source_guard (source) values ($1) on conflict do nothing")).toBe("source_guard");
     expect(lockedTable("insert into page_sessions (id) values ($1)")).toBeNull();
+    expect(lockedTable(`select pg_advisory_xact_lock(${CREDENTIAL_LOCK_CLASS}, $1)`)).toBe("credential_locks");
+    expect(lockedTable("select pg_advisory_xact_lock($1)")).toBeNull();
     expect(lockedTable("select 1 from persons where person_handle = $1")).toBeNull();
     expect(outOfOrder(["persons", "account_records", "account_guard"])).toEqual([]);
     expect(outOfOrder(["account_guard", "persons"])).toEqual(["persons"]);
@@ -233,12 +236,23 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     const ref = (await w.store.openRecord(h).then((r) => (r.kind === "ok" ? r.record.passkeys[0]?.ref : undefined))) ?? "";
     expect((await removeFactor(deps, session, { factor: ref })).kind).toBe("ok");
     expect((await issueRecoveryCodes(deps, session)).kind).toBe("ok");
-    const runs = t.trace.transactions.map((x) => firstLocks(x)).filter((l) => l[0] === "persons");
+    const runs = t.trace.transactions.map((x) => firstLocks(x)).filter((l) => l.includes("persons"));
     expect(runs.length).toBeGreaterThanOrEqual(5);
     for (const locks of runs) {
-      expect(locks.slice(0, 2)).toEqual(["persons", "account_records"]);
+      expect(locks.filter((x) => x !== "credential_locks").slice(0, 2)).toEqual(["persons", "account_records"]);
       expect(outOfOrder(locks)).toEqual([]);
     }
+    // Rex 2: the bind takes the credential lock before persons; the removal's entry cleanup takes it, re-reads the record for share inside a savepoint
+    // and rolls back to it (the row lock goes before the keyring delete, rule 7), then commits.
+    expect(runs.filter((l) => l[0] === "credential_locks")).toHaveLength(1);
+    const cleanups = t.trace.transactions.filter((x) => firstLocks(x)[0] === "credential_locks" && !firstLocks(x).includes("persons"));
+    expect(cleanups).toHaveLength(1);
+    const cleanup = (cleanups[0] ?? []).map((x) => x.replace(/\s+/g, " ").trim().toLowerCase());
+    expect(firstLocks(cleanups[0] ?? [])).toEqual(["credential_locks", "account_records"]);
+    const recheck = cleanup.findIndex((x) => /from account_records .* for share/.test(x));
+    expect(cleanup.indexOf("savepoint entry_recheck")).toBeLessThan(recheck);
+    expect(cleanup.indexOf("rollback to savepoint entry_recheck")).toBeGreaterThan(recheck);
+    expect(cleanup.at(-1)).toBe("commit");
     // The replacing confirm and the removal took the guard row, the sessions and the notices, in that order.
     const widest = runs.reduce((a, b) => (b.length > a.length ? b : a));
     expect(widest.filter((x) => ["account_guard", "page_sessions", "passkey_state"].includes(x)).length).toBeGreaterThanOrEqual(2);

@@ -67,6 +67,11 @@ export interface ChangeAudit<T> {
   deferOnRefusal?(value: T): ((tx: PoolClient) => Promise<void>) | null;
 }
 
+export interface ChangeOptions {
+  /** The credential IDs this change may add (a binding): their credential locks are taken before the first row lock and held through the commit (Rex 2). */
+  binds?: readonly string[];
+}
+
 export interface AccountRecordDeps {
   /** The app role's item-store pool. */
   pool: Pool;
@@ -87,6 +92,14 @@ export interface AccountRecordDeps {
  * that removed a credential committed and the credential's entry is not yet removed.
  */
 export type StoreStep = "after_row_read" | "after_commit_before_floor" | "after_cred_entry_insert" | "after_commit_before_entry_removal";
+
+/**
+ * The class of the credential locks: transaction advisory locks of the item store, one per credential entry, keyed by the first 32 bits of the entry's MAC
+ * (a collision only serialises two credentials). The binding's change holds the lock of the ID it binds from before its first row lock through its commit,
+ * and the cleanup of a removed ID holds it from its re-read of the record through its delete (REQ-CRYPT-111 item 2; Rex 2). First of all item-store locks
+ * (`src/db/lock-order.ts`). The two-key form is used by nothing else, and its key space does not overlap the one-key locks.
+ */
+export const CREDENTIAL_LOCK_CLASS = 7_340_301;
 
 /**
  * A change added a credential whose `builtin-cred` entry the keyring does not hold for this handle (REQ-CRYPT-111 item 2, Order across the two stores).
@@ -523,33 +536,51 @@ export class AccountRecordStore {
   }
 
   /**
+   * Takes the credential locks of `ids` on `tx`, in ascending key order so two paths that take several never wait for each other. Throws
+   * `CredentialIdInvalid` for an ID that is not one canonical ID, and the key service's error on an outage.
+   */
+  private async lockCredentials(tx: PoolClient, ids: readonly string[]): Promise<void> {
+    const keys = [...new Set(ids.map((id) => credentialMac(this.d.keys, id).readInt32BE(0)))].sort((a, b) => a - b);
+    for (const key of keys) await tx.query(`select pg_advisory_xact_lock(${CREDENTIAL_LOCK_CLASS}, $1)`, [key]);
+  }
+
+  /**
    * Removes the entries of credentials the record no longer holds, after the transaction that removed them has committed (REQ-CRYPT-111 item 2), or after
    * a binding whose entry this call inserted did not commit (Cass N7). The record is opened again first and an ID it holds again keeps its entry (Kai N3); a
-   * record that does not open keeps every entry (a stale entry answers as an unknown credential, #280 item 1). Best effort: a failure is logged with a fixed
-   * phrase and a failure class, and never thrown. The only remover of credential entries outside `src/directory/` (a scan test pins it).
+   * record that does not open keeps every entry (a stale entry answers as an unknown credential, #280 item 1). The re-read and the delete run under the
+   * credential locks (Rex 2): a binding of one of these IDs either committed before the re-read, which then sees it, or waits for the delete and its seal
+   * step finds no entry (`CredentialEntryMissing`, so it claims the entry again). Best effort: a failure is logged with a fixed phrase and a failure class,
+   * and never thrown. The only remover of credential entries outside `src/directory/` (a scan test pins it).
    */
   async removeCredentialEntries(handle: PersonHandle, ids: readonly string[], hook = true): Promise<void> {
     if (ids.length === 0) return;
+    let tx: PoolClient | undefined;
+    let done = false;
     try {
       if (hook) await this.d.step?.("after_commit_before_entry_removal");
-      const now = await this.openRecord(handle);
+      tx = await this.d.pool.connect();
+      await tx.query("begin");
+      await this.lockCredentials(tx, ids);
+      // The re-read holds the record row for share; rolling back to the savepoint releases that row lock before the keyring writes below (lock order rule
+      // 7), and keeps the credential locks.
+      await tx.query("savepoint entry_recheck");
+      const now = await this.openRecord(handle, { tx });
+      await tx.query("rollback to savepoint entry_recheck");
       if (now.kind !== "ok") {
         this.d.log?.(`credential entry not removed: record ${now.kind}`);
         return;
       }
       const held = new Set(credentialIds(now.record));
-      const removed: string[] = [];
-      for (const id of ids) if (!held.has(id) && (await this.d.ring.removeLookupEntry(credentialMac(this.d.keys, id), handle))) removed.push(id);
-      if (removed.length === 0) return;
-      // A binding of the same ID for this handle may have found the entry after the re-read above, passed its seal step and committed before the delete
-      // (Rex 2). The record is read once more after the delete: that read waits for any change holding the record row, so a binding that passed its seal
-      // step is seen here and its entry is put back. A binding whose seal step comes after the delete finds no entry and is refused (`stale`).
-      const after = await this.openRecord(handle);
-      if (after.kind !== "ok") return;
-      const again = new Set(credentialIds(after.record));
-      for (const id of removed) if (again.has(id)) await this.d.ring.insertLookupEntry(credentialMac(this.d.keys, id), handle);
+      for (const id of ids) if (!held.has(id)) await this.d.ring.removeLookupEntry(credentialMac(this.d.keys, id), handle);
+      await tx.query("commit");
+      done = true;
     } catch (e) {
       this.d.log?.(`credential entry not removed: ${failureClass(e)}`);
+    } finally {
+      if (tx) {
+        await rollbackAndRelease(tx, done);
+        await this.settleFloors(tx);
+      }
     }
   }
 
@@ -559,12 +590,22 @@ export class AccountRecordStore {
    * change; a throw rolls everything back. A person with no record row is `unreadable`: the row holds the name and the password hash, and a deleted row
    * is never read as an account with nothing in it. The floor is raised after the commit.
    */
-  async changeRecord<T>(handle: PersonHandle, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T, audited?: ChangeAudit<T>): Promise<ChangeOutcome<T>> {
-    if (!audited) return this.changeOnce(handle, mutate);
-    return withAuditRetries(() => this.changeOnce(handle, mutate, audited));
+  async changeRecord<T>(
+    handle: PersonHandle,
+    mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T,
+    audited?: ChangeAudit<T>,
+    opts: ChangeOptions = {},
+  ): Promise<ChangeOutcome<T>> {
+    if (!audited) return this.changeOnce(handle, mutate, undefined, opts);
+    return withAuditRetries(() => this.changeOnce(handle, mutate, audited, opts));
   }
 
-  private async changeOnce<T>(handle: PersonHandle, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T, audited?: ChangeAudit<T>): Promise<ChangeOutcome<T>> {
+  private async changeOnce<T>(
+    handle: PersonHandle,
+    mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T,
+    audited: ChangeAudit<T> | undefined,
+    opts: ChangeOptions,
+  ): Promise<ChangeOutcome<T>> {
     if (!this.d.keys.serving()) return { kind: "unavailable" };
     // Read before the transaction takes any snapshot of its own; `AuditUnavailable` here means the change failed with no effect.
     const floorRead = audited ? await audited.audit.beginFloor() : undefined;
@@ -580,7 +621,14 @@ export class AccountRecordStore {
     let removeAfter: string[] = [];
     try {
       await tx.query("begin");
-      // Lock order: persons, then account_records.
+      // Lock order: the credential locks of the IDs this change binds (Rex 2), then persons, then account_records.
+      if (opts.binds && opts.binds.length > 0) {
+        try {
+          await this.lockCredentials(tx, opts.binds);
+        } catch (e) {
+          throw this.outage(e);
+        }
+      }
       const person = await tx.query("select 1 from persons where person_handle = $1 for update", [handle]);
       if (person.rows.length === 0) throw new Error("no such person");
       const row = await this.lockedRow(tx, handle, "update");

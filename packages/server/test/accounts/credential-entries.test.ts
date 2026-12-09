@@ -64,6 +64,17 @@ describe("builtin-cred entries follow the sealed record (slice 2d Task 2)", () =
     return { reached, release: () => release() };
   };
 
+  /** Resolves once some transaction waits for an advisory lock, or once `over` says so (bounded: rejects after five seconds). */
+  const advisoryWaiter = async (over: () => boolean): Promise<void> => {
+    for (let i = 0; i < 500; i++) {
+      if (over()) return;
+      const { rows } = await w.k.db.pool.query<{ n: string }>("select count(*) as n from pg_locks where locktype = 'advisory' and not granted");
+      if (Number(rows[0]?.n) > 0) return;
+      await new Promise((ok) => setTimeout(ok, 10));
+    }
+    throw new Error("no advisory lock waiter");
+  };
+
   beforeAll(async () => {
     w = await startFactorWorld();
     await w.boot({ throttle: NO_WAIT });
@@ -261,28 +272,39 @@ describe("builtin-cred entries follow the sealed record (slice 2d Task 2)", () =
       expect(await entryOf(auth.id)).toBe(h);
     });
 
-    it("a re-add that commits after the cleanup's re-read and before its delete keeps its entry too (Rex 2)", async () => {
+    // Rex 2 (rounds 1 and 2): a rebind of the same ID that reaches its seal step after the cleanup's re-read. The cleanup holds the credential's lock
+    // from its re-read through its delete, so the rebind waits for it and then, finding no entry, claims it again; it never commits only to lose its entry,
+    // even when the cleanup stops after its delete.
+    it.each([
+      ["runs to its end", false],
+      ["stops after its delete", true],
+    ])("a rebind that reaches its seal step after the cleanup's re-read keeps its entry when the cleanup %s (Rex 2)", async (_, stops) => {
       const h = await w.mkUser(uniq("ra2"));
       const auth = new SoftAuthenticator();
       await w.bindPasskey(h, auth);
-      const kept = (await recordOf(h)).passkeys[0];
-      if (!kept) throw new Error("no passkey");
+      const r = await reg(auth);
+      const live = await session(h);
       const real = w.ring.removeLookupEntry.bind(w.ring);
-      let readded = false;
+      let rebind: ReturnType<typeof bindPasskey> | undefined;
       const spy = vi.spyOn(w.ring, "removeLookupEntry").mockImplementation(async (m, handle) => {
-        // The cleanup has re-read the record without the credential; the re-add finds the entry still there, passes its seal step and commits.
-        if (!readded) {
-          readded = true;
-          expect((await w.store.changeRecord(h, (rec) => void rec.passkeys.push(kept))).kind).toBe("ok");
+        if (!rebind) {
+          // The cleanup has re-read the record without the credential; the rebind starts and either commits (no lock) or waits on the cleanup's lock.
+          let over = false;
+          rebind = bindPasskey(deps(), live, r, "again");
+          void rebind.finally(() => (over = true)).catch(() => undefined);
+          await advisoryWaiter(() => over);
         }
-        return real(m, handle);
+        const out = await real(m, handle);
+        if (stops) throw new Error("stopped");
+        return out;
       });
       try {
         expect((await hooked.changeRecord(h, (rec) => void (rec.passkeys = []))).kind).toBe("ok");
       } finally {
         spy.mockRestore();
       }
-      expect(readded).toBe(true);
+      if (!rebind) throw new Error("no rebind");
+      expect((await rebind).kind).toBe("ok");
       expect(await credentialsOf(h)).toEqual([auth.id]);
       expect(await entryOf(auth.id)).toBe(h);
     });
