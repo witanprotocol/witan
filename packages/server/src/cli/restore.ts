@@ -19,6 +19,7 @@ import { startPause } from "../items/read-log.js";
 import { readLogStoreExists, recreateReadLogStore } from "../items/read-log-store.js";
 import { createKeyringOwner } from "../keyring/store.js";
 import { markerPresent } from "../upgrade/gate.js";
+import { exitAfterFlush } from "../util/exit.js";
 import { EXIT } from "./audit.js";
 
 const USAGE = "usage: witan restore --backup-time <RFC 3339>";
@@ -229,9 +230,9 @@ async function restoreWithLock(backupTime: string, deps: RestoreCliDeps, hooks: 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   runRestoreCli(process.argv.slice(2), { cfg: loadConfig(process.env), clock: systemClock, out: (m) => console.log(m), err: (m) => console.error(m) })
-    .then((code) => process.exit(code))
+    .then((code) => exitAfterFlush(code))
     .catch((err: unknown) => {
       console.error(err instanceof Error ? err.message : err);
-      process.exit(1);
+      exitAfterFlush(1);
     });
 }

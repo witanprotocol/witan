@@ -29,6 +29,7 @@ import { ownerUrls, refuseOrdinaryOwner } from "../db/owner-role.js";
 import type { PersonHandle } from "../directory/types.js";
 import { EXIT } from "./audit.js";
 import { NO_CHANNEL_WARNING } from "./setup.js";
+import { exitAfterFlush } from "../util/exit.js";
 
 const USAGE = "usage: witan reenable --user <name>";
 
@@ -135,9 +136,9 @@ export async function runReenable(argv: readonly string[], deps: ReenableDeps): 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   runReenable(process.argv.slice(2), { cfg: loadConfig(process.env), clock: systemClock, out: (m) => console.log(m), err: (m) => console.error(m) })
-    .then((code) => process.exit(code))
+    .then((code) => exitAfterFlush(code))
     .catch((e: unknown) => {
       console.error(e instanceof Error ? e.message : e);
-      process.exit(EXIT.failed);
+      exitAfterFlush(EXIT.failed);
     });
 }

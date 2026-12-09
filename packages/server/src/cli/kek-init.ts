@@ -6,6 +6,7 @@ import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
 import { formatKeyFile } from "../crypto/local-provider.js";
+import { exitAfterFlush } from "../util/exit.js";
 
 /**
  * The `kek-init` compose service (ruling #133, REQ-CRYPT-119 item 5). Creates the key file only when no file exists at the path and the
@@ -154,11 +155,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const url = env["WITAN_KEYRING_DATABASE_URL"];
   if (!path || !url) {
     console.error("kek-init: WITAN_KEK_FILE and WITAN_KEYRING_DATABASE_URL are required");
-    process.exit(1);
+    exitAfterFlush(1);
+  } else {
+    const uid = env["WITAN_KEK_OWNER_UID"] ? Number(env["WITAN_KEK_OWNER_UID"]) : undefined;
+    runKekInit({ keyFilePath: path, keyringUrl: url, ...(uid !== undefined ? { uid } : {}), log: (m) => console.log(m) }).catch((err: unknown) => {
+      console.error(err instanceof KekInitRefused ? err.message : "kek-init: failed");
+      exitAfterFlush(1);
+    });
   }
-  const uid = env["WITAN_KEK_OWNER_UID"] ? Number(env["WITAN_KEK_OWNER_UID"]) : undefined;
-  runKekInit({ keyFilePath: path, keyringUrl: url, ...(uid !== undefined ? { uid } : {}), log: (m) => console.log(m) }).catch((err: unknown) => {
-    console.error(err instanceof KekInitRefused ? err.message : "kek-init: failed");
-    process.exit(1);
-  });
 }
