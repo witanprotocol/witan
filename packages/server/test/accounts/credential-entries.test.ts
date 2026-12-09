@@ -177,6 +177,27 @@ describe("builtin-cred entries follow the sealed record (slice 2d Task 2)", () =
         expect(await entryOf(auth.id), `round ${i}`).toBe(h);
       }
     });
+
+    it("the same race at its narrowest: the refused one's cleanup removes the entry between the other's insert, which found it, and its read; the other claims again and binds", async () => {
+      const h = await w.mkUser(uniq("cn"));
+      const auth = new SoftAuthenticator();
+      const r = await reg(auth);
+      const live = await session(h);
+      await w.ring.insertLookupEntry(mac(auth.id), h);
+      const find = w.ring.findLookupEntry.bind(w.ring);
+      const spy = vi.spyOn(w.ring, "findLookupEntry").mockImplementationOnce(async (m) => {
+        await w.ring.removeLookupEntry(m, h);
+        return find(m);
+      });
+      try {
+        const out = await bindPasskey(deps(), live, r, "b");
+        expect(out.kind === "refused" ? out.why : out.kind).toBe("ok");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await credentialsOf(h)).toEqual([auth.id]);
+      expect(await entryOf(auth.id)).toBe(h);
+    });
   });
 
   describe("the seal step", () => {

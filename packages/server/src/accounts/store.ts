@@ -117,6 +117,8 @@ export class CredentialEntryMissing extends Error {
 /** What a binding found when it inserted its credential's entry before its locked change. */
 export type CredentialClaim = "inserted" | "held" | "taken" | "unavailable";
 
+/** How many times a claim inserts its entry again after finding one that was gone before it could read it. */
+const CLAIM_INSERT_ATTEMPTS = 3;
 const credentialIds = (record: PersonRecord): string[] => record.passkeys.map((p) => p.credentialId);
 
 export const recordKeyId = (v: number): string => `person-record_${v}`;
@@ -515,14 +517,20 @@ export class AccountRecordStore {
   /**
    * A binding's first step (REQ-CRYPT-111 item 2, Order across the two stores): inserts the credential's entry before the locked change that seals it.
    * `inserted` and `held` (the entry already maps to this handle: a retried registration) go on; `taken` (it maps to another handle, or the ID is not one
-   * canonical ID) refuses before anything is written to the item store.
+   * canonical ID) refuses before anything is written to the item store. An entry that is gone again between the insert that found it and the read (a
+   * concurrent binding of the same ID that did not commit removed its own) is not another handle's: the insert is tried again, a bounded number of times,
+   * and an entry that keeps vanishing refuses as `taken` (fails closed).
    */
   async claimCredentialEntry(handle: PersonHandle, credentialId: string): Promise<CredentialClaim> {
     let mac: Buffer;
     try {
       if (!this.d.keys.serving()) return "unavailable";
       mac = credentialMac(this.d.keys, credentialId);
-      if ((await this.d.ring.insertLookupEntry(mac, handle)) === "exists") return (await this.d.ring.findLookupEntry(mac)) === handle ? "held" : "taken";
+      for (let attempt = 1; ; attempt++) {
+        if ((await this.d.ring.insertLookupEntry(mac, handle)) === "inserted") break;
+        const found = await this.d.ring.findLookupEntry(mac);
+        if (found !== null || attempt >= CLAIM_INSERT_ATTEMPTS) return found === handle ? "held" : "taken";
+      }
     } catch (e) {
       if (e instanceof CredentialIdInvalid) return "taken";
       if (this.outage(e) instanceof Away) return "unavailable";
