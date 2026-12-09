@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parseReenableArgs } from "../../src/cli/reenable.js";
 import { parseRestoreArgs } from "../../src/cli/restore.js";
 import { parseClientArgs } from "../../src/cli/setup.js";
@@ -33,7 +33,7 @@ interface Held {
   /** The timer fired and the whole process group was killed. */
   timedOut: boolean;
   /** Process group of the pipeline: the shell, the command and the reader. */
-  group: number;
+  group: number | undefined;
 }
 
 /**
@@ -44,11 +44,13 @@ interface Held {
  * its own process group (`detached`), so that the timeout kills the shell, the command and the reader together: killing the shell alone would leave
  * the command and the reader holding the pipe. Returns the exit status of the command itself and what the reader received from standard error.
  */
-function runHeld(argv: string[], env: Record<string, string>, timeoutMs: number): Promise<Held> {
+function runHeld(argv: string[], env: Record<string, string>, timeoutMs: number, shell = "bash"): Promise<Held> {
   return new Promise((resolve, reject) => {
-    const child = spawn("bash", ["-c", HOLD_SCRIPT, "_", ...argv], { env, stdio: ["ignore", "pipe", "ignore"], detached: true });
-    const group = child.pid ?? 0;
+    const child = spawn(shell, ["-c", HOLD_SCRIPT, "_", ...argv], { env, stdio: ["ignore", "pipe", "ignore"], detached: true });
+    const group = child.pid; // undefined when the shell could not be started
     const killGroup = (): void => {
+      // Only a real group: kill(-0) would be the group of the test runner itself.
+      if (group === undefined || group <= 0) return;
       try {
         process.kill(-group, "SIGKILL");
       } catch {
@@ -62,15 +64,17 @@ function runHeld(argv: string[], env: Record<string, string>, timeoutMs: number)
       killGroup();
     }, timeoutMs);
     child.stdout.on("data", (d: Buffer) => chunks.push(d));
+    let failed: Error | undefined;
     child.on("error", (e) => {
-      clearTimeout(giveUp);
+      failed = e;
       killGroup();
-      reject(e);
     });
+    // Settles on close, which also follows a failed spawn, so that no handler of the case runs after it.
     child.on("close", (code) => {
       clearTimeout(giveUp);
       killGroup(); // no straggler may outlive the case
-      resolve({ code, stderr: Buffer.concat(chunks).toString("utf8"), timedOut, group });
+      if (failed) reject(failed);
+      else resolve({ code, stderr: Buffer.concat(chunks).toString("utf8"), timedOut, group });
     });
   });
 }
@@ -87,7 +91,8 @@ function runWithHeldStderr(module: string, args: string[], env: Record<string, s
   return runHeld([process.execPath, join(BUILD_DIR, "cli", `${module}.js`), ...args], full, 25_000);
 }
 
-const groupExists = (group: number): boolean => {
+const groupExists = (group: number | undefined): boolean => {
+  if (group === undefined || group <= 0) return false;
   try {
     process.kill(-group, 0);
     return true;
@@ -118,8 +123,19 @@ describe("the held pipe cleans up after itself (BP-54)", () => {
     const r = await runHeld([process.execPath, "-e", hang], { PATH: process.env["PATH"] ?? "" }, 1500);
     expect(r.timedOut).toBe(true);
     expect(r.stderr).toBe("x");
+    expect(r.group).toBeGreaterThan(0);
     for (let i = 0; i < 40 && groupExists(r.group); i += 1) await new Promise((done) => setTimeout(done, 50)); // zombies go once init reaps them
     expect(groupExists(r.group)).toBe(false);
+  }, 15_000);
+
+  it("a shell that cannot start fails the case with the spawn error and signals no process group, least of all the runner's own", async () => {
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true); // a kill(-0) would take the test runner down with it
+    try {
+      await expect(runHeld(["true"], { PATH: process.env["PATH"] ?? "" }, 1500, "/nonexistent/bash")).rejects.toThrow(/ENOENT/);
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+    }
   }, 15_000);
 });
 
