@@ -4,7 +4,7 @@
 // most, no secret field, no reset tick, and gone when its page session is revoked or signs out.
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { AdminActor, DraftKey, FormToken } from "../../src/admin/api.js";
+import type { AdminActor, DraftKey, FormToken, GroupId } from "../../src/admin/api.js";
 import { DraftStore, MAX_DRAFT_BYTES } from "../../src/admin/drafts.js";
 import { issueForm } from "../../src/admin/forms.js";
 import { buildAdminServices, type AdminServiceDeps } from "../../src/admin/services.js";
@@ -130,7 +130,7 @@ describe("drafts go with their page session, by its ID", () => {
     expect(drafts.get(here.id, mine)).toBeNull();
   });
 
-  it("the services refill a draft only on its own form, and a post of that form's token drops it before the action runs", async () => {
+  it("the services refill a draft only on its own form; a submit drops it only when its token is that form's, whatever the outcome", async () => {
     const c = clock();
     const sessions = createSessions(db.app, c);
     const drafts = new DraftStore(c);
@@ -138,17 +138,27 @@ describe("drafts go with their page session, by its ID", () => {
     await insertBareUser(db.pool, handle);
     const here = await sessions.createPageSession(handle, {});
     const actor = { handle, pageSessionId: here.id } as AdminActor;
-    const s = buildAdminServices({ pool: db.app, drafts, sessions } as unknown as AdminServiceDeps);
-    const key = drafts.keep(here.id, "group.rename", "g1", { group_name: "Sales EU" }) as DraftKey;
-    expect(await s.draft(actor, key, { kind: "group.rename", objectRef: "g2" })).toBeNull();
-    expect(await s.draft(actor, key, { kind: "group.rename", objectRef: "g1" })).toEqual({ group_name: "Sales EU" });
-    // A token of another form, or of another session, drops nothing.
+    const s = buildAdminServices({ pool: db.app, drafts, sessions, keys: { serving: () => false } } as unknown as AdminServiceDeps);
+    const g1 = randomUUID() as GroupId;
+    const g2 = randomUUID() as GroupId;
+    // This harness has no audit log: an action that gets past its checks fails, which is one more outcome.
+    const quiet = (p: Promise<unknown>) => p.catch(() => undefined);
+    const key = drafts.keep(here.id, "group.rename", g1 as string, { group_name: "Sales EU" }) as DraftKey;
+    expect(await s.draft(actor, key, { kind: "group.rename", objectRef: g2 as string })).toBeNull();
+    expect(await s.draft(actor, key, { kind: "group.rename", objectRef: g1 as string })).toEqual({ group_name: "Sales EU" });
+    // Rex round 2: a submit for group B carrying group A's token, a token of another kind for A, a token of another session and no token at all drop
+    // nothing (each is refused by the action).
     const elsewhere = await sessions.createPageSession(handle, {});
-    await s.dropDrafts(actor, await issueForm(db.app, here.id, "group.rename", "g2", {}));
-    await s.dropDrafts(actor, await issueForm(db.app, elsewhere.id, "group.rename", "g1", {}));
-    await s.dropDrafts(actor, "not-a-token" as FormToken);
-    expect(await s.draft(actor, key, { kind: "group.rename", objectRef: "g1" })).not.toBeNull();
-    await s.dropDrafts(actor, await issueForm(db.app, here.id, "group.rename", "g1", {}));
-    expect(await s.draft(actor, key, { kind: "group.rename", objectRef: "g1" })).toBeNull();
+    await quiet(s.groups.rename(actor, await issueForm(db.app, here.id, "group.rename", g1 as string, {}), g2, { name: "Other" }));
+    await quiet(s.groups.delete(actor, await issueForm(db.app, here.id, "group.delete", g1 as string, {}), g1));
+    await quiet(s.groups.rename(actor, await issueForm(db.app, elsewhere.id, "group.rename", g1 as string, {}), g1, { name: "Other" }));
+    await quiet(s.groups.rename(actor, "not-a-token" as FormToken, g1, { name: "Other" }));
+    expect(await s.draft(actor, key, { kind: "group.rename", objectRef: g1 as string })).not.toBeNull();
+    // Its own form drops it, even when the submit is refused (here: invalid, then unavailable).
+    await quiet(s.groups.rename(actor, await issueForm(db.app, here.id, "group.rename", g1 as string, {}), g1, { name: "" }));
+    expect(await s.draft(actor, key, { kind: "group.rename", objectRef: g1 as string })).toBeNull();
+    const again = drafts.keep(here.id, "group.rename", g1 as string, { group_name: "Sales EU" }) as DraftKey;
+    await quiet(s.groups.rename(actor, await issueForm(db.app, here.id, "group.rename", g1 as string, {}), g1, { name: "Sales EU" }));
+    expect(await s.draft(actor, again, { kind: "group.rename", objectRef: g1 as string })).toBeNull();
   });
 });

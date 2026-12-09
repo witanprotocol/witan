@@ -175,8 +175,6 @@ export function adminRoute(app: FastifyInstance, deps: AdminDeps, spec: AdminRou
           const f = FIXED.unreadableForm;
           return sendHtml(reply, 400, page(f.h1, html`<h1>${f.h1}</h1><p>${f.text}</p><p><a href="/admin">${COMMON.backToOverview}</a></p>`), { adminHeaders: true });
         }
-        // REQ-ADM-005 item 1: submitting a form discards its draft, whatever the outcome; a step-up of this post keeps a new one afterwards.
-        if (form.token !== undefined) await deps.services.dropDrafts(access.actor, form.token as FormToken);
       }
       return await handler(makeCtx(req, reply, deps, access.actor, params, path, form));
     } catch (e) {

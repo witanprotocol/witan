@@ -35,7 +35,6 @@ export function fakeServices(over: Over = {}): AdminServices {
     banners: vi.fn(async () => ({ testBuild: false })),
     changeStatus: vi.fn(async () => FRESH),
     draft: vi.fn(async () => null),
-    dropDrafts: vi.fn(async () => undefined),
   };
   const out: Record<string, unknown> = { ...base, ...defaults };
   for (const [k, v] of Object.entries(over)) out[k] = typeof v === "function" ? v : { ...((out[k] as object | undefined) ?? {}), ...(v as object) };

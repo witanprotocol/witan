@@ -223,12 +223,8 @@ describe("create (wireframe 04)", () => {
   it("a form that is not fresh goes to step-up and back to this form with its draft; the return shows the kept name and the stepped line", async () => {
     const create = vi.fn(async () => ({ kind: "stepup", draftKey: "dk1" as DraftKey }) as AdminResult<never>);
     const draft = vi.fn(async (_a: unknown, k: string) => (k === "dk1" ? { name: "carol", groups: ["GRPSALES1"] } : null));
-    const dropDrafts = vi.fn(async () => undefined);
-    const a = await app({ ...base(create), draft: draft as never, dropDrafts });
+    const a = await app({ ...base(create), draft: draft as never });
     const r = await a.post("/admin/accounts/new", { token: "tok-create", name: "carol" }, "admin");
-    // REQ-ADM-005 item 1: the post of a form discards that form's draft, before the action keeps a new one.
-    expect(dropDrafts).toHaveBeenCalledWith(expect.anything(), "tok-create");
-    expect(dropDrafts.mock.invocationCallOrder[0]).toBeLessThan(create.mock.invocationCallOrder[0] as number);
     expect(r.status).toBe(303);
     expect(r.headers["location"]).toBe(`/stepup?return_to=${encodeURIComponent("/admin/accounts/new")}&draft=dk1`);
     const back = await a.get("/admin/accounts/new?draft=dk1&stepped=1", "admin");

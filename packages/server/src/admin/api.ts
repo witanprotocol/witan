@@ -653,8 +653,6 @@ export interface AdminServices {
   };
   /** The values a step-up kept for this form (its kind and object), or null when none, expired or kept for another form (REQ-ADM-005, Task 3). */
   draft(actor: AdminActor, key: DraftKey, form: { kind: FormKind; objectRef: string }): Promise<KeptInput | null>;
-  /** Discards the drafts of the form this token was issued for: the form is being submitted (REQ-ADM-005 item 1), whatever the outcome. */
-  dropDrafts(actor: AdminActor, token: FormToken): Promise<void>;
 }
 
 // ---- The setup page service (Task 7; the page is track B) ---------------------------------------------------------------------------------------
@@ -739,7 +737,6 @@ export const ADMIN_METHODS = [
   "keys.rotate",
   "keys.revoke",
   "draft",
-  "dropDrafts",
 ] as const;
 
 /** The dotted method paths of `AdminServices`, computed from the type, so `ADMIN_METHODS` cannot drift from it. */
