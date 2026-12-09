@@ -77,6 +77,19 @@ export class World {
     return c;
   }
 
+  /**
+   * Replaces the metadata document the harness serves for the agent's client ID (same client ID, other redirect URIs or authentication method): the next time the
+   * server fetches it the client's identity has changed (REQ-PRIN-022; TC-AUTH-032 runs 3 and 5, TC-AUTH-054 (a) and (h)). `redirectUris` are written as given, so a case can name another origin.
+   */
+  serveClientDocument(agent: AgentName, o: { redirectUris: string[]; authMethod?: string }): void {
+    const c = this.client(agent);
+    this.harness().serve(new URL(c.clientId).pathname, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: c.clientId, client_name: agent, redirect_uris: o.redirectUris, token_endpoint_auth_method: o.authMethod ?? "none" }),
+    });
+  }
+
   /** Builds the base fixture once. Order matters: PA, PB and PF are written before any read in their context (observed sources empty). */
   ensure(): Promise<void> {
     this.ready ??= this.build();

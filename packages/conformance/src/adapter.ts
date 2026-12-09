@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { AccountDriver } from "./accounts.js";
+import { AdminDriver } from "./admin-driver.js";
 import { parseForms } from "./forms.js";
 import type { DirectoryFixture, FixtureGrant, FixtureScope, FixtureUser, SeamItem } from "./fixture.js";
 
@@ -120,7 +121,12 @@ export type Tamper =
    * Keyring: age every wrap of one data key by this many seconds (`created_at = now() - interval`), owner connection, test build only.
    * The harness realises "advance the clock past the grace" for the wrap sweep this way, with release code unchanged (plan Task 16, call 17).
    */
-  | { store: "keyring"; versionId: string; wrapAgeSeconds: number };
+  | { store: "keyring"; versionId: string; wrapAgeSeconds: number }
+  /**
+   * Item store: damages one group's sealed name so it fails to open (TC-CRYPT-007 group runs, TC-LEAK-085, TC-CRYPT-038), bypassing the server: `POST /__test/tamper` with
+   * `{store: "item", groupId, damage: "sealed_name"}` (plan Task 23). The group ID is the one the admin page shows in its path.
+   */
+  | { store: "item"; groupId: string; damage: "sealed_name" };
 
 /**
  * The step names of a transition and of the sweep at which a test can inject a failure or hold the work (plan Task 1 and Task 16, TC-CRYPT-032).
@@ -432,6 +438,8 @@ export interface ServerAdapter {
 
   /** The harness side of the second-factor flows: browsers, sign-in with a factor, binding through the real pages, codes against the seam clock. No seam route binds or reads a factor (REQ-SEC-068 item 7). */
   readonly accounts: AccountDriver;
+  /** The harness side of the admin page and the setup page (slice 3, plan Task 22): a signed-in admin's browser and the forms of the page. No seam route sets a role, grant, steward, setup code or form token (Kai M5). */
+  readonly admin: AdminDriver;
   /** The server clock as the seam last set it (real time until `setClock` is called; a restart resets it, see assumption 8). */
   serverNow(): Date;
   /** `GET /__test/limits`: N, M, L, the waits and the lifetimes the throttle was configured with for this run. */
@@ -559,6 +567,7 @@ const hidden = (html: string): Record<string, string> => {
 
 export class HttpAdapter implements ServerAdapter {
   readonly accounts: AccountDriver;
+  readonly admin: AdminDriver;
   /** Milliseconds the seam clock is ahead of real time (0 until `setClock`). */
   private clockOffsetMs = 0;
   constructor(
@@ -573,6 +582,7 @@ export class HttpAdapter implements ServerAdapter {
       (u) => this.passwords.get(u) ?? "",
       (opts.publicOrigin ?? baseUrl).origin,
     );
+    this.admin = new AdminDriver(this.accounts);
     this.accounts.diagnose = () => this.guardState();
     this.accounts.guardOf = async (user) => {
       // The account names are sealed (REQ-CRYPT-111): the guard rows are keyed by the person handle, which the seam resolves through the real lookup path.

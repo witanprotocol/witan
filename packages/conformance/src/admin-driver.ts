@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The harness side of the admin page (`spec/admin-page.md`, slice 3) and of the setup page (REQ-PRIN-029): a signed-in admin's browser, the forms of the
+// page driven as a person drives them (GET the page, take its form with its single-use token, POST it), and a classifier for what came back. No admin state
+// is set through the seam: roles, groups, scopes, grants and mappings are made through these pages only (plan Task 22, Kai M5).
+//
+// The paths are the page map of the reference server (`ux-design.md` section 2). Field names are the ones the services contract fixes (`FIELD_NAMES` of
+// `packages/server/src/admin/api.ts`: name, group_name, description, reason, reset_tick, window_hours, heads); every other field is taken from the form as the
+// page rendered it (its hidden token, its checkboxes' values), so a form's token is never typed by the harness. `ADMIN_FORM` is the one place that names a
+// field this file has to choose itself; a deployment whose form uses another name changes it there.
+import type { AccountDriver } from "./accounts.js";
+import type { Browser, FieldValue, FormPick, Pg } from "./pages.js";
+
+export const ADMIN_PATH = {
+  overview: "/admin",
+  accounts: "/admin/accounts",
+  accountNew: "/admin/accounts/new",
+  account: (handle: string): string => `/admin/accounts/${handle}`,
+  accountAction: (handle: string, what: "setup-code" | "reset" | "reenable" | "signout" | "turn-off" | "turn-on" | "roles"): string => `/admin/accounts/${handle}/${what}`,
+  groups: "/admin/groups",
+  group: (id: string): string => `/admin/groups/${id}`,
+  scopes: "/admin/scopes",
+  scope: (id: string): string => `/admin/scopes/${id}`,
+  agents: "/admin/agents",
+  agent: (ref: string): string => `/admin/agents/${ref}`,
+  agentAction: (ref: string, what: "approve" | "access" | "block" | "unblock"): string => `/admin/agents/${ref}/${what}`,
+  alerts: "/admin/alerts",
+  audit: "/admin/audit",
+  settings: "/admin/settings",
+  keyRotate: "/admin/settings/keys/rotate",
+  keyRevoke: (kid: string): string => `/admin/settings/keys/${kid}/revoke`,
+  /** The setup page of a new holder: public, not an admin page (REQ-PRIN-029). */
+  setupAccount: "/setup-account",
+} as const;
+
+/** The field names this file chooses itself (see the header). */
+export const ADMIN_FORM = {
+  name: "name",
+  groupName: "group_name",
+  description: "description",
+  reason: "reason",
+  resetTick: "reset_tick",
+  windowHours: "window_hours",
+  heads: "heads",
+  /** The group checkboxes of the account creation form, one value per group ID. */
+  groups: "group",
+  /** The admin role checkbox of the roles form. */
+  admin: "admin",
+  /** The setup page: the account name, the code and the new password twice. */
+  setupName: "name",
+  setupCode: "code",
+  setupPassword: "new_password",
+  setupPasswordAgain: "new_password_again",
+} as const;
+
+/** A setup code as the page shows it: 16 Crockford base32 characters in four groups (REQ-PRIN-029 item 2, REQ-ADM-014). */
+export const SETUP_CODE = /\b[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}\b/;
+
+/** What an admin or setup POST came back as. Decided from the response (status, path), then from the fixed words of the pages; never from state the server holds. */
+export type Outcome = "stepup" | "forbidden" | "unavailable" | "not_admin" | "signin" | "held" | "no_factor" | "stale" | "invalid" | "refused" | "ok" | "other";
+
+const WORDS = {
+  notAdmin: /This page is for administrators/i,
+  held: /can do so from|it signs you in but does not unlock/i,
+  noFactor: /Add a second factor first/i,
+  stale: /changed while you were looking|already sent/i,
+  invalid: /There is a problem/i,
+  refused: /Nothing was changed\./i,
+};
+
+/** The classes of REQ-SEC-082 items 2 and 3 and the results of an admin POST, decided from the page alone. */
+export function outcomeOf(p: Pg): Outcome {
+  if (p.chain.some((u) => u.pathname === "/stepup" || u.pathname.startsWith("/stepup/"))) return "stepup";
+  if (p.chain.some((u) => u.pathname.startsWith("/signin"))) return "signin";
+  if (p.status === 403) return "forbidden";
+  if (p.status === 503) return "unavailable";
+  const t = p.text;
+  if (WORDS.notAdmin.test(t)) return "not_admin";
+  if (WORDS.noFactor.test(t)) return "no_factor";
+  if (WORDS.held.test(t)) return "held";
+  if (WORDS.stale.test(t)) return "stale";
+  if (WORDS.invalid.test(t)) return "invalid";
+  if (p.status >= 400) return "other";
+  if (WORDS.refused.test(t)) return "refused";
+  return "ok";
+}
+
+/** What the harness reads off a page without knowing its copy: forms by action, the form tokens and the identifiers a path carries. */
+export class AdminDriver {
+  constructor(private readonly acc: AccountDriver) {}
+
+  /** The browser of a signed-in person whose factors were just verified (the freshness window has started, REQ-SEC-027). */
+  async fresh(user: string): Promise<Browser> {
+    return (await this.acc.pageSession(user)).browser;
+  }
+
+  /** The form of `page` that `pick` names, submitted as the browser would; `overrides` replace a field, `null` drops it. */
+  send(b: Browser, page: Pg, pick: FormPick, overrides: Record<string, FieldValue> = {}, extra: [string, string][] = []): Promise<Pg> {
+    return b.submit(page, pick, overrides, extra);
+  }
+
+  /** Opens `path`, takes the form whose action matches `action`, posts it. The page is returned with the answer, so a case can post the same form again. */
+  async act(b: Browser, path: string, action: string | RegExp, overrides: Record<string, FieldValue> = {}, extra: [string, string][] = []): Promise<{ from: Pg; out: Pg }> {
+    const from = await b.get(path);
+    return { from, out: await this.send(b, from, { action }, overrides, extra) };
+  }
+
+  // ---- accounts -----------------------------------------------------------------------------------------------------------------------------------
+
+  /** The creation form (REQ-ADM-014). The response is the setup code page itself, never a redirect; the code is read from it. */
+  async createAccount(b: Browser, name: string, o: { groupIds?: string[]; extra?: [string, string][] } = {}): Promise<{ from: Pg; out: Pg; code: string | undefined }> {
+    const from = await b.get(ADMIN_PATH.accountNew);
+    const out = await b.submit(from, { action: /\/admin\/accounts/ }, { [ADMIN_FORM.name]: name, ...(o.groupIds ? { [ADMIN_FORM.groups]: o.groupIds } : {}) }, o.extra ?? []);
+    return { from, out, code: SETUP_CODE.exec(out.text)?.[0] };
+  }
+
+  /** The account's own screen, and the form that makes a new code (REQ-ADM-013) when it offers one. */
+  async newSetupCode(b: Browser, handle: string): Promise<{ from: Pg; out: Pg; code: string | undefined }> {
+    const from = await b.get(ADMIN_PATH.account(handle));
+    const out = await b.submit(from, { action: /setup-code/, button: /new|make|code/i });
+    return { from, out, code: SETUP_CODE.exec(out.text)?.[0] };
+  }
+
+  async cancelSetupCode(b: Browser, handle: string): Promise<{ from: Pg; out: Pg }> {
+    const from = await b.get(ADMIN_PATH.account(handle));
+    return { from, out: await b.submit(from, { action: /setup-code/, button: /cancel|stop/i }) };
+  }
+
+  /** Posts one of the account actions through its own page (the confirm pages of the page map). Returns the page it posted from and the answer. */
+  async accountAction(b: Browser, handle: string, what: Parameters<typeof ADMIN_PATH.accountAction>[1], overrides: Record<string, FieldValue> = {}, extra: [string, string][] = []): Promise<{ from: Pg; out: Pg }> {
+    const from = await b.get(ADMIN_PATH.accountAction(handle, what));
+    return { from, out: await b.submit(from, { action: new RegExp(`/${what}`) }, overrides, extra) };
+  }
+
+  /** The roles form of an account with the admin role set or cleared. The warning step of REQ-PRIN-031 item 4 is a second POST, from `out`. */
+  setAdmin(b: Browser, handle: string, admin: boolean): Promise<{ from: Pg; out: Pg }> {
+    return this.accountAction(b, handle, "roles", { [ADMIN_FORM.admin]: admin ? "on" : null });
+  }
+
+  /** The reset form of REQ-ADM-015: a reason of the list and the tick. */
+  reset(b: Browser, handle: string, reason: "factors_lost" | "factors_compromised" | "other" = "factors_lost"): Promise<{ from: Pg; out: Pg }> {
+    return this.accountAction(b, handle, "reset", { [ADMIN_FORM.reason]: reason, [ADMIN_FORM.resetTick]: "on" });
+  }
+  revokeSessions(b: Browser, handle: string): Promise<{ from: Pg; out: Pg }> {
+    return this.accountAction(b, handle, "signout");
+  }
+  turnOff(b: Browser, handle: string): Promise<{ from: Pg; out: Pg }> {
+    return this.accountAction(b, handle, "turn-off");
+  }
+  turnOn(b: Browser, handle: string): Promise<{ from: Pg; out: Pg }> {
+    return this.accountAction(b, handle, "turn-on");
+  }
+  reenablePassword(b: Browser, handle: string): Promise<{ from: Pg; out: Pg }> {
+    return this.accountAction(b, handle, "reenable");
+  }
+
+  /** Finds an account by its full handle (REQ-ADM-011): the accounts page's find form, a POST. */
+  async findByHandle(b: Browser, text: string): Promise<Pg> {
+    const from = await b.get(ADMIN_PATH.accounts);
+    return b.submit(from, { action: /accounts/, field: "handle" }, { handle: text });
+  }
+
+  // ---- the setup page (public) --------------------------------------------------------------------------------------------------------------------
+
+  /** One request to the setup page of a new holder (REQ-PRIN-029): the form as the page renders it, the fields filled. The page needs no session. */
+  async setup(browser: Browser, name: string, code: string, password: string, o: { again?: string; extra?: [string, string][]; headers?: Record<string, string> } = {}): Promise<Pg> {
+    const page = await browser.get(ADMIN_PATH.setupAccount);
+    return browser.submit(
+      page,
+      { action: /setup-account/ },
+      { [ADMIN_FORM.setupName]: name, [ADMIN_FORM.setupCode]: code, [ADMIN_FORM.setupPassword]: password, [ADMIN_FORM.setupPasswordAgain]: o.again ?? password },
+      o.extra ?? [],
+      o.headers ? { headers: o.headers } : {},
+    );
+  }
+
+  // ---- groups, scopes, agents ---------------------------------------------------------------------------------------------------------------------
+
+  /** The group IDs the groups page links to (`/admin/groups/<id>`), in page order. */
+  async groupIds(b: Browser): Promise<string[]> {
+    return idsIn(await b.get(ADMIN_PATH.groups), "groups");
+  }
+  async scopeIds(b: Browser): Promise<string[]> {
+    return idsIn(await b.get(ADMIN_PATH.scopes), "scopes");
+  }
+  async agentRefs(b: Browser): Promise<string[]> {
+    return idsIn(await b.get(ADMIN_PATH.agents), "agents");
+  }
+
+  /** Creates a group (REQ-ADM-022) and returns its ID: the one new `/admin/groups/<id>` link after the create. */
+  async createGroup(b: Browser, name: string): Promise<{ out: Pg; id: string | undefined }> {
+    const before = new Set(await this.groupIds(b));
+    const from = await b.get(ADMIN_PATH.groups);
+    const out = await b.submit(from, { action: /\/admin\/groups/, field: ADMIN_FORM.groupName }, { [ADMIN_FORM.groupName]: name });
+    const after = await this.groupIds(b);
+    return { out, id: after.find((i) => !before.has(i)) };
+  }
+
+  /** Creates a group scope (REQ-ADM-031), optionally with a mapped group, and returns its ID. */
+  async createScope(b: Browser, name: string, o: { groupId?: string } = {}): Promise<{ out: Pg; id: string | undefined }> {
+    const before = new Set(await this.scopeIds(b));
+    const from = await b.get(ADMIN_PATH.scopes);
+    const out = await b.submit(from, { action: /\/admin\/scopes/, field: ADMIN_FORM.name }, { [ADMIN_FORM.name]: name, ...(o.groupId ? { group: o.groupId } : {}) });
+    const after = await this.scopeIds(b);
+    return { out, id: after.find((i) => !before.has(i)) };
+  }
+
+  /** Adds an account to a group on the group's page (an exact handle, REQ-ADM-011). */
+  async addMember(b: Browser, groupId: string, handle: string): Promise<{ from: Pg; out: Pg }> {
+    const from = await b.get(ADMIN_PATH.group(groupId));
+    return { from, out: await b.submit(from, { action: /member/, field: "handle" }, { handle }) };
+  }
+
+  /** Adds a steward on the scope's page. */
+  async addSteward(b: Browser, scopeId: string, handle: string): Promise<{ from: Pg; out: Pg }> {
+    const from = await b.get(ADMIN_PATH.scope(scopeId));
+    return { from, out: await b.submit(from, { action: /steward/, field: "handle" }, { handle }) };
+  }
+
+  /**
+   * The access form of an agent (REQ-ADM-042): a grant cell is a select whose name carries the selector and the action; `cells` sets each by the pair `<selector>:<action>`
+   * (selector `private`, `groups`, `org` or a scope ID). Every cell the page shows keeps its value unless named here.
+   */
+  async setAccess(b: Browser, ref: string, cells: Record<string, "allow" | "deny" | "unset">, o: { approve?: boolean; preset?: boolean } = {}): Promise<{ from: Pg; out: Pg }> {
+    const what = o.approve === true ? "approve" : "access";
+    const from = await b.get(ADMIN_PATH.agentAction(ref, what));
+    const form = from.form({ action: new RegExp(`/${what}`) });
+    const overrides: Record<string, FieldValue> = {};
+    for (const [n] of form.fields) {
+      for (const [cell, value] of Object.entries(cells)) {
+        const [sel, action] = cell.split(":") as [string, string];
+        if (n.includes(sel) && n.includes(action)) overrides[n] = value;
+      }
+    }
+    if (o.preset !== undefined) overrides["preset"] = o.preset ? "on" : null;
+    return { from, out: await b.submit(from, { action: new RegExp(`/${what}`) }, overrides) };
+  }
+  block(b: Browser, ref: string): Promise<{ from: Pg; out: Pg }> {
+    return this.agentConfirm(b, ref, "block");
+  }
+  unblock(b: Browser, ref: string): Promise<{ from: Pg; out: Pg }> {
+    return this.agentConfirm(b, ref, "unblock");
+  }
+  private async agentConfirm(b: Browser, ref: string, what: "block" | "unblock"): Promise<{ from: Pg; out: Pg }> {
+    const from = await b.get(ADMIN_PATH.agentAction(ref, what));
+    return { from, out: await b.submit(from, { action: new RegExp(`/${what}`) }) };
+  }
+
+  /**
+   * The registry entry of a client: the entry reference is random and never the client ID (REQ-ADM-004), so the harness finds it by the client's host, which every entry shows
+   * (REQ-ADM-040).
+   */
+  async refOfClient(b: Browser, clientHost: string): Promise<string | undefined> {
+    const list = await b.get(ADMIN_PATH.agents);
+    for (const ref of idsIn(list, "agents")) {
+      if ((await b.get(ADMIN_PATH.agent(ref))).text.includes(clientHost)) return ref;
+    }
+    return undefined;
+  }
+
+  // ---- alerts, audit, settings, keys --------------------------------------------------------------------------------------------------------------
+
+  /** The rows of the alerts page, each as its visible text (REQ-ADM-051). */
+  async alertRows(b: Browser): Promise<string[]> {
+    return rowsOf(await b.get(ADMIN_PATH.alerts));
+  }
+
+  /** Marks the alert at `rowIndex` seen (a POST with the anti-CSRF token, no freshness, REQ-ADM-051). */
+  async markSeen(b: Browser, rowIndex = 0): Promise<Pg> {
+    const from = await b.get(ADMIN_PATH.alerts);
+    return b.submit(from, { action: /seen/, nth: rowIndex });
+  }
+
+  /** The audit page, with filters sent as a POST form, never as a term in a URL (REQ-ADM-004). */
+  async auditPage(b: Browser, filters: Record<string, string> = {}): Promise<Pg> {
+    const from = await b.get(ADMIN_PATH.audit);
+    if (Object.keys(filters).length === 0) return from;
+    return b.submit(from, { action: /audit/, nth: 0 }, filters);
+  }
+
+  /** The check form of REQ-ADM-061, with kept heads pasted as text. */
+  async checkLog(b: Browser, heads = ""): Promise<Pg> {
+    const from = await b.get(ADMIN_PATH.audit);
+    return b.submit(from, { action: /check|verify/ }, { [ADMIN_FORM.heads]: heads });
+  }
+
+  /** The observation window form (REQ-ADM-070). */
+  async setWindow(b: Browser, hours: number | string): Promise<{ from: Pg; out: Pg }> {
+    const from = await b.get(ADMIN_PATH.settings);
+    return { from, out: await b.submit(from, { action: /settings/, field: ADMIN_FORM.windowHours }, { [ADMIN_FORM.windowHours]: String(hours) }) };
+  }
+
+  /** The signing key IDs the settings page lists, each with a revoke link. */
+  async keyIds(b: Browser): Promise<string[]> {
+    const page = await b.get(ADMIN_PATH.settings);
+    return [...new Set(page.links().map((l) => /\/admin\/settings\/keys\/([^/]+)\/revoke/.exec(l.href)?.[1]).filter((x): x is string => x !== undefined))];
+  }
+
+  async rotateKey(b: Browser, reason = "precaution"): Promise<{ from: Pg; out: Pg }> {
+    const from = await b.get(ADMIN_PATH.keyRotate);
+    return { from, out: await b.submit(from, { action: /rotate/ }, { [ADMIN_FORM.reason]: reason }) };
+  }
+
+  async revokeKey(b: Browser, kid: string, reason = "precaution"): Promise<{ from: Pg; out: Pg }> {
+    const from = await b.get(ADMIN_PATH.keyRevoke(kid));
+    return { from, out: await b.submit(from, { action: /revoke/ }, { [ADMIN_FORM.reason]: reason }) };
+  }
+}
+
+/** The one-segment identifiers a list page links to under `/admin/<section>/`, in page order and without `new`. */
+export function idsIn(page: Pg, section: string): string[] {
+  const out: string[] = [];
+  for (const l of page.links()) {
+    const m = new RegExp(`^/admin/${section}/([^/?#]+)$`).exec(l.href);
+    if (m && m[1] !== "new" && !out.includes(m[1] as string)) out.push(m[1] as string);
+  }
+  return out;
+}
+
+/** The visible text of every `<tr>` that has a data cell (the header row is left out). */
+export function rowsOf(page: Pg): string[] {
+  const rows: string[] = [];
+  for (const m of page.html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    if (/<td\b/i.test(m[1] as string)) rows.push((m[1] as string).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+  }
+  return rows;
+}

@@ -347,3 +347,21 @@ export function directoryStrings(accountNames: string[], groupNames: string[]): 
   for (const g of groupNames) strings.add(g);
   return { strings: [...strings], plainPrefixes: [...HASH_PREFIXES] };
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Slice 3 (BP-39): the admin page cases (TC-AUTH-050 to 057, TC-CRYPT-036 to 038). Roles, groups, scopes, grants and setup codes are made through the admin page; no seam seeds them.
+
+export const ADMIN_FIXTURE = {
+  /** The account dave creates on the admin page and who sets a password on the setup page (TC-AUTH-052, TC-CRYPT-036). Never created through the seam. */
+  awaitingSetup: "paul",
+  /** A name no account has (TC-AUTH-052 (a)). */
+  unknownName: "quentin",
+  /** The second admin: dave makes erin an administrator on the admin page (TC-AUTH-050, 051). */
+  secondAdmin: "erin",
+  /** The two names TC-CRYPT-038 (b) creates at the same moment; they share a key form. */
+  sameKeyForm: ["Sales Team", "SALES TEAM"],
+  /** A password of 15 code points that is on no list, and one of 14 and 20 (REQ-SEC-081 item 3, REQ-SEC-064). */
+  password15: "setup-pass-15cp",
+  password14: "setup-pass-14c",
+  password20: "setup-pass-twenty-ch",
+} as const;
