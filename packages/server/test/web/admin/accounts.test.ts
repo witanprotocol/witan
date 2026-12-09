@@ -227,7 +227,8 @@ describe("create (wireframe 04)", () => {
     expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dk1", { kind: "account.create", objectRef: "new" });
     expect(back.body).toContain('value="carol"');
     expect(textOf(back.body)).toContain("You confirmed it is you");
-    expect(back.body).toMatch(/<h1[^>]*autofocus/);
+    // Focus lands on the line that says the change was not saved yet (Uma S5).
+    expect(back.body).toMatch(/<div class="lines focus-target" tabindex="-1" autofocus><p class="success" role="status">You confirmed it is you/);
     const gone = await a.get("/admin/accounts/new?draft=nope", "admin");
     expect(textOf(gone.body)).toContain("Your entries were not kept. This happens after 30 minutes, or when Witan restarts. Enter them again.");
   });

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// The shell of every admin page (REQ-ADM-006; Uma 3.2, Ivy 5): skip link, banners, header bar, section navigation, the change status and the lines of the last
-// action, then `<main>` with the one `<h1>`. Everything comes through the `html` tag. The page loads only first-party files (REQ-ADM-002).
+// The shell of every admin page (REQ-ADM-006; Uma 3.2, Ivy 5): skip link, banners, header bar, section navigation and the change status, then `<main>` with
+// the one `<h1>` and right after it the lines of the last action, so the skip link and a screen reader reach them (Uma S5; WCAG 2.4.3, 4.1.3). Everything comes through the `html` tag. The page loads only first-party files (REQ-ADM-002).
 import type { Banners, ChangeStatus } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
 import { signOutForm } from "../layout.js";
@@ -22,9 +22,9 @@ export interface ShellOptions {
   csrf: string;
   /** The page path, without a query: where "Confirm it is you" returns to. */
   path: string;
-  /** The done line, the step-up line and the like: the first content after the change status. */
+  /** The done line, the step-up line and the like: the first content of `<main>` after the heading. */
   lines?: Html;
-  /** The heading takes focus on load (after a step-up, Uma 3.4). */
+  /** The page's opening takes focus on load (after a step-up, Uma 3.4): the lines when there are any, so the one that says the change was not saved yet is read first (Uma S5), else the heading. */
   focusH1?: boolean;
   /** A page script of the assets folder (the audit page loads `admin-heads.js`), after the one every page has. */
   script?: string;
@@ -57,6 +57,8 @@ export function changeStatus(s: ChangeStatus, path: string): Html {
 /** The whole admin document. Its `<title>` is the heading and the shell name, so the two never differ (BP-26 N1). */
 export function adminPage(o: ShellOptions): string {
   const b = o.banners;
+  const hasLines = o.lines !== undefined && o.lines.value.trim() !== "";
+  const focus = (here: boolean): Html | string => (o.focusH1 && here ? html` autofocus` : "");
   return html`<!doctype html>
 <html lang="en">
 <head>
@@ -73,8 +75,9 @@ ${o.script ? html`<script src="/assets/${o.script}" defer></script>
 ${b.testBuild ? banner("warning", SHELL.testBuildLead, SHELL.testBuild) : ""}${b.writePauseUntil ? banner("info", SHELL.pauseLead(whenText(new Date(b.writePauseUntil))), SHELL.pause) : ""}<header class="bar"><a class="title" href="/admin">${SHELL.header}</a><div class="who"><span class="muted">${SHELL.signedInAs(o.signedInAs)}</span> ${signOutForm(o.csrf)}</div></header>
 ${navSections(o.section)}
 ${changeStatus(o.status, o.path)}
-${o.lines ?? ""}<main id="main" class="wide" tabindex="-1">${o.narrow ? html`<div class="narrow">` : ""}<h1 class="focus-target" tabindex="-1"${o.focusH1 ? html` autofocus` : ""}>${o.h1}</h1>
-${o.body}${o.narrow ? html`</div>` : ""}</main>
+<main id="main" class="wide" tabindex="-1">${o.narrow ? html`<div class="narrow">` : ""}<h1 class="focus-target" tabindex="-1"${focus(!hasLines)}>${o.h1}</h1>
+${hasLines ? html`<div class="lines focus-target" tabindex="-1"${focus(true)}>${o.lines}</div>
+` : ""}${o.body}${o.narrow ? html`</div>` : ""}</main>
 </body>
 </html>`.value;
 }

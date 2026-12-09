@@ -59,12 +59,18 @@ describe("admin shell", () => {
     expect(adminPage({ ...base, status: { state: "no_factor" } })).toContain('href="/account/factors"');
   });
 
-  it("puts the lines of the last action before main, shows the name of the admin, and narrows a form page", () => {
+  it("puts the lines of the last action inside main right after the heading, focused after a step-up; shows the name of the admin; narrows a form page (Uma S5)", () => {
     const out = adminPage({ ...base, lines: html`<p class="success" role="status">Roles saved.</p>`, narrow: true, focusH1: true });
-    expect(out.indexOf("Roles saved.")).toBeLessThan(out.indexOf("<main"));
+    // The skip link lands on main, so a line before it would be skipped (WCAG 2.4.3, 4.1.3).
+    expect(out.indexOf("<main")).toBeLessThan(out.indexOf("<h1"));
+    expect(out.indexOf("</h1>")).toBeLessThan(out.indexOf("Roles saved."));
+    expect(out).toMatch(/<div class="lines focus-target" tabindex="-1" autofocus><p class="success" role="status">Roles saved\.<\/p>/);
+    expect(out).toMatch(/<h1 class="focus-target" tabindex="-1">Accounts<\/h1>/);
     expect(out).toContain("Signed in as sam");
     expect(out).toContain('<div class="narrow">');
-    expect(out).toMatch(/<h1 class="focus-target" tabindex="-1" autofocus>Accounts<\/h1>/);
+    // With no line, the heading takes the focus.
+    expect(adminPage({ ...base, focusH1: true })).toMatch(/<h1 class="focus-target" tabindex="-1" autofocus>Accounts<\/h1>/);
+    expect(adminPage(base)).not.toContain('class="lines');
   });
 
   it("loads nothing from another origin", () => {
