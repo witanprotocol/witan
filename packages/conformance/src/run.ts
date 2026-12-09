@@ -18,6 +18,9 @@ import { declassificationCases } from "./cases/declassification.js";
 import { factorAuditCases } from "./cases/factor-audit.js";
 import { holdCases } from "./cases/hold.js";
 import { passkeyButtonCases } from "./cases/passkey-buttons.js";
+import { adminAuthCases } from "./cases/admin-auth.js";
+import { adminCryptCases } from "./cases/admin-crypt.js";
+import { adminLeakCases } from "./cases/admin-leak.js";
 import { factorCases } from "./cases/factors.js";
 import { leakCases } from "./cases/leak.js";
 import { poisCases } from "./cases/pois.js";
@@ -100,5 +103,8 @@ crypt033Cases(world);
 crypt034Cases(world);
 account2cCases(world);
 dirLeakCases(world);
+adminAuthCases(world);
+adminLeakCases(world);
+adminCryptCases(world);
 
 authCases(get, getHarness);
