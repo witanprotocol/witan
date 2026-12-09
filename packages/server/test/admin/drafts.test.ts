@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The admin input kept across a step-up (REQ-ADM-005 items 1 to 4, plan Task 3, Kai K4, M2): per page session by ID, 30 minutes, 20 drafts of 16 KiB at
+// most, no secret field, no reset tick, and gone when its page session is revoked or signs out.
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { DraftStore, MAX_DRAFT_BYTES } from "../../src/admin/drafts.js";
+import { createSessions } from "../../src/auth/sessions.js";
+import type { PersonHandle } from "../../src/directory/types.js";
+import { insertBareUser } from "../helpers/accounts.js";
+import { ManualClock } from "../helpers/keys.js";
+import { startTestDb, type TestDb } from "../helpers/testdb.js";
+
+const clock = (): ManualClock => new ManualClock(new Date("2026-12-09T10:00:00Z"));
+
+describe("the draft store", () => {
+  it("returns a draft to its own session only, until it is dropped at submit or is 30 minutes old", () => {
+    const c = clock();
+    const drafts = new DraftStore(c);
+    const key = drafts.keep("s1", "group.rename", "g1", { group_name: "Sales" }) ?? "";
+    expect(key).toMatch(/^[0-9a-z]{26}$/);
+    expect(drafts.get("s2", key)).toBeNull();
+    expect(drafts.get("s1", key)).toEqual({ kind: "group.rename", objectRef: "g1", input: { group_name: "Sales" } });
+    drafts.drop("s1", key);
+    expect(drafts.get("s1", key)).toBeNull();
+    const old = drafts.keep("s1", "group.rename", "g1", { group_name: "Sales" }) ?? "";
+    c.advanceMinutes(30);
+    expect(drafts.get("s1", old)).not.toBeNull();
+    c.advanceMinutes(1 / 60_000);
+    expect(drafts.get("s1", old)).toBeNull();
+  });
+
+  it("refuses the 21st draft of a session and a draft over 16 KiB", () => {
+    const drafts = new DraftStore(clock());
+    for (let i = 0; i < 20; i++) expect(drafts.keep("s1", "group.create", "new", { group_name: `g${i}` })).not.toBeNull();
+    expect(drafts.keep("s1", "group.create", "new", { group_name: "one more" })).toBeNull();
+    expect(drafts.keep("s2", "group.create", "new", { group_name: "x" })).not.toBeNull();
+    expect(drafts.keep("s3", "scope.describe", "sc", { description: "x".repeat(MAX_DRAFT_BYTES) })).toBeNull();
+  });
+
+  it("holds no secret: a password, code or token field is refused by type and at run time; the reset tick is never kept", () => {
+    const drafts = new DraftStore(clock());
+    // @ts-expect-error a draft has no password field
+    expect(drafts.keep("s1", "account.create", "new", { name: "a", password: "pw" })).toBeNull();
+    // @ts-expect-error a draft has no code field
+    expect(drafts.keep("s1", "account.reset", "h", { reason: "lost", code: "123456" })).toBeNull();
+    // @ts-expect-error a draft has no anti-forgery token
+    expect(drafts.keep("s1", "account.reset", "h", { csrf: "t" })).toBeNull();
+    // @ts-expect-error the reset tick is not a draft field
+    const key = drafts.keep("s1", "account.reset", "h", { reason: "lost_device", reset_tick: "on" }) ?? "";
+    expect(drafts.get("s1", key)?.input).toEqual({ reason: "lost_device" });
+    expect(drafts.keep("s1", "group.rename", "g", { group_name: ["a", "b"] as unknown as string })).toBeNull();
+  });
+});
+
+describe("drafts go with their page session, by its ID", () => {
+  let db: TestDb;
+  beforeAll(async () => {
+    db = await startTestDb();
+  });
+  afterAll(async () => db?.stop());
+
+  it("revoking the other sessions of the account leaves this session's draft; sign-out (every session) drops it", async () => {
+    const c = clock();
+    const sessions = createSessions(db.app, c);
+    const drafts = new DraftStore(c);
+    sessions.addSessionRevoker((ids) => drafts.dropSessions(ids));
+    const handle = `h-${randomUUID()}` as PersonHandle;
+    await insertBareUser(db.pool, handle);
+    const here = await sessions.createPageSession(handle, {});
+    const there = await sessions.createPageSession(handle, {});
+    const mine = drafts.keep(here.id, "group.rename", "g1", { group_name: "A" }) ?? "";
+    const theirs = drafts.keep(there.id, "group.rename", "g1", { group_name: "B" }) ?? "";
+    await sessions.revokeOtherSessions(handle, here.id);
+    expect(drafts.get(here.id, mine)).not.toBeNull();
+    expect(drafts.get(there.id, theirs)).toBeNull();
+    await sessions.revokeSessionsFor(handle);
+    expect(drafts.get(here.id, mine)).toBeNull();
+  });
+});

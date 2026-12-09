@@ -15,6 +15,9 @@ type Db = Pick<PoolClient, "query">;
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
 const FORM_TTL_MS = 24 * 60 * 60 * 1000;
 
+/** 128 random bits from the CSPRNG as 26 lower-case Crockford base32 characters: form tokens and draft keys. */
+export const randomToken = (): string => base32(randomBytes(16));
+
 function base32(bytes: Buffer): string {
   let bits = 0n;
   for (const b of bytes) bits = (bits << 8n) | BigInt(b);
@@ -29,7 +32,7 @@ export const formTokenHash = (token: string): Buffer => createHash("sha256").upd
 
 /** Issues a form bound to `bound` for the page session `sessionId`, on the caller's connection or transaction. */
 export async function issueForm(db: Db, sessionId: string, kind: FormKind, objectRef: string, bound: Bound): Promise<FormToken> {
-  const token = base32(randomBytes(16)) as FormToken;
+  const token = randomToken() as FormToken;
   await db.query("insert into admin_forms (token_hash, page_session_id, kind, object_ref, bound) values ($1, $2, $3, $4, $5)", [
     formTokenHash(token),
     sessionId,

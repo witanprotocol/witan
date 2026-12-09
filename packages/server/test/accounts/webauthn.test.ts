@@ -182,6 +182,24 @@ describe("passkeys", () => {
     expect(await windowAt(h)).toEqual(before);
   });
 
+  // TC-AUTH-057 (d) through the passkey: the same allow-list and draft key as the TOTP step-up (#277 item 1, REQ-ADM-005).
+  it.each([
+    ["https://evil.example/admin", undefined, "/"],
+    ["//evil.example/admin", undefined, "/"],
+    ["/\\evil.example", undefined, "/"],
+    ["/%2F%2Fevil.example", undefined, "/"],
+    ["javascript:alert(1)", undefined, "/"],
+    ["/administrator", undefined, "/"],
+    ["/admin/agents/r1", "0123456789abcdefghjkmnpqrs", "/admin/agents/r1?stepped=1&draft=0123456789abcdefghjkmnpqrs"],
+    ["/account/factors", undefined, "/account/factors?stepped=1"],
+  ])("a passkey step-up with return_to %s returns to %s", async (returnTo, draft, next) => {
+    const { auth, b } = await signedIn("passret");
+    const o = await options(b, "stepup");
+    const res = await b.json("/webauthn/verify", { purpose: "stepup", response: auth.assert(o.challenge), return_to: returnTo, ...(draft ? { draft } : {}) });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true, next });
+  });
+
   it("a used challenge is refused the second time, even with a correct assertion", async () => {
     const { auth, b } = await signedIn("used");
     const o = await options(b, "stepup");

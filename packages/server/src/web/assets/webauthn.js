@@ -66,7 +66,8 @@
         },
       };
       const returnTo = field("return_to") ? field("return_to").value : undefined;
-      const res = await post("/webauthn/verify", { purpose, response, return_to: returnTo });
+      const draft = field("draft") ? field("draft").value : undefined;
+      const res = await post("/webauthn/verify", { purpose, response, return_to: returnTo, draft });
       if (res.status === 429) return say("Please wait a moment and try again.");
       const done = await res.json().catch(() => ({}));
       // A refusal at sign-in names the page of a wrong password; the server ended the attempt.

@@ -25,6 +25,7 @@ import { Notices } from "../accounts/notices.js";
 import { clientAddress, trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
 import { notBuiltServices } from "../admin/api.js";
+import { DraftStore } from "../admin/drafts.js";
 import { registerAdmin } from "../web/admin/index.js";
 import { registerAssets } from "../web/assets.js";
 import { failurePage, notFoundPage } from "../web/layout.js";
@@ -134,6 +135,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const store = createOAuthStore(pool, clock);
     // Sign-out and admin revocation end OAuth sessions too (REQ-SEC-016).
     sessions.addRevoker((handle, db) => store.revokeFamiliesFor(handle, db));
+    // The admin input kept across a step-up goes with the page session that kept it (REQ-ADM-005, Kai M2).
+    const drafts = new DraftStore(clock);
+    sessions.addSessionRevoker((ids) => drafts.dropSessions(ids));
     sessions.addRevoker(async (handle, db) => {
       // Outstanding authorization codes die with the sign-out (they are also bound to the page session).
       await db.query(
