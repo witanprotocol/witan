@@ -169,7 +169,7 @@ describe("passkeys", () => {
       symlinkSync(join(pkgDir, "node_modules"), join(copy, "node_modules"), "dir");
       const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as { scripts: { build: string } };
       const bin = join(pkgDir, "..", "..", "node_modules", ".bin");
-      const env = { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}` };
+      const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}` };
       delete env["WITAN_TEST_SEAM"];
       execFileSync("sh", ["-c", pkg.scripts.build], { cwd: copy, env, stdio: "pipe" });
       const built = (await import(pathToFileURL(join(copy, "dist", "web", "assets.js")).href)) as { registerAssets: (app: ReturnType<typeof Fastify>) => void };
