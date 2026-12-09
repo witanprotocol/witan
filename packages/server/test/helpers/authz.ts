@@ -58,8 +58,9 @@ export async function makeWorld(pool: Pool, real?: AccountWorld): Promise<World>
 
 export async function addAgent(pool: Pool, orgId: string, clientId: string, status: "new" | "approved" | "blocked"): Promise<void> {
   await pool.query(
-    "insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status) values ($1, $2, 'pre_registered', 'none', '{}', 'A3', $3)",
-    [clientId, orgId, status],
+    // A blocked entry carries the status it returns to (migration 0074).
+    "insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, return_status) values ($1, $2, 'pre_registered', 'none', '{}', 'A3', $3, $4)",
+    [clientId, orgId, status, status === "blocked" ? "new" : null],
   );
 }
 

@@ -153,4 +153,20 @@ describe("agent registry at code redemption (REQ-PRIN-011, 022)", () => {
     await expect(env.tokens.verifyAccessToken(tok.access_token)).rejects.toThrow();
     expect(await setAgentStatus(db.pool, "unknown-client", "blocked", env.clock.now())).toBe(false);
   });
+
+  it("every block keeps the status the entry returns to, the seam's included, and a blocked entry without one is refused (Kai M1)", async () => {
+    await fullFlow(env);
+    const row = async () => (await db.pool.query("select status, return_status from agents where client_id = $1", [CLIENT_ID])).rows[0];
+    await db.pool.query("update agents set status = 'new', return_status = null where client_id = $1", [CLIENT_ID]);
+    expect(await setAgentStatus(db.pool, CLIENT_ID, "blocked", env.clock.now())).toBe(true);
+    expect(await row()).toEqual({ status: "blocked", return_status: "new" });
+    expect(await setAgentStatus(db.pool, CLIENT_ID, "blocked", env.clock.now())).toBe(true);
+    expect(await row(), "blocking a blocked entry keeps where it returns to").toEqual({ status: "blocked", return_status: "new" });
+    expect(await setAgentStatus(db.pool, CLIENT_ID, "approved", env.clock.now())).toBe(true);
+    expect(await row()).toEqual({ status: "approved", return_status: null });
+    expect(await setAgentStatus(db.pool, CLIENT_ID, "blocked", env.clock.now())).toBe(true);
+    expect(await row()).toEqual({ status: "blocked", return_status: "approved" });
+    await expect(db.pool.query("update agents set return_status = null where client_id = $1", [CLIENT_ID])).rejects.toThrow(/agents_return_status/);
+    await expect(db.pool.query("update agents set status = 'new' where client_id = $1", [CLIENT_ID])).rejects.toThrow(/agents_return_status/);
+  });
 });

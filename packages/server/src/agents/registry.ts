@@ -80,10 +80,14 @@ async function redeemWithin(db: PoolClient, orgId: string, client: Client, now: 
   const registration = client.source === "cimd" ? "client_id_metadata" : "pre_registered";
   const hosts = hostsOf(client.redirectUris);
   const level = assuranceLevel(client);
+  // The name a metadata document gives, as it gives it now (REQ-PRIN-013: shown only as the agent's own choice); a pre-registered client's is in
+  // `oauth_clients`. A changed name raises the entry's generation (migration 0075).
+  const declared = client.source === "cimd" ? (client.declaredName ?? null) : null;
   await db.query(
-    `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level)
-     values ($1, $2, $3, $4, $5, $6) on conflict (client_id) do nothing`,
-    [client.clientId, orgId, registration, client.tokenEndpointAuthMethod, hosts, level],
+    `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, client_name)
+     values ($1, $2, $3, $4, $5, $6, $7) on conflict (client_id) do update set client_name = excluded.client_name
+     where agents.client_name is distinct from excluded.client_name`,
+    [client.clientId, orgId, registration, client.tokenEndpointAuthMethod, hosts, level, declared],
   );
   const { rows } = await db.query<{ auth_method: string; redirect_hosts: string[]; status: AgentStatus }>(
     "select auth_method, redirect_hosts, status from agents where client_id = $1 for update",
@@ -171,9 +175,17 @@ export async function getAgent(db: Db, clientId: string): Promise<AgentRow | nul
     : null;
 }
 
-/** Sets the status. Blocking also ends every session of the client, so the block takes effect on the next request (REQ-PRIN-011). */
+/**
+ * Sets the status. Blocking keeps the status the entry returns to (REQ-AUTHZ-044 item 5; a blocked entry keeps the one it has), and any other status
+ * clears it. Blocking also ends every session of the client, so the block takes effect on the next request (REQ-PRIN-011).
+ */
 export async function setAgentStatus(db: Db, clientId: string, status: AgentStatus, at: Date): Promise<boolean> {
-  const done = await db.query("update agents set status = $2 where client_id = $1", [clientId, status]);
+  const done = await db.query(
+    `update agents set status = $2,
+       return_status = case when $2 <> 'blocked' then null when status = 'blocked' then coalesce(return_status, 'new') else status end
+     where client_id = $1`,
+    [clientId, status],
+  );
   if (done.rowCount !== 1) return false;
   if (status === "blocked") {
     await db.query("update oauth_sessions set revoked_at = $2 where client_id = $1 and revoked_at is null", [clientId, at]);

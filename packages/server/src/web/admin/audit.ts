@@ -55,6 +55,11 @@ const scopeOf = (e: AuditEntryView): string => {
   const r = (refsOf(e, "scope")[0] ?? refsOf(e, "version")[0]) as Extract<AuditRefView, { scope: unknown }> | undefined;
   return r?.scope.name ? r.scope.name : "a scope";
 };
+/** The agent an entry is about, as the agent pages name it: the name it gives, marked as its own choice, and its client ID (Uma M1). */
+const agentOf = (e: AuditEntryView): string => {
+  const r = refsOf(e, "agent")[0];
+  return r && r.type === "agent" ? AUDIT.agentRef(r.name, r.address) : "an agent";
+};
 const attr = (a: AuditEntryView["actions"][number], k: string): string => a.attrs[k]?.[0] ?? "";
 const reasonOf = (a: AuditEntryView["actions"][number]): string => {
   const r = attr(a, "reason");
@@ -126,14 +131,16 @@ export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]):
       return `removed ${groupOf(e)} from the scope ${scopeOf(e)}`;
     case "agent.status": {
       const c = attr(a, "change");
-      return c === "approve" ? "approved an agent" : c === "block" ? "blocked an agent" : c === "unblock" ? "unblocked an agent" : "set an agent back to New because of a change in how it signs in";
+      const ag = agentOf(e);
+      return c === "approve" ? `approved ${ag}` : c === "block" ? `blocked ${ag}` : c === "unblock" ? `unblocked ${ag}` : `set ${ag} back to New because of a change in how it signs in`;
     }
     case "agent.grant": {
       const sel = attr(a, "selector");
       const where = sel === "scope" ? scopeOf(e) : sel === "private" ? "each person's private notes" : sel === "groups" ? "every group scope" : "the organisation scope";
       const what = plainActions(attr(a, "actions"));
       const removed = attr(a, "change") === "removed";
-      return attr(a, "effect") === "deny" ? `${removed ? "removed the ban on" : "banned"} an agent from being able to ${what} in ${where}` : `${removed ? "removed the permission of" : "allowed"} an agent to ${what} in ${where}`;
+      const ag = agentOf(e);
+      return attr(a, "effect") === "deny" ? `${removed ? "removed the ban on" : "banned"} ${ag} from being able to ${what} in ${where}` : `${removed ? "removed the permission of" : "allowed"} ${ag} to ${what} in ${where}`;
     }
     case "setting.org_name":
       return "changed the organisation name";

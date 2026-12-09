@@ -70,7 +70,7 @@ interface GrantRow {
 }
 
 const COLUMNS = `a.client_id, a.ref, a.registration, a.auth_method, a.redirect_hosts, a.level, a.status, a.generation, a.return_status, a.earlier_auth_method,
-  a.earlier_redirect_hosts, a.reset_at, c.client_name`;
+  a.earlier_redirect_hosts, a.reset_at, coalesce(a.client_name, c.client_name) as client_name`;
 
 async function agentRow(db: Db, ref: string, lock = false): Promise<AgentRow | null> {
   // `for update of a`: the registered client's row is only read.
@@ -149,9 +149,11 @@ function summary(r: AgentRow): AgentSummary {
   const reason = levelReason(r);
   return {
     ref: r.ref as AgentRef,
+    address: r.client_id,
+    registration: REGISTRATION[r.registration],
     clientHost: clientHost(r.client_id),
     redirectHosts: r.redirect_hosts.map(shown),
-    // Only a pre-registered client's name is stored; a metadata document's name is not fetched to render the page.
+    // The name the client gives: a metadata document's as its last sign-in gave it (stored on the entry), or a pre-registered client's.
     ...(r.client_name !== null ? { displayName: r.client_name } : {}),
     status: r.status,
     reset: r.reset_at !== null,
@@ -384,7 +386,8 @@ export async function unblockAgent(d: AgentServiceDeps, actor: AdminActor, token
   return act(d, actor, token, "agent.unblock", ref, { org: "share" }, async (tx, bound) => {
     const r = await boundAgent(tx, ref, bound);
     if (r.status !== "blocked") return stale();
-    const to = r.return_status ?? "approved";
+    // The check constraint of migration 0074 keeps a blocked entry's return status; `new` is only the safe reading of a row without one.
+    const to = r.return_status ?? "new";
     await tx.client.query("update agents set status = $2, return_status = null where client_id = $1", [r.client_id, to]);
     await tx.append(adminActions.agentStatus({ actor: who(actor), clientId: r.client_id, change: "unblock", status: to }));
     return { kind: "done", line: "agent_unblocked" };

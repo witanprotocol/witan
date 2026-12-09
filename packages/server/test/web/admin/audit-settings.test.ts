@@ -55,8 +55,22 @@ describe("audit log (wireframe 19)", () => {
   });
 
   it("a scope is named on an access entry, and several actions of one entry are listed together", async () => {
-    const a = await auditApp(pageOf([entry({ actions: [{ action: "agent.grant", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { effect: ["allow"], change: ["added"], selector: ["scope"], actions: ["propose+read"] } }], refs: [{ type: "scope", role: "selector", scope: scope("S2", "Finance") }] })]));
-    expect(textOf((await a.get("/admin/audit", "admin")).body)).toContain("sam allowed an agent to propose and read in Finance.");
+    const a = await auditApp(
+      pageOf([
+        entry({
+          actions: [{ action: "agent.grant", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { effect: ["allow"], change: ["added"], selector: ["scope"], actions: ["propose+read"] } }],
+          refs: [
+            { type: "agent", role: "subject", address: "https://acme.example/a.json", name: "Acme Notes" },
+            { type: "scope", role: "selector", scope: scope("S2", "Finance") },
+          ],
+        }),
+        entry({ actions: [{ action: "agent.status", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: ["approve"], status: ["approved"] } }], refs: [{ type: "agent", role: "subject", address: "https://acme.example/b.json" }] }),
+      ]),
+    );
+    const t = textOf((await a.get("/admin/audit", "admin")).body);
+    // The agent is named as the agent pages name it (Uma M1).
+    expect(t).toContain("sam allowed the agent https://acme.example/a.json (calls itself Acme Notes) to propose and read in Finance.");
+    expect(t).toContain("sam approved the agent https://acme.example/b.json.");
   });
 
   it("the pager has Newer and Older by sealed cursor with the filters kept, and the last page says it is the oldest", async () => {

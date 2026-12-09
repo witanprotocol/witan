@@ -416,11 +416,17 @@ export type AgentRegistration = "cimd" | "preregistered" | "dcr";
 
 export interface AgentSummary {
   ref: AgentRef;
+  /**
+   * The client ID: for a client ID metadata document client, the document's full address, which tells two agents of one host apart (Uma M1). Shown as
+   * text, never inside an attribute (REQ-ADM-002 item 4).
+   */
+  address: string;
+  registration: AgentRegistration;
   /** Shown as text, never inside an attribute (REQ-ADM-002 item 4). */
   clientHost: string;
   /** Hosts with their port where not the scheme's default. */
   redirectHosts: string[];
-  /** Chosen by the agent, marked as such (REQ-PRIN-013). */
+  /** Chosen by the agent, marked as such (REQ-PRIN-013): its metadata document's `client_name`, or a pre-registered client's name. */
   displayName?: string;
   status: "new" | "approved" | "blocked";
   /** Reset under REQ-PRIN-022, not yet approved again. */
@@ -502,6 +508,8 @@ export type AuditRefView =
   | { type: "scope"; role: string; scope: ScopeRef }
   | { type: "group"; role: string; group: GroupRef }
   | { type: "version"; role: string; scope: ScopeRef }
+  /** A registry entry: its client ID and, when it gave one, the name it calls itself, read at render (Uma M1). */
+  | { type: "agent"; role: string; address: string; name?: string }
   | { type: "other"; refType: string; role: string; id: string };
 
 export interface AuditEntryView {

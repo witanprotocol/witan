@@ -25,7 +25,7 @@ export const detail = (account: AccountSummary, over: Partial<AccountDetail> = {
   account, own: false, groups: [], lastAdmin: false, operatorCommand: false, forms: {}, ...over,
 });
 
-export const agent = (ref: string, over: Partial<AgentSummary> = {}): AgentSummary => ({ ref: ref as AgentRef, clientHost: "notes.example.com", redirectHosts: ["notes.example.com"], status: "new", reset: false, level: "A2", ...over });
+export const agent = (ref: string, over: Partial<AgentSummary> = {}): AgentSummary => ({ ref: ref as AgentRef, address: "https://notes.example.com/client.json", registration: "cimd", clientHost: "notes.example.com", redirectHosts: ["notes.example.com"], status: "new", reset: false, level: "A2", ...over });
 export const agentDetail = (a: AgentSummary, over: Partial<AgentDetail> = {}): AgentDetail => ({
   agent: a, method: "private_key_jwt", registration: "cimd", earlierGrants: [], grants: [], selectors: [{ selector: { kind: "private" } }, { selector: { kind: "groups" } }, { selector: { kind: "org" }, scope: scope("org", "Example Ltd", "org") }],
   presetAllowed: true, forms: {}, ...over,

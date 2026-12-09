@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdminResult, AgentDetail, AgentSummary, FormToken } from "../../../src/admin/api.js";
 import { registerAdmin } from "../../../src/web/admin/index.js";
-import { agent, agentDetail, hiddenOf, inAttribute, scope, tok } from "./fixtures.js";
+import { agent, agentDetail, hiddenOf, scope, tok } from "./fixtures.js";
 import { ACTOR, makeApp, textOf, type Harness, type Over } from "./harness.js";
 
 let h: Harness | undefined;
@@ -28,8 +28,10 @@ describe("agents list (wireframe 12)", () => {
     expect(t).toContain("New (1)");
     expect(t).toContain("Approved (1)");
     expect(t).toContain("Blocked (1)");
-    expect(t).toContain("Calls itself: Notes Assistant");
+    expect(t).toContain("Calls itself: Notes Assistant (name chosen by the agent)");
     expect(t).toContain("Website notes.example.com");
+    // The document address tells two agents of one host apart (Uma M1).
+    expect(t).toContain("Its own description https://notes.example.com/client.json");
     expect(t).toContain("Returns to notes.example.com");
     expect(t).toContain("A2: its identity is tied to its own website");
     expect(r.body.indexOf("New (1)")).toBeLessThan(r.body.indexOf("Approved (1)"));
@@ -38,10 +40,10 @@ describe("agents list (wireframe 12)", () => {
   it("buttons are named per agent, and each agent page is reached by the entry reference only", async () => {
     const a = await list([notes, agent("MAILREF", { displayName: "Mail Sorter", status: "approved" }), agent("OLDREF", { displayName: "Old Sync", status: "blocked" })]);
     const r = await a.get("/admin/agents", "admin");
-    expect(r.body).toContain('aria-label="Approve and set access: Notes Assistant"');
-    expect(r.body).toContain('aria-label="Block Notes Assistant"');
-    expect(r.body).toContain('aria-label="Change access: Mail Sorter"');
-    expect(r.body).toContain('aria-label="Unblock Old Sync"');
+    expect(r.body).toContain('aria-label="Approve and set access: Notes Assistant, name chosen by the agent, https://notes.example.com/client.json"');
+    expect(r.body).toContain('aria-label="Block Notes Assistant, name chosen by the agent, https://notes.example.com/client.json"');
+    expect(r.body).toContain('aria-label="Change access: Mail Sorter, name chosen by the agent, https://notes.example.com/client.json"');
+    expect(r.body).toContain('aria-label="Unblock Old Sync, name chosen by the agent, https://notes.example.com/client.json"');
     expect(r.body).toContain('href="/admin/agents/NOTESREF/approve"');
     expect(r.body).toContain('href="/admin/agents/OLDREF/unblock"');
   });
@@ -60,13 +62,20 @@ describe("agents list (wireframe 12)", () => {
     expect(t).toContain("Warning: this agent registered itself with Witan. Nobody has checked its name or website.");
   });
 
-  it("a reset agent says it changed how it signs in and links to what changed; an agent with no name shows its website", async () => {
-    const a = await list([agent("R1", { displayName: "Team Writer", reset: true }), agent("R2", { clientHost: "noname.example.org" })]);
+  it("a reset agent says it changed how it signs in and links to what changed; an agent with no name is labelled by its document address", async () => {
+    const a = await list([agent("R1", { displayName: "Team Writer", reset: true }), agent("R2", { clientHost: "noname.example.org", address: "https://noname.example.org/agent.json" })]);
     const r = await a.get("/admin/agents", "admin");
     expect(textOf(r.body)).toContain("It changed how it signs in, so it was set back to New and its access was removed.");
     expect(r.body).toContain('href="/admin/agents/R1"');
     expect(textOf(r.body)).toContain("It gave no name");
-    expect(r.body).toContain('aria-label="Block noname.example.org"');
+    expect(r.body).toContain('aria-label="Block https://noname.example.org/agent.json"');
+  });
+
+  it("a pre-registered client's ID is labelled as a client ID, never as a website (Ivy)", async () => {
+    const a = await list([agent("PRE", { displayName: "Local CLI", registration: "preregistered", address: "ivy-local-cli", clientHost: "ivy-local-cli" })]);
+    const t = textOf((await a.get("/admin/agents", "admin")).body);
+    expect(t).toContain("Client ID ivy-local-cli");
+    expect(t).not.toContain("Website ivy-local-cli");
   });
 
   it("no agents yet: the empty text", async () => {
@@ -92,7 +101,9 @@ describe("one agent (wireframe 13)", () => {
     expect(t).toContain("Sign-in method Public app, no secret");
     expect(t).toContain("Published its own description at https://writer.example.com/client.json");
     expect(r.body).not.toMatch(/href="https:\/\/writer/);
-    expect(inAttribute(r.body, "client.json")).toBe(false);
+    // Never in an href, src or action attribute (REQ-ADM-002 item 4); the accessible names carry it as text (Uma M1).
+    expect(r.body.match(/\s(?:href|src|action)="[^"]*client\.json[^"]*"/)?.[0]).toBeUndefined();
+    expect(t).toContain("Team Writer (name chosen by the agent) Identity");
     expect(t).toContain("Warning: this agent sends people back to writer.example.com:8443");
   });
 

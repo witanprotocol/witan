@@ -6,6 +6,8 @@ import { fetchClientMetadata, isValidClientIdUrl, type CimdDeps } from "./cimd.j
 export interface Client {
   clientId: string;
   name: string;
+  /** The `client_name` a metadata document gives, when it gives one (`name` falls back to the document's host). */
+  declaredName?: string;
   redirectUris: string[];
   /** Host of the client's metadata document (CIMD) or null for a pre-registered client. */
   host: string | null;
@@ -50,6 +52,7 @@ export async function resolveClient(pool: Pool, clientId: string, cimd: CimdDeps
     return {
       clientId,
       name: m.name,
+      ...(m.declaredName !== undefined ? { declaredName: m.declaredName } : {}),
       redirectUris: m.redirectUris,
       host: m.host,
       source: "cimd",

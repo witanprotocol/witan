@@ -28,9 +28,11 @@ async function render(d: AuditServiceDeps, entries: readonly ViewEntry[]): Promi
   const handles = new Set<string>();
   const scopeIds = new Set<string>();
   const versionIds = new Set<string>();
+  const agentIds = new Set<string>();
   for (const e of entries) {
     for (const a of e.actions) if (a.actorKind === "person" && a.actor !== "") handles.add(a.actor);
     for (const r of e.refs) {
+      if (r.type === "agent") agentIds.add(r.id);
       if (r.type === "person") handles.add(r.id);
       else if (r.type === "scope") scopeIds.add(r.id);
       else if (r.type === "version") versionIds.add(r.id);
@@ -53,6 +55,15 @@ async function render(d: AuditServiceDeps, entries: readonly ViewEntry[]): Promi
   const scopes = await scopeRefs(d.keys, d.pool, [...scopeIds]);
   const groups: Map<GroupId, GroupRef> = entries.some((e) => e.refs.some((r) => r.type === "group")) ? await groupRefs(d.keys, d.pool) : new Map();
   const account = (h: string): AccountRef => people.get(h) ?? { handle: h as PersonHandle, unreadable: true };
+  // An agent is named as the agent pages name it: the name it gives now, and its client ID (Uma M1).
+  const agentNames = new Map<string, string>();
+  if (agentIds.size > 0) {
+    const { rows } = await d.pool.query<{ client_id: string; name: string | null }>(
+      "select a.client_id, coalesce(a.client_name, c.client_name) as name from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = any($1::text[])",
+      [[...agentIds]],
+    );
+    for (const r of rows) if (r.name !== null) agentNames.set(r.client_id, r.name);
+  }
 
   return entries.map((e) => {
     const refs = e.refs.map((r): AuditRefView => {
@@ -69,6 +80,10 @@ async function render(d: AuditServiceDeps, entries: readonly ViewEntry[]): Promi
         const s = scopes.get(versionScope.get(r.id) as ScopeId);
         // A version of the viewer's own private scope has no scope name to show: it is named by its reference, which the viewer may read.
         return s ? { type: "version", role: r.role, scope: s } : { type: "other", refType: "version", role: r.role, id: r.id };
+      }
+      if (r.type === "agent") {
+        const name = agentNames.get(r.id);
+        return { type: "agent", role: r.role, address: r.id, ...(name !== undefined ? { name } : {}) };
       }
       return { type: "other", refType: r.type, role: r.role, id: r.id };
     });

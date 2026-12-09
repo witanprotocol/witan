@@ -552,6 +552,10 @@ export const AGENTS = {
   callsItself: (name: string): string => `Calls itself: ${name}`,
   noName: "It gave no name",
   website: "Website",
+  clientId: "Client ID",
+  description: "Its own description",
+  /** An accessible name: the self-asserted name read with its qualifier, then the address that tells two agents apart (Uma M1). */
+  labelOf: (name: string | undefined, address: string): string => (name === undefined ? address : `${name}, name chosen by the agent, ${address}`),
   returnsTo: "Returns to",
   identityCheck: "Identity check",
   level: { A1: "A1: it proves its identity with a key", A2: "A2: its identity is tied to its own website", A3: "A3", A4: "A4" } as const,
@@ -810,6 +814,8 @@ export const AUDIT = {
   server: "Witan",
   provider: "The hosting provider's staff",
   anAgent: "An agent",
+  /** An agent named on an entry: its client ID, and the name it gives marked as its own choice. */
+  agentRef: (name: string | undefined, address: string): string => (name === undefined ? `the agent ${address}` : `the agent ${address} (calls itself ${name})`),
   somebody: "Someone",
   reasonWords: { factors_lost: "lost every factor", factors_compromised: "a factor may have been taken", other: "other", key_exposed: "the key may have been exposed", host_compromised: "the server may have been broken into", staff_change: "someone left or changed role", precaution: "a precaution" } as const,
 } as const;

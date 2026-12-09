@@ -104,11 +104,11 @@ describe("the approval page", () => {
 
     it("a blocked agent: the page says so and offers no confirm; a reset agent warns and still offers confirm (#172)", async () => {
       const id = await a.proposal({ agent: "ag-all" });
-      await pool().query("update agents set status = 'blocked' where client_id = 'ag-all'");
+      await pool().query("update agents set status = 'blocked', return_status = 'new' where client_id = 'ag-all'");
       let res = await carol.req("GET", `/approvals/${id}`);
       expect(res.body).toContain("blocked");
       expect(res.body).not.toContain(`/approvals/${id}/confirm`);
-      await pool().query("update agents set status = 'new' where client_id = 'ag-all'");
+      await pool().query("update agents set status = 'new', return_status = null where client_id = 'ag-all'");
       res = await carol.req("GET", `/approvals/${id}`);
       expect(res.body).toContain(`/approvals/${id}/confirm`);
       expect(res.body).toMatch(/not been approved/);
@@ -208,7 +208,7 @@ describe("the approval page", () => {
         ["the steward out of the group", sql("delete from group_members where person_id = (select id from persons where person_handle = $1)", [a.e.w.carol]), sql("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.id = md5('G-fin')::uuid and p.person_handle = $1", [a.e.w.carol])],
         ["the writer out of the group", sql("delete from group_members where person_id = (select id from persons where person_handle = $1)", [a.e.w.alice]), sql("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.id = md5('G-fin')::uuid and p.person_handle = $1", [a.e.w.alice])],
         ["the writer disabled", sql("update users set status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [a.e.w.alice]), sql("update users set status = 'active' where person_id = (select id from persons where person_handle = $1)", [a.e.w.alice])],
-        ["the agent blocked", sql("update agents set status = 'blocked' where client_id = 'ag-all'"), sql("update agents set status = 'approved' where client_id = 'ag-all'")],
+        ["the agent blocked", sql("update agents set status = 'blocked', return_status = 'approved' where client_id = 'ag-all'"), sql("update agents set status = 'approved', return_status = null where client_id = 'ag-all'")],
         ["a requirement opened", sql("insert into declassifications (proposal_version_id, recorded_scope_id) select version_id, $1 from proposals", [a.e.w.scopes.other]), sql("delete from declassifications")],
         ["the proposal withdrawn", sql("update proposals set state = 'withdrawn'"), sql("update proposals set state = 'open'")],
       ];

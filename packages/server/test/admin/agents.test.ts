@@ -75,6 +75,25 @@ describe("the agents section", () => {
   const allow = (kind: "private" | "groups" | "org", action: GrantCell["action"]): GrantCell => ({ selector: { kind }, action, effect: "allow" });
   const unset = (kind: "private" | "groups" | "org", action: GrantCell["action"]) => ({ selector: { kind }, action, effect: "unset" as const });
 
+  it("an entry carries the name its metadata document gives and its document address, so two agents of one host differ (Uma M1)", async () => {
+    const host = `${uniq("same")}.example`;
+    const named: Client = { ...client(host), clientId: `https://${host}/a.json`, name: "Acme Notes", declaredName: "Acme Notes" };
+    const unnamed: Client = { ...client(host), clientId: `https://${host}/b.json`, name: host };
+    await redeem(named);
+    await redeem(unnamed);
+    const list = await listAgents(d, a);
+    expect(list.find((s) => s.address === named.clientId)).toMatchObject({ displayName: "Acme Notes", clientHost: host, registration: "cimd" });
+    const other = list.find((s) => s.address === unnamed.clientId);
+    expect(other).toMatchObject({ clientHost: host });
+    expect(other).not.toHaveProperty("displayName");
+    // A later sign-in with another declared name is what the page shows, and the entry's open forms go stale (the generation rises).
+    const ref = await refOf(named);
+    const token = await form(ref, "agent.approve");
+    await redeem({ ...named, name: "Acme Notes 2", declaredName: "Acme Notes 2" });
+    expect((await agentDetail(d, a, ref))?.agent.displayName).toBe("Acme Notes 2");
+    expect(await approveAgent(d, a, token, ref, { cells: [], preset: false, giveAgain: [] })).toMatchObject({ kind: "stale" });
+  });
+
   it("TC-AUTH-054 (a): an approve after the client's redirect origin changed is stale; the entry stays new with no grant, and the detail shows both sets of hosts", async () => {
     const { c, ref } = await seen();
     const token = await form(ref, "agent.approve");

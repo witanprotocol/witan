@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The agent pages (plan Task 18; REQ-ADM-040 to 043, REQ-AUTHZ-044, REQ-PRIN-012, 013, 022; Uma F9, wireframes 12 to 15). An agent is named by what it calls itself (marked as
-// its own choice) and by the registry entry's own reference in the path, never by its client ID. A website, a return address and a description URL are shown as
-// text and never inside an attribute (REQ-ADM-002 item 4). An agent of identity level A3 or A4 carries the reason in a warning box, and a save that would widen it to
+// its own choice) and by its client ID, the full address of its description for a metadata document client, which tells two agents of one host apart (Uma
+// M1); the path carries the registry entry's own reference. A website, a return address and the client ID are shown as text and never inside an attribute
+// (REQ-ADM-002 item 4) other than an accessible name, which the `html` tag escapes. An agent of identity level A3 or A4 carries the reason in a warning box, and a save that would widen it to
 // every shared scope goes through a warning page first (REQ-ADM-042).
 import type { FastifyInstance } from "fastify";
 import type { AgentDetail, AgentRef, AgentSummary, FormToken, GrantCell } from "../../admin/api.js";
@@ -19,8 +20,18 @@ const SECTION = "agents" as const;
 type Drafted = Awaited<ReturnType<AdminCtx["draft"]>>;
 const NONE: Drafted = {};
 
-/** What the agent calls itself, or the website it came from when it gave no name. */
-export const agentName = (a: AgentSummary): string => a.displayName ?? a.clientHost;
+/** What the agent calls itself, or its client ID when it gave no name (Uma M1: never the host, which two agents may share). */
+export const agentName = (a: AgentSummary): string => a.displayName ?? a.address;
+/** The accessible name of a button about the agent: its name with the qualifier and its client ID (Uma M1). */
+const agentLabel = (a: AgentSummary): string => AGENTS.labelOf(a.displayName, a.address);
+/** Where the agent comes from: its website and description for a metadata document client, its client ID otherwise (never labelled a website). */
+const origin = (a: AgentSummary): [string, string][] =>
+  a.registration === "cimd"
+    ? [
+        [AGENTS.website, a.clientHost],
+        [AGENTS.description, a.address],
+      ]
+    : [[AGENTS.clientId, a.address]];
 const btn = (href: string, label: string, aria: string, danger = false): Html => html`<a class="button${danger ? " danger" : " secondary"}" href="${href}" aria-label="${aria}">${label}</a>`;
 
 function levelWarning(a: AgentSummary): Html {
@@ -33,7 +44,7 @@ function levelWarning(a: AgentSummary): Html {
 }
 
 function actionsOf(a: AgentSummary): Html {
-  const n = agentName(a);
+  const n = agentLabel(a);
   return actions(
     a.status === "new" ? btn(P.agent(a.ref, "/approve"), AGENTS.approve, AGENTS.approveLabel(n)) : "",
     a.status === "approved" ? btn(P.agent(a.ref, "/access"), AGENTS.changeAccess, AGENTS.changeAccessLabel(n)) : "",
@@ -43,8 +54,8 @@ function actionsOf(a: AgentSummary): Html {
 }
 
 function agentCard(a: AgentSummary): Html {
-  return html`<div class="block"><h3>${a.displayName !== undefined ? AGENTS.callsItself(a.displayName) : AGENTS.noName}</h3>${factsList([
-    [AGENTS.website, a.clientHost],
+  return html`<div class="block"><h3>${a.displayName !== undefined ? html`${AGENTS.callsItself(a.displayName)} <span class="muted">${AGENTS.nameChosen}</span>` : AGENTS.noName}</h3>${factsList([
+    ...origin(a),
     [AGENTS.returnsTo, a.redirectHosts.join(", ")],
     [AGENTS.identityCheck, AGENTS.level[a.level]],
   ])}${levelWarning(a)}${a.reset ? html`<p>${AGENTS.resetNote} <a href="${P.agent(a.ref)}">${AGENTS.seeChanged}</a></p>` : ""}${actionsOf(a)}</div>`;
@@ -60,7 +71,7 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
   const n = agentName(a);
   const reg = d.registration === "cimd" ? AGENTS.published(d.metadataUrl ?? "") : d.registration === "dcr" ? AGENTS.dcr : AGENTS.preregistered;
   const identity = html`<section class="block"><h2>${AGENTS.identityH}</h2>${factsList([
-    [AGENTS.website, a.clientHost],
+    ...(a.registration === "cimd" ? [[AGENTS.website, a.clientHost] as [string, string]] : [[AGENTS.clientId, a.address] as [string, string]]),
     [AGENTS.returnsTo, hostsOf(a.redirectHosts)],
     [AGENTS.signInMethod, methodOf(d.method)],
     [AGENTS.registration, reg],
@@ -79,8 +90,10 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
         ? html`<p>${AGENTS.statusApproved}</p>`
         : html`<p>${AGENTS.statusBlocked}</p><p class="muted">${AGENTS.blockedNarrow(n)}</p>`;
   const access = accessSummary(d).map((s) => html`<p>${s}</p>`);
-  return html`${extra.box ? focusBox(extra.box) : ""}${identity}${changed}<section class="block"><h2>${AGENTS.statusH}</h2>${status}${actionsOf(a)}</section><section class="block"><h2>${AGENTS.accessH}</h2>${access}${
-    a.status === "blocked" && d.forms["agent.grants"] ? actions(btn(P.agent(a.ref, "/access"), AGENTS.changeAccess, AGENTS.changeAccessLabel(n))) : ""
+  // The heading is the name the agent gives; it is marked as its own choice right below it (wireframe 13, REQ-PRIN-013).
+  const chosen = a.displayName !== undefined ? html`<p class="muted">${AGENTS.nameChosen}</p>` : "";
+  return html`${chosen}${extra.box ? focusBox(extra.box) : ""}${identity}${changed}<section class="block"><h2>${AGENTS.statusH}</h2>${status}${actionsOf(a)}</section><section class="block"><h2>${AGENTS.accessH}</h2>${access}${
+    a.status === "blocked" && d.forms["agent.grants"] ? actions(btn(P.agent(a.ref, "/access"), AGENTS.changeAccess, AGENTS.changeAccessLabel(agentLabel(a)))) : ""
   }</section>`;
 }
 

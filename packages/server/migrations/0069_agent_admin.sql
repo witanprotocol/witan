@@ -21,8 +21,9 @@ alter table agents add column return_status text check (return_status in ('new',
 alter table agents add column earlier_auth_method text check (earlier_auth_method in ('none', 'private_key_jwt'));
 alter table agents add column earlier_redirect_hosts text[];
 alter table agents add column reset_at timestamptz;
--- Kept as it was when blocked: a blocked entry returns to the status it had (REQ-AUTHZ-044 item 5).
-update agents set return_status = 'approved' where status = 'blocked';
+-- A blocked entry returns to the status it had (REQ-AUTHZ-044 item 5); one blocked before this release returns to `new`, so unblocking never approves
+-- (BP-39 r1 item 16).
+update agents set return_status = 'new' where status = 'blocked';
 
 create table agent_grants_before_reset (
   client_id text not null references agents (client_id) on delete cascade,
