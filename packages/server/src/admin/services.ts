@@ -18,11 +18,12 @@ import {
   type AccountServiceDeps,
 } from "./accounts.js";
 import { agentDetail, approveAgent, blockAgent, giveAgentGrantAgain, listAgents, saveAgentGrants, unblockAgent } from "./agents.js";
-import { listKeys, revokeKey, rotateKey, type KeyServiceDeps } from "./keys.js";
+import { listKeys, revokeKey, rotateKey } from "./keys.js";
+import { setOrgName, settingsView, setWindow, type SettingsServiceDeps } from "./settings.js";
 import { addMembers, createGroup, deleteGroup, groupDetail, listGroups, removeMember, renameGroup } from "./groups.js";
 import { addSteward, createScope, describeScope, listScopes, mapGroup, removeSteward, renameScope, scopeDetail, unmapGroup } from "./scopes.js";
 
-export type AdminServiceDeps = KeyServiceDeps;
+export type AdminServiceDeps = SettingsServiceDeps;
 
 export function buildAdminServices(d: AdminServiceDeps): AdminServices {
   const s = notBuiltServices();
@@ -62,6 +63,9 @@ export function buildAdminServices(d: AdminServiceDeps): AdminServices {
   s.agents.giveAgain = (actor, token, ref, cell) => giveAgentGrantAgain(d, actor, token, ref, cell);
   s.agents.block = (actor, token, ref) => blockAgent(d, actor, token, ref);
   s.agents.unblock = (actor, token, ref) => unblockAgent(d, actor, token, ref);
+  s.settings.view = (actor) => settingsView(d, actor);
+  s.settings.setWindow = (actor, token, input) => setWindow(d, actor, token, input);
+  s.settings.setOrgName = (actor, token, input) => setOrgName(d, actor, token, input);
   s.keys.list = (actor) => listKeys(d, actor);
   s.keys.rotate = (actor, token, input) => rotateKey(d, actor, token, input);
   s.keys.revoke = (actor, token, keyId, input) => revokeKey(d, actor, token, keyId, input);

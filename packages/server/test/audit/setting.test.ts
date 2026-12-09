@@ -25,7 +25,7 @@ const files = (dir: string): string[] =>
   });
 const FN = "public.witan_raise_observation_window";
 
-describe("the observation window: raise only, as an audited action (REQ-SEC-072 items 2, 3; REQ-AUD-070; TC-LEAK-081)", () => {
+describe("the observation window: raised at once, lowered with its delay, as an audited action (REQ-SEC-072 items 2, 3; REQ-AUD-070; TC-LEAK-081)", () => {
   let k: Keyed;
   let h: AuditHarness;
   let admin: FreshAdmin;
@@ -53,7 +53,7 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
     h.hooks.afterAppend = undefined;
     // A FreshAdmin is only as fresh as the clock says (item 11), and tests advance the clock: each test starts with one minted now.
     admin = await testSeamFreshAdmin({ pool: k.db.app, directory: new BuiltinDirectory(k.db.app), clock: k.clock }, bossHandle);
-    await q("update read_log_state set window_seconds = 7200, resume_at = null");
+    await q("update read_log_state set window_seconds = 7200, resume_at = null, pending_seconds = null, pending_at = null");
   });
 
   describe("changeObservationWindow", () => {
@@ -77,12 +77,45 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
       expect(await records()).toHaveLength(before);
     });
 
-    it("a lowering is refused with window_lowering_not_built and writes nothing", async () => {
+    it("a lowering waits: the window in force stays until it has passed since the change, a later change never brings that time forward, and a raise to the window in force cancels it (Task 12)", async () => {
+      const pending = async () => (await q("select pending_seconds, pending_at, pending_at - now() as left from read_log_state")).rows[0] as { pending_seconds: number | null; pending_at: Date | null; left: { hours?: number; minutes?: number } | null };
       const before = (await records()).length;
-      await expect(changeObservationWindow(deps(), admin, 3600)).rejects.toMatchObject({ reason: "window_lowering_not_built" });
-      await expect(changeObservationWindow(deps(), admin, 3600)).rejects.toBeInstanceOf(ObservationWindowRefused);
+      const r = await changeObservationWindow(deps(), admin, 3600);
+      expect(r).toMatchObject({ old: 7200, new: 3600 });
+      expect(r.appliesAt).toBeInstanceOf(Date);
       expect((await state()).window_seconds).toBe(7200);
-      expect(await records()).toHaveLength(before);
+      expect(await pending()).toMatchObject({ pending_seconds: 3600, left: { hours: 1, minutes: 59 } });
+      expect((await records()).slice(before).map((x) => x.attrs)).toEqual([{ old: "7200", new: "3600" }]);
+      // A later lowering keeps the later time.
+      await q("update read_log_state set pending_at = now() + interval '5 hours'");
+      const later = (await pending()).pending_at;
+      await changeObservationWindow(deps(), admin, 5400);
+      expect(await pending()).toMatchObject({ pending_seconds: 5400, pending_at: later });
+      // A raise to the window in force ends the lowering.
+      expect(await changeObservationWindow(deps(), admin, 7200)).toEqual({ old: 7200, new: 7200 });
+      expect(await pending()).toMatchObject({ pending_seconds: null, pending_at: null });
+      // Once its time has passed, the lowering is applied before the next change reads the window in force, and the record's old is the lowered value.
+      await changeObservationWindow(deps(), admin, 3600);
+      await q("update read_log_state set pending_at = now() - interval '1 second'");
+      expect(await changeObservationWindow(deps(), admin, 10800)).toEqual({ old: 3600, new: 10800 });
+      expect((await state()).window_seconds).toBe(10800);
+      expect(await pending()).toMatchObject({ pending_seconds: null });
+    });
+
+    it("the lowering function called without its record commits nothing, and the apply function needs no record", async () => {
+      const c = await k.db.app.connect();
+      try {
+        await c.query("begin");
+        await c.query("select * from public.witan_lower_observation_window(3600)");
+        await expect(c.query("commit")).rejects.toThrow(/needs its setting.observation_window record/);
+      } finally {
+        c.release();
+      }
+      expect((await q("select pending_seconds from read_log_state")).rows[0]).toEqual({ pending_seconds: null });
+      await q("update read_log_state set pending_seconds = 3600, pending_at = now() - interval '1 second'");
+      expect((await k.db.app.query("select public.witan_apply_observation_window() as applied")).rows[0]).toEqual({ applied: true });
+      expect((await state()).window_seconds).toBe(3600);
+      await expect(k.db.app.query("select * from public.witan_lower_observation_window(3600)")).rejects.toThrow(/below the window in force/);
     });
 
     it("the admin is checked again at use, in the action's own transaction: 11 minutes after the second factor, or after a demotion or a disabling, the action is refused and writes nothing (fix round 1 item 11)", async () => {
@@ -158,8 +191,11 @@ describe("the observation window: raise only, as an audited action (REQ-SEC-072 
       const resume = new Date("2026-12-03T12:00:00.000Z");
       await q("update read_log_state set resume_at = $1", [resume]);
       await changeObservationWindow(deps(), admin, 7200);
-      await expect(changeObservationWindow(deps(), admin, 3600)).rejects.toBeInstanceOf(ObservationWindowRefused);
-      expect((await state()).resume_at?.toISOString()).toBe(resume.toISOString());
+      // A lowering, stored and then applied, leaves the pause where it is (REQ-SEC-071 item 5: never shortened).
+      await changeObservationWindow(deps(), admin, 3600);
+      await q("update read_log_state set pending_at = now() - interval '1 second'");
+      await k.db.app.query("select public.witan_apply_observation_window()");
+      expect(await state()).toEqual({ window_seconds: 3600, resume_at: resume });
       await q("update read_log_state set resume_at = null");
       await changeObservationWindow(deps(), admin, 14400);
       expect((await state()).resume_at).toBeNull();

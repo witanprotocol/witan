@@ -173,6 +173,8 @@ export function startReadLogMaintenance(db: Db, log: (m: string) => void, interv
     void (async () => {
       try {
         await ensurePartitions(db);
+        // A lowered observation window whose time has come is applied before the purge reads the window (REQ-SEC-072 item 3, REQ-CRYPT-118 item 3).
+        await db.query("select public.witan_apply_observation_window()");
         await purge(db);
       } catch {
         log("read log maintenance failed; will retry");
