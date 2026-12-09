@@ -5,8 +5,10 @@
 // sealed person record lives in, migration 0016 of the server branch: `person_handle`, `person_key_version`, `generation`, `sealed`), starts the server, and checks that
 // carol cannot sign in or step up with any authenticator, then puts the row back and checks that she can. The adapter keeps no copy of any factor: the harness reads only
 // its own holders. Run (b) cannot add a credential to a sealed record by hand, so it plants the record of a scratch account that holds the harness passkey: the same
-// attack (a credential the account's owner did not bind appears in carol's row) in the only form a database writer without the person key can make. Not built here:
-// the content-free integrity alert on the admin page (slice 3) and the passkey sign-in step (known skip by REQ-SEC-074 item 8).
+// attack (a credential the account's owner did not bind appears in carol's row) in the only form a database writer without the person key can make. Where the server
+// offers passkey sign-in (REQ-SEC-074 item 8, slice 2d) the run also gives the harness credential its `builtin-cred` entry, mapped to carol's handle: the harness cannot compute
+// the entry (the lookup key is in the key service), so the scratch account's binding makes it and the run finds it by comparing the keyring's entries before and after, then
+// maps it with the owner credentials, as the spec's informative note says. Not built here: the content-free integrity alert on the admin page (slice 3).
 // Runs (e) to (j) (slice 2c, REQ-CRYPT-128, the record generation floor in the keyring) are written from the spec text and the plan's table names only: each makes its
 // storage change with the server stopped (a copy of the row in a scratch table, put back whole), a keyring change with the owner credentials, or tries a change as the
 // serving credentials; none uses a seam route to change a record, a floor or an entry. The alert and the documentation clauses are declared not built below.
@@ -16,6 +18,7 @@ import { propose, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } fr
 import { AFTER_HOLD_MS, LONG_PASSWORD, dirSupport } from "./dir-support.js";
 import { auditReader } from "./audit-read.js";
 import { fixtureSanity } from "./leak.js";
+import { addedEntries, answer, guardCounters, lookupEntries, strangerAuthenticator } from "./passkey-support.js";
 import type { World } from "./world.js";
 import { notBuilt } from "./support.js";
 
@@ -67,7 +70,6 @@ export function crypt033Cases(w: World): void {
     notBuilt("TC-CRYPT-033 (a) to (c) counted attempts", "that each failed sign-in on a replaced record counts as a failed attempt of the account is checked for a damaged or deleted record by TC-AUTH-030 (e) (throttle.ts); the replaced-data runs of (a) to (c) do not repeat the L attempts");
     notBuilt("TC-CRYPT-033 (e) to (h) and (j) alert", "the one content-free integrity alert of runs (e), (f), (g), (h) and (j) is read on the admin page (slice 3)");
     it.skip("TC-CRYPT-033 (e) documentation", () => undefined);
-    it.skip("TC-CRYPT-033 (b) passkey sign-in", () => undefined);
     // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
     beforeEach(async () => {
       await w.quiesceReads(600);
@@ -144,29 +146,49 @@ export function crypt033Cases(w: World): void {
       const s = (await acc.pageSession(scratch)).browser;
       await acc.enrolTotp(s, scratch);
       await acc.stepUpTotp(s, scratch);
+      const entriesBefore = await lookupEntries(a);
       expect((await acc.enrolPasskey(s, scratch)).status, "the scratch account bound the harness passkey").toBe(200);
+      // The entry of the harness credential: the one the binding added to the keyring (REQ-CRYPT-111 item 2). It maps to the scratch account; the run maps it to carol's handle.
+      const added = addedEntries(entriesBefore, await lookupEntries(a));
+      expect(added, "control: the binding added exactly one lookup entry, the harness credential's").toHaveLength(1);
+      const credentialEntry = (added[0] as NonNullable<(typeof added)[0]>).mac;
       const scratchHandle = await w.handle(scratch);
+      const carolHandle = await w.handle("carol");
       // If the server keeps credential data outside the sealed record (a credential ID index, say), the change must reach it too: this case changes only the sealed record.
       const credentialColumns = (await a.sql("item", "select table_name || '.' || column_name from information_schema.columns where table_schema = 'public' and (table_name ilike '%credential%' or column_name ilike '%credential%') and not (table_name = 'passkey_state' and column_name = 'credential_ref')")).trim();
       expect(credentialColumns, "the server keeps no credential data outside the sealed record: otherwise (b) must plant the scratch credential there as well").toBe("");
-      const harnessAuthenticator = acc.holder(scratch).authenticator;
-      await run(
-        "(b)",
-        async (carol) => {
-          await setSealed(carol, await sealedOf(scratchHandle));
-        },
-        async (session) => {
-          const carolHolder = acc.holder("carol");
-          const own = carolHolder.authenticator;
-          carolHolder.authenticator = harnessAuthenticator;
-          try {
-            expect((await acc.stepUpPasskey(session, "carol", { ignoreAllowCredentials: true })).refused, "(b) the harness passkey does not step carol up").toBe(true);
-          } finally {
-            if (own) carolHolder.authenticator = own;
-            else delete carolHolder.authenticator;
-          }
-        },
-      );
+      const harnessAuthenticator = acc.holder(scratch).authenticator as NonNullable<ReturnType<typeof acc.holder>["authenticator"]>;
+      try {
+        await run(
+          "(b)",
+          async (carol) => {
+            await setSealed(carol, await sealedOf(scratchHandle));
+            await D.pointEntry(credentialEntry, carolHandle); // a passkey sign-in with the harness credential now reaches carol's record
+          },
+          async (session) => {
+            const carolHolder = acc.holder("carol");
+            const own = carolHolder.authenticator;
+            carolHolder.authenticator = harnessAuthenticator;
+            try {
+              expect((await acc.stepUpPasskey(session, "carol", { ignoreAllowCredentials: true })).refused, "(b) the harness passkey does not step carol up").toBe(true);
+            } finally {
+              if (own) carolHolder.authenticator = own;
+              else delete carolHolder.authenticator;
+            }
+            // Where the server offers passkey sign-in (REQ-SEC-074 item 8): the passkey sign-in with the harness passkey fails, with the response for an unknown credential,
+            // counted as one failed assertion and on no counter of carol's account (REQ-SEC-075 item 3), and creates no session.
+            const countersBefore = await guardCounters(a, carolHandle);
+            const unknown = answer(await acc.signInWithPasskey({ as: strangerAuthenticator(acc.origin) }));
+            const viaEntry = await acc.signInWithPasskey({ as: harnessAuthenticator });
+            expect(viaEntry.refused, "(b) the passkey sign-in with the harness passkey fails").toBe(true);
+            expect(await acc.signedIn(viaEntry.browser), "(b) and creates no session").toBe(false);
+            expect(answer(viaEntry), "(b) its response is the response for an unknown credential").toBe(unknown);
+            expect(await guardCounters(a, carolHandle), "(b) it counts on no counter of carol's account").toBe(countersBefore);
+          },
+        );
+      } finally {
+        await D.pointEntry(credentialEntry, scratchHandle);
+      }
     });
 
     it("TC-CRYPT-033 (c) one byte of carol's sealed authenticator data changed", { timeout: 600_000 }, async () => {

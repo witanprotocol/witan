@@ -62,7 +62,22 @@ describe("software authenticator", () => {
     const two = a.assert({ ...req, challenge: "c2lnbi1pbjI" });
     expect(verifyAssertion(one, cred.cosePublicKey, { origin: ORIGIN, rpId: RP, challenge: "c2lnbi1pbg", requireUv: true })).toMatchObject({ ok: true, signCount: 1 });
     expect(verifyAssertion(two, cred.cosePublicKey, { origin: ORIGIN, rpId: RP, challenge: "c2lnbi1pbjI", requireUv: true })).toMatchObject({ ok: true, signCount: 2 });
-    expect(Buffer.from(one.response.userHandle, "base64url")).toEqual(Buffer.alloc(32, 7));
+    expect(Buffer.from(one.response.userHandle as string, "base64url")).toEqual(Buffer.alloc(32, 7));
+  });
+
+  it("can leave the user handle out or send another one, still signed (TC-AUTH-040 (k) at passkey sign-in)", () => {
+    const a = new SoftwareAuthenticator(ORIGIN);
+    const reg = a.register(options());
+    const cred = a.credential(reg.id);
+    const req = { challenge: "c2lnbi1pbg", rpId: RP };
+    const carols = Buffer.alloc(32, 9);
+    const none = a.assert(req, { userHandle: "omit" });
+    const other = a.assert({ ...req, challenge: "c2lnbi1pbjI" }, { userHandle: carols });
+    expect(none.response.userHandle, "no user handle in the response").toBeUndefined();
+    expect(Buffer.from(other.response.userHandle as string, "base64url")).toEqual(carols);
+    // Both carry a valid signature: only the handle is bent, so a server that checks the handle is the only thing that refuses them.
+    expect(verifyAssertion(none, cred.cosePublicKey, { origin: ORIGIN, rpId: RP, challenge: "c2lnbi1pbg", requireUv: true }).ok).toBe(true);
+    expect(verifyAssertion(other, cred.cosePublicKey, { origin: ORIGIN, rpId: RP, challenge: "c2lnbi1pbjI", requireUv: true }).ok).toBe(true);
   });
 
   it("bends exactly what a case asks for, and a verifier sees which thing was bent", () => {
