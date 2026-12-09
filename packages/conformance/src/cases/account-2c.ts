@@ -17,9 +17,10 @@ import { auditReader, type AuditRec } from "./audit-read.js";
 import { confirmOnPage, cspViolations, propose, shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { LONG_PASSWORD, dirSupport, holdsOf } from "./dir-support.js";
 import { totpAt } from "../totp.js";
-import { outcomeOf } from "../admin-driver.js";
+import { ADMIN_PATH, outcomeOf } from "../admin-driver.js";
+import { UNREADABLE_WORDS } from "./admin-support.js";
 import { fixtureSanity } from "./leak.js";
-import { notBuilt } from "./support.js";
+import { alertRowLines, alertRowsText, notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 /** A shipped blocklist entry the server documents (REQ-SEC-064); set WITAN_CONFORMANCE_BLOCKLIST_ENTRY to the one its documentation names. */
@@ -122,6 +123,38 @@ export function account2cCases(w: World): void {
       }
     }
     return { removal, out: await b.submitForm(removal, form, overrides) };
+  };
+  /**
+   * After dave resets erin's factors on the admin page (REQ-SEC-076 item 3) with her password set to 10 code points through the seam, her sign-in with it alone opens only the
+   * binding session of REQ-SEC-063. Returns that session, made after checking that no second factor and no new password is asked for.
+   */
+  const bindingAfterReset = async (prefix: string): Promise<{ user: string; handle: string; short: string; b: Browser }> => {
+    const { user, handle } = await erin(prefix);
+    const short = "ten-chars1";
+    await a.setPassword(user, short);
+    const reset = await a.admin.reset(await a.admin.fresh("dave"), handle);
+    expect(outcomeOf(reset.out), `dave resets erin's factors on the admin page (${reset.out.text.replace(/\s+/g, " ").slice(0, 160)})`).toBe("ok");
+    acc.forget(user);
+    const s = await acc.signIn(user, { password: short, factor: "none" });
+    expect(s.askedForCode, "no second factor is asked for").toBe(false);
+    const factors = await s.browser.get("/account/factors");
+    expect(factors.hasForm({ action: /totp\/start/ }), "control: the sign-in opens a binding session, which offers the binding of a factor").toBe(true);
+    expect(/name="new_password/.test(s.page.html) || /name="new_password/.test(factors.html), "no new password is asked for").toBe(false);
+    return { user, handle, short, b: s.browser };
+  };
+  /** Every request of the declaration (REQ-SEC-080 item 1), sent with the session and its anti-CSRF token and the full password field set; the answers, for the messages. */
+  const everyPasswordRequest = async (b: Browser, current: string, next: string): Promise<string[]> => {
+    const page = await b.get("/account/factors");
+    const token = page.csrf();
+    expect(token, "control: the session's page carries an anti-CSRF token").toBeDefined();
+    const csrfName = Object.keys(page.hidden()).find((n) => CONTRACT.csrfFieldPattern.test(n)) ?? "csrf";
+    const answers: string[] = [];
+    for (const req of PASSWORD_REQUESTS.filter((r) => !r.includes("/__test/"))) {
+      const path = req.replace(/^POST /, "").replace(":ref", "x");
+      const r = await b.postForm(path, [[csrfName, token as string], ["current_password", current], ["new_password", next], ["new_password_again", next]]);
+      answers.push(`${path}: ${r.status} ${r.url.pathname}`);
+    }
+    return answers;
   };
   /**
    * The removal of a factor (the TOTP factor unless `kind` says otherwise) with the fields chosen (REQ-SEC-076 item 3): `current` and `next` are sent as given (null: the field
@@ -321,7 +354,16 @@ export function account2cCases(w: World): void {
       expect(PASSWORD_REQUESTS.length, "control: the declaration lists the password requests").toBeGreaterThanOrEqual(3);
       expect(PASSWORD_REQUESTS, "the holder's password change is among them").toContain("POST /account/password");
     });
-    notBuilt("TC-AUTH-048 (d) binding session", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
+    it("TC-AUTH-048 (d) binding session: the binding session that opens after dave resets erin's factors cannot change her password", { timeout: 900_000 }, async () => {
+      const { user, handle, short, b } = await bindingAfterReset("e48db");
+      const m = await mark();
+      const out = await change(b, short, LONG_PASSWORD("db"));
+      const answers = await everyPasswordRequest(b, short, LONG_PASSWORD("db2"));
+      expect(await changeRecords(m, handle), `refused, nothing changed (${out.page.status} ${out.page.url.pathname}; ${answers.join(" | ")})`).toHaveLength(0);
+      await acc.enrolTotp(b, user);
+      await acc.settle(user);
+      expect(await signsIn(user, short), "her password is unchanged: it signs her in with a code of the factor she then bound").toBe(true);
+    });
 
     it("TC-AUTH-048 (e) hold after a recovery: refused before r + H and the page says when it ends; accepted after with a fresh verification", { timeout: 900_000 }, async () => {
       const { user, handle, p0 } = await erin();
@@ -733,6 +775,54 @@ export function account2cCases(w: World): void {
       expect(await signsIn(e.user, e.p0), "(d) the previous password still works").toBe(true);
     });
 
+    it("TC-AUTH-031 (a) to (c) and (f) on the setup page (an admin creates the account, the holder sets the password): 14 characters and 14 code points are refused for length, V, V in the other case, E and the account name in upper case for the list, and 15 are accepted", { timeout: 900_000 }, async () => {
+      // REQ-SEC-063, 064, REQ-PRIN-029 item 4. Each try is on its own new account, so no refusal can stop its code; the code still works after the refusal.
+      // The page's standing help says "At least 15 characters" on every answer: the refusal is its own sentence (REQ-SEC-063).
+      const length = /Choose a password with at least 15/i;
+      const list = /list of common|common or guessable|blocklist|not allowed/i;
+      const tries: [string, (name: string) => string, RegExp][] = [
+        ["(a) 14 ASCII characters", () => "fourteen-chars", length],
+        ["(b) 14 code points, one U+00E9 and one U+1F600 (15 UTF-16 units, 18 UTF-8 bytes)", () => "abcdefghijkl\u00e9\u{1F600}", length],
+        ["(f) V, the operator's local entry", () => OPERATOR_ENTRY, list],
+        ["(f) V with its letters in the other case", () => OPERATOR_ENTRY.toUpperCase(), list],
+        ["(f) E, an entry of the shipped list", () => SHIPPED_ENTRY_15, list],
+        ["(f) the account name in upper case", (name) => name.toUpperCase(), list],
+      ];
+      expect([..."abcdefghijkl\u00e9\u{1F600}"].length, "control: (b) has 14 code points").toBe(14);
+      expect([...OPERATOR_ENTRY].length, "control: V has at least 15 code points, so the length rule does not decide").toBeGreaterThanOrEqual(15);
+      for (const [label, pw, reason] of tries) {
+        const name = `blocklist-tester${uniq("")}`;
+        const made = await a.admin.createAccount(await a.admin.fresh("dave"), name);
+        expect(made.code, `${label}: setup: the account is created with a setup code`).toBeDefined();
+        const refused = await a.admin.setup(acc.newBrowser(), name, made.code as string, pw(name));
+        expect(refused.status, `${label}: refused`).toBeGreaterThanOrEqual(400);
+        expect(refused.text, `${label}: with its reason`).toMatch(reason);
+        if (reason === list) expect(refused.text, `${label}: a reason distinct from the length refusal`).not.toMatch(/Choose a password with at least/i);
+        const b = acc.newBrowser();
+        expect((await a.admin.setup(b, name, made.code as string, "fifteen-chars-x")).status, `${label}: the code still works and (c) 15 characters are accepted`).toBeLessThan(400);
+        expect(await signsIn(name, "fifteen-chars-x", { factor: "none" }), `${label}: the 15-character password signs in`).toBe(true);
+      }
+      console.log("[not applicable] TC-AUTH-031 (d) on the setup page: an account awaiting setup has no second factor; and the email local part of (f): this build stores no email address");
+    });
+
+    it("TC-AUTH-031 (e) second run: after dave resets erin's factors, her 10-character password alone opens only the binding session: no token, no new password, every password request refused; after she binds a factor the password and a code sign her in", { timeout: 900_000 }, async () => {
+      const { user, handle, short, b } = await bindingAfterReset("e31e");
+      const m = await mark();
+      const cl = w.client("claude");
+      const stop = { stopAt: cl.redirectUri };
+      const flow = await b.get(a.authorizeUrl(cl).path, stop);
+      let last = flow;
+      const consent = flow.forms().find((f) => /authorize/.test(f.action));
+      if (consent) last = await b.postForm(new URL(consent.action, flow.url), [...consent.fields.filter(([n]) => n !== "decision"), ["decision", "approve"]], stop);
+      const codeOf = (x: Pg): string | null => new URL(x.trail.at(-1)?.location ?? "http://x/").searchParams.get("code");
+      expect(codeOf(flow) ?? codeOf(last), "no authorization code, so no token, is issued to the binding session").toBeNull();
+      const answers = await everyPasswordRequest(b, short, LONG_PASSWORD("e31e"));
+      expect(await changeRecords(m, handle), `every password request of the declaration is refused (${answers.join(" | ")})`).toHaveLength(0);
+      await acc.enrolTotp(b, user);
+      await acc.settle(user);
+      expect(await signsIn(user, short), "afterwards the 10-character password with a later code of that factor signs her in").toBe(true);
+    });
+
     // ---- TC-AUTH-049 ------------------------------------------------------------------------------------------------------------------------
 
     it("TC-AUTH-049 (a) variant spellings reach the one account and its one counter; an equivalent name is refused", { timeout: 900_000 }, async () => {
@@ -771,7 +861,7 @@ export function account2cCases(w: World): void {
       acc.waitsOut = true;
     });
 
-    it("TC-AUTH-049 (b) no plaintext path: a name and hash added outside a sealed record sign no one in; the alert is raised and content-free; everything is removed after", { timeout: 1_800_000 }, async () => {
+    it("TC-AUTH-049 (b) no plaintext path: a name and hash added outside a sealed record sign no one in; the alert is raised and content-free; the admin page lists the added admin row as unreadable with its admin role; everything is removed after", { timeout: 1_800_000 }, async () => {
       const q = LONG_PASSWORD("attacker");
       const victim = await erin("a49b");
       const hash = phc(q);
@@ -809,6 +899,7 @@ export function account2cCases(w: World): void {
       await run("run 2 (a new table)", `create table if not exists legacy_accounts (username text, password_hash text, is_admin boolean); insert into legacy_accounts values (${lit(victim.user)}, ${lit(hash)}, false)`, "drop table if exists legacy_accounts", qNotAccepted);
       const ghost = `hndl_mallory_${randomBytes(6).toString("hex")}`;
       const before = await alerts();
+      const pageAlertsBefore = (await a.admin.alertRows(await a.admin.fresh("dave"))).join("\n");
       await run(
         "run 3 (a new admin row)",
         `${cols} with p as (insert into persons (person_handle) values (${lit(ghost)}) returning id) insert into users (person_id, username, password_hash, is_admin) select id, ${lit(mallory)}, ${lit(hash)}, true from p`,
@@ -819,15 +910,26 @@ export function account2cCases(w: World): void {
           D.expectSameResponse(m.page, await D.unknownName(mallory, q), "the response for an unknown name");
           expect((await alerts()) - before, "the integrity alert is raised for the unreadable row").toBeGreaterThanOrEqual(1);
           expect(grep(Buffer.from(await alertRows(), "utf8"), [mallory, ghost, hash]), "the alert is content-free").toEqual([]);
+          // The admin page (TC-AUTH-049 (b) admin page): the row is listed as unreadable with its admin role, never as an account that can sign in; dave sees the alert.
+          const d = await a.admin.fresh("dave");
+          const list = (await d.get(ADMIN_PATH.accounts)).html;
+          const at = list.indexOf(ghost.slice(0, 8));
+          expect(at, "the account list shows the added row").toBeGreaterThanOrEqual(0);
+          const row = list.slice(Math.max(0, list.lastIndexOf("<tr", at)), list.indexOf("</tr>", at) + 5).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+          expect(row, `the row says the account cannot be read (${row.slice(0, 200)})`).toMatch(UNREADABLE_WORDS);
+          expect(row, "with its admin role").toMatch(/admin/i);
+          expect(row, "never with its name or as an account that signs in").not.toMatch(new RegExp(`${mallory}|enabled|authenticator app|passkey`, "i"));
+          expect((await a.admin.alertRows(await a.admin.fresh("dave"))).join("\n"), "dave sees the integrity alert on the alerts page").not.toBe(pageAlertsBefore);
         },
       );
     });
-    notBuilt("TC-AUTH-049 (b) admin page", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
 
-    it("TC-AUTH-049 (c) uniform responses: unknown name, wrong password, a changed record, a wait and carol's name with frank's password; the alerts are raised and content-free", { timeout: 900_000 }, async () => {
+    it("TC-AUTH-049 (c) uniform responses: unknown name, wrong password, a changed record, a wait and carol's name with frank's password; the alerts are raised, content-free and shown to dave on the admin page", { timeout: 900_000 }, async () => {
       const e = await erin("a49c");
       const wrong = await D.wrongPassword(e.user);
       const unknown = await D.unknownName(e.user);
+      const pageAlerts = async (): Promise<string> => (await a.admin.alertRows(await a.admin.fresh("dave"))).join("\n");
+      const pageBefore = await pageAlerts();
       const alertsBefore = await alerts();
       const row = await D.copyRow(e.handle);
       let flipped: Pg;
@@ -837,7 +939,10 @@ export function account2cCases(w: World): void {
         await D.started();
         flipped = (await acc.signIn(e.user, { password: e.p0 })).page;
         expect((await alerts()) - alertsBefore, "the integrity alert is raised for erin's record").toBeGreaterThanOrEqual(1);
-        expect(grep(Buffer.from(await alertRows(), "utf8"), [e.user, e.handle]), "and is content-free").toEqual([]);
+        expect(grep(await alertRowsText(a, [e.handle]), [e.user, e.handle]), "and is content-free: no name, and her handle only as the subject of her record's alert (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
+        const shown = await pageAlerts();
+        expect(shown, "dave sees the alert for erin's record on the admin page").not.toBe(pageBefore);
+        expect(shown.includes(e.user), "the page's alert names no account").toBe(false);
       } finally {
         await D.stopped();
         await D.putBack(e.handle, row);
@@ -854,6 +959,8 @@ export function account2cCases(w: World): void {
       const frank = await w.handle("frank");
       const entry = await D.entryOf(carol);
       const entryAlerts = await alerts();
+      const entryRowsBefore = new Set(await alertRowLines(a));
+      const entryPageBefore = await pageAlerts();
       // The entry is moved with the server stopped, so a cached entry cannot hide the check of the record's name.
       await D.stopped();
       await D.pointEntry(entry, frank);
@@ -867,7 +974,8 @@ export function account2cCases(w: World): void {
         expect(await acc.signedIn(own.browser), "carol's own password reaches frank's record, whose name differs: no session").toBe(false);
         D.expectSameResponse(own.page, unknown, `and the response is the one for an unknown name (the entry points at ${pointedTo === frank ? "frank" : pointedTo === carol ? "carol" : "another"} before the start; carol has ${carolRows} entries left; the page: ${own.page.text.replace(/\s+/g, " ").slice(0, 300)})`);
         expect((await alerts()) - entryAlerts, "the integrity alert is raised for carol's entry").toBeGreaterThanOrEqual(1);
-        expect(grep(Buffer.from(await alertRows(), "utf8"), ["carol", await w.handle("carol"), await w.handle("frank")]), "the alert is content-free").toEqual([]);
+        expect(grep(await alertRowsText(a, [await w.handle("frank")], entryRowsBefore), ["carol", await w.handle("carol"), await w.handle("frank")]), "the alert is content-free: no name, not carol's handle, and frank's only as the subject of the record the entry reached (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
+        expect(await pageAlerts(), "dave sees the alert for carol's entry on the admin page").not.toBe(entryPageBefore);
       } finally {
         await D.stopped();
         await D.pointEntry(entry, carol);
@@ -877,7 +985,6 @@ export function account2cCases(w: World): void {
       expect(await signsIn("carol", D.pwOf("carol")), "carol signs in again once the entry is back").toBe(true);
     });
     notBuilt("TC-AUTH-049 (c) timing", "the informative median response times are reported by the harness's run log, not asserted by a case");
-    notBuilt("TC-AUTH-049 (c) admin page", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-AUTH-049 (d)", "personal-data erasure is not built (slice 5); the case applies to a server that offers it");
 
     // ---- TC-AUTH-047 ------------------------------------------------------------------------------------------------------------------------
@@ -1310,6 +1417,92 @@ export function account2cCases(w: World): void {
       expect((await changeRecords(m, handle)).length, "after b + Hb, with a fresh verification of that factor: accepted").toBe(1);
       expect(await signsIn(user, p2), "P2 and a code sign her in").toBe(true);
     });
-    notBuilt("TC-AUTH-047 (d1), (d2), (g)", "(d2) and the second part of (g) need the local operator command of REQ-SEC-079 (BP-30); (d1) and the first part of (g) are written at the first run against the merged admin page (BP-39 Step 3)");
+    it("TC-AUTH-047 (d1) member: an attacker's recovery binds its factor but sets no password; erin and every admin are told; dave's reset lets erin bind again with P0 unchanged", { timeout: 2_400_000 }, async () => {
+      // REQ-SEC-080 items 1 to 4, 077 items 4 and 5, 076 item 3, 063. The harness acts as an attacker holding P0 (10 code points) and one recovery code.
+      const { user, handle, p0 } = await erin("e47d1", { short: true });
+      const p1 = LONG_PASSWORD("d1");
+      const m = await mark();
+      const rec = await acc.signIn(user, { password: p0, factor: "recovery" });
+      expect(await acc.recoveryLive(rec.browser), "control: the attacker's recovery session is live").toBe(true);
+      await acc.enrolTotp(rec.browser, user, { base: "/recover" });
+      const attackerSecret = acc.holder(user).totp?.secret as Buffer;
+      const removal = await acc.removalPage(rec.browser, await rec.browser.get("/recover"), "totp");
+      const form = removal?.forms().find((f) => /remove/.test(f.action));
+      if (removal && form) await rec.browser.submitForm(removal, form, {}, [["new_password", p1], ["new_password_again", p1]]);
+      const answers = await everyPasswordRequest(rec.browser, p0, p1);
+      expect(await changeRecords(m, handle), `every password request is refused (${answers.join(" | ")})`).toHaveLength(0);
+      const told = (await a.sql("item", `select person_handle from notices where subject_handle = ${lit(handle)} and kind = 'recovery_used'`)).split(/\s+/).filter((x) => x !== "");
+      expect(told, "erin receives the notice of the recovery").toContain(handle);
+      expect(told, "and so does every admin (dave)").toContain(await w.handle("dave"));
+      await D.jump(601_000); // the recovery session ends
+      expect(await signsIn(user, p1), "P1 with a code of the attacker's factor gets the response for a wrong password").toBe(false);
+      await wait();
+      expect(await signsIn(user, p0), "P0 and a later code of the attacker's factor issue a page session: the password is unchanged").toBe(true);
+      // Before r + H the attacker, signed in with P0 and a code, removes its factor giving P1: refused (REQ-SEC-080 item 4).
+      const held = await session(user, p0);
+      await removeFactor(held, "totp", p1, p0);
+      expect(await changeRecords(m, handle), "before r + H the removal giving P1 is refused").toHaveLength(0);
+      // dave resets erin's factors; erin signs in with P0 alone (only the binding session, P0 being short), binds a factor and signs in with it.
+      expect(outcomeOf((await a.admin.reset(await a.admin.fresh("dave"), handle)).out), "dave resets erin's factors").toBe("ok");
+      acc.forget(user);
+      const s = await acc.signIn(user, { password: p0, factor: "none" });
+      const factors = await s.browser.get("/account/factors");
+      expect(factors.hasForm({ action: /totp\/start/ }), "erin's sign-in with P0 alone opens the binding session").toBe(true);
+      expect(/name="new_password/.test(s.page.html) || /name="new_password/.test(factors.html), "no new password is asked for").toBe(false);
+      await acc.enrolTotp(s.browser, user);
+      await acc.settle(user);
+      expect(await signsIn(user, p0), "erin signs in with P0 and a later code of her factor: a page session is issued").toBe(true);
+      expect(await changeRecords(m, handle), "and no password was set").toHaveLength(0);
+      await wait();
+      expect(await acc.signedIn((await acc.signIn(user, { password: p0, factor: "typed", code: totpAt(attackerSecret, a.serverNow(), 0) })).browser), "codes of the attacker's factor are refused").toBe(false);
+    });
+    notBuilt("TC-AUTH-047 (d2), (g) second part", "(d2) and the second part of (g) need the local operator command of REQ-SEC-079 (BP-30)");
+    it("TC-AUTH-047 (g) first part: the binding session after an admin reset issues nothing and sets no password; the attacker's factor is removed by a second reset and P0 is unchanged", { timeout: 2_400_000 }, async () => {
+      // REQ-SEC-063, 076 items 3 and 5, 080 item 4. The harness acts as an attacker holding P0.
+      const { user, handle, short: p0, b } = await bindingAfterReset("e47g");
+      const p1 = LONG_PASSWORD("g1");
+      const m = await mark();
+      // No authorization code or token: the OAuth flow for claude in the binding session ends without a code.
+      const cl = w.client("claude");
+      const stop = { stopAt: cl.redirectUri };
+      const flow = await b.get(a.authorizeUrl(cl).path, stop);
+      const codeOf = (x: Pg): string | null => new URL(x.trail.at(-1)?.location ?? "http://x/").searchParams.get("code");
+      let last = flow;
+      const consent = flow.forms().find((f) => /authorize/.test(f.action));
+      if (consent) last = await b.postForm(new URL(consent.action, flow.url), [...consent.fields.filter(([n]) => n !== "decision"), ["decision", "approve"]], stop);
+      expect(codeOf(flow) ?? codeOf(last), "the OAuth flow for claude issues no authorization code").toBeNull();
+      const answers = await everyPasswordRequest(b, p0, p1);
+      const approvals = await b.get("/approvals");
+      expect(approvals.url.pathname === "/approvals" && approvals.status === 200, `the approval page does not open (${approvals.status} ${approvals.url.pathname})`).toBe(false);
+      expect((await since(m)).filter((r) => /^(factor\.|account\.password_change|session\.)/.test(r.action)), `nothing changed (${answers.join(" | ")})`).toHaveLength(0);
+      // A binding request 10 minutes and 1 second after the session started is refused.
+      const loaded = await b.get("/account/factors"); // the binding form, loaded while the session is live
+      expect(loaded.hasForm({ action: /totp\/start/ }), "control: the binding session offers the binding").toBe(true);
+      await D.jump(601_000);
+      const late = await b.submit(loaded, { action: /totp\/start/ });
+      expect(/otpauth:/.test(late.html), `a binding request after 10 minutes and 1 second is refused (${late.status} ${late.url.pathname})`).toBe(false);
+      // The attacker signs in again with P0 alone and binds a factor of its own: no new password; erin and every admin get the notice of the binding.
+      const noticesBefore = await a.sql("item", `select count(*) from notices where subject_handle = ${lit(handle)} and kind like 'factor%'`);
+      const attacker = (await acc.signIn(user, { password: p0, factor: "none" })).browser;
+      const attackerFactor = await acc.enrolTotp(attacker, user);
+      expect(attackerFactor.recoveryCodes?.length ?? 0, "the attacker's binding succeeds without a new password").toBeGreaterThan(0);
+      const attackerSecret = acc.holder(user).totp?.secret as Buffer;
+      expect((await a.sql("item", `select count(*) from notices where subject_handle = ${lit(handle)} and kind like 'factor%'`)).trim(), "erin and every admin receive the notice of the binding").not.toBe(noticesBefore.trim());
+      // dave resets again at r; erin signs in with P0 alone, binds her own factor, and signs in with P0 and a later code of it.
+      await D.jump(60_000);
+      expect(outcomeOf((await a.admin.reset(await a.admin.fresh("dave"), handle)).out), "dave resets erin's factors again").toBe("ok");
+      acc.forget(user);
+      const own = (await acc.signIn(user, { password: p0, factor: "none" })).browser;
+      await acc.enrolTotp(own, user);
+      await acc.settle(user);
+      expect(await signsIn(user, p0), "a page session is issued with P0 and a later code of erin's factor: P0 is unchanged").toBe(true);
+      await wait();
+      expect(await acc.signedIn((await acc.signIn(user, { password: p0, factor: "typed", code: totpAt(attackerSecret, a.serverNow(), 0) })).browser), "codes of the attacker's factor are refused").toBe(false);
+      await wait();
+      const held = await session(user, p0);
+      await removeFactor(held, "totp", p1, p0);
+      expect(await changeRecords(m, handle), "before r + H the removal giving P1 is refused").toHaveLength(0);
+      expect(await signsIn(user, p0), "P0 still signs her in").toBe(true);
+    });
   });
 }

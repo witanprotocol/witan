@@ -84,3 +84,24 @@ export function makeEnv(get: () => ServerAdapter, harness: () => HarnessListener
 }
 
 export { notBuilt } from "../not-built.js";
+
+/** The alert rows as they stand, one JSON text each: a baseline for `alertRowsText`, so a check reads only the rows the run added or changed (an earlier case's alert about
+ * the same person's own record, which REQ-CRYPT-130 item 2 allows, is not this run's). */
+export async function alertRowLines(a: ServerAdapter): Promise<string[]> {
+  return (await a.sql("item", "select row_to_json(r)::text from integrity_alerts r")).split("\n").filter((l) => l.trim() !== "");
+}
+
+/**
+ * The integrity alert rows as JSON text, for a content-free check (REQ-CRYPT-130 items 1 and 2). An alert about a person record may carry, as its subject, the handle
+ * of the person whose record failed, never a reader's: the subject of a `person` alert whose handle is in `failing` is masked, so a Grep for that handle still finds
+ * it anywhere else in the row, and a person subject not in `failing` (a reader) is still found.
+ */
+export async function alertRowsText(a: ServerAdapter, failing: string[] = [], baseline?: Set<string>): Promise<Buffer> {
+  const lines = (await alertRowLines(a)).filter((l) => baseline === undefined || !baseline.has(l));
+  const out = lines.map((l) => {
+    const row = JSON.parse(l) as Record<string, unknown>;
+    if (row["subject_type"] === "person" && typeof row["subject"] === "string" && failing.includes(row["subject"])) row["subject"] = "(the failing record's own handle)";
+    return JSON.stringify(row);
+  });
+  return Buffer.from(out.join("\n"), "utf8");
+}

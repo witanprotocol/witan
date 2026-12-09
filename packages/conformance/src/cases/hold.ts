@@ -3,12 +3,15 @@
 // TC-AUTH-043 (h1), (h2), (h4) and (h5): the hold after a recovery (spec/security/conformance-cases.md; REQ-SEC-077 item 4, REQ-SEC-080 item 4). For H after a
 // recovery, a factor bound after it does not start the freshness window of an account that is an admin or a steward (the role is decided when the factor is
 // verified). The server's hold is 24 hours in this build, so each run moves the seam clock: r is the time of the recovery. Each run is fresh (its own account).
-// Declared not built below: (h3) and (h6) and TC-AUTH-046 and 047 with the reasons given there.
+// (h3) uses an admin and a steward made for the run in place of dave and frank: a recovery holds its account for 24 hours, and the later cases of this deployment
+// need dave and frank as the fixture made them. Declared not built below: (h6) and TC-AUTH-046 with the reasons given there.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Pg } from "../pages.js";
+import { outcomeOf } from "../admin-driver.js";
 import { confirmAttempt, expectConfirmSucceeds, registerSteward, stepUpAccepted, uniq } from "./approval-support.js";
+import { adminSupport } from "./admin-support.js";
 import { fixtureSanity } from "./leak.js";
-import { notBuilt } from "./support.js";
+import { decode, notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 const H_MS = 24 * 3600 * 1000;
@@ -53,7 +56,6 @@ export function holdCases(w: World): void {
   };
 
   describe("TC-AUTH-043 (h) hold after a recovery", () => {
-    notBuilt("TC-AUTH-043 (h3)", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-AUTH-043 (h6)", "setting every class M time value of an account and of its factors through the test seam needs a seam route the server does not have (REQ-SEC-068; the sealed hold times are class M, REQ-CRYPT-111 item 11)");
     notBuilt("TC-AUTH-046", "the local operator command of REQ-SEC-079 (removing the factors of an admin no other admin can reset) is not built in 2b (BP-30)");
 
@@ -107,6 +109,50 @@ export function holdCases(w: World): void {
       await moveTo(r + H_MS + 60_000);
       await expectConfirmSucceeds(w, await signedIn(user), user, "after r + H a step-up with that factor makes the confirm succeed");
     }, 600_000);
+
+    it("TC-AUTH-043 (h3) admin, and a factor bound before the recovery: before H the admin's confirm and key rotation are not applied and a session revocation is; the steward's confirm is applied only after a passkey step-up", async () => {
+      // REQ-SEC-077 item 4, REQ-SEC-048 (a revocation needs no freshness), REQ-SEC-067.
+      const S = adminSupport(w);
+      const dave2 = await actor("h3a", { steward: false });
+      const dave2Handle = await S.makeAdmin(await S.fresh("dave"), dave2);
+      registerSteward(dave2, "org", "alice"); // an admin is a steward of the org scope
+      const frank2 = await actor("h3f", { steward: true });
+      expect((await acc.enrolPasskey((await acc.pageSession(frank2)).browser, frank2)).status, "setup: the steward binds a passkey before the recovery").toBe(200);
+      const erin = uniq("h3e");
+      await a.addUser({ username: erin, password: pwOf(erin), groups: [] });
+      const erinToken = await w.token(erin, "claude");
+      try {
+        await recoverAndBind(dave2);
+        // frank's double: recovers, removes his TOTP factor, binds a new one and keeps his passkey.
+        const rec = await acc.signIn(frank2, { factor: "recovery" });
+        expect(await acc.recoveryLive(rec.browser), "the steward's recovery session starts").toBe(true);
+        const removal = (await acc.removalPage(rec.browser, await rec.browser.get("/recover"), "totp")) as Pg;
+        expect((await rec.browser.submit(removal, { action: /remove/ })).status, "his TOTP factor is removed in the recovery session").toBeLessThan(400);
+        await acc.enrolTotp(rec.browser, frank2, { base: "/recover" });
+        // The writers' reads of other scopes age out first, so the proposals reach the stewards' queues without a declassification.
+        await w.quiesceReads(600);
+        w.forget();
+        const kid = (): Promise<unknown> => w.token("alice", "claude").then((t) => decode(t).header["kid"]);
+        const kid0 = await kid();
+        const d = await signedIn(dave2);
+        expect(stepUpAccepted(await acc.stepUpTotp(d, dave2)), "the admin steps up with the new factor").toBe(true);
+        expect((await confirmAttempt(w, d, dave2)).state, "the admin's confirm of a version proposed to org is not applied").toBe("pending");
+        const rotated = await a.admin.rotateKey(d);
+        expect(outcomeOf(rotated.out), "the rotation of the signing key on the admin page is not applied").not.toBe("ok");
+        w.forget();
+        expect(await kid(), "the current kid is unchanged").toBe(kid0);
+        const revoke = await a.admin.accountAction(d, await w.handle(erin), "signout");
+        expect(outcomeOf(revoke.out), "the revocation of erin's sessions is applied (it needs no freshness)").toBe("ok");
+        expect((await w.callWith(erinToken, "brain_search", { query: "x" })).http, "erin's session is refused at its next use").toBe(401);
+        const f = await signedIn(frank2);
+        expect(stepUpAccepted(await acc.stepUpTotp(f, frank2)), "the steward steps up with the new TOTP factor").toBe(true);
+        expect((await confirmAttempt(w, f, frank2)).state, "his confirm is not applied").toBe("pending");
+        expect((await acc.stepUpPasskey(f, frank2)).refused, "he steps up with his passkey in the same session").toBe(false);
+        await expectConfirmSucceeds(w, f, frank2, "after the passkey step-up his confirm succeeds");
+      } finally {
+        await S.unmakeAdmin("dave", [dave2Handle]);
+      }
+    }, 900_000);
 
     it("TC-AUTH-043 (h4) ordinary member: a new set of recovery codes is issued at once", async () => {
       // REQ-SEC-077 item 4 (the hold applies to an admin or a steward only)

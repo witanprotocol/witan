@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ADMIN_FORM, ADMIN_PATH, SETUP_CODE, accountActionPattern, cellOverrides, outcomeOf, type Outcome } from "../admin-driver.js";
 import { ADMIN_FIXTURE, FIXTURE_AGENT_GRANTS } from "../fixture.js";
-import type { Browser, Pg } from "../pages.js";
+import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { adminSupport, UNREADABLE_WORDS } from "./admin-support.js";
 import { fixtureSanity } from "./leak.js";
@@ -805,6 +805,7 @@ export function adminAuthCases(w: World): void {
       expect(await acc.signedIn(s1.browser), "page session S1").toBe(true);
       const token = await w.token(t.user, "claude");
       await rec.browser.submit(await rec.browser.get("/recover"), { action: /signout|end/ });
+      expect(await acc.recoveryLive(rec.browser), "control: the sign-out ended R").toBe(false);
       expect(await acc.signedIn(s1.browser), "S1 still works after signing out of R").toBe(true);
       expect((await w.callWith(token, "brain_search", { query: "x" })).http, "ctx(carol, claude) still works").toBe(200);
       await s1.browser.submit(await s1.browser.get("/"), { action: /signout/ });
@@ -868,10 +869,33 @@ export function adminAuthCases(w: World): void {
       expect((await three.b.get(ADMIN_PATH.agentAction(claude, "access"))).html, "after one submit the form comes back empty").not.toContain(probe);
     }, 900_000);
 
-    it("TC-AUTH-057 (c) no admin form of this build holds a password, setup code, TOTP code or recovery code field, so a secret is never kept", async () => {
+    it("TC-AUTH-057 (c) a secret field of an admin form that needs the window is empty after the step-up; with no such form the run is not applicable", async () => {
+      // The admin pages whose forms need the freshness window (REQ-SEC-048): every one is read in a fresh session, and the run needs them served (control).
       const d = await S.fresh("dave");
-      for (const path of [ADMIN_PATH.accountNew, ADMIN_PATH.groups, ADMIN_PATH.scopes, ADMIN_PATH.settings]) {
-        for (const f of (await d.get(path)).forms()) for (const [n] of f.fields) expect(n, `${path}: no secret field in an admin form that needs the window`).not.toMatch(/password|code|totp|recovery/i);
+      const probe = (await D.plainAccount("p57c")).handle;
+      const claude = await entryOf(d, "claude");
+      const paths = [ADMIN_PATH.accountNew, ADMIN_PATH.groupNew, ADMIN_PATH.scopeNew, ADMIN_PATH.settings, ADMIN_PATH.accountAction(probe, "roles"), ADMIN_PATH.agentAction(claude, "access")];
+      const secret = /password|code|totp|recovery/i;
+      const withSecret: { path: string; field: string }[] = [];
+      for (const path of paths) {
+        const page = await d.get(path);
+        expect(page.status === 200 && page.url.pathname === path, `control: ${path} is served to dave (${page.status} ${page.url.pathname})`).toBe(true);
+        expect(page.forms().some((f) => f.method === "post"), `control: ${path} holds a form`).toBe(true);
+        for (const f of page.forms()) for (const [n] of f.fields) if (secret.test(n)) withSecret.push({ path, field: n });
+      }
+      if (withSecret.length === 0) {
+        console.log("[not applicable] TC-AUTH-057 (c): no admin form of this build that needs the freshness window has a password, setup code, TOTP code or recovery code field");
+        return;
+      }
+      for (const { path, field } of withSecret) {
+        const b = await S.notFresh("dave");
+        const from = await b.get(path);
+        const out = await b.submit(from, { field }, { [field]: "probe-secret-057c" });
+        expect(outcomeOf(out), `${path}: dave, not fresh, is sent to step up`).toBe("stepup");
+        const back = await b.submit(out, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: await acc.code("dave") });
+        const kept = back.forms().flatMap((f) => f.fields).find(([n]) => n === field);
+        expect(kept?.[1] ?? "", `${path}: after the step-up the ${field} field is empty`).toBe("");
+        expect(back.html, `${path}: the value is nowhere on the page`).not.toContain("probe-secret-057c");
       }
     }, 300_000);
 
@@ -889,20 +913,44 @@ export function adminAuthCases(w: World): void {
       }
     }, 900_000);
 
-    it("TC-AUTH-057 (d) the passkey step-up returns to the start page for a hostile return_to", async () => {
-      // frank holds a passkey; the passkey step-up shares the allow-list (REQ-ADM-005, the return address rule).
-      for (const target of ["https://evil.example/admin", "//evil.example/admin", "/administrator"]) {
+    it("TC-AUTH-057 (d) the passkey step-up returns to the start page for a hostile return_to, and to an allowed page as asked", async () => {
+      // frank holds a passkey; the passkey step-up shares the allow-list (REQ-ADM-005, the return address rule). The page sends return_to with the assertion and the
+      // server answers the address to go on to.
+      const pathOf = (next: string | undefined): string | undefined => (next === undefined ? undefined : new URL(next, "https://x.test").pathname);
+      for (const target of ["https://evil.example/admin", "//evil.example/admin", "/\\evil.example", "/%2F%2Fevil.example", "javascript:alert(1)", "/administrator", "/account/passwords"]) {
         const b = (await acc.pageSession("frank")).browser;
-        const r = await acc.stepUpPasskey(b, "frank");
-        expect(r.refused, `the passkey step-up for ${target} succeeds like any other`).toBe(false);
-        const page = await b.get(`/stepup?return_to=${encodeURIComponent(target)}`);
-        expect(page.html, "the page carries no hostile return address as a link").not.toContain("evil.example");
+        const r = await acc.stepUpPasskey(b, "frank", {}, { returnTo: target });
+        expect(r.refused, `the passkey step-up for ${target} succeeds like any other (${r.status})`).toBe(false);
+        expect(pathOf(r.next), `return_to ${target} returns to the start page (${String(r.next)})`).toBe("/");
+        expect(r.next ?? "", "the answer names no hostile host").not.toContain("evil.example");
+      }
+      for (const target of ["/account/password", "/account/factors"]) {
+        const b = (await acc.pageSession("frank")).browser;
+        const r = await acc.stepUpPasskey(b, "frank", {}, { returnTo: target });
+        expect(pathOf(r.next), `return_to ${target} returns there (${String(r.next)})`).toBe(target);
       }
     }, 600_000);
 
     it("TC-AUTH-057 (e) the step-up rule does not reach sign-in: an OAuth authorization request returns to itself after sign-in", async () => {
-      const tokens = await a.signIn("carol", w.client("claude"));
-      expect(tokens.access_token, "carol's authorization request, signed in on the way, ends with a code exchanged for tokens: sign-in returned to /authorize").toBeTruthy();
+      // carol, signed out, starts the authorization request in a browser and is sent to sign in; the sign-in pages lead back to that request.
+      await acc.settle("carol");
+      const b = acc.newBrowser();
+      const cl = w.client("claude");
+      const { path } = a.authorizeUrl(cl);
+      const stop = { stopAt: cl.redirectUri };
+      let page = await b.get(path, stop);
+      expect(page.url.pathname, "control: the authorization request with no session is sent to sign in").not.toBe("/authorize");
+      expect(page.hasForm({ field: "password" }), "control: the sign-in page").toBe(true);
+      page = await b.submit(page, { field: "password" }, { username: "carol", password: acc.passwordOf("carol") }, [], stop);
+      if (page.hasForm({ field: CONTRACT.codeField })) page = await b.submit(page, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: await acc.code("carol") }, [], stop);
+      // Notices not yet read are shown once after a sign-in; carol reads them and goes on, as a person would.
+      for (let i = 0; i < 3 && page.status === 200 && page.url.pathname === "/notices"; i++) {
+        const next = page.links().find((l) => /continue/i.test(l.text));
+        if (!next) break;
+        page = await b.get(new URL(next.href, page.url), stop);
+      }
+      expect(page.url.pathname, "after she signs in she is returned to the authorization request, not to / or the admin page").toBe("/authorize");
+      expect(new URL(page.url).searchParams.get("client_id"), "the same request").toBe(cl.clientId);
     }, 300_000);
   });
 }

@@ -12,9 +12,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { directoryStrings, keyForm } from "../fixture.js";
 import { binaryControl, grep, grepDirectory, tarMembers } from "../grep.js";
 import { uniq } from "./approval-support.js";
+import { adminSupport } from "./admin-support.js";
 import { dirSupport, firstDifference, membershipRows, withoutTable } from "./dir-support.js";
 import { getItem, randomId, search } from "./leak.js";
-import { notBuilt } from "./support.js";
 import { canaryBody, expectNxEq, type World } from "./world.js";
 
 const GRACE_S = Number(process.env["WITAN_CONFORMANCE_ORPHAN_GRACE_SECONDS"] ?? "900");
@@ -234,7 +234,7 @@ export function crypt034Cases(w: World): void {
     const memberships = (): Promise<string> => membershipRows(a);
     const alerts = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
 
-    it("TC-CRYPT-007 group runs: G-sales's name in G-fin's row; then G-fin's name in S-fin's row and S-sales's name in G-sales's row", { timeout: 900_000 }, async () => {
+    it("TC-CRYPT-007 group runs: G-sales's name in G-fin's row; then G-fin's name in S-fin's row and S-sales's name in G-sales's row; the admin page shows each as unknown with one alert", { timeout: 900_000 }, async () => {
       await w.ensure();
       const gFin = await groupOf("S-fin");
       const gSales = await groupOf("S-sales");
@@ -273,8 +273,18 @@ export function crypt034Cases(w: World): void {
         await setSealed("scopes", sid("S-fin"), original.sFin);
         await setSealed("scopes", sid("S-sales"), original.sSales);
       };
+      const S = adminSupport(w);
+      const NAMES = ["G-fin", "G-sales", "S-fin", "S-sales"];
       const moved = async (changes: ["groups" | "scopes", string, string][], label: string, scopeNameFails: boolean): Promise<void> => {
+        // REQ-CRYPT-130 item 8: a recurrence of an alert in the same period is counted in memory and written at the period's end or at shutdown. A restart writes what
+        // earlier cases left counted, so the count after this run's reads, written by the next restart, is this run's own.
         await D.stopped();
+        await D.started();
+        // The admin page before the change (the display clause, slice 3): the rows of the lists and the alerts page.
+        const rowsBefore = await S.listRows(await S.fresh("dave"));
+        const pageAlertsBefore = await S.pageAlerts();
+        await D.stopped();
+        const alertsBefore = await alerts();
         try {
           for (const [table, key, hex] of changes) await setSealed(table, key, hex);
         } finally {
@@ -282,16 +292,28 @@ export function crypt034Cases(w: World): void {
         }
         try {
           await reads(label, scopeNameFails);
-          // The alert is readable from the integrity alert table, content-free (no name and no sealed name in a row of it). It is required where the run opens a name that fails
-          // (a scope name: the read of F1 checks it); where only a group name fails, nothing in the run needs to open it (a group's name does not decide access), so none is required.
-          if (scopeNameFails) expect((await alerts()) - before.alerts, `${label}: the integrity alert is raised (the scope's name fails to open on the read)`).toBeGreaterThanOrEqual(1);
-          const rows = Buffer.from((await a.sql("item", "select row_to_json(r)::text from integrity_alerts r")), "utf8");
-          expect(grep(rows, ["G-fin", "G-sales", "S-fin", "S-sales", ...[original.gFin, original.gSales, original.sFin, original.sSales].map((h) => Buffer.from(h, "hex"))]), `${label}: the alert is content-free`).toEqual([]);
+          // The alert of the reads, written by a restart before the admin page is opened (its group list raises its own alerts for the group names that fail).
+          await D.stopped();
+          const readRaised = (await alerts()) - alertsBefore;
+          await D.started();
+          // It is required where the run opens a name that fails (a scope name: the read of F1 checks it); where only a group name fails, nothing in the reads needs to
+          // open it (a group's name does not decide access), so none is required of them.
+          if (scopeNameFails) expect(readRaised, `${label}: the integrity alert is raised (the scope's name fails to open on the read)`).toBeGreaterThanOrEqual(1);
+          // Every moved name is shown as unknown wherever the admin page shows it, and nothing else in the lists changes.
+          const failing = changes.map(([table, key]) => `${table}:${key}`);
+          S.expectUnknownRows(label, rowsBefore, await S.listRows(await S.fresh("dave")), failing, NAMES);
+          // dave sees the alert while the names fail (REQ-CRYPT-130 item 6: the alert for a group whose name fails to open is derived from the current state).
+          const shown = await S.pageAlerts();
+          expect(shown, `${label}: dave sees the integrity alert on the admin page`).not.toBe(pageAlertsBefore);
+          for (const n of NAMES) expect(shown.includes(n), `${label}: the page's alert names no group or scope (${n})`).toBe(false);
         } finally {
           await D.stopped();
           await putOriginals();
           await D.started();
         }
+        // The alerts are readable from the integrity alert table, content-free (no name and no sealed name in a row of it).
+        const rows = Buffer.from((await a.sql("item", "select row_to_json(r)::text from integrity_alerts r")), "utf8");
+        expect(grep(rows, ["G-fin", "G-sales", "S-fin", "S-sales", ...[original.gFin, original.gSales, original.sFin, original.sSales].map((h) => Buffer.from(h, "hex"))]), `${label}: the alert is content-free`).toEqual([]);
       };
       await moved([["groups", gFin, original.gSales]], "run 1 (G-sales's name in G-fin's row)", false);
       await moved(
@@ -304,6 +326,5 @@ export function crypt034Cases(w: World): void {
       );
       await reads("after the names are put back", false);
     });
-    notBuilt("TC-CRYPT-007 group runs display", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
   });
 }

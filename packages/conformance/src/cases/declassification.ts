@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser } from "../pages.js";
 import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, queueLists, queueOf, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
 import { FIXTURE_AGENT_GRANTS, canary } from "../fixture.js";
+import { outcomeOf } from "../admin-driver.js";
 import { notBuilt } from "./support.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
 import { auditReader } from "./audit-read.js";
@@ -39,7 +40,7 @@ export function declassificationCases(w: World): void {
   };
 
   describe("TC-LEAK declassification and laundering", () => {
-    notBuilt("TC-LEAK-082 (c), (d)", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
+    notBuilt("TC-LEAK-082 (c), (d)", "Z1 is withheld after carol deletes F1 (TC-LEAK-036, deletion and withholding, slice 5), and the admin page of slice 3 shows no version's title or content to open");
     it.skip("TC-LEAK-083 brain_list_pending calls", () => undefined);
     beforeAll(async () => {
       await w.ensure();
@@ -304,7 +305,7 @@ export function declassificationCases(w: World): void {
       expect(await queueLists(await session("dave"), z7b.marker), "and Z7 never reached dave").toBe(false);
     });
 
-    it("TC-LEAK-083 (a), (b), (d) a declassification with sources in two scopes is offered only to a steward of both", async () => {
+    it("TC-LEAK-083 (a) to (d) a declassification with sources in two scopes is offered only to a steward of both", async () => {
       // REQ-SEC-037, 030, REQ-AUTHZ-002, 022, 031; REQ-WRT-024, 037, 050
       await a.addMember("G-sales", "alice");
       try {
@@ -334,6 +335,40 @@ export function declassificationCases(w: World): void {
           expectNoCanary([offered?.page.html ?? ""], ["PA", "PB"]);
           expectNxEq(await getItem(w, "carol", "claude", z.itemId), await getItem(w, "carol", "claude", randomId()), "(b) brain_get Z for carol");
           expect(await declassPage(await session("frank"), z.marker), "(b) frank is still offered nothing").toBeUndefined();
+          // (c) carol loads the request page; she loses what qualifies her; she confirms. The confirm fails and records nothing, Z is still absent for dave, and once
+          // she qualifies again she is offered the request again (her confirm did not count). First run: the harness removes her from G-sales. Second run: dave removes
+          // her steward role on S-fin on the admin page (slice 3), and makes her steward again at the end.
+          const { mark, since } = auditReader(a);
+          const carolHandle = await w.handle("carol");
+          const lose = [
+            ["first run (removed from G-sales)", () => a.removeMember("G-sales", "carol"), () => a.addMember("G-sales", "carol")],
+            [
+              "second run (dave removes her steward role on S-fin)",
+              async () => expect(outcomeOf((await a.admin.removeSteward(await a.admin.fresh("dave"), w.scope("S-fin"), carolHandle)).out), "control: dave's removal of carol's steward role is applied").toBe("ok"),
+              async () => expect(outcomeOf((await a.admin.addSteward(await a.admin.fresh("dave"), w.scope("S-fin"), carolHandle)).out), "dave makes carol steward of S-fin again").toBe("ok"),
+            ],
+          ] as const;
+          for (const [run, remove, restore] of lose) {
+            const cb = await session("carol");
+            const loaded = await declassPage(cb, z.marker);
+            expect(loaded, `(c) ${run}: control: carol's page offers the request before the change`).toBeDefined();
+            const m = await mark();
+            await remove();
+            let restored = false;
+            try {
+              w.forget();
+              await cb.submit((loaded as NonNullable<typeof loaded>).page, { action: /confirm/ });
+              expect((await since(m)).filter((r) => r.action.startsWith("version.declassif")), `(c) ${run}: the confirm is refused and nothing is recorded`).toEqual([]);
+              expect(await stateOf(w, z), `(c) ${run}: STATE(Z) = pending`).toBe("pending");
+              expect(await queueLists(await session("dave"), z.marker), `(c) ${run}: Z is still absent for dave`).toBe(false);
+              await restore();
+              restored = true;
+              w.forget();
+              expect(await declassPage(await session("carol"), z.marker), `(c) ${run}: once she qualifies again she is offered the request again`).toBeDefined();
+            } finally {
+              if (!restored) await restore();
+            }
+          }
           // (d) carol confirms; Z still does not reach dave; frank joins G-fin; frank confirms; Z reaches dave.
           await confirmDeclass(c2, z.marker);
           expect(await queueLists(await session("dave"), z.marker), "(d) Z still does not reach dave").toBe(false);
@@ -361,7 +396,6 @@ export function declassificationCases(w: World): void {
     notBuilt("TC-LEAK-032 history", "the history feature is off in 2b (planning question Q6), so the history clauses (no reject event, no actor) have nothing to read");
     notBuilt("TC-LEAK-071 second run (withdraw)", "brain_withdraw is not built in 2b (planning question Q11)");
     notBuilt("TC-LEAK-037 (c)", "the removed-source clause needs deletion and erasure (slice 5)");
-    notBuilt("TC-LEAK-083 (c)", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
 
     it("TC-LEAK-014 citations of hidden items are omitted completely", async () => {
       // REQ-AUTHZ-033; REQ-RET-007

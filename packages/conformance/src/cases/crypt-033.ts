@@ -6,10 +6,10 @@
 // carol cannot sign in or step up with any authenticator, then puts the row back and checks that she can. The adapter keeps no copy of any factor: the harness reads only
 // its own holders. Run (b) cannot add a credential to a sealed record by hand, so it plants the record of a scratch account that holds the harness passkey: the same
 // attack (a credential the account's owner did not bind appears in carol's row) in the only form a database writer without the person key can make. Not built here:
-// the content-free integrity alert on the admin page (slice 3) and the passkey sign-in step (known skip by REQ-SEC-074 item 8).
+// the passkey sign-in step (known skip by REQ-SEC-074 item 8). The content-free integrity alert is read on the admin page (slice 3) in (a), (c) and (e) to (h) and (j).
 // Runs (e) to (j) (slice 2c, REQ-CRYPT-128, the record generation floor in the keyring) are written from the spec text and the plan's table names only: each makes its
 // storage change with the server stopped (a copy of the row in a scratch table, put back whole), a keyring change with the owner credentials, or tries a change as the
-// serving credentials; none uses a seam route to change a record, a floor or an entry. The alert and the documentation clauses are declared not built below.
+// serving credentials; none uses a seam route to change a record, a floor or an entry. The documentation clause is a known skip below.
 import { afterAll, afterEach, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser, Pg } from "../pages.js";
 import { propose, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
@@ -43,6 +43,14 @@ export function crypt033Cases(w: World): void {
     await a.setClock(a.serverNow());
     w.forget();
   };
+  /** The alerts page as dave sees it (REQ-ADM-051): a run that raises the content-free integrity alert changes it, and the alert names no account (REQ-CRYPT-130). */
+  const pageAlerts = async (): Promise<string> => (await a.admin.alertRows(await a.admin.fresh("dave"))).join("\n");
+  const alertShown = async (before: string, label: string, names: string[]): Promise<void> => {
+    const now = await pageAlerts();
+    expect(now, `${label}: dave sees the content-free integrity alert on the admin page`).not.toBe(before);
+    // A person alert may show the handle of the record that failed (REQ-CRYPT-130 items 1 and 2), never an account name.
+    for (const n of names) expect(now.includes(n), `${label}: the alert names no account (${n})`).toBe(false);
+  };
   /** carol's page session, established before the change. */
   const before = async (): Promise<Browser> => (await acc.pageSession("carol")).browser;
   const control = async (label: string): Promise<void> => {
@@ -63,9 +71,7 @@ export function crypt033Cases(w: World): void {
   };
 
   describe("TC-CRYPT-033 authenticators are bound to their account", () => {
-    notBuilt("TC-CRYPT-033 admin alert", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-CRYPT-033 (a) to (c) counted attempts", "that each failed sign-in on a replaced record counts as a failed attempt of the account is checked for a damaged or deleted record by TC-AUTH-030 (e) (throttle.ts); the replaced-data runs of (a) to (c) do not repeat the L attempts");
-    notBuilt("TC-CRYPT-033 (e) to (h) and (j) alert", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     it.skip("TC-CRYPT-033 (e) documentation", () => undefined);
     it.skip("TC-CRYPT-033 (b) passkey sign-in", () => undefined);
     // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
@@ -88,12 +94,13 @@ export function crypt033Cases(w: World): void {
       await fixtureSanity(w, "end");
     }, 120_000);
 
-    const run = async (label: string, change: (carol: string, frank: string) => Promise<void>, extra?: (session: Browser) => Promise<void>): Promise<void> => {
+    const run = async (label: string, change: (carol: string, frank: string) => Promise<void>, extra?: (session: Browser) => Promise<void>, o: { alert?: boolean } = {}): Promise<void> => {
       const carol = await w.handle("carol");
       const frank = await w.handle("frank");
       expect((await sealedOf(carol)).length, "control: carol's sealed record is stored").toBeGreaterThan(40);
       const session = await before();
       const p = await propose(w, "alice", "S-fin");
+      const alertsBefore = o.alert === true ? await pageAlerts() : "";
       await stopped();
       // The row is read with the server stopped: no sign-in can rewrite it between the read and the restore.
       const carolRow = await rowOf(carol);
@@ -115,6 +122,7 @@ export function crypt033Cases(w: World): void {
         await tryConfirm(session, p, label);
         await tryConfirm(signed.browser, p, label);
         if (extra) await extra(session);
+        if (o.alert === true) await alertShown(alertsBefore, label, ["carol", "frank"]);
       } finally {
         await stopped();
         await restoreRow(carol, carolRow);
@@ -134,6 +142,7 @@ export function crypt033Cases(w: World): void {
           expect(stepUpAccepted(await acc.stepUpTotp(session, "carol", { code: await acc.code("frank") })), "(a) frank's code does not step carol up").toBe(false);
           expect(await acc.signedIn((await acc.signIn("carol", { factor: "typed", code: await acc.code("frank") })).browser), "(a) nor sign her in").toBe(false);
         },
+        { alert: true },
       );
     });
 
@@ -170,9 +179,14 @@ export function crypt033Cases(w: World): void {
     });
 
     it("TC-CRYPT-033 (c) one byte of carol's sealed authenticator data changed", { timeout: 600_000 }, async () => {
-      await run("(c)", async (carol) => {
-        await a.sql("item", `update account_records set sealed = set_byte(sealed, length(sealed) / 2, get_byte(sealed, length(sealed) / 2) # 1) where person_handle = '${carol}'`);
-      });
+      await run(
+        "(c)",
+        async (carol) => {
+          await a.sql("item", `update account_records set sealed = set_byte(sealed, length(sealed) / 2, get_byte(sealed, length(sealed) / 2) # 1) where person_handle = '${carol}'`);
+        },
+        undefined,
+        { alert: true },
+      );
     });
 
     it("TC-CRYPT-033 (d) a person removes a passkey in one session and starts a TOTP binding in another, 20 times", { timeout: 900_000 }, async () => {
@@ -278,6 +292,7 @@ export function crypt033Cases(w: World): void {
           const removedStep = await acc.stepUpPasskey((await acc.pageSession("carol")).browser, "carol", { ignoreAllowCredentials: true });
           expect(removedStep.refused, `control: the removed passkey no longer steps up (${removedStep.status}: ${removedStep.text.slice(0, 300)})`).toBe(true);
           const session = await D.fresh("carol");
+          const alertsBefore = await pageAlerts();
           await D.stopped();
           const current = await D.copyRow(carol);
           copies.push(current);
@@ -288,6 +303,7 @@ export function crypt033Cases(w: World): void {
           }
           try {
             await expectFailsClosed("(e)", session, { passkey: true });
+            await alertShown(alertsBefore, "(e)", ["carol"]);
           } finally {
             await D.stopped();
             await D.putBack(carol, current);
@@ -306,6 +322,7 @@ export function crypt033Cases(w: World): void {
       const carol = await w.handle("carol");
       const session = await D.fresh("carol");
       expect((await a.codeIssued(session.jar.header(), w.client("claude"))).issued, "control: before the stop, the page session gets an authorization code").toBe(true);
+      const alertsBefore = await pageAlerts();
       await D.stopped();
       const copy = await D.copyRow(carol);
       try {
@@ -316,6 +333,7 @@ export function crypt033Cases(w: World): void {
       try {
         await expectFailsClosed("(f)", session, { alsoUnknown: true });
         expect((await a.codeIssued(session.jar.header(), w.client("claude"))).issued, "(f) a page session of carol's made before the stop gets no authorization code").toBe(false);
+        await alertShown(alertsBefore, "(f)", ["carol"]);
       } finally {
         await D.stopped();
         await D.putBack(carol, copy);
@@ -349,6 +367,7 @@ export function crypt033Cases(w: World): void {
           expect(await D.generationOf(carol), "the sign-in wrote no record, so the floor's catch-up is the server's own (REQ-CRYPT-128 item 6)").toBe(generationBefore);
           expect(await D.floorOf(carol), "and the floor has caught up").toBe(await D.generationOf(carol));
           const session = await D.fresh("carol");
+          const alertsBefore = await pageAlerts();
           await D.stopped();
           const current = await D.copyRow(carol);
           copies.push(current);
@@ -359,6 +378,7 @@ export function crypt033Cases(w: World): void {
           }
           try {
             await expectFailsClosed("(g)", session, { passkey: true });
+            await alertShown(alertsBefore, "(g)", ["carol"]);
           } finally {
             await D.stopped();
             await D.putBack(carol, current);
@@ -379,6 +399,7 @@ export function crypt033Cases(w: World): void {
       const entry = await D.entryOf(carol);
       expect(entry, "control: carol has one lookup entry").toMatch(/^[0-9a-f]{64}$/);
       const entriesBefore = await D.entryCount();
+      const alertsBefore = await pageAlerts();
       // The entry is changed with the server stopped, so no cached entry can hide the check of the name inside the record.
       await D.stopped();
       await D.pointEntry(entry, frank);
@@ -390,6 +411,7 @@ export function crypt033Cases(w: World): void {
         expect(asCarol.askedForCode, "(h) no code is asked for, so frank's code is never presented").toBe(false);
         expect(await acc.signedIn((await acc.signIn("frank")).browser), "(h) frank still signs in as frank").toBe(true);
         expect(await D.entryCount(), "(h) nothing was added to the keyring").toBe(entriesBefore);
+        await alertShown(alertsBefore, "(h)", ["carol", "frank"]);
       } finally {
         await D.stopped();
         await D.pointEntry(entry, carol);
@@ -447,6 +469,7 @@ export function crypt033Cases(w: World): void {
         const afterChange = await since(m);
         expect(afterChange.filter((r) => r.action === "account.password_change" && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject")), "export holds the password change record").toHaveLength(1);
         expect(await acc.signedIn((await acc.signIn(user, { password: p1 })).browser), "control: the new password signs her in").toBe(true);
+        const alertsBefore = await pageAlerts();
         await D.stopped();
         const current = await D.copyRow(handle);
         copies.push(current);
@@ -458,6 +481,7 @@ export function crypt033Cases(w: World): void {
         try {
           await D.expectLikeWrongPassword("(j) P1", user, { password: p1 });
           await D.expectLikeWrongPassword("(j) P0", user, { password: p0 });
+          await alertShown(alertsBefore, "(j)", [user]);
           expect((await since(m)).filter((r) => r.action === "account.password_change" && r.refs.some(([t, id, role]) => t === "person" && id === handle && role === "subject")), "(j) the export still holds the password change record after the rollback").toHaveLength(1);
         } finally {
           await D.stopped();

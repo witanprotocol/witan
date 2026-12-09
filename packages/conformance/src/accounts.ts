@@ -71,7 +71,7 @@ export class AccountDriver {
     readonly serverNow: () => Date,
     /** Moves the server clock forward by whole seconds through the seam. */
     private readonly advance: (seconds: number) => Promise<void>,
-    private readonly passwordOf: (user: string) => string,
+    readonly passwordOf: (user: string) => string,
     /** The origin the browser loads pages from: the server's public base URL origin (WebAuthn checks it, call 16 Q7). */
     readonly origin: string = base.origin,
   ) {}
@@ -353,7 +353,8 @@ export class AccountDriver {
   }
 
   /** A step-up with a passkey assertion. `bend` makes the malformed variants of TC-AUTH-040. */
-  async stepUpPasskey(b: Browser, user: string, bend: Bend = {}): Promise<{ status: number; text: string; refused: boolean }> {
+  /** The passkey step-up; `returnTo` is sent as the page's `return_to` field, and `next` is the address the server answers to go on to. */
+  async stepUpPasskey(b: Browser, user: string, bend: Bend = {}, o: { returnTo?: string } = {}): Promise<{ status: number; text: string; refused: boolean; next?: string }> {
     const a = this.holder(user).authenticator;
     if (!a) throw new Error(`${user} has no authenticator`);
     const { options, status, text } = await this.ceremonyOptions(b, "stepup");
@@ -366,7 +367,14 @@ export class AccountDriver {
       throw e;
     }
     const csrf = await this.csrfOf(b, "/stepup");
-    const r = await b.postJson(CONTRACT.webauthnVerify, { purpose: "stepup", response: assertion }, csrf);
-    return { status: r.status, text: r.text, refused: r.status >= 400 };
+    const r = await b.postJson(CONTRACT.webauthnVerify, { purpose: "stepup", response: assertion, ...(o.returnTo !== undefined ? { return_to: o.returnTo } : {}) }, csrf);
+    let next: string | undefined;
+    try {
+      const v = (JSON.parse(r.text) as { next?: unknown }).next;
+      if (typeof v === "string") next = v;
+    } catch {
+      next = undefined;
+    }
+    return { status: r.status, text: r.text, refused: r.status >= 400, ...(next !== undefined ? { next } : {}) };
   }
 }

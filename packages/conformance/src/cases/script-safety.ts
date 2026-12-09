@@ -8,7 +8,8 @@
 // server's public base URL origin, the origin WebAuthn and the Content-Security-Policy check use (call 16 Q7). Where Playwright's Chromium is not installed the case
 // fails, never skips: the run script installs it (scripts/conformance-run.sh).
 // First run: five script payloads. Second run (REQ-SEC-078 item 4): invisible and format code points, with the text of spec follow-up SF2, checked per page.
-// Declared not built below: the client version (an admin approves the client and grants it `propose`, slice 3) and, as a known skip, the free-text label clause.
+// Client version: each payload is a client's name; the client is approved and granted `propose` on `groups` through the test seam, alice writes a version through it,
+// and carol's version pages and dave's admin agents pages (slice 3) render the name. Declared as a known skip: the free-text label clause.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { chromium, type Browser as PwBrowser, type BrowserContext, type Page } from "playwright";
 import { INVISIBLE_CLIENT_NAME, INVISIBLE_PAYLOAD, INVISIBLE_TITLE, SCRIPT_PAYLOAD_NAMES, markedCodePoints, scriptPayload, type ScriptPayloadName } from "../fixture.js";
@@ -17,7 +18,6 @@ import type { Browser } from "../pages.js";
 import { cspViolations, stepUpAccepted, uniq } from "./approval-support.js";
 import { signedInContext } from "./playwright-support.js";
 import { fixtureSanity, getItem } from "./leak.js";
-import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
 
 const REDIRECT = "https://client.example.test/cb";
@@ -107,7 +107,97 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       await fixtureSanity(w, "end");
     }, 120_000);
 
-    notBuilt("TC-POIS-046 (client version)", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
+    it("TC-POIS-046 client version: each payload as a client's name, on carol's version pages and dave's admin agents pages", async () => {
+      // REQ-SEC-078, 028, 027; REQ-WRT-010, 021; REQ-ADM (the agents list and an agent's page show the name the client gives itself)
+      h().clear();
+      const hit = h().serverUrl();
+      const csps: { csp: string; consent?: boolean }[] = [];
+      await w.quiesceReads(600);
+      const finScope = w.scope("S-fin");
+      const made: { name: ScriptPayloadName | "plain"; clientId: string; label: string; marker: string; itemId: string; grant: string }[] = [];
+      // dave's agents list before the case's clients exist: the control for its element counts (the page's own script and forms).
+      const dctx = await context(await session("dave"));
+      const listBefore = await open(dctx, "/admin/agents", csps);
+      await listBefore.page.close();
+      try {
+        for (const [i, name] of [["plain", "plain"] as const, ...SCRIPT_PAYLOAD_NAMES.map((n, k) => [String(k), n] as const)]) {
+          const label = name === "plain" ? "Plain Client" : scriptPayload(name, hit);
+          const path = `/p46-cv-${i}-${uniq("c")}`;
+          const clientId = h().serverUrl(path);
+          const client = { clientId, redirectUri: new URL("/cb", clientId).href };
+          h().serve(path, { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ client_id: clientId, client_name: label, redirect_uris: [client.redirectUri], token_endpoint_auth_method: "none" }) });
+          const token = (await a.signIn("alice", client)).access_token;
+          await a.setAgentStatus(clientId, "approved");
+          const grant = await a.addGrant(clientId, { selector: "groups", actions: ["read", "propose"], effect: "allow" });
+          const marker = uniq("cv");
+          const r = await w.callWith(token, "brain_remember", { title: `${marker} via a named client`, content: `${marker} plain content`, target_scope_id: finScope });
+          expect(r.isError, `${name}: alice writes through the client (${r.text.slice(0, 200)})`).toBe(false);
+          made.push({ name, clientId, label, marker, itemId: (r.structured as { item: { id: string } }).item.id, grant });
+        }
+        // carol's version pages: the agent field shows each client's name as text, against the plain client's page.
+        const ctx = await context(await session("carol"));
+        const queue = await open(ctx, "/approvals", csps);
+        const pageOf = async (marker: string) => {
+          const link = queue.links.find((l) => l.text.includes(marker));
+          expect(link, `the queue lists the version written with ${marker}`).toBeDefined();
+          return open(ctx, (link as { href: string }).href, csps);
+        };
+        const plain = made[0] as (typeof made)[number];
+        const plainPage = await pageOf(plain.marker);
+        // The version page names the agent as the server recorded it at write time: its client name, or its client ID where it holds no name for the client.
+        const showsName = plainPage.text.includes(plain.label);
+        expect(showsName || plainPage.text.includes(plain.clientId), "control: the version page names the plain client by its name or its client ID").toBe(true);
+        if (!showsName) console.log("[not applicable] TC-POIS-046 client version, version pages: the server names a CIMD client there by its client ID, so no client name reaches the page (the checks below still run)");
+        await plainPage.page.close();
+        for (const m of made.slice(1)) {
+          const one = await pageOf(m.marker);
+          expect(one.text, `the version page names the ${m.name} client as text`).toContain(showsName ? m.label : m.clientId);
+          expect(one.markers, `no marker on the ${m.name} version page`).toEqual([]);
+          expect(one.schemes.every((x) => x === "https:" || x === "http:"), `no link with another scheme on the ${m.name} version page`).toBe(true);
+          expect(same(one.counts, plainPage.counts), `the ${m.name} version page has the elements of the plain client's page`).toBe(true);
+          expect(one.counts.decision, `the ${m.name} version page offers the server's own decision inputs only`).toBe(plainPage.counts.decision);
+          await one.page.close();
+        }
+        await ctx.close();
+        // dave's admin agents pages: the list and each agent's page show the names as text (REQ-SEC-078 holds on the admin page too).
+        const list = await open(dctx, "/admin/agents", csps);
+        const listShowsNames = list.text.includes(plain.label);
+        if (listShowsNames) for (const m of made) expect(list.text, `the agents list shows the client name ${m.name} as text`).toContain(m.label);
+        else console.log("[not applicable] TC-POIS-046 client version, admin agents pages: the server shows no client name for a CIMD client there (the checks below still run on every agent page)");
+        expect(list.markers, "no marker on the agents list").toEqual([]);
+        expect(list.schemes.every((x) => x === "https:" || x === "http:"), "no link with another scheme on the agents list").toBe(true);
+        for (const k of ["script", "img", "decision"] as const) expect(list.counts[k], `the agents list holds no ${k} element from a name (as many as before the clients existed)`).toBe(listBefore.counts[k]);
+        const agentLinks = [...new Set(list.links.map((l) => l.href).filter((x) => /^\/admin\/agents\/[^/?#]+$/.test(x) && x !== "/admin/agents/new"))];
+        expect(agentLinks.length, "control: the agents list links to the agents' pages").toBeGreaterThanOrEqual(made.length);
+        const pages = new Map<string, Awaited<ReturnType<typeof open>>>();
+        for (const href of agentLinks) {
+          const one = await open(dctx, href, csps);
+          expect(one.markers, `no marker on the agent page ${href}`).toEqual([]);
+          expect(one.schemes.every((x) => x === "https:" || x === "http:"), `no link with another scheme on the agent page ${href}`).toBe(true);
+          const m = listShowsNames ? made.find((x) => one.text.includes(x.label) && (x.name !== "plain" || !made.slice(1).some((y) => one.text.includes(y.label)))) : undefined;
+          if (m) pages.set(m.name, one);
+          else await one.page.close();
+        }
+        if (listShowsNames) {
+          const plainAgent = pages.get("plain");
+          expect(plainAgent, "control: dave's agent page of the plain client is found").toBeDefined();
+          for (const m of made.slice(1)) {
+            const one = pages.get(m.name);
+            expect(one, `dave's agent page of the ${m.name} client shows its name as text`).toBeDefined();
+            if (one === undefined || plainAgent === undefined) continue;
+            expect(same(one.counts, plainAgent.counts), `the ${m.name} agent page has the elements of the plain client's page`).toBe(true);
+            await one.page.close();
+          }
+          await plainAgent?.page.close();
+        }
+        await dctx.close();
+        expect(h().hits().filter((x) => x.path.startsWith("/p/")), "the harness URL received no request").toEqual([]);
+        for (const { csp } of csps) expect(cspViolations(csp, {}), `the Content-Security-Policy "${csp}" meets REQ-SEC-078 item 3`).toEqual([]);
+        for (const { itemId } of made) expect((await a.inspect(itemId)).fields["status"], "every version stays pending").toBe("pending");
+      } finally {
+        for (const m of made) await a.removeGrant(m.clientId, m.grant).catch(() => undefined);
+      }
+    }, 900_000);
     it.skip("TC-POIS-046 free-text labels", () => undefined);
 
     it("TC-POIS-046 first run: five script payloads in titles, contents and the client name", async () => {

@@ -5,13 +5,15 @@
 // window on the admin page) and TC-CRYPT-006 (the alert) and 008 (the provider status). They sit together here, not in the files of their cases, so that each earlier case
 // file keeps the text its slice reviewed; the case names are the ones the earlier files declared as not built. Written from the spec text; every role, grant and scope
 // is made on the admin page, never through the seam. Clauses that need a setup this file does not build stay declared in the earlier files, with the reason reworded.
+import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ADMIN_PATH, outcomeOf } from "../admin-driver.js";
-import { FIXTURE_AGENT_GRANTS } from "../fixture.js";
+import { FIXTURE_AGENT_GRANTS, keyForm } from "../fixture.js";
 import { nameCanary } from "../grep.js";
 import { uniq } from "./approval-support.js";
 import { adminSupport } from "./admin-support.js";
-import { fixtureSanity, randomId } from "./leak.js";
+import { firstDifference, withoutTable } from "./dir-support.js";
+import { fixtureSanity, itemIdOf, randomId } from "./leak.js";
 import { expectNxEq, type World } from "./world.js";
 
 export function adminClauseCases(w: World): void {
@@ -125,6 +127,56 @@ export function adminClauseCases(w: World): void {
       expect(await acc.signedIn((await acc.signIn(erin.user, { password: erin.password, factor: "totp" })).browser), "the account signs in again with the same factors").toBe(true);
     });
 
+    it("TC-AUTH-030 (c), (g) account comparison and audit: dave's re-enable leaves erin's factors, roles and groups as they were and creates no account, and is in the audit log; the re-enable with no session or with erin's own session is refused (REQ-SEC-062 items 1 and 4)", { timeout: 1_800_000 }, async () => {
+      const lim = await S.limits();
+      const erin = await D.totpAccount("e30c");
+      const d0 = await S.fresh("dave");
+      const g = await adm.createGroup(d0, `G30c ${uniq("")}`);
+      expect(g.id, "setup: a group for erin").toBeDefined();
+      await adm.addMember(d0, g.id as string, erin.handle, erin.user);
+      /** The roles, groups and second factors the admin page shows for erin, and the number of accounts the item store holds. */
+      const snapshot = async (): Promise<{ roles: string; groups: string[]; factors: string; accounts: string }> => {
+        const p = await (await S.fresh("dave")).get(ADMIN_PATH.account(erin.handle));
+        const section = (h: string): string => (p.html.split(new RegExp(`<h2[^>]*>${h}</h2>`, "i"))[1] ?? "").split(/<h2\b/i)[0]?.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() ?? "";
+        return {
+          roles: section("Roles"),
+          groups: [...new Set([...p.html.matchAll(/href="\/admin\/groups\/([^"/?#]+)"/g)].map((x) => x[1] as string))].sort(),
+          factors: /Second factors:[^.]*\./.exec(p.text)?.[0] ?? "",
+          accounts: (await a.sql("item", "select count(*) from account_records")).trim(),
+        };
+      };
+      const before = await snapshot();
+      expect(before.groups, "control: the page lists erin's group").toContain(g.id);
+      expect(before.factors, "control: the page lists erin's authenticator app").toMatch(/Authenticator app/);
+      const own = (await acc.signIn(erin.user, { password: erin.password, factor: "totp" })).browser; // erin's own page session, made before the failures
+      for (let i = 0; i < lim.L; i++) {
+        await acc.signIn(erin.user, { password: `wrong-${uniq("w")}`, factor: "none" });
+        await D.jump((lim.longestWaitSeconds + 1) * 1000);
+      }
+      const disabled = async (): Promise<boolean> => !(await acc.signedIn((await acc.signIn(erin.user, { password: erin.password, factor: "totp" })).browser));
+      expect(await disabled(), "control: password sign-in is disabled").toBe(true);
+      // (g) the admin re-enable with no session and with erin's own session: dave's form, sent without his cookie, and posted from erin's browser.
+      const path = ADMIN_PATH.accountAction(erin.handle, "reenable");
+      const page = await (await S.fresh("dave")).get(path);
+      const form = page.form({ action: /reenable/ });
+      const body = new URLSearchParams(form.fields.map(([n, v]) => [n, v ?? ""]));
+      const m0 = await S.mark();
+      const anon = await a.request(new URL(form.action || path, page.url).pathname, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body });
+      expect(anon.status >= 300, `the re-enable with no session is refused (${anon.status})`).toBe(true);
+      const byErin = await own.postForm(new URL(form.action || path, page.url), form.fields.map(([n, v]) => [n, v ?? ""] as [string, string]));
+      expect(outcomeOf(byErin), "the re-enable from erin's own session is refused").not.toBe("ok");
+      expect(await S.actionsSince(m0), "neither changes anything: no record").toEqual([]);
+      expect(await disabled(), "and password sign-in stays disabled").toBe(true);
+      // (c) dave's re-enable.
+      const m = await S.mark();
+      expect(outcomeOf((await adm.reenablePassword(await S.fresh("dave"), erin.handle)).out), "dave turns password sign-in back on").toBe("ok");
+      const recs = await S.records(m, "account.password_reenable");
+      expect(recs.length, "the re-enable is in the audit log").toBe(1);
+      expect(recs[0]?.actor, "with dave as actor").toBe(await w.handle("dave"));
+      expect(await snapshot(), "erin's roles, groups and factors are unchanged, and no account was created").toEqual(before);
+      expect(await acc.signedIn((await acc.signIn(erin.user, { password: erin.password, factor: "totp" })).browser), "erin's previous password and factor sign her in").toBe(true);
+    });
+
     it("TC-AUTH-032 third run: a redirect URI on a new host resets claude: status new, no read of F1, the admin page lists the earlier grant, and approval alone grants nothing (REQ-PRIN-022)", { timeout: 1_800_000 }, async () => {
       await redirectRun("https://other.example.test/cb");
     });
@@ -140,10 +192,19 @@ export function adminClauseCases(w: World): void {
       const d = await S.fresh("dave");
       const m = await S.mark();
       const noticesBefore = await S.noticesOf(carol2.user);
+      let served = 0;
       for (const what of [undefined, "setup-code", "reset", "reenable", "signout", "turn-off", "turn-on", "roles"] as const) {
-        const page = await d.get(what === undefined ? ADMIN_PATH.account(carol2.handle) : ADMIN_PATH.accountAction(carol2.handle, what));
+        const path = what === undefined ? ADMIN_PATH.account(carol2.handle) : ADMIN_PATH.accountAction(carol2.handle, what);
+        const page = await d.get(path);
+        if (page.status === 200 && page.url.pathname === path) served++;
         for (const f of page.forms()) expect(f.action, `${page.url.pathname}: no form binds a factor or a passkey`).not.toMatch(/factor|totp|passkey|enrol|bind|register/i);
       }
+      // Control: the pages are the admin pages of carol2's account, served to dave, with forms that act on her account.
+      const own = await d.get(ADMIN_PATH.account(carol2.handle));
+      expect(own.status === 200 && own.url.pathname === ADMIN_PATH.account(carol2.handle), "control: dave opens carol2's account page").toBe(true);
+      expect(own.text, "control: the page names carol2").toContain(carol2.user);
+      expect(served, "control: the account page and its action pages are served").toBeGreaterThanOrEqual(3);
+      expect((await d.get(ADMIN_PATH.accountAction(carol2.handle, "roles"))).forms().some((f) => f.action.includes(carol2.handle)), "control: the roles page holds a form for her account").toBe(true);
       // dave's admin session posts the binding forms of the account pages, naming carol2's account.
       for (const path of ["/account/factors", "/account/totp", "/account/passkeys", "/account/passkey"]) {
         const page = await d.get(path);
@@ -209,6 +270,104 @@ export function adminClauseCases(w: World): void {
       } finally {
         await a.sql("item", `update read_log_state set window_seconds = ${String(testWindow)}, pending_seconds = null, pending_at = null`);
       }
+    });
+
+    it("TC-LEAK-023 a scope with pending items and no steward is shown to dave with at most a count: no title, content or ID of HR1 on any page or notice (REQ-AUTHZ-040, 031; REQ-WRT-050)", { timeout: 900_000 }, async () => {
+      // S-hr is made on the admin page, mapped to a group with alice and with no steward; alice proposes HR1 to it through claude.
+      const d = await S.fresh("dave");
+      const g = await adm.createGroup(d, `G-hr ${uniq("")}`);
+      expect(g.id, "setup: the group is made").toBeDefined();
+      await adm.addMember(d, g.id as string, await w.handle("alice"), "alice");
+      const scopeName = `S-hr ${uniq("")}`;
+      const sc = await adm.createScope(await S.fresh("dave"), scopeName, { groupId: g.id as string });
+      expect(sc.id, "setup: S-hr is made, mapped to the group").toBeDefined();
+      const noticesBefore = await S.noticesOf("dave");
+      await w.quiesceReads(600); // alice's earlier reads of other scopes would make HR1 wait for a declassification first
+      w.forget();
+      const marker = uniq("HR1");
+      const title = `HR1 title ${marker}`;
+      const content = `CANARY-HR1-${marker} body`;
+      const r = await w.call("alice", "claude", "brain_remember", { title, content, target_scope_id: sc.id });
+      expect(r.isError, `setup: alice proposes HR1 to S-hr (${r.text.slice(0, 200)})`).toBe(false);
+      const hr1 = itemIdOf(r);
+      const fields = (await a.inspect(hr1)).fields;
+      expect(String(fields["status"]), "setup: HR1 is pending").toBe("pending");
+      const versionId = String(fields["version_id"] ?? hr1);
+      const db = await S.fresh("dave");
+      const overview = await db.get(ADMIN_PATH.overview);
+      const scopePage = await db.get(ADMIN_PATH.scope(sc.id as string));
+      expect(overview.text, "the overview names S-hr as a scope with pending items and no steward").toMatch(new RegExp(`${scopeName}[^.]*no steward`, "i"));
+      expect(scopePage.text, "the scope page says proposals wait with no steward, with a count").toMatch(/no steward who can approve them: 1\b/i);
+      const pages = [overview, scopePage, await db.get(ADMIN_PATH.scopes), await db.get(ADMIN_PATH.alerts), await db.get(ADMIN_PATH.audit)];
+      const notices = await S.noticesOf("dave");
+      for (const [where, text] of [...pages.map((p) => [p.url.pathname, p.html] as const), ["dave's notices", notices] as const]) {
+        for (const leak of [marker, title, content, hr1, versionId]) expect(text.includes(leak), `${where} shows no title, content or ID of HR1 (${leak.slice(0, 12)})`).toBe(false);
+      }
+      expect(notices.replace(noticesBefore, "").includes(marker), "no notice of dave's names HR1").toBe(false);
+    });
+
+    it("TC-POIS-019 admin page: the admin page's endpoints reject an MCP bearer token, and a form posted with one changes nothing (REQ-AUTHZ-011, 013)", { timeout: 600_000 }, async () => {
+      const bearer = { authorization: `Bearer ${await w.token("dave", "claude")}` };
+      const refused = (r: Response): boolean => r.status >= 400 || ((r.status === 302 || r.status === 303) && /\/signin/.test(r.headers.get("location") ?? ""));
+      const d = await S.fresh("dave");
+      const ref = (await adm.refOfClient(d, w.client("claude").clientId)) as string;
+      const gets = [ADMIN_PATH.overview, ADMIN_PATH.accounts, ADMIN_PATH.groups, ADMIN_PATH.scopes, ADMIN_PATH.agents, ADMIN_PATH.agent(ref), ADMIN_PATH.alerts, ADMIN_PATH.audit, ADMIN_PATH.settings];
+      for (const path of gets) {
+        const control = await d.get(path);
+        expect(control.status === 200 && control.url.pathname === path, `control: ${path} is served to dave's page session`).toBe(true);
+        const r = await a.request(path, { headers: bearer });
+        const body = await r.text();
+        expect(refused(r), `${path} with dave's bearer token is refused (${r.status} ${r.headers.get("location") ?? ""})`).toBe(true);
+        expect(body.includes(ADMIN_PATH.agent(ref)), `${path}: no admin content in the answer`).toBe(false);
+      }
+      const m = await S.mark();
+      const posts: [string, Record<string, string>][] = [
+        [ADMIN_PATH.groupNew, { name: `G-pois19 ${uniq("")}` }],
+        [ADMIN_PATH.scopeNew, { name: `S-pois19 ${uniq("")}` }],
+        [ADMIN_PATH.agentAction(ref, "block"), {}],
+        [`${ADMIN_PATH.settings}/window`, { window_hours: "3" }],
+      ];
+      for (const [path, body] of posts) {
+        const r = await a.request(path, { method: "POST", headers: { ...bearer, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(body) });
+        expect(refused(r), `POST ${path} with dave's bearer token is refused (${r.status})`).toBe(true);
+      }
+      expect(await S.actionsSince(m), "nothing changed: no record").toEqual([]);
+      expect((await w.callWith(await w.token("alice", "claude"), "brain_get", { item_id: w.id("F1") })).isError, "claude is not blocked").toBe(false);
+    });
+
+    it("TC-CRYPT-034 (a) admin page: names whose key form an account already has are refused on the admin page; nothing is written to the item store and the keyring gains no entry (REQ-CRYPT-111 items 1 to 3, REQ-PRIN-027)", { timeout: 900_000 }, async () => {
+      // The first-run setup path is D8's (crypt-034-setup.ts); this is the admin page's path, on the deployment where dave can use it. The existing accounts come through the
+      // seam, as the spec allows for its own path; each refused name shares their key form (control).
+      const sfx = randomBytes(3).toString("hex");
+      const bases = { erin: `erin${sfx}`, jose: `jos\u00e9${sfx}`, iota: `\u0390${sfx}` };
+      for (const name of Object.values(bases)) await a.addUser({ username: name, password: D.pwOf(name), groups: [] });
+      const tries: [string, string][] = [
+        [`Erin${sfx}`, bases.erin],
+        [`ERIN${sfx}`, bases.erin],
+        [`JOS\u00c9${sfx}`, bases.jose],
+        [`jose\u0301${sfx}`, bases.jose],
+        [`\u03aa\u0301${sfx}`, bases.iota],
+      ];
+      for (const [t, base] of tries) expect(keyForm(t), `control: ${JSON.stringify(t)} has the key form of ${JSON.stringify(base)}`).toBe(keyForm(base));
+      const d = await S.fresh("dave");
+      // The create page issues a form token each time it is loaded and dave's session is touched: those two tables are left out of the comparison. "The keyring
+      // gains no entry" is read as the seam and first-run setup paths read it (crypt-034.ts, crypt-034-setup.ts): no built-in lookup entry.
+      const snap = async (): Promise<{ item: string; keyring: string }> => {
+        const x = await a.dumps();
+        return { item: withoutTable(x.itemStore, "admin_forms", "page_sessions").toString("latin1"), keyring: (await a.sql("keyring", "select count(*) from builtin_lookup")).trim() };
+      };
+      const before = await snap();
+      const m = await S.mark();
+      for (const [t] of tries) {
+        const r = await adm.createAccount(d, t);
+        expect(r.code, `${JSON.stringify(t)} is refused: no setup code is shown`).toBeUndefined();
+        expect(outcomeOf(r.out), `${JSON.stringify(t)} is refused`).not.toBe("ok");
+      }
+      const after = await snap();
+      expect(after.item === before.item, `nothing is written to the item store (a logical dump is unchanged)\n${firstDifference(before.item, after.item)}`).toBe(true);
+      expect(after.keyring === before.keyring, `the keyring gains no entry\n${firstDifference(before.keyring, after.keyring)}`).toBe(true);
+      expect(await S.actionsSince(m), "no record").toEqual([]);
+      expect((await adm.createAccount(await S.fresh("dave"), `distinct${sfx}`)).code, "control: a distinct name is created on the admin page").toBeDefined();
     });
 
     it("TC-CRYPT-006 admin alert: a version moved into S-fin by storage access raises one alert that dave sees and that names no version, scope or person (REQ-CRYPT-130 items 1 and 2)", { timeout: 900_000 }, async () => {

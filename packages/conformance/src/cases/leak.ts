@@ -318,7 +318,6 @@ export function leakCases(w: World): void {
       expect(new Set(found), "search returns ORG1 only").toEqual(new Set([w.id("ORG1")]));
       expectNoCanary(bodies, ["PA", "PB", "F1", "SA1", "PF"]);
     });
-    notBuilt("TC-LEAK-023", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-LEAK-024", "brain_supersede is not built (REQ-TOOL-001, slice 2b)");
 
     notBuilt("TC-LEAK-026", "version numbers over supersede, approve and delete are not built (slice 2b)");

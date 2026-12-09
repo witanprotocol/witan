@@ -84,6 +84,37 @@ export function adminSupport(w: World) {
     return (await s.browser.get("/notices")).text;
   };
 
-  return { a, acc, adm, D, mark, since, limits, holds, records, actionsSince, refOf, fresh, notFresh, canOpenAdmin, saveRoles, makeAdmin, unmakeAdmin, noticesOf };
+  /** The rows of the groups list and the scopes list as their visible text, keyed `groups:<id>` or `scopes:<id>` by the first link of the row (REQ-ADM-020, 030). */
+  const listRows = async (b: Browser): Promise<Map<string, string>> => {
+    const out = new Map<string, string>();
+    for (const kind of ["groups", "scopes"] as const) {
+      const html = (await b.get(kind === "groups" ? ADMIN_PATH.groups : ADMIN_PATH.scopes)).html;
+      for (const m of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+        const row = m[1] as string;
+        const id = new RegExp(`href="/admin/${kind}/([^"/?#]+)"`).exec(row)?.[1];
+        if (id !== undefined && id !== "new") out.set(`${kind}:${id}`, row.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+      }
+    }
+    return out;
+  };
+  /**
+   * After group or scope names were made to fail to open (REQ-PRIN-007, REQ-CRYPT-124): every row listed before is still listed, never left out, with its members and
+   * mappings as before; each `failing` row shows the unknown name and none of `names`, the names that could have been shown in its place.
+   */
+  const expectUnknownRows = (label: string, before: Map<string, string>, after: Map<string, string>, failing: string[], names: string[]): void => {
+    const unknown = /Unknown group \(name cannot be read\)|Unknown scope|Unknown/g;
+    const strip = (t: string): string => names.reduce((x, n) => x.split(n).join("#"), t.replace(unknown, "#"));
+    for (const key of failing) {
+      const row = after.get(key) ?? "";
+      // The name cell comes first in its row.
+      expect(row, `${label}: ${key} is shown as unknown (${row.slice(0, 120)})`).toMatch(/^Unknown/);
+      for (const n of names) expect(row.startsWith(n), `${label}: ${key} does not show the name ${n} in its place`).toBe(false);
+    }
+    for (const [key, row] of before) expect(strip(after.get(key) ?? "(not listed)"), `${label}: ${key} is still listed, with its members and mappings unchanged`).toBe(strip(row));
+  };
+  /** The alerts page as dave sees it now (REQ-ADM-051). */
+  const pageAlerts = async (): Promise<string> => (await adm.alertRows(await fresh("dave"))).join("\n");
+
+  return { a, acc, adm, D, mark, since, limits, holds, records, actionsSince, refOf, fresh, notFresh, canOpenAdmin, saveRoles, makeAdmin, unmakeAdmin, noticesOf, listRows, expectUnknownRows, pageAlerts };
 }
 export type AdminSupport = ReturnType<typeof adminSupport>;
