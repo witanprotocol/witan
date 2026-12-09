@@ -5,7 +5,8 @@ import type { FastifyInstance } from "fastify";
 import { SESSION_COOKIE, type Sessions } from "../auth/sessions.js";
 import type { Notice, Notices, NoticeKind } from "../accounts/notices.js";
 import type { Config } from "../config.js";
-import { html } from "./html.js";
+import { html, type Html } from "./html.js";
+import { adminNoticeLink, adminNoticeText, hasAdminWording, holderNoticeText } from "./admin/notice-names.js";
 import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
 import { humanRoute } from "./pages.js";
 import { csrfOk, issueCsrf, safeReturnTo } from "./signin.js";
@@ -89,8 +90,29 @@ export function describe(n: Notice): string {
   return `${WHAT_OWN[n.kind]}, by ${BY[n.actorRole]}, on ${when}. ${advice}`;
 }
 
-export function registerNotices(app: FastifyInstance, deps: { cfg: Config; sessions: Sessions; notices: Notices }): void {
+/** The admin view of a notice (REQ-PRIN-026 exception 2, REQ-ADM-050): the account by name with a link, for a recipient who is an admin at render. */
+export interface AdminNoticeView {
+  isAdmin(handle: string): Promise<boolean>;
+  /** The account's name, or null when its record does not open. */
+  nameOf(handle: string): Promise<string | null>;
+}
+
+/** The holder's sentence for a slice 3 kind done by an administrator (wireframe 16), with the advice of `describe`. */
+function holderText(n: Notice): string | null {
+  if (!n.aboutSelf || n.actorRole !== "admin") return null;
+  const text = holderNoticeText(n.kind, n.createdAt);
+  return text === "" ? null : `${text} If you did not expect this, tell an administrator now.`;
+}
+
+export function registerNotices(app: FastifyInstance, deps: { cfg: Config; sessions: Sessions; notices: Notices; admin?: AdminNoticeView }): void {
   const { cfg, sessions, notices } = deps;
+  const line = async (n: Notice, admin: boolean): Promise<Html | string> => {
+    if (admin && n.subjectHandle !== undefined && hasAdminWording(n.kind) && deps.admin) {
+      const subject = { handle: n.subjectHandle, name: await deps.admin.nameOf(n.subjectHandle) };
+      return html`${adminNoticeText(n.kind, subject, n.createdAt)} ${adminNoticeLink(subject)}`;
+    }
+    return holderText(n) ?? describe(n);
+  };
 
   humanRoute(app, { method: "GET", path: "/notices", session: "page" }, async (req, reply) => {
     const returnTo = safeReturnTo((req.query as Record<string, unknown>)["return_to"], cfg.publicBaseUrl);
@@ -100,8 +122,11 @@ export function registerNotices(app: FastifyInstance, deps: { cfg: Config; sessi
     const unread = await notices.unreadFor(session.handle);
     if (unread.length === 0) return reply.code(303).header("location", returnTo).send();
     const csrf = issueCsrf(reply);
+    // Read live at render: an admin demoted since the notice was written reads "another account" with no link.
+    const admin = deps.admin ? await deps.admin.isAdmin(session.handle) : false;
+    const lines = await Promise.all(unread.map((n) => line(n, admin)));
     const items = unread.map(
-      (n) => html`<li>${describe(n)}
+      (n, i) => html`<li>${lines[i]}
 <form method="post" action="/notices/${n.id}/dismiss"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="return_to" value="${returnTo}"><button type="submit" class="secondary" aria-label="${`Dismiss notice: ${SHORT[n.kind]}`}">Dismiss</button></form></li>`,
     );
     return sendHtml(reply, 200, page("Notices", html`<h1>Notices</h1>

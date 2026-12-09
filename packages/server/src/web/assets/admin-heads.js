@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 // Reads chosen chain head files into the log check textarea (REQ-ADM-061). The server renders the textarea alone; this script shows the file picker and relabels the
 // textarea. It adds the files' content to the textarea and never submits the form. Anything missing leaves the page as the server made it.
+/* global document */
 (function () {
   var pick = document.getElementById("heads-pick");
   var file = document.getElementById("heads-file");

@@ -2,7 +2,12 @@
 // Copyright 2026 The Witan Authors
 // The admin services the page calls (plan Task 0's contract), put together from the slice 3 services as they are built. A method not built yet still
 // rejects with `NotBuiltYet` (#122), so the page answers it as an error and never as a success.
-import { notBuiltServices, type AdminServices } from "./api.js";
+import { notBuiltServices, type AdminServices, type AlertId, type KeptInput } from "./api.js";
+import type { Sessions } from "../auth/sessions.js";
+import { resolveAdminAccess } from "./actor.js";
+import { markAlertSeen } from "./alerts.js";
+import type { DraftStore } from "./drafts.js";
+import { alertsFor, banners, changeStatus, overview, type ShellServiceDeps } from "./overview.js";
 import { cancelAccountSetupCode, createAccount, reissueSetupCode } from "./accounts-create.js";
 import {
   accountByHandle,
@@ -23,10 +28,22 @@ import { auditPage, chainHead, checkLog, type AuditServiceDeps } from "./audit.j
 import { addMembers, createGroup, deleteGroup, groupDetail, listGroups, removeMember, renameGroup } from "./groups.js";
 import { addSteward, createScope, describeScope, listScopes, mapGroup, removeSteward, renameScope, scopeDetail, unmapGroup } from "./scopes.js";
 
-export type AdminServiceDeps = AuditServiceDeps;
+export interface AdminServiceDeps extends ShellServiceDeps {
+  /** The page session getters the route wrapper's class decision reads (REQ-SEC-082 items 2 and 3). */
+  sessions: AuditServiceDeps["sessions"] & Pick<Sessions, "getPageOrBindingSession" | "getRecoverySession">;
+  drafts?: AuditServiceDeps["drafts"] & Pick<DraftStore, "get">;
+}
 
 export function buildAdminServices(d: AdminServiceDeps): AdminServices {
   const s = notBuiltServices();
+  s.access = (cookie) => resolveAdminAccess({ sessions: d.sessions, pool: d.pool }, cookie);
+  s.banners = () => banners(d);
+  s.changeStatus = (actor) => changeStatus(d, actor);
+  s.overview = (actor) => overview(d, actor);
+  s.alerts.list = (actor) => alertsFor(d, actor);
+  s.alerts.markSeen = async (actor, id: AlertId) =>
+    (await markAlertSeen(d.pool, actor.handle, id, d.clock.now())) ? { kind: "done", line: "alert_seen" } : { kind: "stale", why: "changed" };
+  s.draft = async (actor, key): Promise<KeptInput | null> => d.drafts?.get(actor.pageSessionId, key)?.input ?? null;
   s.accounts.create = (actor, token, input) => createAccount(d, actor, token, input);
   s.accounts.issueSetupCode = (actor, token, handle) => reissueSetupCode(d, actor, token, handle);
   s.accounts.cancelSetupCode = (actor, token, handle) => cancelAccountSetupCode(d, actor, token, handle);

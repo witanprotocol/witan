@@ -41,7 +41,7 @@ export function cleanDescription(raw: string): string | null {
 const accountRef = (l: AccountListing | undefined, handle: string): AccountRef =>
   !l || l.unreadable ? { handle: handle as PersonHandle, unreadable: true } : { handle: handle as PersonHandle, name: l.name };
 
-async function summaries(d: ScopeServiceDeps, ids: readonly string[]): Promise<ScopeSummary[]> {
+export async function scopeSummaries(d: ScopeServiceDeps, ids: readonly string[]): Promise<ScopeSummary[]> {
   const refs = await scopeRefs(d.keys, d.pool, ids);
   const groups = await groupRefs(d.keys, d.pool);
   const { rows: maps } = await d.pool.query<{ scope_id: string; group_id: string }>("select scope_id, group_id from scope_groups where scope_id = any($1::text[])", [[...ids]]);
@@ -80,7 +80,7 @@ const byName = (a: ScopeSummary, b: ScopeSummary): number =>
 
 export async function listScopes(d: ScopeServiceDeps, actor: AdminActor): Promise<ScopeList> {
   const { rows } = await d.pool.query<{ id: string }>("select id from scopes where kind in ('org', 'group') and org_id = $1", [d.keys.currentOrgId]);
-  return { scopes: (await summaries(d, rows.map((r) => r.id))).sort(byName), forms: { "scope.create": await issueForm(d.pool, actor.pageSessionId, "scope.create", NEW_SCOPE_REF, {}) } };
+  return { scopes: (await scopeSummaries(d, rows.map((r) => r.id))).sort(byName), forms: { "scope.create": await issueForm(d.pool, actor.pageSessionId, "scope.create", NEW_SCOPE_REF, {}) } };
 }
 
 async function scopeRow(db: AdminTx["client"] | ScopeServiceDeps["pool"], id: string, lock = false): Promise<{ kind: string; generation: number; description: Buffer | null } | null> {
@@ -95,7 +95,7 @@ async function scopeRow(db: AdminTx["client"] | ScopeServiceDeps["pool"], id: st
 export async function scopeDetail(d: ScopeServiceDeps, actor: AdminActor, id: ScopeId): Promise<ScopeDetail | null> {
   const row = await scopeRow(d.pool, id);
   if (!row) return null;
-  const [summary] = await summaries(d, [id]);
+  const [summary] = await scopeSummaries(d, [id]);
   if (!summary) return null;
   const description = openScopeDescription(d.keys, id, row.description) ?? null;
   const detail: ScopeDetail = { ...summary, description, forms: {}, unmapForms: {}, stewardRemoveForms: {} };

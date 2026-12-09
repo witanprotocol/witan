@@ -23,7 +23,7 @@ const grouped = (ref: string): string => (ref.replace(/\s+/g, "").match(/.{1,4}/
 export function familyOf(kind: string): string {
   const k = kind.replace(/-/g, "_");
   if (k === "item" || k.startsWith("item_")) return "item";
-  if (k === "keyring" || k === "directory_plaintext" || k === "org_key_lost") return "keyring";
+  if (k === "keyring" || k === "org_key_lost") return "keyring";
   return k;
 }
 

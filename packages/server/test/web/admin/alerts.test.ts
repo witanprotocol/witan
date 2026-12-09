@@ -50,6 +50,7 @@ describe("alerts page (wireframe 17)", () => {
       alert("N2", { kind: "status_scope", count: 1 }),
       alert("P1", { kind: "passkey_counter", subject: person }),
       alert("P2", { kind: "passkey_counter", count: 1 }),
+      alert("D1", { kind: "directory_plaintext", count: 1 }),
     ]);
     const r = await a.get("/admin/alerts", "admin");
     const t = textOf(r.body);
@@ -57,6 +58,9 @@ describe("alerts page (wireframe 17)", () => {
     expect(t).toContain("Witan found a note in a state that only a change outside Witan can cause. Nobody can see it.");
     expect(t).toContain("A passkey of the account CARO L9QX A2BH D4TR W6YJ reported an older use count than before. It may have been copied.");
     expect(t).toContain("A passkey reported an older use count than before. It may have been copied.");
+    // Task 5: plaintext directory columns after an upgrade have their own text, not the keyring's.
+    expect(t).toContain("After the last upgrade, some account data was still found stored without encryption.");
+    expect(t).not.toContain("could not open the key that protects this organisation");
     const cards = r.body.split('<div class="block">');
     const note = cards.find((c) => c.includes("A stored note"))!;
     expect(note).not.toMatch(/reference|<a href/);
@@ -107,6 +111,7 @@ describe("named notices for an administrator (wireframe 16)", () => {
   it("the holder's own notices of slice 3 and the kinds with wording", () => {
     expect(holderNoticeText("signed_out_everywhere", at)).toBe("You were signed out everywhere by an administrator on 6 December 2026 at 09:10 UTC.");
     expect(holderNoticeText("account_enabled", at)).toBe("Your account was turned back on by an administrator on 6 December 2026 at 09:10 UTC.");
+    expect(holderNoticeText("account_disabled", at)).toBe("Your account was turned off by an administrator on 6 December 2026 at 09:10 UTC.");
     expect(holderNoticeText("unknown_kind", at)).toBe("");
     expect(hasAdminWording("recovery_used")).toBe(true);
     expect(hasAdminWording("nope")).toBe(false);

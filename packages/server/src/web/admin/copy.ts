@@ -692,6 +692,11 @@ export const ALERT_KIND: Record<string, { short: string; text: (subject: string,
     short: "passkey reported an older use count",
     text: (s, inner) => (s === "" ? "A passkey reported an older use count than before. It may have been copied." : `A passkey of the account ${inner} reported an older use count than before. It may have been copied.`),
   },
+  directory_plaintext: {
+    short: "account data still stored without encryption",
+    text: () =>
+      "After the last upgrade, some account data was still found stored without encryption. Tell the person who runs the server: the upgrade has to finish, and backups made before it still hold that data.",
+  },
   keyring: {
     short: "organisation key could not be opened",
     text: () => "Witan could not open the key that protects this organisation's data. Tell the person who runs the server now.",
@@ -730,6 +735,7 @@ export const NOTICE_ADVICE: Record<string, string> = {
 export const NOTICE_HOLDER: Record<string, string> = {
   signed_out_everywhere: "You were signed out everywhere by an administrator",
   account_enabled: "Your account was turned back on by an administrator",
+  account_disabled: "Your account was turned off by an administrator",
   admin_granted: "You were made an administrator",
   admin_removed: "You are no longer an administrator",
 };

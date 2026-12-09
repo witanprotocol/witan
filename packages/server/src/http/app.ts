@@ -7,7 +7,7 @@ import cookie from "@fastify/cookie";
 import formbody from "@fastify/formbody";
 import type { Sessions } from "../auth/sessions.js";
 import { KeyServiceUnavailable, type KeyService } from "../crypto/key-service.js";
-import type { Directory } from "../directory/types.js";
+import type { Directory, PersonHandle } from "../directory/types.js";
 import { systemClock, type Clock } from "../clock.js";
 import { mountMcp } from "../mcp/endpoint.js";
 import { registerAuthorize } from "../oauth/authorize.js";
@@ -37,6 +37,7 @@ import { registerApprovals } from "../web/approval.js";
 import { registerDeclassifications } from "../web/declassify.js";
 import { isPrivilegedAccount } from "../accounts/hold.js";
 import { isOrgAdmin } from "../directory/admin.js";
+import { listAccounts } from "../directory/list.js";
 import { registerEnrol } from "../web/enrol.js";
 import { registerRecover } from "../web/recover.js";
 import { hashPassword } from "../directory/builtin.js";
@@ -170,13 +171,29 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         : undefined;
       const notices = new Notices(pool, clock);
       registerAssets(scope);
-      registerNotices(scope, { cfg, sessions, notices });
+      const accountsForNotices = deps.accounts;
+      registerNotices(scope, {
+        cfg,
+        sessions,
+        notices,
+        ...(accountsForNotices
+          ? {
+              admin: {
+                isAdmin: (h: string) => isOrgAdmin(pool, h),
+                nameOf: async (h: string) => {
+                  const l = (await listAccounts({ pool, accounts: accountsForNotices }, h as PersonHandle))[0];
+                  return !l || l.unreadable ? null : l.name;
+                },
+              },
+            }
+          : {}),
+      });
       // One gate for every Argon2 hash of a password request (REQ-SEC-081 item 3, last sentence; BP-42): sign-in, the change page, the removal that sets a
       // password and the setup page (REQ-SEC-080 item 1).
       const hashGate = deps.hashGate ?? defaultHashGate();
       const adminServices =
         deps.keys && deps.ring && deps.accounts && deps.audit && guard
-          ? buildAdminServices({ pool, audit: deps.audit, accounts: deps.accounts, ring: deps.ring, keys: deps.keys, clock, records: deps.accounts, totpDisabled: (h) => guard.totpDisabled(h), drafts, sessions, cfg, directory, ...(deps.adminStep ? { step: deps.adminStep } : {}), ...(deps.signer ? { signer: deps.signer } : {}) })
+          ? buildAdminServices({ pool, audit: deps.audit, accounts: deps.accounts, ring: deps.ring, keys: deps.keys, clock, records: deps.accounts, totpDisabled: (h) => guard.totpDisabled(h), drafts, sessions, cfg, directory, ...(deps.notice ? { testBuild: true } : {}), ...(deps.adminStep ? { step: deps.adminStep } : {}), ...(deps.signer ? { signer: deps.signer } : {}) })
           : notBuiltServices();
       const setup =
         deps.keys && deps.accounts && deps.audit && throttle

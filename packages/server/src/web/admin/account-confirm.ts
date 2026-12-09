@@ -8,7 +8,7 @@ import type { AccountActionKind, AccountDetail, AdminResult, FactorResetReason, 
 import { FACTOR_RESET_REASONS } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
-import { actions, choice, confirmBody, errorSummary, field, focusBox } from "./components.js";
+import { actions, choice, confirmBody, errorSummary, focusBox } from "./components.js";
 import { ACCOUNTS, COMMON, REFUSAL, fieldError } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";

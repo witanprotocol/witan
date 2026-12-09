@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 import { setTestPassword, hashOf } from "../helpers/accounts.js";
+import { notify } from "../../src/accounts/notices.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const SHORT = "short-pw";
@@ -59,7 +60,9 @@ describe("the binding session (REQ-SEC-063)", () => {
         continue;
       }
       expect([302, 303, 400, 403, 404], `${p.method} ${p.path} answered ${res.statusCode}`).toContain(res.statusCode);
-      if (res.statusCode === 302 || res.statusCode === 303) expect(String(res.headers["location"]), p.path).toMatch(/^\/signin/);
+      // An admin path sends a binding session to its own page (REQ-SEC-082 item 2); every other page to sign-in.
+      const own = p.path === "/admin" || p.path.startsWith("/admin/") ? /^\/account\/factors\?notice=admin$/ : /^\/signin/;
+      if (res.statusCode === 302 || res.statusCode === 303) expect(String(res.headers["location"]), p.path).toMatch(own);
       expect(res.body, p.path).not.toMatch(/code=[A-Za-z0-9_-]{10,}/);
     }
     expect(walked.length).toBe(routes.length);
@@ -213,5 +216,35 @@ describe("the binding session (REQ-SEC-063)", () => {
     const b = w.browser();
     b.jar.set("__Host-witan_session", s.cookie);
     expect((await b.req("GET", "/")).body).not.toContain('href="/admin"');
+  });
+
+  it("through the real services: an admin reaches the overview and the alerts, and reads a notice about another account by name with a link; demoted, 'another account' (REQ-PRIN-026 exception 2)", async () => {
+    const a = await w.mkUser(uniq("adm"), { admin: true });
+    const name = uniq("mina");
+    const m = await w.mkUser(name);
+    const c = await pool().connect();
+    try {
+      await c.query("begin");
+      await notify(c, { recipients: [a], subject: m, kind: "factor_disabled", actorRole: "holder", at: new Date() });
+      await c.query("commit");
+    } finally {
+      c.release();
+    }
+    const s = await w.sessions.createPageSession(a, {});
+    const b = w.browser();
+    b.jar.set("__Host-witan_session", s.cookie);
+    const overview = await b.req("GET", "/admin");
+    expect(overview.statusCode).toBe(200);
+    expect(overview.body).toContain("No email channel is set up.");
+    // No second factor yet: the change status says so (Uma 3.3).
+    expect(overview.body).toContain("You need a second factor before you can make most changes.");
+    expect((await b.req("GET", "/admin/alerts")).statusCode).toBe(200);
+    const named = await b.req("GET", "/notices");
+    expect(named.body).toContain(`An authenticator app of ${name}&#39;s account was turned off after too many wrong codes on `);
+    expect(named.body).toContain(`<a href="/admin/accounts/${m}">Open ${name}&#39;s account</a>`);
+    await pool().query("update users u set is_admin = false from persons p where p.id = u.person_id and p.person_handle = $1", [a]);
+    const plain = await b.req("GET", "/notices");
+    expect(plain.body).toContain("An authenticator app of another account was turned off after too many wrong codes");
+    expect(plain.body).not.toContain(name);
   });
 });

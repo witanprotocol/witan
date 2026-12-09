@@ -41,6 +41,8 @@ export interface Notice {
   createdAt: Date;
   /** The signing key a key notice is about (the revoked key, or the one rotated out). */
   keyId?: string;
+  /** The account a notice about another account is about: read only for a recipient who is an admin at render (REQ-PRIN-026 exception 2). */
+  subjectHandle?: string;
 }
 
 /** The handles of every admin of the org at this moment: the recipients of a notice that goes to "every admin". */
@@ -106,6 +108,7 @@ export class Notices {
         aboutSelf: r.subject_handle === handle,
         createdAt: r.created_at,
         ...(r.key_id !== null ? { keyId: r.key_id } : {}),
+        ...(r.subject_handle !== handle ? { subjectHandle: r.subject_handle } : {}),
       }));
     });
   }

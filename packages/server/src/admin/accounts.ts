@@ -123,6 +123,11 @@ async function summaries(d: AccountServiceDeps, listings: readonly AccountListin
   });
 }
 
+/** Every account's summary, for the overview (REQ-ADM-007). */
+export async function accountSummaries(d: AccountServiceDeps): Promise<AccountSummary[]> {
+  return summaries(d, await listAccounts({ pool: d.pool, accounts: d.accounts }));
+}
+
 /** Admins first, then by name in memory (REQ-PRIN-028); an unreadable account after the readable ones of its group, by handle. */
 function byListOrder(a: AccountListing, b: AccountListing): number {
   if (a.admin !== b.admin) return a.admin ? -1 : 1;
