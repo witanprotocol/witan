@@ -14,7 +14,8 @@ button { margin-top: 1.25rem; padding: .6rem 1.2rem; font: inherit; border: 1px 
 /* The one action that undoes or refuses something (Reject, Cancel, Remove, Dismiss) is never the filled primary one. */
 button.secondary, button.danger { background: transparent; color: var(--fg); border-color: var(--field); }
 button.danger { color: var(--err); border-color: var(--err); }
-button + button, form + form { margin-left: .75rem; }
+/* Forms are blocks and stack: only buttons that share a line need a gap, so a second form is never indented (BP-38). */
+button + button { margin-left: .75rem; }
 :focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 .error { color: var(--err); }
 .notice, .warning, .marker-note, .success { padding: .5rem .75rem; border: 1px solid var(--line); border-left-width: 4px; border-radius: 6px; }

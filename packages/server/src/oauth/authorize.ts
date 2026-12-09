@@ -145,7 +145,7 @@ ${warning}<p><strong>${text(client.name)}</strong> ${client.host ? html`(client 
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="consent" value="${nonce}">
 ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${hidden("code_challenge", r.v.challenge)}${hidden("code_challenge_method", "S256")}${hidden("state", r.v.state)}${hidden("resource", r.v.resource)}${hidden("response_type", "code")}<button type="submit" name="decision" value="approve">Approve</button>
-<button type="submit" name="decision" value="deny">Cancel</button>
+<button type="submit" class="secondary" name="decision" value="deny">Cancel</button>
 </form>`;
     return sendHtml(reply, 200, page("Allow access", body), { formAction });
   });
