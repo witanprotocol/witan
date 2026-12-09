@@ -236,12 +236,18 @@ function filterForm(p: Parsed): Html {
 
 // ---- The check -----------------------------------------------------------------------------------------------------------------------------------
 
+/** Each kept head's result (REQ-AUD-041 item 2: the page gives the command line's VerifyResult, so every head it was given is answered, found or not). */
+function keptList(r: VerifyResult): Html {
+  const heads = r.result === "error" ? [] : (r.expected_heads ?? []);
+  return heads.length === 0 ? html`` : html`<ul>${heads.map((h) => html`<li>${AUDIT.keptHead(h.seq, h.found)}</li>`)}</ul>`;
+}
+
 function resultBox(r: VerifyResult): Html {
   if (r.result === "error") return html`<div class="warning focus-target" id="check-result" role="status" tabindex="-1" autofocus>${AUDIT.keyDown}</div>`;
-  if (r.result === "broken") return html`<div class="warning focus-target" id="check-result" role="alert" tabindex="-1" autofocus><strong>${AUDIT.warningLead}</strong> ${AUDIT.broken(r.first_failure.seq, AUDIT.reasons[r.first_failure.reason])}</div>`;
+  if (r.result === "broken") return html`<div class="warning focus-target" id="check-result" role="alert" tabindex="-1" autofocus><p><strong>${AUDIT.warningLead}</strong> ${AUDIT.broken(r.first_failure.seq, AUDIT.reasons[r.first_failure.reason])}</p><p>${AUDIT.checked(r.records_checked)}</p>${keptList(r)}</div>`;
   const kept = r.expected_heads?.length ?? 0;
   const line = kept > 0 ? AUDIT.intactKept(r.records_checked, kept) : AUDIT.intact(r.records_checked, r.head.seq, whenText(new Date(r.head.time)));
-  return html`<div class="notice focus-target" id="check-result" role="status" tabindex="-1" autofocus><p>${line}</p><p><a class="button secondary" href="${P.audit}/head">${AUDIT.downloadHead}</a></p><p class="muted">${AUDIT.keepFile}</p></div>`;
+  return html`<div class="notice focus-target" id="check-result" role="status" tabindex="-1" autofocus><p>${line}</p>${keptList(r)}<p><a class="button secondary" href="${P.audit}/head">${AUDIT.downloadHead}</a></p><p class="muted">${AUDIT.keepFile}</p></div>`;
 }
 
 function checkForm(ctx: AdminCtx, extra: PageExtra, posted: string): Html {

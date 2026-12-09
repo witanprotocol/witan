@@ -785,6 +785,8 @@ export const AUDIT = {
   keepFile: "Keep this file somewhere outside this server. A later check can then show whether records were removed.",
   broken: (seq: number, reason: string): string => `The audit log failed its check. The first problem is at record ${seq}: ${reason}. This means records were changed or removed outside Witan. Tell the person who runs the server.`,
   keyDown: "The audit log cannot be checked now, because Witan cannot reach its key service. Try again in a few minutes.",
+  checked: (n: number): string => `${n.toLocaleString("en-US")} records checked.`,
+  keptHead: (seq: number, found: boolean): string => `Chain head at record ${seq.toLocaleString("en-US")}: ${found ? "in the log" : "not in the log"}.`,
   warningLead: "Warning:",
   reasons: {
     missing_start: "the first record is missing",

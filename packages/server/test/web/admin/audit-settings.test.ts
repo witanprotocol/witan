@@ -129,7 +129,11 @@ describe("log check and kept heads (wireframe 20, Uma Q15)", () => {
     expect(t).toContain("Keep this file somewhere outside this server.");
     await a.close();
     const kept = await check(done({ ...intact, expected_heads: [{ seq: 1, epoch: 1, mac: "b".repeat(64), time: head.time, found: true }, { seq: 2, epoch: 1, mac: "c".repeat(64), time: head.time, found: true }] }));
-    expect(textOf((await kept.post("/admin/audit/check", { heads: "x" }, "admin")).body)).toContain("The audit log is intact. 1,204 records checked. The 2 chain heads you chose are in the log.");
+    const keptText = textOf((await kept.post("/admin/audit/check", { heads: "x" }, "admin")).body);
+    expect(keptText).toContain("The audit log is intact. 1,204 records checked. The 2 chain heads you chose are in the log.");
+    // Each kept head's result, as the command line's VerifyResult gives it (REQ-AUD-041 item 2, TC-CRYPT-013 "field for field").
+    expect(keptText).toContain("Chain head at record 1: in the log.");
+    expect(keptText).toContain("Chain head at record 2: in the log.");
   });
 
   it("broken: every reason in words, as a warning with the record number; the key service down is neither intact nor broken", async () => {
@@ -138,9 +142,17 @@ describe("log check and kept heads (wireframe 20, Uma Q15)", () => {
       const a = await check(done({ result: "broken", records_checked: 5, first_failure: { seq: 731, reason: reason as keyof typeof reasons } }));
       const r = await a.post("/admin/audit/check", { heads: "" }, "admin");
       expect(textOf(r.body)).toContain(`Warning: The audit log failed its check. The first problem is at record 731: ${words}. This means records were changed or removed outside Witan. Tell the person who runs the server.`);
+      // The count of records checked is a field of the VerifyResult the page repeats (REQ-AUD-041 item 2, TC-CRYPT-013 "field for field").
+      expect(textOf(r.body)).toContain("5 records checked.");
       expect(textOf(r.body)).not.toContain("is intact");
       await a.close();
     }
+    // A kept head below the floor: broken, and the head is said to be not in the log (TC-CRYPT-013 (k)).
+    const keptBroken = await check(done({ result: "broken", records_checked: 1203, first_failure: { seq: 1204, reason: "below_floor" }, expected_heads: [{ seq: 1204, epoch: 1, mac: "b".repeat(64), time: head.time, found: false }] }));
+    const kb = textOf((await keptBroken.post("/admin/audit/check", { heads: "x" }, "admin")).body);
+    expect(kb).toContain("1,203 records checked.");
+    expect(kb).toContain("Chain head at record 1,204: not in the log.");
+    await keptBroken.close();
     const down = await check(done({ result: "error", records_checked: 0, error: "key_service_unavailable" }));
     const t = textOf((await down.post("/admin/audit/check", { heads: "" }, "admin")).body);
     expect(t).toContain("The audit log cannot be checked now, because Witan cannot reach its key service. Try again in a few minutes.");
