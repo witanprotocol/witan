@@ -136,6 +136,11 @@ describe("passkey sign-in: the owner of the challenge (slice 2d Task 5)", () => 
     // Once they expire, the source starts again.
     w.clock.advance(5 * 60 + 1);
     expect((await begin(busy)).ok).toBe(true);
+    // A source at its failure limit gets no new owner, checked under the source lock itself (Kai N2), not only by the route before it.
+    const blocked = uniq("src");
+    await w.k.db.pool.query("insert into source_guard (source, window_started, failures) values ($1, $2, $3)", [blocked, w.clock.now(), NO_WAIT.sourceFailureLimit]);
+    expect(await begin(blocked)).toEqual({ ok: false, refused: "wait" });
+    expect(await rowsOf(blocked)).toBe(0);
   });
 
   it("the owner row holds no handle: its columns and the app role's privileges are pinned, and the sweep takes expired owners with their challenges (REQ-CRYPT-013)", async () => {

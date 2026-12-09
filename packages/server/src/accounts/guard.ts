@@ -244,14 +244,21 @@ export class Guard {
   }
 
   /**
-   * Slice 2d: the passkey sign-in owner of an options request (REQ-SEC-074 item 2), under the source's row lock so that one source holds at most
-   * `PASSKEY_SIGNINS_PER_SOURCE` live owners however many requests run at once (Kai I5). Reads and writes no account's row.
+   * Slice 2d: the passkey sign-in owner of an options request (REQ-SEC-074 item 2). A live owner behind the cookie is reused first, its row locked before
+   * any source row, the order the verify takes them in (`LOCK_ORDER`; Kai I2, Remy I-R1): reuse changes no count, so it needs no source lock. Only a new
+   * owner takes the source's row for update, held across the limit check, the count and the insert, so that one source holds at most
+   * `PASSKEY_SIGNINS_PER_SOURCE` live owners however many requests run at once (Kai I5, N2), and a source at its failure limit gets no new owner
+   * (REQ-SEC-074 item 8). Reads and writes no account's row.
    */
   async beginPasskeySignin(signins: PasskeySignins, token: string | null, source: string, returnTo: string): Promise<PasskeyBegin> {
+    const now = this.d.clock.now();
     return this.tx(async (c) => {
-      await c.query("insert into source_guard (source, window_started) values ($1, $2) on conflict do nothing", [source, this.d.clock.now()]);
-      await c.query("select 1 from source_guard where source = $1 for update", [source]);
-      return signins.begin(c, token, source, returnTo);
+      const reused = token ? await signins.reuse(c, token, source, returnTo) : null;
+      if (reused) return reused;
+      await c.query("insert into source_guard (source, window_started) values ($1, $2) on conflict do nothing", [source, now]);
+      const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1 for update", [source])).rows[0];
+      if (src && src.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 > now.getTime() && src.failures >= this.d.throttle.sourceFailureLimit) return { ok: false, refused: "wait" };
+      return signins.create(c, source, returnTo);
     });
   }
 

@@ -32,20 +32,25 @@ export class PasskeySignins {
   ) {}
 
   /**
-   * The owner for an options request, on the caller's transaction, which holds the source's `source_guard` row for update (so the count below cannot race):
-   * the live owner behind `token` is reused and takes the posted `returnTo` (Uma I2); an expired or used one is replaced, never refused; a source that
-   * already holds the cap of live owners is refused with `wait`, and no row is created.
+   * The live owner behind `token`, reused for an options request on the caller's transaction: its row is locked here, before any source row (the order of
+   * `LOCK_ORDER`, as the verify takes them; Kai I2), and takes the posted `returnTo` (Uma I2). Null when there is none to reuse: an expired or used owner is
+   * replaced through `create`, never refused.
    */
-  async begin(tx: Tx, token: string | null, source: string, returnTo: string): Promise<PasskeyBegin> {
+  async reuse(tx: Tx, token: string, source: string, returnTo: string): Promise<PasskeyBegin | null> {
+    const live = await tx.query<{ id: string }>(
+      "update passkey_signins set return_to = $3 where token_hash = $1 and used_at is null and expires_at > $2 and source = $4 returning id",
+      [hash(token), this.clock.now(), returnTo, source],
+    );
+    const row = live.rows[0];
+    return row ? { ok: true, id: row.id, token } : null;
+  }
+
+  /**
+   * A new owner, on the caller's transaction, which holds the source's `source_guard` row for update across the count and the insert (so the count cannot
+   * race; Kai I5): a source that already holds the cap of live owners is refused with `wait`, and no row is created.
+   */
+  async create(tx: Tx, source: string, returnTo: string): Promise<PasskeyBegin> {
     const now = this.clock.now();
-    if (token) {
-      const live = await tx.query<{ id: string }>(
-        "update passkey_signins set return_to = $3 where token_hash = $1 and used_at is null and expires_at > $2 and source = $4 returning id",
-        [hash(token), now, returnTo, source],
-      );
-      const row = live.rows[0];
-      if (row) return { ok: true, id: row.id, token };
-    }
     const held = await tx.query<{ n: number }>("select count(*)::int as n from passkey_signins where source = $1 and used_at is null and expires_at > $2", [source, now]);
     if ((held.rows[0]?.n ?? 0) >= PASSKEY_SIGNINS_PER_SOURCE) return { ok: false, refused: "wait" };
     const fresh = randomBytes(32).toString("base64url");

@@ -202,6 +202,15 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
       expect(locks.indexOf("webauthn_challenges")).toBeLessThan(locks.indexOf("passkey_state"));
       expect(outOfOrder(locks)).toEqual([]);
     }
+    // The options path (Kai I2, Remy I-R1, Rex 1): a fresh owner and one reused through its cookie. The reuse locks the owner row before the source row,
+    // as the verify does, so an options request and a verify of one owner cannot wait for each other.
+    t.trace.transactions.length = 0;
+    const tabs = w.browser("10.74.0.4");
+    await tabs.req("GET", "/signin");
+    for (let i = 0; i < 2; i++) expect((await tabs.json("/webauthn/options", { purpose: "passkey" })).statusCode).toBe(200);
+    const options = t.trace.transactions.map((s) => firstLocks(s)).filter((locks) => locks.includes("passkey_signins") || locks.includes("source_guard"));
+    expect(options.some((locks) => locks[0] === "passkey_signins"), "the reuse was traced").toBe(true);
+    for (const locks of options) expect(outOfOrder(locks)).toEqual([]);
     await w.boot({ throttle: NO_WAIT });
   });
   it("Task 12: every enrolment action (start, confirm that replaces, passkey bind, removal, new recovery codes) locks persons, the record, the guard row, the sessions, the passkey state, then the notices", async () => {
