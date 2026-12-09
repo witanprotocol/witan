@@ -138,15 +138,16 @@ function detailBody(ctx: AdminCtx, d: AccountDetail): Html {
   const adminTarget = a.admin && !d.own ? html`<p class="muted">${ACCOUNTS.adminTarget(name)}</p>` : "";
   const waiting = a.awaitingSetup;
 
-  const account = waiting
+  // The off state comes first: an account turned off while waiting for setup is shown as off, with Turn back on (Quinn Q3).
+  const account = a.status === "disabled"
+    ? html`<p>${ACCOUNTS.offText(name)}</p>${actions(offered(d, "account.enable") ? btn(P.account(a.handle, "/turn-on"), ACCOUNTS.turnOn) : "")}`
+    : waiting
     ? html`<p>${d.setup?.code === "live" ? ACCOUNTS.setupLive(name, whenText(new Date(d.setup.expires))) : ACCOUNTS.setupNone(name)}</p>${actions(
         offered(d, "account.setup_code") ? btn(P.account(a.handle, "/setup-code"), ACCOUNTS.newCode) : "",
         offered(d, "account.setup_code_cancel") ? postForm({ action: P.account(a.handle, "/setup-code/cancel"), csrf: ctx.csrf, token: d.forms["account.setup_code_cancel"] as string, inline: true, children: html`<button type="submit" class="secondary">${ACCOUNTS.cancelCode}</button>` }) : "",
         offered(d, "account.disable") ? btn(P.account(a.handle, "/turn-off"), ACCOUNTS.turnOff, true) : "",
       )}`
-    : a.status === "disabled"
-      ? html`<p>${ACCOUNTS.offText(name)}</p>${actions(offered(d, "account.enable") ? btn(P.account(a.handle, "/turn-on"), ACCOUNTS.turnOn) : "")}`
-      : html`<p>${ACCOUNTS.activeText}</p>${offered(d, "account.disable") ? html`${adminTarget}${actions(btn(P.account(a.handle, "/turn-off"), ACCOUNTS.turnOff, true))}` : d.own ? html`<p class="muted">${ACCOUNTS.ownOff}</p>` : d.lastAdmin ? html`<p class="muted">${ACCOUNTS.lastAdminOff(name)}</p>` : ""}`;
+    : html`<p>${ACCOUNTS.activeText}</p>${offered(d, "account.disable") ? html`${adminTarget}${actions(btn(P.account(a.handle, "/turn-off"), ACCOUNTS.turnOff, true))}` : d.own ? html`<p class="muted">${ACCOUNTS.ownOff}</p>` : d.lastAdmin ? html`<p class="muted">${ACCOUNTS.lastAdminOff(name)}</p>` : ""}`;
 
   const roles = waiting
     ? html`<p>${ACCOUNTS.rolesValue(false)}. ${ACCOUNTS.rolesAfterSetup(name)}</p>`

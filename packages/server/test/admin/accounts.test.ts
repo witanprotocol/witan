@@ -244,6 +244,9 @@ describe("the accounts section", () => {
       expect(await saveRoles(d, actor, roles, h, { admin: true, stewardOf: [] })).toEqual({ kind: "refused", reason: "role_before_setup" });
       const reset = await issueForm(w.k.db.app, actor.pageSessionId, "account.reset", h, {});
       expect(await resetAccount(d, actor, reset, h, { reason: "other", tick: true })).toEqual({ kind: "stale", why: "changed" });
+      // Turned off while waiting: only turning it back on is offered, no setup code (Quinn Q3).
+      expect(await disableAccount(d, actor, detail?.forms["account.disable"] as FormToken, h)).toMatchObject({ kind: "done" });
+      expect(Object.keys((await accountDetail(d, actor, h))?.forms ?? {})).toEqual(["account.enable"]);
     });
 
     it("a reset needs a reason from the list and the tick, is `stale` after the holder bound a new factor, and otherwise removes every factor", async () => {

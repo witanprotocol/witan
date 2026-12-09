@@ -344,6 +344,16 @@ describe("one account (wireframe 03)", () => {
     expect(r.body).toContain("/reenable");
   });
 
+  it("an account turned off while waiting for setup says it is off and offers to turn it back on, not a setup code (Quinn Q3)", async () => {
+    const off = summary(H.carol, "paul", { awaitingSetup: true, status: "disabled", factors: { totp: 0, passkey: 0 } });
+    const r = await page(view({ setup: { code: "live", expires: "2026-12-09T09:30:00.000Z" }, forms: { "account.enable": tok("on") } }, off));
+    const t = textOf(r.body);
+    expect(t).toContain("Turned off. paul cannot sign in.");
+    expect(r.body).toContain(`href="/admin/accounts/${H.carol}/turn-on"`);
+    expect(t).not.toContain("Waiting for paul to set up the account");
+    expect(r.body).not.toContain("/setup-code");
+  });
+
   it("waiting for setup, three code states: a live code with its end, an ended code, no code; no roles, reset or sign-out action", async () => {
     const waiting = summary(H.carol, "paul", { awaitingSetup: true, factors: { totp: 0, passkey: 0 } });
     const live = await page(view({ setup: { code: "live", expires: "2026-12-09T09:30:00.000Z" } }, waiting));

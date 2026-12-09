@@ -236,12 +236,14 @@ export async function accountDetail(d: AccountServiceDeps, actor: AdminActor, ha
       if (u.isAdmin || u.stewards.length > 0) await issue("account.roles", roles);
       await issue("account.sessions_revoke", {});
       if (enabled && !own) await issue("account.disable", users);
+    } else if (awaiting && !enabled) {
+      // Turned off while waiting for setup: a code could not be used, so only turning the account back on is offered (Quinn Q3).
+      await issue("account.enable", users);
     } else if (awaiting) {
       const record = { users: u.generation, record: l.record.generation };
       await issue("account.setup_code", record);
       if (live) await issue("account.setup_code_cancel", record);
-      if (enabled && !own) await issue("account.disable", users);
-      if (!enabled) await issue("account.enable", users);
+      if (!own) await issue("account.disable", users);
     } else {
       if (enabled && !own && !lastAdmin) await issue("account.disable", users);
       if (!enabled) await issue("account.enable", users);
