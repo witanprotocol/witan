@@ -638,3 +638,99 @@ export const AGENTS = {
   back: (name: string): string => `Back to ${name}`,
   agentFallback: "This agent",
 } as const;
+
+// ---- Alerts and named notices (Task 19; Uma F10, wireframes 16 and 17) ---------------------------------------------------------------------------
+
+export const ALERTS = {
+  h1: "Integrity alerts",
+  intro: "Witan raises an alert when it finds data it could not open or check. Alerts never contain the content of notes, and alerts about notes never say which note, because you may not be allowed to read it.",
+  empty: "No integrity alerts in the last 90 days.",
+  unseenH: "Not seen by you",
+  seenH: "Seen by you",
+  noneUnseen: "You have seen every alert.",
+  footer: "Marking an alert as seen moves it here for you only. Other administrators still see it as not seen. Alerts stay listed for 90 days after they last happened.",
+  stillCase: "Still the case.",
+  noLonger: "No longer the case.",
+  once: "Happened once, on",
+  times: (n: number): string => `Happened ${n} times.`,
+  first: "First on",
+  last: "last on",
+  markSeen: "Mark as seen",
+  markLabel: (short: string): string => `Mark as seen: ${short}`,
+  openAccount: "Open the account",
+  openGroup: "Open the group",
+  openAudit: "Open the audit log",
+  openSettings: "Open the settings",
+  unknown: "Witan raised an integrity alert that this page has no description for. Tell the person who runs the server.",
+  unknownShort: "alert",
+} as const;
+
+/** One alert kind: its text (a function of the subject text) and the short name a screen reader hears on its button. */
+export const ALERT_KIND: Record<string, { short: string; text: (subject: string, inner: string) => string }> = {
+  person_record: {
+    short: "account record could not be opened",
+    text: (s) => `An account record could not be opened${s}. The account cannot sign in. Tell the person who runs the server; restoring from a backup is the way back.`,
+  },
+  item: {
+    short: "stored note could not be opened",
+    text: () => "A stored note could not be opened. It is hidden from everyone until this is fixed. The person who runs the server can find which note with the command line.",
+  },
+  status_scope: {
+    short: "note in a state that is not allowed",
+    text: () => "Witan found a note in a state that only a change outside Witan can cause. Nobody can see it. Tell the person who runs the server.",
+  },
+  audit_chain: {
+    short: "audit log failed its check",
+    text: (s) => `The audit log failed its check${s}. Records may have been changed or removed outside Witan.`,
+  },
+  group_name: {
+    short: "group name could not be opened",
+    text: (s) => `A group name could not be opened${s}. Its members and access are not affected. You can give it a name again.`,
+  },
+  passkey_counter: {
+    short: "passkey reported an older use count",
+    text: (s, inner) => (s === "" ? "A passkey reported an older use count than before. It may have been copied." : `A passkey of the account ${inner} reported an older use count than before. It may have been copied.`),
+  },
+  keyring: {
+    short: "organisation key could not be opened",
+    text: () => "Witan could not open the key that protects this organisation's data. Tell the person who runs the server now.",
+  },
+};
+
+// Notices read by an administrator (REQ-PRIN-026 exception 2; Uma I8: no pronoun for an account). `name` is the account's name, or null when its record does not open.
+const who = (name: string | null): string => (name === null ? "an account whose record cannot be opened" : name);
+const poss = (name: string | null): string => (name === null ? "an account whose record cannot be opened" : `${name}'s account`);
+
+export const NOTICE_ADMIN: Record<string, (name: string | null) => string> = {
+  password_reenabled: (n) => `Password sign-in was turned back on for ${who(n)}`,
+  factor_bound: (n) => `A second factor was added to ${poss(n)}`,
+  factor_removed: (n) => `A second factor was removed from ${poss(n)}`,
+  factor_disabled: (n) => `An authenticator app of ${poss(n)} was turned off after too many wrong codes`,
+  factors_reset: (n) => `All second factors of ${poss(n)} were reset`,
+  recovery_used: (n) => `A recovery code was used to sign in to ${poss(n)}`,
+  recovery_codes_reissued: (n) => `A new set of recovery codes was issued for ${poss(n)}`,
+  first_factor_privileged: (n) => `A second factor was added to ${poss(n)}, which holds extra access`,
+  password_changed: (n) => `The password of ${poss(n)} was changed`,
+  setup_completed: (n) => `${who(n)} set up the account`,
+  setup_code_stopped: (n) => `The setup code of ${poss(n)} was stopped after too many wrong tries`,
+  admin_granted: (n) => `${who(n)} was made an administrator`,
+  admin_removed: (n) => `${who(n)} is no longer an administrator`,
+  account_enabled: (n) => `${poss(n)} was turned back on`,
+  account_disabled: (n) => `${poss(n)} was turned off`,
+};
+
+/** What an administrator does about it, for the kinds where there is something to do (wireframe 16). */
+export const NOTICE_ADVICE: Record<string, string> = {
+  recovery_used: "If the person did not expect this, reset the second factors of the account.",
+  factor_disabled: "Someone may know the password.",
+};
+
+/** Notices about the reader's own account (slice 3 kinds; the existing nine stay with `web/notices.ts`). */
+export const NOTICE_HOLDER: Record<string, string> = {
+  signed_out_everywhere: "You were signed out everywhere by an administrator",
+  account_enabled: "Your account was turned back on by an administrator",
+  admin_granted: "You were made an administrator",
+  admin_removed: "You are no longer an administrator",
+};
+export const NOTICE_OPEN_ACCOUNT = "Open the account";
+export const NOTICE_OPEN_NAMED = (name: string): string => `Open ${name}'s account`;
