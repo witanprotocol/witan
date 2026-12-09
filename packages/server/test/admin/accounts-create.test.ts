@@ -99,6 +99,8 @@ describe("account creation with a setup code", () => {
     });
     expect(await createAccount(d, actor, await form(actor, "account.create", CREATE_FORM_REF), { name: "", groups: [] })).toMatchObject({ kind: "invalid", fields: { name: "name_empty" } });
     expect(await createAccount(d, actor, await form(actor, "account.create", CREATE_FORM_REF), { name: "two words", groups: [] })).toMatchObject({ kind: "invalid", fields: { name: "name_bad_char" } });
+    // A name over 256 characters is too long, not a name with a bad character (Quinn Q6).
+    expect(await createAccount(d, actor, await form(actor, "account.create", CREATE_FORM_REF), { name: "x".repeat(257), groups: [] })).toMatchObject({ kind: "invalid", fields: { name: "name_too_long" } });
     expect(await persons()).toBe(before);
   });
 

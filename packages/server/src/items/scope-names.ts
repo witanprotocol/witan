@@ -7,7 +7,7 @@ export class ReservedScopeName extends Error {
   }
 }
 
-const MAX_NAME_CHARS = 200;
+export const MAX_NAME_CHARS = 200;
 
 /**
  * NFKC, then a full case folding. Upper-casing first and lower-casing after applies the full mappings (`ß` to `ss`, final sigma to sigma)

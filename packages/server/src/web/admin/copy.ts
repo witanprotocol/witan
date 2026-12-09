@@ -176,6 +176,16 @@ export function fieldError(key: FieldErrorKey, kind: NameKind | "other" = "other
       return kind === "account"
         ? "Account names cannot contain spaces or control characters. Use letters, digits and ASCII punctuation."
         : "Names cannot contain control or invisible characters.";
+    case "name_too_long":
+      return kind === "account"
+        ? "Account names can be at most 256 characters."
+        : kind === "group"
+          ? "Group names can be at most 200 characters."
+          : kind === "scope"
+            ? "Scope names can be at most 200 characters."
+            : kind === "org"
+              ? "The organisation name can be at most 200 characters."
+              : "Names can be at most 200 characters.";
     case "name_taken":
       return "This name is already taken. Names that differ only in capital letters count as the same name.";
     case "group_name_taken":

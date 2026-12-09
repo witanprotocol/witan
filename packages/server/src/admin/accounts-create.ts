@@ -45,7 +45,7 @@ const draftOf = (d: AccountAdminDeps, actor: AdminActor, kind: FormKind, ref: st
 export async function createAccount(d: AccountAdminDeps, actor: AdminActor, token: FormToken, input: { name: string; groups: GroupId[] }): Promise<AdminResult<SetupCodeIssued>> {
   const kept = { name: input.name };
   const checked = checkCreatable(input.name);
-  if (!checked.ok) return { kind: "invalid", fields: { name: (checked.reason === "empty" ? "name_empty" : "name_bad_char") satisfies FieldErrorKey }, input: kept };
+  if (!checked.ok) return { kind: "invalid", fields: { name: (checked.reason === "empty" ? "name_empty" : checked.reason === "too_long" ? "name_too_long" : "name_bad_char") satisfies FieldErrorKey }, input: kept };
   const groups = [...new Set(input.groups)];
   if (groups.some((g) => !UUID.test(g))) return { kind: "stale", why: "changed" };
   if (!d.keys.serving()) return { kind: "unavailable" };

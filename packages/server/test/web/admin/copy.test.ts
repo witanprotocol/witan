@@ -28,6 +28,11 @@ describe("admin copy", () => {
     for (const k of REFUSAL_KEYS) expect(copy.REFUSAL[k]({}).text, k).toMatch(/\S/);
     for (const k of WARNING_KEYS) expect(copy.WARNING[k]("Notes Assistant").h1, k).toMatch(/\S/);
     for (const k of FIELD_ERROR_KEYS) expect(copy.fieldError(k, "group", "Alex"), k).toMatch(/\S/);
+    // A name that is too long says the limit (Quinn Q6).
+    expect(copy.fieldError("name_too_long", "account")).toBe("Account names can be at most 256 characters.");
+    expect(copy.fieldError("name_too_long", "group")).toBe("Group names can be at most 200 characters.");
+    expect(copy.fieldError("name_too_long", "scope")).toBe("Scope names can be at most 200 characters.");
+    expect(copy.fieldError("name_too_long", "org")).toBe("The organisation name can be at most 200 characters.");
   });
 
   it("never calls an account her, his, she or he (Uma I8)", () => {

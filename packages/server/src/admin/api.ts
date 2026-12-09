@@ -91,6 +91,7 @@ export type RefusalKey = (typeof REFUSAL_KEYS)[number];
 export const FIELD_ERROR_KEYS = [
   "name_empty",
   "name_bad_char",
+  "name_too_long",
   "name_taken",
   "group_name_taken",
   "scope_name_taken",

@@ -22,7 +22,14 @@ describe("group and scope names", () => {
 
   it("a scope is never called Private, in any case or look-alike letters", () => {
     for (const n of ["Private", "PRIVATE", "рrivate"]) expect(checkScopeName(n)).toEqual({ ok: false, key: "name_reserved" });
-    expect(checkScopeName("x".repeat(201))).toEqual({ ok: false, key: "name_bad_char" });
+  });
+
+  it("a group or scope name is at most 200 characters, and a longer one is called too long (Quinn Q6)", () => {
+    expect(checkScopeName("x".repeat(200))).toEqual({ ok: true, name: "x".repeat(200) });
+    expect(checkScopeName("x".repeat(201))).toEqual({ ok: false, key: "name_too_long" });
+    expect(checkGroupName("x".repeat(200))).toEqual({ ok: true, name: "x".repeat(200) });
+    expect(checkGroupName("x".repeat(201))).toEqual({ ok: false, key: "name_too_long" });
+    expect(checkGroupName("x".repeat(20_000))).toEqual({ ok: false, key: "name_too_long" });
   });
 
   it("two names are the same name when their key forms are equal", () => {

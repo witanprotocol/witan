@@ -8,7 +8,7 @@ import type { PoolClient } from "pg";
 import { BIDI, keyForm, trimWhiteSpace } from "../accounts/name.js";
 import { raiseAlert, type AlertDeps } from "../alerts/raise.js";
 import type { KeyService } from "../crypto/key-service.js";
-import { assertScopeNameAllowed, ReservedScopeName } from "../items/scope-names.js";
+import { assertScopeNameAllowed, MAX_NAME_CHARS, ReservedScopeName } from "../items/scope-names.js";
 import { openGroupNames, openScopeNames } from "../items/sealing.js";
 import type { FieldErrorKey } from "./api.js";
 
@@ -22,9 +22,14 @@ export function cleanName(raw: string): string {
 
 export type NameCheck = { ok: true; name: string } | { ok: false; key: FieldErrorKey };
 
+/**
+ * A group name is 1 to 200 characters, as a scope name is (REQ-ITEM-014): a scope can be created with a new group of its own name. The spec sets no group
+ * name length of its own (Quinn Q6).
+ */
 export function checkGroupName(raw: string): NameCheck {
   const name = cleanName(raw);
-  return name === "" ? { ok: false, key: "name_empty" } : { ok: true, name };
+  if (name === "") return { ok: false, key: "name_empty" };
+  return [...name].length > MAX_NAME_CHARS ? { ok: false, key: "name_too_long" } : { ok: true, name };
 }
 
 /** A scope name also follows the one scope name rule of REQ-ITEM-014 (1 to 200 characters, never `Private` or a look-alike of it). */
@@ -34,7 +39,8 @@ export function checkScopeName(raw: string): NameCheck {
   try {
     assertScopeNameAllowed(name);
   } catch (e) {
-    return { ok: false, key: e instanceof ReservedScopeName ? "name_reserved" : "name_bad_char" };
+    // The rule refuses only `Private` and its look-alikes, and a name of more than 200 characters (the empty name is refused above).
+    return { ok: false, key: e instanceof ReservedScopeName ? "name_reserved" : "name_too_long" };
   }
   return { ok: true, name };
 }

@@ -51,7 +51,7 @@ describe("admin services contract", () => {
       "check_running", "self_disable", "not_readable",
     ]);
     expect([...FIELD_ERROR_KEYS]).toEqual([
-      "name_empty", "name_bad_char", "name_taken", "group_name_taken", "scope_name_taken", "name_reserved", "window_range", "reason_missing",
+      "name_empty", "name_bad_char", "name_too_long", "name_taken", "group_name_taken", "scope_name_taken", "name_reserved", "window_range", "reason_missing",
       "reset_tick_missing", "heads_invalid", "heads_too_many",
     ]);
     expect([...WARNING_KEYS]).toEqual(["a3_a4_widening", "no_admin_factor"]);
