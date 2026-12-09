@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The audit log section (plan Task 14; REQ-ADM-060, 061, REQ-AUD-041 item 2, 043, 044, 045, 051). The view's own rules (hidden references, paging by
+// entry, filters) are tested on the data layer in test/audit/view.test.ts; this file covers the read model, the check and the head download.
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { settleAllAlerts } from "../../src/alerts/raise.js";
+import type { AdminActor } from "../../src/admin/api.js";
+import { auditPage, chainHead, checkLog, type AuditServiceDeps } from "../../src/admin/audit.js";
+import { pageActor } from "../../src/audit/actor.js";
+import { withAuditedTx } from "../../src/audit/tx.js";
+import type { AuditEntry } from "../../src/audit/vocabulary.js";
+import { runAuditCli } from "../../src/cli/audit.js";
+import { BuiltinDirectory } from "../../src/directory/builtin.js";
+import type { PersonHandle } from "../../src/directory/types.js";
+import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+
+const uniq = (p: string): string => `${p}${randomUUID().slice(0, 8)}`;
+
+describe("the audit log section", () => {
+  let w: FactorWorld;
+  let d: AuditServiceDeps;
+  let a: AdminActor;
+  let aName: string;
+  let dir: string;
+
+  beforeAll(async () => {
+    w = await startFactorWorld();
+    await w.boot({ throttle: NO_WAIT });
+    d = {
+      pool: w.k.db.app,
+      audit: w.audit.audit,
+      accounts: w.store,
+      ring: w.ring,
+      keys: w.k.keys,
+      clock: w.clock,
+      records: w.store,
+      totpDisabled: (h) => w.guard.totpDisabled(h),
+      sessions: w.sessions,
+      cfg: w.k.db.cfg,
+      directory: new BuiltinDirectory(w.k.db.app, { keys: w.k.keys, ring: w.ring, accounts: w.store }),
+    };
+    aName = uniq("adm");
+    a = await admin(aName);
+    dir = mkdtempSync(join(tmpdir(), "witan-audit-page-"));
+  });
+  afterAll(async () => {
+    rmSync(dir, { recursive: true, force: true });
+    await w?.stop();
+  });
+
+  const pool = () => w.k.db.pool;
+  async function admin(name = uniq("adm")): Promise<AdminActor> {
+    const handle = await w.mkUser(name, { admin: true });
+    const s = await w.sessions.createPageSession(handle, { factorKind: "totp", secondFactorAt: w.clock.now() });
+    return { handle, pageSessionId: s.id } as AdminActor;
+  }
+  const append = async (entries: readonly AuditEntry[]) => withAuditedTx(w.audit.audit, w.k.db.app, async (_c, tx) => void (await tx.append(entries)));
+  const sessionsRevoke = (by: PersonHandle, of: PersonHandle): AuditEntry => ({
+    actionId: w.audit.audit.newActionId(),
+    action: "account.sessions_revoke",
+    actor: pageActor({ handle: by, kind: "full" }),
+    refs: [{ type: "person", id: of, role: "subject" }],
+  });
+
+  it("shows entries newest first with the names opened at render; a cursor of another page session is invalid_cursor; a non-admin gets nothing", async () => {
+    const bName = uniq("mem");
+    const b = await w.mkUser(bName);
+    await append(Array.from({ length: 51 }, () => sessionsRevoke(a.handle, b)));
+    w.k.clock.advanceMinutes(1); // the audit log takes its time from the key service clock
+    await w.k.keys.tick();
+    const newest = sessionsRevoke(a.handle, b);
+    await append([newest]);
+    const p1 = await auditPage(d, a, { filters: {} });
+    if (p1.kind !== "page") throw new Error("expected a page");
+    expect(p1.entries).toHaveLength(50);
+    expect(p1.entries[0]).toMatchObject({
+      actionId: newest.actionId,
+      actions: [{ action: "account.sessions_revoke", actorKind: "person", actor: { handle: a.handle, name: aName }, attrs: {} }],
+      refs: [{ type: "person", role: "subject", account: { handle: b, name: bName } }],
+      hasHidden: false,
+    });
+    expect(JSON.stringify(p1)).not.toMatch(/"seq"|recordCount/);
+    expect(p1.newer).toBeUndefined();
+    const p2 = await auditPage(d, a, { filters: {}, cursor: p1.older! });
+    expect(p2.kind === "page" && p2.entries.length > 0 && p2.newer !== undefined).toBe(true);
+    const otherSession = await w.sessions.createPageSession(a.handle, { factorKind: "totp", secondFactorAt: w.clock.now() });
+    expect(await auditPage(d, { ...a, pageSessionId: otherSession.id } as AdminActor, { filters: {}, cursor: p1.older! })).toEqual({ kind: "invalid_cursor" });
+    expect(await auditPage(d, a, { filters: { group: "factors" }, cursor: p1.older! })).toEqual({ kind: "invalid_cursor" });
+    const member = { handle: b, pageSessionId: otherSession.id } as AdminActor;
+    expect(await auditPage(d, member, { filters: {} })).toEqual({ kind: "page", entries: [] });
+    expect(await checkLog(d, member, { heads: "" })).toEqual({ kind: "not_admin" });
+    expect(await chainHead(d, member)).toBeNull();
+  });
+
+  it("the check returns the CLI's result field for field, with a kept head from the download; another running check gives check_running", async () => {
+    const head = (await chainHead(d, a))!;
+    expect(head).toMatchObject({ org_id: w.k.keys.currentOrgId });
+    const text = `${JSON.stringify(head, null, 2)}\n`;
+    const r = await checkLog(d, a, { heads: text });
+    if (r.kind !== "done") throw new Error(`expected done, got ${r.kind}`);
+    expect(r.value).toMatchObject({ result: "intact", head, expected_heads: [{ seq: head.seq, found: true }] });
+    const file = join(dir, "head.json");
+    writeFileSync(file, text);
+    const out: string[] = [];
+    expect(await runAuditCli(["verify", "--json", "--expect-head", file], { cfg: w.k.db.cfg, clock: w.clock, out: (m) => out.push(m), err: () => undefined })).toBe(0);
+    expect(r.value).toEqual(JSON.parse(out.join("")));
+    // Two heads pasted one after the other are both checked.
+    const two = await checkLog(d, a, { heads: `${text}${JSON.stringify(head)}` });
+    expect(two.kind === "done" && two.value?.result === "intact" && two.value.expected_heads?.length).toBe(2);
+
+    const lock = await pool().connect();
+    try {
+      await lock.query("select pg_advisory_lock(hashtext($1))", [`witan.audit_check:${w.k.keys.currentOrgId}`]);
+      expect(await checkLog(d, a, { heads: "" })).toEqual({ kind: "refused", reason: "check_running" });
+      expect(await chainHead(d, a)).toBeNull();
+    } finally {
+      await lock.query("select pg_advisory_unlock_all()");
+      lock.release();
+    }
+    expect((await checkLog(d, a, { heads: "" })).kind).toBe("done");
+  });
+
+  it("a value that is not a ChainHead gives heads_invalid and eleven heads give heads_too_many, with the text kept", async () => {
+    const head = (await chainHead(d, a))!;
+    for (const heads of ["not json", "{}", `${JSON.stringify(head)} and more`, JSON.stringify({ ...head, extra: 1 }), JSON.stringify({ ...head, mac: "00" }), `[${JSON.stringify(head)}]`, "{".repeat(3), " ".repeat(40_000)]) {
+      expect(await checkLog(d, a, { heads }), heads.slice(0, 40)).toEqual({ kind: "invalid", fields: { heads: "heads_invalid" }, input: { heads } });
+    }
+    const eleven = Array.from({ length: 11 }, () => JSON.stringify(head)).join("\n");
+    expect(await checkLog(d, a, { heads: eleven })).toEqual({ kind: "invalid", fields: { heads: "heads_too_many" }, input: { heads: eleven } });
+    const ten = Array.from({ length: 10 }, () => JSON.stringify(head)).join("\n");
+    expect((await checkLog(d, a, { heads: ten })).kind).toBe("done");
+  });
+
+  it("a broken chain found by the page check raises one audit_chain alert naming the first broken seq, and gives no head to download", async () => {
+    await pool().query("delete from integrity_alerts where kind = 'audit_chain'");
+    const seq = Number((await pool().query<{ s: string }>("select max(seq) as s from audit_records")).rows[0]?.s);
+    const { rows } = await pool().query<{ actor: string }>("select actor from audit_records where seq = $1", [seq]);
+    await pool().query("update audit_records set actor = 'tampered' where seq = $1", [seq]);
+    try {
+      const r = await checkLog(d, a, { heads: "" });
+      expect(r).toMatchObject({ kind: "done", value: { result: "broken", first_failure: { seq, reason: "mac_mismatch" } } });
+      await settleAllAlerts();
+      const alerts = (await pool().query<{ subject: string; subject_type: string }>("select subject, subject_type from integrity_alerts where kind = 'audit_chain'")).rows;
+      expect(alerts).toEqual([{ subject: String(seq), subject_type: "audit_seq" }]);
+      expect(await chainHead(d, a)).toBeNull();
+    } finally {
+      await pool().query("update audit_records set actor = $2 where seq = $1", [seq, rows[0]?.actor]);
+      await pool().query("delete from integrity_alerts where kind = 'audit_chain'");
+    }
+  });
+});

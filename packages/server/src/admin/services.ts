@@ -18,11 +18,12 @@ import {
 } from "./accounts.js";
 import { agentDetail, approveAgent, blockAgent, giveAgentGrantAgain, listAgents, saveAgentGrants, unblockAgent } from "./agents.js";
 import { listKeys, revokeKey, rotateKey } from "./keys.js";
-import { setOrgName, settingsView, setWindow, type SettingsServiceDeps } from "./settings.js";
+import { setOrgName, settingsView, setWindow } from "./settings.js";
+import { auditPage, chainHead, checkLog, type AuditServiceDeps } from "./audit.js";
 import { addMembers, createGroup, deleteGroup, groupDetail, listGroups, removeMember, renameGroup } from "./groups.js";
 import { addSteward, createScope, describeScope, listScopes, mapGroup, removeSteward, renameScope, scopeDetail, unmapGroup } from "./scopes.js";
 
-export type AdminServiceDeps = SettingsServiceDeps;
+export type AdminServiceDeps = AuditServiceDeps;
 
 export function buildAdminServices(d: AdminServiceDeps): AdminServices {
   const s = notBuiltServices();
@@ -68,5 +69,8 @@ export function buildAdminServices(d: AdminServiceDeps): AdminServices {
   s.keys.list = (actor) => listKeys(d, actor);
   s.keys.rotate = (actor, token, input) => rotateKey(d, actor, token, input);
   s.keys.revoke = (actor, token, keyId, input) => revokeKey(d, actor, token, keyId, input);
+  s.audit.page = (actor, q) => auditPage(d, actor, q);
+  s.audit.check = (actor, input) => checkLog(d, actor, input);
+  s.audit.head = (actor) => chainHead(d, actor);
   return s;
 }

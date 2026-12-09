@@ -61,10 +61,10 @@ describe("decrypt and permit structure", () => {
     // `items/sealing.ts` is the only one that touches item data. The provider unwraps the org key, the signer opens its own sealed signing key and
     // the cursor module opens its own sealed pagination cursor (a position and an expiry, no item content), the one-time upgrade (`upgrade/precheck.ts`) opens a person record before the serving store can, and
     // `accounts/store.ts` opens the sealed person record that holds a person's second factors (REQ-CRYPT-111): no item content either.
-    // The audit log opens its own sealed detail (`audit/detail.ts`) and its own sealed view cursor (`audit/view.ts`); neither holds item content. The page
-    // cursors of the queues and the audit view (`web/page-cursor.ts`, slice 3 Task 13) hold a position and an expiry, no content.
+    // The audit log opens its own sealed detail (`audit/detail.ts`), which holds no item content. The page cursors of the queues and the audit view
+    // (`web/page-cursor.ts`, slice 3 Tasks 13 and 14) hold a position and an expiry, no content.
     expect(importersOf("crypto/aead.js", "open")).toEqual([
-      "accounts/store.ts", "audit/detail.ts", "audit/view.ts", "crypto/local-provider.ts", "items/sealing.ts", "oauth/signer.ts", "search/cursor.ts", "upgrade/precheck.ts", "web/page-cursor.ts",
+      "accounts/store.ts", "audit/detail.ts", "crypto/local-provider.ts", "items/sealing.ts", "oauth/signer.ts", "search/cursor.ts", "upgrade/precheck.ts", "web/page-cursor.ts",
     ]);
   });
 

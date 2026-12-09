@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import type { KeyObject } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { raiseAlert, type AlertDeps } from "../alerts/raise.js";
 import { KeyServiceUnavailable, type KeyService, type OwnerAuditKeys } from "../crypto/key-service.js";
 import type { AuditFloorRow, KeyringStore } from "../keyring/store.js";
 import { UnknownAuditEpoch } from "./errors.js";
@@ -235,6 +236,32 @@ export async function verifyChain(d: VerifyDeps, opts: { keptHeads?: readonly Ch
     throw e;
   } finally {
     client.release(broken);
+  }
+}
+
+/** Another check from the admin page is running for this org (REQ-ADM-061; refused as `check_running`). */
+export class CheckRunning extends Error {}
+
+/**
+ * The check of the admin page (REQ-AUD-041 item 2, REQ-ADM-061): the same verification as `witan audit verify`, returning its `VerifyResult` field for
+ * field, with the kept heads posted. One check runs per org at a time, across server instances, under a session advisory lock held on a connection of
+ * its own; a second throws `CheckRunning`. A broken chain raises the `audit_chain` alert with the first broken `seq`, as the scheduled check does
+ * (REQ-AUD-043), raised and never awaited (REQ-CRYPT-130 item 8).
+ */
+export async function verifyForPage(d: VerifyDeps & { pool: Pick<Pool, "connect">; alerts: AlertDeps }, keptHeads: readonly ChainHead[]): Promise<VerifyResult> {
+  const lock = await d.pool.connect();
+  const key = `witan.audit_check:${d.keys.orgId}`;
+  let held = false;
+  let broken = false;
+  try {
+    held = (await lock.query<{ ok: boolean }>("select pg_try_advisory_lock(hashtext($1)) as ok", [key])).rows[0]?.ok === true;
+    if (!held) throw new CheckRunning();
+    const result = await verifyChain(d, { keptHeads });
+    if (result.result === "broken") raiseAlert(d.alerts, { kind: "audit_chain", subject: { type: "audit_seq", seq: result.first_failure.seq } });
+    return result;
+  } finally {
+    if (held) await lock.query("select pg_advisory_unlock(hashtext($1))", [key]).catch(() => (broken = true));
+    lock.release(broken);
   }
 }
 
