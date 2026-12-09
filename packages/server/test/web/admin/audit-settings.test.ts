@@ -309,6 +309,8 @@ describe("settings (wireframe 21)", () => {
     expect(t).toContain("Tokens signed with the current key keep working until they end.");
     for (const label of ["The key or a backup holding it may have been copied", "The server may have been broken into", "Someone with access left or changed role", "No known exposure, as a precaution", "Other"]) expect(t).toContain(label);
     expect(t.match(/If you choose this, also tell the person who runs the server, so they can check the server itself\./g)?.length).toBe(2);
+    // Uma S10: replacing a key that may have been copied keeps its tokens working, so the page says to revoke it instead.
+    expect(t).toContain("If the key may have been copied, revoke it instead: replacing it keeps tokens signed with it working until they end.");
     // This build has no way to replace the organisation key, so no copy advises it (BP-39 integration step 2).
     expect(t).not.toMatch(/organisation key/);
     expect(hiddenOf(g.body, "/admin/settings/keys/rotate", "token")).toBe("tok-rot");

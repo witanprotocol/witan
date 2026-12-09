@@ -143,7 +143,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
       section: SECTION,
       narrow: true,
       ...(extra.status ? { status: extra.status } : {}),
-      body: html`${extra.box ? focusBox(extra.box) : ""}${summary(extra)}${confirmBody({ consequences: [SETTINGS.rotateBody], form: { action: P.keyRotate, csrf: ctx.csrf, token, fields: reasons(ctx, extra), label: SETTINGS.rotateButton }, cancelHref: P.settings, cancelLabel: SETTINGS.cancel })}`,
+      body: html`${extra.box ? focusBox(extra.box) : ""}${summary(extra)}${confirmBody({ consequences: [SETTINGS.rotateBody], form: { action: P.keyRotate, csrf: ctx.csrf, token, fields: html`${reasons(ctx, extra)}<p class="notice">${SETTINGS.rotateExposed}</p>`, label: SETTINGS.rotateButton }, cancelHref: P.settings, cancelLabel: SETTINGS.cancel })}`,
     });
   };
   adminRoute(app, deps, { method: "GET", path: P.keyRotate }, (ctx) => rotatePage(ctx));

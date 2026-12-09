@@ -126,12 +126,14 @@ describe("witan keys (built CLI)", () => {
     expect(n).toEqual([{ kind: "signing_key_rotated", actor_role: "local_operator", key_id: old }]);
   }, 60_000);
 
-  it("revoke of the current key: destroyed at once, a new current key, and the advice to rotate the org key for key_exposed", async () => {
+  it("revoke of the current key: destroyed at once, a new current key, and the advice to check the host for key_exposed", async () => {
     const victim = await current();
     const r = await witan(["revoke", victim, "--reason", "key_exposed"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("every agent signs in again");
-    expect(r.out).toContain("Rotate the org key as well");
+    // This build cannot rotate the org key (docs/operators.md), so the command does not advise it (Remy I2, Cass I5, Uma S10).
+    expect(r.out).toContain("The key may have been exposed. Check this host for signs of a break-in, and see docs/operators.md.");
+    expect(r.out).not.toMatch(/org key/i);
     expect((await keys()).find((x) => x.kid === victim)?.state).toBe("destroyed");
     expect(await current()).not.toBe(victim);
     expect(await lastRecord()).toMatchObject({ action: "signing_key.revoke", attrs: { was_current: "true", private_part: "destroyed", reason: "key_exposed" } });

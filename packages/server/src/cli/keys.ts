@@ -114,7 +114,8 @@ export async function runKeys(argv: readonly string[], deps: KeysDeps): Promise<
       if (p.wasCurrent) deps.out("It was the current key: a new key signs from now on, and every agent signs in again.");
     }
     deps.out("A running server stops using the old key at its next re-read of the keys, within 10 seconds. Every admin is told at their next sign-in.");
-    if (cmd.reason === "key_exposed" || cmd.reason === "host_compromised") deps.out("Rotate the org key as well (see docs/operators.md).");
+    // This build cannot rotate the org key: the residual is stated in docs/operators.md (Remy I2, Cass I5, Uma S10).
+    if (cmd.reason === "key_exposed" || cmd.reason === "host_compromised") deps.out("The key may have been exposed. Check this host for signs of a break-in, and see docs/operators.md.");
     deps.out(NO_CHANNEL_WARNING);
     return EXIT.ok;
   } catch (e) {

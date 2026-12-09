@@ -879,6 +879,7 @@ export const SETTINGS = {
     other: { label: "Other", advice: false },
   } as const,
   orgKeyAdvice: "If you choose this, also tell the person who runs the server, so they can check the server itself.",
+  rotateExposed: "If the key may have been copied, revoke it instead: replacing it keeps tokens signed with it working until they end.",
   cancel: "Cancel",
   back: "Back to settings",
   notOffered: "This action is not offered now. Nothing was changed.",
