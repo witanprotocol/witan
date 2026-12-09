@@ -37,7 +37,7 @@ import type { PasskeyEntry, PersonRecord } from "./record.js";
 import type { PasskeyBegin, PasskeySignins } from "./passkey-signin.js";
 import type { AccountRecordStore } from "./store.js";
 import { advanceStep, matchTotp } from "./totp.js";
-import { dummyPasskeyEntry, issueChallenge, OWNER_COLUMN, type ChallengeOwner, type ChallengePurpose, type Verdict } from "./webauthn.js";
+import { counterRegressed, dummyPasskeyEntry, issueChallenge, OWNER_COLUMN, type ChallengeOwner, type ChallengePurpose, type Verdict } from "./webauthn.js";
 import { keyForm } from "./name.js";
 import { ipv6Prefix } from "./source.js";
 import { DEFAULT_UNKNOWN_ROW_CAP, UNKNOWN_RECOUNT_MS, waitAfter, type ThrottleConfig } from "./waits.js";
@@ -870,12 +870,15 @@ export class Guard {
       // 6. Every check, each evaluated whatever an earlier one gave.
       const checks = [(used.rowCount ?? 0) === 1, record !== null, entry !== undefined, mode === "second_factor" || userHandleMatches(a.userHandle, record), verdict.kind === "ok", active];
       let verified = false;
-      // Every check passed: the counter row is locked now and compared with what was verified against. A sign-in with the same credential that committed
-      // in between moved it, and this assertion then fails as a replay would (REQ-SEC-074 item 7, Sol 1).
-      const counterHeld =
-        checks.every(Boolean) &&
-        Number((await c.query<{ sign_count: string }>("select sign_count from passkey_state where credential_ref = $1 and person_handle = $2 for update", [ref, subject])).rows[0]?.sign_count ?? 0) ===
-          Number(st?.sign_count ?? 0);
+      // Every check passed: the counter row is locked now and the verified counter is compared with its value under the lock, by the counter rule
+      // (REQ-SEC-074 item 7; Sol 1, rounds 1 and 2). A sign-in with the same credential may have committed in between: a counter still greater signs in,
+      // one that is not is a regression, and the alert is raised, as every other check passed over this owner's fresh challenge.
+      let counterHeld = false;
+      if (checks.every(Boolean) && verdict.kind === "ok") {
+        const locked = (await c.query<{ sign_count: string }>("select sign_count from passkey_state where credential_ref = $1 and person_handle = $2 for update", [ref, subject])).rows[0];
+        counterHeld = !counterRegressed(verdict.counter, Number(locked?.sign_count ?? 0));
+        if (!counterHeld) alert = true;
+      }
       if (counterHeld && entry && verdict.kind === "ok" && handle) {
         await this.d.step?.("after_factor_verified");
         const value = await a.onSuccess(

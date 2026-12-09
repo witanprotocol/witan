@@ -109,6 +109,11 @@ export async function authenticationOptions(rp: RelyingParty, creds: readonly Pa
 
 export type Verdict = { kind: "ok"; counter: number; flags: number } | { kind: "regression" } | { kind: "failed" };
 
+/** The counter rule (REQ-SEC-074 item 7): a counter that does not exceed the stored one, when either is non-zero, is a regression. */
+export function counterRegressed(counter: number, stored: number): boolean {
+  return (counter > 0 || stored > 0) && counter <= stored;
+}
+
 /** The flag bits kept per credential: backup eligible and backed up. */
 const flagBits = (eligible: boolean, backedUp: boolean): number => (eligible ? 1 : 0) | (backedUp ? 2 : 0);
 
@@ -129,7 +134,7 @@ export async function verifyAssertion(rp: RelyingParty, response: Authentication
     });
     const info = out.authenticationInfo;
     if (!out.verified || !info.userVerified || info.credentialID !== entry.credentialId) return { kind: "failed" };
-    if ((info.newCounter > 0 || storedCounter > 0) && info.newCounter <= storedCounter) return { kind: "regression" };
+    if (counterRegressed(info.newCounter, storedCounter)) return { kind: "regression" };
     return { kind: "ok", counter: info.newCounter, flags: flagBits(info.credentialDeviceType === "multiDevice", info.credentialBackedUp) };
   } catch {
     return { kind: "failed" };

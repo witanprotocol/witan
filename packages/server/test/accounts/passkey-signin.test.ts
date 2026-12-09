@@ -417,18 +417,29 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
     for (let i = 1; i < traces.length; i++) expect(traces[i], runs[i]?.[0]).toEqual(traces[0]);
   });
 
-  it("a sign-in with the same credential that commits between an assertion's counter read and its lock makes that assertion fail: the counter is compared again under the lock (Sol 1)", async () => {
+  // Sol 1 (round 1), Sol finding 1 (round 2): the counter is compared again under the lock with the counter rule (REQ-SEC-074 item 7), not for equality.
+  // Stored 7; an assertion verified against 7 while a sign-in at 9 commits in between: 8 is a regression under the lock (refused, the counter alert over its
+  // fresh challenge), 10 is still greater and signs in.
+  it.each([
+    [8, { kind: "wrong" }, 1],
+    [10, { kind: "ok" }, 0],
+  ])("a counter of %i verified against 7 while a sign-in at 9 commits before its lock: compared with 9 under the lock", async (counter, outcome, alerted) => {
     const f = await frank("raced");
+    expect((await tryPasskey(f.auth, f.h, { assert: { counter: 7 } })).out.kind).toBe("ok");
+    const before = await alerts();
     let inner: Promise<Tried> | undefined;
     const outer = await tryPasskey(f.auth, f.h, {
-      assert: { counter: 3 },
+      assert: { counter },
       beforeVerify: async () => {
-        inner ??= tryPasskey(f.auth, f.h, { assert: { counter: 3 } });
+        inner ??= tryPasskey(f.auth, f.h, { assert: { counter: 9 } });
         await Promise.race([inner, new Promise((r) => setTimeout(r, 1500))]);
       },
     });
     expect((await inner)?.out.kind).toBe("ok");
-    expect(outer.out).toEqual({ kind: "wrong" });
+    expect(outer.out.kind).toBe(outcome.kind);
+    expect((await alerts()) - before).toBe(alerted);
+    const count = await w.k.db.pool.query<{ sign_count: string }>("select sign_count from passkey_state where person_handle = $1", [f.h]);
+    expect(Number(count.rows[0]?.sign_count)).toBe(outcome.kind === "ok" ? counter : 9);
   });
 
   it("100 failed assertions naming frank's credential disable nothing, and frank still signs in with his passkey (TC-AUTH-039 e)", async () => {
