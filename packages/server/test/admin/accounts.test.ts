@@ -3,6 +3,7 @@
 // The accounts section's read models and actions (plan Task 8; REQ-ADM-010 to 015, REQ-PRIN-024, 026, 030 to 032, REQ-SEC-016, 062 item 4, 076 item 3).
 // TC-AUTH-050 server shape, TC-AUTH-051 (a) to (d), TC-AUTH-055, TC-AUTH-011 admin revoke, TC-AUTH-030 admin re-enable.
 import { randomUUID } from "node:crypto";
+import type { PersonRecord } from "../../src/accounts/record.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createAccount, CREATE_FORM_REF } from "../../src/admin/accounts-create.js";
 import {
@@ -122,6 +123,21 @@ describe("the accounts section", () => {
       expect((await accountDetail(d, actor, h))?.account).not.toHaveProperty("failures");
       await setGuard(h, "pw_failures = 10");
       expect((await accountDetail(d, actor, h))?.account).toMatchObject({ failures: 10 });
+    });
+
+    it("the hold shown is only the hold after a reset or recovery, never the first-binding password hold (Uma M2)", async () => {
+      const actor = await newAdmin();
+      const h = await w.mkUser(uniq("Hal"));
+      await w.bindTotp(h);
+      const later = (ms: number): string => new Date(w.clock.now().getTime() + ms).toISOString();
+      const set = async (f: (t: NonNullable<PersonRecord["totp"]>) => void): Promise<void> => {
+        const r = await w.store.changeRecord(h, (rec) => void (rec.totp ? f(rec.totp) : undefined));
+        if (r.kind !== "ok") throw new Error(r.kind);
+      };
+      await set((t) => void (t.passwordHoldEndsAt = later(86_400_000)));
+      expect((await accountDetail(d, actor, h))?.account).not.toHaveProperty("holdUntil");
+      await set((t) => void (t.holdEndsAt = later(3_600_000)));
+      expect((await accountDetail(d, actor, h))?.account).toMatchObject({ holdUntil: later(3_600_000) });
     });
   });
 

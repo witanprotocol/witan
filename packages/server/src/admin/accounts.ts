@@ -85,9 +85,12 @@ async function guardFacts(db: Pick<PoolClient, "query">, handles: readonly strin
   return new Map(rows.map((r) => [r.subject, { pwDisabled: r.pw_disabled, totpDisabled: r.totp_disabled, pwFailures: r.pw_failures }]));
 }
 
-/** The latest hold end still to come, of either kind, over the record's factors (REQ-ADM-010). */
+/**
+ * The latest end still to come of a factor's hold after a reset or a recovery (REQ-ADM-010, REQ-SEC-077 item 4). The first-binding password hold
+ * (REQ-SEC-080 item 5) is left out: it limits only what the password alone may do, not what the factor may approve or change (Uma M2).
+ */
 function holdUntil(record: PersonRecord, now: Date): string | undefined {
-  const ends = [record.totp?.holdEndsAt, record.totp?.passwordHoldEndsAt, ...record.passkeys.flatMap((p) => [p.holdEndsAt, p.passwordHoldEndsAt])]
+  const ends = [record.totp?.holdEndsAt, ...record.passkeys.map((p) => p.holdEndsAt)]
     .filter((x): x is string => typeof x === "string")
     .map((x) => Date.parse(x))
     .filter((t) => t > now.getTime());
