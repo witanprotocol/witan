@@ -212,3 +212,57 @@ export const WARNING: Record<WarningKey, (agent: string) => { h1: string; lead: 
     back: "Cancel",
   }),
 };
+
+// ---- Overview (Task 15; Uma section 4) -----------------------------------------------------------------------------------------------------------
+
+const plural = (n: number, one: string, other: string): string => (n === 1 ? one : other);
+
+export const OVERVIEW = {
+  h1: "Overview",
+  intro: "What needs your attention, most urgent first.",
+  empty: "Nothing needs your attention.",
+  shortcuts: [
+    ["Create an account", "/admin/accounts/new"],
+    ["Review agents", "/admin/agents"],
+    ["Create a scope", "/admin/scopes"],
+  ] as const,
+  unseenAlerts: (n: number): string =>
+    `${n} ${plural(n, "integrity alert you have not seen", "integrity alerts you have not seen")}. Witan found data it could not open or check. This can mean the database was changed outside Witan.`,
+  unseenAlertsLink: "Review alerts",
+  unreadableAccount: (ref: string): string => `An account cannot be opened (reference ${ref}). It cannot sign in. Restoring from a backup is the way back.`,
+  openAccount: "Open the account",
+  brokenScope: (scope: string): string => `Nobody can read ${scope}: Witan cannot read the members of one of its groups.`,
+  openScope: (scope: string): string => `Open ${scope}`,
+  revokedKey: (keyId: string): string => `A revoked signing key (${keyId}) is not yet turned off in the key service. The key service operator must turn it off.`,
+  openSettings: "Open settings",
+  newAgents: (n: number): string => `${n} ${plural(n, "new agent is", "new agents are")} waiting for review. Until you approve one, it can use only each person's private notes.`,
+  reviewAgents: "Review agents",
+  resetAgents: (n: number): string => `${n} ${plural(n, "agent changed", "agents changed")} how it signs in, so it was set back to New and its access was removed.`,
+  noSteward: (scope: string, n: number): string => `${scope} has ${n} ${plural(n, "proposal", "proposals")} waiting and no steward who can approve them.`,
+  chooseSteward: "Choose a steward",
+  noFactorSteward: (name: string): string => `${name} is a steward but has no working second factor, so cannot approve.`,
+  noFactorAdmin: (name: string): string => `${name} is an administrator but has no working second factor, so cannot make changes.`,
+  openAccountOf: (name: string): string => `Open ${name}'s account`,
+  noChannel: "Security notices reach people only when they next sign in. No email channel is set up.",
+  whatThisMeans: "What this means",
+  soleAdmin: "You are the only administrator. A second administrator is the only way back from this page if you lose access.",
+  soleAdminCommand: "If you lose your second factor and your recovery codes, the person who runs the server can remove them with a command.",
+  makeAdmin: "Make someone an administrator",
+  passwordOff: (name: string): string => `Password sign-in is turned off for ${name}, after too many wrong passwords.`,
+  failures: (name: string, n: number): string => `${name} has had ${n} wrong passwords in a row since the last successful sign-in.`,
+  setupEnded: (name: string): string => `${name} has not set up the account, and the setup code has ended.`,
+  newSetupCode: "Make a new setup code",
+  windowPending: (hours: number, at: string): string => `The observation window changes to ${hours} ${plural(hours, "hour", "hours")} on ${at}.`,
+  checklistTitle: "Get started",
+  checklistDone: "Done",
+  checklistTodo: "Not done yet",
+  checklist: {
+    own_factor: ["Add a second factor to your own account", "/account/factors"],
+    accounts: ["Create accounts for your colleagues", "/admin/accounts"],
+    second_admin: ["Make a second administrator, once a colleague has set up their account", "/admin/accounts"],
+    groups_scopes: ["Create groups and scopes for the teams that share knowledge", "/admin/groups"],
+    agents: ["Approve the AI apps people use", "/admin/agents"],
+  } as const,
+  whyTitle: "Why can I not make changes sometimes?",
+  why: "Most changes need you to confirm it is you within the last 10 minutes. After a recovery or a reset, a new second factor waits 24 hours before it can make those changes, so that a stolen recovery code cannot be used at once. Blocking agents, removing access, and signing out or turning off people who are not administrators always work, so you can stop a problem straight away. Actions against another administrator always need you to confirm it is you, so that a stolen session cannot lock the other administrators out.",
+} as const;

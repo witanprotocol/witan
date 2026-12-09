@@ -7,6 +7,7 @@ import type { AdminServices, SetupPageService } from "../../admin/api.js";
 import type { Sessions } from "../../auth/sessions.js";
 import type { Clock } from "../../clock.js";
 import type { Config } from "../../config.js";
+import { registerOverview } from "./overview.js";
 
 export interface AdminDeps {
   cfg: Config;
@@ -21,6 +22,6 @@ export interface AdminDeps {
   fakeResolver?: boolean;
 }
 
-export function registerAdmin(_app: FastifyInstance, _deps: AdminDeps): void {
-  // Routes arrive with plan Tasks 1 and 15 to 21.
+export function registerAdmin(app: FastifyInstance, deps: AdminDeps): void {
+  registerOverview(app, deps);
 }
