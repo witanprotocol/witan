@@ -3,12 +3,13 @@
 // Account creation on the admin page and its setup code (plan Task 7; REQ-PRIN-029 items 1 to 3, REQ-ADM-014, REQ-CRYPT-111 items 1, 2 and 12). TC-AUTH-052
 // (a), (b), TC-AUTH-031 admin create path, TC-CRYPT-034 (a) admin page clause.
 import { randomUUID } from "node:crypto";
+import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { keyForm } from "../../src/accounts/name.js";
 import { setupCodeMatches, SETUP_CODE_LIFETIME_MS } from "../../src/accounts/setup-code.js";
 import { cancelAccountSetupCode, createAccount, CREATE_FORM_REF, reissueSetupCode, type AccountAdminDeps } from "../../src/admin/accounts-create.js";
 import type { AdminActor, FormKind, FormToken, GroupId } from "../../src/admin/api.js";
-import { issueForm, type Bound } from "../../src/admin/forms.js";
+import { formTokenHash, issueForm, type Bound } from "../../src/admin/forms.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { insertGroup } from "../helpers/accounts.js";
 import { startFactorWorld, type FactorWorld } from "../helpers/factors.js";
@@ -118,6 +119,35 @@ describe("account creation with a setup code", () => {
     const once = await form(actor, "account.create", CREATE_FORM_REF);
     expect((await createAccount(d, actor, once, { name: uniq("Once"), groups: [] })).kind).toBe("done");
     expect(await createAccount(d, actor, once, { name: uniq("Twice"), groups: [] })).toEqual({ kind: "stale", why: "used" });
+  });
+
+  // Rex, Cass I3: the read-only checks run before any keyring write, so a create that is refused or needs a step-up writes no person key and no key log
+  // entry. Only a real race can still leave one (no automatic orphan sweep, ever).
+  it("a step-up, a taken name, a used form, another session's form and a demoted admin write no person key and no key log entry", async () => {
+    const ring = new pg.Pool({ connectionString: w.k.db.cfg.keyringDatabaseUrl, max: 1 });
+    try {
+      const keys = async (): Promise<number> => Number((await ring.query<{ n: string }>("select (select count(*) from person_keys) + (select count(*) from key_log) as n")).rows[0]?.n);
+      // The fixtures first: they write keys of their own.
+      const stale = await newActor({ fresh: false });
+      await w.bindTotp(stale.handle);
+      const actor = await newActor();
+      const other = await newActor();
+      const demoted = await newActor();
+      const taken = uniq("Taken");
+      await w.mkUser(taken);
+      const forms = { stale: await form(stale, "account.create", CREATE_FORM_REF), taken: await form(actor, "account.create", CREATE_FORM_REF), once: await form(actor, "account.create", CREATE_FORM_REF), other: await form(other, "account.create", CREATE_FORM_REF), demoted: await form(demoted, "account.create", CREATE_FORM_REF) };
+      await w.k.db.pool.query("update admin_forms set used_at = now() where token_hash = $1", [formTokenHash(forms.once)]);
+      await w.k.db.pool.query("update users u set is_admin = false from persons p where p.id = u.person_id and p.person_handle = $1", [demoted.handle]);
+      const before = await keys();
+      expect((await createAccount(d, stale, forms.stale, { name: uniq("Erin"), groups: [] })).kind).toBe("stepup");
+      expect((await createAccount(d, actor, forms.taken, { name: taken, groups: [] })).kind).toBe("invalid");
+      expect(await createAccount(d, actor, forms.once, { name: uniq("Used"), groups: [] })).toEqual({ kind: "stale", why: "used" });
+      expect((await createAccount(d, actor, forms.other, { name: uniq("Other"), groups: [] })).kind).toBe("forbidden");
+      expect((await createAccount(d, demoted, forms.demoted, { name: uniq("Demoted"), groups: [] })).kind).toBe("not_admin");
+      expect(await keys()).toBe(before);
+    } finally {
+      await ring.end();
+    }
   });
 
   it("a new code replaces the pending one and the old code stops working; cancel removes it; each is audited without the code", async () => {

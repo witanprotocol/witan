@@ -191,6 +191,26 @@ export async function runAdminAction<T>(
   }
 }
 
+/** The body of a check-only run: every check passed and the action would go ahead. */
+class ChecksPassed extends Error {}
+
+/**
+ * The checks of `runAdminAction` alone (the form, the role, freshness, the bound state), in a transaction that is always rolled back: null when the action
+ * would go ahead, else its answer (a step-up keeps the draft as the action would). For an action that must write elsewhere first only when it is expected
+ * to commit (the person key of an account create, Cass I3). The checks run again in the action itself; the seam's steps do not run here.
+ */
+export async function precheckAdminAction(deps: RunDeps, actor: AdminActor, token: string, kind: FormKind, objectRef: string, opts: RunOpts): Promise<AdminResult<never> | null> {
+  const { step: _step, ...quiet } = deps;
+  try {
+    return (await runAdminAction<never>(quiet, actor, token, kind, objectRef, opts, async () => {
+      throw new ChecksPassed();
+    })) as AdminResult<never>;
+  } catch (e) {
+    if (e instanceof ChecksPassed) return null;
+    throw e;
+  }
+}
+
 /**
  * The answer for an action that needs the freshness window from a session that is not fresh, decided after the transaction ended: no active second
  * factor gives `no_factor`; every active factor held (REQ-SEC-077 item 4) gives `held` with the earliest end, never a step-up; otherwise `stepup`.

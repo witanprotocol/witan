@@ -3,8 +3,10 @@
 // Account creation on the admin page and its setup code (REQ-PRIN-029 items 1 to 3, REQ-ADM-014, REQ-CRYPT-111 items 1, 2 and 12; plan Task 7). A new
 // account is a member with no password and a setup code; it may join built-in groups in the same action. The order across the stores is 2c's
 // (`directory/accounts.ts`): the person key and the lookup entry in the keyring first, then one admin transaction with the rows, the sealed record at
-// generation 1 and the audit records under one `action_id`. An action that does not commit removes its lookup entry again, so a step-up or a stale form
-// never blocks the name. The code is returned once to the caller and exists nowhere else but as its hash in the sealed record.
+// generation 1 and the audit records under one `action_id`. Before any keyring write, the action's own checks (the form, the role, freshness) and a read of
+// the name's lookup entry run, so a refused or not fresh request writes no person key (Rex, Cass I3); only a real race can leave one, and nothing sweeps
+// such keys automatically. An action that does not commit removes its lookup entry again, so a step-up or a stale form never blocks the name. The code
+// is returned once to the caller and exists nowhere else but as its hash in the sealed record.
 import { keyForm, checkCreatable } from "../accounts/name.js";
 import { cancelSetupCode, issueSetupCode, newSetupCode, SETUP_CODE_LIFETIME_MS, setupCodeHash, SetupRefused } from "../accounts/setup-code.js";
 import type { AccountRecordStore } from "../accounts/store.js";
@@ -18,7 +20,7 @@ import { ensurePrivateScope } from "../items/store.js";
 import { personKeyFor } from "../items/sealing.js";
 import type { KeyringStore } from "../keyring/store.js";
 import type { AdminActor, AdminResult, DraftKey, FieldErrorKey, FormKind, FormToken, GroupId, SetupCodeIssued } from "./api.js";
-import { AdminAbort, runAdminAction, type AdminTx, type RunDeps } from "./commit.js";
+import { AdminAbort, precheckAdminAction, runAdminAction, type AdminTx, type RunDeps, type RunOpts } from "./commit.js";
 import type { DraftInput } from "./drafts.js";
 import type { Bound } from "./forms.js";
 
@@ -50,7 +52,12 @@ export async function createAccount(d: AccountAdminDeps, actor: AdminActor, toke
   const handle = newPersonHandle();
   const mac = d.keys.builtinNameMac(keyForm(checked.stored));
   let entry = false;
+  const opts: RunOpts = { locks: { org: "share" }, ...draftOf(d, actor, "account.create", CREATE_FORM_REF, kept) };
   try {
+    // The read-only checks before any keyring write; each is made again under the locks below.
+    const refused = await precheckAdminAction(d, actor, token, "account.create", CREATE_FORM_REF, opts);
+    if (refused) return refused;
+    if ((await d.ring.findLookupEntry(mac)) !== null) return { kind: "invalid", fields: { name: "name_taken" }, input: kept };
     // Keyring first, never under an item-store row lock (lock order rule 7).
     await personKeyFor(d.keys, d.ring, handle, { trigger: "account_create", at: d.clock.now() });
     const entryAt = d.clock.now().getTime();
@@ -58,7 +65,7 @@ export async function createAccount(d: AccountAdminDeps, actor: AdminActor, toke
     entry = true;
     const code = newSetupCode();
     const expires = new Date(d.clock.now().getTime() + SETUP_CODE_LIFETIME_MS).toISOString();
-    const result = await runAdminAction<SetupCodeIssued>(d, actor, token, "account.create", CREATE_FORM_REF, { locks: { org: "share" }, ...draftOf(d, actor, "account.create", CREATE_FORM_REF, kept) }, async (tx, _bound, collector) => {
+    const result = await runAdminAction<SetupCodeIssued>(d, actor, token, "account.create", CREATE_FORM_REF, opts, async (tx, _bound, collector) => {
       // An entry whose creation took half its grace could be swept before the commit (2c decision 3): abandon, as `createBuiltinAccount` does.
       if (d.clock.now().getTime() - entryAt > (ENTRY_GRACE_SECONDS * 1000) / 2) throw new AdminAbort({ kind: "unavailable" });
       const db = tx.client;
