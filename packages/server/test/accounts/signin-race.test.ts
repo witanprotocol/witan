@@ -2,11 +2,17 @@
 // Copyright 2026 The Witan Authors
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Gate } from "../../src/util/gate.js";
 import { BASE_THROTTLE, Browser, NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const NEW = "a brand new long passphrase";
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+// Every request of these cases comes from one source, and the default hash gate lets one source hold two places (running or waiting) and turns the rest away
+// (429 for a sign-in, an unchecked refusal for the change, which takes its place in the same gate: REQ-SEC-081 item 3, last sentence). With 20 sign-ins in flight the
+// change was turned away whenever two of them still held their places when it arrived, and most of the sign-ins never ran. This gate has room for all of them, so the
+// cases race what they mean to race. The gate's own bound is tested in `signin-bounds.test.ts`.
+const raceGate = (): Gate => new Gate(8, 64);
 
 // A sign-in with the password and a code in one request, racing a password change of the same account (TC-AUTH-048 (n) "one form"): a session that a
 // sign-in made with the old password never outlives the commit of the change. The sign-in issues its session on the transaction that holds the person row
@@ -18,6 +24,7 @@ describe("a sign-in racing a password change (REQ-SEC-081, TC-AUTH-048 n)", () =
     w = await startFactorWorld();
     await w.boot({
       throttle: NO_WAIT,
+      hashGate: raceGate(),
       step: async (name) => {
         if (name !== "after_factor_verified" || !gate.hold) return;
         const held = gate.hold;
@@ -191,6 +198,7 @@ describe("a sign-in racing a password change (REQ-SEC-081, TC-AUTH-048 n)", () =
     } finally {
       await w.boot({
         throttle: NO_WAIT,
+        hashGate: raceGate(),
         step: async (name) => {
           if (name !== "after_factor_verified" || !gate.hold) return;
           const held = gate.hold;
