@@ -33,7 +33,9 @@ import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } fr
 import { pageOpener } from "./page-open.js";
 import { humanRoute } from "./pages.js";
 import { declassPath, isProposalRef, isVersionId, oneValue, versionPath } from "./refs.js";
+import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { csrfOk, issueCsrf } from "./signin.js";
+import { dayText } from "./time.js";
 
 export interface ApprovalDeps {
   cfg: Config;
@@ -46,7 +48,8 @@ export interface ApprovalDeps {
   log?: (m: string) => void;
 }
 
-const QUEUE_LIMIT = 100;
+/** One page of a queue (Uma F11). */
+const QUEUE_PAGE = 25;
 
 /** Plain words for the codes of the registry and the item (final review U11). A value not listed is shown as it is, as text. */
 const LEVELS: Record<string, string> = {
@@ -86,31 +89,127 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
   const open = pageOpener(tools, reportIntegrity);
 
   // ---- The queue -----------------------------------------------------------------------------------------------------------------------------
+  // REQ-WRT-029: the permit first (stewarded target, every declassification complete), then the fill loop that opens only what a page shows, 25 a page;
+  // a total from the permitted set without opening anything; filters by scope, agent and order drawn only from the permitted set; a sealed cursor bound to
+  // the page session and the filters.
+
+  type QueueRow = { id: string; scope_id: string; status: string; writer_handle: string; target_scope_id: string; agent_name: string | null; t: string; created_at: Date };
+  type Filters = { scope: string | null; agent: string | null; order: "oldest" | "newest" };
+
+  /** The permitted set as SQL, with its parameters from $1: proposals ready for review in a scope the person stewards effectively, then the filters. */
+  function permitted(ctx: PageCtx, f: Filters, withFilters = true): { where: string; params: unknown[] } {
+    const params: unknown[] = [ctx.stewardScopes];
+    let where = "v.status = 'pending' and v.target_scope_id = any ($1::text[]) and witan_proposal_ready(v.id, v.target_scope_id)";
+    if (withFilters && f.scope !== null) {
+      params.push(f.scope);
+      where += ` and v.target_scope_id = $${params.length}`;
+    }
+    if (withFilters && f.agent !== null) {
+      params.push(f.agent);
+      where += ` and exists (select 1 from agents a where a.client_id = v.agent_client_id and a.ref = $${params.length})`;
+    }
+    return { where, params };
+  }
+
+  /** One value of the query string, or `bad` for a repeated field. */
+  const queryValue = (q: unknown, name: string): string | null | "bad" => {
+    const v = (q as Record<string, unknown> | undefined)?.[name];
+    if (v === undefined || v === "") return null;
+    return typeof v === "string" ? v : "bad";
+  };
+  const queueHref = (f: Filters, cursor?: string): string => {
+    const p = new URLSearchParams();
+    if (f.scope !== null) p.set("scope", f.scope);
+    if (f.agent !== null) p.set("agent", f.agent);
+    if (f.order !== "oldest") p.set("order", f.order);
+    if (cursor) p.set("cursor", cursor);
+    const s = p.toString();
+    return s ? `/approvals?${s}` : "/approvals";
+  };
 
   humanRoute(app, { method: "GET", path: "/approvals", session: "page" }, async (req, reply) => {
     const session = await sessionOf(req);
     if (!session) return toSignin(req, reply);
+    const scope = queryValue(req.query, "scope");
+    const agent = queryValue(req.query, "agent");
+    const order = queryValue(req.query, "order");
+    const cursorText = queryValue(req.query, "cursor");
+    if (scope === "bad" || agent === "bad" || cursorText === "bad" || (order !== null && order !== "oldest" && order !== "newest")) return notFoundPage(reply);
+    const f: Filters = { scope, agent, order: order ?? "oldest" };
     const ctx = await contextFor(reply, session.handle);
     if (!ctx) return reply;
-    let later: () => Promise<void> = async () => undefined;
+    const laters: Array<() => Promise<void>> = [];
     try {
-      const { rows } = await ctx.client.query<{ id: string; scope_id: string; status: string; writer_handle: string; target_scope_id: string }>(
-        `select id, scope_id, status, writer_handle, target_scope_id from item_versions
-          where status = 'pending' and target_scope_id = any ($1::text[]) and witan_proposal_ready(id, target_scope_id)
-          order by created_at, id limit ${QUEUE_LIMIT}`,
-        [ctx.stewardScopes],
-      );
-      const refs: VersionRef[] = rows.map((r) => ({ id: r.id, scopeId: r.scope_id, status: r.status, writerHandle: r.writer_handle, targetScopeId: r.target_scope_id }));
-      const permits = (await Promise.all(refs.map((r) => checkVersionForPage(ctx, r, "approve")))).filter((p): p is PagePermit => p !== null);
-      const opened = await open(ctx, permits);
-      later = opened.later;
-      const shown = refs.filter((r) => opened.bodies.has(r.id));
+      // A filter naming a scope the person does not steward effectively, or an agent with no version in the permitted set, gets a random reference's answer.
+      const all = permitted(ctx, f, false);
+      if (f.scope !== null && !ctx.stewardScopes.includes(f.scope)) return notFoundPage(reply);
+      const agents = (
+        await ctx.client.query<{ ref: string; name: string | null }>(
+          `select a.ref, min(v.agent_name) as name from item_versions v join agents a on a.client_id = v.agent_client_id where ${all.where} group by a.ref order by 2, 1`,
+          all.params,
+        )
+      ).rows;
+      if (f.agent !== null && !agents.some((x) => x.ref === f.agent)) return notFoundPage(reply);
+      const binding = { kind: "page:approval" as const, viewer: session.handle, sessionId: session.id, filters: { scope: f.scope, agent: f.agent, order: f.order } };
+      let from: PageCursor | null = null;
+      if (cursorText !== null) {
+        try {
+          from = openPageCursor(tools.keys, clock, binding, cursorText);
+        } catch (e) {
+          if (!(e instanceof InvalidCursor)) throw e;
+          return sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval</h1>
+<p role="status">This page of the list is out of date. Start again from the first page.</p>
+<p><a href="${queueHref(f)}">First page</a></p>`));
+        }
+      }
+      const set = permitted(ctx, f);
+      const total = Number((await ctx.client.query<{ n: string }>(`select count(*) as n from item_versions v where ${set.where}`, set.params)).rows[0]?.n ?? 0);
+      const toRef = (r: QueueRow): VersionRef => ({ id: r.id, scopeId: r.scope_id, status: r.status, writerHandle: r.writer_handle, targetScopeId: r.target_scope_id });
+      const bodies = new Map<string, ItemBody>();
+      const filled = await fillPage<QueueRow>({
+        size: QUEUE_PAGE,
+        from,
+        posOf: (r) => [r.t, r.id],
+        next: async (dir, pos, n) => {
+          const up = (f.order === "oldest") === (dir === "after");
+          const params = [...set.params];
+          let where = set.where;
+          if (pos) {
+            params.push(pos[0], pos[1]);
+            where += ` and (v.created_at, v.id) ${up ? ">" : "<"} ($${params.length - 1}::timestamp at time zone 'UTC', $${params.length}::text)`;
+          }
+          params.push(n);
+          const dirSql = up ? "asc" : "desc";
+          return (
+            await ctx.client.query<QueueRow>(
+              `select v.id, v.scope_id, v.status, v.writer_handle, v.target_scope_id, v.agent_name, v.created_at,
+                      to_char(v.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') as t
+                 from item_versions v where ${where} order by v.created_at ${dirSql}, v.id ${dirSql} limit $${params.length}`,
+              params,
+            )
+          ).rows;
+        },
+        open: async (rows) => {
+          const permits = (await Promise.all(rows.map((r) => checkVersionForPage(ctx, toRef(r), "approve")))).filter((p): p is PagePermit => p !== null);
+          const opened = await open(ctx, permits);
+          laters.push(opened.later);
+          for (const [id, b] of opened.bodies) bodies.set(id, b);
+          return new Set(opened.bodies.keys());
+        },
+      });
+      const shown = filled.shown;
       // The declassification requests offered to this person (Task 11), as links only: a list names no title and no source, and a person to whom nothing is
-      // offered sees no mention of them.
-      const requests = await offeredTo(ctx.client, session.handle);
-      const names = await openScopeNames(tools.keys, ctx.client, [...new Set([...shown.map((r) => r.targetScopeId as string), ...requests.flatMap((r) => [r.recordedScopeId, r.targetScopeId])])]);
-      // Recorded and committed before the first byte; a failure here is thrown and the page is the unavailable page, with no title.
-      await commitPageReads(ctx, shown);
+      // offered sees no mention of them. The first page is here; the rest is on the declassification page.
+      const offered = await offeredTo(ctx.client, session.handle);
+      const requests = offered.slice(0, QUEUE_PAGE);
+      const names = await openScopeNames(tools.keys, ctx.client, [...new Set([...ctx.stewardScopes, ...shown.map((r) => r.target_scope_id), ...requests.flatMap((r) => [r.recordedScopeId, r.targetScopeId])])]);
+      // Recorded and committed before the first byte; a failure here is thrown and the page is the unavailable page, with no title (REQ-WRT-029 item 3).
+      await commitPageReads(ctx, shown.map(toRef));
+      const writers = new Map<string, string>();
+      for (const h of new Set(shown.map((r) => r.writer_handle))) {
+        const o = await deps.accounts.openRecord(h as PersonHandle);
+        writers.set(h, o.kind === "ok" ? o.record.name : "unknown");
+      }
       let markers = 0;
       const show = (s: string): Html => {
         const r = showText(s);
@@ -118,26 +217,45 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
         return r.html;
       };
       const items = shown.map((r) => {
-        const body = opened.bodies.get(r.id) as ItemBody;
-        return html`<li><a href="${versionPath(r.id)}">${show(body.title)}</a> <span class="muted">for ${show(names.get(r.targetScopeId as string) ?? "a scope")}</span></li>`;
+        const body = bodies.get(r.id) as ItemBody;
+        const through = r.agent_name !== null ? html` through ${show(r.agent_name)}` : "";
+        return html`<li><a href="${versionPath(r.id)}">${show(body.title)}</a><br><span class="muted">For ${show(names.get(r.target_scope_id) ?? "a scope")}. Proposed ${dayText(r.created_at)} by ${show(writers.get(r.writer_handle) ?? "unknown")}${through}.</span></li>`;
       });
-      sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval</h1>
-${doneLine(req.query)}${markerNote(markers)}${items.length === 0 ? html`<p>Nothing is waiting for you.</p>` : html`<ul>
+      const option = (value: string, label: Html | string, current: string | null) => html`<option value="${value}"${value === (current ?? "") ? html` selected` : ""}>${label}</option>`;
+      const filterForm = html`<form method="get" action="/approvals" class="filters">
+<label for="f-scope">Scope</label> <select id="f-scope" name="scope">${option("", "All my scopes", f.scope)}${ctx.stewardScopes.map((s) => option(s, show(names.get(s) ?? "a scope"), f.scope))}</select>
+<label for="f-agent">Agent</label> <select id="f-agent" name="agent">${option("", "All agents", f.agent)}${agents.map((x) => option(x.ref, show(x.name ?? "unnamed"), f.agent))}</select>
+<label for="f-order">Order</label> <select id="f-order" name="order">${option("oldest", "Oldest first", f.order)}${option("newest", "Newest first", f.order)}</select>
+<button type="submit">Show</button>
+</form>`;
+      const first = shown[0];
+      const last = shown[shown.length - 1];
+      const prev = filled.earlier && first ? html`<a href="${queueHref(f, sealPageCursor(tools.keys, clock, binding, { dir: "before", pos: [first.t, first.id] }))}">Previous page</a> ` : "";
+      const next =
+        filled.later && last ? html`<a href="${queueHref(f, sealPageCursor(tools.keys, clock, binding, { dir: "after", pos: [last.t, last.id] }))}">Next page</a>` : html`<span>This is the last page.</span>`;
+      const empty =
+        f.scope !== null
+          ? html`<p>Nothing is waiting for you in ${show(names.get(f.scope) ?? "this scope")}. <a href="/approvals">Show all my scopes.</a></p>`
+          : html`<p>Nothing is waiting for you.</p>`;
+      sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval: ${String(total)}</h1>
+${doneLine(req.query)}${markerNote(markers)}${filterForm}
+${items.length === 0 ? empty : html`<ul>
 ${items}
-</ul>`}${
+</ul>
+<p class="pager">${prev}${next}</p>`}${
         requests.length === 0
           ? ""
           : html`<h2>Requests to declassify</h2>
 <ul>
 ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(names.get(r.recordedScopeId) ?? "a scope")}, proposed for ${show(names.get(r.targetScopeId) ?? "another scope")}</a></li>`)}
-</ul>`
+</ul>${offered.length > requests.length ? html`\n<p><a href="/declassifications">All requests to declassify</a></p>` : ""}`
       }`));
     } catch (e) {
       deps.log?.(`approval queue unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       unavailablePage(reply);
     } finally {
       await ctx.abort().catch(() => undefined);
-      await later();
+      for (const later of laters) await later();
     }
     return reply;
   });

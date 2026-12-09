@@ -439,6 +439,87 @@ describe("the approval page", () => {
     });
   });
 
+  // Slice 3 Task 13: REQ-WRT-029 items 1 to 6, REQ-AUTHZ-031; TC-LEAK-087, TC-POIS-038, TC-POIS-050 (c) as the list check.
+  describe("paging and filters (slice 3)", () => {
+    const decode = (s: string) => s.replace(/&amp;/g, "&");
+    const link = (body: string, label: string) => decode(new RegExp(`href="([^"]+)">${label}<`).exec(body)?.[1] ?? "");
+    const titles = (body: string) => [...body.matchAll(/<a href="\/approvals\/[^"]+">(Q\d+)<\/a>/g)].map((m) => m[1]);
+    const many = async (n: number, o: { target?: string } = {}) => {
+      const ids: string[] = [];
+      for (let i = 0; i < n; i++) ids.push(await a.proposal({ title: `Q${String(i).padStart(2, "0")}`, ...o }));
+      return ids;
+    };
+
+    it("pages 25 at a time over the permitted set: the total, the next and previous pages, the last page line, and a read log of exactly the shown titles", async () => {
+      const ids = await many(27);
+      // Not counted and not listed: a proposal waiting for a declassification, and one to a scope carol does not steward.
+      const waiting = await a.proposal({ title: "Waiting one" });
+      await pool().query("insert into declassifications (proposal_version_id, recorded_scope_id) values ($1, $2)", [waiting, a.e.w.scopes.other]);
+      await a.proposal({ title: "Elsewhere", target: a.e.w.scopes.other });
+      const p1 = await carol.req("GET", "/approvals");
+      expect(p1.statusCode).toBe(200);
+      expect(p1.body).toContain("Waiting for approval: 27");
+      expect(titles(p1.body)).toHaveLength(25);
+      expect(p1.body).not.toContain("Previous page");
+      expect(p1.body).not.toContain("Waiting one");
+      expect(p1.body).not.toContain("Elsewhere");
+      const shown1 = ids.filter((id) => p1.body.includes(`/approvals/${id}"`));
+      expect(shown1).toHaveLength(25);
+      for (const id of ids) expect(await logged(a.e.w.carol, id), id).toEqual(shown1.includes(id) ? [a.e.w.scopes.fin] : []);
+      const p2 = await carol.req("GET", link(p1.body, "Next page"));
+      expect(titles(p2.body)).toHaveLength(2);
+      expect(p2.body).toContain("This is the last page.");
+      expect(new Set([...titles(p1.body), ...titles(p2.body)]).size).toBe(27);
+      const back = await carol.req("GET", link(p2.body, "Previous page"));
+      expect(titles(back.body)).toEqual(titles(p1.body));
+    });
+
+    it("a version that fails to open takes no place and raises the alert; the total may count it; the page is still full", async () => {
+      const ids = await many(26);
+      await pool().query("update item_versions set body = set_byte(body, 20, get_byte(body, 20) # 255) where id = $1", [ids[1]]);
+      const p1 = await carol.req("GET", "/approvals");
+      expect(p1.body).toContain("Waiting for approval: 26");
+      expect(titles(p1.body)).toHaveLength(25);
+      expect(titles(p1.body)).not.toContain("Q01");
+      expect(p1.body).toContain("This is the last page.");
+      await settleAllAlerts();
+      expect(Number((await pool().query("select count(*) as n from integrity_alerts")).rows[0]?.n)).toBeGreaterThan(0);
+    });
+
+    it("a cursor from another page session or with other filters gives the out-of-date line and lists nothing", async () => {
+      await many(26);
+      const next = link((await carol.req("GET", "/approvals")).body, "Next page");
+      const other = await a.browserFor(a.e.w.carol);
+      for (const [b, url] of [
+        [other, next],
+        [carol, `${next}&order=newest`],
+        [carol, next.replace("cursor=", `scope=${a.e.w.scopes.fin}&cursor=`)],
+      ] as const) {
+        const res = await b.req("GET", url);
+        expect(res.statusCode, url).toBe(200);
+        expect(res.body).toContain("This page of the list is out of date. Start again from the first page.");
+        expect(titles(res.body)).toEqual([]);
+      }
+    });
+
+    it("filters by scope, agent and order from the permitted set only; any other filter answers as a random reference; the filtered empty line", async () => {
+      await many(2);
+      const random = (await carol.req("GET", `/approvals/${randomUUID()}`)).body;
+      for (const url of [`/approvals?scope=${a.e.w.scopes.other}`, `/approvals?scope=${randomUUID()}`, "/approvals?agent=ag_00000000000000000000000000", "/approvals?order=sideways"]) {
+        const res = await carol.req("GET", url);
+        expect(res.statusCode, url).toBe(404);
+        expect(res.body, url).toBe(random);
+      }
+      expect(titles((await carol.req("GET", "/approvals?order=newest")).body)).toEqual(["Q01", "Q00"]);
+      expect(titles((await carol.req("GET", `/approvals?scope=${a.e.w.scopes.fin}`)).body)).toEqual(["Q00", "Q01"]);
+      // Both now wait for a declassification, so nothing in Finance is reviewable.
+      await pool().query("insert into declassifications (proposal_version_id, recorded_scope_id) select id, $1 from item_versions where status = 'pending'", [a.e.w.scopes.other]);
+      const empty = await carol.req("GET", `/approvals?scope=${a.e.w.scopes.fin}`);
+      expect(empty.body).toContain("Nothing is waiting for you in Finance.");
+      expect(empty.body).toContain(`<a href="/approvals">Show all my scopes.</a>`);
+    });
+  });
+
   describe("the recovery session (BP-26 Task 13, REQ-SEC-077 item 4)", () => {
     it("reaches neither the approval page nor the declassification page, and a confirm with its cookie changes nothing (TC-AUTH-043 allow-list)", async () => {
       const id = await a.proposal();

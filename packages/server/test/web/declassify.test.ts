@@ -58,6 +58,15 @@ describe("the declassification page", () => {
   const closeWindow = (person: string) =>
     pool().query("update page_sessions set second_factor_at = $2 where person_id = (select id from persons where person_handle = $1)", [person, new Date(a.e.k.clock.now().getTime() - 11 * 60_000)]);
 
+  it("the list is paged with a sealed cursor and no filters: a cursor that does not open gives the out-of-date line (slice 3 Task 13, REQ-WRT-029 item 4)", async () => {
+    const first = await carol.req("GET", "/declassifications");
+    expect(first.statusCode).toBe(200);
+    expect(first.body).toContain("Requests to declassify: 0");
+    const bad = await carol.req("GET", "/declassifications?cursor=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    expect(bad.statusCode).toBe(200);
+    expect(bad.body).toContain("This page of the list is out of date. Start again from the first page.");
+  });
+
   it("offers the request to a steward of the recorded scope: the proposal in full, the target's name, the sources in the steward's scope; the read is under the target scope", async () => {
     const { id, src } = await laundering();
     const req = await requirement(id, fin());
