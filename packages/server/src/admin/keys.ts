@@ -82,7 +82,6 @@ export async function revokeKey(d: KeyServiceDeps, actor: AdminActor, token: For
   const out = await act(d, actor, token, "key.revoke", keyId, { org: "share", draft: { reason } }, async (tx, bound, collector) => {
     const p = await prepareRevoke(signingDeps(d), { kind: "admin", handle: actor.handle, audit: who(actor) }, keyId, reason);
     if (!p || bound["state"] !== (p.wasCurrent ? "current" : "retired")) return stale();
-    p.start();
     await recordThenChange(d, tx, collector, who(actor), p, failed);
     return { kind: "done", line: ROTATE_ORG_TOO.includes(reason) ? "key_revoked_rotate_org" : "key_revoked" };
   });

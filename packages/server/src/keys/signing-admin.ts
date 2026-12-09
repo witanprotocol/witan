@@ -4,7 +4,8 @@
 // One service for the admin page and the local operator's command. The audit record commits first (inside `runAdminAction` for the page, on its own
 // for the command); then one keyring transaction makes the change with its key log entry, carrying the actor and the `action_id`; a failed change is
 // followed by `action.failed`. Revoking the current key rotates in the same step. The instance that handles a revocation stops using the key as soon
-// as the action is carried out, before the keyring change; every other instance stops at its next re-read.
+// as the keyring change commits, never before: a record or change that fails leaves this instance signing (Rex, Cass M6); every other instance stops
+// at its next re-read.
 import type { Pool, PoolClient } from "pg";
 import { adminHandles, notify, type ActorRole, type NoticeKind } from "../accounts/notices.js";
 import type { SigningKeyReason } from "../admin/api.js";
@@ -84,7 +85,7 @@ export async function prepareRevoke(
   actor: KeyActor,
   kid: string,
   reason: SigningKeyReason,
-): Promise<(PreparedKeyAction & { wasCurrent: boolean; start(): void }) | null> {
+): Promise<(PreparedKeyAction & { wasCurrent: boolean }) | null> {
   const row = (await d.ring.signingKeyRows()).find((r) => r.kid === kid && r.state !== "destroyed");
   if (!row) return null;
   const wasCurrent = row.state === "current";
@@ -92,9 +93,11 @@ export async function prepareRevoke(
   return {
     wasCurrent,
     entry: adminActions.signingKeyRevoke({ actor: actor.audit, revoked: kid, ...(next ? { newKey: next.kid } : {}), wasCurrent, privatePart: "destroyed", reason }),
-    // REQ-SEC-067 item 3: this instance stops signing with and verifying against the key when the action is carried out.
-    start: () => d.signer?.drop?.(kid),
-    change: async (actionId) => void (await d.ring.revokeSigningKey(kid, next, { actionId, actor: keyLogActor(actor), at: d.clock.now() })),
+    change: async (actionId) => {
+      await d.ring.revokeSigningKey(kid, next, { actionId, actor: keyLogActor(actor), at: d.clock.now() });
+      // REQ-SEC-067 item 3: this instance stops signing with and verifying against the key as soon as the revocation committed.
+      d.signer?.drop?.(kid);
+    },
     after: async () => {
       await d.signer?.refresh?.().catch(() => undefined);
       await tellAdmins(d, actor, "signing_key_revoked", kid);

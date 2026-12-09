@@ -8,6 +8,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AdminActor, FormToken, SigningKeyId } from "../../src/admin/api.js";
 import { listKeys, revokeKey, rotateKey, type KeyServiceDeps } from "../../src/admin/keys.js";
+import { AuditUnavailable } from "../../src/audit/errors.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { createSigner, newSigningKey, type Signer } from "../../src/oauth/signer.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
@@ -194,26 +195,60 @@ describe("signing keys on the admin page", () => {
     expect((await record("signing_key.revoke", before))?.attrs).toMatchObject({ was_current: "false" });
   });
 
+  // REQ-AUD-021 (Remy I3, Rex, Cass M6): the record commits first; a keyring change that fails after it, or a stop between the two (the seam's fault
+  // point), appends action.failed under the same action_id and changes nothing, and this instance keeps signing with the current key.
+  const failingRing = (op: "rotate" | "revoke") =>
+    Object.assign(Object.create(w.ring) as typeof w.ring, {
+      [op === "rotate" ? "rotateSigningKey" : "revokeSigningKey"]: async () => Promise.reject(new Error("keyring down")),
+    });
+  const runOp = async (op: "rotate" | "revoke", dd: KeyServiceDeps) => {
+    const cur = await current();
+    return op === "rotate"
+      ? rotateKey(dd, a, await rotateForm(), { reason: "other" })
+      : revokeKey(dd, a, await revokeForm(cur), cur as SigningKeyId, { reason: "key_exposed" });
+  };
+  const stillSigns = async (kid: string) => {
+    expect(here.currentKid()).toBe(kid);
+    expect(await verifies(here, await sign(here))).toBe(true);
+  };
   it.each([
-    ["the keyring refuses", (): Partial<KeyServiceDeps> => ({ ring: Object.assign(Object.create(w.ring) as typeof w.ring, { rotateSigningKey: async () => Promise.reject(new Error("keyring down")) }) })],
-    // The test seam's fault point between the record and the keyring change (plan Task 23).
-    [
-      "the seam's signing_key_after_audit error",
-      (): Partial<KeyServiceDeps> => ({
-        step: async (name) => {
-          if (name === "signing_key_after_audit") throw new Error("injected fault");
-        },
-      }),
-    ],
-  ])("a keyring change that fails after its record (%s): action.failed with the same action_id, the answer is unavailable, nothing changed", async (_why, over) => {
+    ["rotate", "the keyring refuses"],
+    ["rotate", "the seam's signing_key_after_audit error"],
+    ["revoke", "the keyring refuses"],
+    ["revoke", "the seam's signing_key_after_audit error"],
+  ] as const)("%s: a keyring change that fails after its record (%s): action.failed with the same action_id, the answer is unavailable, nothing changed", async (op, why) => {
+    await here.refresh?.();
     const before = await states();
-    const broken: KeyServiceDeps = { ...d, ...over() };
-    expect(await rotateKey(broken, a, await rotateForm(), { reason: "other" })).toEqual({ kind: "unavailable" });
+    const cur = await current();
+    const over: Partial<KeyServiceDeps> =
+      why === "the keyring refuses"
+        ? { ring: failingRing(op) }
+        : {
+            step: async (name) => {
+              if (name === "signing_key_after_audit") throw new Error("injected fault");
+            },
+          };
+    expect(await runOp(op, { ...d, ...over })).toEqual({ kind: "unavailable" });
+    const action = op === "rotate" ? "signing_key.rotate" : "signing_key.revoke";
     const rows = (await pool().query<{ action: string; action_id: string; attrs: Record<string, string> }>("select action, action_id, attrs from audit_records order by seq desc limit 2")).rows.reverse();
-    expect(rows.map((r) => r.action)).toEqual(["signing_key.rotate", "action.failed"]);
+    expect(rows.map((r) => r.action)).toEqual([action, "action.failed"]);
     expect(rows[1]?.action_id).toBe(rows[0]?.action_id);
-    expect(rows[1]?.attrs).toEqual({ failed_action: "signing_key.rotate" });
+    expect(rows[1]?.attrs).toEqual({ failed_action: action });
     expect(await states()).toEqual(before);
+    await stillSigns(cur);
+  });
+
+  it.each(["rotate", "revoke"] as const)("%s: an audit append that fails writes no record, changes no key, and this instance keeps signing", async (op) => {
+    await here.refresh?.();
+    const before = await states();
+    const cur = await current();
+    const lastSeq = async () => (await pool().query<{ seq: string }>("select max(seq) as seq from audit_records")).rows[0]?.seq;
+    const seq = await lastSeq();
+    const audit = Object.assign(Object.create(d.audit) as typeof d.audit, { append: async () => Promise.reject(new AuditUnavailable()) });
+    expect(await runOp(op, { ...d, audit })).toEqual({ kind: "unavailable" });
+    expect(await lastSeq()).toBe(seq);
+    expect(await states()).toEqual(before);
+    await stillSigns(cur);
   });
 
   it("two concurrent rotations of the same current key: one wins, the other is refused, one current key remains", async () => {
