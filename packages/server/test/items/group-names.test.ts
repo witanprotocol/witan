@@ -4,7 +4,7 @@
 // (membership never reads a name), REQ-AUD-011, REQ-SEC-068 item 6. TC-CRYPT-007 (group runs), TC-LEAK-085, TC-CRYPT-001 (group name strings).
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { keyForm } from "../../src/accounts/name.js";
 import { RECORD_TYPES } from "../../src/crypto/encoding.js";
@@ -69,12 +69,21 @@ describe("sealed group names", () => {
     expect(await new BuiltinDirectory(pool()).facts(member)).toEqual(before);
   });
 
-  it("the access path never reads a group name: only the sealing module and the seam's lookup mention the opener (TC-LEAK-085)", () => {
+  it("the access path never reads a group name: only the sealing module, the admin name check and display, the seam's lookup and the upgrade mention the opener (TC-LEAK-085)", () => {
     const SRC = new URL("../../src/", import.meta.url).pathname;
     const walk = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : f.endsWith(".ts") ? [join(d, f)] : []));
     const users = walk(SRC).filter((p) => /openGroupNames/.test(readFileSync(p, "utf8"))).map((p) => relative(SRC, p));
-    // The one-time upgrade opens every group name to check its seal against the plaintext before it drops the column; nothing on the access path does.
-    expect(users.sort()).toEqual(["items/sealing.ts", "test-seam/lookup.ts", "upgrade/cutover.ts", "upgrade/seal.ts"]);
+    // The one-time upgrade opens every group name to check its seal against the plaintext before it drops the column; the admin page opens names for
+    // the uniqueness check and to show them (decision #295); nothing on the access path does.
+    expect(users.sort()).toEqual(["admin/names.ts", "admin/refs.ts", "items/sealing.ts", "test-seam/lookup.ts", "upgrade/cutover.ts", "upgrade/seal.ts"]);
+    // Nothing on the access path imports those two admin modules either (Kai): a new reader there fails by path, not only by name.
+    const openers = new Set([join(SRC, "admin/names.ts"), join(SRC, "admin/refs.ts")]);
+    const accessPath = ["authz", "mcp", "tools", "directory"].flatMap((d) => walk(join(SRC, d)));
+    const importers = accessPath.filter((p) =>
+      [...readFileSync(p, "utf8").matchAll(/from\s+"(\.[^"]+)"/g)].some((m) => openers.has(join(dirname(p), (m[1] as string).replace(/\.js$/, ".ts")))),
+    );
+    expect(accessPath.length).toBeGreaterThan(0);
+    expect(importers.map((p) => relative(SRC, p))).toEqual([]);
   });
 
   it("the key form comparison refuses `Sales` after `sales`, and finds the group by any spelling it is typed in", async () => {
@@ -89,8 +98,10 @@ describe("sealed group names", () => {
   });
 
   it("no plaintext name column exists, and the sealed one states its class", async () => {
-    const cols = (await pool().query<{ column_name: string }>("select column_name from information_schema.columns where table_name = 'groups' order by column_name")).rows.map((r) => r.column_name);
-    expect(cols).toEqual(["created_at", "id", "sealed_name"]);
+    const cols = (await pool().query<{ column_name: string; data_type: string }>("select column_name, data_type from information_schema.columns where table_name = 'groups' order by column_name")).rows;
+    expect(cols.map((r) => r.column_name)).toEqual(["created_at", "generation", "id", "sealed_name"]);
+    // The generation is a class M counter (0063); the sealed name is the only column that can hold text.
+    expect(cols.filter((r) => ["text", "bytea", "character varying", "character", "json", "jsonb"].includes(r.data_type)).map((r) => r.column_name)).toEqual(["sealed_name"]);
     const note = (await pool().query<{ d: string | null }>("select col_description('groups'::regclass, a.attnum) as d from pg_attribute a where a.attrelid = 'groups'::regclass and a.attname = 'sealed_name'")).rows[0]?.d;
     expect(note).toMatch(/class S/);
   });
