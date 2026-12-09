@@ -111,7 +111,9 @@ export async function runKeys(argv: readonly string[], deps: KeysDeps): Promise<
       await auditFirst({ pool, audit: opened.audit, entry: p.entry, change: p.change });
       await p.after().catch(() => undefined);
       deps.out(`signing key ${cmd.kid} revoked as compromised and destroyed.`);
-      if (p.wasCurrent) deps.out("It was the current key: a new key signs from now on, and every agent signs in again.");
+      if (p.wasCurrent) {
+        deps.out("It was the current key: a new key signs from now on. The access tokens it signed stop working; agents get new ones on their own, and nobody has to sign in again.");
+      }
     }
     deps.out("A running server stops using the old key at its next re-read of the keys, within 10 seconds. Every admin is told at their next sign-in.");
     // This build cannot rotate the org key: the residual is stated in docs/operators.md (Remy I2, Cass I5, Uma S10).

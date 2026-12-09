@@ -130,7 +130,9 @@ describe("witan keys (built CLI)", () => {
     const victim = await current();
     const r = await witan(["revoke", victim, "--reason", "key_exposed"]);
     expect(r.code).toBe(0);
-    expect(r.out).toContain("every agent signs in again");
+    // Agents get new tokens on their own; nobody signs in again (Remy R1-1, the page's copy of Quinn Q12).
+    expect(r.out).toContain("It was the current key: a new key signs from now on. The access tokens it signed stop working; agents get new ones on their own, and nobody has to sign in again.");
+    expect(r.out).not.toContain("signs in again");
     // This build cannot rotate the org key (docs/operators.md), so the command does not advise it (Remy I2, Cass I5, Uma S10).
     expect(r.out).toContain("The key may have been exposed. Check this host for signs of a break-in, and see docs/operators.md.");
     expect(r.out).not.toMatch(/org key/i);
