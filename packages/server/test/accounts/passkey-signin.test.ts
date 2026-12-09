@@ -368,7 +368,7 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
     expect(await live(late.h)).toBe(0);
   });
 
-  it("six failure causes issue the same statements in the same order, write only the owner row and the source row, and verify one signature each (TC-AUTH-040 j, REQ-SEC-062 item 5)", async () => {
+  it("seven failure causes issue the same statements in the same order, write only the owner row and the source row, and verify one signature each (TC-AUTH-040 j, REQ-SEC-062 item 5)", async () => {
     const known = await frank("known");
     const off = await frank("trace-off");
     await w.k.db.pool.query("update users set status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [off.h]);
@@ -378,6 +378,9 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
     const mismatch = await frank("mismatch");
     const broken = await frank("broken");
     await w.k.db.pool.query("update account_records set sealed = set_byte(sealed, length(sealed) - 1, get_byte(sealed, length(sealed) - 1) # 1) where person_handle = $1", [broken.h]);
+    // A storage writer deleted the record row (CA4): the open still reads a key and floor, as for an unknown credential (Cass N-A1).
+    const gone = await frank("row-deleted");
+    await w.k.db.pool.query("delete from account_records where person_handle = $1", [gone.h]);
     const runs: Array<[string, () => Promise<Tried>]> = [
       ["unknown credential", () => tryPasskey(new SoftAuthenticator(), null)],
       ["bad signature", () => tryPasskey(known.auth, known.h, { assert: { badSignature: true } })],
@@ -385,6 +388,7 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
       ["entry without the credential", () => tryPasskey(lacking.auth, lacking.h)],
       ["user handle mismatch", () => tryPasskey(mismatch.auth, mismatch.h, { userHandle: Buffer.alloc(32, 3).toString("base64url") })],
       ["unreadable record", () => tryPasskey(broken.auth, broken.h)],
+      ["record row deleted", () => tryPasskey(gone.auth, gone.h)],
     ];
     const traces: string[][] = [];
     for (const [label, run] of runs) {

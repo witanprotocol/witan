@@ -224,10 +224,16 @@ export class AccountRecordStore {
     for (const [handle, generation] of m) await this.raiseFloorAfterCommit(handle as PersonHandle, generation);
   }
 
-  /** A row, the key and the floor, read in one window (the row held `for share`, or `for update` by the caller). `null` for no row. */
+  /**
+   * A row, the key and the floor, read in one window (the row held `for share`, or `for update` by the caller). `null` for no row, after the same keyring
+   * read `equalWork` does, so a handle whose row was deleted issues the statements of an unknown one (REQ-SEC-062 item 5, Cass N-A1).
+   */
   private async readWindow(tx: PoolClient, handle: PersonHandle, lock: "share" | "update"): Promise<{ row: RecordRow; kf: KeyAndFloor } | null> {
     const row = await this.lockedRow(tx, handle, lock);
-    if (!row) return null;
+    if (!row) {
+      await this.keyAndFloor(handle, 1);
+      return null;
+    }
     if (lock === "share") await this.d.step?.("after_row_read");
     return { row, kf: await this.keyAndFloor(handle, row.person_key_version) };
   }
