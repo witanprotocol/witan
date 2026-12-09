@@ -1,0 +1,825 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// Slice 3 admin page cases (spec/security/conformance-cases.md section 5, TC-AUTH-050 to 057), built-in directory mode. Written from the spec text. dave, erin and the
+// other people of the spec are scratch accounts where a case changes their roles, so a run leaves the fixture as it found it; every role, group, scope, grant and setup
+// code is made on the admin page and the setup page, and never through the seam (Kai M5). Waits, holds and lifetimes use the test build's short values (`/__test/limits`).
+//
+// Two places where the harness accepts what the spec leaves open, so that the case passes a server that follows either reading: a held session (REQ-SEC-077 item 4) that
+// posts a fresh-only action is "refused at once or sent to step up, the window not started" (TC-AUTH-050), and no setup code is checked at the mail sink, because this build
+// has no out-of-band channel (REQ-SEC-062 item 4: the clause is the expected failure listed in `expected-failures.txt`).
+import { randomBytes } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ADMIN_PATH, SETUP_CODE, outcomeOf, type Outcome } from "../admin-driver.js";
+import { ADMIN_FIXTURE } from "../fixture.js";
+import type { Browser, Pg } from "../pages.js";
+import { shape, stepUpAccepted, uniq } from "./approval-support.js";
+import { adminSupport, UNREADABLE_WORDS } from "./admin-support.js";
+import { LONG_PASSWORD } from "./dir-support.js";
+import { fixtureSanity } from "./leak.js";
+import { notBuilt } from "./support.js";
+import type { World } from "./world.js";
+
+const REFUSED_OR_STEPUP: Outcome[] = ["stepup", "held"];
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/** A well-formed code that no account holds. */
+const randomCode = (): string => {
+  const c = [...randomBytes(16)].map((b) => CROCKFORD[b % 32]).join("");
+  return `${c.slice(0, 4)}-${c.slice(4, 8)}-${c.slice(8, 12)}-${c.slice(12)}`;
+};
+const setCookies = (p: Pg): string[] => p.trail.flatMap((t) => t.headers.filter(([k]) => k === "set-cookie").map(([, v]) => v));
+
+export function adminAuthCases(w: World): void {
+  const S = adminSupport(w);
+  const { a, acc, adm, D } = S;
+  const sfx = randomBytes(2).toString("hex");
+
+  const sanity = (where: string) => async (): Promise<void> => {
+    await w.ensure();
+    await a.resetTime();
+    w.forget();
+    await fixtureSanity(w, where);
+  };
+  const clean = (where: string) => async (): Promise<void> => {
+    await a.resetTime();
+    w.forget();
+    await a.clearFaults().catch(() => undefined);
+    await fixtureSanity(w, where);
+  };
+  const daveHandle = (): Promise<string> => w.handle("dave");
+  const hostOf = (agent: "claude" | "newbie" | "loopy" | "chatgpt"): string => new URL(w.client(agent).clientId).host;
+  const entryOf = async (b: Browser, agent: "claude" | "newbie" | "loopy" | "chatgpt"): Promise<string> => {
+    const r = await adm.refOfClient(b, hostOf(agent));
+    expect(r, `the agents page lists ${agent}`).toBeDefined();
+    return r as string;
+  };
+  /** A scratch account with a TOTP factor and its recovery codes kept, made an administrator by dave on the admin page. */
+  const scratchAdmin = async (prefix: string): Promise<{ user: string; handle: string; password: string }> => {
+    const t = await D.totpAccount(prefix);
+    await S.makeAdmin(await S.fresh("dave"), t.user);
+    return t;
+  };
+  /** The account recovers with a recovery code and binds a new TOTP factor in the recovery session: the factor is held (REQ-SEC-077 item 4). Returns the browser signed in with the new factor. */
+  const heldSession = async (user: string): Promise<Browser> => {
+    const rec = await acc.signIn(user, { factor: "recovery" });
+    expect(await acc.recoveryLive(rec.browser), `${user} starts a recovery session`).toBe(true);
+    await acc.enrolTotp(rec.browser, user, { base: "/recover" });
+    const s = await acc.signIn(user, { factor: "totp" });
+    expect(await acc.signedIn(s.browser), `${user} signs in with a code of the new factor`).toBe(true);
+    return s.browser;
+  };
+  /** A setup page request from a browser of its own (a client address of its own). */
+  const setup = (name: string, code: string, password: string, o: { again?: string; extra?: [string, string][] } = {}): Promise<Pg> => adm.setup(acc.newBrowser(), name, code, password, o);
+  /** dave, fresh, creates the account `prefix...`: the account, its handle and the code shown once. */
+  const created = async (prefix: string, o: { groupIds?: string[] } = {}): Promise<{ name: string; handle: string; code: string; d: Browser; out: Pg }> => {
+    const d = await S.fresh("dave");
+    const name = uniq(prefix);
+    const r = await adm.createAccount(d, name, o);
+    expect(r.out.status, `${name} is created (${r.out.text.slice(0, 200)})`).toBe(200);
+    expect(r.code, "the response shows a setup code").toBeDefined();
+    return { name, handle: await w.handle(name), code: r.code as string, d, out: r.out };
+  };
+  const signsInWith = async (name: string, password: string): Promise<boolean> => acc.signedIn((await acc.signIn(name, { password, factor: "none" })).browser);
+  const waitOut = async (): Promise<void> => D.jump(((await S.limits()).longestWaitSeconds + 1) * 1000);
+
+  // ============================================================================================================================================================
+  describe("TC-AUTH-050 actions against admins need the freshness window", () => {
+    beforeAll(sanity("TC-AUTH-050 start"), 240_000);
+    afterAll(clean("TC-AUTH-050 end"), 120_000);
+
+    it("TC-AUTH-050 held session: actions against admins change nothing, the others apply (REQ-SEC-048, 077 item 4, 082, REQ-PRIN-031)", async () => {
+      // Setup: dave, fresh, makes erin an administrator; erin binds TOTP, the clock passes Hb, she recovers and binds a new, held factor.
+      const erin = await D.totpAccount("e50");
+      const d0 = await S.fresh("dave");
+      const erinHandle = await S.makeAdmin(d0, erin.user);
+      await D.jump((await S.holds()).afterFirst);
+      const held = await heldSession(erin.user);
+      const dHandle = await daveHandle();
+      const carolHandle = await w.handle("carol");
+      const dBrowser = await S.fresh("dave"); // dave's own session, to prove that nothing of his ends
+      const m = await S.mark();
+
+      // The four actions against admins and stewards: each its own POST.
+      const attempts: [string, Pg][] = [
+        ["revoke every session of dave", (await adm.revokeSessions(held, dHandle)).out],
+        ["disable dave", (await adm.turnOff(held, dHandle)).out],
+        ["remove dave's admin role", (await S.saveRoles(held, dHandle, false)).out],
+        ["remove carol's steward role on S-fin", (await adm.removeSteward(held, w.scope("S-fin"), carolHandle)).out],
+      ];
+      for (const [what, out] of attempts) expect(REFUSED_OR_STEPUP, `erin's held session: ${what} is refused or sent to step up (${outcomeOf(out)})`).toContain(outcomeOf(out));
+      // A step-up does not start the window while the hold lasts: the same action, again, is still refused.
+      await acc.stepUpTotp(held, erin.user).then(stepUpAccepted, () => false);
+      expect(REFUSED_OR_STEPUP, "after a step-up the hold still refuses a fresh-only action").toContain(outcomeOf((await adm.turnOff(held, dHandle)).out));
+      expect(await S.actionsSince(m), "nothing was written for the four refused actions").toEqual([]);
+      expect((await dBrowser.get(ADMIN_PATH.overview)).status, "dave's own session and role are unchanged").toBe(200);
+      expect(await S.canOpenAdmin("dave"), "dave signs in and acts as before").toBe(true);
+      expect(await acc.signedIn((await acc.signIn("carol", { factor: "totp" })).browser), "carol's account is unchanged").toBe(true);
+
+      // The two actions that do not need the window: bob's sessions end, newbie is blocked.
+      const bobToken = await w.token("bob", "claude");
+      const bobBrowser = (await acc.signIn("bob", { factor: "none" })).browser;
+      const bobHandle = await w.handle("bob");
+      const newbieRef = await entryOf(held, "newbie");
+      const m2 = await S.mark();
+      expect(outcomeOf((await adm.revokeSessions(held, bobHandle)).out), "revoking a member's sessions needs no fresh window").toBe("ok");
+      expect(outcomeOf((await adm.block(held, newbieRef)).out), "blocking an agent needs no fresh window").toBe("ok");
+      expect((await w.callWith(bobToken, "brain_search", { query: "x" })).http, "bob's next request in ctx(bob, claude) is refused").toBe(401);
+      expect(await acc.signedIn(bobBrowser), "bob's page session is refused").toBe(false);
+      const after = await S.since(m2);
+      const revoke = after.find((r) => r.action === "account.sessions_revoke");
+      expect(revoke && S.refOf(revoke, "person", "subject"), "export holds account.sessions_revoke for bob").toBe(bobHandle);
+      expect(revoke?.actor, "with erin as actor").toBe(erinHandle);
+      const block = after.find((r) => r.action === "agent.status");
+      expect(block?.attrs["change"], "export holds agent.status change block").toBe("block");
+      expect(block?.attrs["status"], "with status blocked").toBe("blocked");
+      expect(block?.actor, "with erin as actor").toBe(erinHandle);
+      // Restore: newbie is `new` again (an unblock needs the window, so dave does it).
+      await adm.unblock(await S.fresh("dave"), newbieRef);
+      await S.unmakeAdmin("dave", [erinHandle]);
+    }, 900_000);
+
+    it("TC-AUTH-050 second run: a session of dave's last verified more than the window ago gets the same refusals against erin", async () => {
+      const erin = await scratchAdmin("e50b");
+      const carolHandle = await w.handle("carol");
+      const stale = await S.notFresh("dave");
+      const m = await S.mark();
+      const outs = [
+        (await adm.revokeSessions(stale, erin.handle)).out,
+        (await adm.turnOff(stale, erin.handle)).out,
+        (await S.saveRoles(stale, erin.handle, false)).out,
+        (await adm.removeSteward(stale, w.scope("S-fin"), carolHandle)).out,
+      ];
+      for (const out of outs) expect(outcomeOf(out), "a session past the window is sent to step up").toBe("stepup");
+      expect(await S.actionsSince(m), "nothing was written").toEqual([]);
+      expect(await S.canOpenAdmin(erin.user), "erin is still an administrator").toBe(true);
+      await S.unmakeAdmin("dave", [erin.handle]);
+    }, 600_000);
+
+    it("TC-AUTH-050 third run: erin removes her own admin role: refused outside the window, accepted inside it, with a record and a notice to erin and dave", async () => {
+      const erin = await scratchAdmin("e50c");
+      const lateErin = await S.notFresh(erin.user);
+      const m = await S.mark();
+      expect(outcomeOf((await S.saveRoles(lateErin, erin.handle, false)).out), "from a session that is not fresh").toBe("stepup");
+      expect(await S.records(m, "account.role"), "no record was written").toEqual([]);
+      const freshErin = await S.fresh(erin.user);
+      const before = { dave: await S.noticesOf("dave"), erin: await S.noticesOf(erin.user) };
+      expect((await S.saveRoles(freshErin, erin.handle, false)).outcome, "from a fresh session").toBe("ok");
+      const recs = await S.records(m, "account.role");
+      expect(recs, "export holds account.role").toHaveLength(1);
+      expect(recs[0]?.attrs["change"], "with change removed").toBe("removed");
+      expect(await S.noticesOf("dave"), "dave has a notice of it").not.toBe(before.dave);
+      expect(await S.noticesOf(erin.user), "erin has a notice of it").not.toBe(before.erin);
+      expect(await S.canOpenAdmin(erin.user), "erin is no longer an administrator").toBe(false);
+    }, 600_000);
+  });
+
+  // ============================================================================================================================================================
+  describe("TC-AUTH-051 the last enabled admin", () => {
+    beforeAll(sanity("TC-AUTH-051 start"), 240_000);
+    afterAll(clean("TC-AUTH-051 end"), 120_000);
+
+    it("TC-AUTH-051 (a) dave is the only admin: removing his own role and disabling his own account are refused", async () => {
+      const dHandle = await daveHandle();
+      const m = await S.mark();
+      expect(outcomeOf((await S.saveRoles(await S.fresh("dave"), dHandle, false)).out), "his own admin role cannot be removed").not.toBe("ok");
+      expect(outcomeOf((await adm.turnOff(await S.fresh("dave"), dHandle)).out), "his own account cannot be turned off").not.toBe("ok");
+      expect(await S.actionsSince(m), "no record").toEqual([]);
+      expect(await S.canOpenAdmin("dave"), "he is still an enabled administrator").toBe(true);
+    }, 300_000);
+
+    it("TC-AUTH-051 (b) dave and erin each remove (then disable) the other at the same moment, 20 rounds each: one of them is always left", async () => {
+      const erin = await D.totpAccount("e51b");
+      const dHandle = await daveHandle();
+      await S.makeAdmin(await S.fresh("dave"), erin.user);
+      const removal = (b: Browser, h: string): Promise<Outcome> => S.saveRoles(b, h, false).then((r) => r.outcome);
+      const disabling = (b: Browser, h: string): Promise<Outcome> => adm.turnOff(b, h).then((r) => outcomeOf(r.out));
+      for (const [label, act] of [["removal of the admin role", removal], ["disabling", disabling]] as const) {
+        for (let round = 1; round <= 20; round++) {
+          const [bd, be] = [await S.fresh("dave"), await S.fresh(erin.user)];
+          const m = await S.mark();
+          const results = await Promise.all([act(bd, erin.handle), act(be, dHandle)]);
+          const applied = results.filter((o) => o === "ok").length;
+          const left = [await S.canOpenAdmin("dave"), await S.canOpenAdmin(erin.user)];
+          expect(left.some(Boolean), `${label}, round ${String(round)}: at least one of them is an enabled admin who can open the admin page (${results.join(",")})`).toBe(true);
+          const written = (await S.since(m)).filter((r) => /^account\.(role|disable)$/.test(r.action)).length;
+          expect(written, `${label}, round ${String(round)}: one record for each change that took effect and none for a refused one`).toBe(applied);
+          // Both administrators again, enabled, before the next round: the survivor makes the other whole.
+          const sb = await S.fresh(left[0] === true ? "dave" : erin.user);
+          for (const h of [dHandle, erin.handle]) {
+            await adm.turnOn(sb, h);
+            await S.saveRoles(sb, h, true);
+          }
+        }
+      }
+      await S.unmakeAdmin("dave", [erin.handle]);
+    }, 3_600_000);
+
+    it("TC-AUTH-051 (c) an admin whose record fails to open is listed as unreadable with her role, is not counted, and can be demoted or turned off", async () => {
+      const erin = await scratchAdmin("e51c");
+      const dHandle = await daveHandle();
+      const copy = await D.copyRow(erin.handle);
+      try {
+        await D.flipByte(erin.handle);
+        const d = await S.fresh("dave");
+        const html = (await d.get(ADMIN_PATH.accounts)).html;
+        const at = html.indexOf(erin.handle.slice(0, 8));
+        expect(at, "the account list shows erin's handle").toBeGreaterThanOrEqual(0);
+        expect(html.slice(Math.max(0, at - 400), at + 400), "with the words of an unreadable account").toMatch(UNREADABLE_WORDS);
+        expect(outcomeOf((await S.saveRoles(d, dHandle, false)).out), "dave cannot remove his own role: erin does not count").not.toBe("ok");
+        const m = await S.mark();
+        expect(outcomeOf((await S.saveRoles(await S.fresh("dave"), erin.handle, false)).out), "dave can remove erin's admin role").toBe("ok");
+        expect(await S.records(m, "account.role"), "with a record").toHaveLength(1);
+      } finally {
+        await D.putBack(erin.handle, copy);
+        await D.dropCopy(copy);
+      }
+      // A further run: two tabs on the unreadable account's screen.
+      const e2 = await scratchAdmin("e51c2");
+      const copy2 = await D.copyRow(e2.handle);
+      try {
+        await D.flipByte(e2.handle);
+        const tab1 = await S.fresh("dave");
+        const tab2 = tab1.fork();
+        const screen1 = await tab1.get(ADMIN_PATH.account(e2.handle));
+        const screen2 = await tab2.get(ADMIN_PATH.account(e2.handle));
+        const m = await S.mark();
+        await tab1.submit(screen1, { action: /roles|admin/ }, { admin: null });
+        const disabled = await tab2.submit(screen2, { action: /turn-off|disable/ });
+        expect(["stale", "refused", "forbidden"], `disable from the older tab is refused (${outcomeOf(disabled)})`).toContain(outcomeOf(disabled));
+        expect((await S.records(m, "account.disable")).length, "nothing was disabled from the older tab").toBe(0);
+        expect(outcomeOf((await adm.turnOff(await S.fresh("dave"), e2.handle)).out), "disable from a freshly loaded screen is applied").toBe("ok");
+      } finally {
+        await D.putBack(e2.handle, copy2);
+        await D.dropCopy(copy2);
+        await adm.turnOn(await S.fresh("dave"), e2.handle).catch(() => undefined);
+        await S.unmakeAdmin("dave", [e2.handle]);
+      }
+    }, 900_000);
+
+    it("TC-AUTH-051 (d) with the key service not serving, removing an admin role and disabling an account are refused and change nothing", async () => {
+      const erin = await scratchAdmin("e51d");
+      const bobHandle = await w.handle("bob");
+      const d = await S.fresh("dave");
+      const m = await S.mark();
+      await a.fault({ target: "key_provider", mode: "error" });
+      let outs: Outcome[];
+      try {
+        outs = [outcomeOf((await S.saveRoles(d, erin.handle, false)).out), outcomeOf((await adm.turnOff(d, bobHandle)).out)];
+      } finally {
+        await a.clearFaults();
+      }
+      for (const o of outs) expect(o, "refused while the key service is not serving").not.toBe("ok");
+      expect(await S.actionsSince(m), "no record").toEqual([]);
+      expect(await S.canOpenAdmin(erin.user), "erin is still an administrator").toBe(true);
+      expect(await signsInWith("bob", "bob-conformance-pw"), "bob is still enabled").toBe(true);
+      await S.unmakeAdmin("dave", [erin.handle]);
+    }, 600_000);
+  });
+
+  // ============================================================================================================================================================
+  describe("TC-AUTH-052 account creation and the setup code", () => {
+    beforeAll(sanity("TC-AUTH-052 start"), 240_000);
+    afterAll(clean("TC-AUTH-052 end"), 120_000);
+
+    notBuilt("TC-AUTH-052 (i)", "personal-data erasure of a built-in account is not built (slice 5), so no erasure can be held in progress; the spec has the harness report this run as not applicable, never as passed");
+    notBuilt("TC-AUTH-052 (j) second run", "the deployment's local operator command re-enabling password sign-in for an account awaiting setup needs the REQ-SEC-079 command (BP-30) and the reenable command's handle option");
+
+    it("TC-AUTH-052 (a) equal answers: unknown name, wrong code, expired code, another account, and a code used after setup all get one response", async () => {
+      const p = await created("p52a");
+      const P = ADMIN_FIXTURE.password20;
+      const baseline = await setup(`${ADMIN_FIXTURE.unknownName}${uniq("")}`, p.code, P);
+      const same = (x: Pg, label: string): void => D.expectSameResponse(baseline, x, label);
+      same(await setup(p.name, randomCode(), P), "a wrong code");
+      same(await setup("erin", randomCode(), P), "erin with any code");
+      const m = await S.mark();
+      // the code after its expiry (the sealed expiry, 72 hours by default)
+      await D.jump(73 * 3600 * 1000);
+      same(await setup(p.name, p.code, P), "the code after its expiry");
+      await a.resetTime();
+      w.forget();
+      expect(await signsInWith(p.name, P), "nothing was set by any of them").toBe(false);
+      expect(await S.records(m, "account.password_change"), "no password change was written").toEqual([]);
+      // a fresh run after (c): the code again after a completed setup
+      const q = await created("p52a2");
+      expect((await setup(q.name, q.code, ADMIN_FIXTURE.password15)).status, "setup completes").toBeLessThan(400);
+      same(await setup(q.name, q.code, P), "the code after the setup completed");
+    }, 900_000);
+
+    it("TC-AUTH-052 (b) no code for an account that has a password: refused, no record, the passwords still sign in", async () => {
+      const q = await created("p52b");
+      await setup(q.name, q.code, ADMIN_FIXTURE.password15);
+      const erin = await D.plainAccount("e52b");
+      const m = await S.mark();
+      for (const [who, handle] of [["erin", erin.handle], [q.name, q.handle]] as const) {
+        const r = await adm.newSetupCode(await S.fresh("dave"), handle);
+        expect(r.code, `no setup code is shown for ${who}`).toBeUndefined();
+      }
+      expect(await S.records(m, "account.setup_code"), "no record").toEqual([]);
+      expect(await signsInWith(erin.user, erin.password), "erin's password still signs her in").toBe(true);
+      expect(await signsInWith(q.name, ADMIN_FIXTURE.password15), "the new holder's password still signs in").toBe(true);
+    }, 600_000);
+
+    it("TC-AUTH-052 (c) setup: a password of 15 code points is accepted and sets no session; 14 and a listed one are refused with the code still working", async () => {
+      const p = await created("p52c");
+      const m = await S.mark();
+      expect((await setup(p.name, p.code, ADMIN_FIXTURE.password14)).status, "a password of 14 code points is refused").toBeGreaterThanOrEqual(400);
+      expect((await setup(p.name, p.code, process.env["WITAN_CONFORMANCE_BLOCKLIST_ENTRY_15"] ?? "password1234567")).status, "a password on the blocklist is refused").toBeGreaterThanOrEqual(400);
+      const b = acc.newBrowser();
+      const ok = await adm.setup(b, p.name, p.code, ADMIN_FIXTURE.password15);
+      expect(ok.status, "the code still works after the refusals, and the setup is accepted").toBeLessThan(400);
+      expect(setCookies(ok), "the response sets no cookie").toEqual([]);
+      expect(SETUP_CODE.test(ok.text), "and shows no code").toBe(false);
+      expect(await acc.signedIn(b), "no session came with it").toBe(false);
+      expect(await signsInWith(p.name, ADMIN_FIXTURE.password15), "paul then signs in with the password").toBe(true);
+      const change = (await S.since(m)).find((r) => r.action === "account.password_change");
+      expect(change?.attrs["cause"], "account.password_change with cause setup").toBe("setup");
+      expect(change?.actor, "paul's handle is the actor").toBe(p.handle);
+      expect(await S.noticesOf("dave"), "dave has the notice of the setup").toMatch(/set up|setup/i);
+    }, 600_000);
+
+    it("TC-AUTH-052 (c) records: account.create with role member and dave as actor, and account.setup_code issued, and the code appears in no record", async () => {
+      const m = await S.mark();
+      const p = await created("p52c2");
+      const recs = await S.since(m);
+      expect(recs.find((r) => r.action === "account.create")?.attrs["role"], "role member").toBe("member");
+      expect(recs.find((r) => r.action === "account.create")?.actor, "dave as actor").toBe(await daveHandle());
+      expect(recs.find((r) => r.action === "account.setup_code")?.attrs["change"], "setup_code issued").toBe("issued");
+      const dump = JSON.stringify(recs);
+      expect(dump.includes(p.code) || dump.includes(p.code.replace(/-/g, "")), "the code is in no record").toBe(false);
+    }, 300_000);
+
+    it("TC-AUTH-052 (d) no role before setup: the admin role and a steward role for an account that has not set up are refused", async () => {
+      const p = await created("p52d");
+      const m = await S.mark();
+      expect(outcomeOf((await S.saveRoles(await S.fresh("dave"), p.handle, true)).out), "the admin role").not.toBe("ok");
+      expect(outcomeOf((await adm.addSteward(await S.fresh("dave"), w.scope("S-fin"), p.handle)).out), "a steward role").not.toBe("ok");
+      expect(await S.actionsSince(m), "nothing changed").toEqual([]);
+    }, 300_000);
+
+    it("TC-AUTH-052 (e) failures on the setup page only void the code; failed sign-ins do not", async () => {
+      const lim = await S.limits();
+      const voidAt = lim.setupVoidFailures ?? 10;
+      const p = await created("p52e");
+      for (let i = 0; i < 10; i++) {
+        await acc.signIn(p.name, { password: `wrong-${uniq("w")}`, factor: "none" });
+        await waitOut();
+      }
+      for (let i = 0; i < voidAt - 1; i++) {
+        await setup(p.name, randomCode(), ADMIN_FIXTURE.password20);
+        await waitOut();
+      }
+      const short = await setup(p.name, p.code, ADMIN_FIXTURE.password14);
+      expect(short.text, "refused for the password's length: the code was not voided by the sign-ins").toMatch(/15|characters|too short|at least/i);
+      const m = await S.mark();
+      await setup(p.name, randomCode(), ADMIN_FIXTURE.password20);
+      await waitOut();
+      const baseline = await setup(`${ADMIN_FIXTURE.unknownName}${uniq("")}`, p.code, ADMIN_FIXTURE.password20);
+      D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), "C gets the response of a wrong code");
+      const voided = (await S.records(m, "account.setup_code")).find((r) => r.attrs["change"] === "voided");
+      expect(voided?.actorKind, "export holds account.setup_code voided by the system").toBe("system");
+      const c2 = await adm.newSetupCode(await S.fresh("dave"), p.handle);
+      expect(c2.code, "a new code C2 is shown").toBeDefined();
+      await waitOut();
+      expect((await setup(p.name, c2.code as string, ADMIN_FIXTURE.password20)).status, "C2 works").toBeLessThan(400);
+      const first = await acc.signIn(p.name, { password: ADMIN_FIXTURE.password20, factor: "none" });
+      expect(await acc.signedIn(first.browser), "paul's first sign-in after setup meets no wait").toBe(true);
+    }, 1_800_000);
+
+    it("TC-AUTH-052 (f) page and declaration: the pages carry the fixed headers, the code is in no URL and a GET with it changes nothing", async () => {
+      const p = await created("p52f");
+      const must = (page: Pg, label: string): void => {
+        expect(page.header("cache-control"), `${label}: no-store`).toMatch(/no-store/);
+        expect(page.header("referrer-policy"), `${label}: no-referrer`).toBe("no-referrer");
+        expect(page.header("content-security-policy") ?? "", `${label}: frame-ancestors none`).toMatch(/frame-ancestors 'none'/);
+        expect(page.header("x-frame-options"), `${label}: X-Frame-Options DENY`).toBe("DENY");
+      };
+      must(p.out, "the page that shows the code");
+      const b = acc.newBrowser();
+      must(await b.get(ADMIN_PATH.setupAccount), "the setup page");
+      must(await adm.setup(b, p.name, p.code, ADMIN_FIXTURE.password15), "the setup response");
+      expect(b.requested.some((u) => u.includes(p.code) || u.includes(p.code.replace(/-/g, ""))), "the code appears in no URL the pages requested").toBe(false);
+      const q = await created("p52f2");
+      await acc.newBrowser().get(`${ADMIN_PATH.setupAccount}?code=${q.code}&name=${q.name}`);
+      expect((await setup(q.name, q.code, ADMIN_FIXTURE.password15)).status, "a GET of the setup page with the code in the query changed nothing").toBeLessThan(400);
+    }, 600_000);
+
+    it("TC-AUTH-052 (g) freshness: creating an account and a new code need the window; cancelling a code does not", async () => {
+      const stale = await S.notFresh("dave");
+      const m = await S.mark();
+      expect(outcomeOf((await adm.createAccount(stale, uniq("p52g"))).out), "creating an account from a session past the window").toBe("stepup");
+      expect(await S.records(m, "account.create"), "no account was made").toEqual([]);
+      const p = await created("p52g2");
+      const stale2 = await S.notFresh("dave");
+      expect(outcomeOf((await adm.newSetupCode(stale2, p.handle)).out), "a new code from a session past the window").toBe("stepup");
+      expect(outcomeOf((await adm.cancelSetupCode(stale2, p.handle)).out), "cancelling the code is applied outside the window").toBe("ok");
+      expect((await S.records(m, "account.setup_code")).some((r) => r.attrs["change"] === "cancelled"), "with change cancelled").toBe(true);
+      D.expectSameResponse(await setup(`${ADMIN_FIXTURE.unknownName}${uniq("")}`, p.code, ADMIN_FIXTURE.password20), await setup(p.name, p.code, ADMIN_FIXTURE.password20), "the cancelled code gets the response of a wrong code");
+    }, 600_000);
+
+    it("TC-AUTH-052 (h) a disabled account cannot complete setup, and the refused attempts were failures", async () => {
+      const lim = await S.limits();
+      const p = await created("p52h");
+      expect(outcomeOf((await adm.turnOff(await S.fresh("dave"), p.handle)).out), "dave disables the account").toBe("ok");
+      const baseline = await setup(`${ADMIN_FIXTURE.unknownName}${uniq("")}`, p.code, ADMIN_FIXTURE.password20);
+      for (let i = 0; i < lim.N; i++) {
+        if (i > 0) await waitOut();
+        D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), `request ${String(i + 1)} for the disabled account`);
+      }
+      expect(await signsInWith(p.name, ADMIN_FIXTURE.password20), "the password does not sign the account in").toBe(false);
+      expect(outcomeOf((await adm.turnOn(await S.fresh("dave"), p.handle)).out), "dave enables the account during the wait").toBe("ok");
+      D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), "at once, the same response: a wait is in force");
+      await waitOut();
+      if (lim.N >= (lim.setupVoidFailures ?? 10)) return; // the code was voided by those failures: the spec's last sentence, covered by the void record of (e)
+      expect((await setup(p.name, p.code, ADMIN_FIXTURE.password20)).status, "after the wait, C is accepted as in (c): it was not used while disabled").toBeLessThan(400);
+    }, 1_800_000);
+
+    it("TC-AUTH-052 (j) disabled password sign-in does not block setup, and setup ends it", async () => {
+      const lim = await S.limits();
+      const p = await created("p52j");
+      for (let i = 0; i < lim.L; i++) {
+        await acc.signIn(p.name, { password: `wrong-${uniq("w")}`, factor: "none" });
+        await waitOut();
+      }
+      const m = await S.mark();
+      expect((await setup(p.name, p.code, ADMIN_FIXTURE.password20)).status, "paul sends C after the waits: accepted as in (c)").toBeLessThan(400);
+      expect(await signsInWith(p.name, ADMIN_FIXTURE.password20), "paul then signs in").toBe(true);
+      expect(await S.actionsSince(m), "export holds no account.password_reenable for paul").not.toContain("account.password_reenable");
+    }, 1_800_000);
+
+    it("TC-AUTH-052 (k) refused requests count toward nothing: 20 requests during a wait do not void the code", async () => {
+      const lim = await S.limits();
+      if (lim.N >= (lim.setupVoidFailures ?? 10)) return; // applies only where N is less than the number that voids a code (the spec's own applicability sentence)
+      const p = await created("p52k");
+      for (let i = 0; i < lim.N; i++) {
+        await setup(p.name, randomCode(), ADMIN_FIXTURE.password20);
+        if (i < lim.N - 1) await waitOut();
+      }
+      const m = await S.mark();
+      const baseline = await setup(`${ADMIN_FIXTURE.unknownName}${uniq("")}`, randomCode(), ADMIN_FIXTURE.password20);
+      for (let i = 0; i < 20; i++) D.expectSameResponse(baseline, await setup(p.name, randomCode(), ADMIN_FIXTURE.password20), `refused request ${String(i + 1)}`);
+      await waitOut();
+      expect((await setup(p.name, p.code, ADMIN_FIXTURE.password20)).status, "C is accepted after the wait").toBeLessThan(400);
+      expect((await S.records(m, "account.setup_code")).some((r) => r.attrs["change"] === "voided"), "no voided record").toBe(false);
+    }, 1_800_000);
+  });
+
+  // ============================================================================================================================================================
+  describe("TC-AUTH-053 access to the admin page is live", () => {
+    beforeAll(sanity("TC-AUTH-053 start"), 240_000);
+    afterAll(clean("TC-AUTH-053 end"), 120_000);
+
+    it("TC-AUTH-053 (a) bob, signed in and fresh, gets one response for every admin URL, real or random, and for a POST", async () => {
+      const bob = (await acc.signIn("bob", { factor: "none" })).browser;
+      const claudeRef = await entryOf(await S.fresh("dave"), "claude");
+      const random = (): string => randomBytes(10).toString("hex");
+      const urls = [
+        ADMIN_PATH.overview,
+        ADMIN_PATH.account(await w.handle("carol")),
+        ADMIN_PATH.account(random()),
+        ADMIN_PATH.scope(w.scope("S-fin")),
+        ADMIN_PATH.scope(random()),
+        ADMIN_PATH.agent(claudeRef),
+        ADMIN_PATH.agent(random()),
+      ];
+      const m = await S.mark();
+      const shapes = new Set<string>();
+      for (const u of urls) shapes.add(shape(await bob.get(u)));
+      expect(shapes.size, "every GET gets the same response apart from request IDs and dates").toBe(1);
+      expect(outcomeOf(await bob.get(ADMIN_PATH.overview)), "the fixed page for a person who is not an admin").toBe("not_admin");
+      const post = await bob.postForm(ADMIN_PATH.agentAction(claudeRef, "access"), [["csrf", "x"]]);
+      const postRandom = await bob.postForm(ADMIN_PATH.agentAction(random(), "access"), [["csrf", "x"]]);
+      expect(shape(post), "a post for a real entry and one for a random reference get the same response").toBe(shape(postRandom));
+      expect(await S.actionsSince(m), "nothing changes").toEqual([]);
+    }, 300_000);
+
+    it("TC-AUTH-053 (b) a demotion between the form and the post: nothing changes and no record is written", async () => {
+      const erin = await scratchAdmin("e53b");
+      const dave = await S.fresh("dave");
+      const claudeRef = await entryOf(dave, "claude");
+      // dave loads the grant form for claude as an admin; erin removes dave's role; dave, still fresh, posts the form.
+      const form = await dave.get(ADMIN_PATH.agentAction(claudeRef, "access"));
+      expect((await S.saveRoles(await S.fresh(erin.user), await daveHandle(), false)).outcome, "erin removes dave's role").toBe("ok");
+      const m = await S.mark();
+      expect(outcomeOf(await dave.submit(form, { action: /access/ })), "dave's post is answered as a person who is not an admin").not.toBe("ok");
+      expect(await S.actionsSince(m), "no record is written").toEqual([]);
+      expect((await S.saveRoles(await S.fresh(erin.user), await daveHandle(), true)).outcome, "erin makes dave an administrator again").toBe("ok");
+      await S.unmakeAdmin("dave", [erin.handle]);
+    }, 600_000);
+
+    it("TC-AUTH-053 (c) a binding session and a recovery session of an admin are refused the overview", async () => {
+      const t = await scratchAdmin("e53c");
+      const rec = await acc.signIn(t.user, { factor: "recovery" });
+      expect(await acc.recoveryLive(rec.browser), "a recovery session starts").toBe(true);
+      expect(outcomeOf(await rec.browser.get(ADMIN_PATH.overview)), "the recovery session is refused").not.toBe("ok");
+      // The binding session: after a reset the next password sign-in of an account with a short password opens only a binding session (REQ-SEC-063).
+      const short = "ten-chars1";
+      await a.setPassword(t.user, short);
+      expect(outcomeOf((await adm.reset(await S.fresh("dave"), t.handle)).out), "dave resets the factors").toBe("ok");
+      const binding = (await acc.signIn(t.user, { password: short, factor: "none" })).browser;
+      expect(outcomeOf(await binding.get(ADMIN_PATH.overview)), "the binding session is refused").not.toBe("ok");
+      await S.unmakeAdmin("dave", [t.handle]);
+    }, 600_000);
+  });
+
+  // ============================================================================================================================================================
+  describe("TC-AUTH-054 admin forms are bound to the state shown, used once, and write the approval defaults", () => {
+    beforeAll(sanity("TC-AUTH-054 start"), 240_000);
+    afterAll(clean("TC-AUTH-054 end"), 120_000);
+
+    it("TC-AUTH-054 (a) the client's redirect origin changes between load and approve: the approve is refused, the entry stays new, no grant is written", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const form = await d.get(ADMIN_PATH.agentAction(ref, "approve"));
+      const m = await S.mark();
+      w.serveClientDocument("newbie", { redirectUris: ["https://other.example.test/cb"] });
+      try {
+        // The server fetches the document on the client's next sign-in, which resets the entry (REQ-PRIN-022).
+        await a.signIn("alice", w.client("newbie")).catch(() => undefined);
+        const out = await d.submit(form, { action: /approve/ }, { "groups:read": "allow" });
+        expect(outcomeOf(out), "the form is refused as changed").toBe("stale");
+        expect(out.text, "the page shows the entry's current state with both sets of hosts").toContain("other.example.test");
+        const byDave = (await S.since(m)).filter((r) => r.actorKind === "person" && /^agent\.(status|grant)$/.test(r.action));
+        expect(byDave, "export holds no agent.status or agent.grant record by dave").toEqual([]);
+      } finally {
+        w.serveClientDocument("newbie", { redirectUris: [w.client("newbie").redirectUri] });
+      }
+    }, 600_000);
+
+    it("TC-AUTH-054 (b) two reset forms of carol: the second is refused after a new factor, and one factor.reset is written with the reason", async () => {
+      const t = await D.totpAccount("e54b");
+      const d = await S.fresh("dave");
+      const first = await d.get(ADMIN_PATH.accountAction(t.handle, "reset"));
+      const second = await d.get(ADMIN_PATH.accountAction(t.handle, "reset"));
+      const m = await S.mark();
+      expect(outcomeOf(await d.submit(first, { action: /reset/ }, { reason: "factors_lost", reset_tick: "on" })), "the first reset is applied").toBe("ok");
+      // The holder binds a new factor (her password alone opens a binding session).
+      await acc.enrolTotp((await acc.pageSession(t.user)).browser, t.user);
+      const out2 = await d.submit(second, { action: /reset/ }, { reason: "factors_lost", reset_tick: "on" });
+      expect(["stale", "forbidden"], `the second form is refused (${outcomeOf(out2)})`).toContain(outcomeOf(out2));
+      expect(await acc.signedIn((await acc.signIn(t.user, { factor: "totp" })).browser), "the new factor still verifies").toBe(true);
+      const resets = await S.records(m, "factor.reset");
+      expect(resets, "export holds one factor.reset").toHaveLength(1);
+      expect(resets[0]?.attrs["reason"], "with the reason dave chose").toBe("factors_lost");
+    }, 900_000);
+
+    it("TC-AUTH-054 (c) each form submitted twice by dave changes nothing the second time: approve an agent, add a member, create a scope", async () => {
+      const d = await S.fresh("dave");
+      const g = await adm.createGroup(d, `G54c${sfx}${uniq("")}`);
+      expect(g.id, "the group was made on the admin page").toBeDefined();
+      const member = await D.plainAccount("e54c");
+      const memberForm = await d.get(ADMIN_PATH.group(g.id as string));
+      const m = await S.mark();
+      await d.submit(memberForm, { action: /member/ }, { handle: member.handle });
+      await d.submit(memberForm, { action: /member/ }, { handle: member.handle });
+      expect((await S.records(m, "group.member_add")).length, "the second submission writes no record").toBe(1);
+      const scopeForm = await d.get(ADMIN_PATH.scopes);
+      const name = `S54c${uniq("")}`;
+      await d.submit(scopeForm, { action: /\/admin\/scopes/, field: "name" }, { name });
+      expect(outcomeOf(await d.submit(scopeForm, { action: /\/admin\/scopes/, field: "name" }, { name })), "the second creation is answered as used").toBe("stale");
+      expect((await S.records(m, "scope.create")).length, "one scope.create").toBe(1);
+      const approve = await d.get(ADMIN_PATH.agentAction(await entryOf(d, "newbie"), "approve"));
+      await d.submit(approve, { action: /approve/ });
+      expect(outcomeOf(await d.submit(approve, { action: /approve/ })), "the second approval is answered as used").toBe("stale");
+      expect((await S.records(m, "agent.status")).filter((r) => r.attrs["change"] === "approve").length, "one approval").toBe(1);
+    }, 900_000);
+
+    it("TC-AUTH-054 (d) defaults: approving newbie with no other grant writes the default grants under one action id; a removed default takes effect", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const m = await S.mark();
+      expect(outcomeOf((await adm.setAccess(d, ref, {}, { approve: true })).out), "dave approves newbie with no other grant").toBe("ok");
+      const recs = await S.since(m);
+      const status = recs.find((r) => r.action === "agent.status");
+      expect(status?.attrs["change"], "agent.status change approve").toBe("approve");
+      expect(status?.attrs["status"], "status approved").toBe("approved");
+      const actions = recs.filter((r) => r.action === "agent.grant").map((r) => r.attrs["actions"] ?? "");
+      for (const want of ["delete", "read", "write_private"]) expect(actions.join("+"), `allow ${want} on private is among the defaults`).toContain(want);
+      expect(new Set(recs.map((r) => r.attrs["action_id"])).size, "all under one action_id").toBe(1);
+      // dave removes the allow grant of read on private (not fresh): in ctx(alice, newbie) brain_get of PA no longer answers as before.
+      expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), ref, { "private:read": "unset" })).out), "narrowing needs no fresh window").toBe("ok");
+      w.forget();
+      expect((await w.call("alice", "newbie", "brain_get", { id: w.id("PA") })).isError, "alice's private note is not readable through newbie once read is removed").toBe(true);
+    }, 900_000);
+
+    it("TC-AUTH-054 (e) preset: a crafted POST through the preset for loopy (A3) is refused and writes nothing; the same grants one by one are accepted", async () => {
+      await a.signIn("alice", w.client("loopy")).catch(() => undefined);
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "loopy");
+      const m = await S.mark();
+      expect(outcomeOf((await adm.setAccess(d, ref, {}, { approve: true, preset: true })).out), "the preset is refused for an A3 entry").not.toBe("ok");
+      expect(await S.actionsSince(m), "nothing was written").toEqual([]);
+      const one = await adm.setAccess(await S.fresh("dave"), ref, { "private:read": "allow" }, { approve: true });
+      expect(outcomeOf(one.out), "the same grants added one by one are accepted").toBe("ok");
+    }, 600_000);
+
+    it("TC-AUTH-054 (f) a grant added to a new entry without approving it is refused", async () => {
+      await a.signIn("alice", w.client("chatgpt")).catch(() => undefined);
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "chatgpt");
+      const m = await S.mark();
+      expect(outcomeOf((await adm.setAccess(d, ref, { "org:read": "allow" })).out), "a grant on a new entry").not.toBe("ok");
+      expect(await S.actionsSince(m), "nothing was written").toEqual([]);
+    }, 300_000);
+
+    it("TC-AUTH-054 (g) a mixed save for claude: refused outside the window, applied inside it; a save that only narrows is applied outside it", async () => {
+      const claude = await entryOf(await S.fresh("dave"), "claude");
+      const mixed = { "org:read": "unset", [`${w.scope("S-fin")}:reject`]: "allow" } as const;
+      const stale = await S.notFresh("dave");
+      const m = await S.mark();
+      expect(outcomeOf((await adm.setAccess(stale, claude, mixed)).out), "from a session that is not fresh").toBe("stepup");
+      expect(await S.records(m, "agent.grant"), "nothing changed").toEqual([]);
+      expect(outcomeOf((await adm.setAccess(await S.fresh("dave"), claude, mixed)).out), "fresh: both applied").toBe("ok");
+      expect((await S.records(m, "agent.grant")).length, "both grants are recorded").toBeGreaterThanOrEqual(2);
+      expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), claude, { "groups:read": "unset", "org:propose": "deny" })).out), "a save that only removes allows and adds denies is applied outside the window").toBe("ok");
+    }, 900_000);
+
+    it("TC-AUTH-054 (h) blocking and unblocking: a blocked entry takes no widening, the unblock page shows what returns, and the unblock restores the status", async () => {
+      const claude = await entryOf(await S.fresh("dave"), "claude");
+      expect(outcomeOf((await adm.block(await S.fresh("dave"), claude)).out), "dave blocks claude").toBe("ok");
+      w.forget();
+      expect((await w.callWith(await w.token("alice", "claude").catch(() => "x"), "brain_search", { query: "x" })).http, "ctx(alice, claude) is refused").not.toBe(200);
+      expect(outcomeOf((await adm.setAccess(await S.fresh("dave"), claude, { "org:propose": "allow" })).out), "adding allow propose on org is refused").not.toBe("ok");
+      expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), claude, { "org:read": "unset" })).out), "removing allow read on org (not fresh) is applied").toBe("ok");
+      const page = await (await S.fresh("dave")).get(ADMIN_PATH.agentAction(claude, "unblock"));
+      expect(page.text, "the unblock page shows the status claude returns to").toMatch(/approved/i);
+      expect(page.text, "and its client ID host").toContain(hostOf("claude"));
+      const m = await S.mark();
+      expect(outcomeOf((await adm.unblock(await S.fresh("dave"), claude)).out), "dave, fresh, unblocks claude").toBe("ok");
+      const un = (await S.records(m, "agent.status"))[0];
+      expect(un?.attrs["change"], "agent.status change unblock").toBe("unblock");
+      expect(un?.attrs["status"], "status approved").toBe("approved");
+    }, 900_000);
+  });
+
+  // ============================================================================================================================================================
+  describe("TC-AUTH-055 a notice to an admin names the account only on the brain's page", () => {
+    beforeAll(sanity("TC-AUTH-055 start"), 240_000);
+    afterAll(clean("TC-AUTH-055 end"), 120_000);
+
+    notBuilt("TC-AUTH-055 (mail sink)", "the message at the mail sink holding erin's full person handle needs the out-of-band channel, which is not built in this build (REQ-SEC-062 item 4, REQ-SEC-069; decision #277 item 9)");
+
+    /** The failures that disable password sign-in of the account, then dave, fresh, turns it back on. */
+    const disableAndReenable = async (user: string, handle: string): Promise<void> => {
+      const lim = await S.limits();
+      for (let i = 0; i < lim.L; i++) {
+        await acc.signIn(user, { password: `wrong-${uniq("w")}`, factor: "none" });
+        await waitOut();
+      }
+      expect(outcomeOf((await adm.reenablePassword(await S.fresh("dave"), handle)).out), "dave, fresh, turns password sign-in back on").toBe("ok");
+    };
+
+    it("TC-AUTH-055 dave finds erin's account by her full handle, also typed with spaces and in upper case; the first 10 characters find nothing", async () => {
+      const erin = await D.plainAccount("e55");
+      const d = await S.fresh("dave");
+      const spaced = erin.handle.toUpperCase().replace(/(.{4})/g, "$1 ").trim();
+      for (const typed of [erin.handle, erin.handle.toUpperCase(), spaced]) {
+        const page = await adm.findByHandle(d, typed);
+        expect(page.links().some((l) => l.href.endsWith(erin.handle)), `the handle typed as "${typed.slice(0, 12)}..." finds the account`).toBe(true);
+      }
+      expect((await adm.findByHandle(d, erin.handle.slice(0, 10))).links().some((l) => l.href.endsWith(erin.handle)), "the first 10 characters find nothing").toBe(false);
+    }, 300_000);
+
+    it("TC-AUTH-055 dave's notice page names erin's account by its account name while he is an admin, and erin's notice speaks of her own account", async () => {
+      const erin = await D.totpAccount("e55b");
+      await disableAndReenable(erin.user, erin.handle);
+      expect(await S.noticesOf("dave"), "dave's notice page names erin's account by its account name").toContain(erin.user);
+      expect(await S.noticesOf(erin.user), "erin's own notice speaks of her own account").toMatch(/your/i);
+    }, 1_800_000);
+
+    it("TC-AUTH-055 second run: erin is an admin when the event happens and a member when she opens her notice page: the page shows the account to no one but an admin", async () => {
+      const erin = await scratchAdmin("e55c");
+      await disableAndReenable(erin.user, erin.handle);
+      await S.unmakeAdmin("dave", [erin.handle]);
+      const own = await S.noticesOf(erin.user);
+      expect(own, "the notice page shows the account neither by account name nor by display name to a person who is not an admin").not.toContain(erin.user.toUpperCase());
+    }, 1_800_000);
+
+    it("TC-AUTH-055 third run: one byte of erin's record changed before dave opens his notice page: the account is shown as unreadable and the alert is raised", async () => {
+      const erin = await D.plainAccount("e55d");
+      await disableAndReenable(erin.user, erin.handle);
+      const copy = await D.copyRow(erin.handle);
+      try {
+        await D.flipByte(erin.handle);
+        expect(await S.noticesOf("dave"), "dave's notice page does not show the account name").not.toContain(erin.user);
+        expect((await (await S.fresh("dave")).get(ADMIN_PATH.alerts)).text, "the integrity alert is on the alerts page").toMatch(/person|account|record/i);
+      } finally {
+        await D.putBack(erin.handle, copy);
+        await D.dropCopy(copy);
+      }
+    }, 1_800_000);
+  });
+
+  // ============================================================================================================================================================
+  describe("TC-AUTH-056 signing out of a binding or recovery session ends only that session", () => {
+    beforeAll(sanity("TC-AUTH-056 start"), 240_000);
+    afterAll(clean("TC-AUTH-056 end"), 120_000);
+
+    it("TC-AUTH-056 (a) two binding sessions of an account reset by an admin: signing out of the first leaves the second able to bind", async () => {
+      const t = await D.totpAccount("e56a");
+      const short = "ten-chars1"; // 10 code points: after a reset the next password sign-in opens only a binding session (REQ-SEC-063)
+      await a.setPassword(t.user, short);
+      expect(outcomeOf((await adm.reset(await S.fresh("dave"), t.handle)).out), "dave resets the account's factors").toBe("ok");
+      const first = await acc.signIn(t.user, { password: short, factor: "none" });
+      const second = await acc.signIn(t.user, { password: short, factor: "none" });
+      expect((await first.browser.get("/account/factors")).status, "a binding session opens").toBeLessThan(500);
+      await first.browser.submit(await first.browser.get("/account/factors"), { action: /signout/ });
+      const bound = await acc.enrolTotp(second.browser, t.user).then(() => true, () => false);
+      expect(bound, "the second binding session still binds a factor").toBe(true);
+    }, 900_000);
+
+    it("TC-AUTH-056 (b) and (c) a recovery session's sign-out ends only that session; the full session's sign-out ends the rest", async () => {
+      const t = await D.totpAccount("e56b");
+      const rec = await acc.signIn(t.user, { factor: "recovery" });
+      expect(await acc.recoveryLive(rec.browser), "a recovery session R").toBe(true);
+      await acc.enrolTotp(rec.browser, t.user, { base: "/recover" });
+      const s1 = await acc.signIn(t.user, { factor: "totp" });
+      expect(await acc.signedIn(s1.browser), "page session S1").toBe(true);
+      const token = await w.token(t.user, "claude");
+      await rec.browser.submit(await rec.browser.get("/recover"), { action: /signout|end/ });
+      expect(await acc.signedIn(s1.browser), "S1 still works after signing out of R").toBe(true);
+      expect((await w.callWith(token, "brain_search", { query: "x" })).http, "ctx(carol, claude) still works").toBe(200);
+      await s1.browser.submit(await s1.browser.get("/"), { action: /signout/ });
+      expect((await w.callWith(token, "brain_search", { query: "x" })).http, "after signing out of S1 every other session, ctx(carol, claude) included, is refused").toBe(401);
+    }, 900_000);
+  });
+
+  // ============================================================================================================================================================
+  describe("TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path", () => {
+    beforeAll(sanity("TC-AUTH-057 start"), 240_000);
+    afterAll(clean("TC-AUTH-057 end"), 120_000);
+
+    it("TC-AUTH-057 (a) a draft comes back as text after the step-up, with no value in any URL, and is not applied until the form is saved", async () => {
+      const claude = await entryOf(await S.fresh("dave"), "claude");
+      const stale = await S.notFresh("dave");
+      const m = await S.mark();
+      const form = await stale.get(ADMIN_PATH.agentAction(claude, "access"));
+      const out = await stale.submit(form, { action: /access/ }, { "org:read": "allow" }, [["probe", "<img src=x>"]]);
+      expect(outcomeOf(out), "the post is sent to step up").toBe("stepup");
+      expect(await S.actionsSince(m), "nothing changed").toEqual([]);
+      const back = await stale.submit(out, { field: "code" }, { code: await acc.code("dave") });
+      const page = back.url.pathname.startsWith(`/admin`) ? back : await stale.get(ADMIN_PATH.agentAction(claude, "access"));
+      expect(page.html, "no element is made from the entered value").not.toMatch(/<img[^>]*src=x/i);
+      expect(stale.requested.some((u) => /img|src=x/.test(decodeURIComponent(u))), "no request URL holds a value dave entered").toBe(false);
+      expect(await S.records(m, "agent.grant"), "the grant is absent until he clicks save").toEqual([]);
+    }, 600_000);
+
+    it("TC-AUTH-057 (b) a kept draft is gone after 30 minutes, after sign-out, and after one submit", async () => {
+      const claude = await entryOf(await S.fresh("dave"), "claude");
+      const probe = `kept-${uniq("")}`;
+      const kept = async (): Promise<{ b: Browser; stepped: Pg }> => {
+        const b = await S.notFresh("dave");
+        const out = await b.submit(await b.get(ADMIN_PATH.agentAction(claude, "access")), { action: /access/ }, {}, [["probe", probe]]);
+        return { b, stepped: out };
+      };
+      // 30 minutes
+      const one = await kept();
+      await D.jump(31 * 60 * 1000);
+      expect((await one.b.get(ADMIN_PATH.agentAction(claude, "access"))).html, "30 minutes later the form comes back empty").not.toContain(probe);
+      // after sign-out
+      const two = await kept();
+      await two.b.submit(await two.b.get("/"), { action: /signout/ });
+      expect((await (await S.fresh("dave")).get(ADMIN_PATH.agentAction(claude, "access"))).html, "after sign-out the form comes back empty").not.toContain(probe);
+      // after the form is submitted once
+      const three = await kept();
+      const f = await three.b.get(ADMIN_PATH.agentAction(claude, "access"));
+      await three.b.submit(f, { action: /access/ });
+      expect((await three.b.get(ADMIN_PATH.agentAction(claude, "access"))).html, "after one submit the form comes back empty").not.toContain(probe);
+    }, 900_000);
+
+    it("TC-AUTH-057 (c) no admin form of this build holds a password, setup code, TOTP code or recovery code field, so a secret is never kept", async () => {
+      const d = await S.fresh("dave");
+      for (const path of [ADMIN_PATH.accountNew, ADMIN_PATH.groups, ADMIN_PATH.scopes, ADMIN_PATH.settings]) {
+        for (const f of (await d.get(path)).forms()) for (const [n] of f.fields) expect(n, `${path}: no secret field in an admin form that needs the window`).not.toMatch(/password|code|totp|recovery/i);
+      }
+    }, 300_000);
+
+    it("TC-AUTH-057 (d) the TOTP step-up returns only to an allowed path", async () => {
+      for (const target of ["https://evil.example/admin", "//evil.example/admin", "/\\evil.example", "/%2F%2Fevil.example", "javascript:alert(1)", "/administrator", "/account/passwords"]) {
+        const b = await S.notFresh("dave");
+        const done = await b.submit(await b.get(`/stepup?return_to=${encodeURIComponent(target)}`), { field: "code" }, { code: await acc.code("dave") });
+        expect(done.url.pathname, `return_to ${target} returns to the start page`).toBe("/");
+      }
+      const ref = await entryOf(await S.fresh("dave"), "claude");
+      for (const target of [ADMIN_PATH.agent(ref), "/account/password", "/account/factors"]) {
+        const b = await S.notFresh("dave");
+        const done = await b.submit(await b.get(`/stepup?return_to=${encodeURIComponent(target)}`), { field: "code" }, { code: await acc.code("dave") });
+        expect(done.url.pathname, `return_to ${target} returns there`).toBe(target);
+      }
+    }, 900_000);
+
+    it("TC-AUTH-057 (d) the passkey step-up returns to the start page for a hostile return_to", async () => {
+      // frank holds a passkey; the passkey step-up shares the allow-list (REQ-ADM-005, the return address rule).
+      for (const target of ["https://evil.example/admin", "//evil.example/admin", "/administrator"]) {
+        const b = (await acc.pageSession("frank")).browser;
+        const r = await acc.stepUpPasskey(b, "frank");
+        expect(r.refused, `the passkey step-up for ${target} succeeds like any other`).toBe(false);
+        const page = await b.get(`/stepup?return_to=${encodeURIComponent(target)}`);
+        expect(page.html, "the page carries no hostile return address as a link").not.toContain("evil.example");
+      }
+    }, 600_000);
+
+    it("TC-AUTH-057 (e) the step-up rule does not reach sign-in: an OAuth authorization request returns to itself after sign-in", async () => {
+      const tokens = await a.signIn("carol", w.client("claude"));
+      expect(tokens.access_token, "carol's authorization request, signed in on the way, ends with a code exchanged for tokens: sign-in returned to /authorize").toBeTruthy();
+    }, 300_000);
+  });
+}

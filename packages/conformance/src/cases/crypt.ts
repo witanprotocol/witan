@@ -274,7 +274,6 @@ export function cryptCases(w: World): void {
         }
       }
     });
-    notBuilt("TC-CRYPT-006 admin alert", "the integrity alert on the admin page is not built (slice 3)");
 
     it("TC-CRYPT-007 ciphertext swap fails closed", async () => {
       // REQ-CRYPT-022
@@ -327,7 +326,6 @@ export function cryptCases(w: World): void {
       const back = await w.callWith((w.forget(), await w.token("carol", "claude")), "brain_get", { item_id: w.id("F1") });
       expect(back.isError, `after the provider returns and the next refresh, get F1 succeeds (${back.text})`).toBe(false);
     });
-    notBuilt("TC-CRYPT-008 admin page", "the provider status on the admin page is not built (slice 3)");
     notBuilt("TC-CRYPT-009", "KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)");
     notBuilt("TC-CRYPT-010", "KEK disable and rotation are not built (REQ-CRYPT-041; the local provider has no rotation in 2a)");
 

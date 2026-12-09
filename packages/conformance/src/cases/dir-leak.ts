@@ -147,7 +147,7 @@ export function dirLeakCases(w: World): void {
         await setName(gFin, original.sales);
       });
     });
-    notBuilt("TC-LEAK-085 admin page and alert", "dave's list of groups listing G-fin as unknown with its members and mapping unchanged, and the one content-free integrity alert per period: the plan reads the alert on the admin page, since a seam group lookup could raise the alert itself (slice 3)");
+    notBuilt("TC-LEAK-085 admin page and alert", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-LEAK-085 notices", "the Grep of every notice of the run for a group name: the run produces no notice the harness can read (REQ-SEC-081 item 6 notices are per person)");
   });
 

@@ -53,7 +53,7 @@ export function holdCases(w: World): void {
   };
 
   describe("TC-AUTH-043 (h) hold after a recovery", () => {
-    notBuilt("TC-AUTH-043 (h3)", "dave's rotation of the brain token signing key and the revocation of erin's sessions happen on the admin page (slice 3); the run's steward half is covered by (h1)");
+    notBuilt("TC-AUTH-043 (h3)", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-AUTH-043 (h6)", "setting every class M time value of an account and of its factors through the test seam needs a seam route the server does not have (REQ-SEC-068; the sealed hold times are class M, REQ-CRYPT-111 item 11)");
     notBuilt("TC-AUTH-046", "the local operator command of REQ-SEC-079 (removing the factors of an admin no other admin can reset) is not built in 2b (BP-30)");
 

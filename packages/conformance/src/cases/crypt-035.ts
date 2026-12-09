@@ -193,7 +193,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       // Asserted last, so the snapshot the later cases start from exists even where this fails.
       expect(hanaSignedIn, hanaMessage).toBe(false);
     });
-    notBuilt("TC-CRYPT-035 (a) alert", "no integrity alert is expected in (a); the clause that the alert is content-free applies to (e) and (i), whose alerts are read on the admin page (slice 3)");
+    notBuilt("TC-CRYPT-035 (a) alert", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
 
     it("TC-CRYPT-035 (b) no plaintext left: no directory string in the dumps and the physical copy after the upgrade, the planner statistics included", { timeout: 900_000 }, async () => {
       await a.resetTo("seeded");
@@ -283,7 +283,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       await D.expectLikeWrongPassword("(e) carol", "carol");
       await D.expectLikeWrongPassword("(e) frank", "frank");
     });
-    notBuilt("TC-CRYPT-035 (e) alert", "the one content-free integrity alert of run (e) is read on the admin page (slice 3)");
+    notBuilt("TC-CRYPT-035 (e) alert", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
 
     it("TC-CRYPT-035 (f) keys missing: the server does not serve, writes nothing, and names the failed check", { timeout: 600_000 }, async () => {
       await a.resetTo("seeded");
@@ -364,7 +364,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         expect(grepDirectory(Buffer.from(await a.sql("item", "select row_to_json(r)::text from integrity_alerts r"), "utf8"), dirStrings()), `${label}: any alert row the refusal added holds no directory string`).toEqual([]);
       }
     });
-    notBuilt("TC-CRYPT-035 (i) alert", "the one content-free integrity alert where a record fails to open is read on the admin page (slice 3); the item store comparison leaves audit records out so the alert record is allowed");
+    notBuilt("TC-CRYPT-035 (i) alert", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
 
     it("TC-CRYPT-035 (j) restore across the upgrade: the item store before it with a keyring after it is refused before either store changes; a matching pair passes the check", { timeout: 900_000 }, async () => {
       const cause = /upgrade|sealed directory|directory marker/i;

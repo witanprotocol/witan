@@ -4,7 +4,9 @@
 // for each string in UTF-8, UTF-16 (both byte orders), and base64 and hex of its UTF-8 bytes. Base64 is searched at all
 // three byte alignments (the string can start at any offset in the encoded stream), as base64 and base64url.
 
+import { createHash } from "node:crypto";
 import { expect } from "vitest";
+import { keyForm } from "./fixture.js";
 
 export interface Needle {
   encoding: string;
@@ -220,4 +222,46 @@ function stateLimits(dir: { strings: string[] }, binary: boolean): void {
  */
 export function binaryControl(physical: Buffer): string[] {
   return ["org", "group", "active", "pending", "draft", "confirmed", "admin"].filter((v) => grepDirectory(physical, { strings: [v], plainPrefixes: [] }, { binary: true, headerOnly: true }).length > 0);
+}
+
+// ---- Slice 3 (BP-39): setup codes and group and scope names (TC-CRYPT-036 (a), TC-CRYPT-038 (a), TC-AUTH-052 (c)). -----------------------------------------
+
+/** `lp(x)` of REQ-CRYPT-121: the length of `x` in bytes as a 4-byte unsigned big-endian integer, then `x`. */
+const lp = (x: string | Buffer): Buffer => {
+  const b = typeof x === "string" ? Buffer.from(x, "utf8") : x;
+  const n = Buffer.alloc(4);
+  n.writeUInt32BE(b.length);
+  return Buffer.concat([n, b]);
+};
+
+/** The normalised form of a setup code, as REQ-CRYPT-111 item 12.2 takes it from item 8: separators and spaces dropped, upper case, the Crockford read-alikes I and L as 1 and O as 0. */
+export const normaliseSetupCode = (code: string): string => code.replace(/[\s-]/g, "").toUpperCase().replace(/[IL]/g, "1").replace(/O/g, "0");
+
+/** The stored form of a setup code, as REQ-CRYPT-111 item 12.2 defines it: `SHA-256(lp("witan/v1/setup-code") || lp(person handle) || lp(normalised code))`. */
+export const setupCodeHash = (handle: string, code: string): Buffer => createHash("sha256").update(Buffer.concat([lp("witan/v1/setup-code"), lp(handle), lp(normaliseSetupCode(code))])).digest();
+
+/**
+ * Every value TC-CRYPT-036 (a) searches for: the code as shown, with no separators, in lower case and normalised, and its hash (raw bytes, so Grep adds hex, base64 and
+ * base64url), for each handle given. Short strings are searched only as a whole value by `needles`, which the 16 characters of a code never are.
+ */
+export function setupCodeStrings(code: string, handles: string[]): (string | Buffer)[] {
+  const forms = new Set([code, code.replace(/-/g, ""), code.toLowerCase(), code.replace(/-/g, "").toLowerCase(), normaliseSetupCode(code)]);
+  return [...forms, ...handles.map((h) => setupCodeHash(h, code))];
+}
+
+/** The forms of a group or scope name TC-CRYPT-038 (a) must not find (REQ-CRYPT-124): as given, upper and lower case, the key form, each also as the raw SHA-256 of its UTF-8 bytes. */
+export function nameForms(name: string): (string | Buffer)[] {
+  const forms = [...new Set([name, name.toUpperCase(), name.toLowerCase(), keyForm(name)])];
+  return [...forms, ...forms.map((f) => createHash("sha256").update(f, "utf8").digest())];
+}
+
+/**
+ * A canary for a group or scope name: a prefix and 16 random lower-case letters without `l`, `m` and `o` and no digits, so that every letter is its own UTS #39 skeleton and
+ * the case needs no confusables table (Cass N2, plan Task 22). The prefix is capitalised as the case asks.
+ */
+export function nameCanary(prefix: string): string {
+  const alphabet = "abcdefghijknpqrstuvwxyz";
+  let r = "";
+  for (let i = 0; i < 16; i++) r += alphabet[Math.floor(Math.random() * alphabet.length)];
+  return `${prefix}-${r}`;
 }

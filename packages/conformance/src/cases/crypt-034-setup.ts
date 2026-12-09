@@ -53,6 +53,6 @@ export function crypt034SetupCases(a: ServerAdapter, w: World): void {
       expect(grepDirectory(dumps.physical ?? Buffer.alloc(0), dir, { binary: true }), "a physical copy holds no account name").toEqual([]);
       expect(binaryControl(dumps.physical ?? Buffer.alloc(0)), "control: a short class M text value is found in the same physical copy through its length header").not.toEqual([]);
     });
-    notBuilt("TC-CRYPT-034 (a) admin page", "the admin page as a path that creates accounts is slice 3");
+    notBuilt("TC-CRYPT-034 (a) admin page", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
   });
 }

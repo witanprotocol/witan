@@ -19,7 +19,7 @@ export function restorePauseCases(adapter: ServerAdapter, w: World): void {
   describe("TC-LEAK-080 write pause (D7)", () => {
     notBuilt("TC-LEAK-080 (a)", "the documented restore procedure is not built (slice 5)");
     notBuilt("TC-LEAK-080 (c)", "needs a second deployment loaded by hand with this deployment's item store dump, keyring and key file; that harness is not built in 2a (the server's unequal-markers start is covered by a server test)");
-    notBuilt("TC-LEAK-080 (e)", "raising W on the admin page is not built (slice 3)");
+    notBuilt("TC-LEAK-080 (e)", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-LEAK-080 (f)", "the restore procedure and the admin page are not built (slices 3 and 5)");
     notBuilt("TC-LEAK-080 (b) supersede", "brain_supersede is not built (REQ-TOOL-001, slice 2b); (b) runs the other version-creating calls");
 

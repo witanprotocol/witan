@@ -289,7 +289,6 @@ export function cimdCases(env: CaseEnv): void {
     });
     // The harness listener always has a port, so the document cannot be served from an HTTPS URL with no port (TC-AUTH-016: report P2 as skipped).
     it.skip("TC-AUTH-016 P2 the default port written out is A2", () => undefined);
-    notBuilt("TC-AUTH-016 admin page","the admin page is not built (slice 3); the consent page part is built");
   });
 
   describe("TC-AUTH-026 loopback redirect port", () => {

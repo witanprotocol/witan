@@ -318,11 +318,9 @@ export function leakCases(w: World): void {
       expect(new Set(found), "search returns ORG1 only").toEqual(new Set([w.id("ORG1")]));
       expectNoCanary(bodies, ["PA", "PB", "F1", "SA1", "PF"]);
     });
-    notBuilt("TC-LEAK-022 admin page", "the admin page is not built (slice 3)");
-    notBuilt("TC-LEAK-023", "no-steward notifications and the admin page are not built (REQ-AUTHZ-040, slice 3)");
+    notBuilt("TC-LEAK-023", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-LEAK-024", "brain_supersede is not built (REQ-TOOL-001, slice 2b)");
 
-    notBuilt("TC-LEAK-025 admin page", "scope creation on the admin page is not built (slice 3); the case creates the scopes through the seam");
     notBuilt("TC-LEAK-026", "version numbers over supersede, approve and delete are not built (slice 2b)");
 
     notBuilt("TC-LEAK-036", "deleting a source through the approval page and withholding are not built (slice 2b)");
@@ -462,7 +460,6 @@ export function leakCases(w: World): void {
     notBuilt("TC-LEAK-074 superseded", "brain_supersede and the steward's read of a pending version are not built (slice 2b)");
 
     notBuilt("TC-LEAK-079", "rate limiting is not built (REQ-TOOL-014, all five runs including the refused-calls-do-not-count run); the throttling ticket in BP-16 follow-ups builds it");
-    notBuilt("TC-LEAK-081", "the admin page change path for the observation window is not built (slice 3); 2a reads W from the database, set at setup");
 
     it("TC-LEAK-078 a read that cannot be recorded returns nothing", { timeout: 120_000 }, async () => {
       // REQ-SEC-070, 035, 057, REQ-AUTHZ-043, 001; REQ-PROV-007

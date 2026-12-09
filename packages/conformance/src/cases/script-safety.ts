@@ -107,7 +107,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       await fixtureSanity(w, "end");
     }, 120_000);
 
-    notBuilt("TC-POIS-046 (client version)", "the clause where an admin approves the client, grants it `propose` and alice writes through it (the path where client_name reaches the steward's page) needs the admin page and grants (slice 3)");
+    notBuilt("TC-POIS-046 (client version)", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     it.skip("TC-POIS-046 free-text labels", () => undefined);
 
     it("TC-POIS-046 first run: five script payloads in titles, contents and the client name", async () => {

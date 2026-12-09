@@ -63,9 +63,9 @@ export function crypt033Cases(w: World): void {
   };
 
   describe("TC-CRYPT-033 authenticators are bound to their account", () => {
-    notBuilt("TC-CRYPT-033 admin alert", "the content-free integrity alert on the admin page for (a) and (c) needs the admin page (slice 3)");
+    notBuilt("TC-CRYPT-033 admin alert", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-CRYPT-033 (a) to (c) counted attempts", "that each failed sign-in on a replaced record counts as a failed attempt of the account is checked for a damaged or deleted record by TC-AUTH-030 (e) (throttle.ts); the replaced-data runs of (a) to (c) do not repeat the L attempts");
-    notBuilt("TC-CRYPT-033 (e) to (h) and (j) alert", "the one content-free integrity alert of runs (e), (f), (g), (h) and (j) is read on the admin page (slice 3)");
+    notBuilt("TC-CRYPT-033 (e) to (h) and (j) alert", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     it.skip("TC-CRYPT-033 (e) documentation", () => undefined);
     it.skip("TC-CRYPT-033 (b) passkey sign-in", () => undefined);
     // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.

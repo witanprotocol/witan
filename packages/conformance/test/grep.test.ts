@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { binaryControl, grep, grepDirectory, grepLimits, grepNear } from "../src/grep.js";
+import { binaryControl, grep, grepDirectory, grepLimits, grepNear, nameCanary, nameForms, normaliseSetupCode, setupCodeHash, setupCodeStrings } from "../src/grep.js";
 import { base32Encode } from "../src/totp.js";
 
 const SECRET = "CANARY-F1-BODY";
@@ -168,5 +168,29 @@ describe("grepDirectory (the directory strings, TC-CRYPT-001)", () => {
     const headed = Buffer.concat([Buffer.from([0xff, ((5 + 1) << 1) | 1]), Buffer.from("admin"), Buffer.from([0xff])]);
     expect(grepDirectory(headed, dir, { binary: true, headerOnly: true })).not.toEqual([]);
     expect(binaryControl(Buffer.concat([Buffer.from([((3 + 1) << 1) | 1]), Buffer.from("org")]))).toEqual(["org"]);
+  });
+});
+
+describe("slice 3 helpers", () => {
+  it("normalises a setup code and hashes it over lp(label) lp(handle) lp(code) (REQ-CRYPT-111 item 12.2)", () => {
+    expect(normaliseSetupCode("h7qk-2m9d-xw4r-p3tn")).toBe("H7QK2M9DXW4RP3TN");
+    expect(normaliseSetupCode("HOLI-0000-0000-0000")).toBe("H0110000" + "00000000");
+    const h = setupCodeHash("handle-1", "H7QK-2M9D-XW4R-P3TN");
+    expect(h).toHaveLength(32);
+    expect(setupCodeHash("handle-1", "h7qk 2m9d xw4r p3tn")).toEqual(h);
+    expect(setupCodeHash("handle-2", "H7QK-2M9D-XW4R-P3TN")).not.toEqual(h);
+  });
+  it("finds a setup code, its hash and a name's SHA-256 in every encoding", () => {
+    const code = "H7QK-2M9D-XW4R-P3TN";
+    const strings = setupCodeStrings(code, ["handle-1"]);
+    const hash = setupCodeHash("handle-1", code);
+    expect(grep(Buffer.from(`row ${hash.toString("hex")}`), strings)).not.toEqual([]);
+    expect(grep(Buffer.from(`row ${code.replace(/-/g, "")}`), strings)).not.toEqual([]);
+    expect(grep(Buffer.from("nothing here at all"), strings)).toEqual([]);
+    const forms = nameForms("Canary-G-abcdefghijklmnop");
+    expect(grep(Buffer.from("x canary-g-abcdefghijklmnop y"), forms)).not.toEqual([]);
+  });
+  it("draws a name canary from letters that are their own skeleton (no l, m, o, no digits)", () => {
+    for (let i = 0; i < 50; i++) expect(nameCanary("Canary-G")).toMatch(/^Canary-G-[a-kn-z]{16}$/);
   });
 });

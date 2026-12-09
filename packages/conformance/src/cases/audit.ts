@@ -340,7 +340,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
         for (const f of ["someone-else", "actor", "action_id", "refs", "attrs", "trace_id"]) expect(text, f).not.toContain(f);
       });
 
-      notBuilt("TC-CRYPT-013 admin page", "the admin page is not built (slice 3): the runs repeat there and must give the same result");
+      notBuilt("TC-CRYPT-013 admin page", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     });
 
     describe("TC-AUD-001 an action and its record commit together", () => {
@@ -557,7 +557,7 @@ export function auditCases(a: ServerAdapter, w: World): void {
       });
     });
 
-    notBuilt("TC-AUD-006 admin page", "the admin page is not built (slice 3); test/audit/view.test.ts covers the same expectations at the data layer");
+    notBuilt("TC-AUD-006 admin page", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-AUD-006 pseudonymised", "the pseudonymised marking of an erased person waits for the erasure log (slice 5)");
     describe("TC-AUD-008 first-run setup resumes only before any account exists", () => {
       /** Every run starts from the deployment as first-run setup left it when stopped after replacing the marker with the floor and before creating the first admin. */
