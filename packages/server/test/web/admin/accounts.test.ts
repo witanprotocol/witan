@@ -214,7 +214,7 @@ describe("create (wireframe 04)", () => {
 
   it("a form that is not fresh goes to step-up and back to this form with its draft; the return shows the kept name and the stepped line", async () => {
     const create = vi.fn(async () => ({ kind: "stepup", draftKey: "dk1" as DraftKey }) as AdminResult<never>);
-    const draft = vi.fn(async (_a: unknown, k: string) => (k === "dk1" ? { name: "carol" } : null));
+    const draft = vi.fn(async (_a: unknown, k: string) => (k === "dk1" ? { name: "carol", groups: ["GRPSALES1"] } : null));
     const dropDrafts = vi.fn(async () => undefined);
     const a = await app({ ...base(create), draft: draft as never, dropDrafts });
     const r = await a.post("/admin/accounts/new", { token: "tok-create", name: "carol" }, "admin");
@@ -226,6 +226,8 @@ describe("create (wireframe 04)", () => {
     const back = await a.get("/admin/accounts/new?draft=dk1&stepped=1", "admin");
     expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dk1", { kind: "account.create", objectRef: "new" });
     expect(back.body).toContain('value="carol"');
+    // The ticked group comes back too (Quinn Q1).
+    expect(back.body).toMatch(/name="g__GRPSALES1"[^>]*checked/);
     expect(textOf(back.body)).toContain("You confirmed it is you");
     // Focus lands on the line that says the change was not saved yet (Uma S5).
     expect(back.body).toMatch(/<div class="lines focus-target" tabindex="-1" autofocus><p class="success" role="status">You confirmed it is you/);
@@ -413,6 +415,16 @@ describe("roles (wireframe 07)", () => {
     expect(r.body).toMatch(/name="admin"[^>]*aria-disabled="true"/);
     expect(r.body).not.toMatch(/name="admin"[^>]*\sdisabled[\s>]/);
     expect(textOf(r.body)).toContain("dave is the only administrator who can sign in. Make someone else an administrator before you remove this role.");
+  });
+
+  it("back from a step-up, the roles form shows the kept boxes, not the stored roles (Quinn Q1)", async () => {
+    const draft = vi.fn(async (_a: unknown, k: string, f: { kind: string }) => (k === "dkr" && f.kind === "account.roles" ? { admin: true, stewardOf: ["s2"] } : null));
+    const a = await app({ ...withDetail(body(), { saveRoles: vi.fn() }), scopes: { list: scopes } as never, draft: draft as never });
+    const r = await a.get(`/admin/accounts/${H.carol}/roles?draft=dkr&stepped=1`, "admin");
+    expect(textOf(r.body)).toContain("You confirmed it is you");
+    expect(r.body).toMatch(/name="admin"[^>]*checked/);
+    expect(r.body).toMatch(/name="s__s2"[^>]*checked/);
+    expect(r.body).not.toMatch(/name="s__s1"[^>]*checked/);
   });
 
   it("an account waiting for setup has no roles form, only the sentence", async () => {

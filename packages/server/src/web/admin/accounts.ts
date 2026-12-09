@@ -104,7 +104,8 @@ async function createPage(ctx: AdminCtx, extra: PageExtra = {}) {
   const kept = extra.kept ?? drafted.kept;
   const line = extra.line ?? drafted.line;
   const token = list.forms["account.create"];
-  const posted = ctx.form?.withPrefix("g__") ?? {};
+  // The groups ticked in the post, or kept across a step-up (Quinn Q1).
+  const posted = ctx.form?.withPrefix("g__") ?? Object.fromEntries((kept?.groups ?? []).map((g) => [g, "1"]));
   const nameValue = ctx.form?.get("name") ?? kept?.name ?? "";
   const nameError = extra.errors?.name ? fieldError(extra.errors.name, "account") : undefined;
   const groupChoices = groups.groups.map((g) =>
@@ -191,9 +192,12 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
   const scopes = await ctx.services.scopes.list(ctx.actor);
   const groupScopes = scopes.scopes.filter((s) => s.scope.kind === "group");
   const heldIds = new Set(a.stewardOf.map((s) => s.id));
-  const posted = ctx.form !== null;
-  const postedAdmin = ctx.form?.get("admin") !== undefined;
-  const postedStewards = new Set(Object.keys(ctx.form?.withPrefix("s__") ?? {}));
+  // The boxes as posted, or as a step-up kept them (Quinn Q1), else as stored.
+  const drafted = extra.line === undefined && ctx.form === null && !extra.confirm ? await ctx.draft({ kind: "account.roles", objectRef: a.handle }) : {};
+  const kept = drafted.kept?.admin !== undefined ? drafted.kept : undefined;
+  const posted = ctx.form !== null || kept !== undefined;
+  const postedAdmin = ctx.form ? ctx.form.get("admin") !== undefined : kept?.admin === true;
+  const postedStewards = new Set(ctx.form ? Object.keys(ctx.form.withPrefix("s__")) : (kept?.stewardOf ?? []));
   const isAdmin = posted ? postedAdmin : a.admin;
   const isSteward = (id: string): boolean => (posted ? postedStewards.has(id) : heldIds.has(id as ScopeId));
   const noFactor = a.readable && a.factors.totp + a.factors.passkey === 0;
@@ -240,6 +244,7 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
     h1: ACCOUNTS.rolesH1(name),
     section: SECTION,
     narrow: true,
+    line: extra.line ?? drafted.line,
     ...(extra.status ? { status: extra.status } : {}),
     body: html`${extra.box ? focusBox(extra.box) : ""}${!readable ? html`<p>${ACCOUNTS.unreadableRolesOnly}</p>` : ""}${postForm({
       action: P.account(a.handle, "/roles"),

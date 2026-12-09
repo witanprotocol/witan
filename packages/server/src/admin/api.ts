@@ -111,8 +111,21 @@ export type WarningKey = (typeof WARNING_KEYS)[number];
 export const FIELD_NAMES = ["name", "group_name", "description", "reason", "reset_tick", "window_hours", "heads"] as const;
 export type FieldName = (typeof FIELD_NAMES)[number];
 
-/** The admin's own entries, given back to the page after a field error so it can show them again (as text). Never a secret (REQ-ADM-005 item 2). */
-export type KeptInput = Readonly<Partial<Record<FieldName, string>>>;
+/**
+ * The choices of a form a step-up keeps with its text (REQ-ADM-005 item 1, Quinn Q1): the groups ticked at account creation, the roles, the access mode
+ * of an approval, the grant cells (each deny and unset too) and the earlier grants to give again.
+ */
+export interface KeptChoices {
+  readonly groups?: readonly string[];
+  readonly admin?: boolean;
+  readonly stewardOf?: readonly string[];
+  readonly access?: "personal" | "preset" | "choose";
+  readonly cells?: readonly GrantSetting[];
+  readonly giveAgain?: readonly GrantCell[];
+}
+
+/** The admin's own entries, given back to the page after a field error or a step-up so it can show them again. Never a secret (REQ-ADM-005 item 2). */
+export type KeptInput = Readonly<Partial<Record<FieldName, string>>> & KeptChoices;
 
 /**
  * The kind of every admin form. A form token is bound to its kind and object (REQ-SEC-049), and the freshness table of Task 2 (REQ-SEC-048) is keyed by

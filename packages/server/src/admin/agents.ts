@@ -294,7 +294,9 @@ async function dropFromSnapshot(tx: AdminTx, clientId: string, cell: GrantCell):
  * earlier values and its snapshot.
  */
 export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token: FormToken, ref: AgentRef, input: AgentApproveInput): Promise<AdminResult> {
-  return act(d, actor, token, "agent.approve", ref, { org: "share" }, async (tx, bound) => {
+  // The step-up keeps the mode, the cells and the grants to give again for the form to show again (Quinn Q1).
+  const access = input.preset ? "preset" : input.cells.length > 0 ? "choose" : "personal";
+  return act(d, actor, token, "agent.approve", ref, { org: "share", draft: { access, cells: input.cells, giveAgain: input.giveAgain } }, async (tx, bound) => {
     const r = await boundAgent(tx, ref, bound);
     if (r.status !== "new") return stale();
     if (input.preset && weak(r.level)) throw new AdminAbort({ kind: "refused", reason: "preset_not_allowed" });
@@ -335,7 +337,7 @@ export async function saveAgentGrants(d: AgentServiceDeps, actor: AdminActor, to
     const stored = cellsOf(await grantRows(db, r.client_id));
     return grantDiffWidens(stored, applied(stored, input.cells));
   };
-  return act(d, actor, token, "agent.grants", ref, { org: "share", widens }, async (tx, bound) => {
+  return act(d, actor, token, "agent.grants", ref, { org: "share", widens, draft: { cells: input.cells } }, async (tx, bound) => {
     const r = await boundAgent(tx, ref, bound);
     // Outside approval a `new` entry's grants do not change (REQ-AUTHZ-044 item 1).
     if (r.status === "new") return stale();

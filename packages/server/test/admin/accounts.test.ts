@@ -20,6 +20,7 @@ import {
   type AccountServiceDeps,
 } from "../../src/admin/accounts.js";
 import type { AccountActionKind, AdminActor, FormToken, ScopeId } from "../../src/admin/api.js";
+import { DraftStore } from "../../src/admin/drafts.js";
 import { issueForm } from "../../src/admin/forms.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
@@ -156,7 +157,11 @@ describe("the accounts section", () => {
       expect((await saveRoles(d, held, roles, other.handle, { admin: false, stewardOf: [] })).kind).toBe("held");
       const notFresh = await newAdmin({ fresh: false });
       const own = await issueForm(w.k.db.app, notFresh.pageSessionId, "account.roles", notFresh.handle, {});
-      expect((await saveRoles(d, notFresh, own, notFresh.handle, { admin: false, stewardOf: [] })).kind).toBe("stepup");
+      // The step-up keeps the ticked boxes for the form to show again (Quinn Q1).
+      const drafts = new DraftStore(w.clock);
+      const up = await saveRoles({ ...d, drafts }, notFresh, own, notFresh.handle, { admin: false, stewardOf: ["SC1" as ScopeId] });
+      expect(up.kind).toBe("stepup");
+      expect(drafts.get(notFresh.pageSessionId, up.kind === "stepup" ? up.draftKey : "", { kind: "account.roles", objectRef: notFresh.handle })?.input).toEqual({ admin: false, stewardOf: ["SC1"] });
     });
 
     it("signing out everywhere ends every page session and tells the holder only", async () => {

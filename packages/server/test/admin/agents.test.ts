@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AccountServiceDeps } from "../../src/admin/accounts.js";
 import { agentDetail, approveAgent, blockAgent, giveAgentGrantAgain, listAgents, saveAgentGrants, unblockAgent } from "../../src/admin/agents.js";
 import type { AdminActor, AgentRef, FormToken, GrantCell } from "../../src/admin/api.js";
+import { DraftStore } from "../../src/admin/drafts.js";
 import { recordRedemption } from "../../src/agents/registry.js";
 import type { Client } from "../../src/oauth/clients.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
@@ -167,7 +168,18 @@ describe("the agents section", () => {
     expect(await saveAgentGrants(d, a, daves, ref, { cells: [unset("private", "delete")] })).toMatchObject({ kind: "stale", why: "changed" });
 
     const slow = await admin({ fresh: false });
-    expect(await saveAgentGrants(d, slow, await form(ref, "agent.grants", slow), ref, { cells: [unset("private", "delete"), allow("groups", "read")] })).toMatchObject({ kind: "stepup" });
+    // The step-up keeps every cell of the save, the deny and the unset too, for the form to show again (Quinn Q1).
+    const drafts = new DraftStore(w.clock);
+    const cells = [unset("private", "delete"), allow("groups", "read"), { selector: { kind: "org" as const }, action: "read" as const, effect: "deny" as const }];
+    const up = await saveAgentGrants({ ...d, drafts }, slow, await form(ref, "agent.grants", slow), ref, { cells });
+    expect(up).toMatchObject({ kind: "stepup" });
+    expect(drafts.get(slow.pageSessionId, up.kind === "stepup" ? up.draftKey : "", { kind: "agent.grants", objectRef: ref })?.input).toEqual({ cells });
+    // So does an approval: the mode, the cells and the grants to give again.
+    const fresh = await seen();
+    const chosen = { cells: [allow("groups", "read")], preset: false, giveAgain: [{ selector: { kind: "private" as const }, action: "read" as const, effect: "allow" as const }] };
+    const held = await approveAgent({ ...d, drafts }, slow, await form(fresh.ref, "agent.approve", slow), fresh.ref, chosen);
+    expect(held).toMatchObject({ kind: "stepup" });
+    expect(drafts.get(slow.pageSessionId, held.kind === "stepup" ? held.draftKey : "")?.input).toEqual({ access: "choose", cells: chosen.cells, giveAgain: chosen.giveAgain });
     expect(await saveAgentGrants(d, slow, await form(ref, "agent.grants", slow), ref, { cells: [unset("private", "delete")] })).toEqual({ kind: "done", line: "access_saved" });
     expect(await grants(c)).toEqual(["private:read:allow", "private:write_private:allow"]);
   });

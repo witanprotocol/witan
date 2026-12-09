@@ -52,7 +52,8 @@ export async function createAccount(d: AccountAdminDeps, actor: AdminActor, toke
   const handle = newPersonHandle();
   const mac = d.keys.builtinNameMac(keyForm(checked.stored));
   let entry = false;
-  const opts: RunOpts = { locks: { org: "share" }, ...draftOf(d, actor, "account.create", CREATE_FORM_REF, kept) };
+  // The step-up keeps the ticked groups with the name (Quinn Q1).
+  const opts: RunOpts = { locks: { org: "share" }, ...draftOf(d, actor, "account.create", CREATE_FORM_REF, { ...kept, groups }) };
   try {
     // The read-only checks before any keyring write; each is made again under the locks below.
     const refused = await precheckAdminAction(d, actor, token, "account.create", CREATE_FORM_REF, opts);

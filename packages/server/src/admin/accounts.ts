@@ -37,6 +37,7 @@ import type {
 import { CREATE_FORM_REF, type AccountAdminDeps } from "./accounts-create.js";
 import { act, stale, type Body } from "./act.js";
 import { AdminAbort, type AdminTx } from "./commit.js";
+import type { DraftInput } from "./drafts.js";
 import { issueForm, type Bound } from "./forms.js";
 import { groupRefs, scopeRefs } from "./refs.js";
 
@@ -295,7 +296,7 @@ async function targetRecord(d: AccountServiceDeps, tx: AdminTx, handle: PersonHa
   return opened.kind === "ok" ? opened.record : null;
 }
 
-function run<T = undefined>(d: AccountServiceDeps, actor: AdminActor, token: FormToken, kind: FormKind, handle: PersonHandle, org: "share" | "update", body: Body<T>, draft?: Record<string, string>): Promise<AdminResult<T>> {
+function run<T = undefined>(d: AccountServiceDeps, actor: AdminActor, token: FormToken, kind: FormKind, handle: PersonHandle, org: "share" | "update", body: Body<T>, draft?: DraftInput): Promise<AdminResult<T>> {
   return act<T>(d, actor, token, kind, handle, { org, target: handle, ...(draft ? { draft } : {}) }, body);
 }
 
@@ -376,7 +377,7 @@ export async function saveRoles(d: AccountServiceDeps, actor: AdminActor, token:
       ...removes.map((s) => adminActions.stewardRemove({ actionId, actor: who(actor), subject: handle, scope: s as ScopeId })),
     ]);
     return { kind: "done", line: grant || remove ? "admin_role_changed" : "roles_saved" };
-  });
+  }, { admin: input.admin, stewardOf: input.stewardOf });
 }
 
 /** Signs the account out everywhere (REQ-SEC-016): every page session, OAuth family, refresh token and authorization code ends; the holder is told. */

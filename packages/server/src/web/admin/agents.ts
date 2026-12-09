@@ -9,7 +9,7 @@ import type { FastifyInstance } from "fastify";
 import type { AgentDetail, AgentRef, AgentSummary, FormToken, GrantCell } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
-import { accessSummary, cellText, matrixTable, parseCells } from "./access-matrix.js";
+import { accessSummary, cellName, cellText, matrixTable, parseCells, rowKey } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
 import { AGENTS, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
@@ -131,10 +131,19 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
 
   const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: d.agent.ref }) : NONE;
   const line = extra.line ?? drafted.line;
+  // The choices as posted, or as a step-up kept them (Quinn Q1), else as stored.
+  const kept = ctx.form === null ? drafted.kept : undefined;
   const posted = ctx.form ? ctx.form.withPrefix("c__") : null;
-  const postedCells = posted ? Object.fromEntries(Object.entries(posted).map(([k, v]) => [`c__${k}`, v])) : null;
-  const modeNow = ctx.form?.get("access") ?? "personal";
-  const gaPosted = new Set(Object.keys(ctx.form?.withPrefix("ga__") ?? {}));
+  const postedCells = posted
+    ? Object.fromEntries(Object.entries(posted).map(([k, v]) => [`c__${k}`, v]))
+    : kept?.cells
+      ? Object.fromEntries(kept.cells.map((c) => [cellName(rowKey(c.selector), c.action), c.effect]))
+      : null;
+  const modeNow = ctx.form?.get("access") ?? kept?.access ?? "personal";
+  const sameCell = (x: GrantCell, y: GrantCell): boolean => rowKey(x.selector) === rowKey(y.selector) && x.action === y.action && x.effect === y.effect;
+  const gaPosted = new Set(
+    ctx.form ? Object.keys(ctx.form.withPrefix("ga__")) : d.earlierGrants.flatMap((g, i) => ((kept?.giveAgain ?? []).some((k) => sameCell(k, g)) ? [String(i)] : [])),
+  );
   const modes =
     mode === "approve"
       ? html`<fieldset><legend>${AGENTS.howMuch(n)}</legend>${choice({ id: "access", type: "radio", name: "access", value: "personal", label: AGENTS.modePersonal, help: AGENTS.modePersonalHelp, checked: modeNow === "personal" })}${choice({

@@ -6,6 +6,7 @@ import type { FloorCollector } from "../accounts/store.js";
 import type { PersonHandle } from "../directory/types.js";
 import type { AccountAdminDeps } from "./accounts-create.js";
 import type { AdminActor, AdminResult, FormKind, FormToken } from "./api.js";
+import type { DraftInput } from "./drafts.js";
 import { AdminAbort, runAdminAction, type AdminTx, type BodyResult, type RunOpts } from "./commit.js";
 import type { Bound } from "./forms.js";
 
@@ -15,7 +16,7 @@ export interface ActOpts {
   org: "share" | "update";
   names?: true;
   target?: PersonHandle;
-  draft?: Record<string, string>;
+  draft?: DraftInput;
   /** The server's own grant diff for the `diff` freshness rule, read under the action's locks (REQ-SEC-048). */
   widens?: RunOpts["widens"];
 }

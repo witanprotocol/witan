@@ -56,6 +56,40 @@ describe("the draft store", () => {
     expect(drafts.keep("s3", "scope.describe", "sc", { description: "x".repeat(MAX_DRAFT_BYTES) })).toBeNull();
   });
 
+  it("keeps a form's choices, not only its text: ticked groups and roles, the access mode, the grant cells and the grants to give again; a malformed choice keeps nothing (Quinn Q1)", () => {
+    const drafts = new DraftStore(clock());
+    const created = { name: "erin", groups: ["7d0c2a4e-1f6b-4c1e-9a55-0c3b8e2f6a10"] };
+    expect(drafts.get("s1", drafts.keep("s1", "account.create", "new", created) ?? "")?.input).toEqual(created);
+    const roles = { admin: true, stewardOf: ["SC1", "SC2"] };
+    expect(drafts.get("s1", drafts.keep("s1", "account.roles", "h", roles) ?? "")?.input).toEqual(roles);
+    const approve = {
+      access: "choose" as const,
+      cells: [
+        { selector: { kind: "scope" as const, scopeId: "SC1" as never }, action: "propose" as const, effect: "allow" as const },
+        { selector: { kind: "org" as const }, action: "read" as const, effect: "deny" as const },
+        { selector: { kind: "private" as const }, action: "delete" as const, effect: "unset" as const },
+      ],
+      giveAgain: [{ selector: { kind: "groups" as const }, action: "read" as const, effect: "allow" as const }],
+    };
+    const key = drafts.keep("s1", "agent.approve", "A1", approve) ?? "";
+    expect(drafts.get("s1", key)?.input).toEqual(approve);
+    // What comes back is a copy: changing it changes nothing kept.
+    (drafts.get("s1", key)?.input.cells as unknown as unknown[]).length = 0;
+    expect(drafts.get("s1", key)?.input.cells).toHaveLength(3);
+    for (const bad of [
+      { groups: "g1" },
+      { groups: [1] },
+      { admin: "on" },
+      { access: "everything" },
+      { cells: [{ selector: { kind: "org" }, action: "read", effect: "maybe" }] },
+      { cells: [{ selector: { kind: "elsewhere" }, action: "read", effect: "allow" }] },
+      { cells: [{ selector: { kind: "org" }, action: "fly", effect: "allow" }] },
+      { giveAgain: [{ selector: { kind: "org" }, action: "read", effect: "unset" }] },
+    ]) {
+      expect(drafts.keep("s1", "agent.grants", "A1", bad as never), JSON.stringify(bad)).toBeNull();
+    }
+  });
+
   it("holds no secret: a password, code or token field is refused by type and at run time; the reset tick is never kept", () => {
     const drafts = new DraftStore(clock());
     // @ts-expect-error a draft has no password field

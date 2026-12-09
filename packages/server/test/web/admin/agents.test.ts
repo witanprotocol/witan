@@ -266,6 +266,29 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect((await a.post("/admin/agents/NOTESREF/approve", { access: "personal" }, "admin")).status).toBe(403);
   });
 
+  it("back from a step-up, the access and approve forms show every kept choice: each cell, the mode and the grants to give again (Quinn Q1)", async () => {
+    const cells = [
+      { selector: salesRow.selector, action: "read" as const, effect: "allow" as const },
+      { selector: { kind: "org" as const }, action: "read" as const, effect: "deny" as const },
+      { selector: { kind: "private" as const }, action: "read" as const, effect: "unset" as const },
+    ];
+    const earlier = [{ selector: salesRow.selector, action: "read", effect: "allow" }, { selector: salesRow.selector, action: "propose", effect: "allow" }] as AgentDetail["earlierGrants"];
+    const kept: Record<string, unknown> = { dkg: { cells }, dka: { access: "choose", cells, giveAgain: [earlier[1]] } };
+    const draft = vi.fn(async (_a: unknown, k: string) => kept[k] ?? null);
+    const d = approveDetail(notes, { earlierGrants: earlier, grants: [{ selector: { kind: "private" }, action: "read", effect: "allow" }] });
+    const a = await app({ agents: { detail: vi.fn(async () => d) } as never, draft: draft as never });
+    const g = await a.get("/admin/agents/NOTESREF/access?draft=dkg&stepped=1", "admin");
+    expect(textOf(g.body)).toContain("You confirmed it is you");
+    expect(g.body).toMatch(/name="c__s-SCOPESALES\.read"[^>]*>[\s\S]*?<option value="allow" selected>/);
+    expect(g.body).toMatch(/name="c__org\.read"[^>]*>[\s\S]*?<option value="deny" selected>/);
+    expect(g.body).toMatch(/name="c__private\.read"[^>]*>[\s\S]*?<option value="unset" selected>/);
+    const p = await a.get("/admin/agents/NOTESREF/approve?draft=dka&stepped=1", "admin");
+    expect(p.body).toMatch(/id="access-choose"[^>]*checked/);
+    expect(p.body).toMatch(/name="ga__1"[^>]*checked/);
+    expect(p.body).not.toMatch(/name="ga__0"[^>]*checked/);
+    expect(p.body).toMatch(/name="c__org\.read"[^>]*>[\s\S]*?<option value="deny" selected>/);
+  });
+
   it("a form that is not fresh goes to step-up with the draft key as its own parameter", async () => {
     const a = await one(approveDetail(), { saveGrants: vi.fn(async () => ({ kind: "stepup", draftKey: "dk" }) as AdminResult<never>) });
     const r = await a.post("/admin/agents/NOTESREF/access", { token: "t" }, "admin");
