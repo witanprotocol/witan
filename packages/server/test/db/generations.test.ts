@@ -163,6 +163,25 @@ describe("generations", () => {
       // An approved entry whose other fields change stays approved without a new approval.
       await db.app.query("update agents set redirect_hosts = '{d.example}' where client_id = $1", [clientId]);
     });
+    // Kai N1: the status a blocked entry returns to is approval too: the serving role cannot set it to approved outside an admin action, so an unblock
+    // never approves an entry that was never approved.
+    it("agents: a return status set to approved, by an insert or an update", async () => {
+      const clientId = await newAgent();
+      await db.pool.query("update agents set status = 'blocked', return_status = 'new' where client_id = $1", [clientId]);
+      await expect(db.app.query("update agents set return_status = 'approved' where client_id = $1", [clientId])).rejects.toThrow(refused);
+      await expect(flagged("agent_reset", "update agents set return_status = 'approved' where client_id = $1", [clientId])).rejects.toThrow(refused);
+      const other = `https://agent-${randomUUID()}.example/client`;
+      await expect(
+        db.app.query(
+          "insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, return_status) values ($1, $2, 'client_id_metadata', 'none', '{a.example}', 'A2', 'blocked', 'approved')",
+          [other, orgId],
+        ),
+      ).rejects.toThrow(refused);
+      // Other changes of a blocked entry stay with the registry; an admin action may set it.
+      await db.app.query("update agents set redirect_hosts = '{c.example}' where client_id = $1", [clientId]);
+      await flagged("admin_action", "update agents set return_status = 'approved' where client_id = $1", [clientId]);
+      await db.app.query("update agents set redirect_hosts = '{d.example}' where client_id = $1", [clientId]);
+    });
   });
 
   // The role catalog of the slice 3 admin writes (plan "Admin writes to the authorisation tables only under `witan.admin_action`", Tasks 10 and 11): every
