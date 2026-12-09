@@ -83,6 +83,14 @@ describe("step faults and the release call", () => {
     for (const bad of [{}, { step: "nope" }, { step: "after_new_wrap", extra: 1 }]) expect((await post("/__test/faults/release", bad)).statusCode).toBe(400);
   });
 
+  it("slice 2d: the unchecked-entry fault (decision #287) takes mode error only, and clearing the faults turns it off", async () => {
+    expect((await post("/__test/faults", { target: "sign_in_entry_handle_unchecked", mode: "error" })).statusCode).toBe(204);
+    expect(faults.get("sign_in_entry_handle_unchecked")).toBeDefined();
+    for (const mode of ["timeout", "http_500", "respond"]) expect((await post("/__test/faults", { target: "sign_in_entry_handle_unchecked", mode, response: {} })).statusCode, mode).toBe(400);
+    expect((await app.inject({ method: "DELETE", url: "/__test/faults" })).statusCode).toBe(204);
+    expect(faults.get("sign_in_entry_handle_unchecked")).toBeUndefined();
+  });
+
   it("clearing the faults lets a held call go on and drops what is armed", async () => {
     await post("/__test/faults", { target: "transition_step", step: "after_new_wrap", mode: "hold" });
     const waiting = faults.steps.hook("after_new_wrap");
@@ -106,6 +114,8 @@ describe("GET /__test/limits", () => {
       N: 1, M: 5, L: 6, firstWaitSeconds: 2, secondWaitSeconds: 4, thirdWaitSeconds: 6, longestWaitSeconds: 8,
       pendingTotpSeconds: 600, recoverySessionSeconds: 600, freshnessSeconds: 600, recoveryHoldSeconds: 86_400, firstBindingHoldSeconds: 86_400, challengeSeconds: 300,
       productionLongestWaitSeconds: 3600,
+      // Slice 2d (decision #286): one assertion per passkey sign-in attempt, the shared source limit, five open attempts per source.
+      passkeySignIn: { A: 1, S: throttle.sourceFailureLimit, openAttempts: 5 },
     });
     await app.close();
   });
@@ -280,7 +290,7 @@ describe("the seam routes that need the database", () => {
 describe("the release code names nothing of the test build (TC-AUTH-034 (a))", () => {
   it("no source file outside src/test-seam holds a route prefix, a directory name, a setting prefix or a seam fault name", () => {
     const root = new URL("../src/", import.meta.url);
-    const names = ["/__test", "test-seam", "WITAN_TEST_", "transition_step", "wrapAgeSeconds", "nothing_held", "old_wraps"];
+    const names = ["/__test", "test-seam", "WITAN_TEST_", "transition_step", "wrapAgeSeconds", "nothing_held", "old_wraps", "sign_in_entry_handle_unchecked", "credential_entry"];
     const walk = (dir: URL): string[] =>
       readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? (d.name === "test-seam" ? [] : walk(new URL(`${d.name}/`, dir))) : [new URL(d.name, dir).pathname]));
     const hits = walk(root).flatMap((f) => names.filter((n) => readFileSync(f, "utf8").includes(n)).map((n) => `${f.slice(root.pathname.length)}: ${n}`));
@@ -303,7 +313,8 @@ describe("what the seam must not do (REQ-SEC-068 item 7)", () => {
     for (const f of ["tamper.ts", "inspect.ts", "limits.ts"]) {
       const text = readFileSync(new URL(`../src/test-seam/${f}`, import.meta.url), "utf8");
       const imports = [...text.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1] as string);
-      const bad = imports.filter((i) => /\/crypto\//.test(i) || (/\/accounts\//.test(i) && !(f === "limits.ts" && /accounts\/(waits|lifetimes|hold)\.js$/.test(i))));
+      // limits.ts reads constants only: the waits, the lifetimes, the hold and (slice 2d) the open passkey sign-in bound.
+      const bad = imports.filter((i) => /\/crypto\//.test(i) || (/\/accounts\//.test(i) && !(f === "limits.ts" && /accounts\/(waits|lifetimes|hold|passkey-signin)\.js$/.test(i))));
       expect(bad, f).toEqual([]);
       expect(/account_records|account_guard|passkey_state|signin_attempts|webauthn_challenges|source_guard|notices|second_factor_at|factor_kind|session_kind/.test(text), f).toBe(false);
     }
@@ -317,5 +328,8 @@ describe("what the seam must not do (REQ-SEC-068 item 7)", () => {
     }
     const release = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
     expect(/accountStep|upgradeFault|upgradeAfterCutover|WITAN_TEST_FAULT/.test(release)).toBe(false);
+    // Slice 2d (decision #287, AB44): the guard's step points and the unchecked-entry fault, and the start-time backfill fault, are never handed over by the
+    // release entry point, so each is undefined there.
+    expect(/guardStep|entryHandleUnchecked|credentialBackfillFault|transitionStep/.test(release)).toBe(false);
   });
 });

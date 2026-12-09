@@ -199,6 +199,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
       onSuccess: async (tx, v, h, entry) => {
         const made = await issueAfterPasskey(accounts, directory, tx, h, entry.credentialId, () =>
           sessions.createPageSession(h, { ...(v.heldUntil ? {} : { secondFactorAt: now }), factorKind: "passkey", passwordUnheld: !v.passwordHeld }, tx),
+          v.entryUnchecked === true,
         );
         return made === "wrong" || made === "unavailable" ? null : made;
       },

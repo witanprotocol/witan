@@ -47,6 +47,9 @@ const OVERFLOW_SUBJECT = "unknown-overflow";
 
 export type Subject = { kind: "person" | "unknown"; key: string };
 
+/** The named points of the guard's test hook (the test build's fault seam only). */
+export type GuardStep = "after_factor_verified" | "after_status_read";
+
 export interface GuardDeps {
   pool: Pool;
   clock: Clock;
@@ -56,8 +59,17 @@ export interface GuardDeps {
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
   /** One content-free line (a fixed phrase and a failure class) when the cap disable does not commit. */
   log?: (message: string) => void;
-  /** Test hook, called at named points inside a verification transaction (`after_factor_verified`). Absent in the release entry point. */
-  step?: (name: "after_factor_verified") => Promise<void> | void;
+  /**
+   * Test hook, called at named points inside a verification transaction: `after_factor_verified`, and (slice 2d) `after_status_read`, after an assertion
+   * read the account's status and erasure block on its transaction and before the owner row is locked. Absent in the release entry point.
+   */
+  step?: (name: GuardStep) => Promise<void> | void;
+  /**
+   * Test build only, the unchecked-entry fault (decision #287): at a passkey sign-in whose record does not hold the credential, the entry
+   * of the record that does hold it, or null. When it gives one, the guard verifies against that key and skips the user-handle check, so the account the
+   * credential's lookup entry names gets a session: the negative control of TC-CRYPT-033 (b). Absent in the release entry point.
+   */
+  entryHandleUnchecked?: (credentialId: string) => Promise<PasskeyEntry | null>;
 }
 
 /** The outcome of one second-factor attempt. `refused` is a wait in force or a disabled factor: nothing was checked and nothing was counted. */
@@ -125,6 +137,8 @@ export interface VerifiedContext {
   heldUntil: Date | null;
   /** The factor is held, whatever the role (REQ-SEC-080 item 4): the session or step-up it starts must not authorise a password change. */
   passwordHeld: boolean;
+  /** Test build only: the guard took the credential from another record (the unchecked-entry fault, decision #287). Never set in a release build. */
+  entryUnchecked?: true;
 }
 
 // Owner tables: the row an assertion's failures are counted on, and the condition for it to still be usable. Fixed text, never built from input.
@@ -795,6 +809,7 @@ export class Guard {
       }
       await c.query("select 1 from users u join persons p on p.id = u.person_id where p.person_handle = $1 for share of u", [subject]);
       const active = (await a.facts(subject, c)).status === "active";
+      await this.d.step?.("after_status_read");
 
       // 2. The owner row and the source row for update, and the wait checked again under them.
       const owner = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>(`select assertion_failures, assertion_wait_until from ${o.table} where id = $1 and ${o.live} for update`, [a.owner.id, now])).rows[0];
@@ -815,18 +830,25 @@ export class Guard {
         [a.challengeHash, now, a.purpose, a.owner.id],
       );
       // 4. The credential's counter row for update: the record's own reference when it holds the credential, else a random one. Never an insert.
-      const entry = record?.passkeys.find((p) => p.credentialId === a.credentialId);
+      const own = record?.passkeys.find((p) => p.credentialId === a.credentialId);
+      const unchecked = !own && mode === "passkey_signin" && this.d.entryHandleUnchecked ? await this.d.entryHandleUnchecked(a.credentialId) : null;
+      const entry = own ?? unchecked ?? undefined;
       const ref = entry?.ref ?? randomBytes(16).toString("base64url");
       const st = (await c.query<{ sign_count: string }>("select sign_count from passkey_state where credential_ref = $1 and person_handle = $2 for update", [ref, subject])).rows[0];
       // 5. One signature verification: the record's key when it holds the credential, else the dummy key.
       const verdict = await a.verify(entry ?? dummyPasskeyEntry(a.credentialId), Number(st?.sign_count ?? 0));
       if (entry && verdict.kind === "regression") alert = true;
       // 6. Every check, each evaluated whatever an earlier one gave.
-      const checks = [(used.rowCount ?? 0) === 1, record !== null, entry !== undefined, mode === "second_factor" || userHandleMatches(a.userHandle, record), verdict.kind === "ok", active];
+      const checks = [(used.rowCount ?? 0) === 1, record !== null, entry !== undefined, mode === "second_factor" || unchecked !== null || userHandleMatches(a.userHandle, record), verdict.kind === "ok", active];
       let verified = false;
       if (checks.every(Boolean) && entry && verdict.kind === "ok" && handle) {
         await this.d.step?.("after_factor_verified");
-        const value = await a.onSuccess(c, { heldUntil: await freshnessHeldUntil(c, handle, record as PersonRecord, { kind: "passkey", entry }, now), passwordHeld: passwordHeldNow(record as PersonRecord, { kind: "passkey", entry }, now) }, handle, entry);
+        const value = await a.onSuccess(
+          c,
+          { heldUntil: await freshnessHeldUntil(c, handle, record as PersonRecord, { kind: "passkey", entry }, now), passwordHeld: passwordHeldNow(record as PersonRecord, { kind: "passkey", entry }, now), ...(unchecked ? { entryUnchecked: true as const } : {}) },
+          handle,
+          entry,
+        );
         // 7. What the success guards is gone: one challenge is never tried twice, so this is a failure that commits (Kai N7), at a sign-in; at the second
         //    factor nothing is committed, as in 2c.
         if (value === null && mode === "second_factor") return { kind: "wrong" };

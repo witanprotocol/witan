@@ -12,7 +12,7 @@ import type { KeyProvider } from "../crypto/provider.js";
 import type { Directory, DirectoryFacts, PersonHandle } from "../directory/types.js";
 import type { Embedder } from "../search/embedder.js";
 
-export const FAULT_TARGETS = ["decision_point", "directory", "key_provider", "embedder", "read_log_write", "projection", "audit_append", "action_write"] as const;
+export const FAULT_TARGETS = ["decision_point", "directory", "key_provider", "embedder", "read_log_write", "projection", "audit_append", "action_write", "sign_in_entry_handle_unchecked"] as const;
 export type FaultTarget = (typeof FAULT_TARGETS)[number];
 export const FAULT_MODES = ["error", "timeout", "http_500", "respond"] as const;
 export type FaultMode = (typeof FAULT_MODES)[number];
@@ -29,7 +29,19 @@ export interface Fault {
 }
 
 /** The named points at which a test may stop or fail a step of the server (transitions, the sweep, a verified factor). Each fires once. */
-export const STEP_NAMES = ["after_new_wrap", "after_state_commit", "before_old_wrap_removal", "sweep_after_read", "after_factor_verified", "after_commit_before_floor"] as const;
+export const STEP_NAMES = [
+  "after_new_wrap",
+  "after_state_commit",
+  "before_old_wrap_removal",
+  "sweep_after_read",
+  "after_factor_verified",
+  "after_commit_before_floor",
+  // Slice 2d: a credential's lookup entry was inserted and the record change has not committed; a change committed and the entry of a removed credential
+  // is not yet deleted; an assertion read the account's status on its transaction (Task 6).
+  "after_cred_entry_insert",
+  "after_commit_before_entry_removal",
+  "after_status_read",
+] as const;
 export type StepName = (typeof STEP_NAMES)[number];
 export const STEP_MODES = ["error", "exit", "hold"] as const;
 export type StepMode = (typeof STEP_MODES)[number];
@@ -252,6 +264,8 @@ export function registerFaults(app: FastifyInstance, d: { pool: Pool; faults: Fa
     const t = target as FaultTarget;
     // The audit targets fail the append (`error`, `timeout`) or throw after it and before the commit (`action_write`, `error`): nothing to answer with.
     if ((t === "audit_append" && mode !== "error" && mode !== "timeout") || (t === "action_write" && mode !== "error")) return reply.code(400).send(bad);
+    // Slice 2d (decision #287): the guard's missing check, on or off; `error` is its one mode.
+    if (t === "sign_in_entry_handle_unchecked" && mode !== "error") return reply.code(400).send(bad);
     // Call counts and item-only faults make sense where calls are counted or named; elsewhere they would silently do nothing.
     if ((failFromCall !== undefined && t !== "decision_point" && t !== "directory") || (appliesTo !== undefined && t !== "decision_point")) return reply.code(400).send(bad);
     faults.set({ target: t, mode: mode as FaultMode, ...(b["response"] !== undefined ? { response: b["response"] } : {}), ...(failFromCall !== undefined ? { failFromCall: failFromCall as number } : {}), ...(appliesTo !== undefined ? { appliesTo } : {}) });

@@ -21,6 +21,7 @@ import { retimeReadLog } from "./clock-jump.js";
 import type { Signer } from "../oauth/signer.js";
 import { registerSignHook, seamAllowed } from "./sign-hook.js";
 import { registerTamper } from "./tamper.js";
+import { credentialMac } from "../accounts/credential-mac.js";
 import { groupId, lockGroupNames, personOf, type Q } from "./lookup.js";
 import { randomUUID } from "node:crypto";
 import { sealGroupName } from "../items/sealing.js";
@@ -135,7 +136,9 @@ export function registerTestSeam(
     return undefined;
   });
   registerSignHook(app, { signer: deps.signer, ring: deps.ring, clock, hookToken: deps.hookToken });
-  registerTamper(app, { pool, keyring: deps.keyringPool });
+  // Slice 2d: the credential entry kinds compute the MAC through the server's own function, from the ID the harness sends (Cass I8).
+  const keys = deps.keys;
+  registerTamper(app, { pool, keyring: deps.keyringPool, ...(keys ? { credentialMac: (id: string) => credentialMac(keys, id) } : {}) });
   registerInspect(app, { pool, keyring: deps.keyringPool, ...(deps.audit && deps.keys ? { audit: auditInspector({ ...deps.audit, pool, keys: deps.keys }) } : {}) });
   if (deps.audit && deps.keys) registerAuditSeam(app, { ...deps.audit, pool, keys: deps.keys, clock });
   registerFaults(app, { pool, faults: deps.faults ?? new Faults() });

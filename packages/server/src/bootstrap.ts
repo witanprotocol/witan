@@ -3,6 +3,7 @@
 import { sweepOrphanEntries } from "./directory/entry-sweep.js";
 import { configureBlocklist } from "./accounts/blocklist.js";
 import { sweepChallenges } from "./accounts/webauthn.js";
+import type { PasskeyEntry } from "./accounts/record.js";
 import { PasskeySignins } from "./accounts/passkey-signin.js";
 import { failureClass } from "./authz/context.js";
 import type { FastifyInstance } from "fastify";
@@ -35,7 +36,7 @@ import { withErasureBlock } from "./directory/erasure-block.js";
 import { LocalKeyProvider } from "./crypto/local-provider.js";
 import type { KeyProvider } from "./crypto/provider.js";
 import type { Directory } from "./directory/types.js";
-import { Guard } from "./accounts/guard.js";
+import { Guard, type GuardStep } from "./accounts/guard.js";
 import { AccountRecordStore, type StoreStep } from "./accounts/store.js";
 import { makeIntegrityReporter } from "./items/integrity.js";
 import type { ThrottleConfig } from "./accounts/waits.js";
@@ -84,7 +85,9 @@ export async function createServer(
     /** The named points of a version transition, for the test build's fault seam (Task 16). Never set by the release entry point. */
     transitionStep?: NonNullable<ToolDeps["transition"]>["step"];
     /** The named point inside a verified factor check, for the test build's fault seam (`after_factor_verified`). Never set by the release entry point. */
-    guardStep?: (name: "after_factor_verified") => Promise<void> | void;
+    guardStep?: (name: GuardStep) => Promise<void> | void;
+    /** The test build's unchecked-entry fault (decision #287). Never set by the release entry point. */
+    entryHandleUnchecked?: (credentialId: string) => Promise<PasskeyEntry | null>;
     /** The test build's fault injection (Task 9): each wraps one collaborator. The release entry point passes none of them. */
     wrapDirectory?: (d: Directory) => Directory;
     wrapEmbedder?: (e: Embedder) => Embedder;
@@ -251,7 +254,7 @@ export async function createServer(
     alarm: (a) => log(`search: a version was filtered in and then denied (${a.kind}) ${a.versionId}`),
     log,
   };
-  const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, audit, ...(extra.log ? { log: extra.log } : {}), ...(extra.guardStep ? { step: extra.guardStep } : {}) });
+  const guard = new Guard({ pool, clock, keys, throttle: extra.throttle ?? cfg.signin, audit, ...(extra.log ? { log: extra.log } : {}), ...(extra.guardStep ? { step: extra.guardStep } : {}), ...(extra.entryHandleUnchecked ? { entryHandleUnchecked: extra.entryHandleUnchecked } : {}) });
   const app = buildApp({
     cfg,
     pool,

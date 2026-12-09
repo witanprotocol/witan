@@ -20,6 +20,7 @@ import { withErasureBlock } from "../../src/directory/erasure-block.js";
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { registerClient } from "../../src/oauth/clients.js";
+import { holderEntryLookup } from "../../src/test-seam/entry-unchecked.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type Browser, type FactorWorld } from "../helpers/factors.js";
 import { CLIENT_ID, REDIRECT_URI, authorizeUrl, pkce } from "../helpers/oauth.js";
 
@@ -799,6 +800,67 @@ describe("passkey sign-in through the routes and the sign-in page (slice 2d Task
     } finally {
       await w.boot({ throttle: NO_WAIT });
     }
+  });
+
+  it("an account disabled while a passkey sign-in is held after its status read waits for the sign-in, so the disable's own session revocation sees and ends the new session (Kai M3)", async () => {
+    const f = await frank("inflight");
+    let release: () => void = () => undefined;
+    let reached: () => void = () => undefined;
+    const held = new Promise<void>((r) => (release = r));
+    const arrived = new Promise<void>((r) => (reached = r));
+    await w.boot({ throttle: NO_WAIT, stepNames: ["after_status_read"], step: async () => { reached(); await held; } });
+    try {
+      const b = fresh();
+      const o = await startAt(b);
+      const signing = verify(b, f.auth.assert(o.challenge, { counter: 0, userHandle: f.userHandle }));
+      await arrived;
+      // A disable as an admin action makes it: the status and the revocation of the account's sessions in one transaction, under the user row.
+      let disabled = false;
+      const disabling = (async () => {
+        const c = await w.k.db.pool.connect();
+        try {
+          await c.query("begin");
+          await c.query("update users set status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [f.h]);
+          await c.query("update page_sessions set revoked_at = $2 where revoked_at is null and person_id = (select id from persons where person_handle = $1)", [f.h, new Date()]);
+          await c.query("commit");
+          disabled = true;
+        } finally {
+          c.release();
+        }
+      })();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(disabled, "the disable waits for the user row the sign-in holds").toBe(false);
+      release();
+      expect((await signing).statusCode).toBe(200);
+      await disabling;
+      expect(await w.liveSessions(f.h)).toBe(0);
+    } finally {
+      await w.boot({ throttle: NO_WAIT });
+    }
+  });
+
+  it("the test build's unchecked-entry fault (decision #287): with frank's entry pointed at carol, carol gets a session only while it is on, the negative control of TC-CRYPT-033 (b)", async () => {
+    const carol = await frank("carol-nc");
+    const f = await frank("frank-nc");
+    await ring.query("update builtin_lookup set person_handle = $2 where mac = $1", [credentialMac(w.k.keys, f.auth.id), carol.h]);
+    const run = async () => {
+      const b = fresh();
+      const o = await startAt(b);
+      const res = await verify(b, f.auth.assert(o.challenge, { userHandle: f.userHandle }));
+      return { res, b };
+    };
+    expect((await run()).res.statusCode).toBe(401);
+    await w.boot({ throttle: NO_WAIT, entryHandleUnchecked: holderEntryLookup({ pool: w.k.db.pool, store: w.store }) });
+    try {
+      const { res, b } = await run();
+      expect(res.statusCode).toBe(200);
+      expect(await w.liveSessions(carol.h)).toBe(1);
+      expect(await w.liveSessions(f.h)).toBe(0);
+      expect(b.session()).toBeDefined();
+    } finally {
+      await w.boot({ throttle: NO_WAIT });
+    }
+    expect((await run()).res.statusCode).toBe(401);
   });
 
   it("a source over its failure limit gets no owner row, and the sixth live owner of one source gets 429", async () => {

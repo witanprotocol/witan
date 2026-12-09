@@ -31,7 +31,7 @@ export interface CredentialBackfillDeps {
   store: AccountRecordStore;
   report: (reason: IntegrityReason, keyId: string) => Promise<void>;
   log: (msg: string) => void;
-  /** Test build only (`WITAN_TEST_FAULT=credential_backfill_unavailable`): runs once the step has started, before the first record is opened. */
+  /** Test build only (its start-time fault for a key service that is down): runs once the step has started, before the first record is opened. */
   fault?: () => void;
 }
 
