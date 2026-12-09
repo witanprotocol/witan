@@ -84,8 +84,13 @@
       let optRes;
       let options;
       try {
-        optRes = await post("/webauthn/options", purpose === "passkey" ? { purpose, return_to: returnTo } : { purpose });
-        if (!optRes.ok) return say(lineFor(optRes.status));
+        optRes = await post("/webauthn/options", purpose === "signin" ? { purpose } : { purpose, return_to: returnTo });
+        if (!optRes.ok) {
+          // A step-up whose session has ended is sent to sign-in, which comes back here (Uma U4).
+          const refused = await optRes.json().catch(() => ({}));
+          if (refused.next) return window.location.assign(refused.next);
+          return say(lineFor(optRes.status));
+        }
         options = await optRes.json();
       } catch {
         return say(LINES.start);

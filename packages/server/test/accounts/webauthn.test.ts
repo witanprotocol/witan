@@ -9,7 +9,7 @@ import { runInNewContext } from "node:vm";
 import Fastify from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ensureUserId, registrationOptions, relyingParty, sweepChallenges, verifyRegistration } from "../../src/accounts/webauthn.js";
-import { SESSION_COOKIE } from "../../src/auth/sessions.js";
+import { SESSION_COOKIE, SESSION_LIFETIME_MS } from "../../src/auth/sessions.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { BASE_THROTTLE, NO_WAIT, PASSWORD, startFactorWorld, type Browser, type FactorWorld } from "../helpers/factors.js";
 
@@ -116,7 +116,7 @@ describe("passkeys", () => {
    * Runs the page script as served in a stub page: one button of `purpose`, the code field when `code`, the options and verify answers given (a number is
    * a status with an empty body, "network" a failed fetch) and a passkey prompt that is cancelled or answered. Returns what the person reads.
    */
-  async function scriptSays(js: string, purpose: "passkey" | "signin" | "stepup", code: boolean, steps: { options: number | "network"; prompt?: "cancel" | "ok"; verify?: number | "network" | { status: number; next: string } }) {
+  async function scriptSays(js: string, purpose: "passkey" | "signin" | "stepup", code: boolean, steps: { options: number | "network" | { status: number; next: string }; prompt?: "cancel" | "ok"; verify?: number | "network" | { status: number; next: string } }) {
     const el = () => ({ textContent: "", hidden: true, attrs: new Map<string, string>() });
     const nodes: Record<string, ReturnType<typeof el>> = { "passkey-status": el(), "passkey-wait": el(), "passkey-help": el(), "passkey-or": el() };
     let click: (() => Promise<void>) | undefined;
@@ -128,7 +128,8 @@ describe("passkeys", () => {
       removeAttribute: () => undefined,
       addEventListener: (_: string, fn: () => Promise<void>) => void (click = fn),
     };
-    const inputs: Record<string, { value: string } | null> = { csrf: { value: "t" }, return_to: null, code: code ? { value: "" } : null };
+    const inputs: Record<string, { value: string } | null> = { csrf: { value: "t" }, return_to: { value: "/back" }, code: code ? { value: "" } : null };
+    const posted: Array<[string, unknown]> = [];
     let assigned: string | undefined;
     const answer = (a: number | "network" | { status: number; next: string }, body: unknown) =>
       a === "network" ? Promise.reject(new Error("offline")) : typeof a === "number" ? Promise.resolve({ ok: a === 200, status: a, json: async () => body }) : Promise.resolve({ ok: false, status: a.status, json: async () => ({ error: "failed", next: a.next }) });
@@ -144,12 +145,12 @@ describe("passkeys", () => {
       },
       window: { PublicKeyCredential: {}, location: { assign: (u: string) => void (assigned = u) } },
       navigator: { credentials: { get: () => (steps.prompt === "ok" ? Promise.resolve(credential) : Promise.reject(new Error("NotAllowedError"))) } },
-      fetch: (path: string) => (path === "/webauthn/options" ? answer(steps.options, { challenge: "AQ", rpId: "localhost", timeout: 1, userVerification: "required" }) : answer(steps.verify ?? 200, steps.verify === undefined || steps.verify === 200 ? { ok: true, next: "/after" } : { error: "failed" })),
+      fetch: (path: string, init: { body: string }) => (posted.push([path, JSON.parse(init.body)]), path === "/webauthn/options" ? answer(steps.options, { challenge: "AQ", rpId: "localhost", timeout: 1, userVerification: "required" }) : answer(steps.verify ?? 200, steps.verify === undefined || steps.verify === 200 ? { ok: true, next: "/after" } : { error: "failed" })),
       atob: (b: string) => Buffer.from(b, "base64").toString("binary"),
       btoa: (b: string) => Buffer.from(b, "binary").toString("base64"),
     });
     await click?.();
-    return { line: nodes["passkey-status"]?.textContent ?? "", waited, assigned, shown: [button.hidden, nodes["passkey-help"]?.hidden, nodes["passkey-or"]?.hidden] };
+    return { line: nodes["passkey-status"]?.textContent ?? "", waited, assigned, posted, shown: [button.hidden, nodes["passkey-help"]?.hidden, nodes["passkey-or"]?.hidden] };
   }
 
   /**
@@ -243,8 +244,12 @@ describe("passkeys", () => {
         // Only the sign-in page, which has the password form, sends the person to their username and password (U2).
         if (purpose !== "passkey") expect(said.line.toLowerCase(), `${page} ${state}`).not.toContain("username and password");
       }
-      // A refusal that names a next page goes there, whatever the page.
+      // A refusal that names a next page goes there, whatever the page: at verify, and at options (a step-up whose session ended, Uma U4).
       expect((await run({ options: 200, prompt: "ok", verify: { status: 401, next: "/signin/refused" } })).assigned).toBe("/signin/refused");
+      const sent = await run({ options: { status: 401, next: "/signin?return_to=%2Fback" } });
+      expect([sent.assigned, sent.line]).toEqual(["/signin?return_to=%2Fback", ""]);
+      // The step-up's options carry its return address, as its verify does.
+      expect(sent.posted[0]).toEqual(["/webauthn/options", purpose === "signin" ? { purpose } : { purpose, return_to: "/back" }]);
       // The waiting line goes to its own polite region, never the alert (U5); the button, its help line and the "or" line show only with the script (U3).
       const ok = await run({ options: 200, prompt: "ok", verify: 200 });
       expect(ok.waited).toEqual(["Waiting for your passkey…"]);
@@ -442,6 +447,57 @@ describe("passkeys", () => {
     const res = await verify(t.b, "signin", t.auth.assert(o.challenge, { counter: 0 }));
     expect([res.statusCode, res.json()]).toEqual([401, { error: "failed", next: "/signin/refused" }]);
     expect(await sessionCount(t.h)).toBe(0);
+  });
+
+  // Uma U4 with Kai's three conditions (review-kai.md, Part A round 1): a step-up page left open past the session's end is sent to sign-in, which comes back
+  // to the page the step-up was for. One answer for every cause, the return address validated as the step-up validates it, and validated again by /signin.
+  it("a step-up with no full session answers next: /signin with the validated return address, byte for byte the same for every cause", async () => {
+    const h = await w.mkUser(uniq("nosession"));
+    const auth = new SoftAuthenticator();
+    await w.bindPasskey(h, auth);
+    const expired = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "passkey" });
+    w.clock.advance(SESSION_LIFETIME_MS / 1000 + 1);
+    const revoked = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "passkey" });
+    await w.k.db.pool.query("update page_sessions set revoked_at = now() where id = $1", [revoked.id]);
+    const binding = await w.sessions.createPageSession(h, { expiresAt: new Date(w.clock.now().getTime() + 600_000) });
+    const recovery = await w.sessions.createPageSession(h, { kind: "recovery", expiresAt: new Date(w.clock.now().getTime() + 600_000) });
+    const causes: Array<[string, string | null]> = [
+      ["no cookie", null],
+      ["an unknown cookie", "x".repeat(43)],
+      ["an expired session", expired.cookie],
+      ["a revoked session", revoked.cookie],
+      ["a binding session", binding.cookie],
+      ["a recovery session", recovery.cookie],
+    ];
+    const strip = (r: Awaited<ReturnType<Browser["json"]>>) => {
+      const { date: _date, ...headers } = r.headers;
+      return { status: r.statusCode, headers, body: r.body };
+    };
+    const answers = (returnTo: string) =>
+      Promise.all(
+        causes.map(async ([, cookie]) => {
+          const b = w.browser();
+          await b.req("GET", "/signin");
+          if (cookie) b.jar.set(SESSION_COOKIE, cookie);
+          const o = await b.json("/webauthn/options", { purpose: "stepup", return_to: returnTo });
+          const v = await b.json("/webauthn/verify", { purpose: "stepup", response: auth.assert("AAAA"), return_to: returnTo });
+          return [strip(o), strip(v)];
+        }),
+      );
+    const all = await answers("/account/password");
+    for (const [i, [name]] of causes.entries()) expect(all[i], name).toEqual(all[0]);
+    const [opt, ver] = all[0] ?? [];
+    expect([opt?.status, opt?.body]).toEqual([401, JSON.stringify({ error: "failed", next: "/signin?return_to=%2Faccount%2Fpassword" })]);
+    expect(ver).toEqual(opt);
+    // An address from elsewhere is not passed on, and /signin validates what it is given again (Kai conditions 2 and 3).
+    const away = (await answers("https://evil.example/x"))[0]?.[0];
+    expect(JSON.parse(away?.body ?? "{}")).toEqual({ error: "failed", next: "/signin" });
+    expect((await w.browser().req("GET", "/signin?return_to=%2Faccount%2Fpassword")).body).toContain('name="return_to" value="/account/password"');
+    expect((await w.browser().req("GET", "/signin?return_to=https%3A%2F%2Fevil.example%2Fx")).body).toContain('name="return_to" value="/"');
+    // With a live session, a refused step-up is still the plain refusal, with no next page (Uma U1).
+    const { b } = await signedIn("nosession-live");
+    const refused = await b.json("/webauthn/verify", { purpose: "stepup", response: auth.assert((await options(b, "stepup")).challenge), return_to: "/account/password" });
+    expect([refused.statusCode, refused.json()]).toEqual([401, { error: "failed" }]);
   });
 
   it("without the anti-CSRF header, or with another token, both routes are refused", async () => {

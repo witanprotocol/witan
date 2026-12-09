@@ -62,6 +62,15 @@ const refusal = async (deps: WebauthnDeps, reply: FastifyReply, purpose: unknown
   return reply.code(401).header("cache-control", "no-store").header("referrer-policy", "no-referrer").send({ error: "failed", next });
 };
 const json = (reply: FastifyReply, status: number, body: unknown): FastifyReply => reply.code(status).header("cache-control", "no-store").header("referrer-policy", "no-referrer").send(body);
+/**
+ * A step-up with no full page session (Uma U4): sent to sign-in, which comes back to the page the step-up was for. One answer whatever the cause (no
+ * cookie, an unknown one, an expired, revoked, binding or recovery session), so a stolen cookie does not tell whether it was revoked. The address is the
+ * one the step-up itself would return to, validated here as `/stepup` validates it and encoded; `/signin` validates it again (Kai's three conditions).
+ */
+const noStepupSession = (reply: FastifyReply, rawReturnTo: unknown, base: URL): FastifyReply => {
+  const back = safeReturnTo(rawReturnTo, base);
+  return json(reply, 401, { error: "failed", next: back === "/" ? "/signin" : `/signin?return_to=${encodeURIComponent(back)}` });
+};
 
 /** Slice 2d: the cookie of a passkey sign-in owner, as the attempt cookie (secure, http only, five minutes). */
 const PK_COOKIE_OPTS = { ...COOKIE_OPTS, maxAge: PASSKEY_SIGNIN_LIFETIME_MS / 1000 };
@@ -215,7 +224,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     if (body["purpose"] === "register") return registerOptions(req, reply);
     if (body["purpose"] === "passkey") return passkeyOptions(req, reply, body);
     const who = await subjectOf(req, body["purpose"]);
-    if (!who) return failed(reply);
+    if (!who) return body["purpose"] === "stepup" ? noStepupSession(reply, body["return_to"], cfg.publicBaseUrl) : failed(reply);
     if (!(await guard.assertionAllowed(who.owner, sourceOf(req)))) return json(reply, 429, { error: "wait" });
     // The list is the account's own credentials, taken from its opened record. A record that cannot be read is an outage, never "no credentials".
     const rec = await accounts.openRecord(who.handle);
@@ -230,6 +239,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     if (body["purpose"] === "register") return registerVerify(req, reply, body);
     if (body["purpose"] === "passkey") return passkeyVerify(req, reply, body);
     const who = await subjectOf(req, body["purpose"]);
+    if (!who && body["purpose"] === "stepup") return noStepupSession(reply, body["return_to"], cfg.publicBaseUrl);
     if (!who) return refusal(deps, reply, body["purpose"], who);
     // A body that is not an assertion at all is a client error, answered before any lock and counted nowhere (it is not a failed assertion).
     const response = body["response"];
