@@ -28,12 +28,17 @@ export interface Signer {
 }
 
 const ALG = "ES256";
-/** How often every instance re-reads the keys, off the request path (Task 12): the bound of one interval is a residual in docs/operators.md. */
-export const SIGNER_RELOAD_MS = 10_000;
+/**
+ * REQ-SEC-067 item 3: a revocation on another instance takes effect here within 10 seconds, and keys from a read older than that are never used
+ * (the residual in docs/operators.md).
+ */
+export const SIGNER_REVOCATION_BOUND_MS = 10_000;
+/** Time left for the periodic read itself (a slow keyring), so a good read lands before the bound and the keys never lapse while it is reachable. */
+export const READ_ALLOWANCE_MS = 3_000;
+/** How often every instance re-reads the keys, off the request path (Task 12): early enough that the read finishes inside the bound. */
+export const SIGNER_RELOAD_MS = SIGNER_REVOCATION_BOUND_MS - READ_ALLOWANCE_MS;
 /** An unknown `kid` makes the instance re-read at once, but not more than once a second, so random `kid` values cannot load the keyring. */
 const UNKNOWN_KID_MS = 1_000;
-/** Time for the timer's own re-read to finish after the interval ends, so a good read is never refused for its own lateness. */
-export const READ_GRACE_MS = 1_000;
 const sealedKeyIdOf = (orgKeyVersion: number): string => `signing-kw_${orgKeyVersion}`;
 const aadFor = (orgId: string, kid: string, orgKeyVersion: number): Buffer =>
   aad("signing_key", { org_id: orgId, kid, alg: ALG, org_key_version: orgKeyVersion });
@@ -49,7 +54,7 @@ export interface SignerDeps {
   reloadMs?: number;
   /**
    * How old the last good read may be before the keys it gave stop signing, verifying and being published (REQ-SEC-067 item 3: a revocation on another
-   * instance takes effect here within this bound even while the keyring cannot be read). Default one re-read interval plus `READ_GRACE_MS`; no bound
+   * instance takes effect here within this bound even while the keyring cannot be read). Default `SIGNER_REVOCATION_BOUND_MS`; no bound
    * when the timer is off and none is given.
    */
   maxAgeMs?: number;
@@ -179,7 +184,7 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
   };
 
   const reloadMs = d.reloadMs ?? SIGNER_RELOAD_MS;
-  const maxAgeMs = d.maxAgeMs ?? (reloadMs > 0 ? reloadMs + READ_GRACE_MS : Number.POSITIVE_INFINITY);
+  const maxAgeMs = d.maxAgeMs ?? (reloadMs > 0 ? SIGNER_REVOCATION_BOUND_MS : Number.POSITIVE_INFINITY);
   const mono = d.monotonic ?? (() => performance.now());
   let readAt = mono();
   let state = await build(rows, "startup");
@@ -190,6 +195,7 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
   const refresh = (): Promise<void> => {
     reading ??= (async () => {
       try {
+        // The age counts from when the read started: what it returns is at least that fresh, never fresher.
         const startedAt = mono();
         state = await build(await ring.signingKeyRows(), "periodic");
         readAt = startedAt;

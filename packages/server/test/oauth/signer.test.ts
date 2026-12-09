@@ -4,9 +4,9 @@ import { createHash } from "node:crypto";
 import { decodeProtectedHeader, jwtVerify, importJWK, SignJWT, generateKeyPair, exportJWK, type CryptoKey } from "jose";
 import pg from "pg";
 import { runner } from "node-pg-migrate";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { KeyServiceUnavailable } from "../../src/crypto/key-service.js";
-import { createSigner, newSigningKey } from "../../src/oauth/signer.js";
+import { createSigner, newSigningKey, SIGNER_RELOAD_MS, SIGNER_REVOCATION_BOUND_MS } from "../../src/oauth/signer.js";
 import { createTokenService, InvalidToken } from "../../src/oauth/tokens.js";
 import { createKeyringOwner } from "../../src/keyring/store.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
@@ -111,38 +111,68 @@ describe("sealed signing key (REQ-CRYPT-031, 123)", () => {
     expect(plain.verificationKey(old)).toBeDefined();
   });
 
-  // Rex blocking, Cass M5 (REQ-SEC-067 item 3): keys read longer than one re-read interval ago are not used while the keyring cannot be read.
-  it("stops signing, verifying and publishing once its last good read is older than one re-read interval, and resumes on the next good read", async () => {
+  // Rex blocking, Cass M5 (REQ-SEC-067 item 3), round 2: with the production defaults (no interval or bound passed), keys read more than 10 seconds
+  // ago are not used while the keyring cannot be read, and the periodic re-read starts early enough that a good read lands inside those 10 seconds.
+  it("with the defaults, stops signing, verifying and publishing 10 s after its last good read, re-reads before then, and resumes on a good read", async () => {
     let failing = false;
+    let reads = 0;
     const flaky = new Proxy(k.ring, {
       get: (t, p, r) =>
         p === "signingKeyRows"
           ? async () => {
+              reads += 1;
               if (failing) throw new Error("keyring unreachable");
               return t.signingKeyRows();
             }
           : (Reflect.get(t, p, r) as unknown),
     });
     let mono = 0;
-    const signer = await createSigner({ keys: k.keys, ring: flaky as typeof k.ring, clock: k.clock, log: () => undefined, reloadMs: 0, maxAgeMs: 10_000, monotonic: () => mono });
-    const kid = signer.currentKid();
-    const token = await signer.sign({}, { sub: "x" });
-    mono = 9_000;
-    failing = true;
-    await expect(signer.refresh?.()).rejects.toThrow(/unreachable/);
-    // Still within one interval of the last good read.
-    expect(signer.verificationKey(kid)).toBeDefined();
-    mono = 10_001;
-    expect(signer.verificationKey(kid)).toBeUndefined();
-    expect(await signer.lookup?.(kid)).toBeUndefined();
-    expect(signer.publicJwks()).toEqual([]);
-    expect(() => signer.currentKid()).toThrow(KeyServiceUnavailable);
-    await expect(signer.sign({}, { sub: "x" })).rejects.toThrow(KeyServiceUnavailable);
-    failing = false;
-    await signer.refresh?.();
-    expect(signer.verificationKey(kid)).toBeDefined();
-    expect(signer.publicJwks().map((j) => j.kid)).toContain(kid);
-    await expect(jwtVerify(token, signer.verificationKey(kid) as CryptoKey)).resolves.toBeDefined();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const signer = await createSigner({ keys: k.keys, ring: flaky as typeof k.ring, clock: k.clock, log: () => undefined, monotonic: () => mono });
+    try {
+      const kid = signer.currentKid();
+      const token = await signer.sign({}, { sub: "x" });
+      // No re-read at all: the startup read holds for exactly 10 s and not a millisecond more.
+      mono = 10_000;
+      expect(signer.verificationKey(kid)).toBeDefined();
+      await expect(signer.sign({}, { sub: "x" })).resolves.toBeTypeOf("string");
+      mono = 10_001;
+      expect(signer.verificationKey(kid)).toBeUndefined();
+      expect(signer.publicJwks()).toEqual([]);
+      expect(() => signer.currentKid()).toThrow(KeyServiceUnavailable);
+      await expect(signer.sign({}, { sub: "x" })).rejects.toThrow(KeyServiceUnavailable);
+      // A good read brings it back; it counts from when the read started.
+      await signer.refresh?.();
+      expect(signer.verificationKey(kid)).toBeDefined();
+      // The timer re-reads well before the 10 s are up, leaving time for the read itself.
+      const before = reads;
+      mono = 10_001 + SIGNER_RELOAD_MS;
+      vi.advanceTimersByTime(SIGNER_RELOAD_MS);
+      await signer.refresh?.();
+      expect(reads).toBeGreaterThan(before);
+      expect(SIGNER_RELOAD_MS).toBeLessThanOrEqual(SIGNER_REVOCATION_BOUND_MS - 2_000);
+      // Then the keyring becomes unreachable: the last good read started at `readStart`; 10 s later nothing signs.
+      const readStart = mono;
+      failing = true;
+      mono = readStart + SIGNER_RELOAD_MS;
+      vi.advanceTimersByTime(SIGNER_RELOAD_MS);
+      await expect(signer.refresh?.()).rejects.toThrow(/unreachable/);
+      mono = readStart + 10_000;
+      expect(signer.verificationKey(kid)).toBeDefined();
+      mono = readStart + 10_001;
+      expect(signer.verificationKey(kid)).toBeUndefined();
+      expect(await signer.lookup?.(kid)).toBeUndefined();
+      expect(signer.publicJwks()).toEqual([]);
+      await expect(signer.sign({}, { sub: "x" })).rejects.toThrow(KeyServiceUnavailable);
+      failing = false;
+      await signer.refresh?.();
+      expect(signer.verificationKey(kid)).toBeDefined();
+      expect(signer.publicJwks().map((j) => j.kid)).toContain(kid);
+      await expect(jwtVerify(token, signer.verificationKey(kid) as CryptoKey)).resolves.toBeDefined();
+    } finally {
+      signer.stop?.();
+      vi.useRealTimers();
+    }
   });
 });
 
