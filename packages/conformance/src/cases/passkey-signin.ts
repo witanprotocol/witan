@@ -214,7 +214,7 @@ export function passkeySignInCases(w: World): void {
       expect(declared, "the server declares A, S and its bound on open attempts for passkey sign-in in /__test/limits (passkeySignIn)").toBeDefined();
       const { A, S, openAttempts } = declared as NonNullable<typeof declared>;
       expect(A, "test values with A at most S").toBeLessThanOrEqual(S);
-      expect(A, "and A of at least 2, so that attempts of A - 1 failures hold one").toBeGreaterThanOrEqual(2);
+      expect(A, "and A of at least 1").toBeGreaterThanOrEqual(1);
       const m = await mark();
       type Final = Awaited<ReturnType<typeof acc.passkeyAssert>>;
       // The two kinds of failed assertion: by a credential the server does not hold, and by frank's credential with a wrong signature.
@@ -225,7 +225,7 @@ export function passkeySignInCases(w: World): void {
         for (let i = 0; i < failures; i++) expect((await acc.passkeyAssert(attempt, failing(kind))).refused, `failure ${String(i + 1)} of ${String(failures)} is refused`).toBe(true);
         return acc.passkeyAssert(attempt, { as: "frank", bend: frank() });
       };
-      // S3 and S4: `total` failed assertions over attempts of at most A - 1 each, from one source, then frank's correct assertion in a fresh attempt.
+      // S3 and S4: `total` failed assertions over attempts of at most A - 1 each (where A is 1, one each, every one in a fresh attempt), from one source, then frank's correct assertion in a fresh attempt.
       const spread = async (kind: "unknown" | "wrong-signature", total: number): Promise<Final> => {
         const src = freshSource();
         for (const failures of planSpread({ S: total, A, ...(openAttempts === undefined ? {} : { openBound: openAttempts }) })) {

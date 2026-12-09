@@ -13,8 +13,12 @@ describe("planSpread (TC-AUTH-040 (l): S failed assertions over attempts of at m
     expect(planSpread({ S: 8, A: 3, openBound: 5 })).toEqual([2, 2, 2, 2]);
     expect(() => planSpread({ S: 10, A: 3, openBound: 5 })).toThrow(/5 open/);
   });
-  it("refuses values no spread can meet: A of 1 leaves no failed assertion per attempt, S of 0 needs none", () => {
-    expect(() => planSpread({ S: 3, A: 1 })).toThrow(/A of 1/);
+  it("where A is 1, one failed assertion per attempt: a refused attempt is used up, so none stays open and the bound does not limit the spread", () => {
+    expect(planSpread({ S: 3, A: 1 })).toEqual([1, 1, 1]);
+    expect(planSpread({ S: 8, A: 1, openBound: 5 })).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
+  });
+  it("refuses an A below 1 (no attempt holds an assertion) and needs no attempt for S of 0", () => {
+    expect(() => planSpread({ S: 3, A: 0 })).toThrow(/A of 0/);
     expect(planSpread({ S: 0, A: 3 })).toEqual([]);
   });
   it("is the same sum with one failure fewer", () => {

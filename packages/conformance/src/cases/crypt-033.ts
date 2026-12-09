@@ -352,7 +352,12 @@ export function crypt033Cases(w: World): void {
       // REQ-CRYPT-128 items 5 and 6: the floor raise after the commit is the one that may be missing; a reader above its floor catches it up.
       await withHarnessPasskey(async () => {
         const carol = await w.handle("carol");
+        const entriesBefore = await lookupEntries(a);
         await bindPasskey("carol");
+        // The harness passkey's entry: a server that stops between the removal's commit and the removal of the entry leaves it behind (REQ-CRYPT-111 item 2: nothing removes such an entry
+        // automatically), so the run takes it away itself at the end and leaves the keyring as the fixture has it (TC-CRYPT-034 (c) counts the entries of a run that injects no failure).
+        const harnessEntries = addedEntries(entriesBefore, await lookupEntries(a));
+        expect(harnessEntries, "control: binding the harness passkey added one lookup entry").toHaveLength(1);
         const before = await D.copyRow(carol);
         const copies = [before];
         try {
@@ -390,6 +395,7 @@ export function crypt033Cases(w: World): void {
           await control("(g)");
         } finally {
           for (const c of copies) await D.dropCopy(c);
+          for (const e of harnessEntries) await a.sql("keyring", `delete from builtin_lookup where mac = decode('${e.mac}', 'hex')`);
         }
       });
     });
@@ -399,7 +405,7 @@ export function crypt033Cases(w: World): void {
       const carol = await w.handle("carol");
       const frank = await w.handle("frank");
       const entry = await D.entryOf(carol);
-      expect(entry, "control: carol has one lookup entry").toMatch(/^[0-9a-f]{64}$/);
+      expect(entry, "control: carol has a name entry").toMatch(/^[0-9a-f]{64}$/);
       const entriesBefore = await D.entryCount();
       // The entry is changed with the server stopped, so no cached entry can hide the check of the name inside the record.
       await D.stopped();
@@ -410,6 +416,8 @@ export function crypt033Cases(w: World): void {
         expect(await acc.signedIn(asCarol.browser), "(h) frank's password under carol's name signs no one in").toBe(false);
         D.expectSameResponse(asCarol.page, await D.unknownName("carol", D.pwOf("frank")), "(h) the response equals the response for an unknown account name");
         expect(asCarol.askedForCode, "(h) no code is asked for, so frank's code is never presented").toBe(false);
+        // The redirected entry is carol's name entry (carol also has credential entries since slice 2d): her own password under her name no longer signs her in.
+        expect(await acc.signedIn((await acc.signIn("carol", { password: D.pwOf("carol"), factor: "none" })).browser), "(h) carol's own password under her name reaches frank's record and signs no one in").toBe(false);
         expect(await acc.signedIn((await acc.signIn("frank")).browser), "(h) frank still signs in as frank").toBe(true);
         expect(await D.entryCount(), "(h) nothing was added to the keyring").toBe(entriesBefore);
       } finally {

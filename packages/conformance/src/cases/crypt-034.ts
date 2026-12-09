@@ -96,7 +96,15 @@ export function crypt034Cases(w: World): void {
 
     it("TC-CRYPT-034 (c) entries: one entry per account, no name in either store, no unique name constraint, no counter row holds an entry", { timeout: 600_000 }, async () => {
       // REQ-CRYPT-111 item 2, REQ-SEC-074 item 8: the entries are the accounts plus, where the server offers passkey sign-in (the reference server does from slice 2d), the bound credentials.
-      expect(await D.entryCount(), "the number of lookup entries equals the number of accounts plus the number of bound WebAuthn credentials").toBe((await countAccounts()) + (await boundCredentials(a)));
+      const [accounts, credentials, entries] = [await countAccounts(), await boundCredentials(a), await D.entryCount()];
+      // On a mismatch, say how many entries and how many bound credentials each handle has (opaque person handles: nothing here names an account).
+      let detail = "";
+      if (entries !== accounts + credentials) {
+        const e = (await a.sql("keyring", "select string_agg(person_handle || ':' || n, ' ' order by person_handle) from (select person_handle, count(*) as n from builtin_lookup group by 1) t")).trim();
+        const c = (await a.sql("item", "select string_agg(person_handle || ':' || n, ' ' order by person_handle) from (select person_handle, count(*) as n from passkey_state group by 1) t")).trim();
+        detail = `; entries per handle: ${e}; passkey_state rows per handle: ${c}`;
+      }
+      expect(entries, `the number of lookup entries equals the number of accounts plus the number of bound WebAuthn credentials (${String(accounts)} accounts, ${String(credentials)} credentials${detail})`).toBe(accounts + credentials);
       const names = [...created, ...a.accountNames(), "conformance-setup-admin", "alice", "bob", "carol", "dave", "erin", "frank", "hana"];
       const dir = directoryStrings(names, ["G-fin", "G-sales"]);
       // The planner statistics (sampled column values) are part of a physical copy, and autovacuum writes them whenever it likes: they are gathered now, so the copy is the same
