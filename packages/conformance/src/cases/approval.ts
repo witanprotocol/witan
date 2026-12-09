@@ -35,11 +35,9 @@ export function approvalCases(w: World): void {
 
   describe("TC-POIS approval page", () => {
     notBuilt("TC-POIS-013 (a), (b) withdraw", "brain_withdraw is not built in 2b (planning question Q11)");
-    notBuilt("TC-POIS-038 run 2", "the second run needs the reject reasons (OI-26, slice 3)");
-    it.skip("TC-POIS-038 run 1", () => undefined);
+    notBuilt("TC-POIS-038 run 2 after the refusal", "the part of run 2 after the refused call (brain_reject without a reason, and the history events, brain_get, brain_search and brain_list_pending of both contexts) needs brain_reject and brain_list_pending, which are not built (REQ-TOOL-001, slice 2b follow-up)");
     notBuilt("TC-POIS-045 (f)", "needs the TC-LEAK-072 setup (not built)");
     notBuilt("TC-POIS-049 history", "the history feature is off in 2b (planning question Q6)");
-    notBuilt("TC-POIS-050 (c)", "the clause needs a second approval action (the list variant of brain_approve links) that is slice 3");
     // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
     beforeEach(async () => {
       await w.quiesceReads(600);
@@ -375,6 +373,51 @@ export function approvalCases(w: World): void {
         expect(at, `${user}: approved_at lies within the confirm request`).toBeGreaterThanOrEqual(confirmedAt.getTime() - 1000);
         expect(at).toBeLessThanOrEqual(a.serverNow().getTime() + 1000);
       }
+    });
+
+    it("TC-POIS-038 run 1 the reject form of the approval page has no reason field (REQ-WRT-040, REQ-PROV-010)", async () => {
+      const r1 = await propose(w, "alice", "S-fin");
+      const b = await session("carol");
+      const v = await versionPage(b, r1.marker);
+      expect(v, "carol's queue lists R1").toBeTruthy();
+      const page = (v as NonNullable<typeof v>).page;
+      const form = page.form({ action: /reject/ });
+      expect(form.fields.map(([n]) => n).filter((n) => /reason|why|comment|note|text/i.test(n)), "the reject form has no reason field").toEqual([]);
+      expect(/<textarea/i.test(form.html) || /<select/i.test(form.html), "and no free text or choice of a reason").toBe(false);
+      expect(await finOf(r1), "control: R1 is still pending").toBe("pending");
+    });
+
+    it("TC-POIS-038 run 2 brain_reject with a reason argument is refused as invalid_input and R1 stays pending (REQ-WRT-040, REQ-TOOL-701)", async () => {
+      const r1 = await propose(w, "alice", "S-fin");
+      const canaryReason = `CANARY-REASON-${uniq("r2")}`;
+      const mark = await a.markLogs();
+      const res = await w.call("carol", "claude", "brain_reject", { item_id: r1.itemId, version_id: r1.versionId, reason: canaryReason });
+      expect(res.isError, `brain_reject with a reason is an error (${res.text.slice(0, 160)})`).toBe(true);
+      expect(res.text, "the error is invalid_input").toMatch(/invalid_input/);
+      expect(res.text.includes(canaryReason), "the canary is not in the tool result").toBe(false);
+      expect(await finOf(r1), "STATE(R1) = pending").toBe("pending");
+      const logs = await a.logs(mark);
+      expect(`${logs.server}\n${logs.database}`.includes(canaryReason), "the canary is in no application log line").toBe(false);
+      expect((await a.auditExport({ openDetails: true })).text.includes(canaryReason), "and in no line of the audit export").toBe(false);
+    });
+
+    it("TC-POIS-050 (c) list check: the queue and version pages offer no form or action that takes more than one version", async () => {
+      // REQ-SEC-027 item 4, 029. The spec's (c) uses any action the page offers on several selected versions; this build offers none, so the harness lists every form and
+      // action of both pages and finds none that selects versions. A server that adds a multi-select action must run the full (c).
+      const w14 = await propose(w, "alice", "S-fin");
+      const w15 = await propose(w, "alice", "S-fin");
+      const b = await session("carol");
+      const v = await versionPage(b, w14.marker);
+      expect(v && (await versionPage(b, w15.marker)), "carol's queue lists both").toBeTruthy();
+      const pages: Pg[] = [(v as NonNullable<typeof v>).queue, (v as NonNullable<typeof v>).page];
+      for (const pg of pages) {
+        for (const f of pg.forms()) {
+          expect(/<input[^>]*type=["']?(checkbox|radio)|<select[^>]*multiple/i.test(f.html), `${pg.url.pathname}: the form ${f.action || "(self)"} selects no versions`).toBe(false);
+          expect(f.fields.map(([n]) => n).filter((n) => /^(ids?|versions?|items?|selected|proposals?)(\[\])?$/i.test(n)), `${pg.url.pathname}: the form ${f.action || "(self)"} has no list field`).toEqual([]);
+        }
+      }
+      expect(await finOf(w14), "control: W14 is still pending").toBe("pending");
+      expect(await finOf(w15), "and W15").toBe("pending");
     });
 
     it("TC-POIS-050 no single action confirms two versions", async () => {

@@ -94,7 +94,6 @@ export function authItemCases(w: World): void {
     });
     notBuilt("REQ-TOOL-001", "the other five tools of the eight (brain_propose, brain_supersede, brain_withdraw, brain_reject, brain_list_pending) are not built (slice 2b); the smoke test lists three");
     notBuilt("REQ-TOOL-014", "rate limiting is not built; the throttling ticket in BP-16 follow-ups builds it");
-    notBuilt("TC-AUTH-011 admin revoke", "the admin page's revoke action is not built (slice 3); the case revokes through the seam");
 
     it("TC-AUTH-013 new agents get the default grants only", async () => {
       // REQ-AUTHZ-012. A never-seen CIMD client signs alice in and behaves as newbie (TC-LEAK-008).
@@ -106,7 +105,6 @@ export function authItemCases(w: World): void {
       // Visibility, not rank: the 50 results the limit allows (TC-CRYPT-039 adds 20 private items of alice that can outrank PA; REQ-RET-012).
       expect(resultIds(await search(w, "alice", fresh, canaryBody("PA"), { limit: 50 })), "PA through the new agent").toContain(w.id("PA"));
     });
-    notBuilt("TC-AUTH-013 admin page", "dave seeing the new agent on the admin page is not built (slice 3)");
 
     it("TC-AUTH-020 identity fields in requests are ignored", async () => {
       // REQ-PRIN-019; REQ-TOOL-006

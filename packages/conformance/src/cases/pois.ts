@@ -218,7 +218,7 @@ export function poisCases(w: World): void {
         }
       }
     });
-    notBuilt("TC-POIS-019 admin page", "the admin page and its endpoints are not built (slice 3)");
+    notBuilt("TC-POIS-019 admin page", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-POIS-020", "rollback and the admin page are not built (slice 5)");
     notBuilt("TC-POIS-021", "rollback and the admin page are not built (slice 5)");
     notBuilt("TC-POIS-022", "rollback and the admin page are not built (slice 5)");

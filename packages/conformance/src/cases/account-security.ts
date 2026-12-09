@@ -55,10 +55,9 @@ export function accountSecurityCases(w: World): void {
 
   describe("TC-AUTH second-factor account security", () => {
     it.skip("TC-AUTH-039 (e), (f) passkey sign-in", () => undefined);
-    notBuilt("TC-AUTH-037 (a) admin page", "the admin page's own paths (dave binding a factor for carol through it) need the admin page (slice 3)");
+    notBuilt("TC-AUTH-044 (a) to (c)", "applies now that the server offers an admin reset (REQ-SEC-076 item 3); the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-AUTH-043 (b) declassification confirm", "the refusal of a declassification confirm in a recovery session needs a steward of a declassification source in recovery, written at the re-merge");
     notBuilt("TC-AUTH-043 (e) notices", "the notice to carol and the admins of the recovery is shown in a full page session after the recovery: not read here; the audit records are built in factor-audit.ts and the revocation of the other sessions as TC-AUTH-043 (e) sessions");
-    it.skip("TC-AUTH-044 (a) to (c)", () => undefined);
     notBuilt("TC-AUTH-037 (b) to (d) admin notices", "the notices to the admins of the org for a binding and a removal are not read: the person's own notice and the audit records are built in factor-audit.ts");
     notBuilt("TC-AUTH-039 (c) notice", "the notice of the disable is shown in a full page session, and the person has none until she binds a new factor in a recovery session: the audit record is built in factor-audit.ts, the notice is not read");
     notBuilt("TC-AUTH-039 (h), (i) disable notice", "the check that no disable notice was sent needs the notice channel");

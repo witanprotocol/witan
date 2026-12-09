@@ -304,6 +304,6 @@ export function crypt034Cases(w: World): void {
       );
       await reads("after the names are put back", false);
     });
-    notBuilt("TC-CRYPT-007 group runs display", "a moved name shown as unknown wherever it is shown (the admin page) needs the admin page (slice 3); the alert is read from the integrity alert table above");
+    notBuilt("TC-CRYPT-007 group runs display", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
   });
 }

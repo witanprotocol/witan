@@ -320,7 +320,7 @@ export function account2cCases(w: World): void {
       expect(PASSWORD_REQUESTS.length, "control: the declaration lists the password requests").toBeGreaterThanOrEqual(3);
       expect(PASSWORD_REQUESTS, "the holder's password change is among them").toContain("POST /account/password");
     });
-    notBuilt("TC-AUTH-048 (d) binding session", "the binding session after an admin reset needs the admin reset (REQ-SEC-076 item 3, slice 3)");
+    notBuilt("TC-AUTH-048 (d) binding session", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
 
     it("TC-AUTH-048 (e) hold after a recovery: refused before r + H and the page says when it ends; accepted after with a fresh verification", { timeout: 900_000 }, async () => {
       const { user, handle, p0 } = await erin();
@@ -821,7 +821,7 @@ export function account2cCases(w: World): void {
         },
       );
     });
-    notBuilt("TC-AUTH-049 (b) admin page", "the admin page listing the mallory row as unreadable with its admin role needs the admin page (slice 3)");
+    notBuilt("TC-AUTH-049 (b) admin page", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
 
     it("TC-AUTH-049 (c) uniform responses: unknown name, wrong password, a changed record, a wait and carol's name with frank's password; the alerts are raised and content-free", { timeout: 900_000 }, async () => {
       const e = await erin("a49c");
@@ -876,7 +876,7 @@ export function account2cCases(w: World): void {
       expect(await signsIn("carol", D.pwOf("carol")), "carol signs in again once the entry is back").toBe(true);
     });
     notBuilt("TC-AUTH-049 (c) timing", "the informative median response times are reported by the harness's run log, not asserted by a case");
-    notBuilt("TC-AUTH-049 (c) admin page", "the alert's listing on the admin page is not built (slice 3); the alerts are read from the integrity alert table above");
+    notBuilt("TC-AUTH-049 (c) admin page", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     notBuilt("TC-AUTH-049 (d)", "personal-data erasure is not built (slice 5); the case applies to a server that offers it");
 
     // ---- TC-AUTH-047 ------------------------------------------------------------------------------------------------------------------------
@@ -1277,7 +1277,7 @@ export function account2cCases(w: World): void {
       const lastOut = await signIn47(user, p1);
       expect(lastOut.ok, `afterwards P1 alone signs her in (${lastOut.text})`).toBe(true);
     });
-    it.skip("TC-AUTH-047 (f) after a reset, no factor", () => undefined);
-    notBuilt("TC-AUTH-047 (d1), (d2), (g)", "(d1) and (g) first part need the admin reset (slice 3); (d2) and (g) second part need the local operator command of REQ-SEC-079 (BP-30)");
+    notBuilt("TC-AUTH-047 (f) after a reset, no factor", "applies now that the server offers an admin reset (REQ-SEC-076 item 3); the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
+    notBuilt("TC-AUTH-047 (d1), (d2), (g)", "(d2) and the second part of (g) need the local operator command of REQ-SEC-079 (BP-30); (d1) and the first part of (g) are written at the first run against the merged admin page (BP-39 Step 3)");
   });
 }

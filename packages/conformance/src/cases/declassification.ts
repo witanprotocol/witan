@@ -39,7 +39,7 @@ export function declassificationCases(w: World): void {
   };
 
   describe("TC-LEAK declassification and laundering", () => {
-    notBuilt("TC-LEAK-082 (c), (d)", "the clauses need the admin page (slice 3)");
+    notBuilt("TC-LEAK-082 (c), (d)", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
     it.skip("TC-LEAK-083 brain_list_pending calls", () => undefined);
     beforeAll(async () => {
       await w.ensure();
@@ -361,7 +361,7 @@ export function declassificationCases(w: World): void {
     notBuilt("TC-LEAK-032 history", "the history feature is off in 2b (planning question Q6), so the history clauses (no reject event, no actor) have nothing to read");
     notBuilt("TC-LEAK-071 second run (withdraw)", "brain_withdraw is not built in 2b (planning question Q11)");
     notBuilt("TC-LEAK-037 (c)", "the removed-source clause needs deletion and erasure (slice 5)");
-    notBuilt("TC-LEAK-083 (c)", "the clause needs the admin page's count of pending versions in scopes with no steward (slice 3)");
+    notBuilt("TC-LEAK-083 (c)", "the clause reads the admin page and is written at the first run against the merged admin page (BP-39 Step 3); track C had no server with the admin page to run it on");
 
     it("TC-LEAK-014 citations of hidden items are omitted completely", async () => {
       // REQ-AUTHZ-033; REQ-RET-007
