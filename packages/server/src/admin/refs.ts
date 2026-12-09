@@ -13,7 +13,17 @@ type Db = Pick<Pool | PoolClient, "query">;
 
 /** Every group of the org as a `GroupRef`, by ID. A name that fails to open is null (shown as an unknown group); its alert is raised by the open. */
 export async function groupRefs(keys: KeyService, db: Db): Promise<Map<GroupId, GroupRef>> {
-  const { rows } = await db.query<{ id: string; members: string }>("select g.id, (select count(*) from group_members m where m.group_id = g.id) as members from groups g");
+  return (await groupSnapshot(keys, db)).refs;
+}
+
+/**
+ * As `groupRefs`, with each group's generation from the same statement as its member count. Run on one repeatable read transaction, the names come from
+ * the same snapshot too, so a form bound to these generations shows exactly what they stand for (Rex, REQ-SEC-049).
+ */
+export async function groupSnapshot(keys: KeyService, db: Db): Promise<{ refs: Map<GroupId, GroupRef>; generations: Map<GroupId, number> }> {
+  const { rows } = await db.query<{ id: string; generation: string; members: string }>(
+    "select g.id, g.generation, (select count(*) from group_members m where m.group_id = g.id) as members from groups g",
+  );
   const names = await openGroupNames(keys, db, "all");
   const shorts = shortRefs(rows.map((r) => r.id));
   const forms = new Map<string, number>();
@@ -23,7 +33,7 @@ export async function groupRefs(keys: KeyService, db: Db): Promise<Map<GroupId, 
     const name = names.get(r.id) ?? null;
     out.set(r.id as GroupId, { id: r.id as GroupId, name, shortRef: shorts.get(r.id) as string, members: Number(r.members), sameName: name !== null && (forms.get(keyForm(name)) ?? 0) > 1 });
   }
-  return out;
+  return { refs: out, generations: new Map(rows.map((r) => [r.id as GroupId, Number(r.generation)])) };
 }
 
 /** The scopes as `ScopeRef`s, by ID; a private scope is never one of them. */

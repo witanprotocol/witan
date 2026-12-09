@@ -186,6 +186,7 @@ describe("scopes (wireframes 10, 11)", () => {
   const detail = (over: Partial<ScopeDetail> = {}): ScopeDetail => ({
     ...sum(),
     description: "Customer deals.",
+    mapChoices: [group("GRPOFFICE", "Office", 12)],
     forms: { "scope.rename": tok("rn"), "scope.describe": tok("ds"), "scope.map": tok("map"), "steward.add": tok("sa") },
     unmapForms: { GRPSALES1: tok("um") } as ScopeDetail["unmapForms"],
     stewardRemoveForms: { [H.carol]: tok("sr") },
@@ -195,7 +196,8 @@ describe("scopes (wireframes 10, 11)", () => {
     app({
       scopes: { detail: vi.fn(async () => d), ...svc } as never,
       groups: {
-        list: vi.fn(async () => ({ groups: [{ ...group("GRPSALES1", "Sales team", 8), mappedTo: [sales] }, { ...group("GRPOFFICE", "Office", 12), mappedTo: [] }], forms: {} })),
+        // The map choices come from the scope detail, never from the group list (Rex): a list that differs must not show.
+        list: vi.fn(async () => ({ groups: [{ ...group("GRPOTHER1", "Elsewhere", 3), mappedTo: [] }], forms: {} })),
         detail: vi.fn(async () => gd({ members: [ref(H.carol, "carol"), ref(H.erin, "wendy")] })),
       } as never,
     });
@@ -209,6 +211,7 @@ describe("scopes (wireframes 10, 11)", () => {
     expect(r.body).toContain('aria-label="Remove Sales team from Sales"');
     expect(hiddenOf(r.body, "/admin/scopes/SCOPESALES/groups/remove", "token")).toBe("tok-um");
     expect(r.body).toMatch(/<select[^>]*id="group"[\s\S]*?Office \(ref grpo, 12 people\)/);
+    expect(r.body).not.toContain("Elsewhere");
     expect(r.body).not.toMatch(/<select[^>]*id="group"[\s\S]*?<option value="GRPSALES1"/);
     expect(r.body).toMatch(/<select[^>]*id="handle"[\s\S]*?wendy/);
     expect(r.body).not.toMatch(/<select[^>]*id="handle"[\s\S]*?<option value="[A-Z0-9]*">carol/);
@@ -245,7 +248,7 @@ describe("scopes (wireframes 10, 11)", () => {
   });
 
   it("the org scope page is text: no group or steward controls, a link to Settings", async () => {
-    const a = await scopeApp({ ...org, description: null, forms: {}, unmapForms: {}, stewardRemoveForms: {} });
+    const a = await scopeApp({ ...org, description: null, mapChoices: [], forms: {}, unmapForms: {}, stewardRemoveForms: {} });
     const r = await a.get("/admin/scopes/org", "admin");
     expect(textOf(r.body)).toContain("Everyone in the organisation can read what is published here.");
     expect(textOf(r.body)).toContain("All administrators are stewards here. To add a steward, make the person an administrator.");

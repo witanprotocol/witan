@@ -34,13 +34,13 @@ async function scopeBody(ctx: AdminCtx, d: ScopeDetail, extra: PageExtra): Promi
   if (s.kind === "org") {
     return html`${box}<p>${SCOPES.orgBody}</p><p>${SCOPES.orgStewards}</p><p>${link(P.settings, SCOPES.orgName)}</p>`;
   }
-  // Candidate stewards: members of the mapped groups who are not stewards already; candidate groups: those that do not read this scope yet.
-  const [allGroups, ...mappedDetails] = await Promise.all([ctx.services.groups.list(ctx.actor), ...d.groups.map((g) => ctx.services.groups.detail(ctx.actor, g.id))]);
-  const mapped = new Set<string>(d.groups.map((g) => g.id));
+  // Candidate stewards: members of the mapped groups who are not stewards already; candidate groups: those that do not read this scope yet, as the
+  // service read them with the generations the map form is bound to (Rex).
+  const mappedDetails = await Promise.all(d.groups.map((g) => ctx.services.groups.detail(ctx.actor, g.id)));
   const stewardHandles = new Set<string>(d.stewards.map((st) => st.account.handle));
   const candidates = new Map<string, string>();
   for (const gd of mappedDetails) for (const m of gd?.members ?? []) if (!m.unreadable && !stewardHandles.has(m.handle)) candidates.set(m.handle, m.name);
-  const addableGroups = allGroups.groups.filter((g) => !mapped.has(g.id));
+  const addableGroups = d.mapChoices;
 
   const groupRows = d.groups.map((g) => {
     const t = d.unmapForms[g.id];

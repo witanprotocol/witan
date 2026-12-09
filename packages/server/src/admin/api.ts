@@ -393,6 +393,8 @@ export interface ScopeList {
 
 export interface ScopeDetail extends ScopeSummary {
   description: string | null;
+  /** The groups the map form offers (those that do not read the scope yet), by name; read with the generations the form binds. */
+  mapChoices: GroupRef[];
   forms: Forms<"scope.rename" | "scope.describe" | "scope.map" | "steward.add">;
   unmapForms: Partial<Record<GroupId, FormToken>>;
   stewardRemoveForms: Partial<Record<PersonHandle, FormToken>>;

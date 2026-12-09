@@ -6,7 +6,9 @@
 // one under the same `action_id`), renames it, describes it, maps and unmaps groups, and adds and removes stewards. No scope is deleted. The org scope's
 // name is changed under the settings (Task 12) and its stewards are the admins (REQ-PRIN-032 item 4). The writes are allowed to the app role only inside
 // an admin action (migration 0068, #277 item 7).
+import type { PoolClient } from "pg";
 import { adminActions, pageActor, type AuditEntry } from "../audit/index.js";
+import { rollbackAndRelease } from "../db/release.js";
 import { hasPassword } from "../accounts/record.js";
 import { listAccounts, type AccountListing } from "../directory/list.js";
 import { memberOfScope, stewardFacts } from "../directory/stewards.js";
@@ -21,7 +23,7 @@ import { AdminAbort, type AdminTx } from "./commit.js";
 import { issueForm, type Bound } from "./forms.js";
 import { insertGroup } from "./groups.js";
 import { checkGroupName, checkScopeName, scopeNameTaken } from "./names.js";
-import { groupRefs, scopeRefs } from "./refs.js";
+import { groupRefs, groupSnapshot, scopeRefs } from "./refs.js";
 
 export type ScopeServiceDeps = AccountServiceDeps;
 
@@ -98,17 +100,37 @@ export async function scopeDetail(d: ScopeServiceDeps, actor: AdminActor, id: Sc
   const [summary] = await scopeSummaries(d, [id]);
   if (!summary) return null;
   const description = openScopeDescription(d.keys, id, row.description) ?? null;
-  const detail: ScopeDetail = { ...summary, description, forms: {}, unmapForms: {}, stewardRemoveForms: {} };
+  const detail: ScopeDetail = { ...summary, description, mapChoices: [], forms: {}, unmapForms: {}, stewardRemoveForms: {} };
   if (row.kind !== "group") return detail;
   const bound = { scopes: row.generation };
   for (const kind of ["scope.rename", "scope.describe", "steward.add"] as const) detail.forms[kind] = await issueForm(d.pool, actor.pageSessionId, kind, id, bound);
-  // The map form also binds the generation of every group it may show, so a group whose members changed since is refused (Rex; REQ-SEC-049).
-  const { rows: groupGens } = await d.pool.query<{ id: string; generation: string }>("select id::text as id, generation from groups");
-  detail.forms["scope.map"] = await issueForm(d.pool, actor.pageSessionId, "scope.map", id, { ...bound, ...Object.fromEntries(groupGens.map((g) => [groupKey(g.id), Number(g.generation)])) });
+  // The map form offers the groups that do not read the scope yet and binds the generation of each, all from one snapshot, so the form shows what it
+  // is bound to and a group whose name or members changed since is refused (Rex; REQ-SEC-049).
+  const snap = await snapshotOf(d, (c) => groupSnapshot(d.keys, c));
+  const mapped = new Set<string>(summary.groups.map((g) => g.id));
+  detail.mapChoices = [...snap.refs.values()]
+    .filter((g) => !mapped.has(g.id))
+    .sort((x, y) => ((x.name === null) !== (y.name === null) ? (x.name === null ? 1 : -1) : (x.name ?? x.shortRef).localeCompare(y.name ?? y.shortRef)));
+  detail.forms["scope.map"] = await issueForm(d.pool, actor.pageSessionId, "scope.map", id, { ...bound, ...Object.fromEntries([...snap.generations].map(([g, n]) => [groupKey(g), n])) });
   // Unmap and steward remove are bound to the scope's generation as well (#290 item 2, REQ-SEC-049).
   for (const g of summary.groups) detail.unmapForms[g.id] = await issueForm(d.pool, actor.pageSessionId, "scope.unmap", pairRef(id, g.id), bound);
   for (const s of summary.stewards) detail.stewardRemoveForms[s.account.handle] = await issueForm(d.pool, actor.pageSessionId, "steward.remove", pairRef(id, s.account.handle), bound);
   return detail;
+}
+
+/** Runs `read` on one repeatable read, read-only transaction: every statement sees the same snapshot. */
+async function snapshotOf<T>(d: ScopeServiceDeps, read: (c: PoolClient) => Promise<T>): Promise<T> {
+  const c = await d.pool.connect();
+  let done = false;
+  try {
+    await c.query("begin isolation level repeatable read read only");
+    const out = await read(c);
+    await c.query("commit");
+    done = true;
+    return out;
+  } finally {
+    await rollbackAndRelease(c, done);
+  }
 }
 
 /** The group scope's row under the action's locks, at the generation the form was bound to. */

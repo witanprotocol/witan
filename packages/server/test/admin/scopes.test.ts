@@ -168,6 +168,49 @@ describe("the scopes section", () => {
     expect(await mapGroup(d, a, await form(id, "scope.map"), id, g)).toEqual({ kind: "done", line: "group_mapped" });
   });
 
+  // Rex round 2: the groups the map form offers, with their member counts, and the generations it binds come from one read. A member who joins
+  // while the page is built either shows in the count and the form accepts it, or shows in neither and the form is stale.
+  it("the map choices and the generations the map form binds come from one read", async () => {
+    const id = await scope();
+    const mapped = await group();
+    expect(await mapGroup(d, a, await form(id, "scope.map"), id, mapped)).toMatchObject({ kind: "done" });
+    const g = await group();
+    const late = await w.mkUser(uniq("late"));
+    let joined = false;
+    const join1 = async (sql: string) => {
+      if (joined || !/\bfrom groups\b/.test(sql)) return;
+      joined = true;
+      await pool().query("insert into group_members (group_id, person_id) select $1::uuid, id from persons where person_handle = $2", [g, late]);
+    };
+    type Q = (sql: string, ...rest: unknown[]) => Promise<unknown>;
+    const spy = <T extends { query: Q }>(x: T): T =>
+      new Proxy(x, {
+        get: (t, p, r) =>
+          p === "query"
+            ? async (sql: string, ...rest: unknown[]) => {
+                const out = await t.query(sql, ...rest);
+                if (typeof sql === "string") await join1(sql);
+                return out;
+              }
+            : p === "connect"
+              ? async () => spy(await (t as unknown as { connect(): Promise<{ query: Q }> }).connect())
+              : (Reflect.get(t, p, r) as unknown),
+      });
+    const detail = await scopeDetail({ ...d, pool: spy(d.pool as unknown as { query: Q }) as unknown as typeof d.pool }, a, id);
+    expect(joined).toBe(true);
+    expect(detail?.mapChoices.map((c) => c.id)).toContain(g);
+    expect(detail?.mapChoices.map((c) => c.id)).not.toContain(mapped);
+    const shown = detail?.mapChoices.find((c) => c.id === g)?.members;
+    const answer = await mapGroup(d, a, detail?.forms["scope.map"] as FormToken, id, g);
+    expect(answer).toMatchObject(shown === 1 ? { kind: "done" } : { kind: "stale" });
+    // A fresh page shows the member and maps the group.
+    if (shown !== 1) {
+      const again = await scopeDetail(d, a, id);
+      expect(again?.mapChoices.find((c) => c.id === g)?.members).toBe(1);
+      expect(await mapGroup(d, a, again?.forms["scope.map"] as FormToken, id, g)).toMatchObject({ kind: "done" });
+    }
+  });
+
   // #290 (2), Kai M2 (REQ-SEC-049): unmap and steward remove are bound to the scope's generation; a form from before another change is stale.
   it("an unmap or steward remove form from before another change of the scope is stale and changes nothing", async () => {
     const g = await group();
