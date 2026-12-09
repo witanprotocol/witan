@@ -71,7 +71,7 @@ describe("changing your own password (REQ-SEC-081)", () => {
     const after = await rec(a.h);
     expect(after.passwordHash).toBe(`h:${NEW}`);
     expect(after.passwordLong).toBe(true);
-    expect(after.passwordEpoch).toBe(before.passwordEpoch + 1);
+    expect(after.passwordEpoch).toBe((before.passwordEpoch as number) + 1);
     expect(await changeRecords()).toBe(records + 1);
     const row = (await pool().query("select attrs::text as attrs, refs::text as refs from audit_records where action = 'account.password_change' order by 1 desc limit 1")).rows[0];
     for (const secret of [NEW, a.password, a.name]) expect(JSON.stringify(row)).not.toContain(secret);

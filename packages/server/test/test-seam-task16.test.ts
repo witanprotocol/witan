@@ -206,10 +206,10 @@ describe("the seam routes that need the database", () => {
     expect((await call("POST", "/__test/users/pw-probe/password", { password: long })).statusCode).toBe(204);
     const after = await store.openRecord(handle as never);
     if (after.kind !== "ok") throw new Error("no record");
-    expect(after.record.passwordEpoch).toBe(before.record.passwordEpoch + 1);
+    expect(after.record.passwordEpoch).toBe((before.record.passwordEpoch as number) + 1);
     expect(after.record.passwordLong).toBe(true);
     expect(after.record.generation).toBe(before.record.generation + 1);
-    expect(await argonVerify(after.record.passwordHash, long)).toBe(true);
+    expect(await argonVerify(after.record.passwordHash as string, long)).toBe(true);
     expect(Number((await e.kr.query("select floor from record_floors where person_handle = $1", [handle])).rows[0].floor)).toBe(after.record.generation);
     expect((await call("POST", "/__test/users/pw-probe/password", { password: "short one" })).statusCode).toBe(204);
     const short = await store.openRecord(handle as never);

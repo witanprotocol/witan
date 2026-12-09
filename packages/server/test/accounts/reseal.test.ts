@@ -56,9 +56,9 @@ describe("rehash and flag re-seal after a sign-in", () => {
     const out = await Promise.all([creds.verify(a.h as never, a.name, a.password), creds.verify(a.h as never, a.name, a.password)]);
     expect(out.map((o) => o.kind)).toEqual(["ok", "ok"]);
     const after = await record(a.h);
-    expect(sameParams(after.passwordHash, await hashPassword("x"))).toBe(true);
-    expect(await verify(after.passwordHash, a.password)).toBe(true);
-    expect(after.passwordEpoch).toBe(before.passwordEpoch + 0);
+    expect(sameParams(after.passwordHash as string, await hashPassword("x"))).toBe(true);
+    expect(await verify(after.passwordHash as string, a.password)).toBe(true);
+    expect(after.passwordEpoch).toBe(before.passwordEpoch);
     expect(after.generation).toBe(before.generation + 1); // one write, not two
   });
 

@@ -14,6 +14,7 @@ import type { PersonHandle } from "../directory/types.js";
 import type { KeyringStore } from "../keyring/store.js";
 import { keyForm } from "./name.js";
 import { phcParams, sameParams } from "./phc.js";
+import { hasPassword } from "./record.js";
 import type { AccountRecordStore } from "./store.js";
 
 export interface CredentialDeps {
@@ -85,6 +86,11 @@ export class Credentials {
       await this.d.accounts.reportNameMismatch(handle);
       await this.d.verifyPassword(null, password);
       return { kind: "wrong", mismatch: true };
+    }
+    // REQ-CRYPT-111 item 12.6: an account awaiting setup has no password; every password is wrong, with the work of one.
+    if (!hasPassword(opened.record)) {
+      await this.d.verifyPassword(null, password);
+      return { kind: "wrong" };
     }
     const ok = await this.d.verifyPassword(opened.record.passwordHash, password);
     if (!ok) return { kind: "wrong" };

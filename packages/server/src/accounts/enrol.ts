@@ -300,11 +300,14 @@ export interface RemoveInput {
   newPassword?: { value: string; hash: string; epoch: number };
 }
 
-/** Sets the password of an opened record: the hash, the length flag and the epoch move together, so a sign-in that verified the old password is refused at its recheck. */
+/**
+ * Sets the password of an opened record: the hash, the length flag and the epoch move together, so a sign-in that verified the old password is refused at its
+ * recheck. The first password of an account awaiting setup gets epoch 1 (REQ-PRIN-029 item 5).
+ */
 export function setPassword(record: PersonRecord, hash: string, long: boolean): void {
   record.passwordHash = hash;
   record.passwordLong = long;
-  record.passwordEpoch += 1;
+  record.passwordEpoch = (record.passwordEpoch ?? 0) + 1;
 }
 
 /** The latest end of a password hold that still runs on any bound factor of the record, for the page to say when a refused change can be made. */

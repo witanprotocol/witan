@@ -63,7 +63,7 @@ describe("the floor catch-up on a verification's own transaction", () => {
     expect((await w.store.changeRecord(h, (rec) => void (rec.recoveryHashes = set.hashes))).kind).toBe("ok");
     const opened = await w.store.openRecord(h);
     if (opened.kind !== "ok") throw new Error(opened.kind);
-    const verifiedEpoch = opened.record.passwordEpoch; // the epoch a sign-in with PASSWORD verified, before the change below
+    const verifiedEpoch = opened.record.passwordEpoch as number; // the epoch a sign-in with PASSWORD verified, before the change below
     const pool = w.k.db.pool;
     const row = async () => (await pool.query<{ generation: string; person_key_version: number; sealed: Buffer }>("select generation, person_key_version, sealed from account_records where person_handle = $1", [h])).rows[0] as { generation: string; person_key_version: number; sealed: Buffer };
     const superseded = await row();

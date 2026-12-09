@@ -177,7 +177,7 @@ describe("a removal that sets a new password is a counted password change", () =
       expect(after.totp).toBeNull();
       expect(after.passwordHash).toBe(`h:${NEW}`);
       expect(after.passwordLong).toBe(true);
-      expect(after.passwordEpoch).toBe(before.passwordEpoch + 1);
+      expect(after.passwordEpoch).toBe((before.passwordEpoch as number) + 1);
       expect(await changeRecords()).toBe(records + 1);
       expect(await failures(a.h)).toBe(0);
     });
@@ -322,7 +322,7 @@ describe("a removal that sets a new password is a counted password change", () =
       const r = await rec(a.h);
       expect(r.totp).not.toBeNull();
       expect(r.passwordHash).not.toBe(`h:${NEW}`);
-      expect(r.passwordEpoch).toBeGreaterThanOrEqual(before.passwordEpoch);
+      expect(r.passwordEpoch).toBeGreaterThanOrEqual(before.passwordEpoch as number);
       expect(await changeRecords()).toBe(records);
     });
 

@@ -99,8 +99,11 @@ const OWNER_SQL = {
   session: { table: "page_sessions", live: "revoked_at is null and session_kind = 'full' and created_at > $2::timestamptz - interval '24 hours' and (expires_at is null or expires_at > $2)" },
 } as const;
 
-/** `cap`: this reservation reached the cap, so a wrong password must run the disable transaction (`passwordFailed`). */
-export type Reservation = { ok: true; id: string; subject: Subject; source: string; cap: boolean } | { ok: false };
+/**
+ * `cap`: this reservation reached the cap, so a wrong password must run the disable transaction (`passwordFailed`). `setupFailures`: the count of failed
+ * setup attempts after this one was counted (REQ-PRIN-029 item 4.3); it moves only for a setup attempt.
+ */
+export type Reservation = { ok: true; id: string; subject: Subject; source: string; cap: boolean; setupFailures: number } | { ok: false };
 
 /** How long a cap reservation may stand before a later attempt or the hourly tick runs its disable again: the check it belongs to has long ended. */
 export const CAP_RETRY_AFTER_MS = 60_000;
@@ -209,8 +212,8 @@ export class Guard {
    * The atomic step before a password check. Returns a reservation to verify against, or `{ ok: false }` when the attempt must be refused without
    * checking the password and without counting (a wait in force, a disabled account, a source over its limit).
    */
-  async reservePassword(subject: Subject, source: string): Promise<Reservation> {
-    const r = await this.reserve(subject, source);
+  async reservePassword(subject: Subject, source: string, opts: { setup?: boolean } = {}): Promise<Reservation> {
+    const r = await this.reserve(subject, source, opts.setup === true);
     if ("staleCap" in r) {
       // A cap reservation older than 60 seconds belongs to an attempt whose disable never committed: this attempt is refused as a failed check, and the
       // disable is tried again (an unreachable audit log leaves everything as it was and the next attempt tries once more).
@@ -220,7 +223,7 @@ export class Guard {
     return r;
   }
 
-  private async reserve(subject: Subject, source: string): Promise<Reserved> {
+  private async reserve(subject: Subject, source: string, setup: boolean): Promise<Reserved> {
     const now = this.d.clock.now();
     const windowEnd = (started: Date): number => started.getTime() + this.d.throttle.counterWindowSeconds * 1000;
     let fresh = false;
@@ -269,15 +272,16 @@ export class Guard {
       const cap = n >= this.d.throttle.maxFailures;
       const wait = waitAfter(n, this.d.throttle.waitsSeconds, acc.pw_longest_wait);
       // At the cap the count stays at L minus 1 and the cap reservation is set instead of the disable: the disable and its record commit together
-      // after the check (`passwordFailed`), never alone.
-      await c.query(
+      // after the check (`passwordFailed`), never alone. A setup attempt also counts on `setup_failures` in this same statement, for every subject kind, and
+      // the counting window never starts that count again (REQ-CRYPT-111 item 12.2, Cass I3); a sign-in adds 0.
+      const counted = await c.query<{ setup_failures: number }>(
         `update account_guard set pw_failures = $2, pw_wait_until = $3, pw_reservation = $4, updated_at = $5,
-                pw_cap_reservation = $7, pw_cap_at = $8, window_started = case when $6 then $5 else window_started end
-          where subject = $1`,
-        [key, cap ? failures : n, new Date(now.getTime() + wait * 1000), id, now, subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime(), cap ? id : null, cap ? now : null],
+                pw_cap_reservation = $7, pw_cap_at = $8, window_started = case when $6 then $5 else window_started end, setup_failures = setup_failures + $9
+          where subject = $1 returning setup_failures`,
+        [key, cap ? failures : n, new Date(now.getTime() + wait * 1000), id, now, subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime(), cap ? id : null, cap ? now : null, setup ? 1 : 0],
       );
       await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [source, srcFailures + 1, srcExpired, now]);
-      return { ok: true, id, subject: { kind: subject.kind, key }, source, cap } as const;
+      return { ok: true, id, subject: { kind: subject.kind, key }, source, cap, setupFailures: counted.rows[0]?.setup_failures ?? 0 } as const;
     });
     if (fresh) this.admittedOne();
     return out;

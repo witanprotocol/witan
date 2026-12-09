@@ -33,7 +33,7 @@ import { unwrapPersonKey } from "../items/sealing.js";
 import type { KeyringStore, PersonKeyRecord } from "../keyring/store.js";
 import { withAuditRetries, type AuditEntry } from "../audit/index.js";
 import type { Audit, AppendedHead } from "../audit/index.js";
-import { encodeRecord, newRecord, parseRecord, parseRecordV1, type PersonRecord, type PersonRecordV1 } from "./record.js";
+import { encodeRecord, newRecord, parseRecord, parseRecordV1, type NewRecordInit, type PersonRecord, type PersonRecordV1 } from "./record.js";
 
 export type OpenOutcome = { kind: "ok"; record: PersonRecord } | { kind: "unavailable" } | { kind: "unreadable" };
 /** What the one-time upgrade sees of a row: no row at all, a record of format 1 or 2, one that does not open, or an outage. Used only by `src/upgrade/`. */
@@ -428,7 +428,7 @@ export class AccountRecordStore {
    * it first, keyring before item store, so this issues no keyring write under a lock). The caller raises the floor to 1 after it commits, with
    * `raiseFloorAfterCommit`. A second record for one person is a primary key violation.
    */
-  async createRecord(handle: PersonHandle, init: { name: string; passwordHash: string; passwordLong: boolean }, tx: PoolClient): Promise<void> {
+  async createRecord(handle: PersonHandle, init: NewRecordInit, tx: PoolClient): Promise<void> {
     const pk = await this.d.ring.getPersonKey(handle);
     if (!pk) throw new Error("no person key for a new record");
     const key = personRecordKey(unwrapPersonKey(this.d.keys, pk));
