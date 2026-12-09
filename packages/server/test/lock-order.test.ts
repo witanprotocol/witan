@@ -9,6 +9,13 @@ import { recoverSignin } from "../src/accounts/recover.js";
 import { newRecoverySet } from "../src/accounts/recovery.js";
 import { AccountRecordStore } from "../src/accounts/store.js";
 import { rlsSettingsOf } from "../src/authz/context.js";
+import { accountDetail, disableAccount, enableAccount, saveRoles, type AccountServiceDeps } from "../src/admin/accounts.js";
+import { agentDetail, approveAgent, blockAgent, saveAgentGrants, unblockAgent } from "../src/admin/agents.js";
+import type { AdminActor, AgentRef, FormToken, GroupId, ScopeId } from "../src/admin/api.js";
+import { issueForm } from "../src/admin/forms.js";
+import { addMembers, createGroup, deleteGroup, groupDetail, NEW_GROUP_REF, removeMember, renameGroup } from "../src/admin/groups.js";
+import { addSteward, createScope, mapGroup, NEW_SCOPE_REF, removeSteward, scopeDetail, unmapGroup } from "../src/admin/scopes.js";
+import { recordRedemption } from "../src/agents/registry.js";
 import { LOCK_ORDER, lockRank } from "../src/db/lock-order.js";
 import { createTransitionPool } from "../src/db/pool.js";
 import { runtimeConfig } from "../src/db/roles.js";
@@ -58,6 +65,10 @@ describe("the lock order", () => {
     expect(lockedTable("update page_sessions set second_factor_at = $2 where id = $1")).toBe("page_sessions");
     expect(lockedTable("insert into source_guard (source) values ($1) on conflict do nothing")).toBe("source_guard");
     expect(lockedTable("insert into page_sessions (id) values ($1)")).toBeNull();
+    // The lock of `for update of x` is on the outer query's table aliased x, never on a table a subquery reads (BP-39).
+    expect(lockedTable("select u.a, (select array_agg(s.id) from scope_stewards s where s.p = u.p) as st from users u join persons p on p.id = u.p where p.h = $1 for update of u")).toBe("users");
+    expect(lockedTable("select a.ref from agents a left join oauth_clients c on c.client_id = a.client_id where a.ref = $1 for update of a")).toBe("agents");
+    expect(lockedTable("select x, (select 1 from scope_stewards) from groups where id = $1 for share")).toBe("groups");
     expect(lockedTable("select 1 from persons where person_handle = $1")).toBeNull();
     expect(outOfOrder(["persons", "account_records", "account_guard"])).toEqual([]);
     expect(outOfOrder(["account_guard", "persons"])).toEqual(["persons"]);
@@ -288,5 +299,71 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     // The audit append is the last thing the transaction that disabled the factor does before its commit.
     const statements = (t.trace.transactions.at(-1) ?? []).filter((s) => !/^\s*commit/i.test(s));
     expect(statements.at(-1) ?? "").toMatch(/audit/i);
+  });
+});
+
+// BP-39 (slice 3) Tasks 8, 10 and 11: every admin action takes the org row, then its form row, then the rows it changes in the order, with its audit append last.
+describe("slice 3 admin actions: the org row, the form, then accounts, groups, scopes, mappings, stewards, agents and grants in the order", () => {
+  let w: FactorWorld;
+  beforeAll(async () => {
+    w = await startFactorWorld();
+    await w.boot({ throttle: NO_WAIT });
+  });
+  afterAll(async () => {
+    await w.stop();
+  });
+
+  it("account, group, scope, steward and agent actions never take a lock out of the order", async () => {
+    const t = traced(w.k.db.app);
+    const d: AccountServiceDeps = { pool: t.pool, audit: w.audit.audit, accounts: w.store, ring: w.ring, keys: w.k.keys, clock: w.clock, records: w.store, totpDisabled: (h) => w.guard.totpDisabled(h), sessions: w.sessions };
+    const handle = await w.mkUser(uniq("adm"), { admin: true });
+    await w.bindTotp(handle);
+    const a = { handle, pageSessionId: (await w.sessions.createPageSession(handle, { factorKind: "totp", secondFactorAt: w.clock.now() })).id } as AdminActor;
+    const done = (r: { kind: string }) => expect(r.kind).toBe("done");
+    const need = <T>(v: T | undefined): T => {
+      if (v === undefined) throw new Error("a form is not offered");
+      return v;
+    };
+
+    const member = await w.mkUser(uniq("mem"));
+    const made = await createGroup(d, a, await issueForm(d.pool, a.pageSessionId, "group.create", NEW_GROUP_REF, {}), { name: uniq("Group") });
+    const g = (made.kind === "done" ? made.value?.id : undefined) as GroupId;
+    done(await renameGroup(d, a, need((await groupDetail(d, a, g))?.forms["group.rename"]), g, { name: uniq("Group") }));
+    done(await addMembers(d, a, need((await groupDetail(d, a, g))?.forms["group.member_add"]), g, { handles: [member] }));
+    const scoped = await createScope(d, a, await issueForm(d.pool, a.pageSessionId, "scope.create", NEW_SCOPE_REF, {}), { name: uniq("Scope"), group: { existing: g } });
+    const sc = (scoped.kind === "done" ? scoped.value?.id : undefined) as ScopeId;
+    done(await addSteward(d, a, need((await scopeDetail(d, a, sc))?.forms["steward.add"]), sc, member));
+    done(await removeSteward(d, a, need((await scopeDetail(d, a, sc))?.stewardRemoveForms[member]), sc, member));
+    done(await saveRoles(d, a, need((await accountDetail(d, a, member))?.forms["account.roles"]), member, { admin: false, stewardOf: [sc] }));
+    done(await disableAccount(d, a, need((await accountDetail(d, a, member))?.forms["account.disable"]), member));
+    done(await enableAccount(d, a, need((await accountDetail(d, a, member))?.forms["account.enable"]), member));
+    done(await removeMember(d, a, need((await groupDetail(d, a, g))?.removeForms[member]), g, member));
+    done(await unmapGroup(d, a, need((await scopeDetail(d, a, sc))?.unmapForms[g]), sc, g));
+    done(await mapGroup(d, a, need((await scopeDetail(d, a, sc))?.forms["scope.map"]), sc, g));
+    done(await unmapGroup(d, a, need((await scopeDetail(d, a, sc))?.unmapForms[g]), sc, g));
+    done(await deleteGroup(d, a, need((await groupDetail(d, a, g))?.forms["group.delete"]), g));
+
+    const host = `${uniq("lock")}.example`;
+    const clientId = `https://${host}/client.json`;
+    await recordRedemption(w.k.db.app, w.k.keys.currentOrgId, { clientId, name: "c", redirectUris: [`https://${host}/cb`], host, source: "cimd", tokenEndpointAuthMethod: "none" });
+    const ref = (await w.k.db.pool.query<{ ref: string }>("select ref from agents where client_id = $1", [clientId])).rows[0]?.ref as AgentRef;
+    const agentForm = async (kind: "agent.approve" | "agent.grants" | "agent.block" | "agent.unblock"): Promise<FormToken> => need((await agentDetail(d, a, ref))?.forms[kind]);
+    done(await approveAgent(d, a, await agentForm("agent.approve"), ref, { cells: [], preset: true, giveAgain: [] }));
+    done(await saveAgentGrants(d, a, await agentForm("agent.grants"), ref, { cells: [{ selector: { kind: "org" }, action: "read", effect: "unset" }, { selector: { kind: "scope", scopeId: sc }, action: "read", effect: "allow" }] }));
+    done(await blockAgent(d, a, await agentForm("agent.block"), ref));
+    done(await unblockAgent(d, a, await agentForm("agent.unblock"), ref));
+
+    const actions = t.trace.transactions.filter((x) => firstLocks(x)[0] === "org");
+    expect(actions).toHaveLength(18);
+    for (const statements of actions) {
+      const locks = firstLocks(statements);
+      expect(locks.slice(0, 2)).toEqual(["org", "admin_forms"]);
+      expect(outOfOrder(locks), locks.join(" ")).toEqual([]);
+      expect(statements.filter((x) => !/^\s*commit/i.test(x)).at(-1) ?? "").toMatch(/audit/i);
+    }
+    const all = actions.flatMap((x) => firstLocks(x));
+    for (const table of ["account_records", "groups", "users", "group_members", "scopes", "scope_groups", "scope_stewards", "agents", "agent_grants", "agent_grants_before_reset", "oauth_sessions"]) {
+      expect(all, table).toContain(table);
+    }
   });
 });

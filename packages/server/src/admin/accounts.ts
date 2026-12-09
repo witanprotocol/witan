@@ -167,11 +167,11 @@ interface UserRow {
   stewards: string[];
 }
 
-async function userRow(db: Pick<PoolClient, "query">, handle: PersonHandle, lock: "" | "for update" = ""): Promise<UserRow | null> {
+async function userRow(db: Pick<PoolClient, "query">, handle: PersonHandle): Promise<UserRow | null> {
   const { rows } = await db.query<{ person_id: string; generation: string; is_admin: boolean; status: string; stewards: string[] | null }>(
     `select u.person_id, u.generation, u.is_admin, u.status,
             (select array_agg(s.scope_id order by s.scope_id) from scope_stewards s where s.person_id = u.person_id) as stewards
-       from users u join persons p on p.id = u.person_id where p.person_handle = $1 ${lock === "for update" ? "for update of u" : ""}`,
+       from users u join persons p on p.id = u.person_id where p.person_handle = $1`,
     [handle],
   );
   const r = rows[0];
@@ -180,7 +180,9 @@ async function userRow(db: Pick<PoolClient, "query">, handle: PersonHandle, lock
 
 /** The enabled admins whose records open, other than `except`, read on the action's transaction (Cass I5). The key service down: the action is not done. */
 async function readableAdmins(d: AccountServiceDeps, tx: AdminTx, except?: PersonHandle): Promise<Array<{ handle: PersonHandle; record: PersonRecord }>> {
-  const { rows } = await tx.client.query<{ h: string }>("select p.person_handle as h from users u join persons p on p.id = u.person_id where u.is_admin and u.status = 'active' order by 1 for share of u");
+  // A plain read: a demotion or a disable takes the org row `for update` (REQ-SEC-082 item 1), so the set cannot change under an action that holds it; a
+  // `users` row is locked only by its write, after the records (src/db/lock-order.ts).
+  const { rows } = await tx.client.query<{ h: string }>("select p.person_handle as h from users u join persons p on p.id = u.person_id where u.is_admin and u.status = 'active' order by 1");
   const out: Array<{ handle: PersonHandle; record: PersonRecord }> = [];
   for (const r of rows) {
     const h = r.h as PersonHandle;
@@ -245,12 +247,21 @@ export async function accountDetail(d: AccountServiceDeps, actor: AdminActor, ha
 
 // ---- Actions --------------------------------------------------------------------------------------------------------------------------------------
 
-/** The target's users row under the action's locks, checked against the generation the form was bound to. */
+/**
+ * The target's users row read under the org lock, checked against the generation the form was bound to. Not locked here: the record comes before it in
+ * the lock order, so a write of the row (`writeUser`) takes its lock, at the generation read here.
+ */
 async function boundUser(tx: AdminTx, handle: PersonHandle, bound: Bound): Promise<UserRow> {
-  const u = await userRow(tx.client, handle, "for update");
+  const u = await userRow(tx.client, handle);
   if (!u) return stale();
   if (bound["users"] !== undefined && bound["users"] !== u.generation) return stale();
   return u;
+}
+
+/** Writes the target's users row only at the generation the action read: a change in between ends the action as `stale`. */
+async function writeUser(tx: AdminTx, u: UserRow, set: "status = 'disabled'" | "status = 'active'" | "is_admin = $3", admin?: boolean): Promise<void> {
+  const r = await tx.client.query(`update users set ${set} where person_id = $1 and generation = $2`, admin === undefined ? [u.personId, u.generation] : [u.personId, u.generation, admin]);
+  if (r.rowCount !== 1) stale();
 }
 
 async function tell(tx: AdminTx, handle: PersonHandle, kind: NoticeKind, admins: boolean, now: Date): Promise<void> {
@@ -289,7 +300,7 @@ export async function disableAccount(d: AccountServiceDeps, actor: AdminActor, t
     if (u.status !== "active") return stale();
     if (u.isAdmin && (await readableAdmins(d, tx, handle)).length === 0) throw new AdminAbort({ kind: "refused", reason: "last_admin" });
     const now = d.clock.now();
-    await tx.client.query("update users set status = 'disabled' where person_id = $1", [u.personId]);
+    await writeUser(tx, u, "status = 'disabled'");
     await revokeEverySession({ store: d.accounts, sessions: d.sessions, clock: d.clock }, tx.client, handle, now);
     await tell(tx, handle, "account_disabled", true, now);
     await tx.append(adminActions.accountDisable({ actor: who(actor), subject: handle }));
@@ -305,7 +316,7 @@ export async function enableAccount(d: AccountServiceDeps, actor: AdminActor, to
     if (await erasing(tx.client, handle)) throw new AdminAbort({ kind: "refused", reason: "erasing" });
     if (!(await targetRecord(d, tx, handle))) throw new AdminAbort({ kind: "refused", reason: "not_readable" });
     const now = d.clock.now();
-    await tx.client.query("update users set status = 'active' where person_id = $1", [u.personId]);
+    await writeUser(tx, u, "status = 'active'");
     await tell(tx, handle, "account_enabled", true, now);
     await tx.append(adminActions.accountEnable({ actor: who(actor), subject: handle }));
     return { kind: "done", line: "account_on" };
@@ -347,7 +358,7 @@ export async function saveRoles(d: AccountServiceDeps, actor: AdminActor, token:
     if (!grant && !remove && adds.length === 0 && removes.length === 0) return { kind: "done", line: "roles_saved" };
     const now = d.clock.now();
     const actionId = tx.newActionId();
-    if (grant || remove) await tx.client.query("update users set is_admin = $2 where person_id = $1", [u.personId, input.admin]);
+    if (grant || remove) await writeUser(tx, u, "is_admin = $3", input.admin);
     for (const s of adds) await tx.client.query("insert into scope_stewards (scope_id, person_id) values ($1, $2)", [s, u.personId]);
     if (removes.length > 0) await tx.client.query("delete from scope_stewards where person_id = $1 and scope_id = any($2::text[])", [u.personId, removes]);
     if (grant || remove) await tell(tx, handle, grant ? "admin_granted" : "admin_removed", true, now);
