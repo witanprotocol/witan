@@ -25,12 +25,16 @@
 export const LOCK_ORDER = [
   "persons",
   "account_records",
+  // Slice 2d (Kai I6): an assertion reads the account's status on its transaction with the user row for share, after the record.
+  "users",
   "account_guard",
   "item_versions",
   // The rows that hang off a version come right after it.
   "proposals",
   "declassifications",
   "signin_attempts",
+  // Slice 2d: the owner of a passkey sign-in, in the place of a password sign-in attempt (a transaction holds one or the other).
+  "passkey_signins",
   "page_sessions",
   "source_guard",
   "webauthn_challenges",

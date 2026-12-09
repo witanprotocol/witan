@@ -289,18 +289,20 @@ export class AccountRecordStore {
    * key service still serves when it unwraps the person key, after its transaction has ended; this has no key to unwrap, so it checks once its own
    * transaction has ended, and the two answer the same when the service stops serving during the read.
    */
-  async equalWork(): Promise<"ok" | "unavailable"> {
-    const handle = randomBytes(16).toString("hex") as PersonHandle;
-    const tx = await this.d.pool.connect();
+  async equalWork(on?: { tx: PoolClient; handle: PersonHandle }): Promise<"ok" | "unavailable"> {
+    // Slice 2d (Kai I4 item 5, Cass I1): with `on`, the reads run on the caller's transaction for the caller's random handle, in the order an open on that
+    // transaction runs them (record row for share, then the key and floor), so a passkey sign-in of an unknown credential issues the statements of a known one.
+    const handle = on?.handle ?? (randomBytes(16).toString("hex") as PersonHandle);
+    const tx = on?.tx ?? (await this.d.pool.connect());
     try {
-      await tx.query("begin");
+      if (!on) await tx.query("begin");
       await this.lockedRow(tx, handle, "share");
       await this.keyAndFloor(handle, 1);
     } catch (e) {
       if (e instanceof Away) return "unavailable";
       throw e;
     } finally {
-      await rollbackAndRelease(tx);
+      if (!on) await rollbackAndRelease(tx);
     }
     return this.d.keys.serving() ? "ok" : "unavailable";
   }

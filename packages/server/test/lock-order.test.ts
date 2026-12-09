@@ -25,13 +25,15 @@ const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 // BP-26 fix round 1, item 5 (Cass I3, Remy 4; plan global constraints "one lock order everywhere"): the order is written once in `src/db/lock-order.ts`,
 // and these tests trace the statements of the paths of Tasks 1, 6 and 7 and fail if one takes a lock out of it. Tasks 11 to 15 add theirs when built.
 describe("the lock order", () => {
-  it("is the order Cass wrote: persons, record, guard, versions, attempts, sessions, source, challenges, passkey state, notices, audit head", () => {
+  it("is the order Cass wrote: persons, record, users (slice 2d), guard, versions, attempts, passkey sign-ins (slice 2d), sessions, source, challenges, passkey state, notices, audit head", () => {
     expect(LOCK_ORDER.filter((t) => !["proposals", "declassifications"].includes(t))).toEqual([
       "persons",
       "account_records",
+      "users",
       "account_guard",
       "item_versions",
       "signin_attempts",
+      "passkey_signins",
       "page_sessions",
       "source_guard",
       "webauthn_challenges",
@@ -168,9 +170,10 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     const runs = verifications(t.trace);
     expect(runs.length).toBeGreaterThanOrEqual(3);
     for (const locks of runs) {
-      expect(locks.slice(0, 2)).toEqual(["persons", "account_records"]);
+      // Slice 2d (Kai I6): the user row for share after the record, for the status read on the verification's transaction.
+      expect(locks.slice(0, 3)).toEqual(["persons", "account_records", "users"]);
       // A passkey's failures count on the sign-in attempt, never on the account (S3, REQ-SEC-075 item 3); a step-up counts on the page session.
-      expect(["signin_attempts", "page_sessions"]).toContain(locks[2]);
+      expect(["signin_attempts", "page_sessions"]).toContain(locks[3]);
       expect(locks).toContain("source_guard");
       expect(locks.indexOf("source_guard")).toBeLessThan(locks.indexOf("webauthn_challenges"));
       expect(outOfOrder(locks)).toEqual([]);

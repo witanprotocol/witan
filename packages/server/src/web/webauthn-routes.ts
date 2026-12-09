@@ -163,6 +163,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
       source: sourceOf(req),
       credentialId: response.id,
       verify: (entry, stored) => verifyAssertion(rp, response, challenge, entry, stored),
+      facts: (h, tx) => directory.facts(h, tx),
       onSuccess: async (tx, v) => {
         // A held passkey (bound after a recovery, REQ-SEC-077 item 4) verifies but leaves the freshness window closed; at step-up the page then says until when.
         if (who.purpose === "stepup") {
@@ -173,6 +174,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
         // The epoch the attempt's password was verified at must still be the record's (REQ-CRYPT-111 item 11); an attempt with none answers as a wrong password.
         const made = await issueAfterPassword(accounts, tx, who.handle, who.attemptEpoch ?? null, () =>
           sessions.createPageSession(who.handle, { ...(v.heldUntil ? {} : { secondFactorAt: now }), factorKind: "passkey", passwordUnheld: !v.passwordHeld }, tx),
+          directory,
         );
         return made === "wrong" || made === "unavailable" ? null : { session: made, next: who.attemptReturnTo ?? "/" };
       },

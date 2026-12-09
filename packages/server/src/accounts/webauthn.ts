@@ -4,7 +4,7 @@
 // check around it is ours: the origin is compared exactly, the relying party ID is the host of the public base URL, user verification is required,
 // attestation is "none", only ES256, RS256 and EdDSA are accepted, the signature counter rule is applied here, and a failure of any kind is one answer.
 import type { PersonHandle } from "../directory/types.js";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import {
   generateAuthenticationOptions,
@@ -131,6 +131,24 @@ export async function verifyAssertion(rp: RelyingParty, response: Authentication
   } catch {
     return { kind: "failed" };
   }
+}
+
+/**
+ * The public key a passkey sign-in verifies against when no record holds the credential (slice 2d; REQ-SEC-062 item 5, TC-AUTH-040 j): one ES256 key made
+ * in memory at start and never stored, encoded as a COSE EC2 key the way a record holds one, so the unknown credential costs the one signature check a
+ * known one costs. Its private half is discarded: nothing can sign for it.
+ */
+const DUMMY_COSE_KEY = ((): string => {
+  const jwk = generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ format: "jwk" });
+  const x = Buffer.from(jwk.x as string, "base64url");
+  const y = Buffer.from(jwk.y as string, "base64url");
+  // {1: 2 (EC2), 3: -7 (ES256), -1: 1 (P-256), -2: x, -3: y}
+  return Buffer.concat([Buffer.from([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]), x, Buffer.from([0x22, 0x58, 0x20]), y]).toString("base64url");
+})();
+
+/** The entry the verification of an unknown credential runs against: the dummy key under the credential ID the client named. */
+export function dummyPasskeyEntry(credentialId: string): PasskeyEntry {
+  return { ref: "", credentialId, publicKey: DUMMY_COSE_KEY, alg: -7, backupEligible: false, name: "", addedAt: "1970-01-01T00:00:00.000Z" };
 }
 
 /** The WebAuthn user ID: 32 random bytes made once per account and held only in its record (REQ-SEC-074 item 6). Never the handle, name or a directory ID. */
