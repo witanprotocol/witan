@@ -5,6 +5,7 @@
 // lifetimes and email are not editable. Replace and revoke are confirmation pages with a reason from the closed list, no free text (REQ-AUD-070).
 import type { FastifyInstance } from "fastify";
 import { SIGNING_KEY_REASONS, type FormToken, type KeyList, type SettingsView, type SigningKeyId, type SigningKeyReason } from "../../admin/api.js";
+import { ROTATE_REF } from "../../admin/keys.js";
 import { ORG_NAME_REF, WINDOW_REF } from "../../admin/settings.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
@@ -139,12 +140,16 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
   const rotatePage = async (ctx: AdminCtx, extra: PageExtra = {}) => {
     const token = (await ctx.services.keys.list(ctx.actor)).forms["key.rotate"];
     if (!token) return ctx.fixed(409, SETTINGS.rotateH1, SETTINGS.notOffered, BACK, SECTION);
+    // REQ-ADM-005 item 3 (Remy R1-2): the reason kept across a step-up comes back, with the line that says the step-up worked.
+    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "key.rotate", objectRef: ROTATE_REF });
+    const refill: PageExtra = { ...extra, ...((extra.kept ?? drafted.kept) ? { kept: extra.kept ?? drafted.kept } : {}) };
     return ctx.page({
       h1: SETTINGS.rotateH1,
       section: SECTION,
       narrow: true,
+      line: extra.line ?? drafted.line,
       ...(extra.status ? { status: extra.status } : {}),
-      body: html`${extra.box ? focusBox(extra.box) : ""}${summary(extra)}${confirmBody({ consequences: [SETTINGS.rotateBody], form: { action: P.keyRotate, csrf: ctx.csrf, token, fields: html`${reasons(ctx, extra)}<p class="notice">${SETTINGS.rotateExposed}</p>`, label: SETTINGS.rotateButton }, cancelHref: P.settings, cancelLabel: SETTINGS.cancel })}`,
+      body: html`${extra.box ? focusBox(extra.box) : ""}${summary(extra)}${confirmBody({ consequences: [SETTINGS.rotateBody], form: { action: P.keyRotate, csrf: ctx.csrf, token, fields: html`${reasons(ctx, refill)}<p class="notice">${SETTINGS.rotateExposed}</p>`, label: SETTINGS.rotateButton }, cancelHref: P.settings, cancelLabel: SETTINGS.cancel })}`,
     });
   };
   adminRoute(app, deps, { method: "GET", path: P.keyRotate }, (ctx) => rotatePage(ctx));
@@ -163,14 +168,17 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
     const shown = id;
     const token = k.revokeForms[id];
     if (!token) return ctx.fixed(409, SETTINGS.revokeH1(shown), SETTINGS.notOffered, BACK, SECTION);
+    const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "key.revoke", objectRef: id });
+    const refill: PageExtra = { ...extra, ...((extra.kept ?? drafted.kept) ? { kept: extra.kept ?? drafted.kept } : {}) };
     return ctx.page({
       h1: SETTINGS.revokeH1(shown),
       section: SECTION,
       narrow: true,
+      line: extra.line ?? drafted.line,
       ...(extra.status ? { status: extra.status } : {}),
       body: html`${extra.box ? focusBox(extra.box) : ""}${summary(extra)}${confirmBody({
         consequences: [key.state === "current" ? SETTINGS.revokeCurrent : SETTINGS.revokeRetired],
-        form: { action: P.keyRevoke(id), csrf: ctx.csrf, token, fields: reasons(ctx, extra), label: SETTINGS.revokeButton, danger: true },
+        form: { action: P.keyRevoke(id), csrf: ctx.csrf, token, fields: reasons(ctx, refill), label: SETTINGS.revokeButton, danger: true },
         cancelHref: P.settings,
         cancelLabel: SETTINGS.cancel,
       })}`,

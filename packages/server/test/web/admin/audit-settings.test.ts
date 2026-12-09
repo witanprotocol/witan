@@ -405,6 +405,19 @@ describe("settings (wireframe 21)", () => {
     expect((await a.get("/admin/settings/keys/UNKNOWN/revoke", "admin")).status).toBe(404);
   });
 
+  // Remy R1-2 (REQ-ADM-005 item 3): a step-up keeps the reason; the replace and revoke pages tick it again and say the step-up worked.
+  it.each([
+    ["replace", "/admin/settings/keys/rotate", { kind: "key.rotate", objectRef: "current" }],
+    ["revoke", "/admin/settings/keys/2KF9X7QAB3/revoke", { kind: "key.revoke", objectRef: "2KF9X7QAB3" }],
+  ] as const)("the %s page refills the reason kept across a step-up and shows the stepped line", async (_name, path, target) => {
+    const draft = vi.fn(async (_a: unknown, k: string) => (k === "dk" ? { reason: "host_compromised" } : null));
+    const a = await app({ settings: { view: vi.fn(async () => view()) } as never, keys: { list: vi.fn(async () => keys()) } as never, draft: draft as never });
+    const r = await a.get(`${path}?draft=dk&stepped=1`, "admin");
+    expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dk", target);
+    expect(textOf(r.body)).toContain("You confirmed it is you");
+    expect(r.body).toMatch(/value="host_compromised"[^>]*checked/);
+  });
+
   it("an action the server does not offer is said, and a member never reaches the page", async () => {
     const a = await set(view({ forms: {} }), keys({ forms: {}, revokeForms: {} }));
     const r = await a.get("/admin/settings", "admin");
