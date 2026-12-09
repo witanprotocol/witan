@@ -7,6 +7,7 @@ export class ReservedScopeName extends Error {
   }
 }
 
+/** The longest group, scope or org name in code points (REQ-PRIN-033 item 2, REQ-ITEM-015): `ScopeRef.name` `maxLength` in schemas/common.schema.json. */
 export const MAX_NAME_CHARS = 200;
 
 /**
