@@ -26,6 +26,8 @@ export interface ShellOptions {
   lines?: Html;
   /** The heading takes focus on load (after a step-up, Uma 3.4). */
   focusH1?: boolean;
+  /** A page script of the assets folder (the audit page loads `admin-heads.js`), after the one every page has. */
+  script?: string;
 }
 
 export const navSections = (current: NavKey): Html => {
@@ -64,7 +66,8 @@ export function adminPage(o: ShellOptions): string {
 <link rel="stylesheet" href="/assets/witan.css">
 <link rel="stylesheet" href="/assets/admin.css">
 <script src="/assets/admin-time.js" defer></script>
-</head>
+${o.script ? html`<script src="/assets/${o.script}" defer></script>
+` : ""}</head>
 <body class="admin">
 <a class="skip" href="#main">${SHELL.skip}</a>
 ${b.testBuild ? banner("warning", SHELL.testBuildLead, SHELL.testBuild) : ""}${b.writePauseUntil ? banner("info", SHELL.pauseLead(whenText(new Date(b.writePauseUntil))), SHELL.pause) : ""}<header class="bar"><a class="title" href="/admin">${SHELL.header}</a><div class="who"><span class="muted">${SHELL.signedInAs(o.signedInAs)}</span> ${signOutForm(o.csrf)}</div></header>

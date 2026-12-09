@@ -10,7 +10,7 @@ import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
 import { accessSummary, cellText, matrixTable, parseCells } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
-import { ACCOUNTS, AGENTS, WARNING } from "./copy.js";
+import { AGENTS, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";
 import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
@@ -113,7 +113,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
       body: html`${levelWarning(a)}<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${postForm({ action, csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit" class="danger">${w.save}</button>`, cancelLink(action, w.back))}` })}`,
     });
   }
-  if (token === undefined) return ctx.fixed(409, h1, ACCOUNTS.notOffered, back, SECTION);
+  if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back, SECTION);
 
   const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft() : NONE;
   const line = extra.line ?? drafted.line;
@@ -213,7 +213,7 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
       const token = d.forms[kind === "block" ? "agent.block" : "agent.unblock"];
       const h1 = kind === "block" ? AGENTS.blockH1(n) : AGENTS.unblockH1(n);
       const back = { href: P.agent(d.agent.ref), label: AGENTS.back(n) };
-      if (token === undefined) return ctx.fixed(409, h1, ACCOUNTS.notOffered, back, SECTION);
+      if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back, SECTION);
       const body =
         kind === "block"
           ? [AGENTS.blockBody(n)]

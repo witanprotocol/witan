@@ -12,6 +12,8 @@ import { registerAccountConfirm } from "./account-confirm.js";
 import { registerAccounts } from "./accounts.js";
 import { registerAgents } from "./agents.js";
 import { registerAlerts } from "./alerts.js";
+import { registerAudit } from "./audit.js";
+import { registerSettings } from "./settings.js";
 import { registerGroups } from "./groups.js";
 import { registerOverview } from "./overview.js";
 import { registerScopes } from "./scopes.js";
@@ -37,5 +39,7 @@ export function registerAdmin(app: FastifyInstance, deps: AdminDeps): void {
   registerScopes(app, deps);
   registerAgents(app, deps);
   registerAlerts(app, deps);
+  registerAudit(app, deps);
+  registerSettings(app, deps);
   registerSetupAccount(app, deps);
 }

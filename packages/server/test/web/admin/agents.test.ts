@@ -251,7 +251,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     const a = await one(detail(notes, { forms: {} }));
     const r = await a.get("/admin/agents/NOTESREF/approve", "admin");
     expect(r.status).toBe(409);
-    expect(textOf(r.body)).toContain("This action is not offered for this account. Nothing was changed.".replace("account", "account"));
+    expect(textOf(r.body)).toContain("This action is not offered for this agent. Nothing was changed.");
     expect((await a.post("/admin/agents/NOTESREF/approve", { access: "personal" }, "admin")).status).toBe(403);
   });
 
