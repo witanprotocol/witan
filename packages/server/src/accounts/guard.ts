@@ -341,6 +341,16 @@ export class Guard {
   }
 
   /**
+   * A setup attempt whose lookup entry led to a record of another name (Rex; REQ-CRYPT-111): the setup count this reservation raised on the pointed-at
+   * account is given back, so the attempt is charged to the typed name (`countNameFailure`) and the source only, and never voids that account's code.
+   */
+  async setupNotCharged(r: Extract<Reservation, { ok: true }>): Promise<void> {
+    await this.tx(async (c) => {
+      await c.query("update account_guard set setup_failures = greatest(setup_failures - 1, 0) where subject = $1 and pw_reservation = $2", [r.subject.key, r.id]);
+    });
+  }
+
+  /**
    * A reservation whose password turned out wrong. At the cap this runs the disable transaction; elsewhere there is nothing to do (the failure was
    * counted when the reservation was made). A disable that does not commit leaves the cap reservation in place and the attempt is answered as failed:
    * it never throws to the caller (REQ-SEC-062 item 3).

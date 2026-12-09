@@ -344,6 +344,12 @@ describe("the setup page service", () => {
       expect(mismatch).toHaveBeenCalledWith(erin.handle);
       expect(count).toHaveBeenCalledWith(paul);
       expect((await open(erin.handle)).passwordHash).toBeUndefined();
+      // Rex: the attempt is charged to the typed name only, never to the setup count of the account the entry points at, so a stale entry cannot void
+      // that account's code (REQ-CRYPT-111).
+      for (let i = 0; i < 10; i++) expect(await post(b, paul, "0000-0000-0000-0000")).toEqual({ kind: "failed" });
+      expect(await setupFailures(erin.handle)).toBe(0);
+      expect(b.later).toHaveLength(0);
+      expect(await post(b, erin.name, erin.code)).toEqual({ kind: "done" });
     } finally {
       vi.restoreAllMocks();
     }

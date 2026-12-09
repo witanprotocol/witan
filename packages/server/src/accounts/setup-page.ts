@@ -27,7 +27,7 @@ const NO_HANDLE = "ph_00000000000000000000000000" as PersonHandle;
 
 export interface SetupPageDeps {
   keysServing(): boolean;
-  guard: Pick<Guard, "sourceKey" | "sourceBlocked" | "subjectFor" | "reservePassword" | "setupVerified" | "countNameFailure">;
+  guard: Pick<Guard, "sourceKey" | "sourceBlocked" | "subjectFor" | "reservePassword" | "setupVerified" | "countNameFailure" | "setupNotCharged">;
   directory: Pick<Directory, "lookupAccount" | "verifyPassword" | "openForSetup" | "facts">;
   accounts: Pick<AccountRecordStore, "changeRecord" | "openRecord">;
   /** The one gate of `buildApp` (REQ-SEC-080 item 1: the setup page is a declared password request). */
@@ -99,14 +99,18 @@ export function createSetupPage(d: SetupPageDeps): SetupPageService {
       if (!d.directory.openForSetup) return unavailable;
       const opened = await d.directory.openForSetup(handle, name);
       if (opened.kind === "unavailable") return unavailable;
-      if (opened.kind === "wrong" && opened.mismatch) await d.guard.countNameFailure(name);
+      const mismatch = opened.kind === "wrong" && opened.mismatch === true;
+      if (mismatch) {
+        await d.guard.countNameFailure(name);
+        await d.guard.setupNotCharged(r);
+      }
       const record = opened.kind === "ok" ? opened.record : NO_RECORD;
       // The comparison runs on every checked path; the count before this attempt decides whether the code still counts (item 12.4).
       const matches = setupCodeMatches(record, handle ?? NO_HANDLE, code, d.clock.now());
       const verified = matches && opened.kind === "ok" && account?.status === "active" && r.setupFailures - 1 < SETUP_VOID_AFTER;
       if (!verified) {
         await d.directory.verifyPassword(null, password);
-        if (handle !== null && r.subject.kind === "person" && r.setupFailures >= SETUP_VOID_AFTER) voidFor = handle;
+        if (!mismatch && handle !== null && r.subject.kind === "person" && r.setupFailures >= SETUP_VOID_AFTER) voidFor = handle;
         return failed;
       }
       await d.guard.setupVerified(r);
