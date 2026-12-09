@@ -15,6 +15,9 @@ button { margin-top: 1.25rem; padding: .6rem 1.2rem; font: inherit; border: 1px 
 button.secondary, button.danger { background: transparent; color: var(--fg); border-color: var(--field); }
 button.danger { color: var(--err); border-color: var(--err); }
 button + button, form + form { margin-left: .75rem; }
+/* Slice 2d: the "or" between the password form and the passkey button sits as far from one as from the other (Ivy I-1); a busy passkey button says so (P-1). */
+#passkey-or + p > button { margin-top: 0; }
+button[aria-disabled="true"] { cursor: progress; }
 :focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 .error { color: var(--err); }
 .notice, .warning, .marker-note, .success { padding: .5rem .75rem; border: 1px solid var(--line); border-left-width: 4px; border-radius: 6px; }
