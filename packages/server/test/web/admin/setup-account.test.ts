@@ -44,6 +44,19 @@ describe("the setup page", () => {
     expect(r.body).not.toMatch(/href="[^"]*(paul|M4PX)/);
   });
 
+  it("the source is the client address the trusted proxy names, as on the sign-in page; an untrusted peer's header is ignored (REQ-SEC-062)", async () => {
+    const xff = { "x-forwarded-for": "198.18.0.9" };
+    const sourceFrom = async (isTrusted?: (a: string) => boolean): Promise<unknown> => {
+      const complete = vi.fn(async (_r: SetupRequest): Promise<SetupOutcome> => ({ kind: "failed" }));
+      await h?.close();
+      h = await makeApp(registerSetupAccount, {}, { setup: { complete }, ...(isTrusted ? { isTrusted } : {}) });
+      await h.post("/setup-account", fields, undefined, { headers: xff });
+      return (complete.mock.calls[0]?.[0] as { source?: string } | undefined)?.source;
+    };
+    expect(await sourceFrom(), "no trusted proxy: the peer").toBe("127.0.0.1");
+    expect(await sourceFrom((a) => a === "127.0.0.1"), "a trusted peer: the address it names").toBe("198.18.0.9");
+  });
+
   it("success: no session starts, the page says to sign in, and the code and password are nowhere in it", async () => {
     const { h } = await setup({ kind: "done" });
     const r = await h.post("/setup-account", fields);
@@ -51,7 +64,8 @@ describe("the setup page", () => {
     expect(textOf(r.body)).toContain("Your password is set");
     expect(textOf(r.body)).toContain("Sign in with your account name and your new password.");
     expect(r.body).toContain('href="/signin"');
-    expect(String(r.headers["set-cookie"] ?? "")).not.toContain("witan_session");
+    // TC-AUTH-052 (c): the response sets no cookie at all, the CSRF cookie of a form included (the page has no form).
+    expect(r.headers["set-cookie"]).toBeUndefined();
     expect(r.body).not.toContain("M4PX");
     expect(r.body).not.toContain("correct horse");
   });

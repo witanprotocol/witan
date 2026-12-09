@@ -211,7 +211,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
               ...(deps.setupStep ? { step: deps.setupStep } : {}),
             })
           : undefined;
-      registerAdmin(scope, { cfg, sessions, clock, services: adminServices, ...(setup ? { setup } : {}) });
+      registerAdmin(scope, { cfg, sessions, clock, services: adminServices, ...(setup ? { setup } : {}), ...(throttle ? { isTrusted: throttle.isTrusted } : {}) });
       const attempts = new SigninAttempts(pool, clock);
       if (throttle && deps.accounts && deps.tools && deps.audit) registerApprovals(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts && deps.tools && deps.audit) registerDeclassifications(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });

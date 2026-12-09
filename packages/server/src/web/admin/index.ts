@@ -25,6 +25,8 @@ export interface AdminDeps {
   services: AdminServices;
   /** The public setup page's service (REQ-PRIN-029 item 4), when the build has it. */
   setup?: SetupPageService;
+  /** The trusted-proxy matcher of the sign-in throttle: the setup page takes its source as the sign-in page does (REQ-SEC-062). None trusts no proxy. */
+  isTrusted?: (address: string) => boolean;
   /** True only in the test build. */
   testBuild?: boolean;
   /** The services are a test fake: allowed only with `testBuild` (plan Task 1). */

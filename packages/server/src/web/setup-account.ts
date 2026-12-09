@@ -4,6 +4,7 @@
 // and a new password twice. No code or name is ever in a URL, the response carries the no-store and no-referrer headers of every human page, and no session starts: the
 // success page leads to the sign-in. Every failure before the code verifies is one answer, so the page never says which of the name and the code was wrong.
 import type { FastifyInstance } from "fastify";
+import { clientAddress } from "../accounts/source.js";
 import type { SetupOutcome } from "../admin/api.js";
 import { ACCOUNTS } from "./admin/copy.js";
 import { parseForm } from "./admin/form-body.js";
@@ -47,7 +48,6 @@ export function registerSetupAccount(app: FastifyInstance, deps: AdminDeps): voi
 
   humanRoute(app, { method: "POST", path: SETUP_PATH, session: "none", formOnly: true }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
-    const csrf = issueCsrf(reply);
     const service = deps.setup;
     const unavailable = (): ReturnType<typeof sendHtml> => sendHtml(reply, 503, page(ACCOUNTS.setupH1, html`<h1>${ACCOUNTS.setupH1}</h1><p>${ACCOUNTS.setupUnavailable}</p>`));
     if (!service) return unavailable();
@@ -57,9 +57,10 @@ export function registerSetupAccount(app: FastifyInstance, deps: AdminDeps): voi
     const outcome: SetupOutcome = await service.complete(
       form === null
         ? { kind: "malformed" }
-        : { kind: "form", name: form.get("name") ?? "", code: form.get("code") ?? "", password: form.get("password") ?? "", repeat: form.get("repeat") ?? "", source: req.ip },
+        : { kind: "form", name: form.get("name") ?? "", code: form.get("code") ?? "", password: form.get("password") ?? "", repeat: form.get("repeat") ?? "", source: clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], deps.isTrusted ?? (() => false)) },
     );
-    // Only the account name is shown again: never the code and never a password.
+    // Only the account name is shown again: never the code and never a password. The CSRF cookie goes only with a page that has a form: the success
+    // response sets no cookie (TC-AUTH-052 (c)).
     const name = form?.get("name") ?? "";
     switch (outcome.kind) {
       case "done":
@@ -67,9 +68,9 @@ export function registerSetupAccount(app: FastifyInstance, deps: AdminDeps): voi
       case "unavailable":
         return unavailable();
       case "failed":
-        return sendHtml(reply, 400, page(ACCOUNTS.setupH1, formPage(csrf, name, "failed")));
+        return sendHtml(reply, 400, page(ACCOUNTS.setupH1, formPage(issueCsrf(reply), name, "failed")));
       default:
-        return sendHtml(reply, 400, page(ACCOUNTS.setupH1, formPage(csrf, name, outcome.kind)));
+        return sendHtml(reply, 400, page(ACCOUNTS.setupH1, formPage(issueCsrf(reply), name, outcome.kind)));
     }
   });
 }

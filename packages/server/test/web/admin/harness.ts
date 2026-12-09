@@ -47,7 +47,7 @@ export interface Harness {
   deps: AdminDeps;
   get(path: string, who?: string): Promise<{ status: number; headers: Record<string, unknown>; body: string }>;
   /** A form POST with the anti-CSRF value of a browser that holds the cookie. */
-  post(path: string, fields: Record<string, string | string[]>, who?: string, opts?: { csrf?: boolean; contentType?: string; raw?: string }): Promise<{ status: number; headers: Record<string, unknown>; body: string }>;
+  post(path: string, fields: Record<string, string | string[]>, who?: string, opts?: { csrf?: boolean; contentType?: string; raw?: string; headers?: Record<string, string> }): Promise<{ status: number; headers: Record<string, unknown>; body: string }>;
   close(): Promise<void>;
 }
 
@@ -75,7 +75,7 @@ export async function makeApp(register: (app: FastifyInstance, deps: AdminDeps) 
       const body = new URLSearchParams();
       if (opts.csrf !== false) body.append("csrf", CSRF);
       for (const [k, v] of Object.entries(fields)) for (const one of [v].flat()) body.append(k, one);
-      return run(app.inject({ method: "POST", url: path, headers: { cookie: cookieHeader(who), "content-type": opts.contentType ?? "application/x-www-form-urlencoded" }, payload: opts.raw ?? body.toString() }));
+      return run(app.inject({ method: "POST", url: path, headers: { cookie: cookieHeader(who), "content-type": opts.contentType ?? "application/x-www-form-urlencoded", ...opts.headers }, payload: opts.raw ?? body.toString() }));
     },
     close: () => app.close(),
   };
