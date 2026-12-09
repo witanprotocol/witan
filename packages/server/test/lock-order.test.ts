@@ -179,7 +179,7 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
       expect(outOfOrder(locks)).toEqual([]);
     }
   });
-  it("slice 2d: a passkey sign-in with no name, right, refused and with an unknown credential, takes persons, the record, users, the owner row, source_guard, the challenge, then passkey_state", async () => {
+  it("slice 2d: a passkey sign-in with no name, right, refused and with an unknown credential, takes persons, the record, users, the owner row, source_guard, the challenge, then (on success only) passkey_state", async () => {
     const t = traced(w.k.db.app);
     await w.boot({ throttle: NO_WAIT, guardPool: t.pool });
     const h = await w.mkUser(uniq("pkn"));
@@ -199,9 +199,11 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     for (const locks of runs) {
       expect(locks.slice(0, 4)).toEqual(["persons", "account_records", "users", "passkey_signins"]);
       expect(locks.indexOf("source_guard")).toBeLessThan(locks.indexOf("webauthn_challenges"));
-      expect(locks.indexOf("webauthn_challenges")).toBeLessThan(locks.indexOf("passkey_state"));
       expect(outOfOrder(locks)).toEqual([]);
     }
+    // The counter row is locked only by the assertion that passed every check, after the challenge (Sol 1); the two failures never lock it.
+    expect(runs.map((locks) => locks.includes("passkey_state"))).toEqual([true, false, false]);
+    expect(runs[0]?.indexOf("webauthn_challenges")).toBeLessThan(runs[0]?.indexOf("passkey_state") ?? -1);
     // The options path (Kai I2, Remy I-R1, Rex 1): a fresh owner and one reused through its cookie. The reuse locks the owner row before the source row,
     // as the verify does, so an options request and a verify of one owner cannot wait for each other.
     t.trace.transactions.length = 0;

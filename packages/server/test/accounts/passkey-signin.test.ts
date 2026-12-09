@@ -187,6 +187,8 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
     userHandle?: string | null;
     accounts?: AccountRecordStore;
     onSuccess?: PasskeySigninAttempt<unknown>["onSuccess"];
+    /** Runs inside the assertion's transaction, after its counter read and before its signature check. */
+    beforeVerify?: () => Promise<void>;
   }
   interface Tried {
     out: FactorOutcome<unknown>;
@@ -213,8 +215,9 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
       source,
       credentialId: response.id,
       userHandle: response.response.userHandle ?? null,
-      verify: (entry, stored) => {
+      verify: async (entry, stored) => {
         verifications += 1;
+        await t.beforeVerify?.();
         return verifyAssertion(rp(), response, challengeOf(response), entry, stored);
       },
       facts: (h, tx) => dir.facts(h, tx),
@@ -403,8 +406,25 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
       traces.push(tx);
       const writes = tx.filter((q) => /^(insert|update|delete)\b/i.test(q));
       expect(writes.map((q) => /^(?:insert into|update) (\w+)/i.exec(q)?.[1]), label).toEqual(["source_guard", "webauthn_challenges", "passkey_signins", "source_guard"]);
+      // The counter row is read on every path, but locked only once every check passed, so a failure never waits on a known credential's row (Sol 1).
+      expect(tx.some((q) => /from passkey_state\b/.test(q)), label).toBe(true);
+      expect(tx.filter((q) => /from passkey_state\b.* for (update|share)/.test(q)), label).toEqual([]);
     }
     for (let i = 1; i < traces.length; i++) expect(traces[i], runs[i]?.[0]).toEqual(traces[0]);
+  });
+
+  it("a sign-in with the same credential that commits between an assertion's counter read and its lock makes that assertion fail: the counter is compared again under the lock (Sol 1)", async () => {
+    const f = await frank("raced");
+    let inner: Promise<Tried> | undefined;
+    const outer = await tryPasskey(f.auth, f.h, {
+      assert: { counter: 3 },
+      beforeVerify: async () => {
+        inner ??= tryPasskey(f.auth, f.h, { assert: { counter: 3 } });
+        await Promise.race([inner, new Promise((r) => setTimeout(r, 1500))]);
+      },
+    });
+    expect((await inner)?.out.kind).toBe("ok");
+    expect(outer.out).toEqual({ kind: "wrong" });
   });
 
   it("100 failed assertions naming frank's credential disable nothing, and frank still signs in with his passkey (TC-AUTH-039 e)", async () => {

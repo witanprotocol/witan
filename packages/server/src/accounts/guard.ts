@@ -864,12 +864,14 @@ export class Guard {
           where challenge_hash = $1 and purpose = $3 and used_at is null and expires_at > $2 and ${OWNER_COLUMN[a.owner.kind]} = $4`,
         [a.challengeHash, now, a.purpose, a.owner.id],
       );
-      // 4. The credential's counter row for update: the record's own reference when it holds the credential, else a random one. Never an insert.
+      // 4. The credential's counter row, read without a lock: the record's own reference when it holds the credential, else a random one. Never an insert.
+      //    It is locked only once every check passed (below), so a failed assertion never waits on a known credential's row and contention tells nobody
+      //    whether an ID is registered (Sol 1).
       const own = record?.passkeys.find((p) => p.credentialId === a.credentialId);
       const unchecked = !own && mode === "passkey_signin" && this.d.entryHandleUnchecked ? await this.d.entryHandleUnchecked(a.credentialId) : null;
       const entry = own ?? unchecked ?? undefined;
       const ref = entry?.ref ?? randomBytes(16).toString("base64url");
-      const st = (await c.query<{ sign_count: string }>("select sign_count from passkey_state where credential_ref = $1 and person_handle = $2 for update", [ref, subject])).rows[0];
+      const st = (await c.query<{ sign_count: string }>("select sign_count from passkey_state where credential_ref = $1 and person_handle = $2", [ref, subject])).rows[0];
       // 5. One signature verification: the record's key when it holds the credential, else the dummy key.
       const verdict = await a.verify(entry ?? dummyPasskeyEntry(a.credentialId), Number(st?.sign_count ?? 0));
       // The counter alert (REQ-SEC-074 item 7) only for a signature over this owner's live challenge: a replayed old assertion verifies too, and must not
@@ -878,7 +880,13 @@ export class Guard {
       // 6. Every check, each evaluated whatever an earlier one gave.
       const checks = [(used.rowCount ?? 0) === 1, record !== null, entry !== undefined, mode === "second_factor" || unchecked !== null || userHandleMatches(a.userHandle, record), verdict.kind === "ok", active];
       let verified = false;
-      if (checks.every(Boolean) && entry && verdict.kind === "ok" && handle) {
+      // Every check passed: the counter row is locked now and compared with what was verified against. A sign-in with the same credential that committed
+      // in between moved it, and this assertion then fails as a replay would (REQ-SEC-074 item 7, Sol 1).
+      const counterHeld =
+        checks.every(Boolean) &&
+        Number((await c.query<{ sign_count: string }>("select sign_count from passkey_state where credential_ref = $1 and person_handle = $2 for update", [ref, subject])).rows[0]?.sign_count ?? 0) ===
+          Number(st?.sign_count ?? 0);
+      if (counterHeld && entry && verdict.kind === "ok" && handle) {
         await this.d.step?.("after_factor_verified");
         const value = await a.onSuccess(
           c,
