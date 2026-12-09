@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HUMAN_PAGES } from "../../../src/web/pages.js";
 import { ADMIN_PATH_PARAMS, adminRoute, checkAdminPath } from "../../../src/web/admin/route.js";
 import { html } from "../../../src/web/html.js";
+import { KeyServiceUnavailable } from "../../../src/crypto/key-service.js";
+import { AdminAbort } from "../../../src/admin/commit.js";
 import type { AdminDeps } from "../../../src/web/admin/index.js";
 import { makeApp, type Harness } from "./harness.js";
 
@@ -107,6 +109,26 @@ describe("one answer per class, before any lookup of the identifier", () => {
     const r = await h.get("/admin", "admin");
     expect(r.status).toBe(503);
     expect(r.body).toContain("Administration is unavailable");
+    // A page or action that meets the key service down while it runs gets the same page, not the 500 (REQ-CRYPT-034).
+    await h.close();
+    h = await makeApp(
+      routes(async () => {
+        throw new KeyServiceUnavailable();
+      }),
+    );
+    const thrown = await h.get("/admin", "admin");
+    expect(thrown.status).toBe(503);
+    expect(thrown.body).toContain("Administration is unavailable");
+    // A read model (the account screen behind a form) that finds a record it cannot open in the outage ends with the unavailable abort.
+    await h.close();
+    h = await makeApp(
+      routes(async () => {
+        throw new AdminAbort({ kind: "unavailable" });
+      }),
+    );
+    const aborted = await h.post("/admin/agents/abc/block", {}, "admin");
+    expect(aborted.status).toBe(503);
+    expect(aborted.body).toContain("Administration is unavailable");
   });
 });
 
