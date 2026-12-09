@@ -25,9 +25,10 @@
 export const LOCK_ORDER = [
   "persons",
   "account_records",
-  // Slice 2d (Kai I6): an assertion reads the account's status on its transaction with the user row for share, after the record.
-  "users",
   "account_guard",
+  // Slice 2d (Kai I6): an assertion reads the account's status on its transaction with the user row for share, after the record. Slice 3 has `groups`
+  // between `account_guard` and `users`, so `users` sits after `account_guard` here too (Remy N-R1).
+  "users",
   "item_versions",
   // The rows that hang off a version come right after it.
   "proposals",

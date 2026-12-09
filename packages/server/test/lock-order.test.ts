@@ -25,12 +25,12 @@ const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 // BP-26 fix round 1, item 5 (Cass I3, Remy 4; plan global constraints "one lock order everywhere"): the order is written once in `src/db/lock-order.ts`,
 // and these tests trace the statements of the paths of Tasks 1, 6 and 7 and fail if one takes a lock out of it. Tasks 11 to 15 add theirs when built.
 describe("the lock order", () => {
-  it("is the order Cass wrote: persons, record, users (slice 2d), guard, versions, attempts, passkey sign-ins (slice 2d), sessions, source, challenges, passkey state, notices, audit head", () => {
+  it("is the order Cass wrote: persons, record, guard, users (slice 2d, where slice 3 has it), versions, attempts, passkey sign-ins (slice 2d), sessions, source, challenges, passkey state, notices, audit head", () => {
     expect(LOCK_ORDER.filter((t) => !["proposals", "declassifications"].includes(t))).toEqual([
       "persons",
       "account_records",
-      "users",
       "account_guard",
+      "users",
       "item_versions",
       "signin_attempts",
       "passkey_signins",
