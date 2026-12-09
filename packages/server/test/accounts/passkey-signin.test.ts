@@ -317,6 +317,11 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
     await w.store.changeRecord(stale.h, (rec) => void (rec.passkeys = []));
     await w.ring.insertLookupEntry(kept, stale.h);
     expect((await tryPasskey(stale.auth, stale.h)).out).toEqual({ kind: "wrong" });
+    // A replayed assertion (its challenge used, its counter equal to the stored one) verifies but raises no counter alert (Cass I-A1).
+    const replayed = await frank("replayed");
+    const first = await tryPasskey(replayed.auth, replayed.h, { assert: { counter: 5 } });
+    expect(first.out.kind).toBe("ok");
+    expect((await tryPasskey(replayed.auth, replayed.h, { challenge: async () => first.challenge, assert: { counter: 5 } })).out).toEqual({ kind: "wrong" });
     expect(await alerts()).toBe(base);
     const low = await frank("low");
     await ownerRing.query("update record_floors set floor = floor + 5 where person_handle = $1", [low.h]);

@@ -368,6 +368,25 @@ describe("passkeys", () => {
       const st = await w.k.db.pool.query("select sign_count from passkey_state where person_handle = $1", [h]);
       expect(Number(st.rows[0]?.sign_count)).toBe(5);
     });
+
+    it("a replayed assertion, whose challenge is used, is refused at step-up and at the code page and raises no counter alert (Cass I-A1)", async () => {
+      const counterAlerts = async () => Number((await w.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'passkey_counter'")).rows[0]?.n);
+      const s = await signedIn("replayStep");
+      const stepAssertion = s.auth.assert((await options(s.b, "stepup")).challenge, { counter: 5 });
+      expect((await verify(s.b, "stepup", stepAssertion)).statusCode).toBe(200);
+      const c = await atCodePage("replaySignin");
+      const signinAssertion = c.auth.assert((await options(c.b, "signin")).challenge, { counter: 5 });
+      expect((await verify(c.b, "signin", signinAssertion)).statusCode).toBe(200);
+      const base = await counterAlerts();
+      w.clock.advance(11 * 60);
+      await options(s.b, "stepup");
+      expect((await verify(s.b, "stepup", stepAssertion)).statusCode).toBe(401);
+      const again = w.browser();
+      expect((await again.signin(c.name, PASSWORD)).statusCode).toBe(200);
+      await options(again, "signin");
+      expect((await verify(again, "signin", signinAssertion)).statusCode).toBe(401);
+      expect(await counterAlerts()).toBe(base);
+    });
   });
 
   describe("the shape of the verify body is checked before any lock (fix round 1, item 13, Rex I7)", () => {

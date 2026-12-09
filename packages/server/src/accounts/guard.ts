@@ -837,7 +837,9 @@ export class Guard {
       const st = (await c.query<{ sign_count: string }>("select sign_count from passkey_state where credential_ref = $1 and person_handle = $2 for update", [ref, subject])).rows[0];
       // 5. One signature verification: the record's key when it holds the credential, else the dummy key.
       const verdict = await a.verify(entry ?? dummyPasskeyEntry(a.credentialId), Number(st?.sign_count ?? 0));
-      if (entry && verdict.kind === "regression") alert = true;
+      // The counter alert (REQ-SEC-074 item 7) only for a signature over this owner's live challenge: a replayed old assertion verifies too, and must not
+      // let anyone who captured one raise the alert at will (Cass I-A1). Only the key holder can sign a fresh challenge.
+      if (entry && (used.rowCount ?? 0) === 1 && verdict.kind === "regression") alert = true;
       // 6. Every check, each evaluated whatever an earlier one gave.
       const checks = [(used.rowCount ?? 0) === 1, record !== null, entry !== undefined, mode === "second_factor" || unchecked !== null || userHandleMatches(a.userHandle, record), verdict.kind === "ok", active];
       let verified = false;
