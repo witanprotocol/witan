@@ -371,6 +371,37 @@ describe("signing keys on the admin page", () => {
     expect(here.currentKid()).not.toBe(cur);
   });
 
+  // Rex, round 3 recheck item 1 (fix round 4, R4-1): an audit collision reruns the action; one revocation request holds one pause across its retries,
+  // and a request that does not commit lifts it after a fresh read, also when a retry finds the key changed and ends stale.
+  it.each(["every attempt collides on the audit chain", "a retry finds the key rotated meanwhile"] as const)(
+    "revoke whose audit append is retried (%s): the request's one pause is lifted, the key verifies and is published here again",
+    async (how) => {
+      await here.refresh?.();
+      const cur = await current();
+      const token = await sign(here);
+      let calls = 0;
+      const audit = Object.assign(Object.create(d.audit) as typeof d.audit, {
+        append: async () => {
+          calls += 1;
+          if (how === "a retry finds the key rotated meanwhile") await w.ring.rotateSigningKey(cur, await newSigningKey(w.k.keys), { actionId: randomUUID() as never, actor: "t", at: w.clock.now() });
+          throw Object.assign(new Error("collision"), { code: "23505", constraint: "audit_records_pkey" });
+        },
+      });
+      const answer = await revokeKey({ ...d, audit }, a, await revokeForm(cur), cur as SigningKeyId, { reason: "key_exposed" });
+      if (how === "every attempt collides on the audit chain") {
+        expect(calls).toBe(3);
+        expect(answer).toEqual({ kind: "unavailable" });
+        await stillSigns(cur);
+      } else {
+        expect(calls).toBe(1);
+        expect(answer).toMatchObject({ kind: "stale" });
+        await stillSigns(await current());
+      }
+      expect(await verifies(here, token)).toBe(true);
+      expect(here.publicJwks().map((j) => j.kid)).toContain(cur);
+    },
+  );
+
   // Rex, round 2 recheck (fix round 3, R3-3): the read after a failed revocation must not lift the pause before it installs the keys it rebuilt. While a
   // revocation of the current key fails, another instance rotates it; the read finds it retired (still usable) and opens the new key, and a sign call
   // in that wait must not sign under the retired key.

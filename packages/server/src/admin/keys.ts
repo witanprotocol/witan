@@ -92,9 +92,12 @@ export async function revokeKey(d: KeyServiceDeps, actor: AdminActor, token: For
     const out = await act(d, actor, token, "key.revoke", keyId, { org: "share", draft: { reason } }, async (tx, bound, collector) => {
       const p = await prepareRevoke(signingDeps(d), { kind: "admin", handle: actor.handle, audit: who(actor) }, keyId, reason);
       if (!p || bound["state"] !== (p.wasCurrent ? "current" : "retired")) return stale();
-      // REQ-SEC-067 item 3 (Rex): from here this instance issues nothing with the key while the record and the keyring change are in progress.
-      paused = p;
-      p.pause?.();
+      // REQ-SEC-067 item 3 (Rex): from here this instance issues nothing with the key while the record and the keyring change are in progress. One
+      // pause per request (R4-1): an audit retry reruns this body and keeps the pause the first run took, so the finally below lifts the only one.
+      if (!paused) {
+        paused = p;
+        p.pause?.();
+      }
       await recordThenChange(d, tx, collector, who(actor), p, failed);
       return { kind: "done", line: ROTATE_ORG_TOO.includes(reason) ? "key_revoked_rotate_org" : "key_revoked" };
     });
