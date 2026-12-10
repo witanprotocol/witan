@@ -485,7 +485,8 @@ export function declassificationCases(w: World): void {
       const pageUrl = (before as NonNullable<typeof before>).page.url;
       await a.fault({ target: "read_log_write", mode: "error" });
       try {
-        const queue = await readQueue(carol);
+        // Under the fault the queue is the unavailable page: read as it comes, and no page is followed from it.
+        const queue = await readQueue(carol, { live: false });
         const under = await carol.get(pageUrl);
         for (const [label, pg] of [["the queue", queue], ["the version page", under]] as const) {
           expect(pg.html, `(b) ${label} carries no title of a version under the fault`).not.toContain(pf2.marker);
