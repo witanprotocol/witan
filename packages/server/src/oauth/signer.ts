@@ -180,8 +180,12 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
     }
   };
 
-  /** Builds the state from the rows: signs only with the one current row; verifies and publishes only the usable rows (Cass R2-I2). */
-  const build = async (list: SigningKeyRecord[], trigger: string): Promise<State> => {
+  /**
+   * Builds the state from the rows: signs only with the one current row; verifies and publishes only the usable rows (Cass R2-I2). `releasing`: the keys
+   * this read confirmed, built as unblocked; their pauses are lifted by the caller only when it installs the result (R3-3).
+   */
+  const build = async (list: SigningKeyRecord[], trigger: string, releasing: ReadonlySet<string> = new Set()): Promise<State> => {
+    const blocked = (kid: string): boolean => dropped.has(kid) || (pending.get(kid)?.size ?? 0) > 0 || (awaitingRead.has(kid) && !releasing.has(kid));
     const current = list.filter((r) => r.state === "current").at(-1);
     if (!current?.sealedPrivate || blocked(current.kid)) throw new Error("no current signing key");
     const verify = new Map<string, CryptoKey>();
@@ -217,13 +221,22 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
         // A key paused by a revocation that failed comes back only if a read that started after the action ended still finds it in use.
         const readMark = marks;
         const list = await ring.signingKeyRows();
+        const releasing = new Set<string>();
         for (const [kid, mark] of [...awaitingRead]) {
           if (mark > readMark) continue;
           const row = list.find((r) => r.kid === kid);
-          awaitingRead.delete(kid);
-          if (!row || row.state === "destroyed" || row.usable !== true) dropped.add(kid);
+          if (row && row.state !== "destroyed" && row.usable === true) releasing.add(kid);
+          else {
+            // Fail closed at once: a key the read no longer finds in use is dropped whether or not the rest of the read succeeds.
+            awaitingRead.delete(kid);
+            dropped.add(kid);
+          }
         }
-        state = await build(list, "periodic");
+        const next = await build(list, "periodic", releasing);
+        // One synchronous step (R3-3): the confirmed keys' pauses are lifted only together with the keys this read built, never while an older state,
+        // which may still sign with a key a concurrent rotation retired, is in place. A key marked again after this read started stays paused.
+        for (const kid of releasing) if ((awaitingRead.get(kid) ?? Number.POSITIVE_INFINITY) <= readMark) awaitingRead.delete(kid);
+        state = next;
         readAt = startedAt;
       } catch (e) {
         // A failed read keeps the keys it has, less any dropped one, only until the bound above; a current key that does not open is logged, never

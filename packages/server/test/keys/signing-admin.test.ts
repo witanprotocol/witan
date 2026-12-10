@@ -3,9 +3,9 @@
 // Signing key rotation and revocation from the admin page (plan Task 12; REQ-ADM-071, REQ-SEC-065 items 2 and 3, REQ-SEC-067, REQ-CRYPT-114, REQ-AUD-021;
 // #277 item 4; Cass R2-I2, R3-N1). The command of the local operator runs the same service and is covered on the built CLI in test/cli/keys.test.ts.
 import { randomUUID } from "node:crypto";
-import { jwtVerify } from "jose";
+import { decodeProtectedHeader, jwtVerify } from "jose";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AdminActor, FormToken, SigningKeyId } from "../../src/admin/api.js";
 import { listKeys, revokeKey, rotateKey, type KeyServiceDeps } from "../../src/admin/keys.js";
 import { AuditUnavailable } from "../../src/audit/errors.js";
@@ -16,6 +16,19 @@ import { createSigner, newSigningKey, type Signer } from "../../src/oauth/signer
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
 const uniq = (p: string): string => `${p}${randomUUID().slice(0, 8)}`;
+
+// R3-3: a test may hold the signer inside the import of a current key's private part, the await of a re-read between its read and its install.
+const hold = vi.hoisted(() => ({ importPkcs8: undefined as undefined | (() => Promise<void>) }));
+vi.mock("jose", async (original) => {
+  const real = await original<typeof import("jose")>();
+  return {
+    ...real,
+    importPKCS8: async (...args: Parameters<typeof real.importPKCS8>) => {
+      await hold.importPkcs8?.();
+      return real.importPKCS8(...args);
+    },
+  };
+});
 
 describe("signing keys on the admin page", () => {
   let w: FactorWorld;
@@ -356,6 +369,41 @@ describe("signing keys on the admin page", () => {
     await here.refresh?.();
     expect(here.verificationKey(cur)).toBeUndefined();
     expect(here.currentKid()).not.toBe(cur);
+  });
+
+  // Rex, round 2 recheck (fix round 3, R3-3): the read after a failed revocation must not lift the pause before it installs the keys it rebuilt. While a
+  // revocation of the current key fails, another instance rotates it; the read finds it retired (still usable) and opens the new key, and a sign call
+  // in that wait must not sign under the retired key.
+  it("a failed revocation's read lifts the pause only with the rebuilt keys: nothing signs under a key a concurrent rotation retired", async () => {
+    await here.refresh?.();
+    const cur = await current();
+    const actor: KeyActor = { kind: "admin", handle: a.handle, audit: pageActor({ handle: a.handle, kind: "full" }) };
+    const p = await prepareRevoke({ pool: d.pool, keys: d.keys, ring: d.ring, clock: d.clock, signer: here }, actor, cur, "key_exposed");
+    p?.pause?.();
+    await w.ring.rotateSigningKey(cur, await newSigningKey(w.k.keys), { actionId: randomUUID() as never, actor: "t", at: w.clock.now() });
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    hold.importPkcs8 = async () => {
+      hold.importPkcs8 = undefined;
+      entered();
+      await gate;
+    };
+    const kidOf = (): Promise<string | null> => here.sign({}, { sub: "t" }).then((t) => decodeProtectedHeader(t).kid ?? null, () => null);
+    try {
+      const resumed = p?.resume?.();
+      await inside;
+      expect(await kidOf(), "no token under the retired key while the read opens its replacement").toBeNull();
+      release();
+      await resumed;
+    } finally {
+      hold.importPkcs8 = undefined;
+      release();
+    }
+    expect(await kidOf()).toBe(await current());
+    // The retired key is in its 20 minutes: the read kept it for verifying, so the scenario is the one where the pause alone kept it from signing.
+    expect(here.verificationKey(cur)).toBeDefined();
   });
 
   it("two concurrent rotations of the same current key: one wins, the other is refused, one current key remains", async () => {
