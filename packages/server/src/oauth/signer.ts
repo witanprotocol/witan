@@ -102,6 +102,9 @@ interface State {
 /** Loads the sealed signing key, creating one when the keyring holds none. Throws when the current key does not open. */
 export async function createSigner(d: SignerDeps): Promise<Signer> {
   const { keys, ring, clock } = d;
+  const mono = d.monotonic ?? (() => performance.now());
+  // The age of the keys counts from when the read whose rows are used started, never from when it returned (Rex, round 3 R3-1).
+  let readStartedAt = mono();
   let rows = await ring.signingKeyRows();
   if (!rows.some((r) => r.state === "current")) {
     const rec = await newSigningKey(keys);
@@ -115,6 +118,7 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
     ];
     const made = await ring.createSigningKeyIfNone(rec, entries);
     if (made) d.log(`signing key ${rec.kid} created`);
+    readStartedAt = mono();
     rows = await ring.signingKeyRows();
   }
 
@@ -195,8 +199,7 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
 
   const reloadMs = d.reloadMs ?? SIGNER_RELOAD_MS;
   const maxAgeMs = d.maxAgeMs ?? (reloadMs > 0 ? SIGNER_REVOCATION_BOUND_MS : Number.POSITIVE_INFINITY);
-  const mono = d.monotonic ?? (() => performance.now());
-  let readAt = mono();
+  let readAt = readStartedAt;
   let state = await build(rows, "startup");
   let reading: Promise<void> | undefined;
   let lastUnknown = 0;

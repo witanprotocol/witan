@@ -174,6 +174,43 @@ describe("sealed signing key (REQ-CRYPT-031, 123)", () => {
       vi.useRealTimers();
     }
   });
+
+  // Rex, round 2 recheck item 5 (fix round 3, R3-1): the startup read's age counts from when that read started, as a periodic read's does, so a slow
+  // startup read does not stretch the bound. When startup creates the key, the rows used are the second read's, so the age counts from its start.
+  it.each([
+    ["finds the key", 1],
+    ["creates the key", 2],
+  ] as const)("a startup read that %s counts the 10 s from when the read it uses started", async (_label, reads) => {
+    // A current key exists whichever tests ran before.
+    (await createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined, reloadMs: 0 })).stop?.();
+    let mono = 0;
+    let n = 0;
+    // Each read takes 2 s on the monotonic clock. With two reads the first finds no key, so startup makes one (the keyring keeps the key it holds and
+    // refuses a second current one) and reads again from 2 000 ms.
+    const slow = new Proxy(k.ring, {
+      get: (t, p, r) =>
+        p === "signingKeyRows"
+          ? async () => {
+              n += 1;
+              const rows = await t.signingKeyRows();
+              mono += 2_000;
+              return n < reads ? [] : rows;
+            }
+          : (Reflect.get(t, p, r) as unknown),
+    });
+    const signer = await createSigner({ keys: k.keys, ring: slow as typeof k.ring, clock: k.clock, log: () => undefined, reloadMs: 0, maxAgeMs: SIGNER_REVOCATION_BOUND_MS, monotonic: () => mono });
+    expect(n).toBe(reads);
+    const kid = signer.currentKid();
+    const startedAt = (reads - 1) * 2_000;
+    mono = startedAt + SIGNER_REVOCATION_BOUND_MS;
+    expect(signer.verificationKey(kid)).toBeDefined();
+    await expect(signer.sign({}, { sub: "x" })).resolves.toBeTypeOf("string");
+    mono = startedAt + SIGNER_REVOCATION_BOUND_MS + 1;
+    expect(signer.verificationKey(kid)).toBeUndefined();
+    expect(signer.publicJwks()).toEqual([]);
+    expect(() => signer.currentKid()).toThrow(KeyServiceUnavailable);
+    await expect(signer.sign({}, { sub: "x" })).rejects.toThrow(KeyServiceUnavailable);
+  });
 });
 
 // Final review round 1 (Cass I-F2, REQ-CRYPT-123 item 5): a token is verified only against a public key derived from a sealed private part that opens.
