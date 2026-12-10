@@ -15,7 +15,7 @@ import { issueForm } from "./forms.js";
 
 export interface KeyServiceDeps extends AccountServiceDeps {
   /** This instance's signer: a revocation stops it using the key at once (REQ-SEC-067 item 3). */
-  signer?: Pick<Signer, "drop" | "refresh" | "pause" | "resume">;
+  signer?: Pick<Signer, "drop" | "refresh" | "pause">;
 }
 
 /** The object of the rotate form: there is one current key, bound by its ID. */

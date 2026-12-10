@@ -23,7 +23,7 @@ export interface SigningAdminDeps {
   ring: Pick<KeyringStore, "signingKeyRows" | "rotateSigningKey" | "revokeSigningKey">;
   clock: Pick<Clock, "now">;
   /** This instance's signer, told at once (REQ-SEC-067 item 3). The command runs without one. */
-  signer?: Pick<Signer, "drop" | "refresh" | "pause" | "resume">;
+  signer?: Pick<Signer, "drop" | "refresh" | "pause">;
 }
 
 /** Who asks: an admin on the page (with its audit actor) or the local operator (REQ-SEC-067 item 1: no operating system user). */
@@ -41,9 +41,12 @@ export interface PreparedKeyAction {
   entry: AuditEntry;
   change(actionId: ActionId): Promise<void>;
   after(): Promise<void>;
-  /** A revocation: stops this instance using the key while the action is in progress. */
+  /** A revocation: stops this instance using the key while this action is in progress (a pause of its own, R3-2). */
   pause?(): void;
-  /** A revocation that did not complete: this instance uses the key again once a fresh read finds it still in use. */
+  /**
+   * A revocation that did not complete ends its own pause: this instance uses the key again once no other revocation of it is pending and a fresh read
+   * finds it still in use.
+   */
   resume?(): Promise<void>;
 }
 
@@ -94,6 +97,7 @@ export async function prepareRevoke(
   if (!row) return null;
   const wasCurrent = row.state === "current";
   const next = wasCurrent ? await newSigningKey(d.keys) : null;
+  let resumeMine: (() => Promise<void>) | undefined;
   return {
     wasCurrent,
     entry: adminActions.signingKeyRevoke({ actor: actor.audit, revoked: kid, ...(next ? { newKey: next.kid } : {}), wasCurrent, privatePart: "destroyed", reason }),
@@ -102,8 +106,14 @@ export async function prepareRevoke(
       // REQ-SEC-067 item 3: the pause becomes permanent once the revocation committed.
       d.signer?.drop?.(kid);
     },
-    pause: () => d.signer?.pause?.(kid),
-    resume: async () => d.signer?.resume?.(kid),
+    pause: () => {
+      resumeMine = d.signer?.pause?.(kid);
+    },
+    resume: async () => {
+      const r = resumeMine;
+      resumeMine = undefined;
+      await r?.();
+    },
     after: async () => {
       await d.signer?.refresh?.().catch(() => undefined);
       await tellAdmins(d, actor, "signing_key_revoked", kid);

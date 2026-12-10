@@ -24,12 +24,12 @@ export interface Signer {
   /** Stops signing with and verifying against `kid` for good, before the keyring says so (REQ-SEC-067 item 3: the instance handling a revocation). */
   drop?(kid: string): void;
   /**
-   * Stops signing with and verifying against `kid` while a revocation of it is in progress (REQ-SEC-067 item 3), until `drop` or `resume`. No re-read
-   * lifts it: a read during the revocation would still find the key current.
+   * Stops signing with and verifying against `kid` while one revocation of it is in progress (REQ-SEC-067 item 3), until `drop` or the returned
+   * `resume`. Each revocation holds a pause of its own (Rex, round 3 R3-2); no re-read lifts one, since a read during the revocation still finds the key
+   * current. `resume` ends this revocation's pause after it failed: while another revocation of the key is pending the key stays paused, and once none
+   * is, it stays paused until a read that started after the last one failed confirms the key is still in use.
    */
-  pause?(kid: string): void;
-  /** Ends a pause after the revocation failed, once a fresh read confirms the key is still in use; until such a read succeeds it stays paused. */
-  resume?(kid: string): Promise<void>;
+  pause?(kid: string): () => Promise<void>;
   /** Ends the periodic re-read. */
   stop?(): void;
 }
@@ -127,9 +127,13 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
   const opened = new Map<string, Opened>();
   const refused = new Set<string>();
   const dropped = new Set<string>();
-  // Paused by a revocation in progress ("action"), or after a failed one, waiting for a read to confirm the key ("read").
-  const paused = new Map<string, "action" | "read">();
-  const blocked = (kid: string): boolean => dropped.has(kid) || paused.has(kid);
+  // The revocations in progress, one token each, by key (R3-2).
+  const pending = new Map<string, Set<symbol>>();
+  // Keys whose last pending revocation failed, waiting for a read to confirm them, with the number of the mark: only a read that started after the
+  // mark may lift it.
+  const awaitingRead = new Map<string, number>();
+  let marks = 0;
+  const blocked = (kid: string): boolean => dropped.has(kid) || (pending.get(kid)?.size ?? 0) > 0 || awaitingRead.has(kid);
   const refuse = async (kid: string, reason: string, trigger: string): Promise<void> => {
     if (refused.has(kid)) return;
     refused.add(kid);
@@ -211,16 +215,13 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
         // The age counts from when the read started: what it returns is at least that fresh, never fresher.
         const startedAt = mono();
         // A key paused by a revocation that failed comes back only if a read that started after the action ended still finds it in use.
-        const confirm = [...paused].filter(([, why]) => why === "read").map(([kid]) => kid);
+        const readMark = marks;
         const list = await ring.signingKeyRows();
-        for (const kid of confirm) {
-          if (paused.get(kid) !== "read") continue;
+        for (const [kid, mark] of [...awaitingRead]) {
+          if (mark > readMark) continue;
           const row = list.find((r) => r.kid === kid);
-          if (row && row.state !== "destroyed" && row.usable === true) paused.delete(kid);
-          else {
-            paused.delete(kid);
-            dropped.add(kid);
-          }
+          awaitingRead.delete(kid);
+          if (!row || row.state === "destroyed" || row.usable !== true) dropped.add(kid);
         }
         state = await build(list, "periodic");
         readAt = startedAt;
@@ -257,18 +258,25 @@ export async function createSigner(d: SignerDeps): Promise<Signer> {
     },
     refresh,
     drop(kid) {
-      paused.delete(kid);
+      // A committed revocation is permanent, whatever another revocation of the key still pending does.
+      pending.delete(kid);
+      awaitingRead.delete(kid);
       dropped.add(kid);
     },
     pause(kid) {
-      if (!dropped.has(kid)) paused.set(kid, "action");
-    },
-    async resume(kid) {
-      if (paused.get(kid) !== "action") return;
-      paused.set(kid, "read");
-      // A read already under way may have started during the action: wait for it, then read afresh.
-      await reading?.catch(() => undefined);
-      await refresh().catch(() => undefined);
+      const token = Symbol(kid);
+      if (!dropped.has(kid)) pending.set(kid, (pending.get(kid) ?? new Set()).add(token));
+      return async () => {
+        const mine = pending.get(kid);
+        if (!mine?.delete(token)) return;
+        // Another revocation of the key is still pending: its pause stands.
+        if (mine.size > 0) return;
+        pending.delete(kid);
+        awaitingRead.set(kid, ++marks);
+        // A read already under way started during the action: wait for it, then read afresh.
+        await reading?.catch(() => undefined);
+        await refresh().catch(() => undefined);
+      };
     },
     stop() {
       if (timer) clearInterval(timer);
@@ -307,8 +315,7 @@ export function lazySigner(): { signer: Signer; set(s: Signer): void } {
       refresh: async () => get().refresh?.(),
       lookup: async (kid) => (get().lookup ? get().lookup?.(kid) : get().verificationKey(kid)),
       drop: (kid) => get().drop?.(kid),
-      pause: (kid) => get().pause?.(kid),
-      resume: async (kid) => get().resume?.(kid),
+      pause: (kid) => get().pause?.(kid) ?? (async () => undefined),
       stop: () => inner?.stop?.(),
     },
   };

@@ -9,7 +9,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AdminActor, FormToken, SigningKeyId } from "../../src/admin/api.js";
 import { listKeys, revokeKey, rotateKey, type KeyServiceDeps } from "../../src/admin/keys.js";
 import { AuditUnavailable } from "../../src/audit/errors.js";
+import { pageActor } from "../../src/audit/index.js";
 import { runtimeConfig } from "../../src/db/roles.js";
+import { prepareRevoke, type KeyActor } from "../../src/keys/signing-admin.js";
 import { createSigner, newSigningKey, type Signer } from "../../src/oauth/signer.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
@@ -325,6 +327,35 @@ describe("signing keys on the admin page", () => {
     } finally {
       w.ring.signingKeyRows = rows;
     }
+  });
+
+  // Rex, round 2 recheck item 6 (fix round 3, R3-2): two revocations of one key each hold a pause of their own. One failing does not lift the other's;
+  // the last one failing lifts it only once a read that started after it finds the key still current; a committed one drops the key for good.
+  it("two revocations of one key: one failing keeps the key paused while the other is pending, and the last failing resumes it after a fresh read", async () => {
+    await here.refresh?.();
+    const cur = await current();
+    const actor: KeyActor = { kind: "admin", handle: a.handle, audit: pageActor({ handle: a.handle, kind: "full" }) };
+    const sd = { pool: d.pool, keys: d.keys, ring: d.ring, clock: d.clock, signer: here };
+    const paused = async (): Promise<boolean> => (await here.sign({}, { sub: "t" }).then(() => false, () => true)) && here.verificationKey(cur) === undefined;
+    const two = async () => [await prepareRevoke(sd, actor, cur, "key_exposed"), await prepareRevoke(sd, actor, cur, "key_exposed")] as const;
+    const [p1, p2] = await two();
+    p1?.pause?.();
+    p2?.pause?.();
+    await p1?.resume?.();
+    // A read that finds the key current does not lift the pending revocation's pause.
+    await here.refresh?.().catch(() => undefined);
+    expect(await paused()).toBe(true);
+    await p2?.resume?.();
+    await stillSigns(cur);
+    // Two again: one commits (the keyring change drops the key), then the other fails; the drop stands.
+    const [p3, p4] = await two();
+    p3?.pause?.();
+    p4?.pause?.();
+    await p3?.change(randomUUID() as never);
+    await p4?.resume?.();
+    await here.refresh?.();
+    expect(here.verificationKey(cur)).toBeUndefined();
+    expect(here.currentKid()).not.toBe(cur);
   });
 
   it("two concurrent rotations of the same current key: one wins, the other is refused, one current key remains", async () => {
