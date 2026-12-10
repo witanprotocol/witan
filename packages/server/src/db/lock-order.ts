@@ -20,17 +20,29 @@
 //     transaction begins, and the generation floor is raised after it commits (a raise that fails is retried by the next open or change). A keyring READ
 //     (the person key and the floor in one statement) may be made while the record row is held `for share` or `for update`: that read is what the lock
 //     exists for (Cass I1). The upgrade's advisory lock comes before everything in this list.
+//  8. (Slice 2d, Rex 2) The credential locks (`CREDENTIAL_LOCK_CLASS` in `src/accounts/store.ts`) are transaction advisory locks of the item store, first in
+//     this list: a binding's change takes the lock of the ID it binds before `persons`, and the cleanup of removed IDs takes theirs before it re-reads the
+//     record. The cleanup's re-read holds the record row for share inside a savepoint and rolls back to it before it deletes the entries, so its keyring
+//     write is made under the credential locks only, never under a row lock (rule 7). The binding's renewal of its entry's revision (Rex 2, round 3) is
+//     likewise a keyring write made under its credential lock before it locks `persons`. Several are taken in ascending key order.
 
 /** Tables in the order their rows are locked. Version rows are locked in ascending version ID when a path locks several. */
 export const LOCK_ORDER = [
+  // Slice 2d (Rex 2): not a table; the advisory locks of rule 8.
+  "credential_locks",
   "persons",
   "account_records",
   "account_guard",
+  // Slice 2d (Kai I6): an assertion reads the account's status on its transaction with the user row for share, after the record. Slice 3 has `groups`
+  // between `account_guard` and `users`, so `users` sits after `account_guard` here too (Remy N-R1).
+  "users",
   "item_versions",
   // The rows that hang off a version come right after it.
   "proposals",
   "declassifications",
   "signin_attempts",
+  // Slice 2d: the owner of a passkey sign-in, in the place of a password sign-in attempt (a transaction holds one or the other).
+  "passkey_signins",
   "page_sessions",
   "source_guard",
   "webauthn_challenges",

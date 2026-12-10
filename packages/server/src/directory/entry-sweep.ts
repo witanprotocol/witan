@@ -48,12 +48,19 @@ export async function sweepOrphanEntries(deps: SweepDeps, o: { graceSeconds?: nu
     if (!deps.keys.serving() || (await deps.writesPaused())) return 0;
     let removed = 0;
     let after: Buffer | undefined;
+    // One check per handle per pass: with the `builtin-cred` entries (slice 2d) a handle has one entry per passkey besides its name (Cass N5).
+    const seen = new Map<string, boolean>();
     for (;;) {
       const page = await deps.ring.lookupEntriesOlderThan(o.graceSeconds ?? ENTRY_GRACE_SECONDS, PAGE, after);
       if (page.length === 0) return removed;
       for (const e of page) {
         if (removed >= limit) return removed;
-        if (await claimed(deps.pool, e.handle)) continue;
+        let isClaimed = seen.get(e.handle);
+        if (isClaimed === undefined) {
+          isClaimed = await claimed(deps.pool, e.handle);
+          seen.set(e.handle, isClaimed);
+        }
+        if (isClaimed) continue;
         if (await deps.ring.removeLookupEntry(e.mac, e.handle)) removed += 1;
       }
       after = page[page.length - 1]?.mac;

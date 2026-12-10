@@ -470,9 +470,35 @@ export class KeyringStore {
     return rows[0]?.person_handle ?? null;
   }
 
-  /** Removes one entry, only when it still maps to that handle. Returns whether a row was removed. */
-  async removeLookupEntry(mac: Buffer, handle: string): Promise<boolean> {
-    const r = await this.pool.query("delete from builtin_lookup where mac = $1 and person_handle = $2", [mac, handle]);
+  /**
+   * The revision of the entry that maps `mac` to `handle`: the row version (`xmin`), which only a renewal (or a removal and a new entry) changes; null when
+   * the keyring holds no such entry. The credential-entry cleanup reads it under the credential lock and deletes at it (Rex 2, round 3).
+   */
+  async lookupEntryRevision(mac: Buffer, handle: string): Promise<string | null> {
+    const { rows } = await this.pool.query<{ rev: string }>("select xmin::text as rev from builtin_lookup where mac = $1 and person_handle = $2", [mac, handle]);
+    return rows[0]?.rev ?? null;
+  }
+
+  /**
+   * Gives the entry that maps `mac` to `handle` a new revision, with its mapping and its age unchanged: the row is removed and written again in one
+   * statement, since the serving role holds no update privilege on the table. Returns whether the entry was there.
+   */
+  async renewLookupEntry(mac: Buffer, handle: string): Promise<boolean> {
+    const r = await this.pool.query(
+      `with old as (delete from builtin_lookup where mac = $1 and person_handle = $2 returning mac, person_handle, created_at)
+       insert into builtin_lookup (mac, person_handle, created_at) select mac, person_handle, created_at from old`,
+      [mac, handle],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  /** Removes one entry, only when it still maps to that handle and, when `revision` is given, is still at that revision. Returns whether a row was removed. */
+  async removeLookupEntry(mac: Buffer, handle: string, revision?: string): Promise<boolean> {
+    const r = await this.pool.query("delete from builtin_lookup where mac = $1 and person_handle = $2 and ($3::text is null or xmin::text = $3::text)", [
+      mac,
+      handle,
+      revision ?? null,
+    ]);
     return (r.rowCount ?? 0) > 0;
   }
 
@@ -630,6 +656,17 @@ export class KeyringOwner extends KeyringStore {
   /** Writes the sealed directory marker (REQ-CRYPT-129 item 7), once. Only first-run setup and the upgrade call it, after the storage rewrite. */
   async writeMarker(): Promise<void> {
     await this.pool.query("insert into sealed_directory_marker default values on conflict do nothing");
+  }
+
+  /** Whether the start-time step that adds the entries of credentials bound before 2d has completed (REQ-CRYPT-111 item 2, REQ-CRYPT-129). */
+  async credentialEntriesReady(): Promise<boolean> {
+    const { rows } = await this.pool.query<{ present: boolean }>("select exists (select 1 from credential_entries_ready) as present");
+    return rows[0]?.present === true;
+  }
+
+  /** Records that step as complete, once: its last write. The serving role cannot create or remove this row (#280 item 2). */
+  async markCredentialEntriesReady(): Promise<void> {
+    await this.pool.query("insert into credential_entries_ready default values on conflict do nothing");
   }
 
   /** Sets a record floor to exactly `generation`, lowering it or creating it. Only the restore procedure calls it (REQ-CRYPT-128 item 7). */

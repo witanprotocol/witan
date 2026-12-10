@@ -54,6 +54,23 @@ export const nextSource = (): string => {
   return `198.${18 + (Math.floor(sourceSeq / 65025) % 2)}.${Math.floor(sourceSeq / 255) % 255}.${(sourceSeq % 254) + 1}`;
 };
 
+/** One passkey sign-in attempt (REQ-SEC-074 item 8): the browser it belongs to and the options the server issued for it (one challenge). */
+export interface PasskeyAttempt {
+  browser: Browser;
+  optionsStatus: number;
+  /** The options as the page script would receive them (`challenge`, `rpId`, an empty `allowCredentials`). */
+  options: any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  text: string;
+}
+/** What one assertion posted at passkey sign-in got: the verify response, and whether the browser holds a page session afterwards. */
+export interface PasskeyResult {
+  status: number;
+  text: string;
+  refused: boolean;
+  signedIn: boolean;
+  optionsStatus: number;
+}
+
 export class AccountDriver {
   private readonly holders = new Map<string, Holder>();
   /** People whose last factor attempt through this driver was refused: the server holds them off for a wait (the test build's schedule ends at 8 s). */
@@ -87,6 +104,10 @@ export class AccountDriver {
   }
   forget(user: string): void {
     this.holders.delete(user);
+  }
+  /** A browser whose client address is `source` (several attempts from one source, TC-AUTH-040 (l)). */
+  browserFrom(source: string): Browser {
+    return new Browser(this.base, undefined, { "x-forwarded-for": source });
   }
   /**
    * A browser with a client address of its own, named in `X-Forwarded-For` (the run's deployment trusts the harness's connection as a proxy, REQ-SEC-062 item 6): every
@@ -266,8 +287,8 @@ export class AccountDriver {
   }
 
   /** The options of a ceremony, as the JSON the page script would receive. */
-  async ceremonyOptions(b: Browser, purpose: "register" | "signin" | "stepup"): Promise<{ status: number; options: any; text: string }> { // eslint-disable-line @typescript-eslint/no-explicit-any
-    const csrf = await this.csrfOf(b, purpose === "stepup" ? "/stepup" : purpose === "register" ? "/account/factors" : "/signin");
+  async ceremonyOptions(b: Browser, purpose: "register" | "signin" | "stepup" | "passkey"): Promise<{ status: number; options: any; text: string }> { // eslint-disable-line @typescript-eslint/no-explicit-any
+    const csrf = await this.csrfOf(b, purpose === "stepup" ? "/stepup" : purpose === "register" ? "/account/factors" : "/signin"); // passkey sign-in starts on the sign-in page
     const r = await b.postJson(CONTRACT.webauthnOptions, { purpose }, csrf);
     const j = r.json as { options?: unknown } | undefined;
     return { status: r.status, options: j && typeof j === "object" && "options" in j ? j.options : j, text: r.text };
@@ -350,6 +371,47 @@ export class AccountDriver {
     if (!page.hasForm({ field: CONTRACT.codeField }) && !/webauthn|passkey/i.test(page.html)) return { browser: b, refused: true, status: page.status, text: "the password step did not reach a second step" };
     const r = await this.ceremony({ optionsBrowser: b, as: user, optionsPurpose: "signin", bend });
     return { browser: b, ...r };
+  }
+
+  // ---- passkey sign-in without a name (REQ-SEC-074 item 8) ------------------------------------------------------------------
+
+  /**
+   * Starts a passkey sign-in attempt: the sign-in page, then the options of purpose `passkey` (no account name, no password; the server issues one challenge for the
+   * attempt, and the authenticator answers with a discoverable credential). The browser is `o.browser` (a source the case chose) or a new one.
+   */
+  async passkeyAttempt(o: { browser?: Browser } = {}): Promise<PasskeyAttempt> {
+    const browser = o.browser ?? this.newBrowser();
+    const { options, status, text } = await this.ceremonyOptions(browser, "passkey");
+    return { browser, optionsStatus: status, options, text };
+  }
+
+  /**
+   * Posts one assertion of `as` (a person whose authenticator the harness holds, or an authenticator) in the attempt. An assertion may fail and the same attempt go on
+   * (TC-AUTH-040 (l) posts A of them): the options are not asked for again. The authenticator is given no `allowCredentials` (a discoverable credential), so with several
+   * credentials `bend.credentialId` names the one that answers.
+   */
+  async passkeyAssert(attempt: PasskeyAttempt, o: { as: string | SoftwareAuthenticator; bend?: Bend }): Promise<PasskeyResult> {
+    const authenticator = typeof o.as === "string" ? this.holder(o.as).authenticator : o.as;
+    if (!authenticator) throw new Error(`${String(o.as)} has no authenticator`);
+    if (attempt.optionsStatus !== 200) return { status: attempt.optionsStatus, text: attempt.text, refused: true, signedIn: false, optionsStatus: attempt.optionsStatus };
+    let assertion: AssertionJSON;
+    try {
+      assertion = authenticator.assert({ challenge: attempt.options.challenge, rpId: attempt.options.rpId, allowCredentials: attempt.options.allowCredentials ?? [] }, o.bend ?? {});
+    } catch (e) {
+      if (e instanceof NotAllowedError) return { status: 0, text: "authenticator refused", refused: true, signedIn: false, optionsStatus: attempt.optionsStatus };
+      throw e;
+    }
+    const csrf = await this.csrfOf(attempt.browser, "/signin");
+    const r = await attempt.browser.postJson(CONTRACT.webauthnVerify, { purpose: "passkey", response: assertion }, csrf);
+    const signedIn = r.status < 400 && (await this.signedIn(attempt.browser));
+    return { status: r.status, text: r.text, refused: !signedIn, signedIn, optionsStatus: attempt.optionsStatus };
+  }
+
+  /** A whole passkey sign-in with one assertion: options, then the assertion (TC-AUTH-042 (d), TC-AUTH-040 (k)). Refused means no page session. */
+  async signInWithPasskey(o: { as: string | SoftwareAuthenticator; bend?: Bend; browser?: Browser }): Promise<PasskeyResult & { browser: Browser; attempt: PasskeyAttempt }> {
+    const attempt = await this.passkeyAttempt(o.browser ? { browser: o.browser } : {});
+    const r = await this.passkeyAssert(attempt, o.bend ? { as: o.as, bend: o.bend } : { as: o.as });
+    return { ...r, browser: attempt.browser, attempt };
   }
 
   /** A step-up with a passkey assertion. `bend` makes the malformed variants of TC-AUTH-040. */

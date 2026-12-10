@@ -19,7 +19,8 @@
 //   GET  /approvals, /approvals/:ref     queue, version page; POST /approvals/:ref/confirm and .../reject
 //   GET  /declassifications, /declassifications/:ref; POST .../confirm and .../reject
 //   POST /notices/:id/dismiss
-//   POST /webauthn/options, /webauthn/verify   JSON, purposes signin, stepup, register; the anti-CSRF token in a header
+//   POST /webauthn/options, /webauthn/verify   JSON, purposes signin, stepup, register and, where the server offers passkey sign-in without an account name
+//                                        (REQ-SEC-074 item 8), passkey (a discoverable credential, no username: slice 2d plan Task 7); the anti-CSRF token in a header
 // Everything else is found by reading the page: forms by their action, fields by their names, buttons by their label.
 import { harnessFetch } from "./net.js";
 import { decodeEntities, hiddenFields, metaContent, parseForms, parseLinks, visibleText, type Form, type Link } from "./forms.js";

@@ -6,6 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runtimeConfig } from "../src/db/roles.js";
 import { createKeyringStore, type KeyringStore } from "../src/keyring/store.js";
 import { registerTamper } from "../src/test-seam/tamper.js";
+import { credentialMac } from "../src/accounts/credential-mac.js";
+import { randomBytes } from "node:crypto";
 import { openVersions } from "../src/items/sealing.js";
 import { makeWorld, type World } from "./helpers/authz.js";
 import { openContext, permitFor, seedVersion, type Seeded } from "./helpers/items.js";
@@ -26,7 +28,7 @@ describe("test seam: tamper", () => {
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
     appRing = createKeyringStore(runtimeConfig(k.db.cfg));
     app = Fastify();
-    registerTamper(app, { pool: k.db.pool, keyring: kr });
+    registerTamper(app, { pool: k.db.pool, keyring: kr, credentialMac: (id) => credentialMac(k.keys, id) });
   });
   afterAll(async () => {
     await app.close();
@@ -221,5 +223,47 @@ describe("test seam: tamper", () => {
     const r = await post({ store: "keyring", versionId: v.id, set: { layout: 9 } });
     expect(r).toMatchObject({ code: 400, body: { error: "more_than_one_wrap", field: "versionId" } });
     expect(await opens(v)).toBe(true);
+  });
+
+  describe("slice 2d: a credential's lookup entry (Cass I8)", () => {
+    const lookup = async () => (await kr.query<{ mac: Buffer; person_handle: string }>("select mac, person_handle from builtin_lookup order by mac")).rows.map((r) => `${r.mac.toString("hex")}:${r.person_handle}`);
+    const credId = () => randomBytes(16).toString("base64url");
+    const macHex = (id: string) => credentialMac(k.keys, id).toString("hex");
+
+    it("add creates the entry of a credential ID the harness sends, point moves it, delete removes it; each changes only that keyring row", async () => {
+      const id = credId();
+      const before = await lookup();
+      expect((await post({ store: "credential_entry", credentialId: id, add: w.alice })).code).toBe(204);
+      expect(await lookup()).toEqual([...before, `${macHex(id)}:${w.alice}`].sort());
+      expect((await post({ store: "credential_entry", credentialId: id, point: w.bob })).code).toBe(204);
+      expect(await lookup()).toEqual([...before, `${macHex(id)}:${w.bob}`].sort());
+      expect((await post({ store: "credential_entry", credentialId: id, delete: true })).code).toBe(204);
+      expect(await lookup()).toEqual(before);
+    });
+
+    it("answers 400 naming the field, and changes nothing, for a bad ID, an unknown handle, no entry, an existing entry, no change, or two kinds at once", async () => {
+      const id = credId();
+      expect((await post({ store: "credential_entry", credentialId: id, add: w.alice })).code).toBe(204);
+      const before = await lookup();
+      const cases: Array<[unknown, { error: string; field: string }]> = [
+        [{ store: "credential_entry", credentialId: `${id}=`, point: w.bob }, { error: "bad_request", field: "credentialId" }],
+        [{ store: "credential_entry", credentialId: 7, point: w.bob }, { error: "bad_request", field: "credentialId" }],
+        [{ store: "credential_entry", credentialId: id, point: "nobody" }, { error: "bad_request", field: "point" }],
+        [{ store: "credential_entry", credentialId: credId(), point: w.bob }, { error: "no_entry", field: "credentialId" }],
+        [{ store: "credential_entry", credentialId: credId(), delete: true }, { error: "no_entry", field: "credentialId" }],
+        [{ store: "credential_entry", credentialId: id, add: w.bob }, { error: "refused_by_database", field: "builtin_lookup_pkey" }],
+        [{ store: "credential_entry", credentialId: id, point: w.alice }, { error: "unchanged", field: "point" }],
+        [{ store: "credential_entry", credentialId: id, point: w.bob, delete: true }, { error: "bad_request", field: "kind" }],
+        [{ store: "credential_entry", credentialId: id }, { error: "bad_request", field: "kind" }],
+        [{ store: "credential_entry", credentialId: id, point: w.bob, versionId: "x" }, { error: "bad_request", field: "body" }],
+        [{ store: "credential_entry", credentialId: id, delete: "yes" }, { error: "bad_request", field: "delete" }],
+      ];
+      for (const [payload, body] of cases) {
+        const r = await post(payload);
+        expect(r.code, JSON.stringify(payload)).toBe(400);
+        expect(r.body, JSON.stringify(payload)).toMatchObject(body);
+      }
+      expect(await lookup()).toEqual(before);
+    });
   });
 });

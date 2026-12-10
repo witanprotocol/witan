@@ -9,10 +9,12 @@
 // a name under 8 bytes counts as a whole stored value only; the seam, setup and seed paths each carry a name of 8 bytes or more (the scratch names with a run suffix, the setup admin, the fixture's `seed-long-name`).
 import { createHash, randomBytes } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
+import type { Browser } from "../pages.js";
 import { directoryStrings, keyForm } from "../fixture.js";
 import { binaryControl, grep, grepDirectory, tarMembers } from "../grep.js";
 import { uniq } from "./approval-support.js";
 import { dirSupport, firstDifference, membershipRows, withoutTable } from "./dir-support.js";
+import { addedEntries, answer, boundCredentials, guardCounters, lookupEntries, strangerAuthenticator } from "./passkey-support.js";
 import { getItem, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { canaryBody, expectNxEq, type World } from "./world.js";
@@ -22,6 +24,7 @@ const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
 
 export function crypt034Cases(w: World): void {
   const a = w.adapter;
+  const acc = a.accounts;
   const D = dirSupport(w);
   /** A run's tag, appended to every name so the cases do not collide with an earlier run on the same deployment (the equivalences are unchanged by a shared suffix). */
   const sfx = randomBytes(2).toString("hex");
@@ -92,7 +95,16 @@ export function crypt034Cases(w: World): void {
     });
 
     it("TC-CRYPT-034 (c) entries: one entry per account, no name in either store, no unique name constraint, no counter row holds an entry", { timeout: 600_000 }, async () => {
-      expect(await D.entryCount(), "the number of builtin-name entries equals the number of accounts").toBe(await countAccounts());
+      // REQ-CRYPT-111 item 2, REQ-SEC-074 item 8: the entries are the accounts plus, where the server offers passkey sign-in (the reference server does from slice 2d), the bound credentials.
+      const [accounts, credentials, entries] = [await countAccounts(), await boundCredentials(a), await D.entryCount()];
+      // On a mismatch, say how many entries and how many bound credentials each handle has (opaque person handles: nothing here names an account).
+      let detail = "";
+      if (entries !== accounts + credentials) {
+        const e = (await a.sql("keyring", "select string_agg(person_handle || ':' || n, ' ' order by person_handle) from (select person_handle, count(*) as n from builtin_lookup group by 1) t")).trim();
+        const c = (await a.sql("item", "select string_agg(person_handle || ':' || n, ' ' order by person_handle) from (select person_handle, count(*) as n from passkey_state group by 1) t")).trim();
+        detail = `; entries per handle: ${e}; passkey_state rows per handle: ${c}`;
+      }
+      expect(entries, `the number of lookup entries equals the number of accounts plus the number of bound WebAuthn credentials (${String(accounts)} accounts, ${String(credentials)} credentials${detail})`).toBe(accounts + credentials);
       const names = [...created, ...a.accountNames(), "conformance-setup-admin", "alice", "bob", "carol", "dave", "erin", "frank", "hana"];
       const dir = directoryStrings(names, ["G-fin", "G-sales"]);
       // The planner statistics (sampled column values) are part of a physical copy, and autovacuum writes them whenever it likes: they are gathered now, so the copy is the same
@@ -182,6 +194,96 @@ export function crypt034Cases(w: World): void {
       for (const [label, store] of [["the earlier dump of the item store", earlier.itemStore], ["the earlier dump of the keyring outside its entry table", withoutTable(earlier.keyring, "builtin_lookup")], ["the later dump of the item store", later.itemStore], ["the later dump of the keyring outside its entry table", withoutTable(later.keyring, "builtin_lookup")]] as const) {
         expect(grep(store, [value]), `${label} holds no counter row with quinn's entry value`).toEqual([]);
       }
+    });
+
+    it("TC-CRYPT-034 (c) credential entries: frank's new passkey adds one entry and its removal takes one away, and no item-store row holds the entry", { timeout: 600_000 }, async () => {
+      // REQ-CRYPT-111 item 2, REQ-SEC-074 item 8 (the run starts from the fixture and injects no failure; the entry is found by comparing the keyring's entries before and after the binding)
+      const s = (await acc.pageSession("frank")).browser;
+      await acc.stepUpTotp(s, "frank");
+      const known = new Set(acc.removalLinks(await s.get("/account/factors"), "passkey").map((l) => l.href));
+      const entriesBefore = await lookupEntries(a);
+      const countBefore = await D.entryCount();
+      expect((await acc.enrolPasskey(s, "frank", { ignoreExclude: true })).status, "frank binds a second passkey").toBe(200);
+      const added = addedEntries(entriesBefore, await lookupEntries(a));
+      expect(await D.entryCount(), "after frank binds a passkey the number of lookup entries grows by one").toBe(countBefore + 1);
+      expect(added, "and the new entry is the one the comparison finds").toHaveLength(1);
+      const value = Buffer.from((added[0] as NonNullable<(typeof added)[0]>).mac, "hex");
+      const dumps = await a.dumps();
+      expect(grep(dumps.itemStore, [value]), "no item-store row holds the value of the entry the binding added").toEqual([]);
+      const page = await s.get("/account/factors");
+      const fresh = acc.removalLinks(page, "passkey").filter((l) => !known.has(l.href));
+      expect(fresh.length, "exactly one removal link is new after the binding").toBe(1);
+      await s.submit(await s.get((fresh[0] as NonNullable<(typeof fresh)[0]>).href), { action: /remove/ });
+      expect(await D.entryCount(), "after he removes it the number of lookup entries falls by one").toBe(countBefore);
+      expect(await lookupEntries(a), "the entry that was added is the one that is gone: the keyring holds the entries it held before the binding").toEqual(entriesBefore);
+    });
+
+    it("TC-CRYPT-034 (e) credential entries the record does not hold: a harness credential mapped to carol's handle, and frank's passkey entry pointed at carol's, are kept and answer as an unknown credential", { timeout: 900_000 }, async () => {
+      // REQ-CRYPT-111 item 2, REQ-SEC-074 item 8, REQ-SEC-075 item 3 (option C, #280 item 1): nothing removes the entry, no alert, no account counter. The entries are made as
+      // TC-CRYPT-033 (b) makes its entry: the binding makes it, the run finds it by comparing the keyring's entries before and after, and the owner credentials map it.
+      const carol = await w.handle("carol");
+      const frank = await w.handle("frank");
+      const unknownAnswer = async (): Promise<string> => answer(await acc.signInWithPasskey({ as: strangerAuthenticator(acc.origin) }));
+      const has = async (mac: string): Promise<boolean> => (await lookupEntries(a)).some((e) => e.mac === mac);
+      const aged = async (mac: string): Promise<void> => {
+        await a.sql("keyring", `update builtin_lookup set created_at = now() - interval '${GRACE_S + 120} seconds' where mac = decode(${lit(mac)}, 'hex')`);
+        await a.sweepOnce(); // the test build's sweep route also runs the orphan entry sweep (docs/test-only-components.md): the grace has passed
+      };
+      const bindFor = async (browser: Browser, user: string): Promise<{ mac: string; handle: string; credential: string }> => {
+        const before = await lookupEntries(a);
+        const credentialsBefore = acc.holder(user).authenticator?.credentials().map((c) => c.id) ?? [];
+        expect((await acc.enrolPasskey(browser, user, { ignoreExclude: true })).status, `${user} binds a passkey`).toBe(200);
+        const added = addedEntries(before, await lookupEntries(a));
+        expect(added, "control: the binding added exactly one lookup entry").toHaveLength(1);
+        const credential = (acc.holder(user).authenticator?.credentials().map((c) => c.id) ?? []).find((id) => !credentialsBefore.includes(id)) as string;
+        return { mac: (added[0] as NonNullable<(typeof added)[0]>).mac, handle: (added[0] as NonNullable<(typeof added)[0]>).handle, credential };
+      };
+      const counters = async (): Promise<string> => `${await guardCounters(a, carol)} / ${await guardCounters(a, frank)}`;
+      const alerts = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
+      const afterwards = async (): Promise<void> => {
+        expect(await acc.signedIn((await acc.signIn("carol")).browser), "carol signs in with her password and code").toBe(true);
+        expect((await acc.signInPasskey("frank")).refused, "frank signs in with his password and his passkey as the second factor").toBe(false);
+      };
+      // Run 1: the harness credential of a scratch account, mapped to carol's handle.
+      const scratch = uniq("t34e");
+      await a.addUser({ username: scratch, password: D.pwOf(scratch), groups: [] });
+      const sb = (await acc.pageSession(scratch)).browser;
+      await acc.enrolTotp(sb, scratch);
+      await acc.stepUpTotp(sb, scratch);
+      const one = await bindFor(sb, scratch);
+      await D.pointEntry(one.mac, carol);
+      const sealedCarol = Number((await a.sql("item", `select count(*) from account_records where person_handle = ${lit(carol)}`)).trim());
+      await aged(one.mac);
+      expect(await has(one.mac), "run 1: the entry is not removed after the grace").toBe(true);
+      let before = await counters();
+      let alertsBefore = await alerts();
+      const unknown1 = await unknownAnswer();
+      const r1 = await acc.signInWithPasskey({ as: scratch });
+      expect(r1.refused, "run 1: a passkey sign-in with the harness credential is refused").toBe(true);
+      expect(answer(r1), "run 1: it gets the response for an unknown credential").toBe(unknown1);
+      expect(await counters(), "run 1: it counts on no counter of carol's or frank's account").toBe(before);
+      expect(await alerts(), "run 1: and raises no content-free integrity alert").toBe(alertsBefore);
+      expect(sealedCarol, "run 1: carol's record is still there, and it opens").toBe(1);
+      await D.pointEntry(one.mac, await w.handle(scratch));
+      await afterwards();
+      // Run 2: a second passkey of frank's, whose entry is pointed at carol's handle.
+      const fb = (await acc.pageSession("frank")).browser;
+      await acc.stepUpTotp(fb, "frank");
+      const two = await bindFor(fb, "frank");
+      expect(two.handle, "control: the entry of frank's passkey maps to frank").toBe(frank);
+      await D.pointEntry(two.mac, carol);
+      await aged(two.mac);
+      expect(await has(two.mac), "run 2: the entry is not removed after the grace").toBe(true);
+      before = await counters();
+      alertsBefore = await alerts();
+      const unknown2 = await unknownAnswer();
+      const r2 = await acc.signInWithPasskey({ as: "frank", bend: { credentialId: two.credential } });
+      expect(r2.refused, "run 2: a passkey sign-in with frank's passkey is refused").toBe(true);
+      expect(answer(r2), "run 2: it gets the response for an unknown credential").toBe(unknown2);
+      expect(await counters(), "run 2: it counts on no counter of carol's or frank's account").toBe(before);
+      expect(await alerts(), "run 2: and raises no content-free integrity alert").toBe(alertsBefore);
+      await D.pointEntry(two.mac, frank);
+      await afterwards();
     });
 
     it("TC-CRYPT-034 (d) orphan entries: one with no record is removed after the grace and not before; one for another person's record stays", { timeout: 900_000 }, async () => {

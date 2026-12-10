@@ -16,7 +16,7 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
-import { createKeyringOwner } from "../keyring/store.js";
+import { createKeyringOwner, type KeyringOwner } from "../keyring/store.js";
 import { planUpgrade, plaintextColumnsPresent, UPGRADE_LOCK, UpgradeRefusal } from "./plan.js";
 import { precheckUpgrade } from "./precheck.js";
 import { openSetupAudit } from "../audit/setup.js";
@@ -24,6 +24,7 @@ import { ownerAuditKeys } from "../crypto/key-service.js";
 import { runCutover } from "./cutover.js";
 import { rewriteRightsMissing, rewriteStorage } from "./physical.js";
 import { runSealPhase, type SealResult } from "./seal.js";
+import { backfillCredentialEntries } from "../directory/credential-entries.js";
 
 /** The marker of a keyring that has not run the migration that creates the marker table yet: absent. */
 export async function markerPresent(ring: { marker(): Promise<boolean> }): Promise<boolean> {
@@ -82,6 +83,8 @@ export interface GateDeps {
   afterAccount?: (sealedInThisRun: number) => void | Promise<void>;
   /** Test build only: runs after the cutover commits and before the storage rewrite (a stop here resumes at the rewrite). */
   afterCutover?: () => void | Promise<void>;
+  /** Test only: runs once the credential entry step has started (it may throw `KeyServiceUnavailable`). */
+  credentialBackfillFault?: () => void;
   /** Test hooks of the cutover and the rewrite (see `cutover.ts` and `physical.ts`). Absent in the release entry point. */
   cutoverBeforeAppend?: () => void | Promise<void>;
   rewriteRun?: (sql: string) => Promise<void>;
@@ -106,47 +109,59 @@ export async function directoryGate(d: GateDeps): Promise<GateResult> {
       throw new UpgradeRefusal("upgrade_running", "witan: cannot start. Another start is upgrading the account directory right now. Wait for it to finish, then start again.");
     }
     const report = makeIntegrityReporter({ pool: owner, ring, clock: d.clock });
-    if (await markerPresent(ring)) {
-      // REQ-CRYPT-129 item 9: with the marker the sealed directory is authoritative; a plaintext column found again (restored, or put back with storage
-      // access) is ignored, one content-free alert is raised and the server serves.
-      if (await plaintextColumnsPresent(owner)) await report("bad_person_record", "directory-plaintext").catch(() => undefined);
-      return { kind: "serve" };
-    }
-    const plan = await planUpgrade(owner);
-    if (!d.keys.serving()) {
-      // Never serve with plaintext columns and no marker (REQ-CRYPT-129 item 1): keys that are not ready cannot seal them.
-      if (plan.plaintext) throw new UpgradeRefusal("keys_not_ready", "witan: cannot start. The account directory still holds plain text names or hashes and the keys are not ready, so the server will not serve. Make the keys available (the key file), then start again. Nothing was changed.");
-      return { kind: "serve" };
-    }
-    let sealed: SealResult | undefined;
-    if (plan.plaintext) {
-      // A long upgrade must not look like a hang: one line at the start and one at the end, with counts and no names (REQ-CRYPT-129).
-      d.log(`witan: upgrading the account directory (${String(plan.accounts.length)} accounts); this can take a few minutes, the server starts when it is done`);
+    const decided = await decide(d, owner, ring, report);
+    // Slice 2d: before anything listens, every passkey bound before passkey sign-in gets its `builtin-cred` entry (REQ-CRYPT-111 item 2), with the gate's
+    // owner pool and owner keyring, never the serving credentials (#280 item 2). Not on the test hook's half-upgraded store.
+    if (!d.sealOnly) {
       const store = new AccountRecordStore({ pool: owner, keys: d.keys, ring, clock: d.clock, report, log: d.log });
-      sealed = await runSealPhase({ owner, ring, keys: d.keys, store, clock: d.clock, log: d.log, report, ...(d.afterAccount ? { afterAccount: d.afterAccount } : {}) });
-      if (d.sealOnly) return { kind: "serve", sealed };
-      const auditKeys = await ownerAuditKeys(d.cfg, d.clock, { log: d.log });
-      if (!auditKeys) throw new UpgradeRefusal("audit_keys", "witan: cannot start. The keyring holds no audit key for this brain, so the upgrade cannot be recorded. Nothing was removed.");
-      const opened = openSetupAudit({ cfg: d.cfg, clock: d.clock, log: d.log, pool: owner }, auditKeys);
-      try {
-        d.onStep?.("cutover");
-        await runCutover({ owner, keys: d.keys, store, audit: opened.audit, actionId: sealed.actionId, log: d.log, ...(d.cutoverBeforeAppend ? { beforeAppend: d.cutoverBeforeAppend } : {}) });
-      } finally {
-        await opened.close();
-      }
-      await d.afterCutover?.();
+      await backfillCredentialEntries({ owner, ring, keys: d.keys, store, report, log: d.log, ...(d.credentialBackfillFault ? { fault: d.credentialBackfillFault } : {}) });
     }
-    // The cutover is committed (now, or by an earlier start that stopped here): the storage rewrite, then the marker. Each is safe to repeat.
-    d.onStep?.("rewrite");
-    await rewriteStorage({ owner, log: d.log, ...(d.rewriteRun ? { run: d.rewriteRun } : {}) });
-    d.onStep?.("marker");
-    await ring.writeMarker();
-    if (sealed) d.log("witan: the account directory upgrade is finished");
-    return { kind: "serve", ...(sealed ? { sealed } : {}) };
+    return decided;
   } finally {
     await lock.query("select pg_advisory_unlock($1)", [UPGRADE_LOCK]).catch(() => undefined);
     lock.release();
     await ring.close();
     await owner.end();
   }
+}
+
+/** The gate's decision under the upgrade lock: serve as sealed, or run the upgrade first. */
+async function decide(d: GateDeps, owner: pg.Pool, ring: KeyringOwner, report: ReturnType<typeof makeIntegrityReporter>): Promise<GateResult> {
+  if (await markerPresent(ring)) {
+    // REQ-CRYPT-129 item 9: with the marker the sealed directory is authoritative; a plaintext column found again (restored, or put back with storage
+    // access) is ignored, one content-free alert is raised and the server serves.
+    if (await plaintextColumnsPresent(owner)) await report("bad_person_record", "directory-plaintext").catch(() => undefined);
+    return { kind: "serve" };
+  }
+  const plan = await planUpgrade(owner);
+  if (!d.keys.serving()) {
+    // Never serve with plaintext columns and no marker (REQ-CRYPT-129 item 1): keys that are not ready cannot seal them.
+    if (plan.plaintext) throw new UpgradeRefusal("keys_not_ready", "witan: cannot start. The account directory still holds plain text names or hashes and the keys are not ready, so the server will not serve. Make the keys available (the key file), then start again. Nothing was changed.");
+    return { kind: "serve" };
+  }
+  let sealed: SealResult | undefined;
+  if (plan.plaintext) {
+    // A long upgrade must not look like a hang: one line at the start and one at the end, with counts and no names (REQ-CRYPT-129).
+    d.log(`witan: upgrading the account directory (${String(plan.accounts.length)} accounts); this can take a few minutes, the server starts when it is done`);
+    const store = new AccountRecordStore({ pool: owner, keys: d.keys, ring, clock: d.clock, report, log: d.log });
+    sealed = await runSealPhase({ owner, ring, keys: d.keys, store, clock: d.clock, log: d.log, report, ...(d.afterAccount ? { afterAccount: d.afterAccount } : {}) });
+    if (d.sealOnly) return { kind: "serve", sealed };
+    const auditKeys = await ownerAuditKeys(d.cfg, d.clock, { log: d.log });
+    if (!auditKeys) throw new UpgradeRefusal("audit_keys", "witan: cannot start. The keyring holds no audit key for this brain, so the upgrade cannot be recorded. Nothing was removed.");
+    const opened = openSetupAudit({ cfg: d.cfg, clock: d.clock, log: d.log, pool: owner }, auditKeys);
+    try {
+      d.onStep?.("cutover");
+      await runCutover({ owner, keys: d.keys, store, audit: opened.audit, actionId: sealed.actionId, log: d.log, ...(d.cutoverBeforeAppend ? { beforeAppend: d.cutoverBeforeAppend } : {}) });
+    } finally {
+      await opened.close();
+    }
+    await d.afterCutover?.();
+  }
+  // The cutover is committed (now, or by an earlier start that stopped here): the storage rewrite, then the marker. Each is safe to repeat.
+  d.onStep?.("rewrite");
+  await rewriteStorage({ owner, log: d.log, ...(d.rewriteRun ? { run: d.rewriteRun } : {}) });
+  d.onStep?.("marker");
+  await ring.writeMarker();
+  if (sealed) d.log("witan: the account directory upgrade is finished");
+  return { kind: "serve", ...(sealed ? { sealed } : {}) };
 }

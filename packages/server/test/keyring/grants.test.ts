@@ -87,6 +87,14 @@ describe("keyring grants", () => {
     expect(meta.rows[0]?.owner).not.toBe("witan_app");
   });
 
+  it("no serving or rebuild role holds any privilege on credential_entries_ready (slice 2d, #280 item 2)", async () => {
+    const r = await ring.query<{ role: string; any: boolean }>(
+      `select role, has_table_privilege(role, 'public.credential_entries_ready', 'select,insert,update,delete,truncate,references,trigger') as any
+         from unnest(array['witan_app','witan_keyring_indexer']) role`,
+    );
+    expect(r.rows).toEqual([{ role: "witan_app", any: false }, { role: "witan_keyring_indexer", any: false }]);
+  });
+
   it("the rebuild's keyring role reads wrapped keys and logs, and nothing else", async () => {
     expect(await grantsOf("witan_keyring_indexer")).toEqual(
       ["item_data_keys SELECT", "person_keys SELECT", "shared_epochs SELECT", "key_log INSERT"].sort(),

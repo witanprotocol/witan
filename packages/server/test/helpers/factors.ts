@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { newFactorRef } from "../../src/audit/index.js";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import type { Pool } from "pg";
-import { Guard } from "../../src/accounts/guard.js";
+import { Guard, type GuardStep } from "../../src/accounts/guard.js";
 import type { Gate } from "../../src/util/gate.js";
 import type { PersonRecord } from "../../src/accounts/record.js";
 import { AccountRecordStore } from "../../src/accounts/store.js";
@@ -22,6 +22,7 @@ import { buildApp } from "../../src/http/app.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
 import { ensureUserId, relyingParty, verifyRegistration } from "../../src/accounts/webauthn.js";
+import { credentialMac } from "../../src/accounts/credential-mac.js";
 import type { SoftAuthenticator } from "./authenticator.js";
 import { startAuditForTest, type AuditHarness } from "./audit.js";
 import { startKeyed, type Keyed } from "./keys.js";
@@ -109,6 +110,17 @@ export class Browser {
   }
 }
 
+/**
+ * Slice 2d: a passkey sign-in with no account name through the routes, as the page script makes it: the sign-in page, the options, then the assertion
+ * with the record's WebAuthn user ID as its user handle. Returns the verify response.
+ */
+export async function passkeySignin(b: Browser, auth: SoftAuthenticator, userHandle: string, returnTo = "/"): Promise<LightMyRequestResponse> {
+  await b.req("GET", `/signin?return_to=${encodeURIComponent(returnTo)}`);
+  const o = await b.json("/webauthn/options", { purpose: "passkey", return_to: returnTo });
+  if (o.statusCode !== 200) return o;
+  return b.json("/webauthn/verify", { purpose: "passkey", response: auth.assert(o.json<{ challenge: string }>().challenge, { userHandle }) });
+}
+
 export interface FactorWorld {
   k: Keyed;
   /** The audit log's append path on the serving role (Task 3R and later: the cap disable and the factor actions write their records through it). */
@@ -129,7 +141,7 @@ export interface FactorWorld {
   logs: string[];
   /** Runs inside each password verification, to hold it. */
   verifyHook: { current: ((password: string) => Promise<void>) | undefined };
-  boot(over?: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void; failRecount?: boolean }): Promise<void>;
+  boot(over?: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: GuardStep) => Promise<void> | void; stepNames?: GuardStep[]; wrapAccounts?: (a: AccountRecordStore) => AccountRecordStore; failRecount?: boolean }): Promise<void>;
   mkUser(name: string, opts?: { admin?: boolean; status?: string }): Promise<PersonHandle>;
   bindTotp(handle: PersonHandle): Promise<string>;
   bindPasskey(handle: PersonHandle, auth: SoftAuthenticator, name?: string): Promise<void>;
@@ -160,7 +172,7 @@ export async function startFactorWorld(): Promise<FactorWorld> {
     factsFail: { current: undefined as Error | undefined },
     logs: [] as string[],
     verifyHook: { current: undefined as ((password: string) => Promise<void>) | undefined },
-    async boot(over: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: "after_factor_verified") => Promise<void> | void; failRecount?: boolean } = {}) {
+    async boot(over: { throttle?: ThrottleConfig; guardPool?: Pool; hashGate?: Gate; step?: (name: GuardStep) => Promise<void> | void; stepNames?: GuardStep[]; wrapAccounts?: (a: AccountRecordStore) => AccountRecordStore; failRecount?: boolean } = {}) {
       await w.app?.close();
       const throttle = over.throttle ?? BASE_THROTTLE;
       const inner = new BuiltinDirectory(k.db.app, {
@@ -203,13 +215,16 @@ export async function startFactorWorld(): Promise<FactorWorld> {
           },
         });
       }
-      w.guard = new Guard({ pool: guardPool, clock, keys: k.keys, throttle, audit: audit.audit, ...(over.step ? { step: over.step } : {}) });
+      // The hook fires at the named points only (default: after_factor_verified, the point the 2c race tests hold at).
+      const names = over.stepNames ?? ["after_factor_verified"];
+      const step = over.step;
+      w.guard = new Guard({ pool: guardPool, clock, keys: k.keys, throttle, audit: audit.audit, ...(step ? { step: (n: GuardStep) => (names.includes(n) ? step(n) : undefined) } : {}) });
       // as the server does before it serves (decision 265: until a recount succeeds the count is unknown)
       await w.guard.recountUnknown().catch((e: unknown) => {
         if (!over.failRecount) throw e;
       });
       w.sessions = createSessions(k.db.app, clock);
-      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
+      w.app = buildApp({ cfg: k.db.cfg, pool: k.db.app, keys: k.keys, accounts: over.wrapAccounts ? over.wrapAccounts(store) : store, guard: w.guard, directory, sessions: w.sessions, clock, throttle, audit: audit.audit, hash: async (p: string) => `h:${p}`, ...(over.hashGate ? { hashGate: over.hashGate } : {}), log: (m: string) => w.logs.push(m) });
       await w.app.ready();
     },
     async mkUser(name: string, opts: { admin?: boolean; status?: string } = {}) {
@@ -227,6 +242,8 @@ export async function startFactorWorld(): Promise<FactorWorld> {
       const challenge = "bind-" + randomUUID();
       const reg = await verifyRegistration(relyingParty(k.db.cfg.publicBaseUrl), auth.register(challenge), challenge);
       if (!reg.ok) throw new Error("registration refused");
+      // As the binding does (REQ-CRYPT-111 item 2, Order across the two stores): the credential's entry first, then the change that seals the record.
+      await ring.insertLookupEntry(credentialMac(k.keys, reg.credentialId), handle);
       const r = await store.changeRecord(handle, (rec) => {
         rec.passkeys.push({ ref: newFactorRef(), credentialId: reg.credentialId, publicKey: reg.publicKey, alg: reg.alg, backupEligible: reg.backupEligible, name, addedAt: clock.now().toISOString() });
       });

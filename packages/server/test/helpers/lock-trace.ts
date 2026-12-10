@@ -2,14 +2,18 @@
 // Copyright 2026 The Witan Authors
 // Traces the row locks one connection takes in a transaction, to check them against the lock order (`src/db/lock-order.ts`).
 import type { Pool, PoolClient } from "pg";
+import { CREDENTIAL_LOCK_CLASS } from "../../src/accounts/store.js";
 import { lockRank } from "../../src/db/lock-order.js";
 
 /**
  * The table whose existing rows a statement locks, if any: `for update` and `for share`, `update` and `delete`, and an insert that says `on conflict` (it
  * can wait for another transaction's insert of the same key). Plain reads take no row lock, and a plain insert makes a new row nobody can be waiting on.
+ * A credential lock (an advisory lock of `CREDENTIAL_LOCK_CLASS`) is `credential_locks`.
  */
 export function lockedTable(sql: string): string | null {
   const s = sql.replace(/\s+/g, " ").trim().toLowerCase();
+  // The credential locks (lock order rule 8), named by their class.
+  if (s.startsWith(`select pg_advisory_xact_lock(${CREDENTIAL_LOCK_CLASS}, `)) return "credential_locks";
   const m =
     /^update (?:only )?(?:public\.)?(\w+) /.exec(s) ??
     (/ on conflict /.test(s) ? /^insert into (?:public\.)?(\w+)/.exec(s) : null) ??

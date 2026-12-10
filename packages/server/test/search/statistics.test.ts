@@ -116,17 +116,16 @@ describe("the search projection writes no planner statistics of item content (BP
   }
 
   /**
-   * An owner role as a managed PostgreSQL gives one: BYPASSRLS (what refuseOrdinaryOwner accepts), not a superuser, owning the projection and its schema, with
-   * the grants the org ID backfill needs. `dbOwner` makes it the database's owner; `checkpoint` grants pg_checkpoint, with or without INHERIT.
+   * An owner role as a managed PostgreSQL gives one: BYPASSRLS (what refuseOrdinaryOwner accepts), not a superuser, owning the projection and its schema,
+   * and owning every table of the public schema, as the role that ran the earlier migrations does: the migrations after 0061 alter some of them (0062
+   * alters webauthn_challenges). `dbOwner` makes it the database's owner; `checkpoint` grants pg_checkpoint, with or without INHERIT.
    */
   async function managedOwner(owner: pg.Client, cfg: Config, rights: { dbOwner: boolean; checkpoint: "none" | "inherit" | "no inherit" }): Promise<Config> {
     await owner.query("create role bp41_owner login bypassrls password 'bp41-owner-pw'");
     await owner.query("alter schema search owner to bp41_owner");
     await owner.query("alter table search.entries owner to bp41_owner");
     await owner.query("grant usage, create on schema public to bp41_owner");
-    await owner.query("grant all on pgmigrations, pgmigrations_id_seq to bp41_owner");
-    await owner.query("grant select on users to bp41_owner");
-    await owner.query("grant select, insert on org to bp41_owner");
+    await owner.query("do $$ declare t text; begin for t in select tablename from pg_tables where schemaname = 'public' loop execute format('alter table public.%I owner to bp41_owner', t); end loop; end $$");
     if (rights.dbOwner) await owner.query("select format('alter database %I owner to bp41_owner', current_database()) as q").then((r) => owner.query(r.rows[0].q as string));
     if (rights.checkpoint !== "none") await owner.query(`grant pg_checkpoint to bp41_owner with inherit ${rights.checkpoint === "inherit" ? "true" : "false"}`);
     return as(cfg, "bp41_owner", "bp41-owner-pw");

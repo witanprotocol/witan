@@ -300,9 +300,9 @@ describe("password length, holds and the epoch through the server (BP-33 Task 9)
       expect(bad).toEqual([]);
     });
 
-    it("a session is issued after a password only through issueAfterPassword (or under the locked record's epoch check in recover.ts)", () => {
+    it("a session is issued after a password only through issueAfterPassword, after a passkey sign-in only through issueAfterPasskey (slice 2d), or under the locked record's epoch check in recover.ts", () => {
       const issuing = files.filter((f) => /\bcreatePageSession\(|\bcreateRecoverySession\(/.test(f.text) && f.rel !== "auth/sessions.ts");
-      const outside = issuing.filter((f) => !/issueAfterPassword\(|epochHolds\(|issue-after-password: exempt/.test(f.text)).map((f) => f.rel);
+      const outside = issuing.filter((f) => !/issueAfterPassword\(|issueAfterPasskey\(|epochHolds\(|issue-after-password: exempt/.test(f.text)).map((f) => f.rel);
       expect(outside).toEqual([]);
       for (const f of issuing.filter((x) => /issue-after-password: exempt/.test(x.text))) expect(f.text).toMatch(/issue-after-password: exempt\. \w/);
     });

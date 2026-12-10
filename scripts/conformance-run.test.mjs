@@ -55,3 +55,22 @@ test("the headless browser is installed before the suite runs, from the conforma
   const pkg = JSON.parse(read("../packages/conformance/package.json"));
   assert.match(pkg.devDependencies.playwright, /^\d+\.\d+\.\d+$/, "playwright is pinned exactly");
 });
+
+// TC-CRYPT-040 (slice 2d, Task 14): D10 is D9's twin with the release before passkey sign-in as the earlier image. The run builds that image, sets D10 up
+// with it, waits for it, hands its address and containers to the suite and removes it afterwards; the restart script acts on it as target d10.
+test("the D10 deployment is set up with the earlier 2c image, handed to the suite, cleaned up, and restartable as target d10", () => {
+  assert.match(run, /REF_2C="\$\{WITAN_CONFORMANCE_2C_REF:-[0-9a-f]{7,40}\}"/);
+  assert.match(run, /git archive "\$REF_2C" \| docker build [^\n]*-t "\$IMG_2C" -/);
+  assert.match(run, /IMG="\$IMG_2C" NAME="\$APP10" DEP_NET="\$NET10" HOST_PORT="\$PORT10"/);
+  assert.match(run, /the D10 deployment \(the earlier release\) did not become healthy/);
+  for (const v of ["WITAN_CONFORMANCE_URL_D10=", "WITAN_CONFORMANCE_D10_DB_CONTAINER=", "WITAN_CONFORMANCE_D10_APP_CONTAINER=", 'D10_SNAP_DIR="$KEY_DIR/d10-snaps"', 'IMG_2C="$IMG_2C"']) assert.ok(run.includes(v), v);
+  const cleanup = run.slice(run.indexOf("cleanup() {"), run.indexOf("on_exit() {"));
+  for (const v of ['"$APP10"', '"$PG10"', '"$NET10"', "d10-snaps"]) assert.ok(cleanup.includes(v), `cleanup removes ${v}`);
+  // Every deployment has its own port.
+  const ports = [...run.matchAll(/^\w*PORT\w*="\$\(\(PORT \+ (\d+)\)\)"/gm)].map((m) => m[1]);
+  assert.equal(new Set(ports).size, ports.length, `ports ${ports.join(",")}`);
+  const restart = read("./conformance-restart.sh");
+  assert.match(restart, /if \[ "\$\{WITAN_RESTART_TARGET:-\}" = d10 \]; then/);
+  assert.ok(restart.indexOf('= d10 ]; then') < restart.indexOf('= d9 ]; then'), "d10 is mapped onto the d9 commands before they run");
+  for (const v of ['D9_NAME="${D10_NAME:?}"', 'IMG_2B="${IMG_2C:?}"', 'WITAN_CONFORMANCE_D9_DB_CONTAINER="${WITAN_CONFORMANCE_D10_DB_CONTAINER:?}"', 'D9_SNAP_DIR="${D10_SNAP_DIR:?}"']) assert.ok(restart.includes(v), v);
+});
