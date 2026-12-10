@@ -5,6 +5,7 @@
 import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { credentialMac } from "../../src/accounts/credential-mac.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { createKeyringOwner, createKeyringStore, type KeyringOwner, type KeyringStore } from "../../src/keyring/store.js";
 import { containerLogText } from "../helpers/db.js";
@@ -50,12 +51,29 @@ describe("lookup entries, floors and the marker", () => {
       expect(await app.findLookupEntry(m)).toBe(r[0] === "inserted" ? "per_a" : "per_b");
     });
 
-    it("a missing entry finds nothing; removal needs the handle it maps to", async () => {
+    it("a missing entry finds nothing; removal needs the handle it maps to, and the revision when one is given (Rex 2, round 3)", async () => {
       const m = mac();
       expect(await app.findLookupEntry(m)).toBeNull();
+      expect(await app.lookupEntryRevision(m, "per_x")).toBeNull();
       await app.insertLookupEntry(m, "per_x");
       expect(await app.removeLookupEntry(m, "per_other")).toBe(false);
       expect(await app.findLookupEntry(m)).toBe("per_x");
+      // A renewal, by the serving role, keeps the mapping and the age and changes the revision; a removal at the old revision removes nothing.
+      const before = await app.lookupEntryRevision(m, "per_x");
+      const age = async () => (await ownerSql.query("select created_at from builtin_lookup where mac = $1", [m])).rows[0]?.created_at;
+      const created = await age();
+      expect(await app.renewLookupEntry(m, "per_other")).toBe(false);
+      expect(await app.renewLookupEntry(m, "per_x")).toBe(true);
+      expect(await app.findLookupEntry(m)).toBe("per_x");
+      expect(await age()).toEqual(created);
+      const after = await app.lookupEntryRevision(m, "per_x");
+      expect(after).not.toBeNull();
+      expect(after).not.toBe(before);
+      expect(await app.removeLookupEntry(m, "per_x", before as string)).toBe(false);
+      expect(await app.findLookupEntry(m)).toBe("per_x");
+      expect(await app.removeLookupEntry(m, "per_x", after as string)).toBe(true);
+      expect(await app.findLookupEntry(m)).toBeNull();
+      await app.insertLookupEntry(m, "per_x");
       expect(await app.removeLookupEntry(m, "per_x")).toBe(true);
       expect(await app.findLookupEntry(m)).toBeNull();
     });
@@ -100,6 +118,49 @@ describe("lookup entries, floors and the marker", () => {
     it("an insert that would violate the constraint is not reachable through the store: a raw one is refused by the database", async () => {
       await expect(appSql.query("insert into builtin_lookup (mac, person_handle) values ($1, 'per_short')", [Buffer.alloc(5)])).rejects.toThrow();
       await expect(appSql.query("insert into builtin_lookup (mac, person_handle) values (null, 'per_null')")).rejects.toThrow();
+    });
+  });
+
+  describe("builtin-cred entries (slice 2d, REQ-CRYPT-111 item 2)", () => {
+    it("a credential entry and a name entry for one handle both insert and both resolve to the handle", async () => {
+      const cred = credentialMac(k.keys, randomBytes(16).toString("base64url"));
+      const name = k.keys.builtinNameMac(`cred-owner-${randomBytes(4).toString("hex")}`);
+      expect(await app.insertLookupEntry(name, "per_both")).toBe("inserted");
+      expect(await app.insertLookupEntry(cred, "per_both")).toBe("inserted");
+      expect(await app.findLookupEntry(name)).toBe("per_both");
+      expect(await app.findLookupEntry(cred)).toBe("per_both");
+    });
+
+    it("20 parallel inserts of one credential entry give one inserted, and the database log has no Key ( line for it", async () => {
+      const cred = credentialMac(k.keys, randomBytes(32).toString("base64url"));
+      const before = containerLogText(k.db.container).match(/Key \(/g)?.length ?? 0;
+      const r = await Promise.all(Array.from({ length: 20 }, (_, i) => app.insertLookupEntry(cred, `per_par_${i % 3}`)));
+      expect(r.filter((x) => x === "inserted")).toHaveLength(1);
+      expect(r.filter((x) => x === "exists")).toHaveLength(19);
+      const log = containerLogText(k.db.container);
+      expect(log.match(/Key \(/g)?.length ?? 0).toBe(before);
+      expect(log).not.toContain(cred.toString("hex"));
+    });
+  });
+
+  describe("the credential entries readiness row (REQ-CRYPT-111 item 2, REQ-CRYPT-129)", () => {
+    it("is absent on a new keyring, the owner marks it once, and marking is idempotent", async () => {
+      expect(await owner.credentialEntriesReady()).toBe(false);
+      await owner.markCredentialEntriesReady();
+      await owner.markCredentialEntriesReady();
+      expect(await owner.credentialEntriesReady()).toBe(true);
+      expect((await ownerSql.query("select count(*)::int as n from credential_entries_ready")).rows[0].n).toBe(1);
+    });
+
+    it("the serving role can neither read, create nor remove it", async () => {
+      await expect(appSql.query("select * from credential_entries_ready")).rejects.toThrow(/permission denied/);
+      await expect(appSql.query("insert into credential_entries_ready default values")).rejects.toThrow(/permission denied/);
+      await expect(appSql.query("delete from credential_entries_ready")).rejects.toThrow(/permission denied/);
+    });
+
+    it("the serving KeyringStore has no method for it", () => {
+      expect((app as unknown as Record<string, unknown>).credentialEntriesReady).toBeUndefined();
+      expect((app as unknown as Record<string, unknown>).markCredentialEntriesReady).toBeUndefined();
     });
   });
 

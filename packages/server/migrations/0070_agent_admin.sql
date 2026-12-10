@@ -9,7 +9,7 @@
 --   agents.reset_at               when the last reset happened; cleared at approval
 --   agent_grants_before_reset     the grants the last reset removed, offered as "Give again" (REQ-ADM-041); replaced by the next reset; a row goes when
 --                                 it is given again, at the next approval, after 90 days, or with the entry
--- The app role gains `insert` on `agent_grants`, only inside an admin action (the guard of 0068); its `delete` stays, for the registry reset; no `update`.
+-- The app role gains `insert` on `agent_grants`, only inside an admin action (the guard of 0069); its `delete` stays, for the registry reset; no `update`.
 create function witan_mint_agent_ref() returns text language sql volatile set search_path = public, pg_catalog, pg_temp as $$
   select 'ag_' || string_agg(substr('0123456789abcdefghjkmnpqrstvwxyz', (get_byte(r.b, i) % 32) + 1, 1), '' order by i)
     from (select gen_random_bytes(26) as b) r, generate_series(0, 25) i

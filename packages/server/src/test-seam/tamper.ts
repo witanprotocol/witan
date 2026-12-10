@@ -210,10 +210,63 @@ async function tamperAlert(serving: Pool | undefined, alertId: unknown, op: unkn
   }
 }
 
-export function registerTamper(app: FastifyInstance, deps: { pool: Pool; keyring: Pool | undefined; serving?: Pool }): void {
+/**
+ * Slice 2d (Cass I8): a credential's `builtin-cred` lookup entry, as a keyring writer could change it. `point` moves the entry to another handle, `delete`
+ * removes it, `add` creates one for a credential ID the harness sends (one no record need hold) pointing at the handle it names. It works on the MAC, which
+ * the seam computes from the ID through the server's own function, and on handles: no kind reads or writes a record, so no credential enters one here.
+ */
+async function tamperCredentialEntry(pool: Pool, keyring: Pool | undefined, macOf: ((id: string) => Buffer) | undefined, b: Record<string, unknown>): Promise<void> {
+  if (!keyring) throw new Bad("store", "keyring_unavailable");
+  if (!macOf) throw new Bad("store", "keys_unavailable");
+  const kinds = ["point", "delete", "add"].filter((k) => b[k] !== undefined);
+  if (kinds.length !== 1 || !only(b, ["store", "credentialId", ...kinds])) throw new Bad(kinds.length === 1 ? "body" : "kind");
+  const kind = kinds[0] as "point" | "delete" | "add";
+  const id = b["credentialId"];
+  if (typeof id !== "string" || id === "") throw new Bad("credentialId");
+  let mac: Buffer;
+  try {
+    mac = macOf(id);
+  } catch {
+    throw new Bad("credentialId");
+  }
+  if (kind === "delete") {
+    if (b["delete"] !== true) throw new Bad("delete");
+    if ((await keyring.query("delete from builtin_lookup where mac = $1", [mac])).rowCount !== 1) throw new Bad("credentialId", "no_entry");
+    return;
+  }
+  const handle = b[kind];
+  if (typeof handle !== "string" || (await pool.query("select 1 from persons where person_handle = $1", [handle])).rowCount !== 1) throw new Bad(kind);
+  if (kind === "point") {
+    const exists = (await keyring.query("select 1 from builtin_lookup where mac = $1", [mac])).rowCount === 1;
+    if (!exists) throw new Bad("credentialId", "no_entry");
+    if ((await keyring.query("update builtin_lookup set person_handle = $2 where mac = $1 and person_handle is distinct from $2", [mac, handle])).rowCount !== 1) throw new Bad("point", "unchanged");
+    return;
+  }
+  try {
+    await keyring.query("insert into builtin_lookup (mac, person_handle) values ($1, $2)", [mac, handle]);
+  } catch (e) {
+    throw refused(e) ?? e;
+  }
+}
+
+const only = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
+
+export function registerTamper(
+  app: FastifyInstance,
+  deps: { pool: Pool; keyring: Pool | undefined; serving?: Pool; credentialMac?: (credentialId: string) => Buffer },
+): void {
   app.post("/__test/tamper", async (req, reply) => {
     const b = req.body;
     if (!isRecord(b)) return reject(reply, "body");
+    if (b["store"] === "credential_entry") {
+      try {
+        await tamperCredentialEntry(deps.pool, deps.keyring, deps.credentialMac, b);
+      } catch (e) {
+        if (e instanceof Bad) return reject(reply, e.field, e.why);
+        throw e;
+      }
+      return reply.code(204).send();
+    }
     const { store, versionId } = b;
     try {
       if (store === "group") {

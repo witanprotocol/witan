@@ -1,10 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Up Migration
--- BP-39 r1 item 14 (decision #290(1), Kai I1): the guard of 0068 extended to every table whose only release writers are admin actions, so the serving role's
+-- BP-39 r1 item 14 (decision #290(1), Kai I1): the guard of 0069 extended to every table whose only release writers are admin actions, so the serving role's
 -- write of these rows outside `runAdminAction` (which sets `witan.admin_action`) is refused, as for the scope tables. The registry reset of REQ-PRIN-022
 -- (src/agents/registry.ts) removes an agent's grants and snapshots them outside an admin action: it sets `witan.agent_reset` on its own transaction, which
 -- lets through only those two writes. The owner (setup, upgrade, restore, the test build's seam) is not guarded, as before.
---   agent_grants               delete (insert and update are guarded since 0069)
+--   agent_grants               delete (insert and update are guarded since 0070)
 --   agent_grants_before_reset  insert
 --   users                      insert, and an update that changes `is_admin` or `status`
 --   groups, group_members      insert, update, delete

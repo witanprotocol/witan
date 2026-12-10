@@ -6,6 +6,7 @@ import { codeFor } from "../../src/accounts/totp.js";
 import { registerClient } from "../../src/oauth/clients.js";
 import { CLIENT_ID, REDIRECT_URI, authorizeUrl, pkce } from "../helpers/oauth.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { SoftAuthenticator } from "../helpers/authenticator.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 
@@ -227,7 +228,7 @@ describe("sign-in with a TOTP factor", () => {
     const ha = await w.mkUser(a);
     const hb = await w.mkUser(b);
     await w.bindTotp(ha);
-    await w.store.changeRecord(hb, (r) => void r.passkeys.push({ ref: "r1", credentialId: "c", publicKey: "p", alg: -7, backupEligible: false, name: "key", addedAt: "2026-12-05T10:00:00.000Z" }));
+    await w.bindPasskey(hb, new SoftAuthenticator());
     await w.boot({ throttle: NO_WAIT });
     const pa = await w.browser().signin(a, PASSWORD);
     const pb = await w.browser().signin(b, PASSWORD);

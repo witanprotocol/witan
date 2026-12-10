@@ -125,6 +125,9 @@ describe("human pages", () => {
     expect(css.body).not.toMatch(/@import|url\(|expression\(/i);
     // BP-38: a second form is never indented; only buttons that share a line get a gap.
     expect(css.body).not.toContain("form + form");
+    // Slice 2d: the "or" sits as far from "Sign in" as from the passkey button below it (Ivy I-1), and a busy passkey button shows it is working (Ivy P-1).
+    expect(css.body).toContain("#passkey-or + p > button { margin-top: 0; }");
+    expect(css.body).toContain('button[aria-disabled="true"] { cursor: progress; }');
     for (const bad of ["/assets/missing.css", "/assets/..%2Fpackage.json", "/assets/%2e%2e%2fpackage.json", "/assets/__proto__", "/assets/constructor", "/assets/witan.css%00"]) {
       const res = await env.app.inject({ method: "GET", url: bad });
       expect(res.statusCode, bad).toBe(404);

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pg from "pg";
+import { credentialMac } from "../../src/accounts/credential-mac.js";
 import { keyForm } from "../../src/accounts/name.js";
 import { ENTRY_GRACE_SECONDS, CreationStalled, createBuiltinAccount, type AccountDeps } from "../../src/directory/accounts.js";
 import { sweepOrphanEntries } from "../../src/directory/entry-sweep.js";
@@ -144,6 +146,48 @@ describe("creating a built-in account (REQ-CRYPT-111 items 1 and 2, REQ-CRYPT-12
     const log = containerLogText(k.db.container);
     expect(log).not.toContain("Key (");
     expect(log).not.toContain("Failing row contains");
+  });
+
+  it("the sweep removes a credential entry whose handle has no person and no record after the grace, and not before (slice 2d, REQ-CRYPT-111 item 2)", async () => {
+    const sweepDeps = { pool: k.db.app, ring: k.ring, keys: k.keys, writesPaused: async () => false };
+    const kr = new pg.Client({ connectionString: k.db.cfg.keyringDatabaseUrl });
+    await kr.connect();
+    try {
+      // Every entry so far is old and real; then one credential entry of no account, inside the grace.
+      await kr.query("update builtin_lookup set created_at = now() - interval '5000 seconds'");
+      await sweepOrphanEntries(sweepDeps, { limit: 1000 }); // what earlier cases left behind (the stalled creation's entry)
+      const id = randomBytes(16).toString("base64url");
+      expect(await k.ring.insertLookupEntry(credentialMac(k.keys, id), "orphan_cred_handle")).toBe("inserted");
+      expect(await sweepOrphanEntries(sweepDeps, { graceSeconds: ENTRY_GRACE_SECONDS })).toBe(0);
+      expect(await k.ring.findLookupEntry(credentialMac(k.keys, id))).toBe("orphan_cred_handle");
+      await kr.query("update builtin_lookup set created_at = now() - interval '1000 seconds' where mac = $1", [credentialMac(k.keys, id)]);
+      expect(await sweepOrphanEntries(sweepDeps)).toBe(1);
+      expect(await k.ring.findLookupEntry(credentialMac(k.keys, id))).toBeNull();
+    } finally {
+      await kr.end();
+    }
+  });
+
+  it("a pass checks each handle once, whatever its number of entries (a name and three credentials), and keeps them all (Cass N5)", async () => {
+    const made = await createBuiltinAccount(deps, { name: "hana", password: PW, isAdmin: false });
+    if (!("handle" in made)) throw new Error("not created");
+    for (let i = 0; i < 3; i++) await k.ring.insertLookupEntry(credentialMac(k.keys, randomBytes(16).toString("base64url")), made.handle);
+    const kr = new pg.Client({ connectionString: k.db.cfg.keyringDatabaseUrl });
+    await kr.connect();
+    try {
+      await kr.query("update builtin_lookup set created_at = now() - interval '5000 seconds'");
+      await sweepOrphanEntries({ pool: k.db.app, ring: k.ring, keys: k.keys, writesPaused: async () => false }, { limit: 1000 }); // what earlier cases left behind
+      const handles = Number((await kr.query<{ n: string }>("select count(distinct person_handle) as n from builtin_lookup")).rows[0]?.n);
+      const mine = Number((await kr.query<{ n: string }>("select count(*) as n from builtin_lookup where person_handle = $1", [made.handle])).rows[0]?.n);
+      expect(mine).toBe(4);
+      let checks = 0;
+      const counted = { connect: () => ((checks += 1), k.db.app.connect()) };
+      expect(await sweepOrphanEntries({ pool: counted, ring: k.ring, keys: k.keys, writesPaused: async () => false })).toBe(0);
+      expect(checks).toBe(handles);
+      expect(Number((await kr.query<{ n: string }>("select count(*) as n from builtin_lookup where person_handle = $1", [made.handle])).rows[0]?.n)).toBe(4);
+    } finally {
+      await kr.end();
+    }
   });
 });
 

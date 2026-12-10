@@ -23,6 +23,7 @@ import { withErasureBlock } from "../directory/erasure-block.js";
 import { AuditSeamControl, auditHooks } from "./audit-seam.js";
 import { Faults, type StepName, upgradeFaultsFromEnv, wrapDirectory, wrapEmbedder, wrapHealth, wrapPdp, wrapProvider } from "./faults.js";
 import { harnessCimdDeps } from "./harness-cimd.js";
+import { uncheckedEntryRecords } from "./entry-unchecked.js";
 import { registerTestSeam } from "./index.js";
 
 /**
@@ -62,15 +63,18 @@ async function main(): Promise<void> {
   const step = (name: StepName): Promise<void> => faults.steps.hook(name);
   const control = new AuditSeamControl();
   setAlertWriteStep(() => step("alert_before_write"));
+  // Set once the seam's own connections exist, below; the fault reads it only while it is on.
+  const unchecked: { scan?: { pool: pg.Pool; store: AccountRecordStore } } = {};
   const upgradeFaults = upgradeFaultsFromEnv(env);
   const { cfg, app, sessions, signer, keys, embedder, audit, gate, pool: appPool } = await createServer(env, clock, {
     throttle,
     firstBindingHoldMs: firstBindingHoldSeconds * 1000,
     transitionStep: step,
     guardStep: step,
-    accountStep: (name) => (name === "after_commit_before_floor" ? step(name) : undefined),
+    accountStep: (name) => (name === "after_row_read" ? undefined : step(name)),
     adminStep: step,
     setupStep: (name) => step(name === "after_code_verified" ? "setup_after_code_verified" : "setup_in_locked_change"),
+    wrapAccounts: (accounts) => uncheckedEntryRecords(accounts, () => faults.get("sign_in_entry_handle_unchecked") !== undefined, () => unchecked.scan),
     auditHooks: auditHooks(faults, control),
     ...(cimd ? { cimd } : {}),
     wrapPdp: wrapPdp(faults),
@@ -79,6 +83,7 @@ async function main(): Promise<void> {
     wrapProvider: wrapProvider(faults),
     ...(upgradeFaults.afterAccount ? { upgradeFault: upgradeFaults.afterAccount } : {}),
     ...(upgradeFaults.afterCutover ? { upgradeAfterCutover: upgradeFaults.afterCutover } : {}),
+    ...(upgradeFaults.credentialBackfill ? { credentialBackfillFault: upgradeFaults.credentialBackfill } : {}),
     wrapHealth: wrapHealth(faults),
     log: operationalLog,
     notice: "Test build: this server has test-only routes and is not for production use.",
@@ -88,6 +93,7 @@ async function main(): Promise<void> {
   // app role cannot select from. In the release build no owner connection exists after startup.
   const pool = createPool(cfg);
   const ring = await createKeyringOwner(cfg);
+  unchecked.scan = { pool, store: new AccountRecordStore({ pool, keys, ring, clock, report: makeIntegrityReporter({ pool, ring, clock }) }) };
   const keyringPool = new pg.Pool({ connectionString: cfg.keyringDatabaseUrl, max: 2, connectionTimeoutMillis: 2000, statement_timeout: 10_000 });
   keyringPool.on("error", () => undefined);
   app.addHook("onClose", async () => {

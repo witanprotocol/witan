@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { execFileSync } from "node:child_process";
 import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
+import Fastify from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ensureUserId, registrationOptions, relyingParty, sweepChallenges, verifyRegistration } from "../../src/accounts/webauthn.js";
-import { SESSION_COOKIE } from "../../src/auth/sessions.js";
+import { SESSION_COOKIE, SESSION_LIFETIME_MS } from "../../src/auth/sessions.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { BASE_THROTTLE, NO_WAIT, PASSWORD, startFactorWorld, type Browser, type FactorWorld } from "../helpers/factors.js";
 
@@ -79,7 +84,7 @@ describe("passkeys", () => {
     expect((await b.req("GET", "/")).body).toContain("You are signed in");
   });
 
-  it("the sign-in page of the code step and the step-up page load the one script; the sign-in form and the other pages do not", async () => {
+  it("the sign-in pages (the form, slice 2d, and the code step) and the step-up page load the one script; the other pages do not", async () => {
     const { b } = await atCodePage("script");
     const code = await b.signin(uniq("x"), "y").catch(() => null);
     void code;
@@ -93,7 +98,10 @@ describe("passkeys", () => {
     expect(step.body).toContain('<script src="/assets/webauthn.js" defer></script>');
     // Final review U1: a script in <head> runs before the body exists and finds no button. Every script tag of every page is deferred.
     for (const res of [page, step]) for (const tag of res.body.match(/<script[^>]*>/g) ?? []) expect(tag).toMatch(/\sdefer[\s>]/);
-    for (const path of ["/signin", "/", "/notices"]) expect((await s.req("GET", path)).body, path).not.toContain("<script");
+    for (const path of ["/", "/notices"]) expect((await s.req("GET", path)).body, path).not.toContain("<script");
+    // Slice 2d: the sign-in form offers passkey sign-in, so it loads the same one script.
+    const form = await w.browser().req("GET", "/signin");
+    expect((form.body.match(/<script[^>]*>/g) ?? [])).toEqual(['<script src="/assets/webauthn.js" defer>']);
     const js = await w.browser().req("GET", "/assets/webauthn.js");
     expect(js.statusCode).toBe(200);
     expect(js.headers["content-type"]).toBe("text/javascript; charset=utf-8");
@@ -103,6 +111,154 @@ describe("passkeys", () => {
     const src = readFileSync(new URL("../../src/web/assets/webauthn.js", import.meta.url), "utf8");
     for (const bad of [/innerHTML/, /outerHTML/, /insertAdjacentHTML/, /\beval\s*\(/, /\bnew\s+Function\b/, /\bFunction\s*\(/, /document\.write/, /\bimport\b/, /setTimeout\s*\(\s*["'`]/]) expect(src).not.toMatch(bad);
     expect(src).toContain("textContent");
+  });
+
+  /**
+   * Runs the page script as served in a stub page: one button of `purpose`, the code field when `code`, the options and verify answers given (a number is
+   * a status with an empty body, "network" a failed fetch) and a passkey prompt that is cancelled or answered. Returns what the person reads.
+   */
+  async function scriptSays(js: string, purpose: "passkey" | "signin" | "stepup", code: boolean, steps: { options: number | "network" | { status: number; next: string }; prompt?: "cancel" | "ok"; verify?: number | "network" | { status: number; next: string } }) {
+    const el = () => ({ textContent: "", hidden: true, attrs: new Map<string, string>() });
+    const nodes: Record<string, ReturnType<typeof el>> = { "passkey-status": el(), "passkey-wait": el(), "passkey-help": el(), "passkey-or": el() };
+    let click: (() => Promise<void>) | undefined;
+    const waited: string[] = [];
+    const button = {
+      hidden: true,
+      getAttribute: (n: string) => (n === "data-passkey" ? purpose : null),
+      setAttribute: () => undefined,
+      removeAttribute: () => undefined,
+      addEventListener: (_: string, fn: () => Promise<void>) => void (click = fn),
+    };
+    const inputs: Record<string, { value: string } | null> = { csrf: { value: "t" }, return_to: { value: "/back" }, code: code ? { value: "" } : null };
+    const posted: Array<[string, unknown]> = [];
+    let assigned: string | undefined;
+    const answer = (a: number | "network" | { status: number; next: string }, body: unknown) =>
+      a === "network" ? Promise.reject(new Error("offline")) : typeof a === "number" ? Promise.resolve({ ok: a === 200, status: a, json: async () => body }) : Promise.resolve({ ok: false, status: a.status, json: async () => ({ error: "failed", next: a.next }) });
+    const credential = { id: "AQ", rawId: new Uint8Array([1]).buffer, type: "public-key", getClientExtensionResults: () => ({}), response: { clientDataJSON: new Uint8Array([1]).buffer, authenticatorData: new Uint8Array([1]).buffer, signature: new Uint8Array([1]).buffer, userHandle: null } };
+    runInNewContext(js, {
+      document: {
+        querySelector: (q: string) => (q === "[data-passkey]" ? button : (inputs[/name="(\w+)"/.exec(q)?.[1] ?? ""] ?? null)),
+        getElementById: (id: string) => {
+          const n = nodes[id];
+          if (n && id === "passkey-wait") return new Proxy(n, { set: (t, k, v) => (k === "textContent" && v && waited.push(String(v)), Reflect.set(t, k, v)) });
+          return n ?? null;
+        },
+      },
+      window: { PublicKeyCredential: {}, location: { assign: (u: string) => void (assigned = u) } },
+      navigator: { credentials: { get: () => (steps.prompt === "ok" ? Promise.resolve(credential) : Promise.reject(new Error("NotAllowedError"))) } },
+      fetch: (path: string, init: { body: string }) => (posted.push([path, JSON.parse(init.body)]), path === "/webauthn/options" ? answer(steps.options, { challenge: "AQ", rpId: "localhost", timeout: 1, userVerification: "required" }) : answer(steps.verify ?? 200, steps.verify === undefined || steps.verify === 200 ? { ok: true, next: "/after" } : { error: "failed" })),
+      atob: (b: string) => Buffer.from(b, "base64").toString("binary"),
+      btoa: (b: string) => Buffer.from(b, "binary").toString("base64"),
+    });
+    await click?.();
+    return { line: nodes["passkey-status"]?.textContent ?? "", waited, assigned, posted, shown: [button.hidden, nodes["passkey-help"]?.hidden, nodes["passkey-or"]?.hidden] };
+  }
+
+  /**
+   * The page script as the release build serves it (Remy N-R3, Rex 5): the package's own `build` script, run verbatim on a scratch copy of the package (so the
+   * worktree's `dist` is not touched), then the compiled `registerAssets` answering `GET /assets/webauthn.js`.
+   */
+  async function builtScript(): Promise<string> {
+    const pkgDir = fileURLToPath(new URL("../..", import.meta.url));
+    const scratch = join(pkgDir, "node_modules", ".cache", `asset-build-${String(process.pid)}`);
+    const copy = join(scratch, "packages", "server");
+    rmSync(scratch, { recursive: true, force: true });
+    try {
+      mkdirSync(copy, { recursive: true });
+      copyFileSync(join(pkgDir, "..", "..", "tsconfig.base.json"), join(scratch, "tsconfig.base.json"));
+      for (const f of ["package.json", "tsconfig.build.json", "tsconfig.seam.json"]) copyFileSync(join(pkgDir, f), join(copy, f));
+      cpSync(join(pkgDir, "src"), join(copy, "src"), { recursive: true });
+      symlinkSync(join(pkgDir, "node_modules"), join(copy, "node_modules"), "dir");
+      const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as { scripts: { build: string } };
+      const bin = join(pkgDir, "..", "..", "node_modules", ".bin");
+      const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}` };
+      delete env["WITAN_TEST_SEAM"];
+      execFileSync("sh", ["-c", pkg.scripts.build], { cwd: copy, env, stdio: "pipe" });
+      const built = (await import(pathToFileURL(join(copy, "dist", "web", "assets.js")).href)) as { registerAssets: (app: ReturnType<typeof Fastify>) => void };
+      const app = Fastify();
+      built.registerAssets(app);
+      const res = await app.inject({ method: "GET", url: "/assets/webauthn.js" });
+      await app.close();
+      expect(res.statusCode).toBe(200);
+      return res.body;
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+
+  it("the page script as the release build serves it says the line of its page for every state: the sign-in page, the code page and step-up with and without the code field (slice 2d, Uma B2, U1, U2, U5)", { timeout: 180_000 }, async () => {
+    const js = await builtScript();
+    // Uma's table (ux.md U2) and the I-R2 lines (U1), verbatim. `refused` is a verify answered 401 with no `next`.
+    const TABLE: Record<string, Record<"cancelled" | "start" | "refused" | "unavailable" | "wait", string | null>> = {
+      passkey: {
+        cancelled: "No passkey was used. Try again, or sign in with your username and password.",
+        start: "Passkey sign-in could not start. Try again, or sign in with your username and password.",
+        refused: null,
+        unavailable: "Sign-in is unavailable. Try again in a few minutes.",
+        wait: "Too many sign-in attempts. Try again in a few seconds.",
+      },
+      signin: {
+        cancelled: "No passkey was used. Try again, or enter a code from your authenticator app or a recovery code.",
+        start: "Your passkey could not be checked. Try again, or enter a code from your authenticator app or a recovery code.",
+        refused: null,
+        unavailable: "Sign-in is unavailable. Try again in a few minutes.",
+        wait: "Too many sign-in attempts. Try again in a few seconds.",
+      },
+      "stepup+code": {
+        cancelled: "No passkey was used. Try again, or enter the code from your authenticator app.",
+        start: "Your passkey could not be checked. Try again, or enter the code from your authenticator app.",
+        refused: "That passkey could not confirm it is you. Try again, choose another passkey that you added to your Witan account, or enter the code from your authenticator app.",
+        unavailable: "Witan cannot check your passkey right now. Try again in a few minutes.",
+        wait: "Too many attempts. Try again in a few seconds.",
+      },
+      stepup: {
+        cancelled: "No passkey was used. Try again.",
+        start: "Your passkey could not be checked. Try again.",
+        refused: "That passkey could not confirm it is you. Try again, or choose another passkey that you added to your Witan account.",
+        unavailable: "Witan cannot check your passkey right now. Try again in a few minutes.",
+        wait: "Too many attempts. Try again in a few seconds.",
+      },
+    };
+    for (const [page, lines] of Object.entries(TABLE)) {
+      const purpose = page.startsWith("stepup") ? "stepup" : (page as "passkey" | "signin");
+      const code = page !== "passkey" && page !== "stepup";
+      const run = (steps: Parameters<typeof scriptSays>[3]) => scriptSays(js, purpose, code, steps);
+      const states: Array<[keyof typeof lines, Parameters<typeof scriptSays>[3]]> = [
+        ["cancelled", { options: 200, prompt: "cancel" }],
+        ["start", { options: 403 }],
+        ["start", { options: 400 }],
+        ["start", { options: "network" }],
+        ["start", { options: 200, prompt: "ok", verify: "network" }],
+        ["start", { options: 200, prompt: "ok", verify: 400 }],
+        ["refused", { options: 200, prompt: "ok", verify: 401 }],
+        ["unavailable", { options: 503 }],
+        ["unavailable", { options: 200, prompt: "ok", verify: 503 }],
+        ["wait", { options: 429 }],
+        ["wait", { options: 200, prompt: "ok", verify: 429 }],
+      ];
+      for (const [state, steps] of states) {
+        const expected = lines[state];
+        if (expected === null) continue;
+        const said = await run(steps);
+        expect(said.line, `${page} ${state} ${JSON.stringify(steps)}`).toBe(expected);
+        expect(js).toContain(expected);
+        // Only the sign-in page, which has the password form, sends the person to their username and password (U2).
+        if (purpose !== "passkey") expect(said.line.toLowerCase(), `${page} ${state}`).not.toContain("username and password");
+      }
+      // A refusal that names a next page goes there, whatever the page: at verify, and at options (a step-up whose session ended, Uma U4).
+      expect((await run({ options: 200, prompt: "ok", verify: { status: 401, next: "/signin/refused" } })).assigned).toBe("/signin/refused");
+      const sent = await run({ options: { status: 401, next: "/signin?return_to=%2Fback" } });
+      expect([sent.assigned, sent.line]).toEqual(["/signin?return_to=%2Fback", ""]);
+      // The step-up's options carry its return address, as its verify does.
+      expect(sent.posted[0]).toEqual(["/webauthn/options", purpose === "signin" ? { purpose } : { purpose, return_to: "/back" }]);
+      // The waiting line goes to its own polite region, never the alert (U5); the button, its help line and the "or" line show only with the script (U3).
+      const ok = await run({ options: 200, prompt: "ok", verify: 200 });
+      expect(ok.waited).toEqual(["Waiting for your passkey…"]);
+      expect([ok.line, ok.assigned]).toEqual(["", "/after"]);
+      expect(ok.shown).toEqual([false, false, false]);
+    }
+    expect(js).toContain('setAttribute("aria-disabled", "true")');
+    expect(js).not.toMatch(/innerHTML|\.disabled\s*=/);
   });
 
   // Every refusal gives the one answer and binds nothing.
@@ -312,6 +468,57 @@ describe("passkeys", () => {
     expect(await sessionCount(t.h)).toBe(0);
   });
 
+  // Uma U4 with Kai's three conditions (review-kai.md, Part A round 1): a step-up page left open past the session's end is sent to sign-in, which comes back
+  // to the page the step-up was for. One answer for every cause, the return address validated as the step-up validates it, and validated again by /signin.
+  it("a step-up with no full session answers next: /signin with the validated return address, byte for byte the same for every cause", async () => {
+    const h = await w.mkUser(uniq("nosession"));
+    const auth = new SoftAuthenticator();
+    await w.bindPasskey(h, auth);
+    const expired = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "passkey" });
+    w.clock.advance(SESSION_LIFETIME_MS / 1000 + 1);
+    const revoked = await w.sessions.createPageSession(h, { secondFactorAt: w.clock.now(), factorKind: "passkey" });
+    await w.k.db.pool.query("update page_sessions set revoked_at = now() where id = $1", [revoked.id]);
+    const binding = await w.sessions.createPageSession(h, { expiresAt: new Date(w.clock.now().getTime() + 600_000) });
+    const recovery = await w.sessions.createPageSession(h, { kind: "recovery", expiresAt: new Date(w.clock.now().getTime() + 600_000) });
+    const causes: Array<[string, string | null]> = [
+      ["no cookie", null],
+      ["an unknown cookie", "x".repeat(43)],
+      ["an expired session", expired.cookie],
+      ["a revoked session", revoked.cookie],
+      ["a binding session", binding.cookie],
+      ["a recovery session", recovery.cookie],
+    ];
+    const strip = (r: Awaited<ReturnType<Browser["json"]>>) => {
+      const { date: _date, ...headers } = r.headers;
+      return { status: r.statusCode, headers, body: r.body };
+    };
+    const answers = (returnTo: string) =>
+      Promise.all(
+        causes.map(async ([, cookie]) => {
+          const b = w.browser();
+          await b.req("GET", "/signin");
+          if (cookie) b.jar.set(SESSION_COOKIE, cookie);
+          const o = await b.json("/webauthn/options", { purpose: "stepup", return_to: returnTo });
+          const v = await b.json("/webauthn/verify", { purpose: "stepup", response: auth.assert("AAAA"), return_to: returnTo });
+          return [strip(o), strip(v)];
+        }),
+      );
+    const all = await answers("/account/password");
+    for (const [i, [name]] of causes.entries()) expect(all[i], name).toEqual(all[0]);
+    const [opt, ver] = all[0] ?? [];
+    expect([opt?.status, opt?.body]).toEqual([401, JSON.stringify({ error: "failed", next: "/signin?return_to=%2Faccount%2Fpassword" })]);
+    expect(ver).toEqual(opt);
+    // An address from elsewhere is not passed on, and /signin validates what it is given again (Kai conditions 2 and 3).
+    const away = (await answers("https://evil.example/x"))[0]?.[0];
+    expect(JSON.parse(away?.body ?? "{}")).toEqual({ error: "failed", next: "/signin" });
+    expect((await w.browser().req("GET", "/signin?return_to=%2Faccount%2Fpassword")).body).toContain('name="return_to" value="/account/password"');
+    expect((await w.browser().req("GET", "/signin?return_to=https%3A%2F%2Fevil.example%2Fx")).body).toContain('name="return_to" value="/"');
+    // With a live session, a refused step-up is still the plain refusal, with no next page (Uma U1).
+    const { b } = await signedIn("nosession-live");
+    const refused = await b.json("/webauthn/verify", { purpose: "stepup", response: auth.assert((await options(b, "stepup")).challenge), return_to: "/account/password" });
+    expect([refused.statusCode, refused.json()]).toEqual([401, { error: "failed" }]);
+  });
+
   it("without the anti-CSRF header, or with another token, both routes are refused", async () => {
     const t = await atCodePage("csrf");
     for (const csrf of ["", "not-the-token"]) {
@@ -367,6 +574,25 @@ describe("passkeys", () => {
       // The stored counter did not move.
       const st = await w.k.db.pool.query("select sign_count from passkey_state where person_handle = $1", [h]);
       expect(Number(st.rows[0]?.sign_count)).toBe(5);
+    });
+
+    it("a replayed assertion, whose challenge is used, is refused at step-up and at the code page and raises no counter alert (Cass I-A1)", async () => {
+      const counterAlerts = async () => Number((await w.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'passkey_counter'")).rows[0]?.n);
+      const s = await signedIn("replayStep");
+      const stepAssertion = s.auth.assert((await options(s.b, "stepup")).challenge, { counter: 5 });
+      expect((await verify(s.b, "stepup", stepAssertion)).statusCode).toBe(200);
+      const c = await atCodePage("replaySignin");
+      const signinAssertion = c.auth.assert((await options(c.b, "signin")).challenge, { counter: 5 });
+      expect((await verify(c.b, "signin", signinAssertion)).statusCode).toBe(200);
+      const base = await counterAlerts();
+      w.clock.advance(11 * 60);
+      await options(s.b, "stepup");
+      expect((await verify(s.b, "stepup", stepAssertion)).statusCode).toBe(401);
+      const again = w.browser();
+      expect((await again.signin(c.name, PASSWORD)).statusCode).toBe(200);
+      await options(again, "signin");
+      expect((await verify(again, "signin", signinAssertion)).statusCode).toBe(401);
+      expect(await counterAlerts()).toBe(base);
     });
   });
 

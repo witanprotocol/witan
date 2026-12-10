@@ -34,6 +34,7 @@ import type { KeyringStore, PersonKeyRecord } from "../keyring/store.js";
 import { withAuditRetries, type AuditEntry } from "../audit/index.js";
 import type { Audit, AppendedHead } from "../audit/index.js";
 import { encodeRecord, newRecord, parseRecord, parseRecordV1, type NewRecordInit, type PersonRecord, type PersonRecordV1 } from "./record.js";
+import { credentialMac, CredentialIdInvalid } from "./credential-mac.js";
 
 export type OpenOutcome = { kind: "ok"; record: PersonRecord } | { kind: "unavailable" } | { kind: "unreadable" };
 /** What the one-time upgrade sees of a row: no row at all, a record of format 1 or 2, one that does not open, or an outage. Used only by `src/upgrade/`. */
@@ -66,6 +67,11 @@ export interface ChangeAudit<T> {
   deferOnRefusal?(value: T): ((tx: PoolClient) => Promise<void>) | null;
 }
 
+export interface ChangeOptions {
+  /** The credential IDs this change may add (a binding): their credential locks are taken before the first row lock and held through the commit (Rex 2). */
+  binds?: readonly string[];
+}
+
 export interface AccountRecordDeps {
   /** The app role's item-store pool. */
   pool: Pool;
@@ -80,8 +86,40 @@ export interface AccountRecordDeps {
   step?: (name: StoreStep) => Promise<void> | void;
 }
 
-/** `after_row_read`: the row was read `for share` and the keyring is not yet read. `after_commit_before_floor`: a change committed and its floor raise has not run. */
-export type StoreStep = "after_row_read" | "after_commit_before_floor";
+/**
+ * `after_row_read`: the row was read `for share` and the keyring is not yet read. `after_commit_before_floor`: a change committed and its floor raise has not run.
+ * `after_cred_entry_insert`: a binding inserted its credential entry and its locked change has not started. `after_commit_before_entry_removal`: a change
+ * that removed a credential committed and the credential's entry is not yet removed.
+ */
+export type StoreStep = "after_row_read" | "after_commit_before_floor" | "after_cred_entry_insert" | "after_commit_before_entry_removal";
+
+/**
+ * The class of the credential locks: transaction advisory locks of the item store, one per credential entry, keyed by the first 32 bits of the entry's MAC
+ * (a collision only serialises two credentials). The binding's change holds the lock of the ID it binds from before its first row lock through its commit,
+ * and the cleanup of a removed ID holds it from its re-read of the record through its delete (REQ-CRYPT-111 item 2; Rex 2). Under it, the binding renews
+ * the entry's revision and the cleanup deletes only at the revision it read, so a delete that lands after its lock was lost removes nothing (Rex 2, round
+ * 3). First of all item-store locks
+ * (`src/db/lock-order.ts`). The two-key form is used by nothing else, and its key space does not overlap the one-key locks.
+ */
+export const CREDENTIAL_LOCK_CLASS = 7_340_301;
+
+/**
+ * A change added a credential whose `builtin-cred` entry the keyring does not hold for this handle (REQ-CRYPT-111 item 2, Order across the two stores).
+ * Always an error, never an outcome: nothing committed, and no caller may read it as "no factor".
+ */
+export class CredentialEntryMissing extends Error {
+  constructor() {
+    super("credential entry missing");
+    this.name = "CredentialEntryMissing";
+  }
+}
+
+/** What a binding found when it inserted its credential's entry before its locked change. */
+export type CredentialClaim = "inserted" | "held" | "taken" | "unavailable";
+
+/** How many times a claim inserts its entry again after finding one that was gone before it could read it. */
+const CLAIM_INSERT_ATTEMPTS = 3;
+const credentialIds = (record: PersonRecord): string[] => record.passkeys.map((p) => p.credentialId);
 
 export const recordKeyId = (v: number): string => `person-record_${v}`;
 export const recordAad = (orgId: string, handle: PersonHandle, personKeyVersion: number): Buffer =>
@@ -204,10 +242,16 @@ export class AccountRecordStore {
     for (const [handle, generation] of m) await this.raiseFloorAfterCommit(handle as PersonHandle, generation);
   }
 
-  /** A row, the key and the floor, read in one window (the row held `for share`, or `for update` by the caller). `null` for no row. */
+  /**
+   * A row, the key and the floor, read in one window (the row held `for share`, or `for update` by the caller). `null` for no row, after the same keyring
+   * read `equalWork` does, so a handle whose row was deleted issues the statements of an unknown one (REQ-SEC-062 item 5, Cass N-A1).
+   */
   private async readWindow(tx: PoolClient, handle: PersonHandle, lock: "share" | "update"): Promise<{ row: RecordRow; kf: KeyAndFloor } | null> {
     const row = await this.lockedRow(tx, handle, lock);
-    if (!row) return null;
+    if (!row) {
+      await this.keyAndFloor(handle, 1);
+      return null;
+    }
     if (lock === "share") await this.d.step?.("after_row_read");
     return { row, kf: await this.keyAndFloor(handle, row.person_key_version) };
   }
@@ -257,6 +301,15 @@ export class AccountRecordStore {
     }
   }
 
+  /**
+   * Slice 2d: the handle the `builtin-cred` entry of a credential maps to, or null (REQ-CRYPT-111 item 2). A keyring read only, made before any item-store
+   * lock. Throws `CredentialIdInvalid` for an ID that is not one canonical base64url text, and the key service's or the keyring's error on an outage.
+   */
+  async credentialHolder(credentialId: string): Promise<PersonHandle | null> {
+    if (!this.d.keys.serving()) throw new KeyServiceUnavailable();
+    return (await this.d.ring.findLookupEntry(credentialMac(this.d.keys, credentialId))) as PersonHandle | null;
+  }
+
   /** Raises the content-free alert for a record whose name is not the one its lookup entry was found by (sign-in, REQ-CRYPT-111 item 5). Never throws. */
   async reportNameMismatch(handle: PersonHandle): Promise<void> {
     await this.alert(handle, "name_mismatch");
@@ -269,18 +322,20 @@ export class AccountRecordStore {
    * key service still serves when it unwraps the person key, after its transaction has ended; this has no key to unwrap, so it checks once its own
    * transaction has ended, and the two answer the same when the service stops serving during the read.
    */
-  async equalWork(): Promise<"ok" | "unavailable"> {
-    const handle = randomBytes(16).toString("hex") as PersonHandle;
-    const tx = await this.d.pool.connect();
+  async equalWork(on?: { tx: PoolClient; handle: PersonHandle }): Promise<"ok" | "unavailable"> {
+    // Slice 2d (Kai I4 item 5, Cass I1): with `on`, the reads run on the caller's transaction for the caller's random handle, in the order an open on that
+    // transaction runs them (record row for share, then the key and floor), so a passkey sign-in of an unknown credential issues the statements of a known one.
+    const handle = on?.handle ?? (randomBytes(16).toString("hex") as PersonHandle);
+    const tx = on?.tx ?? (await this.d.pool.connect());
     try {
-      await tx.query("begin");
+      if (!on) await tx.query("begin");
       await this.lockedRow(tx, handle, "share");
       await this.keyAndFloor(handle, 1);
     } catch (e) {
       if (e instanceof Away) return "unavailable";
       throw e;
     } finally {
-      await rollbackAndRelease(tx);
+      if (!on) await rollbackAndRelease(tx);
     }
     return this.d.keys.serving() ? "ok" : "unavailable";
   }
@@ -444,14 +499,123 @@ export class AccountRecordStore {
   }
 
   /**
+   * The seal step's check (REQ-CRYPT-111 item 2): each added credential's entry maps to this handle. A keyring read under the row lock, which the lock order
+   * allows. Throws `CredentialEntryMissing` (the change rolls back) or, for an outage, `Away`.
+   */
+  private async requireCredentialEntries(handle: PersonHandle, added: readonly string[]): Promise<void> {
+    for (const id of added) {
+      let found: string | null;
+      try {
+        found = await this.d.ring.findLookupEntry(credentialMac(this.d.keys, id));
+      } catch (e) {
+        if (e instanceof CredentialIdInvalid) throw new CredentialEntryMissing();
+        throw this.outage(e);
+      }
+      if (found !== handle) throw new CredentialEntryMissing();
+    }
+  }
+
+  /**
+   * A binding's first step (REQ-CRYPT-111 item 2, Order across the two stores): inserts the credential's entry before the locked change that seals it.
+   * `inserted` and `held` (the entry already maps to this handle: a retried registration) go on; `taken` (it maps to another handle, or the ID is not one
+   * canonical ID) refuses before anything is written to the item store. An entry that is gone again between the insert that found it and the read (a
+   * concurrent binding of the same ID that did not commit removed its own) is not another handle's: the insert is tried again, a bounded number of times,
+   * and an entry that keeps vanishing refuses as `taken` (fails closed).
+   */
+  async claimCredentialEntry(handle: PersonHandle, credentialId: string): Promise<CredentialClaim> {
+    let mac: Buffer;
+    try {
+      if (!this.d.keys.serving()) return "unavailable";
+      mac = credentialMac(this.d.keys, credentialId);
+      for (let attempt = 1; ; attempt++) {
+        if ((await this.d.ring.insertLookupEntry(mac, handle)) === "inserted") break;
+        const found = await this.d.ring.findLookupEntry(mac);
+        if (found !== null || attempt >= CLAIM_INSERT_ATTEMPTS) return found === handle ? "held" : "taken";
+      }
+    } catch (e) {
+      if (e instanceof CredentialIdInvalid) return "taken";
+      if (this.outage(e) instanceof Away) return "unavailable";
+      throw e;
+    }
+    try {
+      await this.d.step?.("after_cred_entry_insert");
+    } catch (e) {
+      await this.removeCredentialEntries(handle, [credentialId], false);
+      throw e;
+    }
+    return "inserted";
+  }
+
+  /**
+   * Takes the credential locks of `ids` on `tx`, in ascending key order so two paths that take several never wait for each other. Throws
+   * `CredentialIdInvalid` for an ID that is not one canonical ID, and the key service's error on an outage.
+   */
+  private async lockCredentials(tx: PoolClient, ids: readonly string[]): Promise<void> {
+    const keys = [...new Set(ids.map((id) => credentialMac(this.d.keys, id).readInt32BE(0)))].sort((a, b) => a - b);
+    for (const key of keys) await tx.query(`select pg_advisory_xact_lock(${CREDENTIAL_LOCK_CLASS}, $1)`, [key]);
+  }
+
+  /**
+   * Removes the entries of credentials the record no longer holds, after the transaction that removed them has committed (REQ-CRYPT-111 item 2), or after
+   * a binding whose entry this call inserted did not commit (Cass N7). The record is opened again first and an ID it holds again keeps its entry (Kai N3); a
+   * record that does not open keeps every entry (a stale entry answers as an unknown credential, #280 item 1). The re-read and the delete run under the
+   * credential locks (Rex 2): a binding of one of these IDs either committed before the re-read, which then sees it, or waits for the delete and its seal
+   * step finds no entry (`CredentialEntryMissing`, so it claims the entry again). The delete removes an entry only at the revision read under the locks
+   * before the re-read: if this connection dies while the delete is in flight, the lock goes with it, and a binding that then takes the lock renews the
+   * revision before it seals, so the late delete removes nothing (Rex 2, round 3). Best effort: a failure is logged with a fixed phrase and a failure class,
+   * and never thrown. The only remover of credential entries outside `src/directory/` (a scan test pins it).
+   */
+  async removeCredentialEntries(handle: PersonHandle, ids: readonly string[], hook = true): Promise<void> {
+    if (ids.length === 0) return;
+    let tx: PoolClient | undefined;
+    let done = false;
+    try {
+      if (hook) await this.d.step?.("after_commit_before_entry_removal");
+      tx = await this.d.pool.connect();
+      await tx.query("begin");
+      await this.lockCredentials(tx, ids);
+      const revisions = new Map<string, string | null>();
+      for (const id of ids) revisions.set(id, await this.d.ring.lookupEntryRevision(credentialMac(this.d.keys, id), handle));
+      // The re-read holds the record row for share; rolling back to the savepoint releases that row lock before the keyring writes below (lock order rule
+      // 7), and keeps the credential locks.
+      await tx.query("savepoint entry_recheck");
+      const now = await this.openRecord(handle, { tx });
+      await tx.query("rollback to savepoint entry_recheck");
+      if (now.kind !== "ok") {
+        this.d.log?.(`credential entry not removed: record ${now.kind}`);
+        return;
+      }
+      const held = new Set(credentialIds(now.record));
+      for (const id of ids) {
+        const revision = revisions.get(id);
+        if (!held.has(id) && revision) await this.d.ring.removeLookupEntry(credentialMac(this.d.keys, id), handle, revision);
+      }
+      await tx.query("commit");
+      done = true;
+    } catch (e) {
+      this.d.log?.(`credential entry not removed: ${failureClass(e)}`);
+    } finally {
+      if (tx) {
+        await rollbackAndRelease(tx, done);
+        await this.settleFloors(tx);
+      }
+    }
+  }
+
+  /**
    * Reads, changes and seals the record again in one transaction with the person and record rows locked (REQ-CRYPT-111 item 1, 5). `mutate` receives the
    * plaintext to change in place and the transaction, so the caller's own writes (audit record, notice, session revocation) commit or roll back with the
    * change; a throw rolls everything back. A person with no record row is `unreadable`: the row holds the name and the password hash, and a deleted row
    * is never read as an account with nothing in it. The floor is raised after the commit.
    */
-  async changeRecord<T>(handle: PersonHandle, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T, audited?: ChangeAudit<T>): Promise<ChangeOutcome<T>> {
-    if (!audited) return this.changeOnce(handle, mutate);
-    return withAuditRetries(() => this.changeOnce(handle, mutate, audited));
+  async changeRecord<T>(
+    handle: PersonHandle,
+    mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T,
+    audited?: ChangeAudit<T>,
+    opts: ChangeOptions = {},
+  ): Promise<ChangeOutcome<T>> {
+    if (!audited) return this.changeOnce(handle, mutate, undefined, opts);
+    return withAuditRetries(() => this.changeOnce(handle, mutate, audited, opts));
   }
 
   /**
@@ -459,7 +623,9 @@ export class AccountRecordStore {
    * the record row `for update`, open, `mutate`, seal at generation n + 1. The caller commits or rolls back. Floors go to `collector`, never to the
    * keyring under the row locks: the opened generation n, when above its floor, to `catchUps` (raised on every exit, REQ-CRYPT-128 item 6); the sealed
    * n + 1 to `sealed` (raised only after a commit, item 5). A record that fails to open is alerted and answered `unreadable`; an outage `unavailable`;
-   * in both cases nothing was written, and the caller ends its transaction. A throw of `mutate` passes through.
+   * in both cases nothing was written, and the caller ends its transaction. A throw of `mutate` passes through. Slice 2d: a credential the change adds
+   * must already have its entry for this handle (`CredentialEntryMissing` otherwise, thrown); the entries of credentials it removes go after the commit,
+   * through `collector.afterCommit` (REQ-CRYPT-111 item 2). A change that binds a credential takes its credential lock before this, through `changeRecord`.
    */
   async changeWithin<T>(
     tx: PoolClient,
@@ -504,7 +670,13 @@ export class AccountRecordStore {
       // A pending secret that has expired is dropped by the next change (Cass PN4).
       if (record.pendingTotp && Date.parse(record.pendingTotp.expiresAt) <= this.d.clock.now().getTime()) record.pendingTotp = null;
       if (opts.savepoint) await tx.query(`savepoint ${opts.savepoint}`);
+      // Snapshot before `mutate`, which changes the record in place (Cass N1): entries follow the credentials by ID, not by reference.
+      const idsBefore = new Set(credentialIds(record));
       const value = await mutate(record, tx);
+      const idsAfter = new Set(credentialIds(record));
+      // REQ-CRYPT-111 item 2 (Order across the two stores): a credential this change adds commits only when its entry already maps to this handle.
+      await this.requireCredentialEntries(handle, [...idsAfter].filter((id) => !idsBefore.has(id)));
+      const removedIds = [...idsBefore].filter((id) => !idsAfter.has(id));
       const next = Number(row.generation) + 1;
       record.generation = next;
       // The encoded record holds every secret of the record in plaintext: it is cleared as soon as it is sealed (Cass N1). The strings of the opened
@@ -518,6 +690,8 @@ export class AccountRecordStore {
       }
       await tx.query("update account_records set person_key_version = $2, generation = $3, sealed = $4, updated_at = now() where person_handle = $1", [handle, sealVersion, next, sealed]);
       collector.sealed.set(handle, next);
+      // The entries of removed credentials go once the commit is known to have succeeded and the row locks are released (Cass N1, N2; rule 7).
+      if (removedIds.length > 0) collector.afterCommit.push(() => this.removeCredentialEntries(handle, removedIds));
       return { kind: "ok", record, value };
     } catch (e) {
       if (e instanceof Away) return { kind: "unavailable" };
@@ -540,7 +714,12 @@ export class AccountRecordStore {
     }
   }
 
-  private async changeOnce<T>(handle: PersonHandle, mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T, audited?: ChangeAudit<T>): Promise<ChangeOutcome<T>> {
+  private async changeOnce<T>(
+    handle: PersonHandle,
+    mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T,
+    audited: ChangeAudit<T> | undefined,
+    opts: ChangeOptions,
+  ): Promise<ChangeOutcome<T>> {
     if (!this.d.keys.serving()) return { kind: "unavailable" };
     // Read before the transaction takes any snapshot of its own; `AuditUnavailable` here means the change failed with no effect.
     const floorRead = audited ? await audited.audit.beginFloor() : undefined;
@@ -550,8 +729,21 @@ export class AccountRecordStore {
     // Whatever the exit (a commit, a rollback by `mutate`, a throw), the opened generation's floor catches up after the transaction ends and before the
     // caller answers (REQ-CRYPT-128 item 6; BP-43); the sealed generation is raised only after the commit.
     const collector = new FloorCollector();
+    // The steps only a commit known to have succeeded with the `ok` outcome may run (the entries of removed credentials): run once the connection is
+    // back in the pool (Cass N1, N2). A `deferred` exit committed something else, and a commit that threw may not have happened.
+    let afterRelease: Array<() => Promise<void>> = [];
     try {
       await tx.query("begin");
+      // Lock order: the credential locks of the IDs this change binds (Rex 2), then persons, then account_records. Under the locks and before any row
+      // lock (rule 7), each bound entry gets a new revision, so a cleanup's delete in flight from before the lock was ours removes nothing (Rex 2, round 3).
+      if (opts.binds && opts.binds.length > 0) {
+        try {
+          await this.lockCredentials(tx, opts.binds);
+          for (const id of opts.binds) await this.d.ring.renewLookupEntry(credentialMac(this.d.keys, id), handle);
+        } catch (e) {
+          throw this.outage(e);
+        }
+      }
       const changed = await this.changeWithin(tx, handle, mutate, collector, audited?.deferOnRefusal ? { savepoint: "change_record" } : {});
       if (changed.kind !== "ok") return changed;
       const { record, value } = changed;
@@ -576,6 +768,7 @@ export class AccountRecordStore {
       done = true;
       // The locks are released by the commit; the floor raise is its own short keyring statement after it, never inside the transaction.
       await this.raiseSealed(collector);
+      afterRelease = collector.afterCommit.splice(0);
       if (head && audited) await audited.audit.afterCommit(head);
       return { kind: "ok", record, value };
     } catch (e) {
@@ -584,6 +777,7 @@ export class AccountRecordStore {
     } finally {
       await rollbackAndRelease(tx, done);
       await this.raiseCatchUps(collector);
+      for (const step of afterRelease) await step();
     }
   }
 }

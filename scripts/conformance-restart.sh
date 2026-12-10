@@ -104,6 +104,18 @@ if [ "${WITAN_RESTART_TARGET:-}" = d8 ]; then
   esac
   exit 0
 fi
+# WITAN_RESTART_TARGET=d10: the passkey upgrade deployment (TC-CRYPT-040), D9's twin. Its own containers, network, port, key file and snapshots are put in
+# D9's names and the d9 commands below act on them; `start2b` starts D10's earlier image, the slice 2c release (IMG_2C).
+if [ "${WITAN_RESTART_TARGET:-}" = d10 ]; then
+  D9_NAME="${D10_NAME:?}"
+  D9_NET="${D10_NET:?}"
+  D9_PORT="${D10_PORT:?}"
+  D9_KEY_FILE="${D10_KEY_FILE:?}"
+  D9_SNAP_DIR="${D10_SNAP_DIR:?}"
+  WITAN_CONFORMANCE_D9_DB_CONTAINER="${WITAN_CONFORMANCE_D10_DB_CONTAINER:?}"
+  IMG_2B="${IMG_2C:?}"
+  WITAN_RESTART_TARGET=d9
+fi
 # WITAN_RESTART_TARGET=d9: the upgrade deployment (TC-CRYPT-035). Its store is set up and used with the image of the earlier release (IMG_2B, built from the merge
 # commit of slice 2b) and then started with this release's image (IMG). Same JSON output as d8. Commands:
 #   stop | kill | snapshot <name> | rollback <name> | reset <name>   as for d8, except that a snapshot is a FILE-LEVEL copy of the stopped cluster (planner statistics, dead tuples and free

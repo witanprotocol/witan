@@ -118,8 +118,8 @@ describe("the search projection writes no planner statistics of item content (BP
   /**
    * An owner role as a managed PostgreSQL gives one: BYPASSRLS (what refuseOrdinaryOwner accepts), not a superuser, owning the projection and its schema,
    * and owning every table and function of the public schema (not an extension's), as the role that ran the earlier migrations does: the migrations
-   * after 0061 alter or reference some of them (0062 references page_sessions, 0063 adds triggers to users, 0068 replaces scopes_app_insert_guard). `dbOwner` makes it the database's owner; `checkpoint` grants
-   * pg_checkpoint, with or without INHERIT.
+   * after 0061 alter or reference some of them (0062 alters webauthn_challenges, 0063 references page_sessions, 0064 adds triggers to users, 0069 replaces
+   * scopes_app_insert_guard). `dbOwner` makes it the database's owner; `checkpoint` grants pg_checkpoint, with or without INHERIT.
    */
   async function managedOwner(owner: pg.Client, cfg: Config, rights: { dbOwner: boolean; checkpoint: "none" | "inherit" | "no inherit" }): Promise<Config> {
     await owner.query("create role bp41_owner login bypassrls password 'bp41-owner-pw'");

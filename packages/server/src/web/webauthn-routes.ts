@@ -18,8 +18,11 @@ import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { Directory, PersonHandle } from "../directory/types.js";
 import { failureClass } from "../authz/context.js";
-import { csrfHeaderOk, establishSession } from "./signin.js";
-import { issueAfterPassword } from "../accounts/issue.js";
+import { COOKIE_OPTS, csrfHeaderOk, establishSession, safeReturnTo } from "./signin.js";
+import { issueAfterPasskey, issueAfterPassword } from "../accounts/issue.js";
+import { CredentialIdInvalid } from "../accounts/credential-mac.js";
+import { PASSKEY_SIGNIN_COOKIE, PASSKEY_SIGNIN_LIFETIME_MS, type PasskeySignin, type PasskeySignins } from "../accounts/passkey-signin.js";
+import type { KeyService } from "../crypto/key-service.js";
 import { afterStepup, draftKeyOf, openWindow, stepupReturnTo } from "./stepup.js";
 
 export interface WebauthnDeps {
@@ -37,6 +40,9 @@ export interface WebauthnDeps {
   isTrusted: (addr: string) => boolean;
   /** The operator log: a fixed phrase and a failure class. */
   log?: (message: string) => void;
+  /** Slice 2d: the owners of passkey sign-ins with no account name, and the key service whose state they need. Without them the `passkey` purpose is refused. */
+  passkeySignins?: PasskeySignins;
+  keys?: Pick<KeyService, "serving">;
 }
 
 /** Who the ceremony is for: the sign-in attempt after a correct password, or the signed-in page session. */
@@ -56,6 +62,18 @@ const refusal = async (deps: WebauthnDeps, reply: FastifyReply, purpose: unknown
   return reply.code(401).header("cache-control", "no-store").header("referrer-policy", "no-referrer").send({ error: "failed", next });
 };
 const json = (reply: FastifyReply, status: number, body: unknown): FastifyReply => reply.code(status).header("cache-control", "no-store").header("referrer-policy", "no-referrer").send(body);
+/**
+ * A step-up with no full page session (Uma U4): sent to sign-in, which comes back to the page the step-up was for. One answer whatever the cause (no
+ * cookie, an unknown one, an expired, revoked, binding or recovery session), so a stolen cookie does not tell whether it was revoked. The address is the
+ * one the step-up itself would return to, validated here as `/stepup` validates it and encoded; `/signin` validates it again (Kai's three conditions).
+ */
+const noStepupSession = (reply: FastifyReply, rawReturnTo: unknown, base: URL): FastifyReply => {
+  const back = safeReturnTo(rawReturnTo, base);
+  return json(reply, 401, { error: "failed", next: back === "/" ? "/signin" : `/signin?return_to=${encodeURIComponent(back)}` });
+};
+
+/** Slice 2d: the cookie of a passkey sign-in owner, as the attempt cookie (secure, http only, five minutes). */
+const PK_COOKIE_OPTS = { ...COOKIE_OPTS, maxAge: PASSKEY_SIGNIN_LIFETIME_MS / 1000 };
 
 export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void {
   const { cfg, directory, sessions, guard, accounts, attempts, clock } = deps;
@@ -123,12 +141,90 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     return json(reply, 200, { ok: true, next: session.kind === "recovery" ? "/recover" : "/account/factors", ...(out.value.recoveryCodes ? { recoveryCodes: out.value.recoveryCodes } : {}) });
   }
 
+  // ---- Passkey sign-in with no account name (slice 2d; REQ-SEC-074 items 2 and 8, REQ-SEC-075 item 3) ------------------------------------------------
+
+  /**
+   * Every refusal of a passkey sign-in, whatever its cause, is this one answer (Uma B1): the owner is used up and its cookie cleared, never the password
+   * attempt's (Kai N6), and the browser goes to the page of a failed passkey sign-in with the owner's return address.
+   */
+  const passkeyRefused = async (reply: FastifyReply, owner: PasskeySignin | null): Promise<FastifyReply> => {
+    if (owner && deps.passkeySignins) await deps.passkeySignins.consume(deps.pool, owner.id).catch(() => false);
+    reply.clearCookie(PASSKEY_SIGNIN_COOKIE, { path: "/", secure: true });
+    const back = owner && owner.returnTo !== "/" ? `&return_to=${encodeURIComponent(owner.returnTo)}` : "";
+    return json(reply, 401, { error: "failed", next: `/signin/refused?with=passkey${back}` });
+  };
+
+  async function passkeyOptions(req: FastifyRequest, reply: FastifyReply, body: Record<string, unknown>): Promise<FastifyReply> {
+    const signins = deps.passkeySignins;
+    if (!signins || !deps.keys) return failed(reply);
+    if (!deps.keys.serving()) return json(reply, 503, { error: "unavailable" });
+    const source = sourceOf(req);
+    // Over its limit, a source gets no owner row at all (Kai I5).
+    if (await guard.sourceBlocked(source)) return json(reply, 429, { error: "wait" });
+    const begun = await guard.beginPasskeySignin(signins, req.cookies[PASSKEY_SIGNIN_COOKIE] ?? null, source, safeReturnTo(body["return_to"], cfg.publicBaseUrl));
+    if (!begun.ok) return json(reply, 429, { error: "wait" });
+    reply.setCookie(PASSKEY_SIGNIN_COOKIE, begun.token, PK_COOKIE_OPTS);
+    // No account is known here and none is asked for: the options name no credential. The challenge was replaced with the owner (Rex 4, Sol 2). A live
+    // owner has no wait of its own: with A = 1 its first failure uses it up (#286).
+    return json(reply, 200, await authenticationOptions(rp, [], begun.challenge));
+  }
+
+  async function passkeyVerify(req: FastifyRequest, reply: FastifyReply, body: Record<string, unknown>): Promise<FastifyReply> {
+    const signins = deps.passkeySignins;
+    if (!signins || !deps.keys) return failed(reply);
+    const response = body["response"];
+    if (!assertionShapeOk(response)) return json(reply, 400, { error: "bad_request" });
+    if (!deps.keys.serving()) return json(reply, 503, { error: "unavailable" });
+    const owner = await signins.find(req.cookies[PASSKEY_SIGNIN_COOKIE] ?? "");
+    if (!owner) return passkeyRefused(reply, null);
+    const source = sourceOf(req);
+    const ownerRef: ChallengeOwner = { kind: "passkey", id: owner.id };
+    // One verify claims the owner before any entry is looked up or any record opened (Kai I1, REQ-CRYPT-111 item 5). A wait in force, a source at its
+    // limit or an owner another verify claimed is answered here, the same for every credential, and counted nowhere (REQ-SEC-075 item 3).
+    if (!(await guard.claimPasskeySignin(ownerRef, source))) return json(reply, 429, { error: "wait" });
+    // The handle comes from the credential's entry, never from the client. An ID that is not one canonical text, or that differs from the raw ID, has no
+    // entry and goes through the guard as an unknown credential (Kai N1).
+    let handle: PersonHandle | null = null;
+    try {
+      if (response.id === response.rawId) handle = await accounts.credentialHolder(response.rawId);
+    } catch (e) {
+      if (!(e instanceof CredentialIdInvalid)) {
+        deps.log?.(`passkey sign-in: lookup unavailable: ${failureClass(e)}`);
+        return json(reply, 503, { error: "unavailable" });
+      }
+    }
+    const challenge = challengeOf(response);
+    const now = clock.now();
+    const out = await guard.attemptPasskeySignin(handle, {
+      accounts,
+      owner: ownerRef,
+      challengeHash: challengeHash(challenge),
+      source,
+      credentialId: response.rawId,
+      userHandle: typeof response.response.userHandle === "string" ? response.response.userHandle : null,
+      verify: (entry, stored) => verifyAssertion(rp, response, challenge, entry, stored),
+      facts: (h, tx) => directory.facts(h, tx),
+      onSuccess: async (tx, v, h, entry) => {
+        const made = await issueAfterPasskey(accounts, directory, tx, h, entry.credentialId, () =>
+          sessions.createPageSession(h, { ...(v.heldUntil ? {} : { secondFactorAt: now }), factorKind: "passkey", passwordUnheld: !v.passwordHeld }, tx),
+        );
+        return made === "wrong" || made === "unavailable" ? null : made;
+      },
+    });
+    if (out.kind === "unavailable") return json(reply, 503, { error: "unavailable" });
+    if (out.kind === "refused") return json(reply, 429, { error: "wait" });
+    if (out.kind !== "ok") return passkeyRefused(reply, owner);
+    reply.clearCookie(PASSKEY_SIGNIN_COOKIE, { path: "/", secure: true });
+    return json(reply, 200, { ok: true, next: await establishSession(reply, out.value, owner.returnTo, deps.notices) });
+  }
+
   app.post("/webauthn/options", async (req, reply) => {
     if (!csrfHeaderOk(req)) return json(reply, 403, { error: "forbidden" });
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (body["purpose"] === "register") return registerOptions(req, reply);
+    if (body["purpose"] === "passkey") return passkeyOptions(req, reply, body);
     const who = await subjectOf(req, body["purpose"]);
-    if (!who) return failed(reply);
+    if (!who) return body["purpose"] === "stepup" ? noStepupSession(reply, body["return_to"], cfg.publicBaseUrl) : failed(reply);
     if (!(await guard.assertionAllowed(who.owner, sourceOf(req)))) return json(reply, 429, { error: "wait" });
     // The list is the account's own credentials, taken from its opened record. A record that cannot be read is an outage, never "no credentials".
     const rec = await accounts.openRecord(who.handle);
@@ -141,7 +237,9 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
     if (!csrfHeaderOk(req)) return json(reply, 403, { error: "forbidden" });
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (body["purpose"] === "register") return registerVerify(req, reply, body);
+    if (body["purpose"] === "passkey") return passkeyVerify(req, reply, body);
     const who = await subjectOf(req, body["purpose"]);
+    if (!who && body["purpose"] === "stepup") return noStepupSession(reply, body["return_to"], cfg.publicBaseUrl);
     if (!who) return refusal(deps, reply, body["purpose"], who);
     // A body that is not an assertion at all is a client error, answered before any lock and counted nowhere (it is not a failed assertion).
     const response = body["response"];
@@ -163,6 +261,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
       source: sourceOf(req),
       credentialId: response.id,
       verify: (entry, stored) => verifyAssertion(rp, response, challenge, entry, stored),
+      facts: (h, tx) => directory.facts(h, tx),
       onSuccess: async (tx, v) => {
         // A held passkey (bound after a recovery, REQ-SEC-077 item 4) verifies but leaves the freshness window closed; at step-up the page then says until when.
         if (who.purpose === "stepup") {
@@ -173,6 +272,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
         // The epoch the attempt's password was verified at must still be the record's (REQ-CRYPT-111 item 11); an attempt with none answers as a wrong password.
         const made = await issueAfterPassword(accounts, tx, who.handle, who.attemptEpoch ?? null, () =>
           sessions.createPageSession(who.handle, { ...(v.heldUntil ? {} : { secondFactorAt: now }), factorKind: "passkey", passwordUnheld: !v.passwordHeld }, tx),
+          directory,
         );
         return made === "wrong" || made === "unavailable" ? null : { session: made, next: who.attemptReturnTo ?? "/" };
       },

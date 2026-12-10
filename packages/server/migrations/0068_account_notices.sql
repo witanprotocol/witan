@@ -2,7 +2,7 @@
 -- Up Migration
 -- BP-39 (slice 3) Task 8: the notices of the admin account actions (Uma I4): made an administrator and no longer one, account turned back on and turned
 -- off, and signed out everywhere by an administrator. Enum values, class M like the others of the column. The app role gains the steward role writes of
--- the account and scope screens (REQ-PRIN-032); `scope_stewards` holds ids only. Its generation trigger (0063) raises the scope's `generation`, so the
+-- the account and scope screens (REQ-PRIN-032); `scope_stewards` holds ids only. Its generation trigger (0064) raises the scope's `generation`, so the
 -- writer may update that one column and no other of `scopes`.
 alter table notices drop constraint notices_kind_check;
 alter table notices add constraint notices_kind_check check (kind in (

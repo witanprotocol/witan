@@ -44,6 +44,10 @@ export class SoftAuthenticator {
   get id(): string {
     return b64(this.credentialId);
   }
+  /** The credential's COSE public key, as a record stores it (base64url): for a record sealed by hand rather than through a registration. */
+  get publicKey(): string {
+    return b64(this.cose());
+  }
   private cose(): Buffer {
     return cbor(new Map<number, Cbor>([[1, 2], [3, -7], [-1, 1], [-2, this.x], [-3, this.y]]));
   }

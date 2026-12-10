@@ -35,13 +35,24 @@ test("the peer counts every TCP connection to its port and resets on request", a
     assert.ok(up, "the peer did not start");
     assert.deepEqual(await (await fetch(`${url}/stats`)).json(), { connections: 0, requests: 0, tlsErrors: 0 });
     for (let i = 0; i < 2; i++) await new Promise((resolve) => connect(port, "127.0.0.1").on("close", resolve).on("error", resolve));
-    assert.deepEqual(await (await fetch(`${url}/stats`)).json(), { connections: 2, requests: 0, tlsErrors: 0 });
+    const read = async () => (await fetch(`${url}/stats`)).json();
+    assert.deepEqual(await settled(read, (s) => s.connections >= 2), { connections: 2, requests: 0, tlsErrors: 0 });
     assert.equal((await fetch(`${url}/reset`, { method: "POST" })).status, 200);
     assert.deepEqual(await (await fetch(`${url}/stats`)).json(), { connections: 0, requests: 0, tlsErrors: 0 });
   } finally {
     p.kill();
   }
 });
+
+// The peer counts on its own event loop, so a client that has seen its side of an event may read /stats first: poll until the predicate holds.
+const settled = async (read, ok) => {
+  let s = await read();
+  for (let i = 0; i < 50 && !ok(s); i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    s = await read();
+  }
+  return s;
+};
 
 const start = async (env) => {
   const [port, stats] = [await free(), await free()];
@@ -67,12 +78,12 @@ test("with a certificate the peer speaks TLS: a trusting client gets a valid doc
   const { p, port, stats } = await start({ PEER_CERT: join(dir, "leaf.pem"), PEER_KEY: join(dir, "leaf.key") });
   try {
     assert.notEqual(await tls(port, undefined), "ok", "an untrusting client fails the handshake");
-    const untrusted = await stats();
+    const untrusted = await settled(stats, (s) => s.tlsErrors >= 1 && s.connections >= 1);
     assert.equal(untrusted.requests, 0);
     assert.ok(untrusted.tlsErrors >= 1, "the failed handshake is counted");
     assert.ok(untrusted.connections >= 1);
     assert.equal(await tls(port, readFileSync(join(dir, "ca.pem"))), "ok");
-    assert.equal((await stats()).requests, 1, "a trusting client's request is counted");
+    assert.equal((await settled(stats, (s) => s.requests >= 1)).requests, 1, "a trusting client's request is counted");
   } finally {
     p.kill();
     rmSync(dir, { recursive: true, force: true });

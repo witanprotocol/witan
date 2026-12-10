@@ -78,7 +78,7 @@ async function redeemWithin(db: PoolClient, orgId: string, client: Client, now: 
   const hosts = hostsOf(client.redirectUris);
   const level = assuranceLevel(client);
   // The name a metadata document gives, as it gives it now (REQ-PRIN-013: shown only as the agent's own choice); a pre-registered client's is in
-  // `oauth_clients`. A changed name raises the entry's generation (migration 0075).
+  // `oauth_clients`. A changed name raises the entry's generation (migration 0076).
   const declared = client.source === "cimd" ? (client.declaredName ?? null) : null;
   await db.query(
     `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, client_name)
@@ -98,7 +98,7 @@ async function redeemWithin(db: PoolClient, orgId: string, client: Client, now: 
     [client.clientId],
   );
   // The grants and their snapshot are written only in an admin action or here: the reset marks its own transaction for the guard triggers (migration
-  // 0073, decision #290(1)) and clears the mark once its two writes are done. The lock order (src/db/lock-order.ts): the grants, then their snapshot.
+  // 0074, decision #290(1)) and clears the mark once its two writes are done. The lock order (src/db/lock-order.ts): the grants, then their snapshot.
   await db.query("select set_config('witan.agent_reset', '1', true)");
   await db.query("delete from agent_grants where client_id = $1", [client.clientId]);
   await db.query("delete from agent_grants_before_reset where client_id = $1", [client.clientId]);

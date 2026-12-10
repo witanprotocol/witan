@@ -389,7 +389,7 @@ export async function unblockAgent(d: AgentServiceDeps, actor: AdminActor, token
   return act(d, actor, token, "agent.unblock", ref, { org: "share" }, async (tx, bound) => {
     const r = await boundAgent(tx, ref, bound);
     if (r.status !== "blocked") return stale();
-    // The check constraint of migration 0074 keeps a blocked entry's return status; `new` is only the safe reading of a row without one.
+    // The check constraint of migration 0075 keeps a blocked entry's return status; `new` is only the safe reading of a row without one.
     const to = r.return_status ?? "new";
     await tx.client.query("update agents set status = $2, return_status = null where client_id = $1", [r.client_id, to]);
     await tx.append(adminActions.agentStatus({ actor: who(actor), clientId: r.client_id, change: "unblock", status: to }));

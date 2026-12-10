@@ -109,6 +109,8 @@ describe("decrypt and permit structure", () => {
       // The local operator's signing key command opens the keyring as its owner, as `cli/reenable.ts` does, and the signing key service it shares with
       // the admin page calls the store's rotate and revoke (BP-39 Task 12).
       "cli/keys.ts", "keys/signing-admin.ts",
+      // The start-time step that adds the credential entries of passkeys bound before passkey sign-in takes the gate's owner keyring (slice 2d, REQ-CRYPT-129).
+      "directory/credential-entries.ts",
       "cli/audit.ts", "cli/restore.ts", "audit/append.ts", "audit/floor.ts", "audit/gate.ts", "audit/restore.ts", "audit/scheduled-verify.ts", "audit/setup.ts", "audit/verify.ts",
     ]);
     const importers = FILES.filter((f) => importsOf(f.text).some((i) => /(^|\/)keyring\/store\.js$/.test(i.from))).map((f) => f.path);

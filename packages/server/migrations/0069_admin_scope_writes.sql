@@ -3,7 +3,7 @@
 -- BP-39 (slice 3) Task 10 (#277 item 7): the app role's writes of the scope and group screens, each only inside an admin action. `runAdminAction` sets
 -- `witan.admin_action` on its transaction after the form, role and freshness checks; a write of these rows by the app role outside it is refused by the
 -- guard triggers below (triggers, not row policies: the tables stay readable to the app role without a policy that is literally `true`).
--- `scope_groups` and `scope_stewards` gain `insert, delete` (stewards: from 0067); `scopes` gains `update` of its sealed name, its sealed description and
+-- `scope_groups` and `scope_stewards` gain `insert, delete` (stewards: from 0068); `scopes` gains `update` of its sealed name, its sealed description and
 -- its generation, and the insert of a group scope; never `delete` (REQ-ADM-030: no scope deletion). `groups` and `group_members` already carry every
 -- right the actions need (0011). Column classes (REQ-CRYPT-013): `scopes.sealed_description` is class S, sealed as `scope/1` with `field` `description`
 -- under the scope metadata key (REQ-CRYPT-124); the ids of `scope_groups` and `scope_stewards` are class M.

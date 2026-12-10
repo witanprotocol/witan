@@ -333,6 +333,15 @@ export class KeyService {
   builtinNameMac(keyForm: string): Buffer {
     return createHmac("sha256", this.lookupKey()).update(lp("witan/v1/builtin-name")).update(lp(keyForm)).digest();
   }
+  /**
+   * The built-in lookup entry of a WebAuthn credential (REQ-CRYPT-111 item 2, REQ-CRYPT-121): over `lp("witan/v1/builtin-cred") || lp(C)` with C the raw
+   * credential ID bytes, never a text form of them; the full 32 bytes. Called only through `credentialMac` (accounts/credential-mac.ts), which decodes
+   * the ID strictly first; a scan test pins that.
+   */
+  builtinCredMac(credentialId: Buffer): Buffer {
+    if (!Buffer.isBuffer(credentialId) || credentialId.length === 0) throw new TypeError("a credential ID is at least one byte");
+    return createHmac("sha256", this.lookupKey()).update(lp("witan/v1/builtin-cred")).update(lp(credentialId)).digest();
+  }
   /** The counter key of a name that leads to no account (REQ-CRYPT-111 item 3): its own label, so no counter row joins to an entry (hex, 32 bytes). */
   guardMac(keyForm: string): string {
     return createHmac("sha256", this.lookupKey()).update(lp("witan/v1/builtin-name-guard")).update(lp(keyForm)).digest("hex");

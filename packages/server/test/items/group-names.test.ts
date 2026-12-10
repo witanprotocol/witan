@@ -100,7 +100,7 @@ describe("sealed group names", () => {
   it("no plaintext name column exists, and the sealed one states its class", async () => {
     const cols = (await pool().query<{ column_name: string; data_type: string }>("select column_name, data_type from information_schema.columns where table_name = 'groups' order by column_name")).rows;
     expect(cols.map((r) => r.column_name)).toEqual(["created_at", "generation", "id", "sealed_name"]);
-    // The generation is a class M counter (0063); the sealed name is the only column that can hold text.
+    // The generation is a class M counter (0064); the sealed name is the only column that can hold text.
     expect(cols.filter((r) => ["text", "bytea", "character varying", "character", "json", "jsonb"].includes(r.data_type)).map((r) => r.column_name)).toEqual(["sealed_name"]);
     const note = (await pool().query<{ d: string | null }>("select col_description('groups'::regclass, a.attnum) as d from pg_attribute a where a.attrelid = 'groups'::regclass and a.attname = 'sealed_name'")).rows[0]?.d;
     expect(note).toMatch(/class S/);

@@ -46,6 +46,7 @@ import type { PasswordDeps } from "../accounts/password.js";
 import { registerPassword } from "../web/password.js";
 import { registerStepup } from "../web/stepup.js";
 import { registerWebauthn } from "../web/webauthn-routes.js";
+import { PasskeySignins } from "../accounts/passkey-signin.js";
 import { SigninAttempts } from "../accounts/signin.js";
 import type { AccountRecordStore } from "../accounts/store.js";
 import { registerNotices } from "../web/notices.js";
@@ -217,7 +218,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       if (throttle && deps.accounts && deps.tools && deps.audit) registerDeclassifications(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts) registerStepup(scope, { cfg, sessions, guard: throttle.guard, accounts: deps.accounts, clock });
       const enrol = deps.accounts && deps.audit ? { store: deps.accounts, sessions, audit: deps.audit, clock, ...(deps.firstBindingHoldMs !== undefined ? { firstBindingHoldMs: deps.firstBindingHoldMs } : {}), ...(deps.keys ? { orgName: () => readOrgName(deps.keys as KeyService, pool) } : {}) } : undefined;
-      if (throttle && deps.accounts) registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted, ...(enrol ? { enrol } : {}), ...(deps.log ? { log: deps.log } : {}) });
+      if (throttle && deps.accounts) {
+        // Slice 2d: passkey sign-in with no account name needs the key service's state and the owners of its challenges.
+        const passkey = deps.keys ? { passkeySignins: new PasskeySignins(pool, clock), keys: deps.keys } : {};
+        registerWebauthn(scope, { cfg, pool, directory, sessions, guard: throttle.guard, accounts: deps.accounts, attempts, notices, clock, isTrusted: throttle.isTrusted, ...passkey, ...(enrol ? { enrol } : {}), ...(deps.log ? { log: deps.log } : {}) });
+      }
       // The checks of a password change (REQ-SEC-081): the current password is checked on the sign-in counter, inside the sign-in's hash bound. The change page
       // and the removal of a last factor that sets a new password (REQ-SEC-076 item 3) share them. One gate for all three, built here whatever the caller
       // passes, so every Argon2 hash of a password request takes a place in the same bound (REQ-SEC-081 item 3, last sentence; BP-42).

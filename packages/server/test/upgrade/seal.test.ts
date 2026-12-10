@@ -157,7 +157,7 @@ describe("the upgrade of an earlier release's directory: gate and seal phase", (
       await l.owner.query("update account_records set sealed = $2 where person_handle = $1", [target, row]);
       if (damage === "key") break;
     }
-    // The migration keeps the alerts and maps them to an alert about a person record (REQ-CRYPT-130 item 1; 0064).
+    // The migration keeps the alerts and maps them to an alert about a person record (REQ-CRYPT-130 item 1; 0065).
     await runMigrations(l.cfg);
     const kinds = (await l.owner.query("select distinct kind, subject_type from integrity_alerts")).rows as { kind: string; subject_type: string }[];
     expect(kinds).toContainEqual({ kind: "person_record", subject_type: "person" });

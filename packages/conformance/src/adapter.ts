@@ -165,6 +165,12 @@ export interface Limits {
   challengeSeconds: number;
   /** The failed setup page attempts after which a setup code is voided (REQ-PRIN-029 item 4.3, at most 10). Absent: 10. */
   setupVoidFailures?: number;
+  /**
+   * Where the server offers passkey sign-in without an account name (REQ-SEC-074 item 8), the values it declares for its test configuration (TC-AUTH-040 (l)): `A`, the
+   * failed assertions in one sign-in attempt after which it refuses more in that attempt; `S`, the failed assertions from one source after which it refuses assertions from
+   * that source until a wait passes (A at most S); and `openAttempts`, the bound on the passkey sign-in attempts one source can hold open, when it has one.
+   */
+  passkeySignIn?: { A: number; S: number; openAttempts?: number };
   /** Production values, read from the declared configuration (TC-AUTH-030 (k)). */
   productionLongestWaitSeconds: number;
 }
@@ -587,7 +593,7 @@ export class HttpAdapter implements ServerAdapter {
   constructor(
     readonly baseUrl: URL,
     private readonly passwords: Map<string, string> = new Map(),
-    private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined; /** Act on deployment D7's or D8's containers (dropReadLogStore, restart, logs, dumps, the audit commands) instead of the main deployment's. */ deployment?: "d7" | "d8" | "d9" } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
+    private readonly opts: { hookToken?: string | undefined; publicOrigin?: URL | undefined; /** Act on deployment D7's or D8's containers (dropReadLogStore, restart, logs, dumps, the audit commands) instead of the main deployment's. */ deployment?: "d7" | "d8" | "d9" | "d10" } = { hookToken: process.env["WITAN_TEST_HOOK_TOKEN"] },
   ) {
     this.accounts = new AccountDriver(
       baseUrl,
@@ -1228,7 +1234,7 @@ export class HttpAdapter implements ServerAdapter {
     const running = (await this.exec("docker", ["inspect", "-f", "{{.State.Running}}", name])).stdout.trim() === "true";
     if (running) return this.exec("docker", ["exec", "-i", name, ...args], input);
     const root = process.env["WITAN_CONFORMANCE_REPO_ROOT"];
-    if (!root || (this.opts.deployment !== "d8" && this.opts.deployment !== "d9")) throw new Error(`the server container ${name} is not running, and a one-off command is only offered for D8 and D9`);
+    if (!root || (this.opts.deployment !== "d8" && this.opts.deployment !== "d9" && this.opts.deployment !== "d10")) throw new Error(`the server container ${name} is not running, and a one-off command is only offered for D8 and D9`);
     return this.exec("bash", [`${root}/scripts/conformance-restart.sh`, "oneshot", ...args], input, { ...process.env, WITAN_RESTART_TARGET: this.opts.deployment });
   }
   private async control(...args: string[]): Promise<RestartResult> {

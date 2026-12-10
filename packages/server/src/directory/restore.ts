@@ -10,9 +10,13 @@
 //   entries  recomputed from the restored records that authenticate and parse (the key form of their name); every other entry is deleted, except one
 //            whose handle has a restored record that fails to authenticate, which is kept so the name stays taken and the account stays fail closed.
 //            Two restored records with one key form keep the entry of the account the name reached before the restore, and an alert is raised.
+//   credentials  (slice 2d) the `builtin-cred` entry of every credential a restored record holds, under the same rule. One ID that two restored records
+//            hold keeps the entry from before the restore only when it maps to one of them; otherwise it gets no entry, so a stale entry (option C, #280
+//            item 1) does not survive a restore (Cass N3, R2-N2). An alert is raised either way.
 //
 // Nothing here logs or prints a name; handles may appear.
 import type { Pool } from "pg";
+import { credentialMac, CredentialIdInvalid } from "../accounts/credential-mac.js";
 import { keyForm } from "../accounts/name.js";
 import type { KeyService } from "../crypto/key-service.js";
 import type { KeyringOwner } from "../keyring/store.js";
@@ -31,6 +35,8 @@ export interface RestoreDirectoryResult {
   unreadable: string[];
   /** Handles whose name shares a key form with another restored record and whose entry was not kept. */
   collided: string[];
+  /** Credential IDs held by two restored records (counted, never named): the entry from before the restore was kept only when it maps to one of them. */
+  sharedCredentials: number;
   entriesRemoved: number;
   entriesAdded: number;
 }
@@ -53,6 +59,7 @@ export async function restoreDirectory(d: RestoreDirectoryDeps): Promise<Restore
   const handles = (await d.pool.query<{ person_handle: string }>("select person_handle from persons order by person_handle")).rows.map((r) => r.person_handle);
   const unreadable: string[] = [];
   const named = new Map<string, string[]>(); // hex of the entry value -> handles
+  const held = new Map<string, string[]>(); // hex of a credential's entry value -> handles of the records that hold the credential
   const macOf = new Map<string, Buffer>();
   const floors: Array<{ handle: string; generation: number }> = [];
   for (const handle of handles) {
@@ -69,6 +76,20 @@ export async function restoreDirectory(d: RestoreDirectoryDeps): Promise<Restore
     const hex = mac.toString("hex");
     macOf.set(hex, mac);
     named.set(hex, [...(named.get(hex) ?? []), handle]);
+    for (const p of r.record.passkeys) {
+      let cmac: Buffer;
+      try {
+        cmac = credentialMac(d.keys, p.credentialId);
+      } catch (e) {
+        if (e instanceof CredentialIdInvalid) continue; // no binding wrote such an ID, so it never had an entry
+        throw e;
+      }
+      const chex = cmac.toString("hex");
+      macOf.set(chex, cmac);
+      const holders = held.get(chex) ?? [];
+      if (!holders.includes(handle)) holders.push(handle);
+      held.set(chex, holders);
+    }
   }
   const wanted: Array<{ mac: Buffer; handle: string }> = [];
   const collided: string[] = [];
@@ -84,8 +105,20 @@ export async function restoreDirectory(d: RestoreDirectoryDeps): Promise<Restore
     wanted.push({ mac, handle: keeper });
     collided.push(...owners.filter((h) => h !== keeper));
   }
-  if (unreadable.length > 0 || collided.length > 0) await d.report("bad_person_record", "person-record").catch(() => undefined);
+  let sharedCredentials = 0;
+  for (const [hex, holders] of held) {
+    const mac = macOf.get(hex) as Buffer;
+    if (holders.length === 1) {
+      wanted.push({ mac, handle: holders[0] as string });
+      continue;
+    }
+    // One credential, two records: the entry from before the restore stays only when it maps to one of them; else none (REQ-CRYPT-111 items 2 and 4).
+    sharedCredentials += 1;
+    const before = await d.ring.findLookupEntry(mac);
+    if (before !== null && holders.includes(before)) wanted.push({ mac, handle: before });
+  }
+  if (unreadable.length > 0 || collided.length > 0 || sharedCredentials > 0) await d.report("bad_person_record", "person-record").catch(() => undefined);
   // The floors and the entries change together, in one keyring transaction: a stop leaves both as they were.
   const changed = await d.ring.replaceDirectoryEntries(wanted, unreadable, floors);
-  return { floorsSet: floors.length, unreadable, collided, entriesRemoved: changed.removed, entriesAdded: changed.added };
+  return { floorsSet: floors.length, unreadable, collided, sharedCredentials, entriesRemoved: changed.removed, entriesAdded: changed.added };
 }

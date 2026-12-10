@@ -99,7 +99,7 @@ describe("generations", () => {
   it("the serving role cannot write a mapping or a steward row outside the admin path", async () => {
     const scopeId = await newScope();
     const groupId = await insertGroup(db.pool, `g-${randomUUID()}`);
-    // Since Task 10 the app role holds `insert` on the mapping, and a guard trigger refuses it outside an admin action (migration 0068).
+    // Since Task 10 the app role holds `insert` on the mapping, and a guard trigger refuses it outside an admin action (migration 0069).
     await expect(db.app.query("insert into scope_groups (scope_id, group_id) values ($1, $2)", [scopeId, groupId])).rejects.toThrow(/permission denied|row-level security|only in an admin action/);
     expect(await gen(db.pool, "scopes", "id", scopeId)).toBe(1);
   });

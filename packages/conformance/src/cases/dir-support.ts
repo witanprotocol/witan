@@ -119,8 +119,12 @@ export function dirSupport(w: World) {
     a.sql("item", `update account_records set sealed = set_byte(sealed, length(sealed) / 2, get_byte(sealed, length(sealed) / 2) # 1) where person_handle = ${lit(handle)}`);
   const floorOf = async (handle: string): Promise<number> => Number((await a.sql("keyring", `select coalesce((select floor from record_floors where person_handle = ${lit(handle)}), 0)`)).trim());
   const generationOf = async (handle: string): Promise<number> => Number((await a.sql("item", `select generation from account_records where person_handle = ${lit(handle)}`)).trim());
-  /** The lookup entry (hex of its MAC) of a person handle, and the number of entries in the keyring. */
-  const entryOf = async (handle: string): Promise<string> => (await a.sql("keyring", `select encode(mac, 'hex') from builtin_lookup where person_handle = ${lit(handle)}`)).trim();
+  /**
+   * The `builtin-name` entry (hex of its MAC) of a person handle, and the number of entries in the keyring. Since slice 2d the keyring also holds one `builtin-cred` entry per bound
+   * credential (REQ-CRYPT-111 item 2), under the same handle, and the harness cannot tell the two kinds apart by value: the name entry is the one made with the account, so the
+   * oldest. A case that redirects it shows it is the name entry by the name no longer reaching the account (TC-CRYPT-033 (h)).
+   */
+  const entryOf = async (handle: string): Promise<string> => (await a.sql("keyring", `select encode(mac, 'hex') from builtin_lookup where person_handle = ${lit(handle)} order by created_at, mac limit 1`)).trim();
   const entryCount = async (): Promise<number> => Number((await a.sql("keyring", "select count(*) from builtin_lookup")).trim());
   const pointEntry = (macHex: string, handle: string): Promise<string> => a.sql("keyring", `update builtin_lookup set person_handle = ${lit(handle)} where mac = decode(${lit(macHex)}, 'hex')`);
 

@@ -20,8 +20,8 @@
 //
 // No password path writes a `factor_*` or `totp_*` column, and nothing deletes the guard row of a real account (the app role has no delete grant).
 import { rollbackAndRelease } from "../db/release.js";
-import type { PersonHandle } from "../directory/types.js";
-import { createHmac, randomUUID } from "node:crypto";
+import type { DirectoryFacts, PersonHandle } from "../directory/types.js";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { raiseAlert } from "../alerts/raise.js";
 import type { Clock } from "../clock.js";
@@ -34,9 +34,10 @@ import { freshnessHeldUntil, passwordHeldNow } from "./hold.js";
 import { epochHolds } from "./issue.js";
 import { notify } from "./notices.js";
 import type { PasskeyEntry, PersonRecord } from "./record.js";
+import type { PasskeyBegin, PasskeySignins } from "./passkey-signin.js";
 import type { AccountRecordStore } from "./store.js";
 import { advanceStep, matchTotp } from "./totp.js";
-import type { ChallengeOwner, ChallengePurpose, Verdict } from "./webauthn.js";
+import { counterRegressed, dummyPasskeyEntry, issueChallenge, OWNER_COLUMN, type ChallengeOwner, type ChallengePurpose, type Verdict } from "./webauthn.js";
 import { keyForm } from "./name.js";
 import { ipv6Prefix } from "./source.js";
 import { DEFAULT_UNKNOWN_ROW_CAP, UNKNOWN_RECOUNT_MS, waitAfter, type ThrottleConfig } from "./waits.js";
@@ -45,6 +46,9 @@ import { DEFAULT_UNKNOWN_ROW_CAP, UNKNOWN_RECOUNT_MS, waitAfter, type ThrottleCo
 const OVERFLOW_SUBJECT = "unknown-overflow";
 
 export type Subject = { kind: "person" | "unknown"; key: string };
+
+/** The named points of the guard's test hook (the test build's fault seam only). */
+export type GuardStep = "after_factor_verified" | "after_status_read";
 
 export interface GuardDeps {
   pool: Pool;
@@ -55,8 +59,11 @@ export interface GuardDeps {
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
   /** One content-free line (a fixed phrase and a failure class) when the cap disable does not commit. */
   log?: (message: string) => void;
-  /** Test hook, called at named points inside a verification transaction (`after_factor_verified`). Absent in the release entry point. */
-  step?: (name: "after_factor_verified") => Promise<void> | void;
+  /**
+   * Test hook, called at named points inside a verification transaction: `after_factor_verified`, and (slice 2d) `after_status_read`, after an assertion
+   * read the account's status and erasure block on its transaction and before the owner row is locked. Absent in the release entry point.
+   */
+  step?: (name: GuardStep) => Promise<void> | void;
 }
 
 /** The outcome of one second-factor attempt. `refused` is a wait in force or a disabled factor: nothing was checked and nothing was counted. */
@@ -79,11 +86,44 @@ export interface AssertionAttempt<T> {
   /** The credential ID the client named (base64url); it must be one of the account's own. */
   credentialId: string;
   verify: (entry: PasskeyEntry, storedCounter: number) => Promise<Verdict>;
+  /** The erasure-aware directory's facts, read on the verification's transaction (slice 2d, Kai I6): a disabled or erasing account gets no session. */
+  facts: (handle: PersonHandle, tx: PoolClient) => Promise<DirectoryFacts>;
   /**
    * Runs on the verification's transaction; null means what it guards is gone and nothing is committed. `ctx.heldUntil` is set when the passkey just
    * verified is held (REQ-SEC-077 item 4): the caller then does not start the freshness window.
    */
   onSuccess: (tx: PoolClient, ctx: VerifiedContext) => Promise<T | null>;
+}
+
+/** Slice 2d: a passkey sign-in with no account name. The handle, if any, comes from the credential's `builtin-cred` entry, never from the client. */
+export interface PasskeySigninAttempt<T> {
+  accounts: AccountRecordStore;
+  /** The `passkey_signins` owner of the challenge. */
+  owner: ChallengeOwner;
+  challengeHash: string;
+  source: string;
+  credentialId: string;
+  /** The assertion's user handle as the client sent it (base64url), or null when it sent none. */
+  userHandle: string | null;
+  verify: (entry: PasskeyEntry, storedCounter: number) => Promise<Verdict>;
+  /** The erasure-aware directory's facts, read on the verification's transaction. */
+  facts: (handle: PersonHandle, tx: PoolClient) => Promise<DirectoryFacts>;
+  /** Runs on the verification's transaction for the account the credential belongs to; null counts as a failure. */
+  onSuccess: (tx: PoolClient, ctx: VerifiedContext, handle: PersonHandle, entry: PasskeyEntry) => Promise<T | null>;
+}
+
+type AnyAssertion<T> = Omit<AssertionAttempt<T>, "onSuccess"> & {
+  userHandle: string | null;
+  onSuccess: (tx: PoolClient, ctx: VerifiedContext, handle: PersonHandle, entry: PasskeyEntry) => Promise<T | null>;
+};
+
+/** The assertion's user handle names the record's WebAuthn user ID: present, 32 bytes, and equal in constant time (Kai N4). */
+function userHandleMatches(userHandle: string | null, record: PersonRecord | null): boolean {
+  const sent = Buffer.from(userHandle ?? "", "base64url");
+  const own = Buffer.from(record?.webauthnUserId ?? "", "base64url");
+  const a = sent.length === 32 ? sent : Buffer.alloc(32);
+  const b = own.length === 32 ? own : Buffer.alloc(32, 1);
+  return timingSafeEqual(a, b) && sent.length === 32 && own.length === 32;
 }
 
 /** What a verification tells the code that starts a session or a window: whether the factor it used is held, and until when. */
@@ -96,6 +136,9 @@ export interface VerifiedContext {
 // Owner tables: the row an assertion's failures are counted on, and the condition for it to still be usable. Fixed text, never built from input.
 const OWNER_SQL = {
   attempt: { table: "signin_attempts", live: "used_at is null and expires_at > $2" },
+  // Slice 2d: the owner of a passkey sign-in (REQ-SEC-074 item 2), live as a password sign-in attempt is.
+  // An assertion runs only on an owner one verify has claimed (Kai I1): `claimPasskeySignin`.
+  passkey: { table: "passkey_signins", live: "claimed_at is not null and used_at is null and expires_at > $2" },
   session: { table: "page_sessions", live: "revoked_at is null and session_kind = 'full' and created_at > $2::timestamptz - interval '24 hours' and (expires_at is null or expires_at > $2)" },
 } as const;
 
@@ -104,6 +147,9 @@ const OWNER_SQL = {
  * setup attempts after this one was counted (REQ-PRIN-029 item 4.3); it moves only for a setup attempt.
  */
 export type Reservation = { ok: true; id: string; subject: Subject; source: string; cap: boolean; setupFailures: number } | { ok: false };
+
+/** An options request's passkey sign-in owner with its new live challenge, or a refusal with a wait (slice 2d). */
+export type PasskeyBegun = (Extract<PasskeyBegin, { ok: true }> & { challenge: Uint8Array<ArrayBuffer> }) | Extract<PasskeyBegin, { ok: false }>;
 
 /** How long a cap reservation may stand before a later attempt or the hourly tick runs its disable again: the check it belongs to has long ended. */
 export const CAP_RETRY_AFTER_MS = 60_000;
@@ -194,6 +240,30 @@ export class Guard {
       await rollbackAndRelease(c);
       throw e;
     }
+  }
+
+  /**
+   * Slice 2d: the passkey sign-in owner of an options request (REQ-SEC-074 item 2). A live owner behind the cookie is reused first, its row locked before
+   * any source row, the order the verify takes them in (`LOCK_ORDER`; Kai I2, Remy I-R1): reuse changes no count, so it needs no source lock. Only a new
+   * owner takes the source's row for update, held across the limit check, the count and the insert, so that one source holds at most
+   * `PASSKEY_SIGNINS_PER_SOURCE` live owners however many requests run at once (Kai I5, N2), and a source at its failure limit gets no new owner
+   * (REQ-SEC-074 item 8). The owner's one live challenge is replaced on this transaction, under the owner's row lock, so that concurrent requests on one
+   * cookie leave one live challenge (Rex 4, Sol 2). Reads and writes no account's row.
+   */
+  async beginPasskeySignin(signins: PasskeySignins, token: string | null, source: string, returnTo: string): Promise<PasskeyBegun> {
+    const now = this.d.clock.now();
+    return this.tx(async (c) => {
+      let begun = token ? await signins.reuse(c, token, source, returnTo) : null;
+      if (!begun) {
+        await c.query("insert into source_guard (source, window_started) values ($1, $2) on conflict do nothing", [source, now]);
+        const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1 for update", [source])).rows[0];
+        if (src && src.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 > now.getTime() && src.failures >= this.d.throttle.sourceFailureLimit) return { ok: false, refused: "wait" };
+        begun = await signins.create(c, source, returnTo);
+      }
+      if (!begun.ok) return begun;
+      const { bytes } = await issueChallenge(c, this.d.clock, "signin", { kind: "passkey", id: begun.id });
+      return { ...begun, challenge: bytes };
+    });
   }
 
   /**
@@ -721,13 +791,47 @@ export class Guard {
   }
 
   /**
-   * One passkey assertion for an account, in one transaction with the locks in the server's order (person share, record share, then the owner row and the
-   * source row for update). The challenge is used up first, whether or not the assertion then verifies; the credential must be one of this account's own
-   * whatever the client sent. A failure is counted on the owner (the page session or sign-in attempt that holds the challenge), never on the account, and on
-   * the source as a wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises an alert, after the transaction,
-   * naming the account the credential is bound to.
+   * Slice 2d: one verify claims a passkey sign-in owner, atomically, before any credential entry is looked up or any record opened (Kai I1,
+   * REQ-CRYPT-111 item 5). The owner row is locked and marked in one statement, only while it is live, unclaimed and in no wait, and the source under its
+   * limit; every other verify of the same owner is refused here, counted nowhere, and does no lookup. With A = 1 (#286) that is one lookup per owner.
+   */
+  async claimPasskeySignin(owner: ChallengeOwner, source: string): Promise<boolean> {
+    const now = this.d.clock.now();
+    return this.tx(async (c) => {
+      const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
+      if (src && src.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 > now.getTime() && src.failures >= this.d.throttle.sourceFailureLimit) return false;
+      const r = await c.query(
+        `update passkey_signins set claimed_at = $2
+          where id = $1 and claimed_at is null and used_at is null and expires_at > $2 and (assertion_wait_until is null or assertion_wait_until <= $2)`,
+        [owner.id, now],
+      );
+      return (r.rowCount ?? 0) === 1;
+    });
+  }
+
+  /**
+   * One passkey assertion for an account, in one transaction with the locks in the server's order (person share, record share, users share, then the owner
+   * row and the source row for update). The challenge is used up first, whether or not the assertion then verifies; the credential must be one of this
+   * account's own whatever the client sent. A failure is counted on the owner (the page session or sign-in attempt that holds the challenge), never on the
+   * account, and on the source as a wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises an alert, after
+   * the transaction, naming the account the credential is bound to. The account must be active and not blocked by an erasure, read on this transaction
+   * (slice 2d, Kai I6).
    */
   async attemptAssertion<T>(handle: PersonHandle, a: AssertionAttempt<T>): Promise<FactorOutcome<T>> {
+    return this.assertOnce("second_factor", handle, { ...a, userHandle: null, onSuccess: (tx, ctx) => a.onSuccess(tx, ctx) });
+  }
+
+  /**
+   * Slice 2d: a passkey sign-in with no account name (REQ-SEC-074 item 8). `handle` is the one the credential's `builtin-cred` entry maps to, or null when
+   * there is none; either way the transaction issues the same statements in the same order and makes one signature verification (REQ-SEC-062 item 5,
+   * TC-AUTH-040 j): for no handle the account reads run on a random handle and the verification against the dummy key. Every failure, whatever its cause,
+   * is one answer, counted on the owner and the source and using both up; nothing is read or written for an account on a failure.
+   */
+  async attemptPasskeySignin<T>(handle: PersonHandle | null, a: PasskeySigninAttempt<T>): Promise<FactorOutcome<T>> {
+    return this.assertOnce("passkey_signin", handle, { ...a, purpose: "signin" });
+  }
+
+  private async assertOnce<T>(mode: "second_factor" | "passkey_signin", handle: PersonHandle | null, a: AnyAssertion<T>): Promise<FactorOutcome<T>> {
     const now = this.d.clock.now();
     const o = OWNER_SQL[a.owner.kind];
     const windowMs = this.d.throttle.counterWindowSeconds * 1000;
@@ -738,37 +842,84 @@ export class Guard {
     try {
       await c.query("begin");
       await c.query("select set_config('witan.guard', '1', true)");
-      await c.query("select 1 from persons where person_handle = $1 for share", [handle]);
-      const opened = await a.accounts.openRecord(handle, { tx: c, lock: "share" });
-      if (opened.kind !== "ok") return { kind: "unavailable" };
-      const ownerRow = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>(`select assertion_failures, assertion_wait_until from ${o.table} where id = $1 and ${o.live} for update`, [a.owner.id, now])).rows[0];
-      if (!ownerRow) return { kind: "refused" };
-      const owner = ownerRow;
+      // 1. The account: persons, the record and the user row for share, then its status and erasure block, all on this transaction. With no handle the
+      //    same reads run for a random handle nobody has (Kai I4 item 5).
+      const subject = handle ?? (randomBytes(16).toString("hex") as PersonHandle);
+      await c.query("select 1 from persons where person_handle = $1 for share", [subject]);
+      let record: PersonRecord | null = null;
+      if (handle) {
+        const opened = await a.accounts.openRecord(handle, { tx: c, lock: "share" });
+        if (opened.kind === "unavailable") return { kind: "unavailable" };
+        // A record that is gone or does not open: at the second factor an outage, as in 2c; at a passkey sign-in a failed check, its open raised the alert.
+        if (opened.kind !== "ok" && mode === "second_factor") return { kind: "unavailable" };
+        if (opened.kind === "ok") record = opened.record;
+      } else if ((await a.accounts.equalWork({ tx: c, handle: subject })) === "unavailable") {
+        return { kind: "unavailable" };
+      }
+      await c.query("select 1 from users u join persons p on p.id = u.person_id where p.person_handle = $1 for share of u", [subject]);
+      const active = (await a.facts(subject, c)).status === "active";
+      await this.d.step?.("after_status_read");
+
+      // 2. The owner row and the source row for update, and the wait checked again under them.
+      const owner = (await c.query<{ assertion_failures: number; assertion_wait_until: Date | null }>(`select assertion_failures, assertion_wait_until from ${o.table} where id = $1 and ${o.live} for update`, [a.owner.id, now])).rows[0];
+      if (!owner) return { kind: "refused" };
       await c.query("insert into source_guard (source, window_started) values ($1, $2) on conflict do nothing", [a.source, now]);
       const src = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1 for update", [a.source])).rows[0];
       if (!src) throw new Error("guard row missing");
       const srcExpired = src.window_started.getTime() + windowMs <= now.getTime();
       const srcFailures = srcExpired ? 0 : src.failures;
+      // A wait in force refuses unchecked. Nothing about an account is read to decide it or answered from it: the wait is the owner's and the source's
+      // (REQ-SEC-075 item 3), so whoever knows a credential ID cannot keep its holder waiting.
       if ((owner.assertion_wait_until !== null && owner.assertion_wait_until.getTime() > now.getTime()) || srcFailures >= this.d.throttle.sourceFailureLimit) return { kind: "refused" };
 
-      let verified = false;
+      // 3. The challenge is used up, whatever follows.
       const used = await c.query(
         `update webauthn_challenges set used_at = $2
-          where challenge_hash = $1 and purpose = $3 and used_at is null and expires_at > $2 and ${a.owner.kind === "session" ? "session_id" : "attempt_id"} = $4`,
+          where challenge_hash = $1 and purpose = $3 and used_at is null and expires_at > $2 and ${OWNER_COLUMN[a.owner.kind]} = $4`,
         [a.challengeHash, now, a.purpose, a.owner.id],
       );
-      const entry = opened.record.passkeys.find((p) => p.credentialId === a.credentialId);
-      if ((used.rowCount ?? 0) === 1 && entry) {
-        await c.query("insert into passkey_state (credential_ref, person_handle) values ($1, $2) on conflict do nothing", [entry.ref, handle]);
-        const st = (await c.query<{ sign_count: string }>("select sign_count from passkey_state where credential_ref = $1 and person_handle = $2 for update", [entry.ref, handle])).rows[0];
-        const verdict = st ? await a.verify(entry, Number(st.sign_count)) : ({ kind: "failed" } as const);
-        if (verdict.kind === "regression") alert = true;
-        if (verdict.kind === "ok") {
-          await c.query("update passkey_state set sign_count = $2, flags = $3, last_used = $4 where credential_ref = $1", [entry.ref, verdict.counter, verdict.flags, now]);
-          await this.d.step?.("after_factor_verified");
-          const value = await a.onSuccess(c, { heldUntil: await freshnessHeldUntil(c, handle, opened.record, { kind: "passkey", entry }, now), passwordHeld: passwordHeldNow(opened.record, { kind: "passkey", entry }, now) });
-          if (value === null) return { kind: "wrong" };
-          await c.query(`update ${o.table} set assertion_failures = 0, assertion_wait_until = null where id = $1`, [a.owner.id]);
+      // 4. The credential's counter row, read without a lock: the record's own reference when it holds the credential, else a random one. Never an insert.
+      //    It is locked only once every check passed (below), so a failed assertion never waits on a known credential's row and contention tells nobody
+      //    whether an ID is registered (Sol 1).
+      const entry = record?.passkeys.find((p) => p.credentialId === a.credentialId);
+      const ref = entry?.ref ?? randomBytes(16).toString("base64url");
+      const st = (await c.query<{ sign_count: string }>("select sign_count from passkey_state where credential_ref = $1 and person_handle = $2", [ref, subject])).rows[0];
+      // 5. One signature verification: the record's key when it holds the credential, else the dummy key.
+      const verdict = await a.verify(entry ?? dummyPasskeyEntry(a.credentialId), Number(st?.sign_count ?? 0));
+      // The counter alert (REQ-SEC-074 item 7) only for a signature over this owner's live challenge: a replayed old assertion verifies too, and must not
+      // let anyone who captured one raise the alert at will (Cass I-A1). Only the key holder can sign a fresh challenge.
+      if (entry && (used.rowCount ?? 0) === 1 && verdict.kind === "regression") alert = true;
+      // 6. Every check, each evaluated whatever an earlier one gave.
+      const checks = [(used.rowCount ?? 0) === 1, record !== null, entry !== undefined, mode === "second_factor" || userHandleMatches(a.userHandle, record), verdict.kind === "ok", active];
+      let verified = false;
+      // Every check passed: the counter row is locked now and the verified counter is compared with its value under the lock, by the counter rule
+      // (REQ-SEC-074 item 7; Sol 1, rounds 1 and 2). A sign-in with the same credential may have committed in between: a counter still greater signs in,
+      // one that is not is a regression, and the alert is raised, as every other check passed over this owner's fresh challenge.
+      let counterHeld = false;
+      if (checks.every(Boolean) && verdict.kind === "ok") {
+        const locked = (await c.query<{ sign_count: string }>("select sign_count from passkey_state where credential_ref = $1 and person_handle = $2 for update", [ref, subject])).rows[0];
+        counterHeld = !counterRegressed(verdict.counter, Number(locked?.sign_count ?? 0));
+        if (!counterHeld) alert = true;
+      }
+      if (counterHeld && entry && verdict.kind === "ok" && handle) {
+        await this.d.step?.("after_factor_verified");
+        const value = await a.onSuccess(
+          c,
+          { heldUntil: await freshnessHeldUntil(c, handle, record as PersonRecord, { kind: "passkey", entry }, now), passwordHeld: passwordHeldNow(record as PersonRecord, { kind: "passkey", entry }, now) },
+          handle,
+          entry,
+        );
+        // 7. What the success guards is gone: one challenge is never tried twice, so this is a failure that commits (Kai N7), at a sign-in; at the second
+        //    factor nothing is committed, as in 2c.
+        if (value === null && mode === "second_factor") return { kind: "wrong" };
+        if (value !== null) {
+          // 8. On success only: the counter and the owner's failures.
+          await c.query(
+            `insert into passkey_state (credential_ref, person_handle, sign_count, flags, last_used) values ($1, $2, $3, $4, $5)
+               on conflict (credential_ref) do update set sign_count = excluded.sign_count, flags = excluded.flags, last_used = excluded.last_used`,
+            [entry.ref, handle, verdict.counter, verdict.flags, now],
+          );
+          await c.query(`update ${o.table} set assertion_failures = 0, assertion_wait_until = null${mode === "passkey_signin" ? ", used_at = $2" : ""} where id = $1`, mode === "passkey_signin" ? [a.owner.id, now] : [a.owner.id]);
           verified = true;
           outcome = { kind: "ok", value };
         }
@@ -776,7 +927,8 @@ export class Guard {
       if (!verified) {
         const n = owner.assertion_failures + 1;
         const wait = waitAfter(n, this.d.throttle.waitsSeconds, false);
-        await c.query(`update ${o.table} set assertion_failures = $2, assertion_wait_until = $3 where id = $1`, [a.owner.id, n, new Date(now.getTime() + wait * 1000)]);
+        // A passkey sign-in's owner is used up by a refusal too (Kai N6): the next try asks for options again.
+        await c.query(`update ${o.table} set assertion_failures = $2, assertion_wait_until = $3${mode === "passkey_signin" ? ", used_at = $4" : ""} where id = $1`, [a.owner.id, n, new Date(now.getTime() + wait * 1000), ...(mode === "passkey_signin" ? [now] : [])]);
         await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [a.source, srcFailures + 1, srcExpired, now]);
       }
       await c.query("commit");

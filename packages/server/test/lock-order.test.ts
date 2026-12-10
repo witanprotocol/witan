@@ -7,7 +7,7 @@ import { bindPasskey, confirmTotp, issueRecoveryCodes, removeFactor, startTotp }
 import { Guard } from "../src/accounts/guard.js";
 import { recoverSignin } from "../src/accounts/recover.js";
 import { newRecoverySet } from "../src/accounts/recovery.js";
-import { AccountRecordStore } from "../src/accounts/store.js";
+import { AccountRecordStore, CREDENTIAL_LOCK_CLASS } from "../src/accounts/store.js";
 import { rlsSettingsOf } from "../src/authz/context.js";
 import { accountDetail, disableAccount, enableAccount, saveRoles, type AccountServiceDeps } from "../src/admin/accounts.js";
 import { agentDetail, approveAgent, blockAgent, saveAgentGrants, unblockAgent } from "../src/admin/agents.js";
@@ -22,7 +22,7 @@ import { runtimeConfig } from "../src/db/roles.js";
 import { makeIntegrityReporter } from "../src/items/integrity.js";
 import { transitionVersion } from "../src/items/transition.js";
 import { SoftAuthenticator } from "./helpers/authenticator.js";
-import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "./helpers/factors.js";
+import { passkeySignin, NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "./helpers/factors.js";
 import { firstLocks, lockedTable, outOfOrder, traced } from "./helpers/lock-trace.js";
 import { startToolEnv, type ToolEnv } from "./helpers/tools.js";
 import { proposeSpec } from "./helpers/transitions.js";
@@ -32,14 +32,16 @@ const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 // BP-26 fix round 1, item 5 (Cass I3, Remy 4; plan global constraints "one lock order everywhere"): the order is written once in `src/db/lock-order.ts`,
 // and these tests trace the statements of the paths of Tasks 1, 6 and 7 and fail if one takes a lock out of it. Tasks 11 to 15 add theirs when built.
 describe("the lock order", () => {
-  it("is the order Cass wrote: persons, record, guard, versions, attempts, sessions, source, challenges, passkey state, notices, audit head", () => {
+  it("is the order Cass wrote: the credential locks (slice 2d, Rex 2), persons, record, guard, versions, attempts, passkey sign-ins (slice 2d), sessions, source, challenges, passkey state, notices, audit head", () => {
     const slice3 = ["org", "admin_forms", "groups", "users", "group_members", "scopes", "scope_groups", "scope_stewards", "agents", "agent_grants", "agent_grants_before_reset", "oauth_sessions", "oauth_refresh_tokens"];
     expect(LOCK_ORDER.filter((t) => !["proposals", "declassifications", ...slice3].includes(t))).toEqual([
+      "credential_locks",
       "persons",
       "account_records",
       "account_guard",
       "item_versions",
       "signin_attempts",
+      "passkey_signins",
       "page_sessions",
       "source_guard",
       "webauthn_challenges",
@@ -52,8 +54,8 @@ describe("the lock order", () => {
   });
 
   // Slice 3 plan, "Lock order" items 4 to 6: the org row, the form row, then the 2c rows, then the directory and authorisation rows, before versions.
-  it("places the slice 3 rows: org, admin form, persons ... guard, groups, users, members, scopes, mappings, stewards, agents, grants, then versions", () => {
-    const order = ["org", "admin_forms", "persons", "account_records", "account_guard", "groups", "users", "group_members", "scopes", "scope_groups", "scope_stewards", "agents", "agent_grants", "agent_grants_before_reset", "item_versions"];
+  it("places the slice 3 rows: org, admin form, the credential locks (slice 2d), persons ... guard, groups, users, members, scopes, mappings, stewards, agents, grants, then versions", () => {
+    const order = ["org", "admin_forms", "credential_locks", "persons", "account_records", "account_guard", "groups", "users", "group_members", "scopes", "scope_groups", "scope_stewards", "agents", "agent_grants", "agent_grants_before_reset", "item_versions"];
     expect(LOCK_ORDER.filter((t) => order.includes(t))).toEqual(order);
     expect(lockRank("page_sessions")).toBeLessThan(lockRank("oauth_sessions"));
     expect(lockRank("oauth_refresh_tokens")).toBeLessThan(lockRank("notices"));
@@ -69,6 +71,8 @@ describe("the lock order", () => {
     expect(lockedTable("select u.a, (select array_agg(s.id) from scope_stewards s where s.p = u.p) as st from users u join persons p on p.id = u.p where p.h = $1 for update of u")).toBe("users");
     expect(lockedTable("select a.ref from agents a left join oauth_clients c on c.client_id = a.client_id where a.ref = $1 for update of a")).toBe("agents");
     expect(lockedTable("select x, (select 1 from scope_stewards) from groups where id = $1 for share")).toBe("groups");
+    expect(lockedTable(`select pg_advisory_xact_lock(${CREDENTIAL_LOCK_CLASS}, $1)`)).toBe("credential_locks");
+    expect(lockedTable("select pg_advisory_xact_lock($1)")).toBeNull();
     expect(lockedTable("select 1 from persons where person_handle = $1")).toBeNull();
     expect(outOfOrder(["persons", "account_records", "account_guard"])).toEqual([]);
     expect(outOfOrder(["account_guard", "persons"])).toEqual(["persons"]);
@@ -188,13 +192,50 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     const runs = verifications(t.trace);
     expect(runs.length).toBeGreaterThanOrEqual(3);
     for (const locks of runs) {
-      expect(locks.slice(0, 2)).toEqual(["persons", "account_records"]);
+      // Slice 2d (Kai I6): the user row for share after the record, for the status read on the verification's transaction.
+      expect(locks.slice(0, 3)).toEqual(["persons", "account_records", "users"]);
       // A passkey's failures count on the sign-in attempt, never on the account (S3, REQ-SEC-075 item 3); a step-up counts on the page session.
-      expect(["signin_attempts", "page_sessions"]).toContain(locks[2]);
+      expect(["signin_attempts", "page_sessions"]).toContain(locks[3]);
       expect(locks).toContain("source_guard");
       expect(locks.indexOf("source_guard")).toBeLessThan(locks.indexOf("webauthn_challenges"));
       expect(outOfOrder(locks)).toEqual([]);
     }
+  });
+  it("slice 2d: a passkey sign-in with no name, right, refused and with an unknown credential, takes persons, the record, users, the owner row, source_guard, the challenge, then (on success only) passkey_state", async () => {
+    const t = traced(w.k.db.app);
+    await w.boot({ throttle: NO_WAIT, guardPool: t.pool });
+    const h = await w.mkUser(uniq("pkn"));
+    const auth = new SoftAuthenticator();
+    await w.bindPasskey(h, auth);
+    const r = await w.store.openRecord(h);
+    if (r.kind !== "ok" || !r.record.webauthnUserId) throw new Error("no user id");
+    const userHandle = r.record.webauthnUserId;
+    expect((await passkeySignin(w.browser("10.74.0.1"), auth, userHandle)).statusCode).toBe(200);
+    const refused = w.browser("10.74.0.2");
+    await refused.req("GET", "/signin");
+    const o = (await refused.json("/webauthn/options", { purpose: "passkey" })).json<{ challenge: string }>();
+    expect((await refused.json("/webauthn/verify", { purpose: "passkey", response: auth.assert(o.challenge, { userHandle, badSignature: true }) })).statusCode).toBe(401);
+    expect((await passkeySignin(w.browser("10.74.0.3"), new SoftAuthenticator(), userHandle)).statusCode).toBe(401);
+    const runs = verifications(t.trace).filter((locks) => locks.includes("passkey_signins"));
+    expect(runs.length).toBe(3);
+    for (const locks of runs) {
+      expect(locks.slice(0, 4)).toEqual(["persons", "account_records", "users", "passkey_signins"]);
+      expect(locks.indexOf("source_guard")).toBeLessThan(locks.indexOf("webauthn_challenges"));
+      expect(outOfOrder(locks)).toEqual([]);
+    }
+    // The counter row is locked only by the assertion that passed every check, after the challenge (Sol 1); the two failures never lock it.
+    expect(runs.map((locks) => locks.includes("passkey_state"))).toEqual([true, false, false]);
+    expect(runs[0]?.indexOf("webauthn_challenges")).toBeLessThan(runs[0]?.indexOf("passkey_state") ?? -1);
+    // The options path (Kai I2, Remy I-R1, Rex 1): a fresh owner and one reused through its cookie. The reuse locks the owner row before the source row,
+    // as the verify does, so an options request and a verify of one owner cannot wait for each other.
+    t.trace.transactions.length = 0;
+    const tabs = w.browser("10.74.0.4");
+    await tabs.req("GET", "/signin");
+    for (let i = 0; i < 2; i++) expect((await tabs.json("/webauthn/options", { purpose: "passkey" })).statusCode).toBe(200);
+    const options = t.trace.transactions.map((s) => firstLocks(s)).filter((locks) => locks.includes("passkey_signins") || locks.includes("source_guard"));
+    expect(options.some((locks) => locks[0] === "passkey_signins"), "the reuse was traced").toBe(true);
+    for (const locks of options) expect(outOfOrder(locks)).toEqual([]);
+    await w.boot({ throttle: NO_WAIT });
   });
   it("Task 12: every enrolment action (start, confirm that replaces, passkey bind, removal, new recovery codes) locks persons, the record, the guard row, the sessions, the passkey state, then the notices", async () => {
     const t = traced(w.k.db.app);
@@ -214,12 +255,23 @@ describe("Tasks 6 and 7: second-factor attempts lock persons, the record, then t
     const ref = (await w.store.openRecord(h).then((r) => (r.kind === "ok" ? r.record.passkeys[0]?.ref : undefined))) ?? "";
     expect((await removeFactor(deps, session, { factor: ref })).kind).toBe("ok");
     expect((await issueRecoveryCodes(deps, session)).kind).toBe("ok");
-    const runs = t.trace.transactions.map((x) => firstLocks(x)).filter((l) => l[0] === "persons");
+    const runs = t.trace.transactions.map((x) => firstLocks(x)).filter((l) => l.includes("persons"));
     expect(runs.length).toBeGreaterThanOrEqual(5);
     for (const locks of runs) {
-      expect(locks.slice(0, 2)).toEqual(["persons", "account_records"]);
+      expect(locks.filter((x) => x !== "credential_locks").slice(0, 2)).toEqual(["persons", "account_records"]);
       expect(outOfOrder(locks)).toEqual([]);
     }
+    // Rex 2: the bind takes the credential lock before persons; the removal's entry cleanup takes it, re-reads the record for share inside a savepoint
+    // and rolls back to it (the row lock goes before the keyring delete, rule 7), then commits.
+    expect(runs.filter((l) => l[0] === "credential_locks")).toHaveLength(1);
+    const cleanups = t.trace.transactions.filter((x) => firstLocks(x)[0] === "credential_locks" && !firstLocks(x).includes("persons"));
+    expect(cleanups).toHaveLength(1);
+    const cleanup = (cleanups[0] ?? []).map((x) => x.replace(/\s+/g, " ").trim().toLowerCase());
+    expect(firstLocks(cleanups[0] ?? [])).toEqual(["credential_locks", "account_records"]);
+    const recheck = cleanup.findIndex((x) => /from account_records .* for share/.test(x));
+    expect(cleanup.indexOf("savepoint entry_recheck")).toBeLessThan(recheck);
+    expect(cleanup.indexOf("rollback to savepoint entry_recheck")).toBeGreaterThan(recheck);
+    expect(cleanup.at(-1)).toBe("commit");
     // The replacing confirm and the removal took the guard row, the sessions and the notices, in that order.
     const widest = runs.reduce((a, b) => (b.length > a.length ? b : a));
     expect(widest.filter((x) => ["account_guard", "page_sessions", "passkey_state"].includes(x)).length).toBeGreaterThanOrEqual(2);

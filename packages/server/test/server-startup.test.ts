@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { execFileSync, spawn } from "node:child_process";
+import { cpSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { connect, createServer as createNetServer } from "node:net";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { takeRestoreLock } from "../src/audit/serving-lock.js";
@@ -217,4 +222,64 @@ describe("createServer startup", () => {
       await owner.end();
     }
   });
+
+  it("with the key service down during the credential entry step, the compiled entry point refuses to start and no listener ever answers (slice 2d Task 3, REQ-CRYPT-129)", async () => {
+    // The test build's entry point, compiled as the image compiles it (test/cli/flush.test.ts): the fault point exists only there.
+    const pkg = fileURLToPath(new URL("..", import.meta.url));
+    const root = join(pkg, "node_modules", ".cache", `startup-test-${String(process.pid)}`);
+    const dist = join(root, "dist");
+    mkdirSync(root, { recursive: true });
+    try {
+      execFileSync(join(pkg, "..", "..", "node_modules", ".bin", "tsc"), ["-p", "tsconfig.seam.json", "--outDir", dist], { cwd: pkg, stdio: "pipe" });
+      cpSync(join(pkg, "src", "web", "assets"), join(dist, "web", "assets"), { recursive: true });
+      for (const dir of ["migrations", "migrations-keyring", "data"]) symlinkSync(join(pkg, dir), join(root, dir));
+      // A store the step has not run on: an earlier start in this file has marked it complete.
+      const keyringUrl = new URL(container.getConnectionUri());
+      keyringUrl.pathname = "/witan_keyring";
+      const kr = new pg.Client({ connectionString: keyringUrl.toString() });
+      await kr.connect();
+      await kr.query("delete from credential_entries_ready");
+      const port = await new Promise<number>((resolve) => {
+        const s = createNetServer().listen(0, "127.0.0.1", () => {
+          const p = (s.address() as { port: number }).port;
+          s.close(() => resolve(p));
+        });
+      });
+      const child = spawn(process.execPath, [join(dist, "test-seam", "main.js")], {
+        env: { ...env(container.getConnectionUri()), PATH: process.env["PATH"] ?? "", PORT: String(port), WITAN_TEST_FAULT: "credential_backfill_unavailable" },
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      let stderr = "";
+      child.stderr.on("data", (b: Buffer) => (stderr += b.toString()));
+      const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+      let done = false;
+      void exited.then(() => (done = true));
+      // Probe the port for as long as the process runs: not one connection may be accepted.
+      let answered = 0;
+      let probes = 0;
+      const timer = setTimeout(() => child.kill("SIGKILL"), 90_000);
+      while (!done) {
+        probes += 1;
+        await new Promise<void>((resolve) => {
+          const sock = connect(port, "127.0.0.1");
+          sock.once("connect", () => {
+            answered += 1;
+            sock.destroy();
+            resolve();
+          });
+          sock.once("error", () => resolve());
+        });
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      clearTimeout(timer);
+      expect(await exited).toBe(1);
+      expect(stderr).toMatch(/key service is not serving/);
+      expect(probes).toBeGreaterThan(0);
+      expect(answered).toBe(0);
+      expect((await kr.query("select 1 from credential_entries_ready")).rows).toHaveLength(0);
+      await kr.end();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 240_000);
 });

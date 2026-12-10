@@ -4,7 +4,7 @@
 // text through the form-driven browser. Every case that disables or replaces a factor, or throttles one, works on its own fresh account with a TOTP factor bound
 // through the page, so the fixture's factors (carol, frank, dave) stay intact for the rest of the run. Not built here and listed in builder-conf.md: the admin page
 // parts (dave's page, `TC-AUTH-037 (a) admin page`), the audit log, and the notices and mail sink clauses (they need BP-27 and slice 3), and the passkey sign-in parts
-// (known skips by REQ-SEC-074 item 8).
+// (passkey-signin.ts, slice 2d).
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { RECOVERY_CODE } from "../accounts.js";
 import { grep } from "../grep.js";
@@ -56,7 +56,6 @@ export function accountSecurityCases(w: World): void {
   const factorsPage = (b: Browser): Promise<Pg> => b.get("/account/factors");
 
   describe("TC-AUTH second-factor account security", () => {
-    it.skip("TC-AUTH-039 (e), (f) passkey sign-in", () => undefined);
     notBuilt("TC-AUTH-043 (b) declassification confirm", "the refusal of a declassification confirm in a recovery session needs a steward of a declassification source in recovery, written at the re-merge");
     notBuilt("TC-AUTH-043 (e) notices", "the notice to carol and the admins of the recovery is shown in a full page session after the recovery: not read here; the audit records are built in factor-audit.ts and the revocation of the other sessions as TC-AUTH-043 (e) sessions");
     notBuilt("TC-AUTH-037 (b) to (d) admin notices", "the notices to the admins of the org for a binding and a removal are not read: the person's own notice and the audit records are built in factor-audit.ts");

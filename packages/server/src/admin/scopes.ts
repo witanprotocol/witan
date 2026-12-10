@@ -5,7 +5,7 @@
 // steward, the count of its pending versions; never a version, title, label or item ID. An admin creates a group scope (with an existing group or a new
 // one under the same `action_id`), renames it, describes it, maps and unmaps groups, and adds and removes stewards. No scope is deleted. The org scope's
 // name is changed under the settings (Task 12) and its stewards are the admins (REQ-PRIN-032 item 4). The writes are allowed to the app role only inside
-// an admin action (migration 0068, #277 item 7).
+// an admin action (migration 0069, #277 item 7).
 import type { PoolClient } from "pg";
 import { adminActions, pageActor, type AuditEntry } from "../audit/index.js";
 import { rollbackAndRelease } from "../db/release.js";

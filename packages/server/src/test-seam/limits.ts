@@ -7,6 +7,7 @@ import type { FastifyInstance } from "fastify";
 import { CHALLENGE_SECONDS, PENDING_TOTP_SECONDS, RECOVERY_SESSION_SECONDS } from "../accounts/lifetimes.js";
 import { longestWait, type ThrottleConfig } from "../accounts/waits.js";
 import { HOLD_MS } from "../accounts/hold.js";
+import { PASSKEY_SIGNINS_PER_SOURCE } from "../accounts/passkey-signin.js";
 import { FRESH_WINDOW_MS } from "../auth/sessions.js";
 
 export interface LimitsDeps {
@@ -44,6 +45,9 @@ export function limitsOf(d: LimitsDeps) {
     // The failed setup attempts after which a setup code is voided (REQ-PRIN-029 item 4.3): TC-AUTH-052 and TC-CRYPT-036 (e) read it (slice 3).
     ...(d.setupVoidFailures !== undefined ? { setupVoidFailures: d.setupVoidFailures } : {}),
     productionLongestWaitSeconds: longestWait(d.productionThrottle.waitsSeconds),
+    // Slice 2d (decision #286): passkey sign-in with no name. Every refusal uses up its attempt, so an attempt holds one assertion (A = 1); the source
+    // limit is the shared one (S); a source holds at most `openAttempts` live attempts.
+    passkeySignIn: { A: 1, S: d.throttle.sourceFailureLimit, openAttempts: PASSKEY_SIGNINS_PER_SOURCE },
     // The factor counter's own values, only when they differ from the password counter's (it runs on the same wait schedule).
     ...(d.throttle.factorMaxFailures !== undefined && d.throttle.factorMaxFailures !== d.throttle.maxFailures
       ? {

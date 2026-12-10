@@ -5,6 +5,7 @@ import { configureBlocklist } from "./accounts/blocklist.js";
 import { sweepChallenges } from "./accounts/webauthn.js";
 import { sweepForms } from "./admin/forms.js";
 import { closeAlerts, expireAlerts } from "./alerts/raise.js";
+import { PasskeySignins } from "./accounts/passkey-signin.js";
 import { failureClass } from "./authz/context.js";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
@@ -36,7 +37,7 @@ import { withErasureBlock } from "./directory/erasure-block.js";
 import { LocalKeyProvider } from "./crypto/local-provider.js";
 import type { KeyProvider } from "./crypto/provider.js";
 import type { Directory } from "./directory/types.js";
-import { Guard } from "./accounts/guard.js";
+import { Guard, type GuardStep } from "./accounts/guard.js";
 import { AccountRecordStore, type StoreStep } from "./accounts/store.js";
 import { makeIntegrityReporter } from "./items/integrity.js";
 import type { ThrottleConfig } from "./accounts/waits.js";
@@ -86,7 +87,9 @@ export async function createServer(
     /** The named points of a version transition, for the test build's fault seam (Task 16). Never set by the release entry point. */
     transitionStep?: NonNullable<ToolDeps["transition"]>["step"];
     /** The named point inside a verified factor check, for the test build's fault seam (`after_factor_verified`). Never set by the release entry point. */
-    guardStep?: (name: "after_factor_verified") => Promise<void> | void;
+    guardStep?: (name: GuardStep) => Promise<void> | void;
+    /** Test build only: wraps the account record store the routes read through (decision #287's fault). The release entry point passes none. */
+    wrapAccounts?: (a: AccountRecordStore) => AccountRecordStore;
     /** The test build's fault injection (Task 9): each wraps one collaborator. The release entry point passes none of them. */
     wrapDirectory?: (d: Directory) => Directory;
     wrapEmbedder?: (e: Embedder) => Embedder;
@@ -100,6 +103,8 @@ export async function createServer(
     accountStep?: (name: StoreStep) => Promise<void> | void;
     /** Test build only: called after the upgrade's cutover commits and before its storage rewrite. */
     upgradeAfterCutover?: () => void | Promise<void>;
+    /** Test build only: runs once the start-time credential entry step has started (slice 2d); it may throw `KeyServiceUnavailable`. */
+    credentialBackfillFault?: () => void;
     wrapHealth?: <H extends { projection?: () => boolean | Promise<boolean> }>(h: H) => H;
     /** The sign-in page's line saying this is a test build. */
     notice?: string;
@@ -153,7 +158,7 @@ export async function createServer(
     ...(extra.wrapProvider ? { provider: extra.wrapProvider(new LocalKeyProvider(cfg.kekFile, (m) => (extra.log ?? (() => undefined))(m))) } : {}),
   });
   // The sealed directory (REQ-CRYPT-129): an earlier release's accounts and group names are sealed here, before the first request is served.
-  await directoryGate({ cfg, clock, log: extra.log ?? (() => undefined), keys, ...(extra.upgradeFault ? { afterAccount: extra.upgradeFault } : {}), ...(extra.upgradeAfterCutover ? { afterCutover: extra.upgradeAfterCutover } : {}) });
+  await directoryGate({ cfg, clock, log: extra.log ?? (() => undefined), keys, ...(extra.upgradeFault ? { afterAccount: extra.upgradeFault } : {}), ...(extra.upgradeAfterCutover ? { afterCutover: extra.upgradeAfterCutover } : {}), ...(extra.credentialBackfillFault ? { credentialBackfillFault: extra.credentialBackfillFault } : {}) });
   const pool = createPool(runtime);
   const sessions = createSessions(pool, clock);
   // The signing key is created or loaded as soon as the keys are unlocked: now, or at pickup once setup has run (Task 1 pickup).
@@ -267,7 +272,7 @@ export async function createServer(
     keys,
     ring,
     guard,
-    accounts,
+    accounts: extra.wrapAccounts ? extra.wrapAccounts(accounts) : accounts,
     audit,
     signer: lazy.signer,
     clock,
@@ -319,6 +324,8 @@ export async function createServer(
     void sweepForms(pool, clock.now()).catch((e: unknown) => extra.log?.(`admin form sweep failed: ${failureClass(e)}`));
     // Integrity alerts whose last occurrence is more than 90 days old (REQ-CRYPT-130 item 4), with their seen marks.
     void expireAlerts(pool).catch((e: unknown) => extra.log?.(`alert expiry failed: ${failureClass(e)}`));
+    // Slice 2d: the owners of passkey sign-ins that expired, with their challenges.
+    void new PasskeySignins(pool, clock).sweep().catch((e: unknown) => extra.log?.(`passkey sign-in sweep failed: ${failureClass(e)}`));
     // Lookup entries that map to no account (a creation that stopped half way) leave after their grace, so the name can be used again (REQ-CRYPT-111 item 2).
     void sweepOrphanEntries({ pool, ring, keys, writesPaused: async () => (await writesPausedUntil(pool, clock)) !== null, ...(extra.log ? { log: extra.log } : {}) });
   }, SWEEP_INTERVAL_MS);

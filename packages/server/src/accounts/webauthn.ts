@@ -4,7 +4,7 @@
 // check around it is ours: the origin is compared exactly, the relying party ID is the host of the public base URL, user verification is required,
 // attestation is "none", only ES256, RS256 and EdDSA are accepted, the signature counter rule is applied here, and a failure of any kind is one answer.
 import type { PersonHandle } from "../directory/types.js";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import {
   generateAuthenticationOptions,
@@ -43,21 +43,33 @@ const sha256hex = (s: string): string => createHash("sha256").update(s).digest("
 export const challengeHash = (challenge: string): string => sha256hex(challenge);
 
 type Bytes = Uint8Array<ArrayBuffer>;
-export type ChallengeOwner = { kind: "attempt" | "session"; id: string };
+export type ChallengeOwner = { kind: "attempt" | "session" | "passkey"; id: string };
+
+/** The owner column of a challenge: a page session, a password sign-in attempt, or a passkey sign-in (slice 2d; exactly one is set). */
+export const OWNER_COLUMN = { session: "session_id", attempt: "attempt_id", passkey: "passkey_signin_id" } as const;
 export type ChallengePurpose = "signin" | "stepup" | "register";
 
-/** Makes a challenge of 256 random bits, bound to one purpose and one owner (a sign-in attempt or a page session), valid for five minutes, usable once. */
+/** Makes a challenge of 256 random bits, bound to one purpose and one owner (a sign-in attempt, a passkey sign-in or a page session), valid for five minutes, usable once. */
 export async function issueChallenge(db: Pick<Pool | PoolClient, "query">, clock: Clock, purpose: ChallengePurpose, owner: ChallengeOwner): Promise<{ bytes: Bytes; challenge: string }> {
   const bytes = new Uint8Array(randomBytes(32));
   const challenge = Buffer.from(bytes).toString("base64url");
   const now = clock.now();
   // One live challenge per owner: asking again replaces the one before (so options requests cannot pile up rows). The rows of everyone else are not
   // touched here; `sweepChallenges` removes what has expired.
-  await db.query(`delete from webauthn_challenges where ${owner.kind === "session" ? "session_id" : "attempt_id"} = $1 and used_at is null`, [owner.id]);
+  // The column names are the constants above, never input.
+  await db.query(`delete from webauthn_challenges where ${OWNER_COLUMN[owner.kind]} = $1 and used_at is null`, [owner.id]);
   await db.query(
-    `insert into webauthn_challenges (challenge_hash, purpose, session_id, attempt_id, created_at, expires_at)
-     values ($1, $2, $3, $4, $5, $6)`,
-    [challengeHash(challenge), purpose, owner.kind === "session" ? owner.id : null, owner.kind === "attempt" ? owner.id : null, now, new Date(now.getTime() + CHALLENGE_LIFETIME_MS)],
+    `insert into webauthn_challenges (challenge_hash, purpose, session_id, attempt_id, passkey_signin_id, created_at, expires_at)
+     values ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      challengeHash(challenge),
+      purpose,
+      owner.kind === "session" ? owner.id : null,
+      owner.kind === "attempt" ? owner.id : null,
+      owner.kind === "passkey" ? owner.id : null,
+      now,
+      new Date(now.getTime() + CHALLENGE_LIFETIME_MS),
+    ],
   );
   return { bytes, challenge };
 }
@@ -69,7 +81,7 @@ export async function issueChallenge(db: Pick<Pool | PoolClient, "query">, clock
 export async function claimChallenge(db: Pick<Pool | PoolClient, "query">, clock: Clock, purpose: ChallengePurpose, owner: ChallengeOwner, challenge: string): Promise<boolean> {
   const r = await db.query(
     `update webauthn_challenges set used_at = $2
-      where challenge_hash = $1 and purpose = $3 and used_at is null and expires_at > $2 and ${owner.kind === "session" ? "session_id" : "attempt_id"} = $4`,
+      where challenge_hash = $1 and purpose = $3 and used_at is null and expires_at > $2 and ${OWNER_COLUMN[owner.kind]} = $4`,
     [challengeHash(challenge), clock.now(), purpose, owner.id],
   );
   return (r.rowCount ?? 0) === 1;
@@ -82,17 +94,25 @@ export async function sweepChallenges(db: Pick<Pool | PoolClient, "query">, cloc
 }
 
 /** Options for a sign-in or step-up assertion. `allowCredentials` lists only the credentials of the account's record; the server does not rely on it. */
-export function authenticationOptions(rp: RelyingParty, creds: readonly PasskeyEntry[], challenge: Bytes): Promise<PublicKeyCredentialRequestOptionsJSON> {
-  return generateAuthenticationOptions({
+export async function authenticationOptions(rp: RelyingParty, creds: readonly PasskeyEntry[], challenge: Bytes): Promise<PublicKeyCredentialRequestOptionsJSON> {
+  const options = await generateAuthenticationOptions({
     rpID: rp.rpId,
     allowCredentials: creds.map((c) => ({ id: c.credentialId })),
     challenge,
     timeout: CEREMONY_TIMEOUT_MS,
     userVerification: "required",
   });
+  // With no credential to name (a passkey sign-in, slice 2d), no `allowCredentials` key at all: the browser offers the passkeys it holds for this site.
+  if (creds.length === 0) delete options.allowCredentials;
+  return options;
 }
 
 export type Verdict = { kind: "ok"; counter: number; flags: number } | { kind: "regression" } | { kind: "failed" };
+
+/** The counter rule (REQ-SEC-074 item 7): a counter that does not exceed the stored one, when either is non-zero, is a regression. */
+export function counterRegressed(counter: number, stored: number): boolean {
+  return (counter > 0 || stored > 0) && counter <= stored;
+}
 
 /** The flag bits kept per credential: backup eligible and backed up. */
 const flagBits = (eligible: boolean, backedUp: boolean): number => (eligible ? 1 : 0) | (backedUp ? 2 : 0);
@@ -114,11 +134,29 @@ export async function verifyAssertion(rp: RelyingParty, response: Authentication
     });
     const info = out.authenticationInfo;
     if (!out.verified || !info.userVerified || info.credentialID !== entry.credentialId) return { kind: "failed" };
-    if ((info.newCounter > 0 || storedCounter > 0) && info.newCounter <= storedCounter) return { kind: "regression" };
+    if (counterRegressed(info.newCounter, storedCounter)) return { kind: "regression" };
     return { kind: "ok", counter: info.newCounter, flags: flagBits(info.credentialDeviceType === "multiDevice", info.credentialBackedUp) };
   } catch {
     return { kind: "failed" };
   }
+}
+
+/**
+ * The public key a passkey sign-in verifies against when no record holds the credential (slice 2d; REQ-SEC-062 item 5, TC-AUTH-040 j): one ES256 key made
+ * in memory at start and never stored, encoded as a COSE EC2 key the way a record holds one, so the unknown credential costs the one signature check a
+ * known one costs. Its private half is discarded: nothing can sign for it.
+ */
+const DUMMY_COSE_KEY = ((): string => {
+  const jwk = generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ format: "jwk" });
+  const x = Buffer.from(jwk.x as string, "base64url");
+  const y = Buffer.from(jwk.y as string, "base64url");
+  // {1: 2 (EC2), 3: -7 (ES256), -1: 1 (P-256), -2: x, -3: y}
+  return Buffer.concat([Buffer.from([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]), x, Buffer.from([0x22, 0x58, 0x20]), y]).toString("base64url");
+})();
+
+/** The entry the verification of an unknown credential runs against: the dummy key under the credential ID the client named. */
+export function dummyPasskeyEntry(credentialId: string): PasskeyEntry {
+  return { ref: "", credentialId, publicKey: DUMMY_COSE_KEY, alg: -7, backupEligible: false, name: "", addedAt: "1970-01-01T00:00:00.000Z" };
 }
 
 /** The WebAuthn user ID: 32 random bytes made once per account and held only in its record (REQ-SEC-074 item 6). Never the handle, name or a directory ID. */
