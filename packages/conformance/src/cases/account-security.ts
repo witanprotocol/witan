@@ -463,6 +463,7 @@ export function accountSecurityCases(w: World): void {
       expect(await acc.signedIn(c.browser), "her first session too").toBe(false);
       // Her factors and codes, tried before the harness forgets them.
       expect((await acc.signInPasskey(c.user)).refused, "her passkey no longer signs her in").toBe(true);
+      expect((await acc.signInWithPasskey({ as: c.user })).refused, "her passkey no longer signs her in without a name").toBe(true);
       for (const code of c.codes.slice(0, 2)) expect(await acc.recoveryLive((await acc.signIn(c.user, { factor: "recovery", code })).browser), "a recovery code of her set no longer starts a recovery").toBe(false);
       acc.forget(c.user);
       // Her next sign-in with the password alone: no code is asked for, she is prompted to bind a factor, and a code of the old TOTP factor is refused as a step-up.

@@ -10,7 +10,9 @@ import { withAdminTransaction } from "../../src/admin/commit.js";
 import { localOperatorActor, pageActor } from "../../src/audit/index.js";
 import type { AuditActor } from "../../src/audit/actor.js";
 import type { PersonHandle } from "../../src/directory/types.js";
+import { credentialMac } from "../../src/accounts/credential-mac.js";
 import { setTestPassword } from "../helpers/accounts.js";
+import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
 const uniq = (p: string): string => `${p}${randomUUID().slice(0, 8)}`;
@@ -106,6 +108,25 @@ describe("resetAccountFactors (the whole reset, on the caller's transaction)", (
       expect(JSON.stringify(last?.refs)).toContain(p.h);
     });
   }
+
+  it("the reset removes the account's passkey lookup entries after its commit, and a rolled-back reset leaves them (REQ-CRYPT-111 item 2)", async () => {
+    const h = await w.mkUser(uniq("pk"));
+    const auth = new SoftAuthenticator();
+    await w.bindPasskey(h, auth);
+    const entryOf = (): Promise<string | null> => w.ring.findLookupEntry(credentialMac(w.k.keys, auth.id));
+    expect(await entryOf(), "control: the bound passkey has a lookup entry").toBe(h);
+    await expect(
+      withAdminTransaction(txDeps(), { locks: { org: "update" } }, async (tx, collector) => {
+        await resetAccountFactors(resetDeps(), tx, h, pageActor({ handle: admin, kind: "full" }), "factors_lost", collector);
+        throw new Error("the caller abandons the action after the reset");
+      }),
+    ).rejects.toThrow("abandons");
+    expect(await entryOf(), "a reset that rolls back leaves the entry").toBe(h);
+    const out = await withAdminTransaction(txDeps(), { locks: { org: "update" } }, (tx, collector) => resetAccountFactors(resetDeps(), tx, h, pageActor({ handle: admin, kind: "full" }), "factors_lost", collector));
+    expect(out.kind).toBe("ok");
+    expect((await open(h)).passkeys).toEqual([]);
+    expect(await entryOf(), "after the commit the passkey's lookup entry is gone").toBeNull();
+  });
 
   it("the record change, the sessions, the notices and the audit record commit or roll back together; the record stays readable after the rollback", async () => {
     const p = await prepared();
