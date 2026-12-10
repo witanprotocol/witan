@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // Task 18: the agent pages and the access matrix (wireframes 12 to 15; REQ-ADM-040 to 043, REQ-AUTHZ-044; Uma 14.1, Kai I8). Against in-memory fakes of AdminServices.
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdminResult, AgentDetail, AgentSummary, FormToken } from "../../../src/admin/api.js";
 import { registerAdmin } from "../../../src/web/admin/index.js";
@@ -175,8 +176,10 @@ describe("approve and the access matrix (wireframe 14)", () => {
     const a = await one(approveDetail());
     const r = await a.get("/admin/agents/NOTESREF/approve", "admin");
     expect(r.body).toContain("<caption>Access by scope</caption>");
-    // Its own class, so it stacks as cards until the screen is wide enough for every column (Ivy N1).
+    // Its own class, so it stacks as cards until the screen is wide enough for every column (Ivy N1): from 54rem, since the wide matrix (812 px) runs
+    // past the 800 px column between 52rem and about 845 px (Ivy round 2 S1, fix round 3 R3-4).
     expect(r.body).toContain('<table class="data matrix"');
+    expect(readFileSync(new URL("../../../src/web/assets/admin.css", import.meta.url), "utf8")).toMatch(/@media \(min-width: 54rem\) \{\s*table\.data\.matrix thead/);
     expect(r.body).toContain('aria-label="Read in Each person&#39;s private notes"');
     expect(r.body).toContain('aria-label="Read in Sales"');
     expect(r.body).toContain('aria-label="Delete in Sales"');
