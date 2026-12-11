@@ -15,7 +15,8 @@ import { exitAfterFlush } from "../util/exit.js";
  */
 export class KekInitRefused extends Error {}
 
-const HOST_PATH = "deploy/compose/secrets/witan-kek";
+// The container cannot see which host folder is mounted at /secrets (WITAN_SECRETS_DIR), so the text names the folder by its variable.
+const HOST_PATH = "witan-kek in your secrets folder (WITAN_SECRETS_DIR; default deploy/compose/secrets)";
 
 const restoreMessage = () =>
   [
@@ -145,7 +146,7 @@ export async function runKekInit(opts: KekInitOptions): Promise<"created" | "exi
   if ((await orgKeyVerdict(opts.keyringUrl)) === "has_org_key") throw new KekInitRefused(restoreMessage());
   const made = createKeyFileExclusive(opts.keyFilePath, { ...(opts.uid !== undefined ? { uid: opts.uid } : {}), ...(opts.gid !== undefined ? { gid: opts.gid } : {}) });
   enterable(opts);
-  opts.log(made ? `kek-init: key file created at ${HOST_PATH}. Back it up after setup.` : "kek-init: a key file appeared meanwhile. Nothing to do.");
+  opts.log(made ? `kek-init: key file created: ${HOST_PATH}. Back it up after setup.` : "kek-init: a key file appeared meanwhile. Nothing to do.");
   return made ? "created" : "exists";
 }
 

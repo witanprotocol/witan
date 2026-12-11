@@ -42,13 +42,14 @@ export class SetupRefused extends Error {}
 export const NO_CHANNEL_WARNING =
   "warning: no out-of-band channel (such as email) is configured. A notice about a change to an account (a factor added or removed, a password sign-in turned back on, a recovery code used) is shown only at the next sign-in of each recipient.";
 
-export function recoveryReminder(keyFileHostPath = "deploy/compose/secrets/witan-kek"): string {
+export function recoveryReminder(keyFileHostPath = "<secrets folder>/witan-kek"): string {
   return [
     "Your brain is set up.",
     "",
     "IMPORTANT: back up your key file now.",
     "",
     `  File: ${keyFileHostPath}`,
+    "  The secrets folder is WITAN_SECRETS_DIR; if you did not set it, deploy/compose/secrets.",
     "",
     "Without this file the server cannot read any of your data.",
     "If you lose it, the data is gone. Witan cannot recover it for you.",

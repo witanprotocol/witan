@@ -308,7 +308,7 @@ describe("settings (wireframe 21)", () => {
     expect(t).toContain("Hours (1 to 24)");
     expect(t).toContain("A shorter window takes effect after the current window has passed. A longer window takes effect at once.");
     expect(t).toContain("Your organisation holds the main key. It is in a file on this server, so anyone who can read this server's files can read the data.");
-    expect(t).toContain("90 days. After an erasure, the person's private notes in Witan's backups can no longer be opened once 90 days have passed. Shared notes they wrote stay. Copies made outside Witan's backup procedure are not covered.");
+    expect(t).toContain("90 days. After an erasure, the person's private notes in Witan's backups can no longer be opened once 90 days have passed. Shared notes they wrote stay. Copies made outside Witan's backup procedure are not covered. Deleting and erasure are not built in this alpha.");
     expect(t).toContain("No email channel is set up. Notices are shown at each person's next sign-in.");
     expect(t).not.toMatch(/out-of-band/i);
     expect(t).toContain("Agents' access tokens last 10 minutes. A sign-in on these pages lasts 8 hours. Approval links last 1 hour.");

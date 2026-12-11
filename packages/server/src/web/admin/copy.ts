@@ -870,7 +870,7 @@ export const SETTINGS = {
   keyUnknown: "Witan could not say where the main key is held. Ask the person who runs the server.",
   erasure: "Erasure bound",
   erasureText: (days: number): string =>
-    `${days} days. After an erasure, the person's private notes in Witan's backups can no longer be opened once ${days} days have passed. Shared notes they wrote stay. Copies made outside Witan's backup procedure are not covered.`,
+    `${days} days. After an erasure, the person's private notes in Witan's backups can no longer be opened once ${days} days have passed. Shared notes they wrote stay. Copies made outside Witan's backup procedure are not covered. Deleting and erasure are not built in this alpha.`,
   erasureUnknown: "Not stated by this server.",
   notices: "Security notices",
   noChannel: "No email channel is set up. Notices are shown at each person's next sign-in.",
