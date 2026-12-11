@@ -232,7 +232,8 @@ describe("createServer startup", () => {
     try {
       execFileSync(join(pkg, "..", "..", "node_modules", ".bin", "tsc"), ["-p", "tsconfig.seam.json", "--outDir", dist], { cwd: pkg, stdio: "pipe" });
       cpSync(join(pkg, "src", "web", "assets"), join(dist, "web", "assets"), { recursive: true });
-      for (const dir of ["migrations", "migrations-keyring", "data"]) symlinkSync(join(pkg, dir), join(root, dir));
+      // As in the image: the package root holds package.json (the server reads its version from it) and the migrations and data next to dist.
+      for (const dir of ["package.json", "migrations", "migrations-keyring", "data"]) symlinkSync(join(pkg, dir), join(root, dir));
       // A store the step has not run on: an earlier start in this file has marked it complete.
       const keyringUrl = new URL(container.getConnectionUri());
       keyringUrl.pathname = "/witan_keyring";
