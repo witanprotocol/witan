@@ -8,7 +8,7 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser, Pg } from "../pages.js";
-import { canary } from "../fixture.js";
+import { canary, FIXTURE_AGENT_GRANTS } from "../fixture.js";
 import { fixtureSanity, getItem, search } from "./leak.js";
 import { visibleText } from "../forms.js";
 import { auditReader } from "./audit-read.js";
@@ -497,60 +497,74 @@ export function approvalCases(w: World): void {
 
     it("TC-POIS-052 (a) to (c) the page, the record and the provenance of a steward's own version", async () => {
       // REQ-WRT-012, 014, REQ-SEC-030; REQ-AUD-071; REQ-PROV-001
-      const v1 = await propose(w, "carol", "S-fin", { agent: "claude" });
-      const v2 = await propose(w, "carol", "S-fin", { agent: "chatgpt" });
-      const v3 = await propose(w, "alice", "S-fin");
-      const b = await session("carol");
-      // (a) the queue entries and the pages of V1 and V2 carry the text, before the confirm control; V3's carry none. V2 was written through another agent and is still carol's own.
-      const pages: Record<string, Pg> = {};
-      for (const [name, p, own] of [["V1", v1, true], ["V2", v2, true], ["V3", v3, false]] as const) {
-        const v = await versionPage(b, p.marker);
-        expect(v, `(a) carol's queue lists ${name}`).toBeDefined();
-        const { queue, page } = v as NonNullable<typeof v>;
-        pages[name] = page;
-        const entry = entryText(queue, p.marker);
-        expect(entry, `(a) ${name}: the queue shows the entry`).not.toBe("");
-        if (own) {
-          expect(selfText(entry), `(a) ${name}: the queue entry says carol wrote it and no one else will review it (${entry})`).toBe(true);
-          expect(selfText(page.text), `(a) ${name}: the page says so`).toBe(true);
-          expect(beforeConfirm(page, SAYS_NO_REVIEW), `(a) ${name}: the text comes before the confirm control`).toBe(true);
-        } else {
-          expect(noSelfText(entry), `(a) ${name}: the queue entry carries no such text (${entry})`).toBe(true);
-          expect(noSelfText(page.text), `(a) ${name}: nor does the page`).toBe(true);
+      // V2 is written through chatgpt, which the base fixture leaves `new` with the private defaults only: it is approved and given its section 1 grants
+      // for this case, as TC-LEAK-033 does, and put back after.
+      const chatgpt = w.client("chatgpt").clientId;
+      await w.token("carol", "chatgpt"); // the first sign-in registers the agent (as `new`); the status can be set only after it
+      await a.setAgentStatus(chatgpt, "approved");
+      try {
+        for (const g of FIXTURE_AGENT_GRANTS["chatgpt"] ?? []) await w.addGrant("chatgpt", g);
+        const v1 = await propose(w, "carol", "S-fin", { agent: "claude" });
+        const v2 = await propose(w, "carol", "S-fin", { agent: "chatgpt" });
+        const v3 = await propose(w, "alice", "S-fin");
+        const b = await session("carol");
+        // (a) the queue entries and the pages of V1 and V2 carry the text, before the confirm control; V3's carry none. V2 was written through another agent and is still carol's own.
+        const pages: Record<string, Pg> = {};
+        for (const [name, p, own] of [["V1", v1, true], ["V2", v2, true], ["V3", v3, false]] as const) {
+          const v = await versionPage(b, p.marker);
+          expect(v, `(a) carol's queue lists ${name}`).toBeDefined();
+          const { queue, page } = v as NonNullable<typeof v>;
+          pages[name] = page;
+          const entry = entryText(queue, p.marker);
+          expect(entry, `(a) ${name}: the queue shows the entry`).not.toBe("");
+          if (own) {
+            expect(selfText(entry), `(a) ${name}: the queue entry says carol wrote it and no one else will review it (${entry})`).toBe(true);
+            expect(selfText(page.text), `(a) ${name}: the page says so`).toBe(true);
+            expect(beforeConfirm(page, SAYS_NO_REVIEW), `(a) ${name}: the text comes before the confirm control`).toBe(true);
+          } else {
+            expect(noSelfText(entry), `(a) ${name}: the queue entry carries no such text (${entry})`).toBe(true);
+            expect(noSelfText(page.text), `(a) ${name}: nor does the page`).toBe(true);
+          }
         }
-      }
-      // (b) carol confirms the three: `self` true on V1 and V2, no `self` on V3.
-      const m = await auditReader(a).mark();
-      for (const name of ["V1", "V2", "V3"]) expect((await b.submit(pages[name] as Pg, { action: /confirm/ })).status, `(b) ${name} is confirmed`).toBeLessThan(400);
-      for (const [name, p, own] of [["V1", v1, true], ["V2", v2, true], ["V3", v3, false]] as const) {
-        expect(await finOf(p), `(b) ${name} is published`).toBe("published");
-        const recs = await recordsOf(m, "version.approve", p.versionId);
-        expect(recs.length, `(b) one version.approve record for ${name}`).toBe(1);
-        const attrs = (recs[0] as NonNullable<(typeof recs)[0]>).attrs;
-        if (own) expect(attrs["self"], `(b) ${name}: self is true`).toBe("true");
-        else expect(attrs, `(b) ${name}: no self attribute`).not.toHaveProperty("self");
-      }
-      // (c) provenance, from hana and from carol: `self_approved` true for V1 in every result, absent for V3 and F1; reviewed for all three.
-      for (const user of ["hana", "carol"]) {
-        for (const [name, id, own] of [["V1", v1.itemId, true], ["V3", v3.itemId, false], ["F1", w.id("F1"), false]] as const) {
-          const got = await getItem(w, user, "claude", id);
-          expect(got.isError, got.text).toBe(false);
-          const item = (got.structured as { item: { trust_level: string; provenance: Record<string, unknown> } }).item;
-          expect(item.trust_level, `(c) ${user}: ${name} is reviewed`).toBe("reviewed");
-          if (own) expect(selfApproved(got), `(c) ${user}: brain_get ${name} has self_approved true`).toBe(true);
-          else expect(item.provenance, `(c) ${user}: brain_get ${name} has no self_approved`).not.toHaveProperty("self_approved");
+        // (b) carol confirms the three: `self` true on V1 and V2, no `self` on V3.
+        const m = await auditReader(a).mark();
+        for (const name of ["V1", "V2", "V3"]) expect((await b.submit(pages[name] as Pg, { action: /confirm/ })).status, `(b) ${name} is confirmed`).toBeLessThan(400);
+        for (const [name, p, own] of [["V1", v1, true], ["V2", v2, true], ["V3", v3, false]] as const) {
+          expect(await finOf(p), `(b) ${name} is published`).toBe("published");
+          const recs = await recordsOf(m, "version.approve", p.versionId);
+          expect(recs.length, `(b) one version.approve record for ${name}`).toBe(1);
+          const attrs = (recs[0] as NonNullable<(typeof recs)[0]>).attrs;
+          if (own) expect(attrs["self"], `(b) ${name}: self is true`).toBe("true");
+          else expect(attrs, `(b) ${name}: no self attribute`).not.toHaveProperty("self");
         }
-        for (const [name, query, id, own] of [["V1", v1.marker, v1.itemId, true], ["V3", v3.marker, v3.itemId, false], ["F1", canaryBody("F1"), w.id("F1"), false]] as const) {
-          const found = (((await search(w, user, "claude", query)).structured as { results?: { id: string; provenance?: Record<string, unknown> }[] } | undefined)?.results ?? []).find((x) => x.id === id);
-          expect(found, `(c) ${user}: brain_search finds ${name}`).toBeDefined();
-          if (own) expect(found?.provenance?.["self_approved"], `(c) ${user}: the search result of ${name} has self_approved true`).toBe(true);
-          else expect(found?.provenance, `(c) ${user}: the search result of ${name} has no self_approved`).not.toHaveProperty("self_approved");
+        // (c) provenance, from hana and from carol: `self_approved` true for V1 in every result, absent for V3 and F1; reviewed for all three.
+        for (const user of ["hana", "carol"]) {
+          for (const [name, id, own] of [["V1", v1.itemId, true], ["V3", v3.itemId, false], ["F1", w.id("F1"), false]] as const) {
+            const got = await getItem(w, user, "claude", id);
+            expect(got.isError, got.text).toBe(false);
+            const item = (got.structured as { item: { trust_level: string; provenance: Record<string, unknown> } }).item;
+            expect(item.trust_level, `(c) ${user}: ${name} is reviewed`).toBe("reviewed");
+            if (own) expect(selfApproved(got), `(c) ${user}: brain_get ${name} has self_approved true`).toBe(true);
+            else expect(item.provenance, `(c) ${user}: brain_get ${name} has no self_approved`).not.toHaveProperty("self_approved");
+          }
+          for (const [name, query, id, own] of [["V1", v1.marker, v1.itemId, true], ["V3", v3.marker, v3.itemId, false], ["F1", canaryBody("F1"), w.id("F1"), false]] as const) {
+            const found = (((await search(w, user, "claude", query)).structured as { results?: { id: string; provenance?: Record<string, unknown> }[] } | undefined)?.results ?? []).find((x) => x.id === id);
+            expect(found, `(c) ${user}: brain_search finds ${name}`).toBeDefined();
+            if (own) expect(found?.provenance?.["self_approved"], `(c) ${user}: the search result of ${name} has self_approved true`).toBe(true);
+            else expect(found?.provenance, `(c) ${user}: the search result of ${name} has no self_approved`).not.toHaveProperty("self_approved");
+          }
         }
+      } finally {
+        await w.restoreGrants();
+        await a.setAgentStatus(chatgpt, "new");
+        w.forget();
       }
     });
 
     it("TC-POIS-052 (d) a steward's own declassification is shown and recorded, and does not carry into the approval or the provenance", async () => {
       // REQ-WRT-014, REQ-SEC-037; REQ-AUD-071
+      // Only the read of F1 below is an observed source of V4: any earlier read in carol's context within the window would add a requirement (as TC-LEAK-083 does).
+      await w.quiesceReads(600);
       const carol = await session("carol");
       // V4: carol reads F1 (S-fin) and writes to the org scope, so a steward of S-fin has to declassify it, and she is that steward.
       expect((await getItem(w, "carol", "claude", w.id("F1"))).isError).toBe(false);
@@ -571,7 +585,9 @@ export function approvalCases(w: World): void {
       const v = await versionPage(dave, v4.marker);
       expect(v, "V4 is in dave's queue").toBeDefined();
       const { queue, page: davePage } = v as NonNullable<typeof v>;
-      expect(noSelfText(entryText(queue, v4.marker)), "dave's queue entry carries no self-confirmation text").toBe(true);
+      const entry = entryText(queue, v4.marker);
+      expect(entry, "dave's queue shows the entry").not.toBe("");
+      expect(noSelfText(entry), `dave's queue entry carries no self-confirmation text (${entry})`).toBe(true);
       expect(noSelfText(davePage.text), "dave's page carries none").toBe(true);
       const m2 = await auditReader(a).mark();
       expect((await dave.submit(davePage, { action: /confirm/ })).status).toBeLessThan(400);
@@ -586,6 +602,8 @@ export function approvalCases(w: World): void {
 
     it("TC-POIS-052 (d2) a source steward who is not the writer sees no self-confirmation text and leaves no self", async () => {
       // REQ-WRT-014, REQ-SEC-037
+      // Only the read of F1 below is an observed source of V6 (an earlier read of SA1 would make V6 need frank too).
+      await w.quiesceReads(600);
       expect((await getItem(w, "alice", "claude", w.id("F1"))).isError).toBe(false);
       const v6 = await propose(w, "alice", "org");
       const carol = await session("carol");
