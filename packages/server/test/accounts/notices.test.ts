@@ -106,7 +106,7 @@ describe("next-sign-in notices", () => {
     expect((await get(loc, cookie)).statusCode).toBe(200);
     const consent = await openConsent(env.app, cookie, params);
     expect(consent.res.statusCode).toBe(200);
-    expect(consent.res.body).toContain("Allow Test Client?");
+    expect(consent.res.body).toContain("<h1>Allow this application?</h1>");
   });
 
   it("only the recipient dismisses, with the anti-CSRF token and a full page session", async () => {

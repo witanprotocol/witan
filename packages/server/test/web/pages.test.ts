@@ -185,7 +185,8 @@ describe("human pages", () => {
       url: authorizeUrl({ client_id: "helper", redirect_uri: REDIRECT_URI, code_challenge: p.challenge, code_challenge_method: "S256" }),
       headers: { cookie },
     });
-    expect(res.body).toContain('Allow Helper<span class="marker">[U+2066]</span>?');
+    expect(res.body).toContain('<h1>Allow this application?</h1>');
+    expect(res.body).toContain('<strong>Helper<span class="marker">[U+2066]</span></strong> (registered with this server)');
     expect(res.body).not.toContain("⁦");
   });
 

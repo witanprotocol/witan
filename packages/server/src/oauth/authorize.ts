@@ -137,13 +137,20 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
         : level === "A4"
           ? html`<p class="warning" role="note" data-warning="a4"><strong>This application's address and its sign-in return address are on different sites.</strong> Approve only if you trust it.</p>\n`
           : html``;
-    // The client's name, its document host and the return host are values a client supplied: shown as text with every invisible code point marked (REQ-SEC-078).
-    // A client with no name (REQ-PRIN-034 item 4) is called "this application", never by a part of its host.
-    const named = client.name !== undefined ? text(client.name) : null;
-    const body = html`<h1>Allow ${named ?? "this application"}?</h1>
-${warning}<p><strong>${named ?? "This application"}</strong> ${client.host ? html`(client document at <strong>${text(client.host)}</strong>)` : html`(registered with this server)`} asks to connect to your Witan brain. After approval it returns to <strong>${text(redirectHost)}</strong>.</p>
+    // The document host, the return host and a name are values a client supplied: shown as text with every invisible code point marked (REQ-SEC-078).
+    // REQ-PRIN-013 item 4: every server fact (warning, host, registration note, return host) comes before a name the client chose, and the name ends the
+    // block, in its own sentence in its own element, with nothing after it but closing punctuation. The heading never holds a name. A client with no name
+    // (REQ-PRIN-034 item 4) is called "this application", never by a part of its host. A pre-registered client's name was given by an administrator and
+    // stays first.
+    const chosen = client.host !== null && client.declaredName !== undefined ? text(client.declaredName) : null;
+    const who =
+      client.host !== null
+        ? html`This application (client document at <strong>${text(client.host)}</strong>)`
+        : html`<strong>${text(client.name ?? "This application")}</strong> (registered with this server)`;
+    const body = html`<h1>Allow this application?</h1>
+${warning}<p>${who} asks to connect to your Witan brain. After approval it returns to <strong>${text(redirectHost)}</strong>.</p>
 <p>This application will act as you. It gets only the access an administrator has granted it in your organisation; approving does not widen that.</p>
-<form method="post" action="/authorize">
+${chosen === null ? html`` : html`<p>This application calls itself "<span class="chosen">${chosen}</span>".</p>\n`}<form method="post" action="/authorize">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="consent" value="${nonce}">
 ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${hidden("code_challenge", r.v.challenge)}${hidden("code_challenge_method", "S256")}${hidden("state", r.v.state)}${hidden("resource", r.v.resource)}${hidden("response_type", "code")}<button type="submit" name="decision" value="approve">Approve</button>
