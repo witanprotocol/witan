@@ -63,24 +63,39 @@ const AGENT_STATUS: Record<string, string> = { approved: "approved", new: "new, 
 const SOURCE_KINDS: Record<string, string> = { observed: "Read by the agent before writing", cited: "Cited by the writer" };
 
 /**
- * An agent as a person sees it on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021): its name, labelled as its own choice
- * for a metadata document client, beside the host of its client ID (taken from the version, so not self-asserted) or "registered with this server", and the
- * return hosts its registry entry holds. With no name it is named by its client ID, never "unnamed" and never by its host alone (Uma M1).
+ * An agent as a person sees it on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021). For a metadata document client, what
+ * the server knows comes first: the host of its client ID (taken from the version, so not self-asserted) and the return hosts its registry entry holds. The
+ * name it chose follows, quoted, so it cannot pass for the server's own notes (Kai R1); with no name, its client ID follows instead, never "unnamed" and
+ * never its host alone as a name (Uma M1). A pre-registered client's name was given by an administrator and stays first: "Name (registered with this server)".
+ * `known` is the server's part, `chosen` the name the agent chose or null.
  */
-function agentText(clientId: string, name: string | null, redirectHosts: readonly string[]): string {
-  const cimd = clientId.startsWith("https://");
-  let origin = "registered with this server";
-  if (cimd) {
-    try {
-      origin = `client document at ${new URL(clientId).host}`;
-    } catch {
-      origin = `client document at ${clientId}`;
-    }
-  }
+function agentParts(clientId: string, name: string | null, redirectHosts: readonly string[]): { known: string; chosen: string | null } {
   // An https return host is shown without its scheme, with its port where not the default; another scheme stays visible (as on the admin page).
-  const returns = redirectHosts.map((h) => h.replace(/^https:\/\//, ""));
-  const notes = [name === null ? "it gave no name" : cimd ? "name chosen by the agent" : null, origin, returns.length > 0 ? `returns to ${returns.join(", ")}` : null];
-  return `${name ?? clientId} (${notes.filter((n) => n !== null).join("; ")})`;
+  const returns = redirectHosts.length > 0 ? `returns to ${redirectHosts.map((h) => h.replace(/^https:\/\//, "")).join(", ")}` : null;
+  if (!clientId.startsWith("https://")) {
+    const notes = [name === null ? "gave no name" : null, "registered with this server", returns].filter((n) => n !== null);
+    return { known: `${name ?? clientId} (${notes.join("; ")})`, chosen: null };
+  }
+  let host = clientId;
+  try {
+    host = new URL(clientId).host;
+  } catch {
+    // shown as the whole client ID
+  }
+  const known = returns === null ? host : `${host} (${returns})`;
+  return name === null ? { known: `${known}, gave no name; client ID ${clientId}`, chosen: null } : { known, chosen: name };
+}
+
+/** The agent on a page: the chosen name quoted in its own element. */
+function agentHtml(show: (s: string) => Html, clientId: string, name: string | null, redirectHosts: readonly string[]): Html {
+  const { known, chosen } = agentParts(clientId, name, redirectHosts);
+  return chosen === null ? show(known) : html`${show(known)}, calls itself "<span class="chosen">${show(chosen)}</span>"`;
+}
+
+/** The agent in a filter option, which holds text only: the chosen name quoted. */
+function agentOption(clientId: string, name: string | null, redirectHosts: readonly string[]): string {
+  const { known, chosen } = agentParts(clientId, name, redirectHosts);
+  return chosen === null ? known : `${known}, calls itself "${chosen}"`;
 }
 
 const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
@@ -241,13 +256,13 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       };
       const items = shown.map((r) => {
         const body = bodies.get(r.id) as ItemBody;
-        const through = r.agent_client_id !== null ? html` through ${show(agentText(r.agent_client_id, r.agent_name, r.redirect_hosts ?? []))}` : "";
+        const through = r.agent_client_id !== null ? html` through ${agentHtml(show, r.agent_client_id, r.agent_name, r.redirect_hosts ?? [])}` : "";
         return html`<li><a href="${versionPath(r.id)}">${show(body.title)}</a><br><span class="muted">For ${show(names.get(r.target_scope_id) ?? "a scope")}. Proposed ${dayText(r.created_at)} by ${show(writers.get(r.writer_handle) ?? "unknown")}${through}.</span></li>`;
       });
       const option = (value: string, label: Html | string, current: string | null) => html`<option value="${value}"${value === (current ?? "") ? html` selected` : ""}>${label}</option>`;
       const filterForm = html`<form method="get" action="/approvals" class="filters">
 <label for="f-scope">Scope</label> <select id="f-scope" name="scope">${option("", "All my scopes", f.scope)}${ctx.stewardScopes.map((s) => option(s, show(names.get(s) ?? "a scope"), f.scope))}</select>
-<label for="f-agent">Agent</label> <select id="f-agent" name="agent">${option("", "All agents", f.agent)}${agents.map((x) => option(x.ref, show(agentText(x.client_id, x.name, x.redirect_hosts)), f.agent))}</select>
+<label for="f-agent">Agent</label> <select id="f-agent" name="agent">${option("", "All agents", f.agent)}${agents.map((x) => option(x.ref, show(agentOption(x.client_id, x.name, x.redirect_hosts)), f.agent))}</select>
 <label for="f-order">Order</label> <select id="f-order" name="order">${option("oldest", "Oldest first", f.order)}${option("newest", "Newest first", f.order)}</select>
 <button type="submit">Show</button>
 </form>`;
@@ -350,7 +365,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
     const agentLine =
       meta.agentClientId === null
         ? html`<dd>None: written by a person.</dd>`
-        : html`<dd>${show(agentText(meta.agentClientId, meta.agentName, entry?.redirect_hosts ?? []))} <span class="muted">(${show(LEVELS[meta.agentLevel ?? ""] ?? meta.agentLevel ?? "unknown level")} when it wrote this; status now: ${show(AGENT_STATUS[agent ?? ""] ?? agent ?? "unknown")})</span></dd>`;
+        : html`<dd>${agentHtml(show, meta.agentClientId, meta.agentName, entry?.redirect_hosts ?? [])} <span class="muted">(${show(LEVELS[meta.agentLevel ?? ""] ?? meta.agentLevel ?? "unknown level")} when it wrote this; status now: ${show(AGENT_STATUS[agent ?? ""] ?? agent ?? "unknown")})</span></dd>`;
     const external = body.external.map((c) => html`<li>${externalLink(c.uri)}${c.title ? html` <span class="muted">${show(c.title)}</span>` : ""}</li>`);
     const note = markerNote(markers);
     const blocked = agent === "blocked";
