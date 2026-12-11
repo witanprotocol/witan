@@ -1,9 +1,0 @@
-# SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 The Witan Authors
-# Configuration for the DCO GitHub app (https://github.com/apps/dco). It does nothing until the app is installed on the repository (decisions #101, #112).
-# Before installing, the owner must rule on `members: true` against agents never signing off (#56); see .agent-work/tickets/ALPHA/otto.md.
-require:
-  members: true
-allowRemediationCommits:
-  individual: true
-  thirdParty: false
