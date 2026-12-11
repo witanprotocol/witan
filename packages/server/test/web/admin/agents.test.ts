@@ -235,11 +235,18 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(p.headers["location"]).toBe("/admin/agents/TW?done=agent_approved");
   });
 
-  it("the posted choice decides what is sent: personal sends no cells, the preset sends the flag, the table sends only the cells that apply", async () => {
+  it("the posted choice decides what is sent: the preset sends the flag, a preset or personal approval sends only the cells the admin changed, the table sends every cell that applies", async () => {
     const approve = vi.fn(async () => done("agent_approved"));
-    const a = await one(approveDetail(), { approve });
-    await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "preset", "c__private.read": "allow" }, "admin");
+    const grants = [{ selector: { kind: "org" }, action: "read", effect: "deny" }] as AgentDetail["grants"];
+    const a = await one(approveDetail(notes, { grants }), { approve });
+    // Untouched cells post what the page showed ("Not set", the stored deny) and are not sent: an untouched matrix must not void the defaults (Kai).
+    await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "preset", "c__private.read": "unset", "c__groups.read": "unset", "c__org.read": "deny" }, "admin");
     expect(approve).toHaveBeenLastCalledWith(ACTOR, "t", "NOTESREF", { cells: [], preset: true, giveAgain: [] });
+    // A cell the admin changed goes along with the preset, so the server sees a deny that disagrees with it (TC-AUTH-054 (i5), Remy I1).
+    await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "preset", "c__groups.read": "deny", "c__private.read": "unset" }, "admin");
+    expect(approve).toHaveBeenLastCalledWith(ACTOR, "t", "NOTESREF", { cells: [{ selector: { kind: "groups" }, action: "read", effect: "deny" }], preset: true, giveAgain: [] });
+    await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "personal", "c__private.delete": "deny" }, "admin");
+    expect(approve).toHaveBeenLastCalledWith(ACTOR, "t", "NOTESREF", { cells: [{ selector: { kind: "private" }, action: "delete", effect: "deny" }], preset: false, giveAgain: [] });
     await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "choose", "c__s-SCOPESALES.read": "allow", "c__s-SCOPESALES.delete": "deny", "c__s-SCOPESALES.write_private": "allow", "c__s-OTHER.read": "allow", "c__private.propose": "allow", "c__private.read": "weird" }, "admin");
     const sent = (approve.mock.calls.at(-1) as unknown as [unknown, unknown, unknown, { cells: unknown[] }])[3].cells;
     expect(sent).toEqual([
@@ -256,6 +263,30 @@ describe("approve and the access matrix (wireframe 14)", () => {
     const b = await one(approveDetail(), { saveGrants: vi.fn(async () => ({ kind: "refused", reason: "blocked_widening" }) as AdminResult<never>) });
     const rb = await b.post("/admin/agents/NOTESREF/access", { token: "t" }, "admin");
     expect(textOf(rb.body)).toContain("Notes Assistant is blocked. Unblock it before you give it more access. Nothing was changed.");
+  });
+
+  it("conflicting choices show the approval form again with a message and every choice kept, not a dead end (spec row 198, Remy I2)", async () => {
+    const earlier = [{ selector: salesRow.selector, action: "read", effect: "allow" }] as AgentDetail["earlierGrants"];
+    const approve = vi.fn(async () => ({ kind: "refused", reason: "conflicting_choices" }) as AdminResult<never>);
+    const a = await one(approveDetail(agent("TW", { displayName: "Team Writer", reset: true }), { earlierGrants: earlier }), { approve });
+    const r = await a.post("/admin/agents/TW/approve", { token: "t", access: "choose", ga__0: "1", "c__s-SCOPESALES.read": "deny" }, "admin");
+    expect(r.status).toBe(409);
+    expect(textOf(r.body)).toContain("Two of your choices give the same access different settings. Check the choices and send the form again. Nothing was changed.");
+    expect(r.body).toContain("Approve");
+    expect(hiddenOf(r.body, "/admin/agents/TW/approve", "token")).toBe("tok-ap");
+    expect(r.body).toMatch(/name="c__s-SCOPESALES\.read"[^>]*>[\s\S]*?<option value="deny" selected>/);
+    expect(r.body).toMatch(/name="ga__0"[^>]*checked/);
+    expect(r.body).toMatch(/value="choose"[^>]*checked/);
+  });
+
+  it("a blocked entry that returns to New is offered no access form, and the page says its access is chosen at approval (REQ-ADM-043, Kai I2)", async () => {
+    const blocked = agent("B1", { displayName: "Old Sync", status: "blocked" });
+    const a = await one(detail(blocked, { returnsTo: "new", forms: { "agent.unblock": tok("u") } }));
+    const r = await a.get("/admin/agents/B1", "admin");
+    expect(r.body).not.toContain("/access");
+    const t = textOf(r.body);
+    expect(t).not.toContain("you can only remove access or add a Deny");
+    expect(t).toContain("It goes back to New when you unblock it. Choose its access when you approve it.");
   });
 
   it("the A3 and A4 widening warning page carries every posted choice and the new token, and says the agent's reason", async () => {

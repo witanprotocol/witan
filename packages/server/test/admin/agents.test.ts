@@ -7,6 +7,7 @@ import type { AccountServiceDeps } from "../../src/admin/accounts.js";
 import { agentDetail, approveAgent, blockAgent, giveAgentGrantAgain, listAgents, saveAgentGrants, unblockAgent } from "../../src/admin/agents.js";
 import type { AdminActor, AgentRef, FormToken, GrantCell } from "../../src/admin/api.js";
 import { DraftStore } from "../../src/admin/drafts.js";
+import { issueForm } from "../../src/admin/forms.js";
 import { recordRedemption } from "../../src/agents/registry.js";
 import { resolveClient, type Client } from "../../src/oauth/clients.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
@@ -57,6 +58,11 @@ describe("the agents section", () => {
     const t = (await agentDetail(d, actor, ref))?.forms[kind];
     if (!t) throw new Error(`${kind} is not offered`);
     return t;
+  };
+  /** A token the page no longer offers (a crafted POST): bound to the entry's current generation, as the page's own would be. */
+  const crafted = async (ref: AgentRef, kind: AgentForm, actor = a): Promise<FormToken> => {
+    const { generation } = (await pool().query<{ generation: string }>("select generation from agents where ref = $1", [ref])).rows[0] as { generation: string };
+    return issueForm(pool(), actor.pageSessionId, kind, ref, { agents: Number(generation) });
   };
   const approved = async (o: { redirects?: string[] } = {}) => {
     const s = await seen(o);
@@ -242,14 +248,20 @@ describe("the agents section", () => {
     // A default left at not set conflicts with an allow of the same cell.
     const two = await seen();
     expect(await approve(two, { cells: [unset("private", "delete"), allow("private", "delete")] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
+    // A refusal does not use the form up: the approval form shown again is answered with the corrected choices (spec row 198, Remy I2).
+    const token = await form(two.ref, "agent.approve");
+    expect(await approveAgent(d, a, token, two.ref, { cells: [deny("groups", "read")], preset: true, giveAgain: [] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
+    expect(await approveAgent(d, a, token, two.ref, { cells: [], preset: true, giveAgain: [] })).toEqual({ kind: "done", line: "agent_approved" });
   });
 
   it("TC-AUTH-054 (i6): a blocked new entry takes no grant change, and unblocking returns it to new with only the defaults (Kai I1)", async () => {
     const { c, ref } = await seen();
     expect(await blockAgent(d, a, await form(ref, "agent.block"), ref)).toEqual({ kind: "done", line: "agent_blocked" });
+    // The page offers no form that changes its grants or gives an earlier grant again, only the unblock (TC-AUTH-054 (i8c), REQ-ADM-043).
+    expect(Object.keys((await agentDetail(d, a, ref))?.forms ?? {}).sort()).toEqual(["agent.unblock"]);
     const loose = await admin({ fresh: false });
-    expect(await saveAgentGrants(d, loose, await form(ref, "agent.grants", loose), ref, { cells: [deny("private", "delete")] })).toEqual({ kind: "refused", reason: "blocked_new" });
-    expect(await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [allow("org", "read")] })).toEqual({ kind: "refused", reason: "blocked_new" });
+    expect(await saveAgentGrants(d, loose, await crafted(ref, "agent.grants", loose), ref, { cells: [deny("private", "delete")] })).toEqual({ kind: "refused", reason: "blocked_new" });
+    expect(await saveAgentGrants(d, a, await crafted(ref, "agent.grants"), ref, { cells: [allow("org", "read")] })).toEqual({ kind: "refused", reason: "blocked_new" });
     expect(await grants(c)).toEqual([]);
     expect((await records(c)).filter((r) => r.action === "agent.grant")).toEqual([]);
     expect(await unblockAgent(d, a, await form(ref, "agent.unblock"), ref)).toEqual({ kind: "done", line: "agent_unblocked" });
@@ -279,6 +291,35 @@ describe("the agents section", () => {
       "added:write_private:allow",
       "removed:delete:deny",
     ]);
+  });
+
+  it("TC-AUTH-054 (i8a), (i8b): the preset never replaces a stored deny, and an earlier allow given again over a stored deny is refused (decision #317)", async () => {
+    const preset = await seen();
+    await store(preset.c, "org", "read", "deny");
+    expect(await approve(preset, { preset: true })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await grants(preset.c)).toEqual([
+      "groups:propose:allow",
+      "groups:read:allow",
+      "groups:supersede:allow",
+      "org:propose:allow",
+      "org:read:deny",
+      "org:supersede:allow",
+      "private:delete:allow",
+      "private:read:allow",
+      "private:write_private:allow",
+    ]);
+    // No record for the cell that kept its stored deny, and no removal at all.
+    expect((await netRecords(preset.c)).filter((r) => r.startsWith("org:read"))).toEqual([]);
+
+    const { c, ref } = await approved();
+    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [allow("org", "read")] });
+    await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8082/cb`] });
+    await store(c, "org", "read", "deny");
+    const before = (await records(c)).length;
+    expect(await approve({ ref }, { giveAgain: [allow("org", "read")] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
+    expect(await statusOf(c)).toBe("new");
+    expect(await grants(c)).toEqual(["org:read:deny"]);
+    expect((await records(c)).length).toBe(before);
   });
 
   it("saving the access as it is answers that nothing changed, with no record (Uma S1, Remy N1)", async () => {
@@ -363,9 +404,9 @@ describe("the agents section", () => {
     // The defaults are left out of the earlier grants (REQ-AUTHZ-044 item 4).
     expect(detail?.earlierGrants).toEqual([allow("groups", "read"), { selector: { kind: "org" }, action: "propose", effect: "deny" }]);
     expect(detail).toMatchObject({ returnsTo: "new", before: { redirectHosts: [hostOf(c)] } });
-    expect(await giveAgentGrantAgain(d, a, await form(ref, "agent.give_again"), ref, allow("groups", "read"))).toEqual({ kind: "refused", reason: "blocked_new" });
+    expect(await giveAgentGrantAgain(d, a, await crafted(ref, "agent.give_again"), ref, allow("groups", "read"))).toEqual({ kind: "refused", reason: "blocked_new" });
     // The entry returns to `new`, so no grant change is made while it is blocked, not even a narrowing (REQ-AUTHZ-044 item 1).
-    expect(await giveAgentGrantAgain(d, a, await form(ref, "agent.give_again"), ref, { selector: { kind: "org" }, action: "propose", effect: "deny" })).toEqual({ kind: "refused", reason: "blocked_new" });
+    expect(await giveAgentGrantAgain(d, a, await crafted(ref, "agent.give_again"), ref, { selector: { kind: "org" }, action: "propose", effect: "deny" })).toEqual({ kind: "refused", reason: "blocked_new" });
     expect(await grants(c)).toEqual([]);
     expect(await unblockAgent(d, a, await form(ref, "agent.unblock"), ref)).toEqual({ kind: "done", line: "agent_unblocked" });
     expect(await statusOf(c)).toBe("new");
