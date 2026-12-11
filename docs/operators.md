@@ -102,6 +102,11 @@ Recovery codes are shown once, when a holder binds the first second factor. Keep
 
 A restore puts back an older state. It can bring back a second factor the holder had removed, recovery codes that were already used, and reset the throttle counters (R16 in `spec/security/threat-model.md`). It also empties the read log, so the server pauses calls that create a version for one observation window after every restore (REQ-SEC-071); reads and confirming proposals go on. Tell the holders of factors that were removed on purpose to remove them again.
 
+A restore from an older backup also undoes every access removal made after that backup: group memberships, steward and admin roles, scope mappings, agent grants and blocks, disabled accounts, revoked sessions, rejected proposals (a rejected proposal is pending again, so a steward can approve it) and revoked token signing keys. The command does not replay the erasure log or replace the signing keys, and says so when it ends. Before you open sign-in again:
+
+1. Redo the removals made after the backup. The audit log lists them (`witan audit export`; see `docs/audit-log.md`).
+2. Revoke again every signing key that was revoked after the backup: `witan keys revoke <key id> --reason <reason>`. Do not rotate instead: a rotation keeps the old key retired for 20 minutes, so tokens it signed keep verifying until then (see "Token signing keys" above).
+
 ## The sealed directory and the upgrade from slice 2b (REQ-CRYPT-111 to 129, REQ-SEC-081)
 
 From slice 2c on, account names, password hashes and group names are no longer stored as plain text. Each account's name and password hash live in its sealed record; a name is found through a keyed lookup entry in the keyring; a group name is sealed with the organisation key. A database dump, a volume snapshot or a backup of the item store alone therefore holds none of them. This is true for a new install from its first day. On a deployment upgraded from slice 2b it is true from the upgrade on: copies made before the upgrade, and a volume snapshot taken soon after it, can still hold them (see "Before you upgrade" below). A deployment that ran slice 2b is upgraded once, by the server itself, on its first start of this release. You do not run a command.
