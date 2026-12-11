@@ -123,7 +123,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
+         "description": "At most 200 Unicode code points in every directory mode (REQ-PRIN-034). Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -167,7 +167,7 @@ export const BUNDLED_SCHEMAS = {
          "maxLength": 2048
         },
         "name": {
-         "description": "Display name. Self-asserted by the client registration; display only. In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
+         "description": "Display name. Self-asserted by the client registration; display only. At most 200 Unicode code points (REQ-PRIN-034). In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
          "type": "string",
          "minLength": 1,
          "maxLength": 200
@@ -634,7 +634,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
+         "description": "At most 200 Unicode code points in every directory mode (REQ-PRIN-034). Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -678,7 +678,7 @@ export const BUNDLED_SCHEMAS = {
          "maxLength": 2048
         },
         "name": {
-         "description": "Display name. Self-asserted by the client registration; display only. In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
+         "description": "Display name. Self-asserted by the client registration; display only. At most 200 Unicode code points (REQ-PRIN-034). In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
          "type": "string",
          "minLength": 1,
          "maxLength": 200
@@ -1424,7 +1424,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
+         "description": "At most 200 Unicode code points in every directory mode (REQ-PRIN-034). Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -1468,7 +1468,7 @@ export const BUNDLED_SCHEMAS = {
          "maxLength": 2048
         },
         "name": {
-         "description": "Display name. Self-asserted by the client registration; display only. In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
+         "description": "Display name. Self-asserted by the client registration; display only. At most 200 Unicode code points (REQ-PRIN-034). In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
          "type": "string",
          "minLength": 1,
          "maxLength": 200
@@ -1689,7 +1689,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
+         "description": "At most 200 Unicode code points in every directory mode (REQ-PRIN-034). Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -1733,7 +1733,7 @@ export const BUNDLED_SCHEMAS = {
          "maxLength": 2048
         },
         "name": {
-         "description": "Display name. Self-asserted by the client registration; display only. In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
+         "description": "Display name. Self-asserted by the client registration; display only. At most 200 Unicode code points (REQ-PRIN-034). In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
          "type": "string",
          "minLength": 1,
          "maxLength": 200
@@ -2462,7 +2462,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
+         "description": "At most 200 Unicode code points in every directory mode (REQ-PRIN-034). Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -2506,7 +2506,7 @@ export const BUNDLED_SCHEMAS = {
          "maxLength": 2048
         },
         "name": {
-         "description": "Display name. Self-asserted by the client registration; display only. In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
+         "description": "Display name. Self-asserted by the client registration; display only. At most 200 Unicode code points (REQ-PRIN-034). In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
          "type": "string",
          "minLength": 1,
          "maxLength": 200
@@ -2720,7 +2720,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
+         "description": "At most 200 Unicode code points in every directory mode (REQ-PRIN-034). Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -2764,7 +2764,7 @@ export const BUNDLED_SCHEMAS = {
          "maxLength": 2048
         },
         "name": {
-         "description": "Display name. Self-asserted by the client registration; display only. In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
+         "description": "Display name. Self-asserted by the client registration; display only. At most 200 Unicode code points (REQ-PRIN-034). In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
          "type": "string",
          "minLength": 1,
          "maxLength": 200
@@ -3499,7 +3499,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
+         "description": "At most 200 Unicode code points in every directory mode (REQ-PRIN-034). Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -3543,7 +3543,7 @@ export const BUNDLED_SCHEMAS = {
          "maxLength": 2048
         },
         "name": {
-         "description": "Display name. Self-asserted by the client registration; display only. In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
+         "description": "Display name. Self-asserted by the client registration; display only. At most 200 Unicode code points (REQ-PRIN-034). In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
          "type": "string",
          "minLength": 1,
          "maxLength": 200
@@ -3757,7 +3757,7 @@ export const BUNDLED_SCHEMAS = {
          "type": "string",
          "minLength": 1,
          "maxLength": 200,
-         "description": "Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
+         "description": "At most 200 Unicode code points in every directory mode (REQ-PRIN-034). Resolved from the person record when the result is built, and present only when the person record holds a display name and opens; never an account name, sign-in name or email address (REQ-PROV-009, REQ-PRIN-026). Absent once the person has been erased, and absent, without pseudonymised, when the person record fails to open (REQ-AUTHZ-043)."
         },
         "pseudonymised": {
          "description": "True when the person has been erased: the id is the same handle as before, and no display name can be resolved any more (REQ-ERA-020, REQ-PROV-009).",
@@ -3801,7 +3801,7 @@ export const BUNDLED_SCHEMAS = {
          "maxLength": 2048
         },
         "name": {
-         "description": "Display name. Self-asserted by the client registration; display only. In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
+         "description": "Display name. Self-asserted by the client registration; display only. At most 200 Unicode code points (REQ-PRIN-034). In provenance it is the name the agent registry held at the time of the write or event, and never changes afterwards (REQ-PROV-013).",
          "type": "string",
          "minLength": 1,
          "maxLength": 200
