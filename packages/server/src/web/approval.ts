@@ -66,6 +66,8 @@ const WARNINGS: Record<string, string> = {
 const warningFor = (level: string | null): string | null => (level === "A1" || level === "A2" ? null : (WARNINGS[level ?? ""] ?? WARNINGS.A4 ?? null));
 const TRUST: Record<string, string> = { unreviewed: "Not yet reviewed by a steward", reviewed: "Reviewed by a steward" };
 const AGENT_STATUS: Record<string, string> = { approved: "approved", new: "new, not yet approved", blocked: "blocked" };
+/** REQ-WRT-014 item 1: server text, in the queue entry and on the version page before the confirm control, when the signed-in steward wrote the version. */
+const SELF_TEXT = "You wrote this. No one else will review it.";
 const SOURCE_KINDS: Record<string, string> = { observed: "Read by the agent before writing", cited: "Cited by the writer" };
 
 /**
@@ -266,7 +268,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const items = shown.map((r) => {
         const body = bodies.get(r.id) as ItemBody;
         const through = r.agent_client_id !== null ? html` through ${agentHtml(show, r.agent_client_id, r.agent_name, r.redirect_hosts ?? [], r.agent_level)}` : "";
-        return html`<li><a href="${versionPath(r.id)}">${show(body.title)}</a><br><span class="muted">For ${show(names.get(r.target_scope_id) ?? "a scope")}. Proposed ${dayText(r.created_at)} by ${show(writers.get(r.writer_handle) ?? "unknown")}${through}.</span></li>`;
+        return html`<li><a href="${versionPath(r.id)}">${show(body.title)}</a><br><span class="muted">For ${show(names.get(r.target_scope_id) ?? "a scope")}. Proposed ${dayText(r.created_at)} by ${show(writers.get(r.writer_handle) ?? "unknown")}${through}.</span>${r.writer_handle === session.handle ? html`<br><strong>${SELF_TEXT}</strong>` : ""}</li>`;
       });
       const option = (value: string, label: Html | string, current: string | null) => html`<option value="${value}"${value === (current ?? "") ? html` selected` : ""}>${label}</option>`;
       const filterForm = html`<form method="get" action="/approvals" class="filters">
@@ -386,6 +388,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
     const note = markerNote(markers);
     const blocked = agent === "blocked";
     const reset = agent === "new";
+    const own = meta.writerHandle === ctx.person;
     return (csrf, proposalRef) => html`<h1>${title}</h1>
 ${note}<dl>
 <dt>Target scope</dt><dd>${target}</dd>
@@ -395,7 +398,7 @@ ${agentFacts}<dt>Review status</dt><dd>${show(TRUST[meta.trustLevel] ?? meta.tru
 ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}</dl>
 <h2>Content</h2>
 <pre class="content">${content}</pre>
-${external.length > 0 ? html`<h2>External citations</h2>\n<ul>\n${external}\n</ul>\n` : ""}${sources.length > 0 ? html`<h2>Sources you can read</h2>\n<ul>\n${sources.map((s) => html`<li>${show(SOURCE_KINDS[s.kind] ?? s.kind)}: <span class="muted">${s.id}</span></li>`)}\n</ul>\n` : ""}${
+${external.length > 0 ? html`<h2>External citations</h2>\n<ul>\n${external}\n</ul>\n` : ""}${sources.length > 0 ? html`<h2>Sources you can read</h2>\n<ul>\n${sources.map((s) => html`<li>${show(SOURCE_KINDS[s.kind] ?? s.kind)}: <span class="muted">${s.id}</span></li>`)}\n</ul>\n` : ""}${own ? html`<p role="note"><strong>${SELF_TEXT}</strong></p>\n` : ""}${
       blocked
         ? html`<p class="error" role="alert">The agent that wrote this is blocked, so it cannot be confirmed now. It can be confirmed again once the agent is unblocked.</p>`
         : html`${reset ? html`<p class="warning" role="note"><strong>Warning.</strong> The agent that wrote this has not been approved since it was reset.</p>\n` : ""}<form method="post" action="${versionPath(meta.id)}/confirm">

@@ -23,7 +23,7 @@ import type { PagePermit, VersionRef } from "../authz/permit.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { PersonHandle } from "../directory/types.js";
-import { offeredTo, type OfferedRequest } from "../items/declass.js";
+import { isOwnProposal, offeredTo, type OfferedRequest } from "../items/declass.js";
 import { confirmDeclassification } from "../items/declassify.js";
 import { rejectDeclassification } from "../items/reject.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
@@ -176,7 +176,7 @@ ${items}
     };
   }
 
-  function view(body: ItemBody, names: Map<string, string | undefined>, offered: OfferedRequest, sources: SourceLine[], csrf: string): Html {
+  function view(body: ItemBody, names: Map<string, string | undefined>, offered: OfferedRequest, sources: SourceLine[], csrf: string, own: boolean): Html {
     let markers = 0;
     const show = (s: string): Html => {
       const r = showText(s);
@@ -200,7 +200,7 @@ ${note}<p>The proposal below was written with content from ${recorded}. If you c
 <pre class="content">${content}</pre>
 ${external.length > 0 ? html`<h3>External citations</h3>\n<ul>\n${external}\n</ul>\n` : ""}<h2>Sources recorded in ${recorded}</h2>
 ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul>\n${sourceItems}\n</ul>`}
-<form method="post" action="${declassPath(offered.id)}/confirm">
+${own ? html`<p role="note"><strong>You wrote this proposal. No other steward of ${recorded} will review this declassification.</strong></p>\n` : ""}<form method="post" action="${declassPath(offered.id)}/confirm">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="requirement" value="${offered.id}">
 <input type="hidden" name="proposal" value="${offered.proposalRef}">
@@ -228,6 +228,8 @@ ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul>\n${sourceI
       const ref = offered ? (await ctx.versionRefs([offered.versionId]))[0] : undefined;
       const permit = offered && ref ? await checkVersionForPage(ctx, ref, "declassify", offered.recordedScopeId) : null;
       if (!offered || !ref || !permit) return notFoundPage(reply);
+      // Asked while the page's own settings are still on the connection: `commitPageReads` below ends the transaction that holds them (REQ-WRT-014 item 1).
+      const own = await isOwnProposal(ctx.client, offered.versionId, offered.recordedScopeId);
       const opened = await open(ctx, [permit]);
       laters.push(opened.later);
       const body = opened.bodies.get(ref.id);
@@ -238,7 +240,7 @@ ${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul>\n${sourceI
       // Recorded and committed before the first byte, each under its own scope: the proposal under its target scope, a source where it is (Task 9).
       await commitPageReads(ctx, [ref, ...sources.refs]);
       const csrf = issueCsrf(reply);
-      return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf)}`));
+      return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf, own)}`));
     } catch (e) {
       deps.log?.(`declassification page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);

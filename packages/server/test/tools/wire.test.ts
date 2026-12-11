@@ -31,6 +31,18 @@ describe("toWireItem: the one WireItem producer", () => {
     expect(published).toMatchObject({ version: 2, scope: { id: "sc_org", type: "org", name: "Acme" }, provenance: { approver: { id: "ph_carol", type: "user" }, approved_at: "2026-12-02T09:00:00.000Z" } });
   });
 
+  it("REQ-WRT-014 item 3: provenance.self_approved is true only when the approver is the writer, derived from the two handles, and absent otherwise", () => {
+    const published = { scopeId: "sc_org", scopeKind: "org" as const, status: "published" as const, trustLevel: "reviewed" as const, versionNumber: 1, approvedAt: new Date("2026-12-02T09:00:00Z") };
+    const own = wire({ meta: meta({ ...published, approverHandle: "ph_alice" }) });
+    expect(own.provenance.self_approved).toBe(true);
+    expect(validOutput("brain_get", { item: own })).toBe(true);
+    for (const m of [meta({ ...published, approverHandle: "ph_carol" }), meta(), meta({ status: "pending", scopeKind: "private", targetScopeId: "sc_fin", targetScopeKind: "group" })]) {
+      const w = wire({ meta: m });
+      expect("self_approved" in w.provenance).toBe(false);
+      expect(JSON.stringify(w)).not.toContain("self_approved");
+    }
+  });
+
   it("REQ-ITEM-014: a private scope is named Private whoever the person is, and no display name is ever resolved (REQ-PROV-009)", () => {
     const w = wire();
     expect(w.scope).toEqual({ id: "sc_priv", type: "private", name: "Private" });

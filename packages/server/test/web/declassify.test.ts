@@ -41,9 +41,9 @@ describe("the declassification page", () => {
   const logged = async (person: string, id: string) =>
     (await pool().query<{ recorded_scope_id: string }>("select recorded_scope_id from readlog.entries where person_handle = $1 and version_id = $2", [person, id])).rows.map((r) => r.recorded_scope_id);
   /** A proposal of alice to the org scope whose one source is recorded in Finance (and, with `also`, one in People). */
-  async function laundering(also = false) {
+  async function laundering(also = false, writer?: string) {
     const src = await a.e.put({ scope: fin(), kind: "group", status: "published", writer: a.e.w.carol, title: "Finance source", content: "Salary bands" });
-    const id = await a.proposal({ target: org(), kind: "org", requires: also ? [fin(), people()] : [fin()], title: "Company note", content: "Derived from the salary bands" });
+    const id = await a.proposal({ target: org(), kind: "org", requires: also ? [fin(), people()] : [fin()], title: "Company note", content: "Derived from the salary bands", ...(writer ? { writer } : {}) });
     await a.e.source(id, src, "declared", fin());
     return { id, src };
   }
@@ -105,6 +105,26 @@ describe("the declassification page", () => {
     }
     expect(bodies.size).toBe(1);
     expect((await requirement(id, fin())).state).toBe("required");
+  });
+
+  it("REQ-WRT-014: the writer of the proposal is told before the confirm control that no other steward will review it, and the record says self; another writer's proposal has neither (TC-POIS-052 d, d2)", async () => {
+    const attrsOf = async (id: string) =>
+      (await pool().query<{ attrs: Record<string, string> }>("select attrs from audit_records where action = 'version.declassify' and refs::text like $1", [`%${id}%`])).rows.map((r) => r.attrs);
+    const SELF = "You wrote this proposal. No other steward of Finance will review this declassification.";
+    const own = await laundering(false, a.e.w.carol);
+    const ownReq = await requirement(own.id, fin());
+    const pg = await carol.req("GET", `/declassifications/${ownReq.id}`);
+    const page = pg.body;
+    expect(page.indexOf(SELF)).toBeGreaterThan(-1);
+    expect(page.indexOf(SELF)).toBeLessThan(page.indexOf(`action="/declassifications/${ownReq.id}/confirm"`));
+    expect((await confirm(carol, ownReq.id)).statusCode).toBe(303);
+    expect(await attrsOf(own.id)).toEqual([{ self: "true" }]);
+
+    const theirs = await laundering();
+    const theirReq = await requirement(theirs.id, fin());
+    expect((await carol.req("GET", `/declassifications/${theirReq.id}`)).body).not.toContain("You wrote this");
+    expect((await confirm(carol, theirReq.id)).statusCode).toBe(303);
+    expect(await attrsOf(theirs.id)).toEqual([{}]);
   });
 
   it("a confirm records one version.declassify record and closes the requirement; the proposal then reaches the stewards of the target with no mention of a declassification (TC-LEAK-083 a)", async () => {
