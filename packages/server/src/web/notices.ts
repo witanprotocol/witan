@@ -32,6 +32,8 @@ const WHAT_OWN: Record<NoticeKind, string> = {
   signed_out_everywhere: "You were signed out everywhere",
   signing_key_rotated: "The token signing key was replaced with a new one",
   signing_key_revoked: "A token signing key was revoked as compromised",
+  client_registered: "A client was registered",
+  client_changed: "A registered client was changed",
 };
 const WHAT_OTHER: Record<NoticeKind, string> = {
   password_reenabled: "Password sign-in was turned back on for another account",
@@ -52,6 +54,8 @@ const WHAT_OTHER: Record<NoticeKind, string> = {
   signed_out_everywhere: "Another account was signed out everywhere",
   signing_key_rotated: "The token signing key was replaced with a new one",
   signing_key_revoked: "A token signing key was revoked as compromised",
+  client_registered: "A client was registered",
+  client_changed: "A registered client was changed",
 };
 /** The button name for a screen reader: each notice is told apart from the next. */
 const SHORT: Record<NoticeKind, string> = {
@@ -73,6 +77,14 @@ const SHORT: Record<NoticeKind, string> = {
   signed_out_everywhere: "signed out everywhere",
   signing_key_rotated: "signing key replaced",
   signing_key_revoked: "signing key revoked",
+  client_registered: "client registered",
+  client_changed: "client changed",
+};
+const CLIENT_FIELD_WORDS: Record<string, string> = { auth_method: "authentication method", name: "display name", redirect_uris: "redirect URIs" };
+/** "display name and redirect URIs": the words of the fields a client notice carries, in the order they come. */
+const fieldsText = (fields: string): string => {
+  const words = fields.split("+").map((f) => CLIENT_FIELD_WORDS[f] ?? "").filter((w) => w !== "");
+  return words.length < 2 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
 };
 const BY = { holder: "you", admin: "an administrator", local_operator: "the person who runs this server", system: "the server" } as const;
 
@@ -83,6 +95,12 @@ export function describe(n: Notice): string {
   if (n.kind === "signing_key_rotated" || n.kind === "signing_key_revoked") {
     const key = n.keyId ? ` (key ${n.keyId})` : "";
     return `${WHAT_OWN[n.kind]}${key}, by ${n.actorRole === "holder" ? "an administrator" : BY[n.actorRole]}, on ${when}. If you did not expect this, tell the person who runs this server now.`;
+  }
+  // A client notice is about the deployment, not an account: it names the client ID and the fields, never a display name, a URI or a host (REQ-CRYPT-112).
+  if (n.kind === "client_registered" || n.kind === "client_changed") {
+    const id = n.clientId ? ` "${n.clientId}"` : "";
+    const what = n.kind === "client_registered" ? `The client${id} was registered` : `The registered client${id} was changed: its ${fieldsText(n.clientFields ?? "")} changed`;
+    return `${what}, by ${BY[n.actorRole]}, on ${when}. If you did not expect this, check the client on the agents page and tell the person who runs this server now.`;
   }
   if (!n.aboutSelf) return `${WHAT_OTHER[n.kind]}, by ${n.actorRole === "holder" ? "its holder" : BY[n.actorRole]}, on ${when}.`;
   if (n.kind === "factor_disabled") return `${WHAT_OWN[n.kind]}, on ${when}. Someone may know your password. Add a new authenticator app and tell an administrator.`;
