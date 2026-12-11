@@ -37,6 +37,10 @@ Only the newest alpha release is supported. There are no backports: a fix goes i
 
 Upgrading from one alpha to the next is not supported. Nothing promises that data, keys or configuration of one alpha open in the next. After an upgrade you may need to recreate the deployment and its data. Keep the key file and a backup if you care about a test instance, but do not rely on either carrying over.
 
+## Known limitations
+
+A restore (the stores put back, then `witan restore`) returns the brain to the state of the backup, so it brings back access that was removed after the backup: group memberships, steward and admin roles, agent grants and blocks, disabled accounts, revoked sessions, rejected proposals, removed second factors, revoked token signing keys and changed passwords. `witan restore` does not replay the erasure log (REQ-SEC-042) and does not replace the token signing keys (REQ-CRYPT-115); it prints what it did not do. See "After a restore" in `docs/operators.md`.
+
 ## Scope
 
 In scope: the reference server, the schemas and specification, the conformance suite, and the container image and compose files we publish. This includes the shipped defaults: findings against the default compose file, against a deployment opened with `WITAN_BIND`, and against the `tunnel` profile are all in scope.
