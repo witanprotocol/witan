@@ -26,7 +26,7 @@ import { checkCreatable } from "../accounts/name.js";
 import { ensureOrgId } from "../directory/org.js";
 import type { PersonHandle } from "../directory/types.js";
 import { CLIENT_NAME_MAX } from "../oauth/cimd.js";
-import { NoFirstAdmin, registerClientAudited, type ClientChange } from "../oauth/clients.js";
+import { CLAUDE_CODE_REDIRECTS, NoFirstAdmin, registerClientAudited, type ClientChange } from "../oauth/clients.js";
 import { isPlainLoopbackUri } from "../oauth/redirect.js";
 import { exitAfterFlush } from "../util/exit.js";
 import { EXIT } from "./audit.js";
@@ -305,13 +305,13 @@ async function createFirstAdmin(pool: Pool, opts: { admin: string; password: str
   }
 }
 
-/** What stock Claude Code sends: a loopback URL with a port it picks (or the one given to `--callback-port`) and the path /callback. */
-export const CLAUDE_CODE_REDIRECTS = ["http://localhost/callback", "http://127.0.0.1/callback"] as const;
+export { CLAUDE_CODE_REDIRECTS };
 
+/** The flags as given. A flag left out is absent: on a new client its default applies, on an existing one the stored value is kept (decision #320). */
 export interface ClientArgs {
   clientId: string;
-  name: string;
-  redirectUris: string[];
+  name?: string;
+  redirectUris?: string[];
 }
 
 /** Registration-time check: https, or http on a loopback host (a portless loopback entry is the base for any port, ruling #61). */
@@ -333,13 +333,14 @@ const NO_FIRST_ADMIN = "first-run setup has not made the first admin: run `witan
 /** Everything the command refuses before it touches the database: the ID, the redirect URIs and the name. Throws `SetupRefused`. */
 function checkClientArgs(c: ClientArgs): void {
   if (c.clientId.startsWith("https://")) throw new SetupRefused("an https client ID is a client metadata document, not a registered client");
-  if (!CLIENT_ID_PATTERN.test(c.clientId)) throw new SetupRefused("client ID must be 1 to 64 characters, each an ASCII letter, a digit, - or _");
-  if (c.redirectUris.length === 0) throw new SetupRefused("at least one redirect URI is required");
-  c.redirectUris.forEach(checkRedirect);
+  if (!CLIENT_ID_PATTERN.test(c.clientId))
+    throw new SetupRefused("client ID must be 1 to 64 characters, each an ASCII letter, a digit, - or _ (a client that an earlier release registered under another ID keeps working but cannot be changed by this command)");
+  if (c.redirectUris?.length === 0) throw new SetupRefused("at least one redirect URI is required");
+  c.redirectUris?.forEach(checkRedirect);
   // REQ-PRIN-034 item 2: a name the deployment gives is refused over its limit, counted in code points; nothing is written.
-  if (Array.from(c.name).length > CLIENT_NAME_MAX) throw new SetupRefused(`the client name is longer than ${CLIENT_NAME_MAX} characters`);
+  if (c.name !== undefined && Array.from(c.name).length > CLIENT_NAME_MAX) throw new SetupRefused(`the client name is longer than ${CLIENT_NAME_MAX} characters`);
   // A blank name (empty or White_Space only, as REQ-PRIN-034 item 4 tests it) would reach provenance against AgentRef.name minLength 1.
-  if (/^\p{White_Space}*$/u.test(c.name)) throw new SetupRefused("the client name is empty");
+  if (c.name !== undefined && /^\p{White_Space}*$/u.test(c.name)) throw new SetupRefused("the client name is empty");
 }
 
 export interface SetupClientDeps {
@@ -365,6 +366,7 @@ export async function runSetupClient(d: SetupClientDeps, c: ClientArgs): Promise
 }
 
 const FIELD_WORDS = { auth_method: "authentication method", name: "display name", redirect_uris: "redirect URIs" } as const;
+const fieldList = (fs: readonly (keyof typeof FIELD_WORDS)[]): string => fs.map((f) => FIELD_WORDS[f]).join(", ");
 
 export interface SetupClientCommandDeps {
   cfg: Config;
@@ -402,12 +404,13 @@ export async function runSetupClientCommand(argv: readonly string[], deps: Setup
     const opened = openSetupAudit({ cfg: deps.cfg, clock: deps.clock, log: deps.err, pool }, keys);
     closeAudit = opened.close;
     const r = await runSetupClient({ pool, audit: opened.audit, clock: deps.clock }, args);
-    if (r.change === "unchanged") deps.out(`client "${args.clientId}" is already registered with these values; nothing was changed`);
+    const kept = r.change === "added" ? "" : r.kept.length > 0 ? `; kept: ${fieldList(r.kept)}` : "";
+    if (r.change === "unchanged") deps.out(`client "${args.clientId}" is already registered with these values; nothing was changed${kept}${r.kept.length > 0 ? " (not given, so not checked)" : ""}`);
     else {
       deps.out(
         r.change === "added"
-          ? `client "${args.clientId}" registered with ${args.redirectUris.join(", ")}`
-          : `client "${args.clientId}" changed: ${r.fields.map((f) => FIELD_WORDS[f]).join(", ")}`,
+          ? `client "${args.clientId}" registered with ${(args.redirectUris ?? CLAUDE_CODE_REDIRECTS).join(", ")}`
+          : `client "${args.clientId}" changed: ${fieldList(r.fields)}${kept}`,
       );
       if (r.change === "changed" && r.fields.includes("redirect_uris")) deps.out("If the redirect hosts changed, an approved agent of this client is set back to new at its next sign-in.");
       deps.out("Every admin is told at their next sign-in.");
@@ -448,11 +451,9 @@ export function parseClientArgs(argv: string[]): ClientArgs {
     }
   }
   if (!clientId) throw bad("--id is required");
-  return {
-    clientId,
-    name: name ?? clientId,
-    redirectUris: redirects.length > 0 ? redirects : [...CLAUDE_CODE_REDIRECTS],
-  };
+  // A repeated --redirect is one URI. An omitted --name or --redirect stays omitted: whether it takes a default or the stored value is decided in the transaction.
+  const unique = [...new Set(redirects)];
+  return { clientId, ...(name !== undefined ? { name } : {}), ...(unique.length > 0 ? { redirectUris: unique } : {}) };
 }
 
 /** The numbers the server declares for sign-in throttling (REQ-SEC-062 item 1, TC-AUTH-030): printed by `witan setup --limits`. */
