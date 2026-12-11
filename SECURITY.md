@@ -39,7 +39,7 @@ Upgrading from one alpha to the next is not supported. Nothing promises that dat
 
 ## Known limitations
 
-`witan restore` puts the brain back as it was at the backup, so it brings back access that was removed after the backup: group memberships, steward and admin roles, agent grants and blocks, disabled accounts, revoked sessions, rejected proposals, removed second factors and revoked token signing keys. It does not replay the erasure log (REQ-SEC-042) and does not replace the token signing keys (REQ-CRYPT-115); it prints what it did not do. See "After a restore" in `docs/operators.md`.
+A restore (the stores put back, then `witan restore`) returns the brain to the state of the backup, so it brings back access that was removed after the backup: group memberships, steward and admin roles, agent grants and blocks, disabled accounts, revoked sessions, rejected proposals, removed second factors, revoked token signing keys and changed passwords. `witan restore` does not replay the erasure log (REQ-SEC-042) and does not replace the token signing keys (REQ-CRYPT-115); it prints what it did not do. See "After a restore" in `docs/operators.md`.
 
 ## Scope
 

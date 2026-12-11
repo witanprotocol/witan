@@ -102,10 +102,15 @@ Recovery codes are shown once, when a holder binds the first second factor. Keep
 
 A restore puts back an older state. It can bring back a second factor the holder had removed, recovery codes that were already used, and reset the throttle counters (R16 in `spec/security/threat-model.md`). It also empties the read log, so the server pauses calls that create a version for one observation window after every restore (REQ-SEC-071); reads and confirming proposals go on. Tell the holders of factors that were removed on purpose to remove them again.
 
-A restore from an older backup also undoes every access removal made after that backup: group memberships, steward and admin roles, scope mappings, agent grants and blocks, disabled accounts, revoked sessions, rejected proposals (a rejected proposal is pending again, so a steward can approve it) and revoked token signing keys. The command does not replay the erasure log or replace the signing keys, and says so when it ends. Before you open sign-in again:
+A restore from an older backup also undoes every change made after that backup. Besides the removals above, these come back: group memberships, steward and admin roles, scope mappings, agent grants and blocks, disabled accounts, revoked sessions, rejected proposals (a rejected proposal is pending again, so a steward can approve it), cancelled setup codes, revoked token signing keys, and changed passwords (the old password works again). `witan restore` does not replay the erasure log or replace the signing keys, and says so when it ends.
 
-1. Redo the removals made after the backup. The audit log lists them (`witan audit export`; see `docs/audit-log.md`).
-2. Revoke again every signing key that was revoked after the backup: `witan keys revoke <key id> --reason <reason>`. Do not rotate instead: a rotation keeps the old key retired for 20 minutes, so tokens it signed keep verifying until then (see "Token signing keys" above).
+The audit log is restored with the item store, so after the restore it no longer lists what was done after the backup. Before you put the backup back, while the deployment being replaced can still be read, run `witan audit export --open-details > <file>` and keep the file outside the deployment. Without it, the removals and the IDs of revoked signing keys must come from records outside the deployment: the admins, and the shell history of the host for `witan keys revoke`.
+
+After `witan restore`, in this order:
+
+1. With the server still stopped, revoke again every signing key that was revoked after the backup, one command each: `docker compose run --rm --no-deps witan witan keys revoke <key id> --reason <reason>`. Do not rotate instead: a rotation keeps the old key retired for 20 minutes, so tokens it signed keep verifying until then (see "Token signing keys" above). A key that was created and revoked after the keyring backup is not in the restored set, and the command refuses it with "no signing key in the set has that key ID"; that is fine.
+2. Start the server, where only you can reach it if you can (the other removals can only be redone on the admin page, and no setting in this release closes sign-in, so a restored account can sign in meanwhile). Have an admin sign in and redo the other removals from the exported log.
+3. Only then tell people the server is back. Tell everyone who changed their password after the backup to change it again.
 
 ## The sealed directory and the upgrade from slice 2b (REQ-CRYPT-111 to 129, REQ-SEC-081)
 
