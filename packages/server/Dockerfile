@@ -4,12 +4,12 @@
 
 # The local embedding model (ruling #152): fetched here at a pinned revision, checked against pinned SHA-256 digests, never committed and never
 # fetched while the server runs. The server checks the same digests again at startup.
-FROM node:26.13.1-slim AS model
+FROM node:26.14.0-slim AS model
 WORKDIR /fetch
 COPY deploy/fetch-model.mjs ./
 RUN node fetch-model.mjs /models/all-MiniLM-L6-v2
 
-FROM node:26.13.1-slim AS build
+FROM node:26.14.0-slim AS build
 ARG WITAN_TEST_SEAM=0
 ENV WITAN_TEST_SEAM=${WITAN_TEST_SEAM}
 RUN npm install -g pnpm@11.21.0
@@ -43,7 +43,7 @@ RUN case "$(dpkg --print-architecture)" in amd64) ort=x64 ;; arm64) ort=arm64 ;;
       && find "$d/linux" -mindepth 1 -maxdepth 1 ! -name "$ort" -exec rm -rf {} + ; \
     done
 
-FROM node:26.13.1-slim
+FROM node:26.14.0-slim
 # Set by the release workflow with --build-arg; a local build says so instead of claiming a release.
 ARG WITAN_VERSION=0.0.0-local
 ARG WITAN_REVISION=unknown
