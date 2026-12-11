@@ -149,6 +149,9 @@ export function authItemCases(w: World): void {
       // (c) applies to a server that takes display names from an external directory; this server has none (built-in directory only, known-skips.txt).
       it.skip("TC-AUTH-058 (c) external directory display name", () => undefined);
     });
+    describe("TC-AUTH-059 the approval page shows where an agent comes from beside its name", () => {
+      notBuilt("TC-AUTH-059", "the harness serves client documents from one origin, and the case needs a second origin O other than that of claude's document (BP-62 follow-up)");
+    });
 
     it("TC-AUTH-020 identity fields in requests are ignored", async () => {
       // REQ-PRIN-019; REQ-TOOL-006

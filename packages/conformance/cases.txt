@@ -199,6 +199,7 @@ TC-AUTH items and tools TC-AUTH-058 over-long names TC-AUTH-058 (a) display name
 TC-AUTH items and tools TC-AUTH-058 over-long names TC-AUTH-058 (b) a client_name keeps its first 200 code points, and a blank one is absent (N1 to N3, (b2), (b4), (b5))
 TC-AUTH items and tools TC-AUTH-058 over-long names TC-AUTH-058 (b3) over-long host
 TC-AUTH items and tools TC-AUTH-058 over-long names TC-AUTH-058 (c) external directory display name
+TC-AUTH items and tools TC-AUTH-059 the approval page shows where an agent comes from beside its name TC-AUTH-059 [not built yet: the harness serves client documents from one origin, and the case needs a second origin O other than that of claude's document (BP-62 follow-up)]
 TC-AUTH passkey sign-in without an account name TC-AUTH-030 (d) a passkey sign-in neither resets the password count nor ends it: after L - 1 wrong passwords, a passkey sign-in and one more, password sign-in is disabled
 TC-AUTH passkey sign-in without an account name TC-AUTH-030 (g) the notice of an operator re-enable is shown at the account's passkey sign-in, stays until she dismisses it, and another admin cannot dismiss it
 TC-AUTH passkey sign-in without an account name TC-AUTH-030 (j) a passkey sign-in after a re-enable does not end the longest waits
