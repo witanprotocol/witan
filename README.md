@@ -4,7 +4,7 @@
 
 An open protocol, shipped as an MCP extension, and a self-hostable reference server, for one shared company brain that AI agents read and write under the company's own access rules.
 
-> **Status: design phase.** The spec is a v0.1 draft, open for review and not stable. There is no server, quickstart, SDK or runnable test suite yet. Nothing here is ready for production.
+> **Status: alpha (`v0.1.0-alpha.1`).** A first reference server exists and runs. It is for **evaluation only**. Do not put real company data in it. The default compose file listens on this machine only. Expect breaking changes, and do not expect upgrades from one alpha to the next to be supported. The spec is a v0.1 draft and not stable. Not everything in the design below is built yet: see [What works in this alpha](#what-works-in-this-alpha).
 
 ## Why
 
@@ -17,7 +17,7 @@ Witan is not another memory store and not a search engine over your files. It ho
 ## How it works
 
 1. **Write.** A person asks their AI tool to remember something. The item is private to that person, who can use it at once.
-2. **Approve.** A steward of the target team confirms it on a small approval page that no agent can drive. Agents can propose; they can never approve.
+2. **Approve.** A steward of the target team confirms it on a small approval page that no agent can drive. (In the alpha a steward can confirm their own proposal.) Agents can propose; they can never approve.
 3. **Find.** Everyone in that team can now find the item from whichever AI tool they use, with its provenance: who wrote it, through which agent, who approved it, and which sources it cites.
 4. **Everyone else finds nothing.** To someone outside the team, the item does not exist: no error that hints at it, no count that includes it, no title in someone else's citations.
 
@@ -25,10 +25,60 @@ Every request is checked for two principals: what the person may see, and what t
 
 The design targets:
 
-- **Stock MCP clients** such as Claude and ChatGPT, through a plain set of MCP tools over remote MCP with OAuth, with no client changes. This is a design goal; the demo against real clients is not built yet.
+- **Stock MCP clients** such as Claude and ChatGPT, through a plain set of MCP tools over remote MCP with OAuth, with no client changes. This is a design goal. At alpha.1 only the OAuth flow that Claude Code uses was exercised (by script, see the quickstart); Claude, ChatGPT and other clients are untested.
 - **Custom agents** that negotiate the Witan extension for richer history and metadata.
 - **Small businesses:** one `docker compose up`, built-in users and groups.
 - **Enterprises:** sign-in with Entra ID through OIDC, scopes mapped to Entra groups, group membership checked live so removals take effect within about 15 minutes. Okta is in the spec but not tested in v0.1.
+
+## What works in this alpha
+
+The reference server runs from this repository with Docker. In the alpha you can:
+
+- Set up the first admin from the command line, then sign in on the web, with a second factor (authenticator app or passkey) and recovery codes.
+- Use the admin page at `/admin`: create colleagues (each gets a one-time setup code you hand over yourself), groups and scopes, approve or block connected agents, rotate the token signing key, and read the audit log.
+- Connect an MCP client at `/mcp`, sign it in through the server's OAuth page, and approve it as an agent on the admin page.
+- Run the conformance suite ([`packages/conformance/`](packages/conformance)) with `scripts/conformance-run.sh`. It builds its own test images of the server and starts its own deployments, so it cannot be pointed at the quickstart server. It needs Docker Engine 25.0.3 or newer, bash, Git with the full history (the tagged clone above has it), `openssl`, `curl`, `python3`, and Node 26 with pnpm 11: run `pnpm install --frozen-lockfile` at the repository root first. It downloads Chromium for Playwright and is tested in CI on Linux only.
+
+Not in the alpha: Entra ID or Okta sign-in, SCIM, email notices (the server sends none), and a hosted service. Deleting notes, erasure and rollback are not built, and only four of the eleven protocol tools exist (`brain_remember`, `brain_search`, `brain_get`, `brain_propose`; `brain_reject` is among the missing). The only way to remove a note in the alpha is `docker compose -f deploy/compose/compose.yaml down -v`, which deletes the whole database. The full v0.1 surface and what it leaves out is in [`docs/scope.md`](docs/scope.md).
+
+## Quickstart (alpha, evaluation only)
+
+You need Docker with Compose, and Git. The first build downloads images and the embedding model, so allow about 3 to 5 minutes on a fast connection, most of it the embedding model download. Later starts take seconds.
+
+1. **Get the alpha.** Clone the repository at the release tag:
+
+   ```sh
+   git clone --branch v0.1.0-alpha.1 https://github.com/witanprotocol/witan.git
+   cd witan
+   ```
+
+2. **Start the stack.** This builds the server image and starts the database, the key-file step, the server and a Caddy proxy:
+
+   ```sh
+   docker compose -f deploy/compose/compose.yaml up -d --build --wait
+   ```
+
+   By default everything listens on this machine only: the server on `http://localhost:3000`, and the Caddy proxy (ports 80 and 443) on 127.0.0.1. Opening it to the network, with `WITAN_BIND=0.0.0.0` and a real host name, or switching on the optional `tunnel` profile (Cloudflare Tunnel) is your choice as operator; see "Opening it to the network" in [`docs/operators.md`](docs/operators.md). Do not do either with real data in an alpha. The pre-built image `ghcr.io/witanprotocol/witan:v0.1.0-alpha.1` is published with the release; this quickstart builds from source.
+
+3. **Create the first admin.** The password is read from standard input, at least 15 characters. Replace the name and the password:
+
+   ```sh
+   printf '%s' 'a long passphrase of your own' | docker compose -f deploy/compose/compose.yaml exec -T witan witan setup --admin alice
+   ```
+
+   Setup prints a reminder to **back up the key file** at `deploy/compose/secrets/witan-kek`. Without it nobody can read the data and Witan cannot recover it. `git clean -x` deletes it.
+
+4. **Sign in and add a second factor.** Open `http://localhost:3000/signin` in Chrome, Edge or Firefox (Safari may refuse the sign-in cookies on plain `http://localhost`; see [`docs/operators.md`](docs/operators.md)). Sign in as the admin, bind an authenticator app or a passkey at `/account/factors`, and save the recovery codes shown once. From Home, "Administration" opens `/admin`.
+
+5. **Connect an agent over MCP.** Point an MCP client that supports remote servers with OAuth at `http://localhost:3000/mcp`. For Claude Code that is, for example, `claude mcp add --transport http witan http://localhost:3000/mcp`. The client opens the server's sign-in page; sign in and choose "Approve". The server has no open client registration. At alpha.1 the OAuth flow that Claude Code uses, with its published client metadata document, was tested end to end and needs no `witan setup client`, as long as the server container can reach claude.ai over HTTPS (the interactive step of the `claude` command itself was not tested). A client that publishes no such document needs `witan setup client` first (see [`docs/audit-log.md`](docs/audit-log.md)).
+
+6. **Approve the agent.** A newly connected agent starts as `new` and can use only that person's private notes. To give it more, open `/admin/agents` as admin, find it under "New", and choose "Approve and set access". For Claude Code, choose "Choose scopes and actions": the shared-scopes preset is not available to an agent that connects from localhost. A note an agent writes with `brain_remember` stays private to the person. An agent can propose a note to a scope it was granted with `brain_propose`; a steward of that scope confirms it under "Waiting for approval" on Home (`/approvals`), a page the agent cannot use. Admins are stewards of the organisation scope. The alpha does not require a second person: a steward can confirm their own proposal.
+
+**If something fails.** A "Pool overlaps" error means the fixed subnet of the compose file (172.31.77.0/24) clashes with another network, for example a second copy of the stack. Change the subnet, Caddy's address and `WITAN_TRUSTED_PROXIES` together, all three in `deploy/compose/compose.yaml` (see "Troubleshooting: Pool overlaps" in [`docs/operators.md`](docs/operators.md)). If ports 80 or 443 are busy, set `WITAN_HTTP_PORT` and `WITAN_HTTPS_PORT` in `deploy/compose/.env`.
+
+To stop, run `docker compose -f deploy/compose/compose.yaml down`. Add `-v` to also delete the database (the key file stays in `deploy/compose/secrets` and the next setup reuses it).
+
+Operating notes (throttling, proxies, passkeys, restore after a backup, key rotation) are in [`docs/operators.md`](docs/operators.md). Report a security problem as described in [`SECURITY.md`](SECURITY.md), not in a public issue.
 
 ## What is in this repository
 
@@ -37,6 +87,8 @@ The design targets:
 | [`spec/`](spec/README.md) | The v0.1 draft specification: item model, scopes, write and approval flow, the MCP tools, retrieval rules, provenance, erasure, and open issues. Start with [`spec/README.md`](spec/README.md). |
 | [`spec/security/`](spec/security/) | The principal and permission model, threat model with known limits, leakage, poisoning and sign-in test cases, and in [`spec/security/crypto/`](spec/security/crypto/) the encryption, key management and operator access design. |
 | [`schemas/`](schemas/README.md) | JSON Schema 2020-12 definitions for items, provenance, errors and every tool, with examples checked against them. |
+| [`packages/server/`](packages/server) | The TypeScript reference server (Node, PostgreSQL), run by the compose file in [`deploy/compose/`](deploy/compose). |
+| [`packages/conformance/`](packages/conformance) | The conformance suite, run with `scripts/conformance-run.sh`. |
 | [`docs/scope.md`](docs/scope.md) | What v0.1 is and is not. |
 | [`docs/licensing.md`](docs/licensing.md) | Which license covers which path. |
 | [`docs/operators.md`](docs/operators.md) | Sign-in throttling, proxies, passkeys, recovery and restore, for operators. |
@@ -49,11 +101,11 @@ MCP 2026-07-28 and its authorization (OAuth 2.1), OpenID AuthZEN 1.0, OpenID Con
 
 ## What comes next
 
-The reference server, in TypeScript, built against the test cases section by section. A Python SDK follows the TypeScript one. Every leakage and poisoning test must pass before anything ships.
+A design-partner beta (`v0.1.0-beta.1`) follows the alpha, and a Python SDK follows the TypeScript one. Every leakage and poisoning test must pass before v0.1 is called done.
 
 ## Contributing
 
-Feedback on the draft spec is the most useful contribution right now. Please open an issue before anything larger than a typo.
+Feedback on the spec and on how the alpha behaves is the most useful contribution right now. Please open an issue before anything larger than a typo.
 
 Every commit needs a Developer Certificate of Origin sign-off (`git commit -s`). There is no contributor license agreement. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
