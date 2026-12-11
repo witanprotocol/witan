@@ -1113,7 +1113,10 @@ export function adminAuthCases(w: World): void {
         const give = giveAgainName(page, /read in (the )?org/i);
         const m = await S.mark();
         const out = await d.submit(page, { action: /\/approve/ }, { access: "personal", [give]: "1" });
-        expect(outcomeOf(out), "approving claude and giving its earlier allow read on org again is refused").not.toBe("ok");
+        // The refusal itself (Kai N8): the approval form shown again with status 409 and the message that two choices disagree, not a stale form or a CSRF failure.
+        expect(out.status, "approving claude and giving its earlier allow read on org again is refused with 409").toBe(409);
+        expect(out.hasForm({ action: /\/approve/ }), "the page shows the approval form again").toBe(true);
+        expect(out.says(/disagree|different|conflict/i), "with a message that two choices for one cell disagree").toBe(true);
         expect(await statusOf("claude"), "claude stays new").toBe("new");
         expect((await a.sql("item", `select effect from agent_grants where client_id = ${quote(w.client("claude").clientId)} and selector = 'org' and 'read' = any(actions)`)).trim(), "with the deny stored").toBe("deny");
         expect(await agentRecords(m), "export holds no agent.status or agent.grant record of it").toEqual([]);
