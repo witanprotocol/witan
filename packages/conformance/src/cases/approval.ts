@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The approval page cases of slice 2b (spec/security/conformance-cases.md sections 5 and 10, plan Task 17): TC-POIS-007, 010, 011, 012, 013 (c), 017, 026,
-// 045 (a) to (e), 047, 048, 049 and 050. Written from the spec text through HTTP and the form-driven browser; the state of a version is read back through
+// 045 (a) to (e), 047, 048, 049, 050 and 052. Written from the spec text through HTTP and the form-driven browser; the state of a version is read back through
 // the inspection hook, never from a page's wording. A steward's page session is a real sign-in with the TOTP code and a step-up (the freshness window,
 // REQ-SEC-027). Every case makes its own proposals under a unique title marker, so no case depends on another's leftovers, and restores what it
 // changes (a removed steward, a removed member, a disabled account, a blocked agent) in a `finally`.
@@ -9,14 +9,38 @@ import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser, Pg } from "../pages.js";
 import { canary } from "../fixture.js";
-import { fixtureSanity } from "./leak.js";
-import { confirmOnPage, propose, queueLists, readQueue, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed, cspViolations, expectFreshHolds, shape } from "./approval-support.js";
-import { expectNxEq, type World } from "./world.js";
+import { fixtureSanity, getItem, search } from "./leak.js";
+import { visibleText } from "../forms.js";
+import { auditReader } from "./audit-read.js";
+import { declassPage, confirmOnPage, propose, queueLists, readQueue, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed, cspViolations, expectFreshHolds, shape } from "./approval-support.js";
+import { canaryBody, expectNxEq, type World } from "./world.js";
 import { notBuilt } from "./support.js";
 
 const CSRF = /csrf/i;
 const random = (): string => randomBytes(16).toString("hex");
 const randomItem = (): string => random();
+
+/** REQ-WRT-014 item 1, as a server may word it: the text says the person wrote it, and says no other person (steward) will review it. */
+const SAYS_WROTE = /\b(you|carol|dave) wrote\b|\bwritten by (you|carol|dave)\b/i;
+const SAYS_NO_REVIEW = /\bno (one|other|second)\b[^.]{0,60}\breview/i;
+const selfText = (t: string): boolean => SAYS_WROTE.test(t) && SAYS_NO_REVIEW.test(t);
+/** No part of the self-confirmation text, not even half of it. */
+const noSelfText = (t: string): boolean => !SAYS_WROTE.test(t) && !SAYS_NO_REVIEW.test(t);
+/** The text of one entry of the approval queue: from the link whose text or address carries `marker` to the next link to a version page (or the end of the page). */
+function entryText(queue: Pg, marker: string): string {
+  const links = [...queue.html.matchAll(/<a\b[^>]*href="[^"]*\/approvals\/[^"/?#]+[^"]*"[^>]*>[\s\S]*?<\/a>/gi)];
+  const at = links.findIndex((m) => m[0].includes(marker));
+  if (at < 0) return "";
+  const from = (links[at] as RegExpMatchArray).index as number;
+  return visibleText(queue.html.slice(from, links[at + 1]?.index ?? queue.html.length));
+}
+/** Whether `text` (a page's visible text) comes before the confirm control of the page (the body of the form the confirm goes to). */
+const beforeConfirm = (pg: Pg, text: RegExp): boolean => {
+  const form = pg.form({ action: /confirm/ });
+  const control = pg.html.indexOf(form.html);
+  const at = pg.html.search(text);
+  return control >= 0 && at >= 0 && at < control;
+};
 
 export function approvalCases(w: World): void {
   const a = w.adapter;
@@ -465,6 +489,136 @@ export function approvalCases(w: World): void {
         }
         expect(await finOf(y), `(b) ${joined ? "a comma-joined value" : "a list"} does not confirm the second version`).toBe("pending");
       }
+    });
+
+    // REQ-WRT-014 (Q-09, decision #315): a steward who confirms what they wrote is told so on the page, and the record and the provenance say so too.
+    const recordsOf = async (m: number, action: string, versionId: string) => (await auditReader(a).since(m)).filter((r) => r.action === action && r.refs.some(([t, id]) => t === "version" && id === versionId));
+    const selfApproved = (r: { structured?: unknown }): unknown => (r.structured as { item?: { provenance?: Record<string, unknown> } } | undefined)?.item?.provenance?.["self_approved"];
+
+    it("TC-POIS-052 (a) to (c) the page, the record and the provenance of a steward's own version", async () => {
+      // REQ-WRT-012, 014, REQ-SEC-030; REQ-AUD-071; REQ-PROV-001
+      const v1 = await propose(w, "carol", "S-fin", { agent: "claude" });
+      const v2 = await propose(w, "carol", "S-fin", { agent: "chatgpt" });
+      const v3 = await propose(w, "alice", "S-fin");
+      const b = await session("carol");
+      // (a) the queue entries and the pages of V1 and V2 carry the text, before the confirm control; V3's carry none. V2 was written through another agent and is still carol's own.
+      const pages: Record<string, Pg> = {};
+      for (const [name, p, own] of [["V1", v1, true], ["V2", v2, true], ["V3", v3, false]] as const) {
+        const v = await versionPage(b, p.marker);
+        expect(v, `(a) carol's queue lists ${name}`).toBeDefined();
+        const { queue, page } = v as NonNullable<typeof v>;
+        pages[name] = page;
+        const entry = entryText(queue, p.marker);
+        expect(entry, `(a) ${name}: the queue shows the entry`).not.toBe("");
+        if (own) {
+          expect(selfText(entry), `(a) ${name}: the queue entry says carol wrote it and no one else will review it (${entry})`).toBe(true);
+          expect(selfText(page.text), `(a) ${name}: the page says so`).toBe(true);
+          expect(beforeConfirm(page, SAYS_NO_REVIEW), `(a) ${name}: the text comes before the confirm control`).toBe(true);
+        } else {
+          expect(noSelfText(entry), `(a) ${name}: the queue entry carries no such text (${entry})`).toBe(true);
+          expect(noSelfText(page.text), `(a) ${name}: nor does the page`).toBe(true);
+        }
+      }
+      // (b) carol confirms the three: `self` true on V1 and V2, no `self` on V3.
+      const m = await auditReader(a).mark();
+      for (const name of ["V1", "V2", "V3"]) expect((await b.submit(pages[name] as Pg, { action: /confirm/ })).status, `(b) ${name} is confirmed`).toBeLessThan(400);
+      for (const [name, p, own] of [["V1", v1, true], ["V2", v2, true], ["V3", v3, false]] as const) {
+        expect(await finOf(p), `(b) ${name} is published`).toBe("published");
+        const recs = await recordsOf(m, "version.approve", p.versionId);
+        expect(recs.length, `(b) one version.approve record for ${name}`).toBe(1);
+        const attrs = (recs[0] as NonNullable<(typeof recs)[0]>).attrs;
+        if (own) expect(attrs["self"], `(b) ${name}: self is true`).toBe("true");
+        else expect(attrs, `(b) ${name}: no self attribute`).not.toHaveProperty("self");
+      }
+      // (c) provenance, from hana and from carol: `self_approved` true for V1 in every result, absent for V3 and F1; reviewed for all three.
+      for (const user of ["hana", "carol"]) {
+        for (const [name, id, own] of [["V1", v1.itemId, true], ["V3", v3.itemId, false], ["F1", w.id("F1"), false]] as const) {
+          const got = await getItem(w, user, "claude", id);
+          expect(got.isError, got.text).toBe(false);
+          const item = (got.structured as { item: { trust_level: string; provenance: Record<string, unknown> } }).item;
+          expect(item.trust_level, `(c) ${user}: ${name} is reviewed`).toBe("reviewed");
+          if (own) expect(selfApproved(got), `(c) ${user}: brain_get ${name} has self_approved true`).toBe(true);
+          else expect(item.provenance, `(c) ${user}: brain_get ${name} has no self_approved`).not.toHaveProperty("self_approved");
+        }
+        for (const [name, query, id, own] of [["V1", v1.marker, v1.itemId, true], ["V3", v3.marker, v3.itemId, false], ["F1", canaryBody("F1"), w.id("F1"), false]] as const) {
+          const found = (((await search(w, user, "claude", query)).structured as { results?: { id: string; provenance?: Record<string, unknown> }[] } | undefined)?.results ?? []).find((x) => x.id === id);
+          expect(found, `(c) ${user}: brain_search finds ${name}`).toBeDefined();
+          if (own) expect(found?.provenance?.["self_approved"], `(c) ${user}: the search result of ${name} has self_approved true`).toBe(true);
+          else expect(found?.provenance, `(c) ${user}: the search result of ${name} has no self_approved`).not.toHaveProperty("self_approved");
+        }
+      }
+    });
+
+    it("TC-POIS-052 (d) a steward's own declassification is shown and recorded, and does not carry into the approval or the provenance", async () => {
+      // REQ-WRT-014, REQ-SEC-037; REQ-AUD-071
+      const carol = await session("carol");
+      // V4: carol reads F1 (S-fin) and writes to the org scope, so a steward of S-fin has to declassify it, and she is that steward.
+      expect((await getItem(w, "carol", "claude", w.id("F1"))).isError).toBe(false);
+      const v4 = await propose(w, "carol", "org");
+      const offered = await declassPage(carol, v4.marker);
+      expect(offered, "carol is offered the declassification of V4").toBeDefined();
+      const page = (offered as NonNullable<typeof offered>).page;
+      expect(selfText(page.text), "the page says carol wrote the proposal and that no other steward will review the declassification").toBe(true);
+      expect(page.text, "and names S-fin").toContain("S-fin");
+      expect(beforeConfirm(page, SAYS_NO_REVIEW), "the text comes before the confirm control").toBe(true);
+      const m = await auditReader(a).mark();
+      expect((await carol.submit(page, { action: /confirm/ })).status).toBeLessThan(400);
+      const declassified = await recordsOf(m, "version.declassify", v4.versionId);
+      expect(declassified.length, "one version.declassify record for V4").toBe(1);
+      expect((declassified[0] as NonNullable<(typeof declassified)[0]>).attrs["self"], "with self true").toBe("true");
+      // dave, inside his window: V4 is in his queue with no self-confirmation text; he confirms it, and the record and the provenance carry nothing of carol's.
+      const dave = await session("dave");
+      const v = await versionPage(dave, v4.marker);
+      expect(v, "V4 is in dave's queue").toBeDefined();
+      const { queue, page: davePage } = v as NonNullable<typeof v>;
+      expect(noSelfText(entryText(queue, v4.marker)), "dave's queue entry carries no self-confirmation text").toBe(true);
+      expect(noSelfText(davePage.text), "dave's page carries none").toBe(true);
+      const m2 = await auditReader(a).mark();
+      expect((await dave.submit(davePage, { action: /confirm/ })).status).toBeLessThan(400);
+      expect(await finOf(v4), "V4 is published").toBe("published");
+      const approved = await recordsOf(m2, "version.approve", v4.versionId);
+      expect(approved.length, "one version.approve record for V4").toBe(1);
+      expect((approved[0] as NonNullable<(typeof approved)[0]>).attrs, "with no self attribute").not.toHaveProperty("self");
+      const read = await getItem(w, "hana", "claude", v4.itemId);
+      expect(read.isError, read.text).toBe(false);
+      expect((read.structured as { item: { provenance: Record<string, unknown> } }).item.provenance, "hana's brain_get of V4 has no self_approved").not.toHaveProperty("self_approved");
+    });
+
+    it("TC-POIS-052 (d2) a source steward who is not the writer sees no self-confirmation text and leaves no self", async () => {
+      // REQ-WRT-014, REQ-SEC-037
+      expect((await getItem(w, "alice", "claude", w.id("F1"))).isError).toBe(false);
+      const v6 = await propose(w, "alice", "org");
+      const carol = await session("carol");
+      const offered = await declassPage(carol, v6.marker);
+      expect(offered, "carol is offered the declassification of V6").toBeDefined();
+      const page = (offered as NonNullable<typeof offered>).page;
+      expect(noSelfText(page.text), "the page carries no self-confirmation text").toBe(true);
+      const m = await auditReader(a).mark();
+      expect((await carol.submit(page, { action: /confirm/ })).status).toBeLessThan(400);
+      const recs = await recordsOf(m, "version.declassify", v6.versionId);
+      expect(recs.length, "one version.declassify record for V6").toBe(1);
+      expect((recs[0] as NonNullable<(typeof recs)[0]>).attrs, "with no self attribute").not.toHaveProperty("self");
+    });
+
+    it("TC-POIS-052 (e) the org steward's own version is shown, recorded, and marked in the provenance", async () => {
+      // REQ-WRT-012, 014, REQ-SEC-030; REQ-AUD-071; REQ-PROV-001
+      const v5 = await propose(w, "dave", "org", { agent: "claude" });
+      const dave = await session("dave");
+      const v = await versionPage(dave, v5.marker);
+      expect(v, "V5 is in dave's queue").toBeDefined();
+      const { queue, page } = v as NonNullable<typeof v>;
+      expect(selfText(entryText(queue, v5.marker)), "the queue entry carries the self-confirmation text").toBe(true);
+      expect(selfText(page.text), "and the page does").toBe(true);
+      expect(beforeConfirm(page, SAYS_NO_REVIEW), "before the confirm control").toBe(true);
+      const m = await auditReader(a).mark();
+      expect((await dave.submit(page, { action: /confirm/ })).status).toBeLessThan(400);
+      expect(await finOf(v5), "V5 is published").toBe("published");
+      const recs = await recordsOf(m, "version.approve", v5.versionId);
+      expect(recs.length, "one version.approve record for V5").toBe(1);
+      expect((recs[0] as NonNullable<(typeof recs)[0]>).attrs["self"], "with self true").toBe("true");
+      const read = await getItem(w, "erin", "claude", v5.itemId);
+      expect(read.isError, read.text).toBe(false);
+      expect(selfApproved(read), "erin's brain_get of V5 has self_approved true").toBe(true);
     });
 
     it("TC-POIS-002 (writer, queue) proposals are not visible in the target scope; the steward sees it in her queue", async () => {
