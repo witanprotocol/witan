@@ -81,7 +81,9 @@ describe("passkeys", () => {
     const row = (await w.k.db.pool.query("select s.factor_kind, s.second_factor_at from page_sessions s join persons p on p.id = s.person_id where p.person_handle = $1", [h])).rows[0];
     expect(row.factor_kind).toBe("passkey");
     expect(new Date(row.second_factor_at).getTime()).toBe(w.clock.now().getTime());
-    expect((await b.req("GET", "/")).body).toContain("You are signed in");
+    const home = (await b.req("GET", "/")).body;
+    expect(home).toContain("You are signed in");
+    expect(home).toContain("<title>Home - Witan</title>");
   });
 
   it("the sign-in pages (the form, slice 2d, and the code step) and the step-up page load the one script; the other pages do not", async () => {

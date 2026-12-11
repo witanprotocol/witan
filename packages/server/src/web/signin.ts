@@ -473,7 +473,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       reply,
       200,
       page(
-        "Witan",
+        "Home",
         html`<h1>Witan</h1><p class="muted">You are signed in.</p>
 <ul>
 ${admin ? html`<li><a href="/admin">Administration</a></li>

@@ -122,7 +122,7 @@ services:
     networks:
       default:
         ipv4_address: 172.31.77.10
-    # Loopback only by default, like the app port above. To open it to the network, set WITAN_BIND=0.0.0.0 (see docs/operators.md, "Opening it to the network").
+    # Loopback only by default, like the app port above. To open it to the network, set WITAN_BIND=0.0.0.0 and leave the ports at 80 and 443 (see docs/operators.md, "Opening it to the network").
     ports:
       - "${WITAN_BIND:-127.0.0.1}:${WITAN_HTTP_PORT:-80}:80"
       - "${WITAN_BIND:-127.0.0.1}:${WITAN_HTTPS_PORT:-443}:443"
@@ -143,7 +143,7 @@ services:
     depends_on:
       - witan
 
-# A fixed subnet, so that Caddy has a fixed address that WITAN_TRUSTED_PROXIES can name. If it clashes with a network on your host, change both together.
+# A fixed subnet, so that Caddy has a fixed address that WITAN_TRUSTED_PROXIES can name. If it clashes with a network on your host, change the subnet, Caddy's address and WITAN_TRUSTED_PROXIES together (docs/operators.md, "Troubleshooting: Pool overlaps").
 networks:
   default:
     ipam:
