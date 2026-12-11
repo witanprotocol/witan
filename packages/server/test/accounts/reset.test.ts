@@ -109,12 +109,16 @@ describe("resetAccountFactors (the whole reset, on the caller's transaction)", (
     });
   }
 
-  it("the reset removes the account's passkey lookup entries after its commit, and a rolled-back reset leaves them (REQ-CRYPT-111 item 2)", async () => {
+  it("the reset removes the account's passkey lookup entries after its commit and its passkey_state rows with it, and a rolled-back reset leaves both (REQ-CRYPT-111 item 2, REQ-SEC-074 item 7)", async () => {
     const h = await w.mkUser(uniq("pk"));
     const auth = new SoftAuthenticator();
     await w.bindPasskey(h, auth);
+    // As the enrolment's binding does (enrol.ts): one passkey_state row per bound passkey, keyed by the record's reference.
+    await pool().query("insert into passkey_state (credential_ref, person_handle, sign_count) values ($1, $2, 0)", [(await open(h)).passkeys[0]?.ref, h]);
     const entryOf = (): Promise<string | null> => w.ring.findLookupEntry(credentialMac(w.k.keys, auth.id));
+    const stateRows = async (): Promise<number> => Number((await pool().query<{ n: string }>("select count(*) as n from passkey_state where person_handle = $1", [h])).rows[0]?.n);
     expect(await entryOf(), "control: the bound passkey has a lookup entry").toBe(h);
+    expect(await stateRows(), "control: the bound passkey has its passkey_state row").toBe(1);
     await expect(
       withAdminTransaction(txDeps(), { locks: { org: "update" } }, async (tx, collector) => {
         await resetAccountFactors(resetDeps(), tx, h, pageActor({ handle: admin, kind: "full" }), "factors_lost", collector);
@@ -122,10 +126,12 @@ describe("resetAccountFactors (the whole reset, on the caller's transaction)", (
       }),
     ).rejects.toThrow("abandons");
     expect(await entryOf(), "a reset that rolls back leaves the entry").toBe(h);
+    expect(await stateRows(), "a reset that rolls back leaves the passkey_state row").toBe(1);
     const out = await withAdminTransaction(txDeps(), { locks: { org: "update" } }, (tx, collector) => resetAccountFactors(resetDeps(), tx, h, pageActor({ handle: admin, kind: "full" }), "factors_lost", collector));
     expect(out.kind).toBe("ok");
     expect((await open(h)).passkeys).toEqual([]);
     expect(await entryOf(), "after the commit the passkey's lookup entry is gone").toBeNull();
+    expect(await stateRows(), "after the commit the removed passkey's passkey_state row is gone").toBe(0);
   });
 
   it("the record change, the sessions, the notices and the audit record commit or roll back together; the record stays readable after the rollback", async () => {

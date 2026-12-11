@@ -94,6 +94,9 @@ export async function resetAccountFactors(
   );
   if (changed.kind !== "ok") return changed;
   await revokeEverySession(d, tx.client, handle, now);
+  // The reset removed every passkey: their state rows go with them, as on the holder's own removal (enrol.ts). Lock order: the sessions, the passkey state
+  // rows, the notices.
+  await tx.client.query("delete from passkey_state where person_handle = $1", [handle]);
   const recipients = [...new Set([handle, ...(await adminHandles(tx.client))])];
   await notify(tx.client, { recipients, subject: handle, kind: "factors_reset", actorRole: actor.kind === "local_operator" ? "local_operator" : "admin", at: now });
   await tx.append(
