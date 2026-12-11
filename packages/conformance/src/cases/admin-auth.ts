@@ -14,9 +14,10 @@ import { ADMIN_FIXTURE, FIXTURE_AGENT_GRANTS } from "../fixture.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { adminSupport, UNREADABLE_WORDS } from "./admin-support.js";
-import { fixtureSanity } from "./leak.js";
+import type { AuditRec } from "./audit-read.js";
+import { fixtureSanity, getItem, randomId } from "./leak.js";
 import { notBuilt } from "./support.js";
-import type { World } from "./world.js";
+import { expectNxEq, type World } from "./world.js";
 
 const REFUSED_OR_STEPUP: Outcome[] = ["stepup", "held"];
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -56,16 +57,23 @@ export function adminAuthCases(w: World): void {
     const r = await adm.setAccess(await S.fresh("dave"), await entryOf(await S.fresh("dave"), "claude"), cells);
     expect(["ok", "stale"], "claude's fixture grants are set back").toContain(outcomeOf(r.out));
   };
-  const resetEntry = async (agent: "newbie"): Promise<void> => {
+  const resetEntry = async (agent: "newbie" | "claude"): Promise<void> => {
     await documentGainsOtherOrigin(agent);
+    // The fixture's document is served again and fetched at once, as reapproveClaude does: its hosts differ from the entry's, so the entry is reset
+    // a second time, back to its own host (A2) and still `new`. Otherwise the entry keeps the other origin (A4, no preset), and the first sign-in of
+    // the next case through the agent resets it, undoing that case's approval.
     w.serveClientDocument(agent, { redirectUris: [w.client(agent).redirectUri] });
+    await D.jump(48 * 3600 * 1000);
+    await a.signIn("alice", w.client(agent));
+    await a.resetTime();
+    w.forget();
   };
   /**
    * The agent's metadata document gains a redirect URI on another origin and the server fetches it: past the cache lifetime of the fetched document,
    * at alice's next sign-in through the agent, whose redemption resets the entry (REQ-PRIN-022; as TC-AUTH-032's third run). The clock is set back after.
    * Each call names an origin of its own, so the hosts differ from the entry's stored ones every time. Returns that origin's host.
    */
-  const documentGainsOtherOrigin = async (agent: "newbie"): Promise<string> => {
+  const documentGainsOtherOrigin = async (agent: "newbie" | "claude"): Promise<string> => {
     const host = `other${uniq("")}.example.test`;
     w.serveClientDocument(agent, { redirectUris: [w.client(agent).redirectUri, `https://${host}/cb`] });
     await D.jump(48 * 3600 * 1000);
@@ -648,10 +656,12 @@ export function adminAuthCases(w: World): void {
       const actions = recs.filter((r) => r.action === "agent.grant").map((r) => r.attrs["actions"] ?? "");
       for (const want of ["delete", "read", "write_private"]) expect(actions.join("+"), `allow ${want} on private is among the defaults`).toContain(want);
       expect(new Set(recs.map((r) => r.attrs["action_id"])).size, "all under one action_id").toBe(1);
-      // dave removes the allow grant of read on private (not fresh): in ctx(alice, newbie) brain_get of PA no longer answers as before.
+      w.forget();
+      expect((await getItem(w, "alice", "newbie", w.id("PA"))).isError, "control: alice's private note is readable through newbie while read is stored").toBe(false);
+      // dave removes the allow grant of read on private (not fresh): in ctx(alice, newbie) brain_get of PA gives NX-EQ(PA).
       expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), ref, { "private:read": "unset" })).out), "narrowing needs no fresh window").toBe("ok");
       w.forget();
-      expect((await w.call("alice", "newbie", "brain_get", { id: w.id("PA") })).isError, "alice's private note is not readable through newbie once read is removed").toBe(true);
+      expectNxEq(await getItem(w, "alice", "newbie", w.id("PA")), await getItem(w, "alice", "newbie", randomId()), "brain_get of PA in ctx(alice, newbie) once read is removed");
       await resetEntry("newbie");
     }, 900_000);
 
@@ -721,6 +731,265 @@ export function adminAuthCases(w: World): void {
         await restoreClaude();
       }
     }, 900_000);
+
+    // ---- (i) approval records equal the stored grants (REQ-AUTHZ-044 item 2, REQ-AUD-071; decisions #316, #317). Each part is a fresh run, and dave is fresh. ----
+    const quote = (v: string): string => `'${v.replace(/'/g, "''")}'`;
+    /** The agent registry's own status of the entry, by storage. */
+    const statusOf = async (agent: "claude" | "newbie"): Promise<string> => (await a.sql("item", `select status from agents where client_id = ${quote(w.client(agent).clientId)}`)).trim();
+    /** The grants the access page of an approved entry shows: every cell not left at "not set", as `<selector>.<action>=<effect>` (the page's cell names are `c__<row>.<action>`). */
+    const shownGrants = async (agent: "claude" | "newbie"): Promise<string[]> => {
+      const d = await S.fresh("dave");
+      const page = await d.get(ADMIN_PATH.agentAction(await entryOf(d, agent), "access"));
+      return page
+        .form({ action: /\/access/ })
+        .fields.filter(([n, v]) => n.startsWith("c__") && (v === "allow" || v === "deny"))
+        .map(([n, v]) => `${n.slice(3)}=${v}`)
+        .sort();
+    };
+    const grantKey = (r: AuditRec): string => `${r.attrs["selector"]}.${r.attrs["actions"]}=${r.attrs["effect"]}`;
+    const agentRecords = async (m: number): Promise<AuditRec[]> => (await S.since(m)).filter((r) => r.actorKind === "person" && /^agent\.(status|grant)$/.test(r.action));
+    /** The records of one approval: one agent.status `approve` and agent.grant records, all under one action_id, none `removed`, whose grants equal what the page shows. */
+    const expectNet = async (m: number, agent: "claude" | "newbie", label: string, o: { expectShown?: string[] } = {}): Promise<AuditRec[]> => {
+      const recs = await agentRecords(m);
+      expect(recs.filter((r) => r.action === "agent.status").map((r) => `${r.attrs["change"]}:${r.attrs["status"]}`), `${label}: one agent.status approve`).toEqual(["approve:approved"]);
+      expect(new Set(recs.map((r) => r.attrs["action_id"])).size, `${label}: all under one action_id`).toBe(1);
+      const grantRecs = recs.filter((r) => r.action === "agent.grant");
+      expect(grantRecs.map((r) => r.attrs["change"]), `${label}: no agent.grant record has change removed`).not.toContain("removed");
+      expect(grantRecs.map(grantKey).sort(), `${label}: the records together equal the stored grants`).toEqual(o.expectShown ?? (await shownGrants(agent)));
+      return recs;
+    };
+    /** Takes claude back to the fixture after a case reset it: its document is served as it was, and dave approves it with the fixture's grants. */
+    const reapproveClaude = async (): Promise<void> => {
+      w.serveClientDocument("claude", { redirectUris: [w.client("claude").redirectUri] });
+      await D.jump(48 * 3600 * 1000);
+      await a.signIn("alice", w.client("claude")).catch(() => undefined);
+      await a.resetTime();
+      w.forget();
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "claude");
+      const cells: Record<string, "allow" | "deny" | "unset"> = { "private:read": "allow", "private:write_private": "allow", "private:delete": "allow" };
+      for (const g of FIXTURE_AGENT_GRANTS["claude"] ?? []) for (const act of g.actions) cells[`${g.selector}:${act}`] = g.effect === "deny" ? "deny" : "allow";
+      expect(outcomeOf((await adm.setAccess(d, ref, cells, { approve: true })).out), "claude is approved again with the fixture's grants").toBe("ok");
+    };
+    /** Resets claude as in (h) but without the block: its document names another redirect origin and the server fetches it. */
+    const resetClaude = async (): Promise<void> => {
+      await documentGainsOtherOrigin("claude");
+      expect(await statusOf("claude"), "control: claude is new after the reset").toBe("new");
+    };
+    /** The name (`ga__<i>`) of the "Give again" choice whose text matches, as the approval page shows it. */
+    const giveAgainName = (page: Pg, label: RegExp): string => {
+      const html = page.form({ action: /\/approve/ }).html;
+      for (const m of html.matchAll(/<input\b[^>]*>/gi)) {
+        const tag = m[0];
+        const name = /name="(ga__\d+)"/.exec(tag)?.[1];
+        const id = /id="([^"]+)"/.exec(tag)?.[1];
+        if (name === undefined || id === undefined) continue;
+        const text = new RegExp(`<label\\b[^>]*for="${id}"[^>]*>([\\s\\S]*?)</label>`, "i").exec(html)?.[1]?.replace(/<[^>]*>/g, "") ?? "";
+        if (label.test(text)) return name;
+      }
+      throw new Error(`the approval page offers no "Give again" choice matching ${String(label)}`);
+    };
+    const nxEqOrg1 = async (user: string, agent: "claude" | "newbie", label: string): Promise<void> =>
+      expectNxEq(await getItem(w, user, agent, w.id("ORG1")), await getItem(w, user, agent, randomId()), label);
+    /** With the server stopped, runs `statements` on the item store as the owner, then starts the server again (REQ-AUTHZ-044 item 2 holds for grants stored by an earlier release). */
+    const withServerStopped = async (statements: string): Promise<void> => {
+      await a.stopServer();
+      try {
+        await a.sql("item", statements);
+      } finally {
+        const up = await a.startServer();
+        expect(up.listening, `the server starts again (${up.output.slice(-200)})`).toBe(true);
+        await a.resetTime();
+        w.forget();
+      }
+    };
+    const storeGrant = (agent: "claude" | "newbie", selector: "private" | "groups" | "org", action: string, effect: "allow" | "deny"): string =>
+      `insert into agent_grants (client_id, selector, actions, effect) values (${quote(w.client(agent).clientId)}, ${quote(selector)}, ARRAY[${quote(action)}]::text[], ${quote(effect)})`;
+
+    it("TC-AUTH-054 (i1) an approval with chosen cells stores and records exactly those grants, as additions under one action id", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const m = await S.mark();
+      const chosen = { "private:read": "allow", "private:write_private": "allow", "private:delete": "unset", "groups:read": "allow", "groups:propose": "allow", "org:delete": "deny" } as const;
+      expect(outcomeOf((await adm.setAccess(d, ref, chosen, { approve: true })).out), "dave approves newbie with the chosen cells").toBe("ok");
+      const want = ["groups.propose=allow", "groups.read=allow", "org.delete=deny", "private.read=allow", "private.write_private=allow"];
+      expect(await shownGrants("newbie"), "the agent page shows exactly those grants").toEqual(want);
+      const recs = await expectNet(m, "newbie", "(i1)", { expectShown: want });
+      expect(recs.filter((r) => r.action === "agent.grant" && r.attrs["effect"] === "allow" && String(r.attrs["actions"]).includes("delete")), "no allow record names delete").toEqual([]);
+      await resetEntry("newbie");
+    }, 900_000);
+
+    it("TC-AUTH-054 (i2) an approval with every default set to not set writes no grant on private, and the agent cannot read private notes", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const m = await S.mark();
+      expect(outcomeOf((await adm.setAccess(d, ref, { "private:read": "unset", "private:write_private": "unset", "private:delete": "unset" }, { approve: true })).out), "dave approves newbie").toBe("ok");
+      expect((await agentRecords(m)).filter((r) => r.action === "agent.grant" && r.attrs["selector"] === "private"), "no agent.grant record with selector private").toEqual([]);
+      w.forget();
+      expectNxEq(await getItem(w, "alice", "newbie", w.id("PA")), await getItem(w, "alice", "newbie", randomId()), "brain_get of PA in ctx(alice, newbie)");
+      await resetEntry("newbie");
+    }, 900_000);
+
+    it("TC-AUTH-054 (i3) the preset, and two earlier grants given again after a reset of claude, are recorded as the net grants", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const m = await S.mark();
+      expect(outcomeOf((await adm.setAccess(d, ref, {}, { approve: true, preset: true })).out), "dave approves newbie through the preset").toBe("ok");
+      await expectNet(m, "newbie", "(i3) preset");
+      await resetEntry("newbie");
+      try {
+        await resetClaude();
+        const d2 = await S.fresh("dave");
+        const claude = await entryOf(d2, "claude");
+        const page = await d2.get(ADMIN_PATH.agentAction(claude, "approve"));
+        const ticks = [giveAgainName(page, /read in (the )?org/i), giveAgainName(page, /propose[^]*in (the )?org/i)];
+        const m2 = await S.mark();
+        const out = await d2.submit(page, { action: /\/approve/ }, { access: "personal", ...Object.fromEntries(ticks.map((t) => [t, "1"])) });
+        expect(outcomeOf(out), "dave approves claude giving two earlier grants again").toBe("ok");
+        const recs = await expectNet(m2, "claude", "(i3) give again");
+        expect(recs.filter((r) => r.action === "agent.grant" && r.attrs["selector"] === "org").length, "the two earlier grants are among the records").toBeGreaterThanOrEqual(2);
+      } finally {
+        await reapproveClaude();
+      }
+    }, 1_200_000);
+
+    it("TC-AUTH-054 (i4) a default set to deny is one deny record, and no allow record names delete", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const m = await S.mark();
+      expect(outcomeOf((await adm.setAccess(d, ref, { "private:read": "allow", "private:write_private": "allow", "private:delete": "deny" }, { approve: true })).out), "dave approves newbie").toBe("ok");
+      const recs = await agentRecords(m);
+      const del = recs.filter((r) => r.action === "agent.grant" && String(r.attrs["actions"]).includes("delete"));
+      expect(del.map((r) => `${r.attrs["change"]}:${r.attrs["effect"]}:${r.attrs["selector"]}`), "one record for delete: added, deny, private").toEqual(["added:deny:private"]);
+      await resetEntry("newbie");
+    }, 900_000);
+
+    it("TC-AUTH-054 (i5) conflicting inputs are refused, the approval form is shown again, the entry stays new and no record is written", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const m = await S.mark();
+      // The preset and a deny on groups/read in the form, posted through the page.
+      const r1 = await adm.setAccess(d, ref, { "groups:read": "deny" }, { approve: true, preset: true });
+      expect(outcomeOf(r1.out), "the preset with a deny for one of its cells is refused").not.toBe("ok");
+      expect(r1.out.hasForm({ action: /\/approve/ }), "the page shows the approval form again").toBe(true);
+      expect(r1.out.says(/disagree|different|conflict/i), "with a message that two choices for one cell disagree").toBe(true);
+      expect(await statusOf("newbie"), "newbie stays new").toBe("new");
+      expect(await agentRecords(m), "export holds no agent.status or agent.grant record").toEqual([]);
+      try {
+        await resetClaude();
+        const d2 = await S.fresh("dave");
+        const claude = await entryOf(d2, "claude");
+        const page = await d2.get(ADMIN_PATH.agentAction(claude, "approve"));
+        const give = giveAgainName(page, /read in (the )?org/i);
+        const m2 = await S.mark();
+        const form = page.form({ action: /\/approve/ });
+        const out = await d2.submit(page, { action: /\/approve/ }, { access: "choose", ...cellOverrides(form, { "org:read": "deny" }), [give]: "1" });
+        expect(outcomeOf(out), "an earlier allow given again with a deny for the same cell in the form is refused").not.toBe("ok");
+        expect(await statusOf("claude"), "claude stays new").toBe("new");
+        expect(await agentRecords(m2), "export holds no agent.status or agent.grant record").toEqual([]);
+      } finally {
+        await reapproveClaude();
+      }
+    }, 1_200_000);
+
+    it("TC-AUTH-054 (i6) a blocked new entry takes no grant change, and unblocking returns it to new with only the defaults", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      expect(outcomeOf((await adm.block(d, ref)).out), "dave blocks newbie").toBe("ok");
+      try {
+        const m = await S.mark();
+        const narrow = await adm.setAccess(await S.notFresh("dave"), ref, { "private:delete": "deny" });
+        expect(!narrow.offered || outcomeOf(narrow.out) !== "ok", "a deny on delete (not fresh) is refused").toBe(true);
+        const widen = await adm.setAccess(await S.fresh("dave"), ref, { "org:read": "allow" });
+        expect(!widen.offered || outcomeOf(widen.out) !== "ok", "an allow of read on org (fresh) is refused").toBe(true);
+        expect(await S.records(m, "agent.grant"), "nothing changes and export holds no agent.grant record of newbie").toEqual([]);
+      } finally {
+        expect(outcomeOf((await adm.unblock(await S.fresh("dave"), ref)).out), "dave unblocks newbie").toBe("ok");
+      }
+      expect(await statusOf("newbie"), "its status is new").toBe("new");
+      w.forget();
+      expect((await w.call("alice", "newbie", "brain_get", { item_id: w.id("PA") })).isError, "only the defaults apply: alice's private note is readable").toBe(false);
+      await nxEqOrg1("alice", "newbie", "and a note of the organisation is not (NX-EQ)");
+    }, 900_000);
+
+    it("TC-AUTH-054 (i7) a stored deny survives the defaults, and a form choice of allow replaces it with one removal and one addition (storage access)", async () => {
+      await withServerStopped(storeGrant("newbie", "private", "delete", "deny"));
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const m = await S.mark();
+      expect(outcomeOf((await adm.setAccess(d, ref, {}, { approve: true })).out), "dave approves newbie with no choice in the form").toBe("ok");
+      expect((await a.sql("item", `select effect from agent_grants where client_id = ${quote(w.client("newbie").clientId)} and 'delete' = any(actions)`)).trim(), "the deny is still stored").toBe("deny");
+      expect((await agentRecords(m)).filter((r) => r.action === "agent.grant" && String(r.attrs["actions"]).includes("delete")), "export holds no agent.grant record for delete on private").toEqual([]);
+      await resetEntry("newbie");
+      await withServerStopped(storeGrant("newbie", "private", "delete", "deny"));
+      const d2 = await S.fresh("dave");
+      const m2 = await S.mark();
+      expect(outcomeOf((await adm.setAccess(d2, await entryOf(d2, "newbie"), { "private:delete": "allow" }, { approve: true })).out), "dave approves newbie with allow set for delete").toBe("ok");
+      const recs = await agentRecords(m2);
+      expect(new Set(recs.map((r) => r.attrs["action_id"])).size, "all under the approval's action_id").toBe(1);
+      const grantRecs = recs.filter((r) => r.action === "agent.grant");
+      expect(grantRecs.filter((r) => r.attrs["change"] === "removed").map(grantKey), "one removed record, for the deny").toEqual(["private.delete=deny"]);
+      expect(grantRecs.filter((r) => r.attrs["change"] === "added").map(grantKey), "the allow is added").toContain("private.delete=allow");
+      expect(grantRecs.filter((r) => String(r.attrs["actions"]).includes("delete")).length, "no record of a grant stored neither before nor after").toBe(2);
+      await resetEntry("newbie");
+    }, 1_200_000);
+
+    notBuilt("TC-AUTH-054 (i7) the delete tool", "brain_delete is not built (REQ-TOOL-001, slice 2b): the refused deletion of PA in ctx(alice, newbie) cannot be run; the stored deny is checked in storage and by the records");
+
+    it("TC-AUTH-054 (i8a) the preset never replaces a stored deny (storage access)", async () => {
+      await withServerStopped(storeGrant("newbie", "org", "read", "deny"));
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const m = await S.mark();
+      expect(outcomeOf((await adm.setAccess(d, ref, {}, { approve: true, preset: true })).out), "dave approves newbie through the preset").toBe("ok");
+      expect((await a.sql("item", `select effect from agent_grants where client_id = ${quote(w.client("newbie").clientId)} and selector = 'org' and 'read' = any(actions)`)).trim(), "the deny is still stored").toBe("deny");
+      w.forget();
+      await nxEqOrg1("alice", "newbie", "the deny applies: brain_get of ORG1 in ctx(alice, newbie) (NX-EQ)");
+      const grantRecs = (await agentRecords(m)).filter((r) => r.action === "agent.grant");
+      expect(grantRecs.map((r) => r.attrs["change"]), "no removal").not.toContain("removed");
+      expect(grantRecs.filter((r) => r.attrs["selector"] === "org" && String(r.attrs["actions"]).includes("read")), "no record for read on org").toEqual([]);
+      expect(grantRecs.length, "export holds added records for the defaults and the preset's other cells").toBeGreaterThan(3);
+      await resetEntry("newbie");
+    }, 900_000);
+
+    it("TC-AUTH-054 (i8b) an earlier allow given again over a stored deny is refused, and nothing is written (storage access)", async () => {
+      try {
+        await resetClaude();
+        await withServerStopped(storeGrant("claude", "org", "read", "deny"));
+        const d = await S.fresh("dave");
+        const claude = await entryOf(d, "claude");
+        const page = await d.get(ADMIN_PATH.agentAction(claude, "approve"));
+        const give = giveAgainName(page, /read in (the )?org/i);
+        const m = await S.mark();
+        const out = await d.submit(page, { action: /\/approve/ }, { access: "personal", [give]: "1" });
+        // The refusal itself (Kai N8): the approval form shown again with status 409 and the message that two choices disagree, not a stale form or a CSRF failure.
+        expect(out.status, "approving claude and giving its earlier allow read on org again is refused with 409").toBe(409);
+        expect(out.hasForm({ action: /\/approve/ }), "the page shows the approval form again").toBe(true);
+        expect(out.says(/disagree|different|conflict/i), "with a message that two choices for one cell disagree").toBe(true);
+        expect(await statusOf("claude"), "claude stays new").toBe("new");
+        expect((await a.sql("item", `select effect from agent_grants where client_id = ${quote(w.client("claude").clientId)} and selector = 'org' and 'read' = any(actions)`)).trim(), "with the deny stored").toBe("deny");
+        expect(await agentRecords(m), "export holds no agent.status or agent.grant record of it").toEqual([]);
+      } finally {
+        await reapproveClaude();
+      }
+    }, 1_800_000);
+
+    it("TC-AUTH-054 (i8c) the page of a blocked new entry offers no form that changes its grants or gives an earlier grant again", async () => {
+      try {
+        await resetClaude();
+        const d = await S.fresh("dave");
+        const claude = await entryOf(d, "claude");
+        expect(outcomeOf((await adm.block(d, claude)).out), "dave blocks claude, which is new with earlier grants listed").toBe("ok");
+        const page = await (await S.fresh("dave")).get(ADMIN_PATH.agent(claude));
+        expect(page.hasForm({ action: /\/access/ }) || page.links().some((l) => /\/access/.test(l.href)), "the page offers no way to change its grants").toBe(false);
+        expect(page.hasForm({ action: /give/i }) || page.links().some((l) => /give/i.test(l.href)), "and no way to give an earlier grant again").toBe(false);
+        const access = await (await S.fresh("dave")).get(ADMIN_PATH.agentAction(claude, "access"));
+        expect(access.hasForm({ action: /\/access/ }), "the access page offers no form either").toBe(false);
+        expect(outcomeOf((await adm.unblock(await S.fresh("dave"), claude)).out), "dave unblocks it").toBe("ok");
+      } finally {
+        await reapproveClaude();
+      }
+    }, 1_200_000);
   });
 
   // ============================================================================================================================================================

@@ -46,6 +46,8 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 const who = (actor: AdminActor) => pageActor({ handle: actor.handle, kind: "full" });
 const weak = (level: AgentLevel): boolean => level === "A3" || level === "A4";
+/** A blocked entry that unblocking returns to `new` takes no grant change, so an approval only ever adds grants to it (REQ-AUTHZ-044 item 1). */
+const blockedNew = (r: Pick<AgentRow, "status" | "return_status">): boolean => r.status === "blocked" && (r.return_status ?? "new") === "new";
 
 interface AgentRow {
   client_id: string;
@@ -115,6 +117,38 @@ function applied(stored: readonly GrantCell[], settings: readonly GrantSetting[]
   return [...out.values()];
 }
 
+const isDefaultCell = (c: Pick<GrantCell, "selector" | "action">): boolean => c.selector.kind === "private" && DEFAULT_ACTIONS.includes(c.action);
+
+/**
+ * What an approval's inputs give each cell (REQ-AUTHZ-044 item 2): the form's allow or deny, and its not set for a cell of the defaults only, the preset's
+ * allow for a cell that holds no stored grant (the preset never replaces one, decision #317), and each grant given again. Returns `null` when two inputs give one
+ * cell different values, or when a grant given again meets a stored grant with the other effect; the same value twice is one value.
+ */
+function inputValues(input: AgentApproveInput, stored: ReadonlyMap<string, GrantCell>): Map<string, GrantSetting> | null {
+  const values = new Map<string, GrantSetting>();
+  const give = (s: GrantSetting): boolean => {
+    const key = cellKey(s);
+    const seen = values.get(key);
+    if (seen !== undefined) return seen.effect === s.effect;
+    values.set(key, s);
+    return true;
+  };
+  for (const s of input.cells) if ((s.effect !== "unset" || isDefaultCell(s)) && !give(s)) return null;
+  if (input.preset) {
+    for (const kind of ["groups", "org"] as const) {
+      for (const action of PRESET_ACTIONS) {
+        const cell: GrantSetting = { selector: { kind }, action, effect: "allow" };
+        if (!stored.has(cellKey(cell)) && !give(cell)) return null;
+      }
+    }
+  }
+  for (const g of input.giveAgain) {
+    const held = stored.get(cellKey(g));
+    if ((held !== undefined && held.effect !== g.effect) || !give(g)) return null;
+  }
+  return values;
+}
+
 /** A redirect host as shown: an https host with its port where not the default; another scheme stays visible. */
 const shown = (stored: string): string => stored.replace(/^https:\/\//, "");
 const isLoopbackHost = (stored: string): boolean => {
@@ -180,9 +214,10 @@ export async function agentDetail(d: AgentServiceDeps, actor: AdminActor, ref: A
   const bound = { agents: Number(r.generation) };
   const form = (kind: FormKind) => issueForm(d.pool, actor.pageSessionId, kind, ref, bound);
   const forms: AgentDetail["forms"] = {};
+  // A blocked entry that returns to `new` takes no grant change (item 1), so it is offered neither form (REQ-ADM-043).
   if (r.status === "new") forms["agent.approve"] = await form("agent.approve");
-  else forms["agent.grants"] = await form("agent.grants");
-  if (r.status !== "new" && earlier.length > 0) forms["agent.give_again"] = await form("agent.give_again");
+  else if (!blockedNew(r)) forms["agent.grants"] = await form("agent.grants");
+  if (r.status !== "new" && !blockedNew(r) && earlier.length > 0) forms["agent.give_again"] = await form("agent.give_again");
   if (r.status === "blocked") forms["agent.unblock"] = await form("agent.unblock");
   // A block is not bound to the generation: a change of a grant never keeps an admin from blocking.
   else forms["agent.block"] = await issueForm(d.pool, actor.pageSessionId, "agent.block", ref, {});
@@ -208,7 +243,7 @@ export async function agentDetail(d: AgentServiceDeps, actor: AdminActor, ref: A
         return scope ? [{ selector: { kind: "scope", scopeId: id as ScopeId } as GrantSelector, scope }] : [];
       }),
     ],
-    ...(r.status === "blocked" ? { returnsTo: r.return_status ?? "approved" } : {}),
+    ...(r.status === "blocked" ? { returnsTo: r.return_status ?? "new" } : {}),
     presetAllowed: !weak(r.level),
     forms,
   };
@@ -289,9 +324,9 @@ async function dropFromSnapshot(tx: AdminTx, clientId: string, cell: GrantCell):
 }
 
 /**
- * Approves a `new` entry and sets its access in one fresh action (REQ-AUTHZ-044 item 2): `agent.status` `approve`, the defaults as explicit allow grants on
- * `private`, then the form's choices, then the preset (refused for A3 and A4, item 3), then the earlier grants ticked to give again. Clears the reset's
- * earlier values and its snapshot.
+ * Approves a `new` entry and sets its access in one fresh action (REQ-AUTHZ-044 item 2): `agent.status` `approve`, then the net grants only: the defaults as
+ * explicit allow grants on `private` where the cell holds no stored grant, the form's choices, the preset (refused for A3 and A4, item 3; only where a cell holds no stored grant) and the earlier grants
+ * ticked to give again (refused over a stored grant with the other effect). Inputs that give one cell two values are refused. Clears the reset's earlier values and its snapshot.
  */
 export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token: FormToken, ref: AgentRef, input: AgentApproveInput): Promise<AdminResult> {
   // The step-up keeps the mode, the cells and the grants to give again for the form to show again (Quinn Q1).
@@ -303,12 +338,24 @@ export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token
     await checkCells(tx, [...input.cells, ...input.giveAgain]);
     const earlier = await earlierGrants(tx.client, r.client_id);
     if (!input.giveAgain.every((g) => inSnapshot(earlier, g))) return stale();
+    // The grants the entry holds once the action completes, computed once: what is stored, a default only where its cell holds no stored grant, then the inputs.
+    const stored = new Map(cellsOf(await grantRows(tx.client, r.client_id)).map((g) => [cellKey(g), g]));
+    const values = inputValues(input, stored);
+    if (values === null) throw new AdminAbort({ kind: "refused", reason: "conflicting_choices" });
     const c: Change = { tx, actor, clientId: r.client_id, actionId: tx.newActionId(), entries: [] };
     c.entries.push(adminActions.agentStatus({ actionId: c.actionId, actor: who(actor), clientId: r.client_id, change: "approve", status: "approved" }));
-    for (const a of DEFAULT_ACTIONS) await setCell(c, { kind: "private" }, a, "allow");
-    for (const s of input.cells) await setCell(c, s.selector, s.action, s.effect);
-    if (input.preset) for (const kind of ["groups", "org"] as const) for (const a of PRESET_ACTIONS) await setCell(c, { kind }, a, "allow");
-    for (const g of input.giveAgain) await setCell(c, g.selector, g.action, g.effect);
+    const final = new Map(stored);
+    for (const action of DEFAULT_ACTIONS) {
+      const cell: GrantCell = { selector: { kind: "private" }, action, effect: "allow" };
+      if (!stored.has(cellKey(cell))) final.set(cellKey(cell), cell);
+    }
+    for (const [key, v] of values) {
+      if (v.effect === "unset") final.delete(key);
+      else final.set(key, { selector: v.selector, action: v.action, effect: v.effect });
+    }
+    // Only the difference is written and recorded, so a default that a choice replaces, or that a stored grant keeps, leaves no record.
+    for (const [key, g] of final) if (stored.get(key)?.effect !== g.effect) await setCell(c, g.selector, g.action, g.effect);
+    for (const [key, g] of stored) if (!final.has(key)) await setCell(c, g.selector, g.action, "unset");
     await tx.client.query(
       "update agents set status = 'approved', return_status = null, reset_at = null, earlier_auth_method = null, earlier_redirect_hosts = null where client_id = $1",
       [r.client_id],
@@ -334,6 +381,8 @@ export async function saveAgentGrants(d: AgentServiceDeps, actor: AdminActor, to
   const widens = async (db: PoolClient): Promise<boolean> => {
     const r = await agentRow(db, ref);
     if (!r) return true;
+    // A refusal needs no fresh window: a blocked `new` entry takes no grant change at all.
+    if (blockedNew(r)) return false;
     const stored = cellsOf(await grantRows(db, r.client_id));
     return grantDiffWidens(stored, applied(stored, input.cells));
   };
@@ -341,6 +390,7 @@ export async function saveAgentGrants(d: AgentServiceDeps, actor: AdminActor, to
     const r = await boundAgent(tx, ref, bound);
     // Outside approval a `new` entry's grants do not change (REQ-AUTHZ-044 item 1).
     if (r.status === "new") return stale();
+    if (blockedNew(r)) throw new AdminAbort({ kind: "refused", reason: "blocked_new" });
     await checkCells(tx, input.cells);
     const stored = cellsOf(await grantRows(tx.client, r.client_id));
     const wanted = applied(stored, input.cells);
@@ -360,6 +410,7 @@ export async function giveAgentGrantAgain(d: AgentServiceDeps, actor: AdminActor
   return act(d, actor, token, "agent.give_again", ref, { org: "share" }, async (tx, bound) => {
     const r = await boundAgent(tx, ref, bound);
     if (r.status === "new" || !inSnapshot(await earlierGrants(tx.client, r.client_id), cell)) return stale();
+    if (blockedNew(r)) throw new AdminAbort({ kind: "refused", reason: "blocked_new" });
     await checkCells(tx, [cell]);
     if (r.status === "blocked" && cell.effect === "allow") throw new AdminAbort({ kind: "refused", reason: "blocked_widening" });
     const c: Change = { tx, actor, clientId: r.client_id, actionId: tx.newActionId(), entries: [] };

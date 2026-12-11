@@ -56,12 +56,17 @@ export async function makeWorld(pool: Pool, real?: AccountWorld): Promise<World>
   return { orgId, directory: new BuiltinDirectory(pool), alice, bob, carol, dan, scopes: { org, fin: finScope, other: otherScope, priv } };
 }
 
-export async function addAgent(pool: Pool, orgId: string, clientId: string, status: "new" | "approved" | "blocked"): Promise<void> {
+/**
+ * An agent entry. An `approved` one holds the new-agent defaults as stored allow grants on `private`, as an approval stores them (REQ-AUTHZ-044 item 2),
+ * unless `defaults` is false (an admin removed them).
+ */
+export async function addAgent(pool: Pool, orgId: string, clientId: string, status: "new" | "approved" | "blocked", o: { defaults?: boolean } = {}): Promise<void> {
   await pool.query(
     // A blocked entry carries the status it returns to (migration 0075).
     "insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, return_status) values ($1, $2, 'pre_registered', 'none', '{}', 'A3', $3, $4)",
     [clientId, orgId, status, status === "blocked" ? "new" : null],
   );
+  if (status === "approved" && o.defaults !== false) await addGrant(pool, clientId, { selector: "private", actions: ["read", "write_private", "delete"], effect: "allow" });
 }
 
 export async function addGrant(

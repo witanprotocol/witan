@@ -210,9 +210,10 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
           return scope.kind === "org";
       }
     };
-    // A `new` agent gets exactly the private defaults (every other allow ignored); `approved` adds its allow rows. A matching deny always wins.
+    // A `new` agent gets exactly the private defaults (every other allow ignored, REQ-AUTHZ-012). An `approved` agent has exactly its stored grants: the
+    // approval stored the defaults as explicit grants, and an admin may remove them like any other (REQ-AUTHZ-044 item 2). A matching deny always wins.
     const defaults: GrantRecord = { selector: "private", scopeId: null, actions: ["read", "write_private", "delete"], effect: "allow" };
-    const allows = agent.status === "approved" ? [defaults, ...agent.grants.filter((g) => g.effect === "allow")] : [defaults];
+    const allows = agent.status === "approved" ? agent.grants.filter((g) => g.effect === "allow") : [defaults];
     if (agent.grants.some((g) => g.effect === "deny" && g.actions.includes(action) && matches(g))) return false;
     return allows.some((g) => g.actions.includes(action) && matches(g));
   }
@@ -280,7 +281,7 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
         const priv = await scopeRecord(ctx.private_scope);
         const privateId = priv?.kind === "private" ? priv.id : null;
         const allowed = new Set<string>();
-        if (privateId) allowed.add(privateId); // the default grant: `private` read
+        if (privateId && agent.status === "new") allowed.add(privateId); // the new-agent default: `private` read (an approved agent's is stored, REQ-AUTHZ-044 item 2)
         const allowRows = agent.status === "approved" ? agent.grants.filter((x) => x.effect === "allow" && x.actions.includes("read")) : [];
         for (const g of allowRows) {
           if (g.selector === "private" && privateId) allowed.add(privateId);
