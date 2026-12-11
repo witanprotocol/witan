@@ -59,7 +59,14 @@ export function adminAuthCases(w: World): void {
   };
   const resetEntry = async (agent: "newbie" | "claude"): Promise<void> => {
     await documentGainsOtherOrigin(agent);
+    // The fixture's document is served again and fetched at once, as reapproveClaude does: its hosts differ from the entry's, so the entry is reset
+    // a second time, back to its own host (A2) and still `new`. Otherwise the entry keeps the other origin (A4, no preset), and the first sign-in of
+    // the next case through the agent resets it, undoing that case's approval.
     w.serveClientDocument(agent, { redirectUris: [w.client(agent).redirectUri] });
+    await D.jump(48 * 3600 * 1000);
+    await a.signIn("alice", w.client(agent));
+    await a.resetTime();
+    w.forget();
   };
   /**
    * The agent's metadata document gains a redirect URI on another origin and the server fetches it: past the cache lifetime of the fetched document,
@@ -649,10 +656,12 @@ export function adminAuthCases(w: World): void {
       const actions = recs.filter((r) => r.action === "agent.grant").map((r) => r.attrs["actions"] ?? "");
       for (const want of ["delete", "read", "write_private"]) expect(actions.join("+"), `allow ${want} on private is among the defaults`).toContain(want);
       expect(new Set(recs.map((r) => r.attrs["action_id"])).size, "all under one action_id").toBe(1);
-      // dave removes the allow grant of read on private (not fresh): in ctx(alice, newbie) brain_get of PA no longer answers as before.
+      w.forget();
+      expect((await getItem(w, "alice", "newbie", w.id("PA"))).isError, "control: alice's private note is readable through newbie while read is stored").toBe(false);
+      // dave removes the allow grant of read on private (not fresh): in ctx(alice, newbie) brain_get of PA gives NX-EQ(PA).
       expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), ref, { "private:read": "unset" })).out), "narrowing needs no fresh window").toBe("ok");
       w.forget();
-      expect((await w.call("alice", "newbie", "brain_get", { id: w.id("PA") })).isError, "alice's private note is not readable through newbie once read is removed").toBe(true);
+      expectNxEq(await getItem(w, "alice", "newbie", w.id("PA")), await getItem(w, "alice", "newbie", randomId()), "brain_get of PA in ctx(alice, newbie) once read is removed");
       await resetEntry("newbie");
     }, 900_000);
 
@@ -953,7 +962,10 @@ export function adminAuthCases(w: World): void {
         const give = giveAgainName(page, /read in (the )?org/i);
         const m = await S.mark();
         const out = await d.submit(page, { action: /\/approve/ }, { access: "personal", [give]: "1" });
-        expect(outcomeOf(out), "approving claude and giving its earlier allow read on org again is refused").not.toBe("ok");
+        // The refusal itself (Kai N8): the approval form shown again with status 409 and the message that two choices disagree, not a stale form or a CSRF failure.
+        expect(out.status, "approving claude and giving its earlier allow read on org again is refused with 409").toBe(409);
+        expect(out.hasForm({ action: /\/approve/ }), "the page shows the approval form again").toBe(true);
+        expect(out.says(/disagree|different|conflict/i), "with a message that two choices for one cell disagree").toBe(true);
         expect(await statusOf("claude"), "claude stays new").toBe("new");
         expect((await a.sql("item", `select effect from agent_grants where client_id = ${quote(w.client("claude").clientId)} and selector = 'org' and 'read' = any(actions)`)).trim(), "with the deny stored").toBe("deny");
         expect(await agentRecords(m), "export holds no agent.status or agent.grant record of it").toEqual([]);
