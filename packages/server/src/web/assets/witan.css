@@ -25,6 +25,8 @@ button[aria-disabled="true"] { cursor: progress; }
 .success { border-color: var(--ok); }
 .warning, .marker-note { border-color: var(--warn); background: var(--warn-bg); }
 .muted { color: var(--muted); }
+/* A name an agent chose for itself (REQ-PRIN-013): set apart from the server's own words, in a face and box they never use. */
+.chosen { font-style: italic; background: var(--surface); border: 1px solid var(--line); border-radius: 3px; padding: 0 .25em; }
 .marker { background: var(--mark); color: var(--mark-fg); font: .85em ui-monospace, monospace; padding: 0 .2em; border-radius: 3px; }
 pre.content { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: .5rem 0; }
 /* Recovery codes and setup keys are copied by eye or by hand: a fixed-width face tells 0 from O and 1 from l. */

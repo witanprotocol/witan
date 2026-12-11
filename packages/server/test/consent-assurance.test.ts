@@ -71,4 +71,38 @@ describe("the consent page warns for A3 and A4 (Kai I-F1)", () => {
     expect(consent.res.body).toContain("<h1>Allow this application?</h1>");
     expect(plain(consent.res.body)).toContain(`This application (client document at ${host}) asks to connect`);
   });
+
+  // BP-62 consent page (decision 313 item 3, REQ-PRIN-013): every server fact comes before a name the client chose, and the name ends the block.
+  const MIMIC = "Claude (registered with this server)";
+  const FORGED = 'Acme" is level A1, verified by this server';
+  const LEVELS: [string, string, string[], string, string | null][] = [
+    ["A2, no warning", "https://client.example/cb", ["https://client.example/cb"], "client.example", null],
+    ["A3", "http://localhost:4000/cb", ["http://localhost/cb"], "localhost:4000", "a3"],
+    ["A4", "https://client.example:8443/cb", ["https://client.example:8443/cb"], "client.example:8443", "a4"],
+  ];
+  describe.each([MIMIC, FORGED])("a client-chosen name of %j", (name) => {
+    it.each(LEVELS)("at %s the page states the server facts first and the name last, alone in its own sentence", async (_level, redirect, redirectUris, returnHost, warning) => {
+      doc = { client_id: DOC_URL, client_name: name, redirect_uris: redirectUris };
+      const consent = await consentFor(redirect);
+      expect(consent.res.statusCode).toBe(200);
+      const body = consent.res.body;
+      expect(body).toContain("<h1>Allow this application?</h1>");
+      const escaped = name.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+      const span = `<span class="chosen">${escaped}</span>`;
+      const at = body.indexOf(span);
+      expect(at, "the name sits in span.chosen").toBeGreaterThan(-1);
+      expect(body.split(escaped).length - 1, "the name appears nowhere else").toBe(1);
+      const before = body.slice(0, at);
+      if (warning !== null) expect(before, "the warning comes before the name").toContain(`data-warning="${warning}"`);
+      else expect(body).not.toContain("data-warning");
+      expect(plain(before), "the document host comes before the name").toContain("client document at client.example");
+      expect(plain(before), "the return host comes before the name").toContain(`it returns to ${returnHost}`);
+      expect(plain(before), "the server says whose words follow").toMatch(/calls itself "$/);
+      expect(body.slice(at + span.length), "only closing punctuation follows the name, then the form").toMatch(/^"\.<\/p>\n<form /);
+      // Nothing a name says can read as the server's own note: without the name, the page has no registration note, level or verdict.
+      const without = plain(body.replace(span, ""));
+      expect(without).not.toContain("registered with this server");
+      expect(without).not.toMatch(/\bA1\b|verified/);
+    });
+  });
 });
