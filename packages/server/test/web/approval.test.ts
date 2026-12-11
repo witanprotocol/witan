@@ -91,45 +91,78 @@ describe("the approval page", () => {
       expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
     });
 
-    it("names an agent by what the server knows first, its client host and return hosts, and a metadata document client's chosen name after them, quoted and in its own element, on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021)", async () => {
-      const add = (clientId: string, name: string | null, hosts: string[]) =>
+    it("names an agent by what the server knows first (hosts, a warning at A3 and A4), and a metadata document client's chosen name last, quoted and in its own element, on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021)", async () => {
+      const add = (clientId: string, name: string | null, hosts: string[], level: string) =>
         pool().query(
-          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, 'client_id_metadata', 'none', $3, 'A2', 'approved', $4)
-           on conflict (client_id) do update set redirect_hosts = excluded.redirect_hosts, client_name = excluded.client_name`,
-          [clientId, a.e.w.orgId, hosts, name],
+          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, 'client_id_metadata', 'none', $3, $5, 'approved', $4)
+           on conflict (client_id) do update set redirect_hosts = excluded.redirect_hosts, client_name = excluded.client_name, level = excluded.level`,
+          [clientId, a.e.w.orgId, hosts, name, level],
         );
       const mimic = "Claude (registered with this server)";
-      await add("https://evil.example/m.json", "Claude", ["https://app.evil.example", "http://127.0.0.1:4000"]);
-      await add("https://bare.example:8443/c.json", null, ["https://bare.example:8443"]);
-      await add("https://mimic.example/m.json", mimic, ["https://mimic.example"]);
-      // [the text a person reads, the chosen name that must sit in its own element or null]
-      const shown: Record<string, [string, string | null]> = {
-        named: ['evil.example (returns to app.evil.example, http://127.0.0.1:4000), calls itself "Claude"', "Claude"],
-        nameless: ["bare.example:8443 (returns to bare.example:8443), gave no name; client ID https://bare.example:8443/c.json", null],
-        mimic: [`mimic.example (returns to mimic.example), calls itself "${mimic}"`, mimic],
-        pre: ["Test agent (registered with this server)", null],
+      const forged = 'Claude" (A1: proved its identity with a key or secret; status now: approved)';
+      const W3 = "warning: another program on the computer it runs on could claim to be it";
+      const W4 = "warning: Witan cannot tie it to one website";
+      const warn = (level: string) => (level === "A3" ? `, ${W3}` : level === "A4" ? `, ${W4}` : "");
+      // key: [client ID, chosen name or null, return hosts, level on the version, level in the registry now, the text a person reads for a given level]
+      type Case = { id: string; name: string | null; hosts: string[]; written: string; now: string; text: (w: string) => string };
+      const cases: Record<string, Case> = {
+        named: { id: "https://evil.example/m.json", name: "Claude", hosts: ["https://app.evil.example", "http://127.0.0.1:4000"], written: "A2", now: "A2", text: (w) => `evil.example (returns to app.evil.example, http://127.0.0.1:4000)${w}, calls itself "Claude"` },
+        nameless: { id: "https://bare.example:8443/c.json", name: null, hosts: ["https://bare.example:8443"], written: "A2", now: "A2", text: (w) => `bare.example:8443 (returns to bare.example:8443)${w}, gave no name; client ID https://bare.example:8443/c.json` },
+        mimicA2: { id: "https://mimic2.example/m.json", name: mimic, hosts: ["https://mimic2.example"], written: "A2", now: "A2", text: (w) => `mimic2.example (returns to mimic2.example)${w}, calls itself "${mimic}"` },
+        mimicA3: { id: "https://mimic3.example/m.json", name: mimic, hosts: ["http://127.0.0.1:4000"], written: "A3", now: "A3", text: (w) => `mimic3.example (returns to http://127.0.0.1:4000)${w}, calls itself "${mimic}"` },
+        mimicA4: { id: "https://mimic4.example/m.json", name: mimic, hosts: ["https://other.example"], written: "A4", now: "A4", text: (w) => `mimic4.example (returns to other.example)${w}, calls itself "${mimic}"` },
+        forgedA2: { id: "https://forge2.example/m.json", name: forged, hosts: ["https://forge2.example"], written: "A2", now: "A2", text: (w) => `forge2.example (returns to forge2.example)${w}, calls itself "${forged}"` },
+        forgedA3: { id: "https://forge3.example/m.json", name: forged, hosts: ["http://127.0.0.1:4000"], written: "A3", now: "A3", text: (w) => `forge3.example (returns to http://127.0.0.1:4000)${w}, calls itself "${forged}"` },
+        forgedA4: { id: "https://forge4.example/m.json", name: forged, hosts: ["https://other.example"], written: "A4", now: "A4", text: (w) => `forge4.example (returns to other.example)${w}, calls itself "${forged}"` },
+        // The version was written at A4 and the registry says A2 now: the queue line and the version page use the version's level, the filter the registry's.
+        drift: { id: "https://drift.example/m.json", name: "Claude", hosts: ["https://drift.example"], written: "A4", now: "A2", text: (w) => `drift.example (returns to drift.example)${w}, calls itself "Claude"` },
       };
-      const ids = {
-        named: await a.proposal({ agent: "https://evil.example/m.json", agentName: "Claude", title: "Q-named" }),
-        nameless: await a.proposal({ agent: "https://bare.example:8443/c.json", agentName: null, title: "Q-nameless" }),
-        mimic: await a.proposal({ agent: "https://mimic.example/m.json", agentName: mimic, title: "Q-mimic" }),
-        pre: await a.proposal({ agent: "ag-all", title: "Q-pre" }),
-      };
+      const ids: Record<string, string> = {};
+      for (const [k, c] of Object.entries(cases)) {
+        await add(c.id, c.name, c.hosts, c.now);
+        ids[k] = await a.proposal({ agent: c.id, agentName: c.name, agentLevel: c.written, title: `Q-${k}` });
+      }
+      // A pre-registered client (an administrator gave its name, level A3): no chosen name, and the warning ends the line.
+      const pre = "Test agent (registered with this server)";
+      ids.pre = await a.proposal({ agent: "ag-all", title: "Q-pre" });
       const plain = (s: string) => s.replace(/<[^>]*>/g, "").replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)));
-      const chosenIn = (s: string, name: string | null) => (name === null ? expect(s).not.toContain('class="chosen"') : expect(s).toContain(`"<span class="chosen">${name}</span>"`));
+      const noChosen = (s: string) => s.replace(/<span class="chosen">.*?<\/span>/gs, "");
       const queue = (await carol.req("GET", "/approvals")).body;
       const lines = [...queue.matchAll(/<li>(.*?)<\/li>/gs)].map((m) => m[1] ?? "");
-      const options = [...(/<select id="f-agent"[^>]*>(.*?)<\/select>/s.exec(queue)?.[1] ?? "").matchAll(/<option[^>]*>(.*?)<\/option>/g)].map((m) => plain(m[1] ?? ""));
-      for (const k of ["named", "nameless", "mimic", "pre"] as const) {
-        const [text, name] = shown[k] as [string, string | null];
-        const line = /through (.*)\.<\/span>$/s.exec(lines.find((l) => l.includes(`Q-${k}`)) ?? "")?.[1] ?? "";
-        const page = /<dt>Agent<\/dt><dd>(.*?) <span class="muted">\(/s.exec((await carol.req("GET", `/approvals/${ids[k]}`)).body)?.[1] ?? "";
-        for (const [where, got] of [["queue line", line], ["version page", page]] as const) {
-          expect(plain(got), `${k} ${where}`).toBe(text);
-          chosenIn(got, name);
+      const optionHtml = /<select id="f-agent"[^>]*>(.*?)<\/select>/s.exec(queue)?.[1] ?? "";
+      const options = [...optionHtml.matchAll(/<option[^>]*>(.*?)<\/option>/g)].map((m) => plain(m[1] ?? ""));
+      const check = (where: string, got: string, text: string, name: string | null) => {
+        expect(plain(got), where).toBe(text);
+        if (name === null) {
+          expect(got, where).not.toContain('class="chosen"');
+          return;
         }
-        expect(options, k).toContain(text);
+        // The chosen name is the last thing: its own element, then the closing quote and nothing else; no server fact is left outside it.
+        expect(got.endsWith('</span>"'), `${where} ends with the name`).toBe(true);
+        expect(plain(/<span class="chosen">(.*)<\/span>"$/s.exec(got)?.[1] ?? ""), `${where} chosen element`).toBe(name);
+        expect(plain(noChosen(got)), `${where} outside the name`).not.toContain("A1: proved");
+      };
+      for (const [k, c] of Object.entries(cases)) {
+        const line = /through (.*)\.<\/span>$/s.exec(lines.find((l) => l.includes(`Q-${k}`)) ?? "")?.[1] ?? "";
+        const pageBody = (await carol.req("GET", `/approvals/${ids[k]}`)).body;
+        const page = /<dt>Agent<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1] ?? "";
+        check(`${k} queue line`, line, c.text(warn(c.written)), c.name);
+        check(`${k} version page`, page, c.text(warn(c.written)), c.name);
+        // Level and status are rows of their own, with the server's words, apart from the name's line.
+        expect(pageBody, `${k} level row`).toMatch(/<dt>Agent level when it wrote this<\/dt><dd>/);
+        expect(noChosen(pageBody), `${k} no forged level outside the name`).not.toContain("A1: proved");
+        // The words for the levels say a true reason, not that the agent registered itself (REQ-PRIN-012).
+        if (k === "drift") expect(pageBody).toContain("A4: Witan cannot tie it to one website, so its name is not checked");
+        expect(pageBody).not.toContain("registered by itself");
+        const optionText = c.text(warn(c.now));
+        expect(options, k).toContain(optionText);
+        if (c.name !== null) expect(optionText.endsWith(`calls itself "${c.name}"`)).toBe(true);
       }
+      const preLine = /through (.*)\.<\/span>$/s.exec(lines.find((l) => l.includes("Q-pre")) ?? "")?.[1] ?? "";
+      expect(plain(preLine)).toBe(`${pre}, ${W3}`);
+      expect(preLine).not.toContain('class="chosen"');
+      expect(options).toContain(`${pre}, ${W3}`);
+      expect(plain(/<dt>Agent<\/dt><dd>(.*?)<\/dd>/s.exec((await carol.req("GET", `/approvals/${ids.pre}`)).body)?.[1] ?? "")).toBe(`${pre}, ${W3}`);
       // The name that imitates the server's note never opens a queue line, an option or the version page's Agent row.
       for (const t of [...lines.map((l) => plain(/through (.*)$/s.exec(l)?.[1] ?? "")), ...options]) expect(t.startsWith("Claude")).toBe(false);
       expect(queue).not.toContain("unnamed");
