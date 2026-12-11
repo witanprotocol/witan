@@ -34,7 +34,7 @@ export interface ApprovalEnv {
   /** A person with a bound factor and a page session; `fresh: false` leaves the window closed. */
   browserFor(person: string, o?: { fresh?: boolean; factor?: boolean }): Promise<Browser>;
   /** A pending, ready proposal of `writer` (default alice) to Finance (default), written through the real seal. */
-  proposal(o?: { target?: string; kind?: "group" | "org"; writer?: string; requires?: string[]; title?: string; content?: string; agent?: string | null; external?: { uri: string; title?: string }[] }): Promise<string>;
+  proposal(o?: { target?: string; kind?: "group" | "org"; writer?: string; requires?: string[]; title?: string; content?: string; agent?: string | null; agentName?: string | null; external?: { uri: string; title?: string }[] }): Promise<string>;
   /** The proposal reference of a version, as the page puts it in its form. */
   refOf(versionId: string): Promise<string>;
   stateOf(versionId: string): Promise<{ status: string; scope_id: string; version_number: number | null; trust_level: string; approver_handle: string | null; approved_at: Date | null; target_scope_id: string | null }>;
@@ -118,7 +118,7 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
         title: o.title ?? "Forecast note",
         content: o.content ?? "Numbers for the quarter",
         target: { id: target, kind: o.kind ?? "group" },
-        ...(o.agent !== undefined ? { agent: o.agent === null ? null : { clientId: o.agent, level: "A3", name: "Test agent" } } : {}),
+        ...(o.agent !== undefined ? { agent: o.agent === null ? null : { clientId: o.agent, level: "A3", name: o.agentName === undefined ? "Test agent" : o.agentName } } : {}),
         ...(o.external ? { external: o.external.map((x, position) => ({ position, uri: x.uri, ...(x.title ? { title: x.title } : {}), accessedAt: "2026-12-01T00:00:00Z" })) } : {}),
       });
       await openProposal(pool, { versionId: id, writerHandle: writer, targetScopeId: target, scopeIds: o.requires ?? [], at: e.k.clock.now() });
