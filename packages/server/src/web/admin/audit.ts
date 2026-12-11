@@ -149,6 +149,11 @@ export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]):
       const ag = agentOf(e);
       return attr(a, "effect") === "deny" ? `${removed ? "removed the ban on" : "banned"} ${ag} from being able to ${what} in ${where}` : `${removed ? "removed the permission of" : "allowed"} ${ag} to ${what} in ${where}`;
     }
+    case "client.register": {
+      const words: Record<string, string> = { auth_method: "authentication method", name: "display name", redirect_uris: "redirect URIs" };
+      const changed = attr(a, "fields").split("+").map((f) => words[f] ?? f).join(" and ");
+      return attr(a, "change") === "added" ? `registered ${agentOf(e)} as a client` : `changed the registration of ${agentOf(e)}: its ${changed} changed`;
+    }
     case "setting.org_name":
       return "changed the organisation name";
     case "setting.observation_window":

@@ -82,6 +82,8 @@ const SPEC: Record<string, { actors: ActorKind[]; required: string[]; optional: 
   "agent.status": { actors: ["person", "system"], required: ["change", "status"], optional: ["cause"], counts: ["grants_removed"], requiredCounts: [], detail: [] },
   "agent.grant": { actors: ["person"], required: ["effect", "change", "selector", "actions"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "setting.org_name": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  // Alpha.2 (REQ-PRIN-035, Q-20): the local operator registers or changes a pre-registered client.
+  "client.register": { actors: ["local_operator"], required: ["change", "level"], optional: ["fields"], counts: ["redirect_uris"], requiredCounts: ["redirect_uris"], detail: [] },
 };
 
 describe("the vocabulary table is the spec table", () => {
@@ -190,6 +192,7 @@ const valid: Record<string, AuditEntry> = {
     attrs: { effect: "allow", change: "added", selector: "scope", actions: "propose+read" },
   },
   "setting.org_name": { action: "setting.org_name", actor: person },
+  "client.register": { action: "client.register", actor: local, refs: [ref("agent", "k9", "subject")], attrs: { change: "added", level: "A3" }, counts: { redirect_uris: 2 } },
 };
 
 const refused = (e: AuditEntry, code?: string) => {
@@ -449,6 +452,20 @@ describe("the slice 3 rows", () => {
     refused({ ...reset, attrs: { change: "reset", status: "blocked" } }, "attr_missing:cause");
     refused({ ...reset, attrs: { change: "reset", status: "approved", cause: "metadata_changed" } }, "attr_value:status");
     refused({ ...reset, attrs: { change: "approve", status: "approved", cause: "metadata_changed" } }, "attr_value:change");
+  });
+
+  it("client.register: `fields` exactly for a change, sorted and joined with +, from the three field names; the level is A1 to A4; only the local operator", () => {
+    const base = valid["client.register"]!;
+    const changed = (fields: string) => ({ ...base, attrs: { change: "changed", level: "A3", fields } });
+    for (const fields of ["name", "name+redirect_uris", "auth_method+name+redirect_uris"]) expect(() => validateEntry(changed(fields)), fields).not.toThrow();
+    for (const fields of ["redirect_uris+name", "name+name", "client_name", "", "name+"]) refused(changed(fields), "attr_value:fields");
+    refused({ ...base, attrs: { change: "changed", level: "A3" } }, "attr_missing:fields");
+    refused({ ...base, attrs: { change: "added", level: "A3", fields: "name" } }, "attr_key:fields");
+    refused({ ...base, attrs: { change: "added", level: "A5" } }, "attr_value:level");
+    refused({ ...base, attrs: { change: "renamed", level: "A3" } }, "attr_value:change");
+    refused({ ...base, counts: {} }, "count_missing:redirect_uris");
+    refused({ ...base, actor: person }, "actor_kind");
+    refused({ ...base, refs: [ref("agent", "k9", "subject"), ref("agent", "k8", "subject")] }, "ref_count");
   });
 
   it("agent.grant: actions sorted and joined with +, each once; the scope reference exactly for the selector scope", () => {

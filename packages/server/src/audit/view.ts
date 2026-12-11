@@ -105,7 +105,7 @@ export const AUDIT_GROUP_ACTIONS: Readonly<Record<AuditActionGroup, readonly str
   ],
   factors: ["factor.bind", "factor.remove", "factor.reset", "factor.disable", "recovery_codes.issue"],
   groups_scopes: ["group.create", "group.change", "group.delete", "group.member_add", "group.member_remove", "scope.create", "scope.change", "scope.map", "scope.unmap", "steward.add", "steward.remove"],
-  agents: ["agent.status", "agent.grant", "token.issue"],
+  agents: ["agent.status", "agent.grant", "token.issue", "client.register"],
   versions: [
     "version.delete", "version.restore", "version.rollback", "version.system_reject", "version.restore_return", "version.approve", "version.declassify",
     "version.reject", "version.declassify_reject", "version.withhold",

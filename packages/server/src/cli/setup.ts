@@ -5,10 +5,10 @@ import type { Pool, PoolClient } from "pg";
 import { systemClock, type Clock } from "../clock.js";
 import { loadConfig, type Config } from "../config.js";
 import { KeyFileError, LocalKeyProvider } from "../crypto/local-provider.js";
-import { actions, AuditUnavailable, localOperatorActor } from "../audit/index.js";
+import { actions, AuditUnavailable, localOperatorActor, type Audit } from "../audit/index.js";
 import { LocalOperatorUnavailable } from "../audit/actor.js";
 import { AuditSetupRefused, openSetupAudit, RESTORE_HINT, startAuditAtSetup } from "../audit/setup.js";
-import { createOrgKey, itemStoreHoldsData, unlockKeys, type KeyService, type OwnerAuditKeys } from "../crypto/key-service.js";
+import { createOrgKey, itemStoreHoldsData, ownerAuditKeys, StartupRefusal, unlockKeys, type KeyService, type OwnerAuditKeys } from "../crypto/key-service.js";
 import { assertScopeNameAllowed, ReservedScopeName } from "../items/scope-names.js";
 import { ensureOrgScope, setOrgScopeName } from "../items/store.js";
 import { createKeyringOwner, type KeyringOwner } from "../keyring/store.js";
@@ -26,9 +26,11 @@ import { checkCreatable } from "../accounts/name.js";
 import { ensureOrgId } from "../directory/org.js";
 import type { PersonHandle } from "../directory/types.js";
 import { CLIENT_NAME_MAX } from "../oauth/cimd.js";
-import { registerClient } from "../oauth/clients.js";
+import { CLAUDE_CODE_REDIRECTS, NoFirstAdmin, registerClientAudited, type ClientChange } from "../oauth/clients.js";
 import { isPlainLoopbackUri } from "../oauth/redirect.js";
 import { exitAfterFlush } from "../util/exit.js";
+import { EXIT } from "./audit.js";
+import { failureClass } from "../authz/context.js";
 
 /** Minimum length when the password is the only factor, counted in Unicode code points (not UTF-16 units). */
 export const MIN_PASSWORD_LENGTH = 15;
@@ -303,13 +305,13 @@ async function createFirstAdmin(pool: Pool, opts: { admin: string; password: str
   }
 }
 
-/** What stock Claude Code sends: a loopback URL with a port it picks (or the one given to `--callback-port`) and the path /callback. */
-export const CLAUDE_CODE_REDIRECTS = ["http://localhost/callback", "http://127.0.0.1/callback"] as const;
+export { CLAUDE_CODE_REDIRECTS };
 
+/** The flags as given. A flag left out is absent: on a new client its default applies, on an existing one the stored value is kept (decision #320). */
 export interface ClientArgs {
   clientId: string;
-  name: string;
-  redirectUris: string[];
+  name?: string;
+  redirectUris?: string[];
 }
 
 /** Registration-time check: https, or http on a loopback host (a portless loopback entry is the base for any port, ruling #61). */
@@ -324,24 +326,106 @@ function checkRedirect(uri: string): void {
   if (u.username || u.password || u.hash || uri.includes("#")) throw new SetupRefused(`redirect URI must have no userinfo or fragment: ${uri}`);
 }
 
-/** Registers (or replaces) a public client that uses PKCE and no secret. For apps that cannot publish a client ID metadata document. */
-export async function runSetupClient(pool: Pool, c: ClientArgs): Promise<void> {
-  const clientId = c.clientId.trim();
-  if (clientId === "" || /\s/.test(clientId)) throw new SetupRefused("client ID is required and has no spaces");
-  if (clientId.startsWith("https://")) throw new SetupRefused("an https client ID is a client metadata document, not a registered client");
-  if (c.redirectUris.length === 0) throw new SetupRefused("at least one redirect URI is required");
-  c.redirectUris.forEach(checkRedirect);
+/** REQ-PRIN-035 item 2: 1 to 64 ASCII letters, digits, `-` and `_`, so that the ID in a notice to an admin cannot be read as a link or an address. */
+const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const NO_FIRST_ADMIN = "first-run setup has not made the first admin: run `witan setup --admin <username>` first";
+
+/** Everything the command refuses before it touches the database: the ID, the redirect URIs and the name. Throws `SetupRefused`. */
+function checkClientArgs(c: ClientArgs): void {
+  if (c.clientId.startsWith("https://")) throw new SetupRefused("an https client ID is a client metadata document, not a registered client");
+  if (!CLIENT_ID_PATTERN.test(c.clientId))
+    throw new SetupRefused("client ID must be 1 to 64 characters, each an ASCII letter, a digit, - or _ (a client that an earlier release registered under another ID keeps working but cannot be changed by this command)");
+  if (c.redirectUris?.length === 0) throw new SetupRefused("at least one redirect URI is required");
+  c.redirectUris?.forEach(checkRedirect);
   // REQ-PRIN-034 item 2: a name the deployment gives is refused over its limit, counted in code points; nothing is written.
-  // A name with the ID it defaults to (no --name) is refused for the ID, so nobody is told their name is too long when they gave none.
-  if (Array.from(c.name).length > CLIENT_NAME_MAX)
-    throw new SetupRefused(
-      c.name === c.clientId
-        ? `the client ID is longer than ${CLIENT_NAME_MAX} characters and the name defaults to it: give a --name of at most ${CLIENT_NAME_MAX} characters`
-        : `the client name is longer than ${CLIENT_NAME_MAX} characters`,
-    );
+  if (c.name !== undefined && Array.from(c.name).length > CLIENT_NAME_MAX) throw new SetupRefused(`the client name is longer than ${CLIENT_NAME_MAX} characters`);
   // A blank name (empty or White_Space only, as REQ-PRIN-034 item 4 tests it) would reach provenance against AgentRef.name minLength 1.
-  if (/^\p{White_Space}*$/u.test(c.name)) throw new SetupRefused("the client name is empty");
-  await registerClient(pool, { clientId, name: c.name, redirectUris: c.redirectUris });
+  if (c.name !== undefined && /^\p{White_Space}*$/u.test(c.name)) throw new SetupRefused("the client name is empty");
+}
+
+export interface SetupClientDeps {
+  pool: Pool;
+  audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
+  clock: Clock;
+}
+
+/**
+ * Registers a public client that uses PKCE and no secret, or changes a registered one (REQ-PRIN-035). For apps that cannot publish a client ID metadata
+ * document. It refuses before first-run setup has made the first admin, writes nothing for a request that changes nothing, and otherwise writes the
+ * `client.register` record and a notice for every admin in the transaction of the change; with no record there is no change.
+ */
+export async function runSetupClient(d: SetupClientDeps, c: ClientArgs): Promise<ClientChange> {
+  checkClientArgs(c);
+  try {
+    return await registerClientAudited(d, c);
+  } catch (e) {
+    if (e instanceof NoFirstAdmin) throw new SetupRefused(NO_FIRST_ADMIN);
+    if (e instanceof AuditUnavailable) throw new SetupRefused("the audit log is unavailable, and nothing is done without its record");
+    throw e;
+  }
+}
+
+const FIELD_WORDS = { auth_method: "authentication method", name: "display name", redirect_uris: "redirect URIs" } as const;
+const fieldList = (fs: readonly (keyof typeof FIELD_WORDS)[]): string => fs.map((f) => FIELD_WORDS[f]).join(", ");
+
+export interface SetupClientCommandDeps {
+  cfg: Config;
+  clock: Clock;
+  out: (m: string) => void;
+  err: (m: string) => void;
+}
+
+/** `witan setup client ...` on the host, with the owner's database login and the key file (as `witan reenable`). Returns the exit status: 0 done, 1 refused or failed, 64 usage. */
+export async function runSetupClientCommand(argv: readonly string[], deps: SetupClientCommandDeps): Promise<number> {
+  let args: ClientArgs;
+  try {
+    args = parseClientArgs([...argv]);
+  } catch (e) {
+    if (e instanceof SetupRefused) {
+      deps.err(e.message);
+      return EXIT.usage;
+    }
+    throw e;
+  }
+  const refuse = (why: string): number => {
+    deps.err(`setup client refused: ${why}`);
+    return EXIT.failed;
+  };
+  let pool: Pool | undefined;
+  let closeAudit: (() => Promise<void>) | undefined;
+  try {
+    checkClientArgs(args);
+    await refuseOrdinaryOwner(ownerUrls(deps.cfg));
+    pool = createPool(deps.cfg);
+    // Before the key file is used: the message for a deployment that has no admin yet is the one that names the command to run.
+    if ((await pool.query("select 1 from users where is_admin limit 1")).rowCount === 0) throw new SetupRefused(NO_FIRST_ADMIN);
+    const keys = await ownerAuditKeys(deps.cfg, deps.clock, { log: deps.err });
+    if (!keys) throw new SetupRefused("the keyring holds no audit key for this brain");
+    const opened = openSetupAudit({ cfg: deps.cfg, clock: deps.clock, log: deps.err, pool }, keys);
+    closeAudit = opened.close;
+    const r = await runSetupClient({ pool, audit: opened.audit, clock: deps.clock }, args);
+    const kept = r.change === "added" ? "" : r.kept.length > 0 ? `; kept: ${fieldList(r.kept)}` : "";
+    if (r.change === "unchanged") deps.out(`client "${args.clientId}" is already registered with these values; nothing was changed${kept}${r.kept.length > 0 ? " (not given, so not checked)" : ""}`);
+    else {
+      deps.out(
+        r.change === "added"
+          ? `client "${args.clientId}" registered with ${(args.redirectUris ?? CLAUDE_CODE_REDIRECTS).join(", ")}`
+          : `client "${args.clientId}" changed: ${fieldList(r.fields)}${kept}`,
+      );
+      if (r.change === "changed" && r.fields.includes("redirect_uris")) deps.out("If the redirect hosts changed, an approved agent of this client is set back to new at its next sign-in.");
+      deps.out("Every admin is told at their next sign-in.");
+      deps.out(NO_CHANNEL_WARNING);
+    }
+    return EXIT.ok;
+  } catch (e) {
+    if (e instanceof SetupRefused) return refuse(e.message);
+    if (e instanceof StartupRefusal) return refuse(e.message);
+    if (e instanceof LocalOperatorUnavailable) return refuse("the operating system user running this command cannot be named");
+    return refuse(`the key file, the keyring or the database could not be used (${failureClass(e)}), and nothing is done without its record`);
+  } finally {
+    await closeAudit?.().catch(() => undefined);
+    await pool?.end().catch(() => undefined);
+  }
 }
 
 const CLIENT_USAGE = "usage: witan setup client --id <client_id> [--name <name>] [--redirect <uri>]...";
@@ -367,11 +451,9 @@ export function parseClientArgs(argv: string[]): ClientArgs {
     }
   }
   if (!clientId) throw bad("--id is required");
-  return {
-    clientId,
-    name: name ?? clientId,
-    redirectUris: redirects.length > 0 ? redirects : [...CLAUDE_CODE_REDIRECTS],
-  };
+  // A repeated --redirect is one URI. An omitted --name or --redirect stays omitted: whether it takes a default or the stored value is decided in the transaction.
+  const unique = [...new Set(redirects)];
+  return { clientId, ...(name !== undefined ? { name } : {}), ...(unique.length > 0 ? { redirectUris: unique } : {}) };
 }
 
 /** The numbers the server declares for sign-in throttling (REQ-SEC-062 item 1, TC-AUTH-030): printed by `witan setup --limits`. */
@@ -398,16 +480,21 @@ async function readStdin(): Promise<string> {
 
 async function main(): Promise<void> {
   if (process.argv[2] === "client") {
-    const args = parseClientArgs(process.argv.slice(3));
     const cfg = loadConfig(process.env);
-    await runMigrations(cfg);
-    const pool = createPool(cfg);
+    // The database is migrated before the command reads it, as every `witan` command does; a usage error stops it first.
     try {
-      await runSetupClient(pool, args);
-      console.log(`client "${args.clientId}" registered with ${args.redirectUris.join(", ")}`);
-    } finally {
-      await pool.end();
+      parseClientArgs(process.argv.slice(3));
+    } catch (e) {
+      if (e instanceof SetupRefused) {
+        console.error(e.message);
+        exitAfterFlush(EXIT.usage);
+        return;
+      }
+      throw e;
     }
+    await runMigrations(cfg);
+    const code = await runSetupClientCommand(process.argv.slice(3), { cfg, clock: systemClock, out: (m) => console.log(m), err: (m) => console.error(m) });
+    if (code !== EXIT.ok) exitAfterFlush(code);
     return;
   }
   if (process.argv.includes("--limits")) {

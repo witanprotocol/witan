@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { pageActor, systemActor } from "../../src/audit/actor.js";
 import { MAX_REFS_PER_RECORD } from "../../src/audit/append.js";
 import { withAuditedTx } from "../../src/audit/tx.js";
+import { actions, localOperatorActor } from "../../src/audit/index.js";
 import { adminViewerFor, AUDIT_GROUP_ACTIONS, auditEntriesFor, AuditViewUnavailable, type AdminViewer, type AuditViewDeps, type AuditViewFilters, type ViewEntry } from "../../src/audit/view.js";
 import { ACTIONS, type AuditEntry } from "../../src/audit/vocabulary.js";
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
@@ -410,6 +411,15 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     expect(grants[0]).not.toHaveProperty("scope");
     expect(JSON.stringify(e)).not.toContain(w.scopes.fin);
     expect(JSON.stringify(e)).not.toContain(hidden!);
+  });
+
+  it("a `client.register` record is an entry in the agents group for any admin, with the client ID as the only text of the client (decision #320)", async () => {
+    const id = h.audit.newActionId();
+    await tick();
+    await append(actions.clientRegister({ actionId: id, actor: localOperatorActor(), clientId: "k9-view", level: "A3", redirectUris: 2, fields: ["name"] }));
+    const entry = byId(await viewAll(dave, 100, { group: "agents" }), id);
+    expect(entry).toMatchObject({ hasHidden: false, refs: [{ type: "agent", id: "k9-view" }] });
+    expect(entry.actions.map((a) => a.action)).toEqual(["client.register"]);
   });
 
   it("filters narrow only: a group of actions, an exact handle as actor or subject (a partial handle finds nothing), and a range of days", async () => {

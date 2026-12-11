@@ -126,6 +126,16 @@ export const actions = {
   /** The cutover of the one-time directory seal (REQ-CRYPT-129 item 7). The server runs it on its own, so the actor is `system`; `actionId` is the upgrade's. */
   deploymentUpgrade: (i: { actionId?: ActionId; step: "seal_builtin_directory"; accounts: number; groups: number }): AuditEntry =>
     built({ ...idOf(i), action: "deployment.upgrade", actor: actors.systemActor(), attrs: { step: i.step }, counts: { accounts: i.accounts, groups: i.groups } }),
+  /** `witan setup client`: the client ID is the only text of the client (REQ-PRIN-035 item 4); `fields` is for a change and is sorted by the caller's `CLIENT_FIELDS` order. */
+  clientRegister: (i: Acting & { clientId: string; level: "A1" | "A2" | "A3" | "A4"; redirectUris: number; fields?: readonly ("auth_method" | "name" | "redirect_uris")[] }): AuditEntry =>
+    built({
+      ...idOf(i),
+      action: "client.register",
+      actor: i.actor,
+      refs: [ref("agent", "subject", i.clientId)],
+      attrs: { change: i.fields ? "changed" : "added", level: i.level, ...(i.fields ? { fields: [...i.fields].sort().join("+") } : {}) },
+      counts: { redirect_uris: i.redirectUris },
+    }),
   accountEmail: (i: Acting & { subject: PersonHandle; change: "set" | "changed" | "removed" | "confirmed" }): AuditEntry =>
     built({ ...idOf(i), action: "account.email", actor: i.actor, refs: [subjectRef(i.subject)], attrs: { change: i.change } }),
   accountDisplayName: (i: Acting & { subject: PersonHandle; change: "set" | "changed" | "removed" }): AuditEntry =>
