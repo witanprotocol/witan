@@ -3,8 +3,8 @@
 // Setup codes (REQ-CRYPT-111 item 12, REQ-PRIN-029). The value, its stored form and its expiry; the mutations that issue, replace, cancel and void a code
 // inside the locked read, change and seal of the person record (`changeWithin` on an admin transaction, `changeRecord` on the setup page and the deferred
 // void); and the class M count of failed setup attempts (item 12.2, Cass I3), which starts again, with the setup counter and its wait (#316), only in the
-// transaction of a sealed change that issues, replaces or cancels a code, or completes setup. Nothing here logs, throws or returns a code except `newSetupCode` and `issueSetupCode`, whose caller
-// shows it once (REQ-PRIN-029 item 2).
+// transaction of a sealed change that issues, replaces or cancels a code, or completes setup. Nothing here logs, throws or returns a code except
+// `newSetupCode` and `issueSetupCode`, whose caller shows it once (REQ-PRIN-029 item 2).
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { lp } from "../crypto/encoding.js";
