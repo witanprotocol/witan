@@ -25,6 +25,7 @@ import { rewriteStorage } from "../upgrade/physical.js";
 import { checkCreatable } from "../accounts/name.js";
 import { ensureOrgId } from "../directory/org.js";
 import type { PersonHandle } from "../directory/types.js";
+import { CLIENT_NAME_MAX } from "../oauth/cimd.js";
 import { registerClient } from "../oauth/clients.js";
 import { isPlainLoopbackUri } from "../oauth/redirect.js";
 import { exitAfterFlush } from "../util/exit.js";
@@ -329,6 +330,16 @@ export async function runSetupClient(pool: Pool, c: ClientArgs): Promise<void> {
   if (clientId.startsWith("https://")) throw new SetupRefused("an https client ID is a client metadata document, not a registered client");
   if (c.redirectUris.length === 0) throw new SetupRefused("at least one redirect URI is required");
   c.redirectUris.forEach(checkRedirect);
+  // REQ-PRIN-034 item 2: a name the deployment gives is refused over its limit, counted in code points; nothing is written.
+  // A name with the ID it defaults to (no --name) is refused for the ID, so nobody is told their name is too long when they gave none.
+  if (Array.from(c.name).length > CLIENT_NAME_MAX)
+    throw new SetupRefused(
+      c.name === c.clientId
+        ? `the client ID is longer than ${CLIENT_NAME_MAX} characters and the name defaults to it: give a --name of at most ${CLIENT_NAME_MAX} characters`
+        : `the client name is longer than ${CLIENT_NAME_MAX} characters`,
+    );
+  // A blank name (empty or White_Space only, as REQ-PRIN-034 item 4 tests it) would reach provenance against AgentRef.name minLength 1.
+  if (/^\p{White_Space}*$/u.test(c.name)) throw new SetupRefused("the client name is empty");
   await registerClient(pool, { clientId, name: c.name, redirectUris: c.redirectUris });
 }
 

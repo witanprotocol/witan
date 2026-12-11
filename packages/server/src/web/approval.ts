@@ -62,6 +62,42 @@ const TRUST: Record<string, string> = { unreviewed: "Not yet reviewed by a stewa
 const AGENT_STATUS: Record<string, string> = { approved: "approved", new: "new, not yet approved", blocked: "blocked" };
 const SOURCE_KINDS: Record<string, string> = { observed: "Read by the agent before writing", cited: "Cited by the writer" };
 
+/**
+ * An agent as a person sees it on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021). For a metadata document client, what
+ * the server knows comes first: the host of its client ID (taken from the version, so not self-asserted) and the return hosts its registry entry holds. The
+ * name it chose follows, quoted, so it cannot pass for the server's own notes (Kai R1); with no name, its client ID follows instead, never "unnamed" and
+ * never its host alone as a name (Uma M1). A pre-registered client's name was given by an administrator and stays first: "Name (registered with this server)".
+ * `known` is the server's part, `chosen` the name the agent chose or null.
+ */
+function agentParts(clientId: string, name: string | null, redirectHosts: readonly string[]): { known: string; chosen: string | null } {
+  // An https return host is shown without its scheme, with its port where not the default; another scheme stays visible (as on the admin page).
+  const returns = redirectHosts.length > 0 ? `returns to ${redirectHosts.map((h) => h.replace(/^https:\/\//, "")).join(", ")}` : null;
+  if (!clientId.startsWith("https://")) {
+    const notes = [name === null ? "gave no name" : null, "registered with this server", returns].filter((n) => n !== null);
+    return { known: `${name ?? clientId} (${notes.join("; ")})`, chosen: null };
+  }
+  let host = clientId;
+  try {
+    host = new URL(clientId).host;
+  } catch {
+    // shown as the whole client ID
+  }
+  const known = returns === null ? host : `${host} (${returns})`;
+  return name === null ? { known: `${known}, gave no name; client ID ${clientId}`, chosen: null } : { known, chosen: name };
+}
+
+/** The agent on a page: the chosen name quoted in its own element. */
+function agentHtml(show: (s: string) => Html, clientId: string, name: string | null, redirectHosts: readonly string[]): Html {
+  const { known, chosen } = agentParts(clientId, name, redirectHosts);
+  return chosen === null ? show(known) : html`${show(known)}, calls itself "<span class="chosen">${show(chosen)}</span>"`;
+}
+
+/** The agent in a filter option, which holds text only: the chosen name quoted. */
+function agentOption(clientId: string, name: string | null, redirectHosts: readonly string[]): string {
+  const { known, chosen } = agentParts(clientId, name, redirectHosts);
+  return chosen === null ? known : `${known}, calls itself "${chosen}"`;
+}
+
 const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
 const noLongerPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(reply, 409, page("No longer available", html`<h1>No longer available</h1><p>This version can no longer be confirmed from this page. Nothing was changed.</p><p><a href="/approvals">Back to the queue</a></p>`));
@@ -93,7 +129,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
   // a total from the permitted set without opening anything; filters by scope, agent and order drawn only from the permitted set; a sealed cursor bound to
   // the page session and the filters.
 
-  type QueueRow = { id: string; scope_id: string; status: string; writer_handle: string; target_scope_id: string; agent_name: string | null; t: string; created_at: Date };
+  type QueueRow = { id: string; scope_id: string; status: string; writer_handle: string; target_scope_id: string; agent_client_id: string | null; agent_name: string | null; redirect_hosts: string[] | null; t: string; created_at: Date };
   type Filters = { scope: string | null; agent: string | null; order: "oldest" | "newest" };
 
   /** The permitted set as SQL, with its parameters from $1: proposals ready for review in a scope the person stewards effectively, then the filters. */
@@ -144,8 +180,9 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const all = permitted(ctx, f, false);
       if (f.scope !== null && !ctx.stewardScopes.includes(f.scope)) return notFoundPage(reply);
       const agents = (
-        await ctx.client.query<{ ref: string; name: string | null }>(
-          `select a.ref, min(v.agent_name) as name from item_versions v join agents a on a.client_id = v.agent_client_id where ${all.where} group by a.ref order by 2, 1`,
+        await ctx.client.query<{ ref: string; client_id: string; redirect_hosts: string[]; name: string | null }>(
+          `select a.ref, a.client_id, a.redirect_hosts, min(v.agent_name) as name from item_versions v join agents a on a.client_id = v.agent_client_id
+            where ${all.where} group by a.ref, a.client_id, a.redirect_hosts order by 4, 1`,
           all.params,
         )
       ).rows;
@@ -182,7 +219,8 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
           const dirSql = up ? "asc" : "desc";
           return (
             await ctx.client.query<QueueRow>(
-              `select v.id, v.scope_id, v.status, v.writer_handle, v.target_scope_id, v.agent_name, v.created_at,
+              `select v.id, v.scope_id, v.status, v.writer_handle, v.target_scope_id, v.agent_client_id, v.agent_name, v.created_at,
+                      (select a.redirect_hosts from agents a where a.client_id = v.agent_client_id) as redirect_hosts,
                       to_char(v.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') as t
                  from item_versions v where ${where} order by v.created_at ${dirSql}, v.id ${dirSql} limit $${params.length}`,
               params,
@@ -218,13 +256,13 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       };
       const items = shown.map((r) => {
         const body = bodies.get(r.id) as ItemBody;
-        const through = r.agent_name !== null ? html` through ${show(r.agent_name)}` : "";
+        const through = r.agent_client_id !== null ? html` through ${agentHtml(show, r.agent_client_id, r.agent_name, r.redirect_hosts ?? [])}` : "";
         return html`<li><a href="${versionPath(r.id)}">${show(body.title)}</a><br><span class="muted">For ${show(names.get(r.target_scope_id) ?? "a scope")}. Proposed ${dayText(r.created_at)} by ${show(writers.get(r.writer_handle) ?? "unknown")}${through}.</span></li>`;
       });
       const option = (value: string, label: Html | string, current: string | null) => html`<option value="${value}"${value === (current ?? "") ? html` selected` : ""}>${label}</option>`;
       const filterForm = html`<form method="get" action="/approvals" class="filters">
 <label for="f-scope">Scope</label> <select id="f-scope" name="scope">${option("", "All my scopes", f.scope)}${ctx.stewardScopes.map((s) => option(s, show(names.get(s) ?? "a scope"), f.scope))}</select>
-<label for="f-agent">Agent</label> <select id="f-agent" name="agent">${option("", "All agents", f.agent)}${agents.map((x) => option(x.ref, show(x.name ?? "unnamed"), f.agent))}</select>
+<label for="f-agent">Agent</label> <select id="f-agent" name="agent">${option("", "All agents", f.agent)}${agents.map((x) => option(x.ref, show(agentOption(x.client_id, x.name, x.redirect_hosts)), f.agent))}</select>
 <label for="f-order">Order</label> <select id="f-order" name="order">${option("oldest", "Oldest first", f.order)}${option("newest", "Newest first", f.order)}</select>
 <button type="submit">Show</button>
 </form>`;
@@ -300,7 +338,10 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
     // writer as unknown, and the open raises the alert once; an outage shows unknown and raises none.
     const opened = await deps.accounts.openRecord(meta.writerHandle as PersonHandle);
     const writer = opened.kind === "ok" ? opened.record.name : undefined;
-    const agent = meta.agentClientId ? (await q<{ status: string }>("select status from agents where client_id = $1", [meta.agentClientId])).rows[0]?.status : undefined;
+    const entry = meta.agentClientId
+      ? (await q<{ status: string; redirect_hosts: string[] }>("select status, redirect_hosts from agents where client_id = $1", [meta.agentClientId])).rows[0]
+      : undefined;
+    const agent = entry?.status;
     const names = await openScopeNames(tools.keys, ctx.client, meta.targetScopeId ? [meta.targetScopeId] : []);
     const sources = (
       await q<{ id: string; kind: string }>(
@@ -324,7 +365,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
     const agentLine =
       meta.agentClientId === null
         ? html`<dd>None: written by a person.</dd>`
-        : html`<dd>${show(meta.agentName ?? "unnamed")} <span class="muted">(${show(LEVELS[meta.agentLevel ?? ""] ?? meta.agentLevel ?? "unknown level")} when it wrote this; status now: ${show(AGENT_STATUS[agent ?? ""] ?? agent ?? "unknown")})</span></dd>`;
+        : html`<dd>${agentHtml(show, meta.agentClientId, meta.agentName, entry?.redirect_hosts ?? [])} <span class="muted">(${show(LEVELS[meta.agentLevel ?? ""] ?? meta.agentLevel ?? "unknown level")} when it wrote this; status now: ${show(AGENT_STATUS[agent ?? ""] ?? agent ?? "unknown")})</span></dd>`;
     const external = body.external.map((c) => html`<li>${externalLink(c.uri)}${c.title ? html` <span class="muted">${show(c.title)}</span>` : ""}</li>`);
     const note = markerNote(markers);
     const blocked = agent === "blocked";

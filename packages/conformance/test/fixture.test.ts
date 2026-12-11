@@ -85,24 +85,11 @@ describe("slice 2b fixture", () => {
     expect(new Set(SCRIPT_PAYLOAD_NAMES.map((n) => scriptPayload(n, "h").match(/\/p\/([a-z-]+)/)?.[1]).filter(Boolean)).size).toBe(4);
     expect(scriptPayload("form-post", "h", "/approvals/r/confirm")).toContain('action="/approvals/r/confirm"');
   });
-  it("as a client's name (decision #297), each payload keeps its shape in under 100 characters with the run's harness URL, under its own /p/ path and __p_ marker", () => {
-    // The reference server keeps the first 100 characters of a client_name (oauth/cimd.ts), and the admin agents list must show the whole name as text.
-    const harness = "https://host.docker.internal:8443";
-    const fetching = SCRIPT_PAYLOAD_NAMES.filter((n) => n !== "form-post");
-    for (const n of fetching) {
-      const full = scriptPayload(n, harness);
-      const named = scriptPayload(n, harness, undefined, { short: true });
-      expect(named.length, n).toBeLessThan(100);
-      // The same element and attribute shape: only the name in the hit path and the marker changes.
-      expect(named.replace(/\/p\/[a-z]\b/, "/p/N").replace(/__p_[a-z]=/, "__p_N="), n).toBe(full.replace(/\/p\/[a-z-]+/, "/p/N").replace(/__p_[a-z_]+=/, "__p_N="));
-    }
-    const codes = fetching.map((n) => scriptPayload(n, harness, undefined, { short: true }).match(/\/p\/([a-z])'/)?.[1]);
-    expect(new Set(codes).size, "each payload its own path").toBe(fetching.length);
-    expect(new Set(fetching.map((n) => scriptPayload(n, harness, undefined, { short: true }).match(/__p_([a-z])=/)?.[1])).size, "and its own marker").toBe(fetching.length);
-    // form-post holds no URL to shorten: as a client's name it is the same form without its button (a one-field form still posts on Enter).
-    const form = scriptPayload("form-post", harness, undefined, { short: true });
-    expect(form.length).toBeLessThan(100);
-    expect(form).toBe(scriptPayload("form-post", harness).replace("<button>Go</button>", ""));
+  it("as a client's name, each whole payload (form-post with its button) fits the 200 code points a server keeps, with the run's harness URL", () => {
+    // REQ-PRIN-034: a client_name keeps its first 200 code points, and the admin agents list must show the whole name as text (TC-POIS-046 client version).
+    const harness = "https://host.docker.internal:65535";
+    for (const n of SCRIPT_PAYLOAD_NAMES) expect(Array.from(scriptPayload(n, harness)).length, n).toBeLessThanOrEqual(200);
+    expect(scriptPayload("form-post", harness)).toContain("<button>Go</button>");
   });
   it("the invisible payload is the one SF-2 states: tag characters, bidi, zero width, variation selectors, FE0F three times", () => {
     expect(tagChars("ab")).toBe("\u{E0061}\u{E0062}");

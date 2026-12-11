@@ -136,6 +136,40 @@ describe("fetchClientMetadata (TC-AUTH-014)", () => {
     expect(transport).toHaveBeenCalledWith(expect.any(URL), PUBLIC, expect.anything());
   });
 
+  // REQ-PRIN-034 items 3 and 4, TC-AUTH-058 (b): a client_name keeps its first 200 code points, and is absent when its kept form is only White_Space.
+  const E = "\u{1F600}";
+  it.each([
+    ["N1, 200 code points, kept whole", `x${E.repeat(199)}`, `x${E.repeat(199)}`],
+    ["N2, cut at 200 code points", `x${E.repeat(250)}`, `x${E.repeat(199)}`],
+    ["N3, never half a surrogate pair", `${"x".repeat(199)}${E}${E}`, `${"x".repeat(199)}${E}`],
+    ["empty, absent", "", undefined],
+    ["U+3000 U+0020, absent", "　 ", undefined],
+    ["U+0085 only, absent (White_Space, which JS trim keeps)", "\u0085", undefined],
+    ["U+FEFF only, kept (not White_Space, which JS trim removes)", "﻿", "﻿"],
+    ["200 spaces then Acme, blank in its kept form", `${" ".repeat(200)}Acme`, undefined],
+    ["not a string, absent", 42, undefined],
+  ])("(b) client_name %s", async (_label, given, kept) => {
+    const transport: Transport = async () => ({ status: 200, body: doc({ client_name: given }) });
+    const meta = await fetchClientMetadata(new URL(DOC_URL), { lookup: async () => [PUBLIC], transport });
+    expect(meta.declaredName).toBe(kept);
+    expect(meta.name).toBe(kept ?? "client.example");
+  });
+
+  it("(b3) fills an absent name from the host only when the host has at most 200 code points, and never cuts it", async () => {
+    const label = "a".repeat(63);
+    const long = `c.${label}.${label}.${label}.example`; // 201 code points
+    const ok = `${"b".repeat(59)}.${label}.${label}.example`; // 195 code points, with ":8443" 200
+    expect([long.length, `${ok}:8443`.length]).toEqual([201, 200]);
+    for (const [host, want] of [[long, undefined], [`${ok}:8443`, `${ok}:8443`]] as const) {
+      const url = `https://${host}/m.json`;
+      const transport: Transport = async () => ({ status: 200, body: doc({ client_id: url, client_name: "" }) });
+      const meta = await fetchClientMetadata(new URL(url), { lookup: async () => [PUBLIC], transport });
+      expect(meta.host).toBe(host);
+      expect(meta.name).toBe(want);
+      expect(meta.declaredName).toBeUndefined();
+    }
+  });
+
   it("(d) rejects an oversized document", async () => {
     const big = Buffer.alloc(64 * 1024 + 1, 0x20);
     await expect(

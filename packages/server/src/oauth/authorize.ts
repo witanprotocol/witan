@@ -138,8 +138,10 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
           ? html`<p class="warning" role="note" data-warning="a4"><strong>This application's address and its sign-in return address are on different sites.</strong> Approve only if you trust it.</p>\n`
           : html``;
     // The client's name, its document host and the return host are values a client supplied: shown as text with every invisible code point marked (REQ-SEC-078).
-    const body = html`<h1>Allow ${text(client.name)}?</h1>
-${warning}<p><strong>${text(client.name)}</strong> ${client.host ? html`(client document at <strong>${text(client.host)}</strong>)` : html`(registered with this server)`} asks to connect to your Witan brain. After approval it returns to <strong>${text(redirectHost)}</strong>.</p>
+    // A client with no name (REQ-PRIN-034 item 4) is called "this application", never by a part of its host.
+    const named = client.name !== undefined ? text(client.name) : null;
+    const body = html`<h1>Allow ${named ?? "this application"}?</h1>
+${warning}<p><strong>${named ?? "This application"}</strong> ${client.host ? html`(client document at <strong>${text(client.host)}</strong>)` : html`(registered with this server)`} asks to connect to your Witan brain. After approval it returns to <strong>${text(redirectHost)}</strong>.</p>
 <p>This application will act as you. It gets only the access an administrator has granted it in your organisation; approving does not widen that.</p>
 <form method="post" action="/authorize">
 <input type="hidden" name="csrf" value="${csrf}">

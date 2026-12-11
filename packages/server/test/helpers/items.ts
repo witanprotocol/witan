@@ -22,7 +22,7 @@ export interface SeedOptions {
   targetScopeKind?: "group" | "org";
   versionNumber?: number;
   /** The agent snapshot of the version; null for a human who wrote in the interface. Default: `ag-all`, A3, "Test agent". */
-  agent?: { clientId: string; level: string; name: string } | null;
+  agent?: { clientId: string; level: string; name: string | null } | null;
   supersedes?: string;
   /** The approver handle of a shared version. Default: a fixed handle. */
   approver?: string;

@@ -202,10 +202,13 @@ export async function scanSealedRows(db: Db, afterId: string, limit: number): Pr
   return rows.map(toSealed);
 }
 
-/** The agent facts a version records at write time (REQ-PROV-002, 013, REQ-ITEM-020): its assurance level and display name, as the registry holds them now. */
-export async function agentSnapshot(db: Db, clientId: string): Promise<{ level: string; name: string } | null> {
-  const { rows } = await db.query<{ level: string; name: string }>(
-    "select a.level, coalesce(c.client_name, a.client_id) as name from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = $1",
+/**
+ * The agent facts a version records at write time (REQ-PROV-002, 013, REQ-ITEM-020): its assurance level and display name, as the registry holds them now.
+ * The name is a pre-registered client's, else the kept `client_name` of its metadata document (REQ-PRIN-034); null when the registry holds none.
+ */
+export async function agentSnapshot(db: Db, clientId: string): Promise<{ level: string; name: string | null } | null> {
+  const { rows } = await db.query<{ level: string; name: string | null }>(
+    "select a.level, coalesce(c.client_name, a.client_name) as name from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = $1",
     [clientId],
   );
   return rows[0] ?? null;
@@ -223,7 +226,7 @@ export interface NewVersionRow {
   writerHandle: string;
   agentClientId: string;
   agentLevel: string;
-  agentName: string;
+  agentName: string | null;
   createdAt: Date;
   dekId: string;
   body: Buffer;

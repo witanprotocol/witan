@@ -6,9 +6,24 @@ import { defaultLookup, resolvePublicAddress, UnsafeTarget, type Lookup } from "
 export const CIMD_MAX_BYTES = 64 * 1024;
 export const CIMD_TIMEOUT_MS = 5000;
 
+/** The limit of a client's display name, in Unicode code points (REQ-PRIN-034 item 1). */
+export const CLIENT_NAME_MAX = 200;
+
+/**
+ * The kept form of a name from outside the brain (REQ-PRIN-034 items 3 and 4): its first CLIENT_NAME_MAX code points, never half a surrogate pair,
+ * and absent when not a string or when the kept form is only Unicode White_Space (not JS trim, which also drops U+FEFF and keeps U+0085).
+ */
+export function keptName(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const points = Array.from(v);
+  const kept = points.length > CLIENT_NAME_MAX ? points.slice(0, CLIENT_NAME_MAX).join("") : v;
+  return /^\p{White_Space}*$/u.test(kept) ? undefined : kept;
+}
+
 export interface ClientMetadata {
   clientId: string;
-  name: string;
+  /** The declared name, else the document's host when that has at most CLIENT_NAME_MAX code points; absent otherwise, never a cut host (item 4). */
+  name?: string;
   /** The document's own `client_name`, when it gives one: self-asserted, shown only as the agent's choice (REQ-PRIN-013). */
   declaredName?: string;
   /** Host of the metadata document, shown to humans next to the name (REQ-SEC-005, 006). */
@@ -97,10 +112,11 @@ function parseDocument(url: URL, body: Buffer): ClientMetadata {
   }
   const method = d["token_endpoint_auth_method"] ?? "none";
   if (method !== "none" && method !== "private_key_jwt") throw new Error("unsupported token_endpoint_auth_method");
-  const declared = typeof d["client_name"] === "string" && d["client_name"].trim() !== "" ? d["client_name"].slice(0, 100) : undefined;
+  const declared = keptName(d["client_name"]);
+  const name = declared ?? (Array.from(url.host).length <= CLIENT_NAME_MAX ? url.host : undefined);
   return {
     clientId: url.href,
-    name: declared ?? url.host.slice(0, 100),
+    ...(name !== undefined ? { name } : {}),
     ...(declared !== undefined ? { declaredName: declared } : {}),
     host: url.host,
     redirectUris: uris as string[],

@@ -91,6 +91,50 @@ describe("the approval page", () => {
       expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
     });
 
+    it("names an agent by what the server knows first, its client host and return hosts, and a metadata document client's chosen name after them, quoted and in its own element, on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021)", async () => {
+      const add = (clientId: string, name: string | null, hosts: string[]) =>
+        pool().query(
+          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, 'client_id_metadata', 'none', $3, 'A2', 'approved', $4)
+           on conflict (client_id) do update set redirect_hosts = excluded.redirect_hosts, client_name = excluded.client_name`,
+          [clientId, a.e.w.orgId, hosts, name],
+        );
+      const mimic = "Claude (registered with this server)";
+      await add("https://evil.example/m.json", "Claude", ["https://app.evil.example", "http://127.0.0.1:4000"]);
+      await add("https://bare.example:8443/c.json", null, ["https://bare.example:8443"]);
+      await add("https://mimic.example/m.json", mimic, ["https://mimic.example"]);
+      // [the text a person reads, the chosen name that must sit in its own element or null]
+      const shown: Record<string, [string, string | null]> = {
+        named: ['evil.example (returns to app.evil.example, http://127.0.0.1:4000), calls itself "Claude"', "Claude"],
+        nameless: ["bare.example:8443 (returns to bare.example:8443), gave no name; client ID https://bare.example:8443/c.json", null],
+        mimic: [`mimic.example (returns to mimic.example), calls itself "${mimic}"`, mimic],
+        pre: ["Test agent (registered with this server)", null],
+      };
+      const ids = {
+        named: await a.proposal({ agent: "https://evil.example/m.json", agentName: "Claude", title: "Q-named" }),
+        nameless: await a.proposal({ agent: "https://bare.example:8443/c.json", agentName: null, title: "Q-nameless" }),
+        mimic: await a.proposal({ agent: "https://mimic.example/m.json", agentName: mimic, title: "Q-mimic" }),
+        pre: await a.proposal({ agent: "ag-all", title: "Q-pre" }),
+      };
+      const plain = (s: string) => s.replace(/<[^>]*>/g, "").replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)));
+      const chosenIn = (s: string, name: string | null) => (name === null ? expect(s).not.toContain('class="chosen"') : expect(s).toContain(`"<span class="chosen">${name}</span>"`));
+      const queue = (await carol.req("GET", "/approvals")).body;
+      const lines = [...queue.matchAll(/<li>(.*?)<\/li>/gs)].map((m) => m[1] ?? "");
+      const options = [...(/<select id="f-agent"[^>]*>(.*?)<\/select>/s.exec(queue)?.[1] ?? "").matchAll(/<option[^>]*>(.*?)<\/option>/g)].map((m) => plain(m[1] ?? ""));
+      for (const k of ["named", "nameless", "mimic", "pre"] as const) {
+        const [text, name] = shown[k] as [string, string | null];
+        const line = /through (.*)\.<\/span>$/s.exec(lines.find((l) => l.includes(`Q-${k}`)) ?? "")?.[1] ?? "";
+        const page = /<dt>Agent<\/dt><dd>(.*?) <span class="muted">\(/s.exec((await carol.req("GET", `/approvals/${ids[k]}`)).body)?.[1] ?? "";
+        for (const [where, got] of [["queue line", line], ["version page", page]] as const) {
+          expect(plain(got), `${k} ${where}`).toBe(text);
+          chosenIn(got, name);
+        }
+        expect(options, k).toContain(text);
+      }
+      // The name that imitates the server's note never opens a queue line, an option or the version page's Agent row.
+      for (const t of [...lines.map((l) => plain(/through (.*)$/s.exec(l)?.[1] ?? "")), ...options]) expect(t.startsWith("Claude")).toBe(false);
+      expect(queue).not.toContain("unnamed");
+    });
+
     it("every value field is shown as text: markup and invisible code points are neutralised, with the count stated first (REQ-SEC-078)", async () => {
       const id = await a.proposal({ title: `<img src=x onerror=alert(1)>Q3\u200B`, content: `<script>fetch('/approvals/x/confirm')</script>\u202Eabc` });
       const res = await carol.req("GET", `/approvals/${id}`);

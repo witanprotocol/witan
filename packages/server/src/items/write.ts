@@ -53,7 +53,7 @@ export interface Written {
   createdAt: Date;
   /** What the caller sent: the result of a write holds nothing else of the content. */
   body: ItemBody;
-  agent: { level: string; name: string };
+  agent: { level: string; name: string | null };
   /** The declared item citations, by position (all of them were permitted a moment ago). */
   declared: Array<{ position: number; citedVersionId: string }>;
   /** The observed sources recorded for the version: versions the person was shown within the window, through any agent. Unfiltered. */

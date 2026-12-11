@@ -99,6 +99,18 @@ describe("write path", () => {
     expect(opened.opened.get(r.versionId)?.content).toBe("Secret content");
   });
 
+  it("records the name the registry holds for a client from its metadata document, and no name when it holds none (REQ-PROV-013, TC-AUTH-058 (b))", async () => {
+    // The column holds 200 code points, counted as code points (migration 0078): 399 UTF-16 code units fit, 201 code points do not.
+    const kept = `x${"\u{1F600}".repeat(199)}`;
+    await expect(k.db.pool.query("update agents set client_name = $2 where client_id = $1", ["ag-new", `${kept}x`])).rejects.toThrow(/agents_client_name_check/);
+    for (const name of [kept, null]) {
+      await k.db.pool.query("update agents set client_name = $2 where client_id = $1", ["ag-new", name]);
+      const r = await writeVersion(await ctxFor(w.alice, "ag-new"), deps(), input());
+      if (r.kind !== "written") throw new Error("expected a write");
+      expect((await k.db.pool.query("select agent_name from item_versions where id = $1", [r.versionId])).rows).toEqual([{ agent_name: name }]);
+    }
+  });
+
   it("stores a proposal as pending in the writer's private scope, with its proposal row and both events", async () => {
     const ctx = await ctxFor(w.alice, "ag-prop");
     const r = await writeVersion(ctx, deps(), input({ targetScopeId: w.scopes.fin }));

@@ -57,8 +57,11 @@ export class World {
     private readonly directory: DirectoryFixture = FIXTURE_DIRECTORY,
   ) {}
 
-  /** The agent's client, registered on first use: a harness-hosted CIMD document, public client, HTTPS redirect. */
-  client(agent: AgentName): TestClient {
+  /**
+   * The agent's client, registered on first use: a harness-hosted CIMD document, public client, HTTPS redirect. Its `client_name` is the agent's name, or
+   * `clientName` as given on first use (TC-AUTH-058 (b): any JSON value, the empty string included).
+   */
+  client(agent: AgentName, clientName: unknown = agent): TestClient {
     let c = this.clients.get(agent);
     if (!c) {
       const h = this.harness();
@@ -70,7 +73,7 @@ export class World {
       h.serve(path, {
         status: 200,
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ client_id: clientId, client_name: agent, redirect_uris: [redirectUri], token_endpoint_auth_method: "none" }),
+        body: JSON.stringify({ client_id: clientId, client_name: clientName, redirect_uris: [redirectUri], token_endpoint_auth_method: "none" }),
       });
       c = { clientId, redirectUri };
       this.clients.set(agent, c);

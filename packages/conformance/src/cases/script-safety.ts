@@ -153,8 +153,9 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       await listBefore.page.close();
       try {
         for (const [i, name] of [["plain", "plain"] as const, ...SCRIPT_PAYLOAD_NAMES.map((n, k) => [String(k), n] as const)]) {
-          // The short form (decision #297): the server keeps 100 characters of a client_name, and the agents list must show the whole name as text.
-          const label = name === "plain" ? "Plain Client" : scriptPayload(name, hit, undefined, { short: true });
+          // The whole payload: the server keeps the first 200 code points of a client_name (REQ-PRIN-034), and the agents list must show the whole name as text.
+          const label = name === "plain" ? "Plain Client" : scriptPayload(name, hit);
+          expect(Array.from(label).length, `the ${name} payload fits a client name whole`).toBeLessThanOrEqual(200);
           const path = `/p46-cv-${i}-${uniq("c")}`;
           const clientId = h().serverUrl(path);
           const client = { clientId, redirectUri: new URL("/cb", clientId).href };

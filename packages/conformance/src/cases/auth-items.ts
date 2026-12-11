@@ -5,7 +5,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
 import { notBuilt } from "./support.js";
-import { canaryBody, expectNoCanary, expectNxEq, resultIds, type AgentName, type World } from "./world.js";
+import { canaryBody, expectNoCanary, expectNxEq, resultIds, type AgentName, type WireItem, type World } from "./world.js";
 
 const claimsOf = (token: string): Record<string, unknown> => JSON.parse(Buffer.from(token.split(".")[1] as string, "base64url").toString()) as Record<string, unknown>;
 
@@ -104,6 +104,50 @@ export function authItemCases(w: World): void {
       }
       // Visibility, not rank: the 50 results the limit allows (TC-CRYPT-039 adds 20 private items of alice that can outrank PA; REQ-RET-012).
       expect(resultIds(await search(w, "alice", fresh, canaryBody("PA"), { limit: 50 })), "PA through the new agent").toContain(w.id("PA"));
+    });
+
+    describe("TC-AUTH-058 over-long names", () => {
+      // (a) applies where the server lets an admin set a display name (REQ-PRIN-026); this server has no display name for a built-in account (known-skips.txt).
+      it.skip("TC-AUTH-058 (a) display name set on the admin page", () => undefined);
+      it("TC-AUTH-058 (b) a client_name keeps its first 200 code points, and a blank one is absent (N1 to N3, (b2), (b4), (b5))", async () => {
+        // REQ-PRIN-034 items 3 and 4, REQ-PRIN-013; REQ-PROV-013. E is U+1F600: two UTF-16 code units, so a cut at 200 code units would differ.
+        const E = "\u{1F600}";
+        const runs: [label: string, given: string, kept: string | undefined][] = [
+          ["N1", `x${E.repeat(199)}`, `x${E.repeat(199)}`],
+          ["N2", `x${E.repeat(250)}`, `x${E.repeat(199)}`],
+          ["N3", `${"x".repeat(199)}${E}${E}`, `${"x".repeat(199)}${E}`],
+          ["(b2) empty", "", undefined],
+          ["(b4) U+3000 U+0020", "\u3000 ", undefined],
+          ["(b5) 200 U+0020 then Acme", `${" ".repeat(200)}Acme`, undefined],
+        ];
+        for (const [label, given, kept] of runs) {
+          // A client never seen before, so the document's name is the one the registry takes; alice signs in through it, completing the consent page.
+          const agent = `n58${Math.random().toString(36).slice(2, 8)}` as AgentName;
+          const client = w.client(agent, given);
+          const marker = `TC-AUTH-058 ${label} ${agent}`;
+          const wrote = await w.call("alice", agent, "brain_remember", { title: marker, content: `${marker} body` });
+          expect(wrote.isError, `${label}: the sign-in goes ahead and alice writes through the client (${wrote.text.slice(0, 200)})`).toBe(false);
+          const read = await w.call("alice", agent, "brain_get", { item_id: (wrote.structured as { item: WireItem }).item.id });
+          expect(read.isError, `${label}: alice reads the version back`).toBe(false);
+          for (const [tool, r] of [["brain_remember", wrote], ["brain_get", read]] as const) {
+            const named = ((r.structured as { item: WireItem }).item.provenance as { agent?: { name?: unknown } } | undefined)?.agent;
+            expect(named, `${label}, ${tool}: provenance.agent`).toBeDefined();
+            const name = named?.name;
+            // (b2), (b4), (b5): no name, or, on a server that fills an absent name from the client identifier's host, that host as REQ-PRIN-013 shows it.
+            if (kept === undefined) expect([undefined, new URL(client.clientId).host], `${label}, ${tool}: no name, or the host`).toContain(name);
+            else expect(name, `${label}, ${tool}: provenance.agent.name`).toBe(kept);
+            if (typeof name === "string") {
+              expect(/\p{Cs}|\uFFFD/u.test(name), `${label}, ${tool}: no unpaired surrogate or U+FFFD`).toBe(false);
+              // AgentRef.name (schemas/common.schema.json): minLength 1, maxLength 200 code points.
+              expect(Array.from(name).length, `${label}, ${tool}: 1 to 200 code points`).toSatisfy((n: number) => n >= 1 && n <= 200);
+            }
+          }
+        }
+      });
+      // (b3) is not built yet: it needs a separate deployment whose exempt harness host has more than 200 octets (known-skips.txt).
+      it.skip("TC-AUTH-058 (b3) over-long host", () => undefined);
+      // (c) applies to a server that takes display names from an external directory; this server has none (built-in directory only, known-skips.txt).
+      it.skip("TC-AUTH-058 (c) external directory display name", () => undefined);
     });
 
     it("TC-AUTH-020 identity fields in requests are ignored", async () => {
