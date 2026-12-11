@@ -30,6 +30,12 @@ RUN pnpm --filter server deploy --prod --legacy /deploy \
  && cp -r /deploy/node_modules /out/ \
  && node -e 'const fs = require("fs"); const p = JSON.parse(fs.readFileSync("/deploy/package.json", "utf8")); delete p.scripts; fs.writeFileSync("/out/package.json", JSON.stringify(p, null, 2) + "\n");' \
  && cp -r packages/server/dist packages/server/migrations packages/server/migrations-keyring packages/server/data /out/
+# The licence texts of every npm package in /out (its own files, or the checked text in deploy/third-party/npm/); a package with neither fails the build,
+# and so does a new version of @node-rs/argon2 until its Rust crate attributions in deploy/third-party/rust/ are checked.
+COPY deploy/gen-npm-licenses.mjs /gen/
+COPY deploy/third-party/npm /gen/third-party/npm
+COPY deploy/third-party/rust /gen/third-party/rust
+RUN mkdir /licenses && node /gen/gen-npm-licenses.mjs /out/node_modules /gen/third-party/npm /licenses/npm-licenses.txt
 # The onnxruntime-node package bundles the binaries of every platform (Windows DirectML included); keep only this image's own.
 RUN case "$(dpkg --print-architecture)" in amd64) ort=x64 ;; arm64) ort=arm64 ;; *) echo "unsupported architecture" >&2; exit 1 ;; esac \
  && for d in $(find /out/node_modules -type d -path '*/onnxruntime-node/bin/napi-v6'); do \
@@ -38,6 +44,19 @@ RUN case "$(dpkg --print-architecture)" in amd64) ort=x64 ;; arm64) ort=arm64 ;;
     done
 
 FROM node:26.13.1-slim
+# Set by the release workflow with --build-arg; a local build says so instead of claiming a release.
+ARG WITAN_VERSION=0.0.0-local
+ARG WITAN_REVISION=unknown
+# `licenses` names Witan's own code; the image also holds third-party components under their own licences, whose texts are in /opt/witan/licenses/
+# (THIRD_PARTY_NOTICES.md names them), and the base image's Debian packages keep theirs in /usr/share/doc/*/copyright.
+LABEL org.opencontainers.image.title="Witan reference server" \
+      org.opencontainers.image.description="Reference server of the Witan Protocol, the governed company brain. Third-party licences: /opt/witan/licenses/ in the image." \
+      org.opencontainers.image.version="${WITAN_VERSION}" \
+      org.opencontainers.image.revision="${WITAN_REVISION}" \
+      org.opencontainers.image.source="https://github.com/witanprotocol/witan" \
+      org.opencontainers.image.documentation="https://github.com/witanprotocol/witan/blob/v${WITAN_VERSION}/THIRD_PARTY_NOTICES.md" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      dev.witanprotocol.third-party-licenses="/opt/witan/licenses/"
 # The onnxruntime binary has a telemetry client that uploads when a CA bundle exists; the server also switches it off in process.
 ENV NODE_ENV=production ORT_DISABLE_TELEMETRY=1
 WORKDIR /app
@@ -46,7 +65,8 @@ COPY --from=build /out /app
 COPY --from=model /models /opt/witan/models
 COPY deploy/third-party/tokenizers/LICENSE /opt/witan/models/all-MiniLM-L6-v2/LICENSE
 COPY deploy/third-party /opt/witan/licenses
-COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /opt/witan/licenses/
+COPY LICENSE LICENSE-CC-BY-4.0 NOTICE THIRD_PARTY_NOTICES.md /opt/witan/licenses/
+COPY --from=build /licenses/npm-licenses.txt /opt/witan/licenses/
 # The `witan` command (BP-32): the operator commands of the docs run as written, `docker compose exec witan witan audit verify`. A one-line wrapper on PATH,
 # made here as root; the image's package.json keeps its `bin` entry but nothing links it, because the files are copied and not installed.
 RUN printf '#!/bin/sh\nexec node /app/dist/cli/witan.js "$@"\n' > /usr/local/bin/witan && chmod 755 /usr/local/bin/witan

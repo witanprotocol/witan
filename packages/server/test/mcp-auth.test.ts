@@ -133,11 +133,11 @@ describe("MCP endpoint behind the token check", () => {
     expect(res.headers["www-authenticate"]).toBe(CHALLENGE);
   });
 
-  it("a valid token completes initialize and tools/list returns []", async () => {
+  it("a valid token completes initialize, which names the alpha release version (Q-16), and tools/list returns []", async () => {
     const tok = await fullFlow(env);
     const init = await post(INIT, tok.access_token);
     expect(init.statusCode).toBe(200);
-    expect(rpcJson(init).result.serverInfo.name).toBe("witan");
+    expect(rpcJson(init).result.serverInfo).toEqual({ name: "witan", version: "0.1.0-alpha.1" });
     const list = await post(rpc("tools/list", 2), tok.access_token);
     expect(list.statusCode).toBe(200);
     expect(rpcJson(list).result.tools).toEqual([]);

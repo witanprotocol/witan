@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Witan Authors
+# The release workflow's dry run (decision #310): the same build, checks, push and SBOM steps (scripts/release.sh) against a local registry on the
+# runner, so the release path runs in CI before a tag does. Read only: no registry login, no secrets, no write permission, nothing leaves the runner.
+# Not covered here: the tag checks (scripts/release.test.mjs), GHCR, the attestations and the draft release.
+name: release dry run
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/release-dry-run.yml
+      - packages/server/Dockerfile
+      - scripts/release.sh
+      - scripts/check-release-image.sh
+      - deploy/**
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-dry-run-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  IMAGE: localhost:5000/witan
+  REVISION: ${{ github.sha }}
+jobs:
+  dry-run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version-file: .nvmrc }
+      - name: The version and tag a release of this commit would have
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./packages/server/package.json').version")"
+          { echo "VERSION=$version"; echo "TAG=v$version"; } >> "$GITHUB_ENV"
+      - name: Use the containerd image store
+        run: scripts/release.sh containerd-store
+      # Same pin as release.yml.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          cache-image: false
+      # Started after the Docker restart above, which would stop a service container.
+      - name: Start a local registry
+        run: docker run -d --name registry -p 127.0.0.1:5000:5000 registry:3.1.4@sha256:638d463b27fba27db23aede408d3460dbf887a5062d5035d05cfeea5505df1e7
+      - name: An unpublished tag is let through
+        run: scripts/release.sh refuse-published
+      - name: Build the release image once, for both platforms
+        run: scripts/release.sh build
+      - name: Check the release image (TC-AUTH-034) on that build
+        run: CHECK_IMAGE="$IMAGE:$TAG" scripts/check-release-image.sh
+      - name: Check the labels and the native modules on both platforms
+        run: scripts/release.sh check-local
+      - name: Push the image (the tag only) and prove the pushed image is the checked one
+        id: push
+        run: scripts/release.sh push
+      - name: A published tag is refused
+        run: |
+          set -euo pipefail
+          out="$(scripts/release.sh refuse-published 2>&1)" && { echo "A published tag was let through." >&2; exit 1; }
+          grep -q 'already exists' <<<"$out"
+      - name: Check the pushed image's labels on both platforms
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: scripts/release.sh check-pushed
+      # As in release.yml: registry credentials make the action scan `registry:<image>`; the local registry asks for none and ignores these.
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        env:
+          SYFT_PLATFORM: linux/amd64
+          SYFT_REGISTRY_INSECURE_USE_HTTP: "true"
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          registry-username: dry-run
+          registry-password: dry-run
+          format: spdx-json
+          output-file: sbom-amd64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        env:
+          SYFT_PLATFORM: linux/arm64
+          SYFT_REGISTRY_INSECURE_USE_HTTP: "true"
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          registry-username: dry-run
+          registry-password: dry-run
+          format: spdx-json
+          output-file: sbom-arm64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - name: Check that each SBOM describes its own platform
+        run: scripts/release.sh check-sboms

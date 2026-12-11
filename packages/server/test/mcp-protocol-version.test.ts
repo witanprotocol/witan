@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { fullFlow, setupOAuth, type OAuthEnv } from "./helpers/oauth.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
@@ -48,6 +49,14 @@ describe("MCP 2026-07-28", () => {
     const res = await modern("server/discover");
     expect(res.statusCode).toBe(200);
     expect(JSON.stringify(res.json())).toContain(VERSION);
+  });
+
+  it("server/discover names the version of the server package, which is the alpha release version", async () => {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    expect(pkg.version).toBe("0.1.0-alpha.1");
+    const res = await modern("server/discover");
+    const info = res.json<{ result: { _meta: Record<string, unknown> } }>().result._meta["io.modelcontextprotocol/serverInfo"];
+    expect(info).toEqual({ name: "witan", version: pkg.version });
   });
 
   it("tools/list answers on 2026-07-28 with an empty list", async () => {
