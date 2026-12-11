@@ -54,7 +54,7 @@ LABEL org.opencontainers.image.title="Witan reference server" \
       org.opencontainers.image.version="${WITAN_VERSION}" \
       org.opencontainers.image.revision="${WITAN_REVISION}" \
       org.opencontainers.image.source="https://github.com/witanprotocol/witan" \
-      org.opencontainers.image.documentation="https://github.com/witanprotocol/witan/blob/main/THIRD_PARTY_NOTICES.md" \
+      org.opencontainers.image.documentation="https://github.com/witanprotocol/witan/blob/v${WITAN_VERSION}/THIRD_PARTY_NOTICES.md" \
       org.opencontainers.image.licenses="Apache-2.0" \
       dev.witanprotocol.third-party-licenses="/opt/witan/licenses/"
 # The onnxruntime binary has a telemetry client that uploads when a CA bundle exists; the server also switches it off in process.
