@@ -81,6 +81,8 @@ export const REFUSAL_KEYS = [
   "group_in_use",
   "preset_not_allowed",
   "blocked_widening",
+  "blocked_new",
+  "conflicting_choices",
   "check_running",
   "self_disable",
   "not_readable",
