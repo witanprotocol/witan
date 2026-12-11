@@ -256,7 +256,7 @@ describe("builtin-cred entries follow the sealed record (slice 2d Task 2)", () =
       await w.bindPasskey(h, auth);
       const shortened = await w.store.changeRecord(h, (rec) => {
         rec.passwordLong = false;
-        return rec.passwordEpoch;
+        return rec.passwordEpoch as number;
       });
       if (shortened.kind !== "ok") throw new Error("could not shorten");
       const ref = shortened.record.passkeys[0]?.ref as string;

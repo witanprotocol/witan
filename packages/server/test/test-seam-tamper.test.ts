@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { randomUUID } from "node:crypto";
+import { settleAllAlerts, writeAlertNow } from "../src/alerts/raise.js";
+import { keyForm } from "../src/accounts/name.js";
 import Fastify, { type FastifyInstance } from "fastify";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -8,7 +11,8 @@ import { createKeyringStore, type KeyringStore } from "../src/keyring/store.js";
 import { registerTamper } from "../src/test-seam/tamper.js";
 import { credentialMac } from "../src/accounts/credential-mac.js";
 import { randomBytes } from "node:crypto";
-import { openVersions } from "../src/items/sealing.js";
+import { openGroupNames, openVersions } from "../src/items/sealing.js";
+import { createGroupRow } from "../src/items/store.js";
 import { makeWorld, type World } from "./helpers/authz.js";
 import { openContext, permitFor, seedVersion, type Seeded } from "./helpers/items.js";
 import { startKeyed, type Keyed } from "./helpers/keys.js";
@@ -28,7 +32,7 @@ describe("test seam: tamper", () => {
     kr = new pg.Pool({ connectionString: k.db.cfg.keyringDatabaseUrl, max: 2 });
     appRing = createKeyringStore(runtimeConfig(k.db.cfg));
     app = Fastify();
-    registerTamper(app, { pool: k.db.pool, keyring: kr, credentialMac: (id) => credentialMac(k.keys, id) });
+    registerTamper(app, { pool: k.db.pool, keyring: kr, serving: k.db.app, credentialMac: (id) => credentialMac(k.keys, id) });
   });
   afterAll(async () => {
     await app.close();
@@ -72,6 +76,41 @@ describe("test seam: tamper", () => {
     expect(await item(v)).toMatchObject({ target_scope_id: w.scopes.org, target_scope_kind: "org" });
     expect((await post({ store: "item", versionId: v.id, set: { status: "private", targetScopeId: null } })).code).toBe(204);
     expect(await item(v)).toMatchObject({ status: "private", target_scope_id: null, target_scope_kind: null });
+  });
+
+  describe("slice 3 stores (plan Task 23)", () => {
+    it("group: one byte of the sealed name flipped, so the name no longer opens; an unknown or malformed group is 400", async () => {
+      const g = await createGroupRow(k.db.pool, k.keys, `Tamper ${randomUUID().slice(0, 6)}`);
+      expect((await openGroupNames(k.keys, k.db.app, [g])).get(g)).toBeDefined();
+      expect((await post({ store: "group", groupId: g })).code).toBe(204);
+      expect((await openGroupNames(k.keys, k.db.app, [g])).get(g)).toBeUndefined();
+      await settleAllAlerts();
+      for (const groupId of [randomUUID(), "not-a-uuid", 7]) expect((await post({ store: "group", groupId })).body).toEqual({ error: "bad_request", field: "groupId" });
+      await k.db.pool.query("delete from groups where id = $1", [g]);
+    });
+
+    it("lookup: the entry that leads to one handle leads to another; no entry, the same handle or a missing one is 400", async () => {
+      const from = `p_${randomUUID().slice(0, 12)}`;
+      const to = `p_${randomUUID().slice(0, 12)}`;
+      await appRing.insertLookupEntry(k.keys.builtinNameMac(keyForm(`zed ${from}`)), from);
+      expect((await post({ store: "lookup", handle: from, toHandle: to })).code).toBe(204);
+      expect((await kr.query("select person_handle from builtin_lookup where person_handle = any($1::text[])", [[from, to]])).rows).toEqual([{ person_handle: to }]);
+      expect((await post({ store: "lookup", handle: from, toHandle: to })).body).toEqual({ error: "no_entry", field: "handle" });
+      expect((await post({ store: "lookup", handle: to, toHandle: to })).body).toEqual({ error: "bad_request", field: "toHandle" });
+      expect((await post({ store: "lookup", toHandle: to })).body).toEqual({ error: "bad_request", field: "handle" });
+      await kr.query("delete from builtin_lookup where person_handle = $1", [to]);
+    });
+
+    it("alert: an update and a delete as the serving role are refused by the database, and the row stays as it was", async () => {
+      await writeAlertNow(k.db.pool, { kind: "group_name", subject: { type: "group", id: null } }, k.clock.now());
+      const row = async () => (await k.db.pool.query("select * from integrity_alerts where kind = 'group_name' order by id desc limit 1")).rows[0] as { id: string };
+      const before = await row();
+      const alertId = Number(before.id);
+      for (const op of ["update", "delete"]) expect((await post({ store: "alert", alertId, op })).body, op).toEqual({ error: "refused_by_database", field: "op" });
+      expect(await row()).toEqual(before);
+      expect((await post({ store: "alert", alertId, op: "insert" })).body).toEqual({ error: "bad_request", field: "op" });
+      expect((await post({ store: "alert", alertId: "1", op: "update" })).body).toEqual({ error: "bad_request", field: "alertId" });
+    });
   });
 
   it("sets keyring wrap values: status class, target, layout, scope, writer and kind", async () => {
@@ -185,7 +224,7 @@ describe("test seam: tamper", () => {
     });
 
     it("the states (f) and (g) reach the server's integrity check: a permit for the row as it stands does not open it, and the reason is bad_state; the base action's is missing_data_key", async () => {
-      const kinds = async (v: Seeded) => (await k.db.pool.query<{ kind: string }>("select kind from integrity_alerts where key_id = $1 order by kind", [v.dekId])).rows.map((r) => r.kind);
+      const kinds = async (v: Seeded) => (await settleAllAlerts(), await k.db.pool.query<{ kind: string }>("select kind from integrity_alerts where operator_ref = $1 order by kind", [v.dekId])).rows.map((r) => r.kind);
       const pa = await priv();
       const pf = await pending();
       const base = await priv();
@@ -195,9 +234,9 @@ describe("test seam: tamper", () => {
       expect(await opens(pa)).toBe(false);
       expect(await opens(pf)).toBe(false);
       expect(await opens(base)).toBe(false);
-      expect(await kinds(pa)).toEqual(["bad_state"]);
-      expect(await kinds(pf)).toEqual(["bad_state"]);
-      expect(await kinds(base)).toEqual(["missing_data_key"]);
+      expect(await kinds(pa)).toEqual(["status_scope"]);
+      expect(await kinds(pf)).toEqual(["status_scope"]);
+      expect(await kinds(base)).toEqual(["item_missing_data_key"]);
     });
 
     it("a refused tamper puts the checks back too: a typo leaves them in place and unchanged", async () => {

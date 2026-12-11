@@ -136,9 +136,11 @@ export function dirSupport(w: World) {
   const unknownName = async (user: string, password?: string): Promise<Pg> =>
     (await acc.signIn(user, { username: `nobody-${uniq("n")}`, password: password ?? `wrong-${uniq("w")}`, factor: "none" })).page;
   /** TC-AUTH-030 (e): equal after removing request IDs, dates, the anti-CSRF token and timing. */
-  const expectSameResponse = (x: Pg, y: Pg, label: string): void => {
-    const sx = shape(x);
-    const sy = shape(y);
+  // `typed`: the account name each request sent, which a page may give back in its form; it is the visitor's own input, so it is masked before the compare.
+  const expectSameResponse = (x: Pg, y: Pg, label: string, typed?: [string, string]): void => {
+    const mask = (s: string, name: string | undefined): string => (name ? s.split(name).join("<typed>") : s);
+    const sx = mask(shape(x), typed?.[0]);
+    const sy = mask(shape(y), typed?.[1]);
     expect(sx === sy, `${label}${sx === sy ? "" : `\n${sx.slice(0, 600)}\n!=\n${sy.slice(0, 600)}`}`).toBe(true);
   };
   /**

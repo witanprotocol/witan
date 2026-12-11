@@ -81,6 +81,8 @@ describe("the pages after the final review", () => {
     const appPage = await app.b.req("GET", "/stepup");
     expect(appPage.body).toContain("6-digit code");
     expect(appPage.body).toContain('name="code"');
+    // BP-38 U5n: an account with an authenticator app and no passkey is not offered the passkey.
+    expect(appPage.body).not.toContain('data-passkey="stepup"');
     const wrong = await app.b.req("POST", "/stepup", { code: "000000", return_to: "/" });
     expect(wrong.statusCode).toBe(401);
     expect(wrong.body).toContain("That code was not accepted. Wait for the next code in your app and try again.");
@@ -182,5 +184,19 @@ describe("the pages after the final review", () => {
     const other = describeNotice({ ...own, aboutSelf: false });
     expect(other).toContain("another account");
     expect(other).not.toContain("your account");
+    // The admin account actions of slice 3 (plan Task 8, Uma I4): each reads to its holder as done by an administrator, and to anyone else names no account.
+    const slice3 = {
+      admin_granted: "You were made an administrator, by an administrator, on",
+      admin_removed: "You are no longer an administrator, by an administrator, on",
+      account_enabled: "Your account was turned back on, by an administrator, on",
+      account_disabled: "Your account was turned off, by an administrator, on",
+      signed_out_everywhere: "You were signed out everywhere, by an administrator, on",
+    } as const;
+    for (const [kind, start] of Object.entries(slice3) as Array<[keyof typeof slice3, string]>) {
+      expect(describeNotice({ ...own, kind, actorRole: "admin" }).startsWith(start)).toBe(true);
+      const about = describeNotice({ ...own, kind, actorRole: "admin", aboutSelf: false });
+      expect(about).toMatch(/^Another account/);
+      expect(about).not.toMatch(/\byour?\b/i);
+    }
   });
 });

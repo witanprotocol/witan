@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { createSecretKey, randomBytes, type KeyObject } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { sealDetail } from "../../src/audit/detail.js";
@@ -187,6 +188,7 @@ describe("witan audit export (REQ-AUD-050)", () => {
   beforeEach(async () => {
     await k.db.pool.query("truncate audit_records");
     await k.db.pool.query("insert into audit_records select * from audit_copy");
+    await settleAllAlerts();
     await k.db.pool.query("delete from integrity_alerts where kind = 'audit_chain'");
   });
 
@@ -290,7 +292,7 @@ describe("witan audit export (REQ-AUD-050)", () => {
       expect(JSON.stringify(r.lines[1])).not.toContain("TICKET");
       expect(r.result).toMatchObject({ result: "intact" });
       expect(r.code).toBe(1);
-      expect((await h.alerts()).map((a) => a.key_id)).toEqual(["open_failed@14"]);
+      expect((await h.alerts()).map((a) => a.seq)).toEqual(["14"]);
     });
 
     it("(l) a detail copied from record x into record y: mac_mismatch at y, y is detail_error and never x's text", async () => {

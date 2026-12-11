@@ -11,6 +11,7 @@ import type { Config } from "../config.js";
 import type { TransitionDeps } from "../items/transition.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
+import { raiseAlert } from "../alerts/raise.js";
 import { openScopeNames, wrapsAuthenticate, type IntegrityReason, type ItemBody, type OpenContext } from "../items/sealing.js";
 import { loadSealedRows, type SealedRow, type VersionLinks, type VersionMeta } from "../items/store.js";
 import type { TokenContext } from "../oauth/tokens.js";
@@ -121,7 +122,9 @@ export async function renderItems(ctx: RequestCtx, d: ToolDeps, items: readonly 
     if (i.meta.scopeKind !== "private") scopeIds.add(i.meta.scopeId);
     if (i.meta.status === "pending" && i.meta.targetScopeId !== null) scopeIds.add(i.meta.targetScopeId);
   }
-  const scopeNames = await openScopeNames(d.keys, ctx.client, [...scopeIds]);
+  // A scope name that fails to open hides the versions that must show it (REQ-AUTHZ-043) and raises one content-free alert, off the request path; a scope is
+  // not a subject the admin page may show, so the alert names none (REQ-CRYPT-002, REQ-CRYPT-130 items 1 and 8).
+  const scopeNames = await openScopeNames(d.keys, ctx.client, [...scopeIds], () => raiseAlert({ pool: d.context.pool, clock: d.clock }, { kind: "scope_name", subject: { type: "none" } }));
   return items.map((i) =>
     toWireItem({
       meta: i.meta,

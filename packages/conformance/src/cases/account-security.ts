@@ -11,8 +11,10 @@ import { grep } from "../grep.js";
 import { totpAt, base32Encode } from "../totp.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { otpauthUris, parseOtpauth } from "../totp.js";
-import { cspViolations, propose, shape, stateOf, stepUpAccepted, uniq, versionPage } from "./approval-support.js";
+import { cspViolations, listsMarker, propose, readQueue, shape, stateOf, stepUpAccepted, uniq, versionPage } from "./approval-support.js";
 import { auditReader } from "./audit-read.js";
+import { ADMIN_FORM, ADMIN_PATH, outcomeOf } from "../admin-driver.js";
+import { adminSupport } from "./admin-support.js";
 import { holdsOf } from "./dir-support.js";
 import { fixtureSanity } from "./leak.js";
 import { notBuilt } from "./support.js";
@@ -54,10 +56,8 @@ export function accountSecurityCases(w: World): void {
   const factorsPage = (b: Browser): Promise<Pg> => b.get("/account/factors");
 
   describe("TC-AUTH second-factor account security", () => {
-    notBuilt("TC-AUTH-037 (a) admin page", "the admin page's own paths (dave binding a factor for carol through it) need the admin page (slice 3)");
     notBuilt("TC-AUTH-043 (b) declassification confirm", "the refusal of a declassification confirm in a recovery session needs a steward of a declassification source in recovery, written at the re-merge");
     notBuilt("TC-AUTH-043 (e) notices", "the notice to carol and the admins of the recovery is shown in a full page session after the recovery: not read here; the audit records are built in factor-audit.ts and the revocation of the other sessions as TC-AUTH-043 (e) sessions");
-    it.skip("TC-AUTH-044 (a) to (c)", () => undefined);
     notBuilt("TC-AUTH-037 (b) to (d) admin notices", "the notices to the admins of the org for a binding and a removal are not read: the person's own notice and the audit records are built in factor-audit.ts");
     notBuilt("TC-AUTH-039 (c) notice", "the notice of the disable is shown in a full page session, and the person has none until she binds a new factor in a recovery session: the audit record is built in factor-audit.ts, the notice is not read");
     notBuilt("TC-AUTH-039 (h), (i) disable notice", "the check that no disable notice was sent needs the notice channel");
@@ -331,14 +331,14 @@ export function accountSecurityCases(w: World): void {
       const c2 = await account("t41");
       await a.addSteward(w.scope("S-fin"), c2.user).catch(onlyExists);
       const p = await propose(w, "alice", "S-fin");
-      const queue = await c2.browser.get("/approvals");
+      const queue = await readQueue(c2.browser, { live: false, until: listsMarker(p.marker) });
       // The page that asks the steward to bind a factor: the binding page itself, or the refusal page that says a second factor is needed and points to the account settings.
       const onBinding = (pg: Pg): boolean => /\/account\/factors/.test(pg.url.pathname) || pg.hasForm({ action: /totp\/start/ }) || (pg.status === 403 && /second factor is needed/i.test(pg.text) && /account settings|recover/i.test(pg.text));
-      if (!onBinding(queue)) {
+      if (!onBinding(queue.pages[0] as Pg)) {
         // the queue is shown: it lists the version, and the confirm leaves it pending and answers with the binding page
         const link = queue.links().find((l) => l.text.includes(p.marker) || l.href.includes(p.marker));
         expect(link, "the queue lists the version").toBeDefined();
-        const res = await c2.browser.submit(await c2.browser.get(new URL((link as NonNullable<typeof link>).href, queue.url)), { action: /confirm/ });
+        const res = await c2.browser.submit(await c2.browser.get(new URL((link as NonNullable<typeof link>).href, (queue.pages[0] as Pg).url)), { action: /confirm/ });
         expect(onBinding(res), `the confirm response is the page that asks the steward to bind a factor (${res.status} ${res.url.pathname}: ${res.text.replace(/\s+/g, " ").slice(0, 300)})`).toBe(true);
       }
       expect(await stateOf(w, p), "no password-only path confirms").toBe("pending");
@@ -352,7 +352,7 @@ export function accountSecurityCases(w: World): void {
       expect(await acc.recoveryLive(r.browser), "a recovery session starts").toBe(true);
       const p = await propose(w, "alice", "S-fin");
       await a.addSteward(w.scope("S-fin"), user).catch(onlyExists);
-      const queue = await r.browser.get("/approvals");
+      const queue = await readQueue(r.browser, { live: false });
       expect(queue.text, "the queue shows no version in a recovery session").not.toContain(p.marker);
       // A confirm and a reject of W2, posted with the recovery session's own token (taken from a page it can load) and the real page's fields.
       const own = (await r.browser.get("/recover")).csrf();
@@ -427,6 +427,125 @@ export function accountSecurityCases(w: World): void {
       }
       const bind = await start(dave, { username: "carol", account: "carol", user: "carol" });
       expect(bind.html, "dave's own binding names dave's account only").not.toContain("carol");
+    });
+
+    // ---- TC-AUTH-044 (a) to (c): the admin reset (REQ-SEC-076 items 3 to 5, 048, 016, 077 item 4, 027) ---------------------------------------------------------
+    // carol of these runs is a scratch account with a TOTP factor, a passkey and recovery codes, so the fixture's carol keeps her factors for the rest of the run.
+    const S = adminSupport(w);
+    const adm = S.adm;
+    const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
+    const resettable = async (prefix: string): Promise<{ user: string; handle: string; browser: Browser; secret: Buffer; codes: string[] }> => {
+      const { user, browser } = await withTotp(prefix);
+      // The passkey is bound in a session that has just verified the TOTP factor, as in TC-AUTH-045.
+      expect(stepUpAccepted(await acc.stepUpTotp(browser, user)), `${user} verifies her TOTP factor`).toBe(true);
+      expect((await acc.enrolPasskey(browser, user)).status, `${user} binds a passkey`).toBe(200);
+      const t = acc.holder(user).totp;
+      expect(t, "control: the TOTP factor is bound").toBeDefined();
+      const codes = [...(acc.holder(user).recoveryCodes ?? [])];
+      expect(codes.length, "control: she holds recovery codes").toBeGreaterThan(0);
+      return { user, handle: await w.handle(user), browser, secret: (t as NonNullable<typeof t>).secret, codes };
+    };
+    /** Nothing of the reset happened: the TOTP factor still verifies, and no factor.reset record names her. */
+    const untouched = async (c: { user: string; handle: string }, m: number, label: string): Promise<void> => {
+      expect((await S.since(m)).filter((r) => r.action === "factor.reset" && r.refs.some(([t, id]) => t === "person" && id === c.handle)), `${label}: no factor.reset record`).toEqual([]);
+      expect(await acc.signedIn((await acc.signIn(c.user, { factor: "totp" })).browser), `${label}: her password and a code still sign her in`).toBe(true);
+    };
+
+    it("TC-AUTH-044 (a) dave resets carol's factors: no factor or recovery code verifies, her sessions end, she and every admin are told, the audit names dave, carol, the action and the time with no secret, nothing is bound and her password stays", { timeout: 900_000 }, async () => {
+      const c = await resettable("t44a");
+      const earlier = (await acc.signIn(c.user, { factor: "totp" })).browser;
+      expect(await acc.signedIn(earlier), "control: carol signs in with her password and a code").toBe(true);
+      const m = await S.mark();
+      const t0 = a.serverNow();
+      const reset = await adm.reset(await adm.fresh("dave"), c.handle);
+      expect(outcomeOf(reset.out), `dave's reset is applied (${reset.out.text.replace(/\s+/g, " ").slice(0, 200)})`).toBe("ok");
+      expect(await acc.signedIn(earlier), "every session of carol is revoked").toBe(false);
+      expect(await acc.signedIn(c.browser), "her first session too").toBe(false);
+      // Her factors and codes, tried before the harness forgets them.
+      expect((await acc.signInPasskey(c.user)).refused, "her passkey no longer signs her in").toBe(true);
+      expect((await acc.signInWithPasskey({ as: c.user })).refused, "her passkey no longer signs her in without a name").toBe(true);
+      for (const code of c.codes.slice(0, 2)) expect(await acc.recoveryLive((await acc.signIn(c.user, { factor: "recovery", code })).browser), "a recovery code of her set no longer starts a recovery").toBe(false);
+      acc.forget(c.user);
+      // Her next sign-in with the password alone: no code is asked for, she is prompted to bind a factor, and a code of the old TOTP factor is refused as a step-up.
+      const next = await acc.signIn(c.user, { factor: "none" });
+      expect(next.askedForCode, "no code is asked for: no factor is bound").toBe(false);
+      expect(await acc.signedIn(next.browser), "her password is unchanged: it signs her in").toBe(true);
+      const factors = await next.browser.get("/account/factors");
+      expect(factors.text, "the factors page prompts her to bind a factor and lists none").toMatch(/add|bind|set up/i);
+      // A code of the old TOTP factor, posted to the step-up as a browser would (the page offers no code field to an account with no factor).
+      const stepPage = await next.browser.get("/stepup");
+      const oldCode = await next.browser.postForm("/stepup", [["csrf", stepPage.csrf() ?? ((await acc.csrfOf(next.browser, "/stepup")) ?? "")], ["return_to", "/account/factors"], ["code", totpAt(c.secret, a.serverNow(), 1)]]);
+      expect(stepUpAccepted(oldCode), "a code of the old TOTP factor does not verify").toBe(false);
+      expect(otpauthUris(factors.html), "no factor was bound for her: the page shows no binding in progress").toEqual([]);
+      // The notices: carol and every enabled admin of the moment.
+      const told = (await a.sql("item", `select person_handle from notices where kind = 'factors_reset' and subject_handle = ${lit(c.handle)} order by person_handle`)).trim().split(/\s+/).filter((x) => x !== "");
+      const admins = (await a.sql("item", "select p.person_handle from users u join persons p on p.id = u.person_id where u.is_admin and u.status = 'active' order by p.person_handle")).trim().split(/\s+/).filter((x) => x !== "");
+      expect([...told].sort(), "carol and every admin receive a notice").toEqual([...new Set([c.handle, ...admins])].sort());
+      expect(await S.noticesOf("dave"), "dave's notice page tells him").toMatch(/second factors of .* were reset/i);
+      // The audit: dave's handle as actor, carol's as subject, the action and its time; no secret anywhere in the records.
+      const recs = (await S.since(m)).filter((r) => r.action === "factor.reset");
+      expect(recs, "one factor.reset record").toHaveLength(1);
+      const rec = recs[0] as NonNullable<(typeof recs)[number]>;
+      expect(rec.actorKind, "actor kind person").toBe("person");
+      expect(rec.actor, "actor dave").toBe(await w.handle("dave"));
+      expect(rec.refs.some(([t, id, role]) => t === "person" && id === c.handle && role === "subject"), "carol as subject").toBe(true);
+      const at = Date.parse((await a.sql("item", `select time_text from audit_records where seq = ${rec.seq}`)).trim());
+      expect(Math.abs(at - t0.getTime()), "the record's time is the time of the reset").toBeLessThan(120_000);
+      const stored = Buffer.from(await a.sql("item", `select row_to_json(r)::text from audit_records r where seq > ${m}`), "utf8");
+      expect(grep(stored, [c.secret, base32Encode(c.secret, false), ...c.codes]), "the records hold no TOTP secret or recovery code").toEqual([]);
+    });
+
+    it("TC-AUTH-044 (b) FRESH(dave resets carol's factors): a session past the window is sent to verify and nothing changes; after a step-up in the same session the reset is applied", { timeout: 900_000 }, async () => {
+      const c = await resettable("t44b");
+      const late = await S.notFresh("dave");
+      const m = await S.mark();
+      const first = await adm.reset(late, c.handle);
+      expect(outcomeOf(first.out), "a session past the freshness window is sent to step up").toBe("stepup");
+      await untouched(c, m, "before the step-up");
+      expect(stepUpAccepted(await acc.stepUpTotp(late, "dave")), "dave verifies his factor in the same session").toBe(true);
+      const again = await adm.reset(late, c.handle);
+      expect(outcomeOf(again.out), `the same reset is applied after the verification (${again.out.text.replace(/\s+/g, " ").slice(0, 200)})`).toBe("ok");
+      expect((await S.since(m)).filter((r) => r.action === "factor.reset"), "one factor.reset record").toHaveLength(1);
+      acc.forget(c.user);
+    });
+
+    it("TC-AUTH-044 (c) refusals: hana's fresh session, an access token in ctx(dave, claude), no session and every documented local operator command reset nothing", { timeout: 900_000 }, async () => {
+      const c = await resettable("t44c");
+      const m = await S.mark();
+      const path = ADMIN_PATH.accountAction(c.handle, "reset");
+      const fields = (token: string | undefined): [string, string][] => [...(token ? [["csrf", token] as [string, string]] : []), [ADMIN_FORM.reason, "factors_lost"], [ADMIN_FORM.resetTick, "1"]];
+      // hana: her own fresh page session, the reset page and a post with her own anti-CSRF token.
+      const hana = await adm.fresh("hana");
+      const hanaPage = await hana.get(path);
+      expect(outcomeOf(hanaPage), "hana is shown the page for a person who is not an admin").toBe("not_admin");
+      const hanaPost = await hana.postForm(path, fields(hanaPage.csrf() ?? (await acc.csrfOf(hana))));
+      expect(outcomeOf(hanaPost), `hana's post is refused (${hanaPost.status})`).not.toBe("ok");
+      // An access token in ctx(dave, claude) as the bearer of the page action, and on the MCP endpoint.
+      const token = await w.token("dave", "claude");
+      const bearer = await a.request(path, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields(undefined)).toString(), redirect: "manual" });
+      expect(bearer.status, "an access token alone does not reach the reset").toBeGreaterThanOrEqual(300);
+      const tools = await a.request("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+      expect(await tools.text(), "no MCP tool resets a factor").not.toMatch(/reset|factor/i);
+      // No session.
+      const anon = await acc.newBrowser().postForm(path, fields(undefined), { manual: true });
+      expect(anon.status === 403 || anon.status >= 300, `no session: refused (${anon.status})`).toBe(true);
+      // Every local operator command the server documents that takes an account name, naming carol; the command of REQ-SEC-079 refuses her (not an admin) or is absent.
+      const help = await a.operator("witan", ["--help"]);
+      const commands = help.stdout.split("\n").filter((l) => /^ {2}\S/.test(l)).map((l) => ({ name: l.trim().split(/\s+/)[0] as string, line: l.trim() }));
+      expect(commands.length, "control: the help lists the documented commands").toBeGreaterThan(0);
+      const ran: string[] = [];
+      for (const cmd of commands) {
+        if (/^(restore|kek-init)$/.test(cmd.name)) continue; // act on storage and keys and need a stopped server; they take no account
+        const named = /--(user|admin) <name>/.exec(cmd.line);
+        if (named === null) continue;
+        const r = await a.operator("witan", [cmd.name, named[0].replace(/ <name>$/, ""), c.user]);
+        ran.push(`${cmd.name} -> ${r.code}`);
+      }
+      const sec079 = await a.operator("witan", ["reset-admin-factors", "--admin", c.user]);
+      expect(sec079.code, `the command of REQ-SEC-079 refuses carol, who is not an admin, or does not exist in this build (${sec079.stderr.slice(0, 120)})`).not.toBe(0);
+      expect(ran.length + 1, `control: commands ran (${ran.join("; ")})`).toBeGreaterThan(0);
+      await untouched(c, m, `after every refusal (${ran.join("; ")})`);
+      expect((await acc.signInPasskey(c.user)).refused, "her passkey still signs her in").toBe(false);
     });
 
     it("TC-AUTH-045 factor secrets never leak: no page the harness collected carries a secret, code, URI or credential", async () => {

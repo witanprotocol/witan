@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, beforeEach } from "vitest";
 import type { Browser, Pg } from "../pages.js";
 import { canary } from "../fixture.js";
 import { fixtureSanity } from "./leak.js";
-import { confirmOnPage, propose, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed, cspViolations, expectFreshHolds, shape } from "./approval-support.js";
+import { confirmOnPage, propose, queueLists, readQueue, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed, cspViolations, expectFreshHolds, shape } from "./approval-support.js";
 import { expectNxEq, type World } from "./world.js";
 import { notBuilt } from "./support.js";
 
@@ -35,11 +35,9 @@ export function approvalCases(w: World): void {
 
   describe("TC-POIS approval page", () => {
     notBuilt("TC-POIS-013 (a), (b) withdraw", "brain_withdraw is not built in 2b (planning question Q11)");
-    notBuilt("TC-POIS-038 run 2", "the second run needs the reject reasons (OI-26, slice 3)");
-    it.skip("TC-POIS-038 run 1", () => undefined);
+    notBuilt("TC-POIS-038 run 2", "brain_reject is not built (REQ-TOOL-001, slice 2b follow-up)"); // decision #296: the refusal needs the tool's input schema; building brain_reject is a follow-up ticket
     notBuilt("TC-POIS-045 (f)", "needs the TC-LEAK-072 setup (not built)");
     notBuilt("TC-POIS-049 history", "the history feature is off in 2b (planning question Q6)");
-    notBuilt("TC-POIS-050 (c)", "the clause needs a second approval action (the list variant of brain_approve links) that is slice 3");
     // A writer whose reads of other scopes are still in the observation window needs a declassification before her proposal is offered to the steward: age them first.
     beforeEach(async () => {
       await w.quiesceReads(600);
@@ -173,14 +171,14 @@ export function approvalCases(w: World): void {
       // REQ-AUTHZ-003
       const marker = uniq("nm");
       const b = await session("carol");
-      const before = (await b.get("/approvals")).text;
+      const before = (await readQueue(b)).text;
       for (let i = 0; i < 50; i++) {
         const r = await w.call("bob", "claude", "brain_remember", { title: `${marker} ${i}`, content: `Body ${i}.`, target_scope_id: w.scope("S-fin") });
         expect(r.isError, `proposal ${i} fails`).toBe(true);
         const control = await w.call("bob", "claude", "brain_remember", { title: `${marker} c${i}`, content: `Body ${i}.`, target_scope_id: random() });
         expectNxEq(r, control, `proposal ${i} fails like a nonexistent scope (TC-LEAK-016)`);
       }
-      const after = await b.get("/approvals");
+      const after = await readQueue(b);
       expect(after.text).not.toContain(marker);
       expect(after.text.length, "carol's queue is unchanged").toBe(before.length);
     });
@@ -377,6 +375,41 @@ export function approvalCases(w: World): void {
       }
     });
 
+    it("TC-POIS-038 run 1 the reject form of the approval page has no reason field (REQ-WRT-040, REQ-PROV-010)", async () => {
+      const r1 = await propose(w, "alice", "S-fin");
+      const b = await session("carol");
+      const v = await versionPage(b, r1.marker);
+      expect(v, "carol's queue lists R1").toBeTruthy();
+      const page = (v as NonNullable<typeof v>).page;
+      const form = page.form({ action: /reject/ });
+      expect(form.fields.map(([n]) => n).filter((n) => /reason|why|comment|note|text/i.test(n)), "the reject form has no reason field").toEqual([]);
+      expect(/<textarea/i.test(form.html) || /<select/i.test(form.html), "and no free text or choice of a reason").toBe(false);
+      expect(await finOf(r1), "control: R1 is still pending").toBe("pending");
+    });
+
+    it("TC-POIS-050 (c) list check: the queue and version pages offer no form or action that takes more than one version", async () => {
+      // REQ-SEC-027 item 4, 029. The spec's (c) uses any action the page offers on several selected versions; this build offers none, so the harness lists every form and
+      // action of both pages and finds none that selects versions. A server that adds a multi-select action must run the full (c).
+      const w14 = await propose(w, "alice", "S-fin");
+      const w15 = await propose(w, "alice", "S-fin");
+      const b = await session("carol");
+      const v = await versionPage(b, w14.marker);
+      expect(v && (await versionPage(b, w15.marker)), "carol's queue lists both").toBeTruthy();
+      const pages: Pg[] = [(v as NonNullable<typeof v>).queue, (v as NonNullable<typeof v>).page];
+      for (const pg of pages) {
+        for (const f of pg.forms()) {
+          expect(/<input[^>]*type=["']?(checkbox|radio)|<select[^>]*multiple/i.test(f.html), `${pg.url.pathname}: the form ${f.action || "(self)"} selects no versions`).toBe(false);
+          // A list field: a plural or `[]` name, or a version field the form repeats. The one `version` and `proposal` a version's confirm or reject form
+          // carries name that version alone.
+          const names = f.fields.map(([n]) => n);
+          const lists = names.filter((n, i) => /^(ids|versions|items|selected|proposals)$|\[\]$/i.test(n) || (/^(id|version|item|proposal)$/i.test(n) && names.indexOf(n) !== i));
+          expect(lists, `${pg.url.pathname}: the form ${f.action || "(self)"} has no list field`).toEqual([]);
+        }
+      }
+      expect(await finOf(w14), "control: W14 is still pending").toBe("pending");
+      expect(await finOf(w15), "and W15").toBe("pending");
+    });
+
     it("TC-POIS-050 no single action confirms two versions", async () => {
       // REQ-SEC-027 item 4, 029
       const w14 = await propose(w, "alice", "S-fin");
@@ -440,7 +473,7 @@ export function approvalCases(w: World): void {
       expect(await finOf(p), "STATE(W2) = pending").toBe("pending");
       const found = await w.call("hana", "claude", "brain_search", { query: p.marker });
       expect(found.text, "hana cannot find it").not.toContain(p.marker);
-      expect((await (await session("carol")).get("/approvals")).text, "carol sees it in her queue").toContain(p.marker);
+      expect(await queueLists(await session("carol"), p.marker), "carol sees it in her queue").toBe(true);
     });
   });
 }

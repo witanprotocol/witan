@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The audit log page (plan Task 20; REQ-AUD-051, REQ-ADM-060, 061; Uma wireframes 19 and 20). Entries are rows of one table (Time, Who, What), 50 to a page, with a sealed
+// cursor and no record numbers or totals. Names are opened by the service at render; an entry that involves anything the viewer cannot read says only
+// "versions or scopes you cannot see", with no counts, no status and never a title. The check form takes kept chain heads as text, with a picker that a script
+// adds only where it works (Uma's Q15 conditions).
+import type { FastifyInstance } from "fastify";
+import type { AccountRef, AuditActionGroup, AuditEntryView, AuditFilters, AuditRefView } from "../../admin/api.js";
+import { AUDIT_ACTION_GROUPS } from "../../admin/api.js";
+import type { VerifyResult } from "../../audit/schema-types.js";
+import { html, text, type Html } from "../html.js";
+import { notFoundPage } from "../layout.js";
+import { whenText } from "../time.js";
+import { actions, dataTable, errorSummary, field, pager, postForm, selectControl, time } from "./components.js";
+import { AUDIT, fieldError } from "./copy.js";
+import type { AdminDeps } from "./index.js";
+import { P } from "./paths.js";
+import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
+
+const SECTION = "audit" as const;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const grouped = (ref: string): string => (ref.replace(/\s+/g, "").match(/.{1,4}/g) ?? []).join(" ");
+
+// ---- Entries -------------------------------------------------------------------------------------------------------------------------------------
+
+const personName = (a: AccountRef): string => (a.unreadable ? `the account ${grouped(a.handle)}` : a.name);
+
+/** Who did it: a name, or an unreadable account's reference, or the kind of actor. */
+function whoOf(a: AuditEntryView["actions"][number]): string {
+  if (a.actor) return a.actor.unreadable ? AUDIT.unknownPerson(grouped(a.actor.handle)) : a.actor.name;
+  switch (a.actorKind) {
+    case "system":
+      return AUDIT.server;
+    case "local_operator":
+      return AUDIT.localOperator;
+    case "provider_staff":
+      return AUDIT.provider;
+    case "agent":
+      return AUDIT.anAgent;
+    default:
+      return AUDIT.somebody;
+  }
+}
+
+const refsOf = (e: AuditEntryView, type: AuditRefView["type"], role?: string): AuditRefView[] => e.refs.filter((r) => r.type === type && (role === undefined || r.role === role));
+const personOf = (e: AuditEntryView, role = "subject"): string => {
+  const r = refsOf(e, "person", role)[0];
+  return r && r.type === "person" ? personName(r.account) : "an account";
+};
+const groupOf = (e: AuditEntryView): string => {
+  const r = refsOf(e, "group")[0];
+  return r && r.type === "group" ? (r.group.name !== null ? `the group ${r.group.name}` : `a group whose name cannot be read (${r.group.shortRef})`) : "a group";
+};
+const scopeNameOf = (e: AuditEntryView): string | null => {
+  const r = (refsOf(e, "scope")[0] ?? refsOf(e, "version")[0]) as Extract<AuditRefView, { scope: unknown }> | undefined;
+  return r?.scope.name ? r.scope.name : null;
+};
+const scopeOf = (e: AuditEntryView): string => scopeNameOf(e) ?? "a scope";
+/** "the scope Sales", or "a scope" when the entry names none, never "the scope a scope" (Ivy). */
+const theScope = (e: AuditEntryView): string => {
+  const name = scopeNameOf(e);
+  return name === null ? "a scope" : `the scope ${name}`;
+};
+/** The agent an entry is about, as the agent pages name it: its client ID and its name, marked when the agent chose it (Uma M1, N1). */
+const agentOf = (e: AuditEntryView): string => {
+  const r = refsOf(e, "agent")[0];
+  return r && r.type === "agent" ? AUDIT.agentRef(r.name, r.address, r.given === true) : "an agent";
+};
+const attr = (a: AuditEntryView["actions"][number], k: string): string => a.attrs[k]?.[0] ?? "";
+const reasonOf = (a: AuditEntryView["actions"][number]): string => {
+  const r = attr(a, "reason");
+  return r in AUDIT.reasonWords ? ` (reason: ${AUDIT.reasonWords[r as keyof typeof AUDIT.reasonWords]})` : "";
+};
+const plainActions = (v: string): string => {
+  const names: Record<string, string> = { read: "read", write_private: "write personal notes", propose: "propose", supersede: "propose corrections", reject: "reject", delete: "delete" };
+  const list = v.split("+").map((x) => names[x] ?? x);
+  return list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : (list[0] ?? "");
+};
+
+/** The sentence of one action, without its actor. A note-level entry that hides anything names no scope, no count and no status (REQ-AUD-051 item 3). */
+export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]): string {
+  const objects = e.hasHidden ? AUDIT.hidden : `a version in ${scopeOf(e)}`;
+  switch (a.action) {
+    case "account.create":
+      return `created the account of ${personOf(e)}`;
+    case "account.setup_code": {
+      const c = attr(a, "change");
+      return c === "cancelled" ? `cancelled the setup code of ${personOf(e)}` : c === "replaced" ? `replaced the setup code of ${personOf(e)}` : c === "voided" ? `stopped the setup code of ${personOf(e)} after too many wrong tries` : `made a setup code for ${personOf(e)}`;
+    }
+    case "account.disable":
+      return `turned off the account of ${personOf(e)}`;
+    case "account.enable":
+      return `turned on the account of ${personOf(e)}`;
+    case "account.role":
+      return attr(a, "change") === "granted" ? `made ${personOf(e)} an administrator` : `removed ${personOf(e)} as an administrator`;
+    case "account.sessions_revoke":
+      return `signed ${personOf(e)} out everywhere`;
+    case "account.password_reenable":
+      return `turned password sign-in back on for ${personOf(e)}`;
+    case "account.password_disable":
+      return `turned off password sign-in for ${personOf(e)} after too many wrong passwords`;
+    case "account.password_change":
+      return `changed the password of ${personOf(e)}`;
+    case "account.recovery":
+      return "signed in with a recovery code";
+    case "factor.bind":
+      return `added a second factor to ${personOf(e)}`;
+    case "factor.remove":
+      return `removed a second factor of ${personOf(e)}`;
+    case "factor.disable":
+      return `turned off an authenticator app of ${personOf(e)} after too many wrong codes`;
+    case "factor.reset":
+      return `reset the second factors of ${personOf(e)}${reasonOf(a)}`;
+    case "recovery_codes.issue":
+      return `issued new recovery codes for ${personOf(e)}`;
+    case "steward.add":
+      return `made ${personOf(e)} a steward of ${scopeOf(e)}`;
+    case "steward.remove":
+      return `removed ${personOf(e)} as a steward of ${scopeOf(e)}`;
+    case "group.create":
+      return `created ${groupOf(e)}`;
+    case "group.change":
+      return `changed ${groupOf(e)}`;
+    case "group.delete":
+      return `deleted ${groupOf(e)}`;
+    case "group.member_add":
+      return `added ${refsOf(e, "person", "member").map((r) => (r.type === "person" ? personName(r.account) : "")).join(", ") || "people"} to ${groupOf(e)}`;
+    case "group.member_remove":
+      return `removed ${refsOf(e, "person", "member").map((r) => (r.type === "person" ? personName(r.account) : "")).join(", ") || "people"} from ${groupOf(e)}`;
+    case "scope.create":
+      return `created ${theScope(e)}`;
+    case "scope.change":
+      return `changed ${theScope(e)}`;
+    case "scope.map":
+      return `gave ${groupOf(e)} access to ${theScope(e)}`;
+    case "scope.unmap":
+      return `removed ${groupOf(e)} from ${theScope(e)}`;
+    case "agent.status": {
+      const c = attr(a, "change");
+      const ag = agentOf(e);
+      return c === "approve" ? `approved ${ag}` : c === "block" ? `blocked ${ag}` : c === "unblock" ? `unblocked ${ag}` : `set ${ag} back to New because of a change in how it signs in`;
+    }
+    case "agent.grant": {
+      const sel = attr(a, "selector");
+      const where = sel === "scope" ? (a.scope ? (a.scope.name ?? "a scope") : scopeOf(e)) : sel === "private" ? "each person's private notes" : sel === "groups" ? "every group scope" : "the organisation scope";
+      // Every action of the grant, however many records carried them (Quinn Q2).
+      const what = plainActions([...new Set((a.attrs["actions"] ?? []).flatMap((v) => v.split("+")))].sort().join("+"));
+      const removed = attr(a, "change") === "removed";
+      const ag = agentOf(e);
+      return attr(a, "effect") === "deny" ? `${removed ? "removed the ban on" : "banned"} ${ag} from being able to ${what} in ${where}` : `${removed ? "removed the permission of" : "allowed"} ${ag} to ${what} in ${where}`;
+    }
+    case "setting.org_name":
+      return "changed the organisation name";
+    case "setting.observation_window":
+      return `changed the observation window from ${attr(a, "old")} to ${attr(a, "new")} hours`;
+    case "signing_key.rotate":
+      return `replaced the signing key${reasonOf(a)}`;
+    case "signing_key.revoke":
+      return `revoked a signing key${reasonOf(a)}`;
+    case "version.approve":
+      return `published ${objects}`;
+    case "version.reject":
+    case "version.declassify_reject":
+      return `rejected ${objects}`;
+    case "version.declassify":
+      return `declassified ${objects}`;
+    case "version.delete":
+      return `deleted ${objects}`;
+    case "version.restore":
+      return `restored ${objects}`;
+    case "version.rollback":
+      return `rolled back ${objects}`;
+    case "version.withhold":
+      return `withheld ${objects}`;
+    default:
+      return `did: ${a.action.replace(/[._]/g, " ")}`;
+  }
+}
+
+function entryRows(e: AuditEntryView): { time: string; who: string; what: Html }[] {
+  const first = e.actions[0];
+  if (!first) return [];
+  const lines = e.actions.map((a) => html`<li>${whatOf(e, a)}.</li>`);
+  return [{ time: e.time, who: whoOf(first), what: e.actions.length === 1 ? html`${whatOf(e, first)}.` : html`<ul class="stack">${lines}</ul>` }];
+}
+
+// ---- Filters -------------------------------------------------------------------------------------------------------------------------------------
+
+interface Parsed {
+  filters: AuditFilters;
+  personText: string;
+  personUnknown: boolean;
+  badDate: boolean;
+  cursor?: string;
+}
+
+async function parseQuery(ctx: AdminCtx): Promise<Parsed> {
+  const q = ctx.query;
+  const one = (k: string): string => (typeof q[k] === "string" ? (q[k] as string) : "");
+  const filters: AuditFilters = {};
+  const what = one("what");
+  if ((AUDIT_ACTION_GROUPS as readonly string[]).includes(what)) filters.group = what as AuditActionGroup;
+  let badDate = false;
+  for (const k of ["from", "to"] as const) {
+    const v = one(k);
+    if (v === "") continue;
+    if (DATE.test(v) && !Number.isNaN(Date.parse(v))) filters[k] = v;
+    else badDate = true;
+  }
+  const personText = (one("person") || one("handle")).trim();
+  let personUnknown = false;
+  if (personText !== "") {
+    const h = await ctx.services.accounts.byHandle(ctx.actor, personText);
+    if (h === null) personUnknown = true;
+    else filters.handle = h;
+  }
+  const cursor = one("cursor");
+  return { filters, personText, personUnknown, badDate, ...(cursor ? { cursor } : {}) };
+}
+
+const queryOf = (f: AuditFilters, cursor?: string): string => {
+  const p = new URLSearchParams();
+  if (f.group) p.set("what", f.group);
+  if (f.handle) p.set("person", f.handle);
+  if (f.from) p.set("from", f.from);
+  if (f.to) p.set("to", f.to);
+  if (cursor) p.set("cursor", cursor);
+  const s = p.toString();
+  return s ? `?${s}` : "";
+};
+
+function filterForm(p: Parsed): Html {
+  const f = p.filters;
+  return html`<form method="get" action="${P.audit}" class="filters" autocomplete="off">${field({
+    id: "what",
+    label: AUDIT.what,
+    control: () => selectControl({ id: "what", name: "what", label: AUDIT.what, options: [["", AUDIT.everything], ...AUDIT_ACTION_GROUPS.map((g): [string, string] => [g, AUDIT.groups[g]])], selected: f.group ?? "" }),
+  })}${field({
+    id: "person",
+    label: AUDIT.person,
+    help: AUDIT.personHelp,
+    control: (attrs) => html`<input type="text" name="person" value="${p.personText}" ${attrs}>`,
+  })}${field({ id: "from", label: AUDIT.from, control: (attrs) => html`<input type="date" name="from" value="${f.from ?? ""}" ${attrs}>` })}${field({
+    id: "to",
+    label: AUDIT.to,
+    help: AUDIT.datesUtc,
+    control: (attrs) => html`<input type="date" name="to" value="${f.to ?? ""}" ${attrs}>`,
+  })}<button type="submit" class="secondary">${AUDIT.show}</button></form>`;
+}
+
+// ---- The check -----------------------------------------------------------------------------------------------------------------------------------
+
+/** Each kept head's result (REQ-AUD-041 item 2: the page gives the command line's VerifyResult, so every head it was given is answered, found or not). */
+function keptList(r: VerifyResult): Html {
+  const heads = r.result === "error" ? [] : (r.expected_heads ?? []);
+  return heads.length === 0 ? html`` : html`<ul>${heads.map((h) => html`<li>${AUDIT.keptHead(h.seq, h.found)}</li>`)}</ul>`;
+}
+
+function resultBox(r: VerifyResult): Html {
+  if (r.result === "error") return html`<div class="warning focus-target" id="check-result" role="status" tabindex="-1" autofocus>${AUDIT.keyDown}</div>`;
+  if (r.result === "broken") return html`<div class="warning focus-target" id="check-result" role="alert" tabindex="-1" autofocus><p><strong>${AUDIT.warningLead}</strong> ${AUDIT.broken(r.first_failure.seq, AUDIT.reasons[r.first_failure.reason])}</p><p>${AUDIT.checked(r.records_checked)}</p>${keptList(r)}</div>`;
+  const kept = r.expected_heads?.length ?? 0;
+  const line = kept > 0 ? AUDIT.intactKept(r.records_checked, kept) : AUDIT.intact(r.records_checked, r.head.seq, whenText(new Date(r.head.time)));
+  return html`<div class="notice focus-target" id="check-result" role="status" tabindex="-1" autofocus><p>${line}</p>${keptList(r)}<p><a class="button secondary" href="${P.audit}/head">${AUDIT.downloadHead}</a></p><p class="muted">${AUDIT.keepFile}</p></div>`;
+}
+
+function checkForm(ctx: AdminCtx, extra: PageExtra, posted: string): Html {
+  const err = extra.errors?.heads ? fieldError(extra.errors.heads) : undefined;
+  return html`<section class="block"><h2>${AUDIT.checkH}</h2><p class="muted">${AUDIT.checkHelp}</p>${postForm({
+    action: `${P.audit}/check`,
+    csrf: ctx.csrf,
+    children: html`<div class="field" id="heads-pick" hidden><label for="heads-file">${AUDIT.headsLabel}</label><p class="help" id="heads-file-help">${AUDIT.headsPickHelp}</p><input type="file" id="heads-file" multiple accept=".json,application/json" aria-describedby="heads-file-help"></div><p id="heads-status" role="status" class="muted"></p>${field({
+      id: "heads",
+      label: AUDIT.headsLabel,
+      help: AUDIT.headsHelp,
+      ...(err ? { error: err } : {}),
+      control: (attrs) => html`<textarea name="heads" rows="6" spellcheck="false" ${attrs}>${posted}</textarea>`,
+    })}${actions(html`<button type="submit">${AUDIT.checkButton}</button>`)}`,
+  })}</section>`;
+}
+
+// ---- Registration --------------------------------------------------------------------------------------------------------------------------------
+
+export function registerAudit(app: FastifyInstance, deps: AdminDeps): void {
+  const show = async (ctx: AdminCtx, o: { result?: VerifyResult; extra?: PageExtra; posted?: string; status?: number } = {}) => {
+    const extra = o.extra ?? {};
+    const p = await parseQuery(ctx);
+    const res = p.personUnknown ? { kind: "page" as const, entries: [] } : await ctx.services.audit.page(ctx.actor, { ...(p.cursor ? { cursor: p.cursor } : {}), filters: p.filters });
+    const heads = o.posted ?? extra.kept?.heads ?? "";
+    const err = extra.errors?.heads ? fieldError(extra.errors.heads) : undefined;
+    let entries: Html;
+    if (res.kind === "invalid_cursor") {
+      entries = html`<p class="notice">${AUDIT.outOfDate} <a href="${P.audit}${queryOf(p.filters)}">${AUDIT.firstPage}</a></p>`;
+    } else if (res.entries.length === 0) {
+      entries = html`<p class="notice">${p.personUnknown ? AUDIT.noPerson : AUDIT.none} <a href="${P.audit}">${AUDIT.clear}</a></p>`;
+    } else {
+      const rows = res.entries.flatMap(entryRows);
+      entries = html`${dataTable({
+        caption: AUDIT.tableCaption,
+        columns: [
+          { header: AUDIT.colTime, cell: (r) => time(r.time) },
+          { header: AUDIT.colWho, cell: (r) => text(r.who) },
+          { header: AUDIT.colWhat, cell: (r) => r.what },
+        ],
+        rows,
+      })}${pager({
+        ...(res.newer ? { prev: `${P.audit}${queryOf(p.filters, res.newer)}` } : {}),
+        ...(res.older ? { next: `${P.audit}${queryOf(p.filters, res.older)}`, nextLabel: AUDIT.older } : {}),
+        prevLabel: AUDIT.newer,
+        end: AUDIT.oldest,
+      })}`;
+    }
+    const body = html`${err ? errorSummary([{ id: "heads", text: err }]) : ""}${o.result ? resultBox(o.result) : ""}<p class="muted">${AUDIT.intro}</p>${checkForm(ctx, extra, heads)}<section class="block"><h2>${AUDIT.entriesH}</h2>${filterForm(p)}${p.badDate ? html`<p class="notice">${AUDIT.badDate}</p>` : ""}${entries}</section>`;
+    return ctx.page({ h1: AUDIT.h1, section: SECTION, body, script: "admin-heads.js", ...(o.status ? { status: o.status } : {}) });
+  };
+
+  adminRoute(app, deps, { method: "GET", path: "/admin/audit" }, (ctx) => show(ctx));
+
+  adminRoute(app, deps, { method: "POST", path: "/admin/audit/check", form: { fields: ["heads"] } }, async (ctx) => {
+    const heads = ctx.form?.get("heads") ?? "";
+    const r = await ctx.services.audit.check(ctx.actor, { heads });
+    return ctx.result(r, {
+      done: async (_line, value) => show(ctx, { ...(value ? { result: value } : {}), posted: "" }),
+      formPath: P.audit,
+      rerender: (extra) => show(ctx, { extra: { ...extra, kept: { ...(extra.kept ?? {}), heads: extra.kept?.heads ?? heads } }, ...(extra.status ? { status: extra.status } : {}) }),
+      subject: AUDIT.h1,
+      back: { href: P.audit, label: AUDIT.h1 },
+    });
+  });
+
+  adminRoute(app, deps, { method: "GET", path: "/admin/audit/head" }, async (ctx) => {
+    const head = await ctx.services.audit.head(ctx.actor);
+    if (head === null) return notFoundPage(ctx.reply);
+    return ctx.reply
+      .code(200)
+      .header("content-type", "application/json; charset=utf-8")
+      .header("content-disposition", `attachment; filename="witan-chain-head-${head.seq}.json"`)
+      .send(`${JSON.stringify(head, null, 2)}\n`);
+  });
+}

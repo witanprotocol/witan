@@ -33,7 +33,7 @@ import { unwrapPersonKey } from "../items/sealing.js";
 import type { KeyringStore, PersonKeyRecord } from "../keyring/store.js";
 import { withAuditRetries, type AuditEntry } from "../audit/index.js";
 import type { Audit, AppendedHead } from "../audit/index.js";
-import { encodeRecord, newRecord, parseRecord, parseRecordV1, type PersonRecord, type PersonRecordV1 } from "./record.js";
+import { encodeRecord, newRecord, parseRecord, parseRecordV1, type NewRecordInit, type PersonRecord, type PersonRecordV1 } from "./record.js";
 import { credentialMac, CredentialIdInvalid } from "./credential-mac.js";
 
 export type OpenOutcome = { kind: "ok"; record: PersonRecord } | { kind: "unavailable" } | { kind: "unreadable" };
@@ -79,7 +79,7 @@ export interface AccountRecordDeps {
   ring: KeyringStore;
   clock: Clock;
   /** Records an integrity failure content-free (`makeIntegrityReporter`). Never throws. */
-  report: (reason: IntegrityReason, keyId: string) => Promise<void>;
+  report: (reason: IntegrityReason, keyId: string, about?: { person: PersonHandle }) => Promise<void>;
   /** The operator log: one content-free line (a fixed phrase and a failure class) when an open fails for a reason that is not the record. */
   log?: (message: string) => void;
   /** Test hook, called at named points. Absent in the release entry point. */
@@ -151,8 +151,9 @@ export class AccountRecordStore {
     for (const [h, at] of this.reported) if (at < hour) this.reported.delete(h);
     if (this.reported.get(handle) === hour) return;
     this.reported.set(handle, hour);
-    // The key ID is constant: neither the alert row nor the key log may carry the person handle (they are not purged at erasure).
-    await this.d.report(reason, "person-record");
+    // The alert names the account as its subject (REQ-CRYPT-130 items 1 and 2: the account whose record failed, never a reader); the key log keeps the
+    // constant key ID and never the handle (it is not purged at erasure).
+    await this.d.report(reason, "person-record", { person: handle });
   }
 
   /** The key of the row's version and the floor, in one keyring statement (F3). Throws `Away` for an outage. */
@@ -482,7 +483,7 @@ export class AccountRecordStore {
    * it first, keyring before item store, so this issues no keyring write under a lock). The caller raises the floor to 1 after it commits, with
    * `raiseFloorAfterCommit`. A second record for one person is a primary key violation.
    */
-  async createRecord(handle: PersonHandle, init: { name: string; passwordHash: string; passwordLong: boolean }, tx: PoolClient): Promise<void> {
+  async createRecord(handle: PersonHandle, init: NewRecordInit, tx: PoolClient): Promise<void> {
     const pk = await this.d.ring.getPersonKey(handle);
     if (!pk) throw new Error("no person key for a new record");
     const key = personRecordKey(unwrapPersonKey(this.d.keys, pk));
@@ -617,43 +618,29 @@ export class AccountRecordStore {
     return withAuditRetries(() => this.changeOnce(handle, mutate, audited, opts));
   }
 
-  private async changeOnce<T>(
+  /**
+   * The locked read, change and seal of one person record on the caller's transaction (REQ-CRYPT-111 item 1, REQ-CRYPT-128 item 1): the `persons` row and
+   * the record row `for update`, open, `mutate`, seal at generation n + 1. The caller commits or rolls back. Floors go to `collector`, never to the
+   * keyring under the row locks: the opened generation n, when above its floor, to `catchUps` (raised on every exit, REQ-CRYPT-128 item 6); the sealed
+   * n + 1 to `sealed` (raised only after a commit, item 5). A record that fails to open is alerted and answered `unreadable`; an outage `unavailable`;
+   * in both cases nothing was written, and the caller ends its transaction. A throw of `mutate` passes through. Slice 2d: a credential the change adds
+   * must already have its entry for this handle (`CredentialEntryMissing` otherwise, thrown); the entries of credentials it removes go after the commit,
+   * through `collector.afterCommit` (REQ-CRYPT-111 item 2). A change that binds a credential takes its credential lock before this, through `changeRecord`.
+   */
+  async changeWithin<T>(
+    tx: PoolClient,
     handle: PersonHandle,
     mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T,
-    audited: ChangeAudit<T> | undefined,
-    opts: ChangeOptions,
-  ): Promise<ChangeOutcome<T>> {
-    if (!this.d.keys.serving()) return { kind: "unavailable" };
-    // Read before the transaction takes any snapshot of its own; `AuditUnavailable` here means the change failed with no effect.
-    const floorRead = audited ? await audited.audit.beginFloor() : undefined;
-    const tx = await this.d.pool.connect();
-    let done = false;
-    let head: AppendedHead | undefined;
-    // The generation the locked open authenticated above its floor, until a commit raises the floor past it. Whatever the exit (a commit that writes no new
-    // generation, a rollback by `mutate`, a throw), the floor catches up to it after the transaction ends and before the caller answers (REQ-CRYPT-128
-    // item 6; BP-43).
-    let catchUp: number | undefined;
-    // The credentials whose entries go once the connection is back in the pool: set only after a commit known to have succeeded with the `ok` outcome
-    // (Cass N1, N2). A `deferred` exit committed something else, and a commit that threw may not have happened.
-    let removeAfter: string[] = [];
+    collector: FloorCollector,
+    opts: { savepoint?: string } = {},
+  ): Promise<{ kind: "ok"; record: PersonRecord; value: T } | { kind: "unavailable" } | { kind: "unreadable" }> {
     try {
-      await tx.query("begin");
-      // Lock order: the credential locks of the IDs this change binds (Rex 2), then persons, then account_records. Under the locks and before any row
-      // lock (rule 7), each bound entry gets a new revision, so a cleanup's delete in flight from before the lock was ours removes nothing (Rex 2, round 3).
-      if (opts.binds && opts.binds.length > 0) {
-        try {
-          await this.lockCredentials(tx, opts.binds);
-          for (const id of opts.binds) await this.d.ring.renewLookupEntry(credentialMac(this.d.keys, id), handle);
-        } catch (e) {
-          throw this.outage(e);
-        }
-      }
+      if (!this.d.keys.serving()) return { kind: "unavailable" };
+      // Lock order: persons, then account_records.
       const person = await tx.query("select 1 from persons where person_handle = $1 for update", [handle]);
       if (person.rows.length === 0) throw new Error("no such person");
       const row = await this.lockedRow(tx, handle, "update");
       if (!row) {
-        await tx.query("rollback");
-        done = true;
         await this.alert(handle, "missing_record");
         return { kind: "unreadable" };
       }
@@ -662,13 +649,11 @@ export class AccountRecordStore {
       const kf = current && current.key.version === row.person_key_version ? current : await this.keyAndFloor(handle, row.person_key_version);
       const res = this.openRow(handle, row, kf, parseRecord);
       if (!("record" in res)) {
-        await tx.query("rollback");
-        done = true;
         await this.alert(handle, res.reason);
         return { kind: "unreadable" };
       }
       const record = res.record;
-      if (kf && record.generation > kf.floor) catchUp = record.generation;
+      if (kf && record.generation > kf.floor) collector.catchUp(handle, record.generation);
       let sealKey;
       try {
         // `current` is non-null: `kf` was read for the same person and found a key.
@@ -676,8 +661,6 @@ export class AccountRecordStore {
       } catch (e) {
         // A person key wrap that does not open is tampering in the keyring: the same alert and answer as the read path, not a server error.
         if (e instanceof CryptoError) {
-          await tx.query("rollback");
-          done = true;
           await this.alert(handle, e.reason);
           return { kind: "unreadable" };
         }
@@ -686,7 +669,7 @@ export class AccountRecordStore {
       const sealVersion = (current as NonNullable<KeyAndFloor>).key.version;
       // A pending secret that has expired is dropped by the next change (Cass PN4).
       if (record.pendingTotp && Date.parse(record.pendingTotp.expiresAt) <= this.d.clock.now().getTime()) record.pendingTotp = null;
-      if (audited?.deferOnRefusal) await tx.query("savepoint change_record");
+      if (opts.savepoint) await tx.query(`savepoint ${opts.savepoint}`);
       // Snapshot before `mutate`, which changes the record in place (Cass N1): entries follow the credentials by ID, not by reference.
       const idsBefore = new Set(credentialIds(record));
       const value = await mutate(record, tx);
@@ -706,6 +689,64 @@ export class AccountRecordStore {
         plain.fill(0);
       }
       await tx.query("update account_records set person_key_version = $2, generation = $3, sealed = $4, updated_at = now() where person_handle = $1", [handle, sealVersion, next, sealed]);
+      collector.sealed.set(handle, next);
+      // The entries of removed credentials go once the commit is known to have succeeded and the row locks are released (Cass N1, N2; rule 7).
+      if (removedIds.length > 0) collector.afterCommit.push(() => this.removeCredentialEntries(handle, removedIds));
+      return { kind: "ok", record, value };
+    } catch (e) {
+      if (e instanceof Away) return { kind: "unavailable" };
+      throw e;
+    }
+  }
+
+  /** Raises every catch-up floor of a collector (REQ-CRYPT-128 item 6), on any exit, after the transaction ended. Never throws. */
+  async raiseCatchUps(collector: FloorCollector): Promise<void> {
+    for (const [handle, generation] of collector.catchUps) await this.raiseFloorAfterCommit(handle, generation);
+    collector.catchUps.clear();
+  }
+
+  /** Raises the floor of every newly sealed generation (REQ-CRYPT-128 item 5). Only after a commit; never on a rollback or an unknown outcome. */
+  async raiseSealed(collector: FloorCollector): Promise<void> {
+    for (const [handle, generation] of collector.sealed) {
+      await this.raiseFloorAfterCommit(handle, generation, "after_commit_before_floor");
+      // The committed n + 1 is above the opened n: no catch-up is left to do for this record.
+      collector.catchUps.delete(handle);
+    }
+  }
+
+  private async changeOnce<T>(
+    handle: PersonHandle,
+    mutate: (record: PersonRecord, tx: PoolClient) => Promise<T> | T,
+    audited: ChangeAudit<T> | undefined,
+    opts: ChangeOptions,
+  ): Promise<ChangeOutcome<T>> {
+    if (!this.d.keys.serving()) return { kind: "unavailable" };
+    // Read before the transaction takes any snapshot of its own; `AuditUnavailable` here means the change failed with no effect.
+    const floorRead = audited ? await audited.audit.beginFloor() : undefined;
+    const tx = await this.d.pool.connect();
+    let done = false;
+    let head: AppendedHead | undefined;
+    // Whatever the exit (a commit, a rollback by `mutate`, a throw), the opened generation's floor catches up after the transaction ends and before the
+    // caller answers (REQ-CRYPT-128 item 6; BP-43); the sealed generation is raised only after the commit.
+    const collector = new FloorCollector();
+    // The steps only a commit known to have succeeded with the `ok` outcome may run (the entries of removed credentials): run once the connection is
+    // back in the pool (Cass N1, N2). A `deferred` exit committed something else, and a commit that threw may not have happened.
+    let afterRelease: Array<() => Promise<void>> = [];
+    try {
+      await tx.query("begin");
+      // Lock order: the credential locks of the IDs this change binds (Rex 2), then persons, then account_records. Under the locks and before any row
+      // lock (rule 7), each bound entry gets a new revision, so a cleanup's delete in flight from before the lock was ours removes nothing (Rex 2, round 3).
+      if (opts.binds && opts.binds.length > 0) {
+        try {
+          await this.lockCredentials(tx, opts.binds);
+          for (const id of opts.binds) await this.d.ring.renewLookupEntry(credentialMac(this.d.keys, id), handle);
+        } catch (e) {
+          throw this.outage(e);
+        }
+      }
+      const changed = await this.changeWithin(tx, handle, mutate, collector, audited?.deferOnRefusal ? { savepoint: "change_record" } : {});
+      if (changed.kind !== "ok") return changed;
+      const { record, value } = changed;
       // The last statement of the change on the client: nothing but the commit may follow (the interface refuses it).
       // An action that has nothing to record (a pending secret is not a binding) commits without an audit record.
       const entries = audited && floorRead ? ([] as AuditEntry[]).concat(audited.entries(value, record)) : [];
@@ -716,6 +757,7 @@ export class AccountRecordStore {
           const instead = audited.deferOnRefusal?.(value);
           if (!instead) throw e;
           await tx.query("rollback to savepoint change_record");
+          collector.sealed.clear();
           await instead(tx);
           await tx.query("commit");
           done = true;
@@ -725,9 +767,8 @@ export class AccountRecordStore {
       await tx.query("commit");
       done = true;
       // The locks are released by the commit; the floor raise is its own short keyring statement after it, never inside the transaction.
-      catchUp = undefined;
-      await this.raiseFloorAfterCommit(handle, next, "after_commit_before_floor");
-      removeAfter = removedIds;
+      await this.raiseSealed(collector);
+      afterRelease = collector.afterCommit.splice(0);
       if (head && audited) await audited.audit.afterCommit(head);
       return { kind: "ok", record, value };
     } catch (e) {
@@ -735,8 +776,23 @@ export class AccountRecordStore {
       throw e;
     } finally {
       await rollbackAndRelease(tx, done);
-      if (catchUp !== undefined) await this.raiseFloorAfterCommit(handle, catchUp);
-      await this.removeCredentialEntries(handle, removeAfter);
+      await this.raiseCatchUps(collector);
+      for (const step of afterRelease) await step();
     }
+  }
+}
+
+/**
+ * The floors of the records one transaction opened or sealed, and the steps only its commit may run (Cass R2-I1). `catchUps`: generations opened and
+ * authenticated above their floor, raised on every exit. `sealed`: the new generations n + 1, raised only after a successful commit. `afterCommit`: steps
+ * that must not run under the transaction's row locks or on a rollback (a keyring statement, a lookup entry removal); they run after the sealed raises.
+ */
+export class FloorCollector {
+  readonly catchUps = new Map<PersonHandle, number>();
+  readonly sealed = new Map<PersonHandle, number>();
+  readonly afterCommit: Array<() => Promise<void>> = [];
+
+  catchUp(handle: PersonHandle, generation: number): void {
+    this.catchUps.set(handle, Math.max(this.catchUps.get(handle) ?? 0, generation));
   }
 }

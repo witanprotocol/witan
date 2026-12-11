@@ -7,6 +7,11 @@
 // The item-store update models CA4, a database writer who is not bound by the schema (a compromised migration or an owner console can replace a
 // CHECK): it lifts the table's cross-column CHECK constraints for that one update and puts them back `NOT VALID`, in the same transaction. Single-column
 // domains (the status values and the like) stay, so a typo is still refused. The cases test the server's read path (REQ-CRYPT-122), not the schema.
+//
+// Slice 3 (plan Task 23) adds three stores: `group` flips one byte of a group's sealed name (the open fails and raises `group_name`); `lookup` points the
+// keyring's built-in lookup entry of one person handle at another handle; `alert` tries an update or a delete of an integrity alert row as the serving
+// role, and answers 400 `refused_by_database` when the database refuses it, which is what the cases expect (REQ-CRYPT-130 item 3). None of them reaches a
+// role, a grant, a steward, a setup code or a form token.
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Pool, PoolClient } from "pg";
 
@@ -162,6 +167,49 @@ async function swap(pool: Pool, part: "body" | "dek", a: string, b: string): Pro
   }
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** One byte of the group's sealed name flipped, past the sealed header, so the AEAD open fails. */
+async function tamperGroupName(pool: Pool, groupId: unknown): Promise<void> {
+  if (typeof groupId !== "string" || !UUID.test(groupId)) throw new Bad("groupId");
+  const r = await pool.query("update groups set sealed_name = set_byte(sealed_name, octet_length(sealed_name) - 1, get_byte(sealed_name, octet_length(sealed_name) - 1) # 1) where id = $1", [groupId]);
+  if (r.rowCount !== 1) throw new Bad("groupId");
+}
+
+/** The lookup entry that leads to `handle` now leads to `toHandle` (exactly one entry), on the keyring's owner connection. */
+async function tamperLookup(keyring: Pool | undefined, handle: unknown, toHandle: unknown): Promise<void> {
+  if (typeof handle !== "string" || handle === "") throw new Bad("handle");
+  if (typeof toHandle !== "string" || toHandle === "" || toHandle === handle) throw new Bad("toHandle");
+  if (!keyring) throw new Bad("store", "keyring_unavailable");
+  const c = await keyring.connect();
+  try {
+    await c.query("begin");
+    const r = await c.query("update builtin_lookup set person_handle = $2 where person_handle = $1", [handle, toHandle]);
+    if (r.rowCount !== 1) throw new Bad("handle", r.rowCount === 0 ? "no_entry" : "more_than_one_entry");
+    await c.query("commit");
+  } catch (e) {
+    await c.query("rollback").catch(() => undefined);
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+/** An update or a delete of one alert row, tried as the serving role. The database's refusal (no privilege, or a constraint) is the expected answer. */
+async function tamperAlert(serving: Pool | undefined, alertId: unknown, op: unknown): Promise<void> {
+  if (typeof alertId !== "number" || !Number.isSafeInteger(alertId) || alertId < 1) throw new Bad("alertId");
+  if (op !== "update" && op !== "delete") throw new Bad("op");
+  if (!serving) throw new Bad("store", "serving_unavailable");
+  try {
+    const r = await serving.query(op === "update" ? "update integrity_alerts set occurrences = occurrences + 1 where id = $1" : "delete from integrity_alerts where id = $1", [alertId]);
+    if (r.rowCount !== 1) throw new Bad("alertId");
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (code === "42501" || (typeof code === "string" && code.startsWith("23"))) throw new Bad("op", "refused_by_database");
+    throw e;
+  }
+}
+
 /**
  * Slice 2d (Cass I8): a credential's `builtin-cred` lookup entry, as a keyring writer could change it. `point` moves the entry to another handle, `delete`
  * removes it, `add` creates one for a credential ID the harness sends (one no record need hold) pointing at the handle it names. It works on the MAC, which
@@ -203,7 +251,10 @@ async function tamperCredentialEntry(pool: Pool, keyring: Pool | undefined, macO
 
 const only = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
 
-export function registerTamper(app: FastifyInstance, deps: { pool: Pool; keyring: Pool | undefined; credentialMac?: (credentialId: string) => Buffer }): void {
+export function registerTamper(
+  app: FastifyInstance,
+  deps: { pool: Pool; keyring: Pool | undefined; serving?: Pool; credentialMac?: (credentialId: string) => Buffer },
+): void {
   app.post("/__test/tamper", async (req, reply) => {
     const b = req.body;
     if (!isRecord(b)) return reject(reply, "body");
@@ -217,6 +268,23 @@ export function registerTamper(app: FastifyInstance, deps: { pool: Pool; keyring
       return reply.code(204).send();
     }
     const { store, versionId } = b;
+    try {
+      if (store === "group") {
+        await tamperGroupName(deps.pool, b["groupId"]);
+        return reply.code(204).send();
+      }
+      if (store === "lookup") {
+        await tamperLookup(deps.keyring, b["handle"], b["toHandle"]);
+        return reply.code(204).send();
+      }
+      if (store === "alert") {
+        await tamperAlert(deps.serving, b["alertId"], b["op"]);
+        return reply.code(204).send();
+      }
+    } catch (e) {
+      if (e instanceof Bad) return reject(reply, e.field, e.why);
+      throw e;
+    }
     if (typeof versionId !== "string" || versionId === "") return reject(reply, "versionId");
     try {
       if (store === "item" && b["swap"] !== undefined) {

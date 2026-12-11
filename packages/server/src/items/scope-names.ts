@@ -7,7 +7,8 @@ export class ReservedScopeName extends Error {
   }
 }
 
-const MAX_NAME_CHARS = 200;
+/** The longest group, scope or org name in code points (REQ-PRIN-033 item 2, REQ-ITEM-015): `ScopeRef.name` `maxLength` in schemas/common.schema.json. */
+export const MAX_NAME_CHARS = 200;
 
 /**
  * NFKC, then a full case folding. Upper-casing first and lower-casing after applies the full mappings (`ß` to `ss`, final sigma to sigma)

@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The access matrix of an agent (plan Task 18; REQ-ADM-042, REQ-AUTHZ-044; Uma 14.1): one table, a row for each place an agent can be given access and a column for each
+// action. Each cell is a select named by its visible word and its row ("Read in Sales"); a cell that cannot apply says "Does not apply" in words. The rows are not
+// wrapped in a group role. The cell names are `c__<row>.<action>`, one value each, so the form never repeats a field (Kai I6).
+import { GRANT_ACTIONS, type AgentDetail, type GrantAction, type GrantCell, type GrantSelector, type GrantSetting } from "../../admin/api.js";
+import { html, type Html } from "../html.js";
+import { dataTable, selectControl, type Column } from "./components.js";
+import { AGENTS, COMMON } from "./copy.js";
+
+export interface MatrixRow {
+  key: string;
+  label: string;
+  selector: GrantSelector;
+}
+
+const same = (a: GrantSelector, b: GrantSelector): boolean => a.kind === b.kind && (a.kind !== "scope" || (b.kind === "scope" && a.scopeId === b.scopeId));
+
+export function rowKey(s: GrantSelector): string {
+  return s.kind === "scope" ? `s-${s.scopeId}` : s.kind;
+}
+
+export function rowsOf(d: AgentDetail): MatrixRow[] {
+  return d.selectors.map(({ selector, scope }) => ({
+    key: rowKey(selector),
+    selector,
+    // The organisation row is "Organisation" as on Settings and Scopes (Uma S3); "Unknown" is only a group scope whose name fails to open.
+    label: selector.kind === "private" ? AGENTS.rowPrivate : selector.kind === "groups" ? AGENTS.rowGroups : selector.kind === "org" ? (scope?.name ?? AGENTS.rowOrg) : (scope?.name ?? COMMON.unknown),
+  }));
+}
+
+/** Private notes take read, write and delete; a shared place takes read, propose, propose corrections, reject and delete. */
+export function applies(selector: GrantSelector, action: GrantAction): boolean {
+  return selector.kind === "private" ? action === "read" || action === "write_private" || action === "delete" : action !== "write_private";
+}
+
+export const cellName = (row: string, action: GrantAction): string => `c__${row}.${action}`;
+
+export function effectOf(grants: readonly GrantCell[], selector: GrantSelector, action: GrantAction): "allow" | "deny" | "unset" {
+  return grants.find((g) => g.action === action && same(g.selector, selector))?.effect ?? "unset";
+}
+
+/** The matrix. `posted` holds the values of a form that came back (kept as typed), else the grants as they are. */
+export function matrixTable(d: AgentDetail, posted: Record<string, string> | null): Html {
+  const rows = rowsOf(d);
+  const cols: Column<MatrixRow>[] = [
+    { header: "Where", rowHeader: true, cell: (r) => r.label },
+    ...GRANT_ACTIONS.map((action): Column<MatrixRow> => ({
+      header: AGENTS.actions[action],
+      cell: (r) => {
+        if (!applies(r.selector, action)) return html`<span class="muted">${AGENTS.doesNotApply}</span>`;
+        const name = cellName(r.key, action);
+        const value = posted?.[name] ?? effectOf(d.grants, r.selector, action);
+        return selectControl({
+          id: `cell-${r.key}-${action}`,
+          name,
+          label: AGENTS.cellLabel(AGENTS.actions[action], r.label),
+          options: [["unset", AGENTS.notSet], ["allow", AGENTS.allow], ["deny", AGENTS.deny]],
+          selected: value,
+        });
+      },
+    })),
+  ];
+  // Its own class: it takes the wide layout only where every column fits, and stacks as cards below that (Ivy N1, design 8.2).
+  return dataTable({ caption: AGENTS.matrixCaption, columns: cols, rows, className: "matrix" });
+}
+
+/** The cells a posted form sets: only cells the page offered (a row of the agent's selectors, an action that applies), with a value of the three. */
+export function parseCells(d: AgentDetail, fields: Record<string, string>): GrantSetting[] {
+  const rows = new Map(rowsOf(d).map((r) => [r.key, r.selector]));
+  const out: GrantSetting[] = [];
+  for (const [id, value] of Object.entries(fields)) {
+    const dot = id.lastIndexOf(".");
+    if (dot < 0) continue;
+    const selector = rows.get(id.slice(0, dot));
+    const action = id.slice(dot + 1) as GrantAction;
+    if (!selector || !(GRANT_ACTIONS as readonly string[]).includes(action) || !applies(selector, action)) continue;
+    if (value !== "allow" && value !== "deny" && value !== "unset") continue;
+    out.push({ selector, action, effect: value });
+  }
+  return out;
+}
+
+/** "Read in Sales" for a cell, as used by the "Give again" choices and the access summary. */
+export function cellText(d: AgentDetail, c: GrantCell): string {
+  const row = rowsOf(d).find((r) => same(r.selector, c.selector));
+  return AGENTS.cellLabel(AGENTS.actions[c.action], row?.label ?? COMMON.unknown);
+}
+
+/** The access of an agent in words: what it may and may not do, or that it uses only private notes. */
+export function accessSummary(d: AgentDetail): string[] {
+  const allowed = d.grants.filter((g) => g.effect === "allow").map((g) => cellText(d, g));
+  const denied = d.grants.filter((g) => g.effect === "deny").map((g) => cellText(d, g));
+  if (allowed.length === 0 && denied.length === 0) return [AGENTS.accessNone];
+  return [...(allowed.length > 0 ? [`${AGENTS.accessAllowed}: ${allowed.join("; ")}.`] : []), ...(denied.length > 0 ? [`${AGENTS.accessDenied}: ${denied.join("; ")}.`] : [])];
+}

@@ -211,7 +211,7 @@ describe("migration 0057: the name and hash columns leave `users` only when it i
       await k.db.pool.query("truncate users, persons cascade");
       await k.db.pool.query(up);
       const after = JSON.parse(await dump()) as { cols: Array<{ column_name: string }>; idx: Array<{ indexname: string }> };
-      expect(after.cols.map((c) => c.column_name).sort()).toEqual(["created_at", "is_admin", "person_id", "status"]);
+      expect(after.cols.map((c) => c.column_name).sort()).toEqual(["created_at", "generation", "is_admin", "person_id", "status"]);
       expect(after.idx.some((i) => i.indexname === "users_username_lower")).toBe(false);
     } finally {
       await k.stop();

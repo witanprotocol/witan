@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import pg from "pg";
+import pg, { type PoolClient } from "pg";
 import type { Config } from "../config.js";
 import type { WrapValues } from "../items/wrap-spec.js";
 import { writeKeyLog, type KeyLogEntry, type KeyLogRow } from "./key-log.js";
@@ -45,6 +45,23 @@ export interface SigningKeyRecord {
   orgKeyVersion: number;
   state: "current" | "retired" | "destroyed";
   createdAt: Date;
+  /** When it left `current` (the database clock, R3-N1); null while current. */
+  retiredAt?: Date | null;
+  /**
+   * Whether it may verify and be published (Cass R2-I2): `current`, or `retired` with its private part present and `retired_at` within the token lifetime
+   * plus skew (20 minutes) by the database clock. Computed by the read, so no instance's own clock decides it.
+   */
+  usable?: boolean;
+}
+
+/** How long a retired signing key still verifies: the access token lifetime of REQ-SEC-008 and the clock skew (#277 item 4). */
+export const RETIRED_KEY_SECONDS = 20 * 60;
+
+/** Who changed a signing key, for the key log entry (REQ-CRYPT-114): an admin's handle or the local operator. */
+export interface SigningKeyChange {
+  actionId: string;
+  actor: string;
+  at: Date;
 }
 
 interface SigningKeyDbRow {
@@ -55,6 +72,8 @@ interface SigningKeyDbRow {
   org_key_version: number;
   state: SigningKeyRecord["state"];
   created_at: Date;
+  retired_at: Date | null;
+  usable: boolean;
 }
 
 /** One person key, wrapped under the person key-wrapping key of `orgKeyVersion` (REQ-CRYPT-030). */
@@ -217,12 +236,93 @@ export class KeyringStore {
   /** Every signing key row, oldest first. The running server reads it through the app role's select grant. */
   async signingKeyRows(): Promise<SigningKeyRecord[]> {
     const { rows } = await this.pool.query<SigningKeyDbRow>(
-      "select kid, alg, public_jwk, sealed_private, org_key_version, state, created_at from signing_keys order by created_at, kid",
+      `select kid, alg, public_jwk, sealed_private, org_key_version, state, created_at, retired_at,
+              coalesce(state = 'current' or (state = 'retired' and sealed_private is not null and retired_at > now() - make_interval(secs => $1)), false) as usable
+         from signing_keys order by created_at, kid`,
+      [RETIRED_KEY_SECONDS],
     );
     return rows.map((r) => ({
       kid: r.kid, alg: r.alg, publicJwk: r.public_jwk, sealedPrivate: r.sealed_private,
-      orgKeyVersion: r.org_key_version, state: r.state, createdAt: r.created_at,
+      orgKeyVersion: r.org_key_version, state: r.state, createdAt: r.created_at, retiredAt: r.retired_at, usable: r.usable,
     }));
+  }
+
+  /**
+   * Rotates (REQ-ADM-071): in one transaction, the current key `expected` becomes `retired` (its time from the database clock) and `next` becomes current,
+   * with the key log entries carrying the actor and the `action_id` (REQ-CRYPT-114). Throws when `expected` is no longer the current key.
+   */
+  async rotateSigningKey(expected: string, next: Omit<SigningKeyRecord, "createdAt" | "state">, change: SigningKeyChange): Promise<void> {
+    await this.signingKeyTx(async (c) => {
+      const cur = await c.query<{ kid: string }>("select kid from signing_keys where state = 'current' for update");
+      if (cur.rows.length !== 1 || cur.rows[0]?.kid !== expected) throw new Error("the current signing key changed");
+      await c.query("update signing_keys set state = 'retired', retired_at = now() where kid = $1", [expected]);
+      await this.insertCurrent(c, next);
+      const detail = { actor: change.actor };
+      await writeKeyLog(c, { event: "signing_key_retired", at: change.at, keyId: expected, trigger: "rotate", actionId: change.actionId, detail });
+      await writeKeyLog(c, { event: "signing_key_created", at: change.at, keyId: next.kid, trigger: "rotate", actionId: change.actionId, detail });
+    });
+  }
+
+  /**
+   * Revokes (REQ-ADM-071, REQ-SEC-065 item 2): in one transaction, `kid` becomes `destroyed` with its private part null, and when it was the current key
+   * `next` becomes current. The key log entry holds the actor, the `action_id` and, for a revocation that rotated, the replacing key ID (REQ-CRYPT-114).
+   * Throws when the key is gone or destroyed, or when it is current and no `next` is given.
+   */
+  async revokeSigningKey(kid: string, next: Omit<SigningKeyRecord, "createdAt" | "state"> | null, change: SigningKeyChange): Promise<{ wasCurrent: boolean }> {
+    return this.signingKeyTx(async (c) => {
+      const row = (await c.query<{ state: string }>("select state from signing_keys where kid = $1 for update", [kid])).rows[0];
+      if (!row || row.state === "destroyed") throw new Error("the signing key is not live");
+      const wasCurrent = row.state === "current";
+      if (wasCurrent && !next) throw new Error("revoking the current signing key needs its replacement");
+      await c.query("update signing_keys set state = 'destroyed', sealed_private = null, private_destroyed_at = $2 where kid = $1", [kid, change.at]);
+      if (wasCurrent && next) await this.insertCurrent(c, next);
+      const detail = { actor: change.actor, ...(wasCurrent && next ? { replacing_key_id: next.kid } : {}) };
+      await writeKeyLog(c, { event: "signing_key_revoked", at: change.at, keyId: kid, trigger: "revoke", actionId: change.actionId, detail });
+      if (wasCurrent && next) await writeKeyLog(c, { event: "signing_key_created", at: change.at, keyId: next.kid, trigger: "revoke", actionId: change.actionId, detail: { actor: change.actor } });
+      return { wasCurrent };
+    });
+  }
+
+  /** The scheduled destroy (#277 item 4): a retired key past its 20 minutes by the database clock loses its private part and leaves the set. */
+  async destroyExpiredSigningKeys(at: Date): Promise<string[]> {
+    return this.signingKeyTx(async (c) => {
+      const { rows } = await c.query<{ kid: string }>(
+        `update signing_keys set state = 'destroyed', sealed_private = null, private_destroyed_at = $2
+          where state = 'retired' and retired_at <= now() - make_interval(secs => $1) returning kid`,
+        [RETIRED_KEY_SECONDS, at],
+      );
+      for (const r of rows) await writeKeyLog(c, { event: "signing_key_destroyed", at, keyId: r.kid, trigger: "periodic", reason: "retired_expired" });
+      return rows.map((r) => r.kid);
+    });
+  }
+
+  private async insertCurrent(c: PoolClient, next: Omit<SigningKeyRecord, "createdAt" | "state">): Promise<void> {
+    await c.query("insert into signing_keys (kid, alg, public_jwk, sealed_private, org_key_version, state) values ($1, $2, $3, $4, $5, 'current')", [
+      next.kid,
+      next.alg,
+      JSON.stringify(next.publicJwk),
+      next.sealedPrivate,
+      next.orgKeyVersion,
+    ]);
+  }
+
+  private async signingKeyTx<T>(work: (c: PoolClient) => Promise<T>): Promise<T> {
+    const c = await this.pool.connect();
+    let broken = false;
+    try {
+      await c.query("begin");
+      await c.query("select pg_advisory_xact_lock($1)", [SIGNING_KEY_LOCK]);
+      const out = await work(c);
+      await c.query("commit");
+      return out;
+    } catch (err) {
+      await c.query("rollback").catch(() => {
+        broken = true;
+      });
+      throw err;
+    } finally {
+      c.release(broken);
+    }
   }
 
   /** Inserts a current signing key unless one exists (two servers starting together create one). Returns whether this call created it. */

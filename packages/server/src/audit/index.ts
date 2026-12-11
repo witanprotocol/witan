@@ -49,6 +49,8 @@ export type { FactorRef } from "./factor-ref.js";
 export { auditFirst, AuditSecondRecordMissing } from "./keyring-first.js";
 export type { AuditFirstInput } from "./keyring-first.js";
 export { markInProgress } from "./in-progress.js";
+export { adminActions } from "./actions/admin.js";
+export type { FactorResetReason, GrantSelectorKind, SigningKeyReason } from "./actions/admin.js";
 export type { InProgress, InProgressKind, ResumeRow, Resumer } from "./in-progress.js";
 
 const actors = createActors({ oi34: OI34 });
@@ -92,12 +94,14 @@ export const actions = {
     built({ ...idOf(i), action: "factor.bind", actor: i.actor, refs: [subjectRef(i.subject), ref("factor", "", i.factor)], attrs: { kind: i.kind } }),
   factorRemove: (i: Acting & { subject: PersonHandle; factor: FactorRef; kind: "totp" | "passkey" }): AuditEntry =>
     built({ ...idOf(i), action: "factor.remove", actor: i.actor, refs: [subjectRef(i.subject), ref("factor", "", i.factor)], attrs: { kind: i.kind } }),
-  factorReset: (i: Acting & { subject: PersonHandle; factorsRemoved?: number; recoveryCodesRemoved?: number }): AuditEntry =>
+  /** `reason` is required for an admin and the local operator and never written for provider staff (REQ-AUD-070); the admin path uses `adminActions.factorReset`. */
+  factorReset: (i: Acting & { subject: PersonHandle; reason?: "factors_lost" | "factors_compromised" | "other"; factorsRemoved?: number; recoveryCodesRemoved?: number }): AuditEntry =>
     built({
       ...idOf(i),
       action: "factor.reset",
       actor: i.actor,
       refs: [subjectRef(i.subject)],
+      ...(i.reason ? { attrs: { reason: i.reason } } : {}),
       counts: { ...(i.factorsRemoved !== undefined ? { factors_removed: i.factorsRemoved } : {}), ...(i.recoveryCodesRemoved !== undefined ? { recovery_codes_removed: i.recoveryCodesRemoved } : {}) },
     }),
   /** The server disables a TOTP factor after too many failures (actor `system`). */
@@ -117,7 +121,7 @@ export const actions = {
   accountCreateFirstAdmin: (i: Acting & { subject: PersonHandle }): AuditEntry =>
     built({ ...idOf(i), action: "account.create", actor: i.actor, refs: [subjectRef(i.subject)], attrs: { role: "admin" } }),
   /** The holder's own change on the page of REQ-SEC-081, or the new password paired with the removal of the last factor. No password, hash or length. */
-  passwordChange: (i: Acting & { subject: PersonHandle; cause: "holder" | "last_factor_removed" }): AuditEntry =>
+  passwordChange: (i: Acting & { subject: PersonHandle; cause: "holder" | "last_factor_removed" | "setup" }): AuditEntry =>
     built({ ...idOf(i), action: "account.password_change", actor: i.actor, refs: [subjectRef(i.subject)], attrs: { cause: i.cause } }),
   /** The cutover of the one-time directory seal (REQ-CRYPT-129 item 7). The server runs it on its own, so the actor is `system`; `actionId` is the upgrade's. */
   deploymentUpgrade: (i: { actionId?: ActionId; step: "seal_builtin_directory"; accounts: number; groups: number }): AuditEntry =>

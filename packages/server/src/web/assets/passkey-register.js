@@ -90,8 +90,9 @@
         return;
       }
       window.location.assign((done.next || "/account/factors") + "?done=passkey_added");
-    } catch {
-      say("The passkey could not be added.", "error");
+    } catch (e) {
+      // The authenticator already holds one of this account's passkeys (the options list them as excluded).
+      say(e && e.name === "InvalidStateError" ? "This passkey is already added." : "The passkey could not be added.", "error");
     } finally {
       button.disabled = false;
     }

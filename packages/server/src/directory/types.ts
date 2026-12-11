@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import type { PoolClient } from "pg";
-import type { VerifyResult } from "../accounts/credentials.js";
+import type { SetupOpen, VerifyResult } from "../accounts/credentials.js";
 
 /** Opaque, random person identifier (REQ-PRIN-003). Never a username or email address. */
 export type PersonHandle = string & { readonly __brand: "PersonHandle" };
@@ -30,6 +30,8 @@ export interface Directory {
    * name, and checks the password (REQ-CRYPT-111 items 2 and 5). A directory that keeps no sealed record does not have it.
    */
   verifyAccount?(handle: PersonHandle | null, typedName: string, password: string): Promise<VerifyResult>;
+  /** The reads of `verifyAccount` for the setup page, without the hash (REQ-PRIN-029 item 4.1). A directory that keeps no sealed record does not have it. */
+  openForSetup?(handle: PersonHandle | null, typedName: string): Promise<SetupOpen>;
   /**
    * Whether the account still has the password epoch that was verified and is still active, read on the caller's transaction (which holds the person
    * row), so that a sign-in that verified a password read earlier is refused when a password change or a disable committed in between (final review

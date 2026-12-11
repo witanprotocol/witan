@@ -87,6 +87,38 @@ The 24 hour hold on a new factor and on a password change after a recovery (REQ-
 
 Process control for the conformance adapter (`logs`, `restart`, the physical and logical dumps, an empty or foreign keyring) is not a seam route. It is done by the adapter and `scripts/conformance-restart.sh` with `docker` and `psql`, from outside the server.
 
+## Components slice 3 adds
+
+Slice 3 adds the admin page and the setup page (plan Task 23). Each component follows REQ-SEC-068 items 1, 2, 4, 5 and 6 and the same entry point and guard as the components above; no new route is added, only new values of the existing ones.
+
+27. **Step faults of the admin page and the setup page** (`src/test-seam/faults.ts`, wired by `src/test-seam/main.ts`): `POST /__test/faults` with `{"target": "transition_step", "step", "mode"}` also takes these steps:
+    - `admin_after_form_consumed`: an admin action's form row is consumed and the action has not run;
+    - `admin_before_commit`: the action and any sealed record change inside it are done and the transaction has not committed (an `error` rolls back everything, the form use included, and the floor catch-up of the record change is raised);
+    - `signing_key_after_audit`: a signing key rotation or revocation committed its record and the keyring change has not run (an `error` gives `action.failed` with the same `action_id`);
+    - `setup_after_code_verified`: the setup page verified the code and has not locked the record;
+    - `setup_in_locked_change`: inside the setup page's locked change, before its commit;
+    - `alert_before_write`: an integrity alert is queued and its write has not started (a `hold` shows that no answer waits for the write, REQ-CRYPT-130 item 8).
+
+    The modes, the single firing and `POST /__test/faults/release` are as in item 13. The hooks are options of `createServer` (`adminStep`, `setupStep`) and a setter of the alert queue (`setAlertWriteStep`) that only the test entry point uses; release code has no fault check.
+28. **Tamper stores** (`src/test-seam/tamper.ts`), on `POST /__test/tamper`:
+    - `{"store": "group", "groupId"}` flips one byte of the group's sealed name, so it no longer opens and the open raises `group_name`;
+    - `{"store": "lookup", "handle", "toHandle"}` makes the keyring's built-in lookup entry that leads to `handle` lead to `toHandle` instead (exactly one entry; 400 `no_entry` otherwise);
+    - `{"store": "alert", "alertId", "op": "update" | "delete"}` tries that change of an integrity alert row as the serving role and answers 400 `refused_by_database` when the database refuses it, which is the expected answer (REQ-CRYPT-130 item 3, TC-CRYPT-037 (b)). It is the only statement in `src/` that names an update or a delete of `integrity_alerts`, and it never succeeds; `test/alerts/raise.test.ts` lists it as the one exception.
+
+    A version's status and scope combination (#154) needs no new store: `{"store": "item", "set": {"status", "scopeId"}}` already sets both with the cross-column checks lifted (item 17's rules).
+29. **Seeding groups and scopes** (`src/test-seam/index.ts`, `src/test-seam/seed.ts`): `POST /__test/seed-directory` creates each group with `createGroupRow`, and `POST /__test/scopes` creates each group scope with `createGroupScope` (`src/items/store.ts`): the same functions the admin page's group and scope creation use, never rows of the seam's own.
+30. **Declared limits** (`GET /__test/limits`): adds `setupVoidFailures`, the failed setup attempts after which a setup code is voided (REQ-PRIN-029 item 4.3; 10), handed in by the test entry point so that `limits.ts` imports no account code.
+
+### What no seam route does (Kai M5, decision #289)
+
+No seam route seeds or changes a role, a grant, a steward, a setup code or a form token; in the fixtures, roles, grants and stewards are set through the admin page. Slice 3 adds no such route. Known exceptions, older than slice 3, that the conformance adapter still seeds every world through:
+
+- `POST /__test/users` and `POST /__test/seed-directory` with `admin: true` (the admin role);
+- `POST /__test/stewards` (a steward);
+- `POST /__test/agents/:client/grants` and `DELETE /__test/agents/:client/grants/:id` (an agent's grants).
+
+They go once the adapter seeds through the admin page. No seam route issues, reads or marks a setup code or a form token.
+
 ## Names the release image must not contain
 
 TC-AUTH-034 (a) searches the release image (outside `node_modules`) for every name below and fails on any match:
@@ -96,7 +128,7 @@ TC-AUTH-034 (a) searches the release image (outside `node_modules`) for every na
 - `WITAN_TEST_` (the prefix of every test-build setting, including `WITAN_TEST_HARNESS_HOST`, `WITAN_TEST_HARNESS_CA` and `WITAN_TEST_HOOK_TOKEN`)
 - `sign-hook`, `harness-cimd`, `x-witan-test-hook`, `test_key_log`
 - the static part of every path in the seam's route table (`src/test-seam/routes.ts`), read by the script itself, so a route added to the seam is forbidden in the image from the moment it is listed, and the table test fails if it is not listed;
-- the seam's fault and setting names (`witan_seam_fault`, `resource_search_page_size`, `item_evaluations`, `failFromCall`, `appliesTo`, `read_log_write`, `audit_append`, `action_write`, `injected fault`, `transition_step`, `wrapAgeSeconds`, `nothing_held`, `old_wraps`, `upgrade_after_accounts`, `upgrade_after_cutover`, `recoveryHoldSeconds`, `firstBindingHoldSeconds`, `credential_backfill_unavailable`, `sign_in_entry_handle_unchecked`, `credential_entry`, `passkeySignIn`), each one only while no non-seam source uses it.
+- the seam's fault and setting names (`witan_seam_fault`, `resource_search_page_size`, `item_evaluations`, `failFromCall`, `appliesTo`, `read_log_write`, `audit_append`, `action_write`, `injected fault`, `transition_step`, `wrapAgeSeconds`, `nothing_held`, `old_wraps`, `upgrade_after_accounts`, `upgrade_after_cutover`, `recoveryHoldSeconds`, `firstBindingHoldSeconds`, `credential_backfill_unavailable`, `sign_in_entry_handle_unchecked`, `credential_entry`, `passkeySignIn`, `setup_after_code_verified`, `setup_in_locked_change`, `alert_before_write`, `setupVoidFailures`), each one only while no non-seam source uses it. The admin step names (`admin_after_form_consumed`, `admin_before_commit`, `signing_key_after_audit`) are named by release code, so they are not forbidden.
 
 The release image's `package.json` carries no `scripts`, because the build script names the test build's switch.
 

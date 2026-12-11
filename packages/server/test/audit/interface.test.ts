@@ -73,10 +73,11 @@ describe("the entry builders", () => {
       actions.factorReset({
         actor: localOperatorActor(),
         subject: alice,
+        reason: "factors_lost",
         factorsRemoved: 2,
         recoveryCodesRemoved: 10,
       }),
-      actions.factorReset({ actor: page, subject: alice }),
+      actions.factorReset({ actor: page, subject: alice, reason: "other" }),
       actions.factorDisable({ subject: alice, factor, kind: "totp" }),
       actions.recoveryCodesIssue({
         actor: page,

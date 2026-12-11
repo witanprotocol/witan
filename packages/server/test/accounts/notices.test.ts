@@ -82,14 +82,15 @@ describe("next-sign-in notices", () => {
   });
 
   it("every kind and role renders, and an event about another account says so", async () => {
-    for (const k of NOTICE_KINDS) await write([ana], bea, k, "local_operator");
-    const cookie = await signIn(env.app, "ana");
+    for (const k of NOTICE_KINDS) await write([bea], ana, k, "local_operator");
+    const cookie = await signIn(env.app, "bea");
     const list = await get("/notices", cookie);
     expect(list.statusCode).toBe(200);
     expect((list.body.match(/<li>/g) ?? []).length).toBe(NOTICE_KINDS.length);
     expect(list.body).toContain("of another account");
     expect(list.body).toContain("by the person who runs this server, on ");
     expect(list.body).not.toContain("your account");
+    expect(list.body).not.toContain("/admin/accounts/");
   });
 
   it("the notice is shown after an OAuth sign-in, before the consent page, and consent follows once", async () => {

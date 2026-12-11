@@ -4,7 +4,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { availableParallelism } from "node:os";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PoolClient } from "pg";
-import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
+import { isBinding, SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
 import { failureClass } from "../authz/context.js";
 import { clientAddress } from "../accounts/source.js";
 import type { Guard } from "../accounts/guard.js";
@@ -18,7 +18,7 @@ import type { AccountRecordStore } from "../accounts/store.js";
 import type { Config } from "../config.js";
 import type { VerifyResult } from "../accounts/credentials.js";
 import type { AccountLookup, Directory, PersonHandle } from "../directory/types.js";
-import { MAX_USERNAME_LENGTH } from "../accounts/name.js";
+import { nameTooLong } from "../accounts/name.js";
 import { Gate } from "../util/gate.js";
 import { html, type Html } from "./html.js";
 import { forbiddenPage, page, sendHtml, signOutForm } from "./layout.js";
@@ -89,7 +89,7 @@ export function passkeyControl(purpose: "signin" | "stepup" | "passkey", alone =
 }
 
 /** The one line of every failed sign-in, whatever failed (REQ-SEC-062 item 5): static guidance only, so it says nothing about the cause (final review I5). */
-const FAILED = "Sign-in failed. Check your username, password and code, then try again. If your authenticator app keeps failing, sign in with a recovery code instead. If you are sure everything is right, ask the person who runs your Witan server.";
+const FAILED = "Sign-in failed. Check your username, password and code, then try again. If your authenticator app keeps failing, sign in with a recovery code instead. If you are sure everything is right, ask an administrator.";
 
 /** The line of a refused passkey sign-in (slice 2d, Uma B1): the same for every cause, and it names nothing about the cause. */
 const PASSKEY_FAILED =
@@ -189,6 +189,8 @@ export interface SigninDeps {
   recover?: RecoverDeps;
   /** Whether an account is an admin or a steward (Task 12): such an account with no second factor is prompted to add one at every sign-in. */
   isPrivileged?: (handle: PersonHandle) => Promise<boolean>;
+  /** Whether the account is an enabled admin, read live: Home offers "Administration" to it only. */
+  isAdmin?: (handle: PersonHandle) => Promise<boolean>;
   cfg: Config;
   directory: Directory;
   sessions: Sessions;
@@ -262,7 +264,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const rawUser = typeof body["username"] === "string" ? body["username"] : "";
     const rawPassword = typeof body["password"] === "string" ? body["password"] : "";
     // Over the cap, the form is treated as an empty one: no name is looked up, and the check that follows (the dummy one) works on nothing long.
-    const oversize = rawUser.length > MAX_USERNAME_LENGTH || rawPassword.length > MAX_PASSWORD_LENGTH;
+    const oversize = nameTooLong(rawUser) || rawPassword.length > MAX_PASSWORD_LENGTH;
     const username = oversize ? "" : rawUser;
     const password = oversize ? "" : rawPassword;
     const failed = () => sendHtml(reply, 401, signinPage(form(issueCsrf(reply), returnTo, FAILED, notice)));
@@ -442,9 +444,16 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
 
   humanRoute(app, { method: "POST", path: "/signout", session: "page" }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
-    // A binding session may sign out: it ends itself and nothing else (REQ-SEC-063).
-    const session = await sessions.getPageOrBindingSession(req.cookies[SESSION_COOKIE] ?? "");
-    if (session) await sessions.revokeSessionsFor(session.handle);
+    // A binding or recovery session ends itself and nothing else (REQ-SEC-016, REQ-SEC-063): the account's other sessions and OAuth families stay live.
+    // Any other sign-out ends every session of the account (#64). The ended page sessions' drafts go by their IDs.
+    const cookie = req.cookies[SESSION_COOKIE] ?? "";
+    const session = await sessions.getPageOrBindingSession(cookie);
+    if (session && isBinding(session)) await sessions.revokeSession(session.id);
+    else if (session) await sessions.revokeSessionsFor(session.handle);
+    else {
+      const recovery = await sessions.getRecoverySession(cookie);
+      if (recovery) await sessions.revokeSession(recovery.id);
+    }
     reply.clearCookie(SESSION_COOKIE, { path: "/", secure: true });
     rotateCsrf(reply);
     return reply.code(303).header("location", "/signin").send();
@@ -458,6 +467,8 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const csrf = issueCsrf(reply);
     // The lists of a steward are offered to an admin or a steward only; the second factors to everyone who is signed in (final review U4).
     const steward = deps.isPrivileged ? await deps.isPrivileged(session.handle) : false;
+    // The way in to the admin pages, first, for an enabled admin only (Uma I2).
+    const admin = deps.isAdmin ? await deps.isAdmin(session.handle) : false;
     return sendHtml(
       reply,
       200,
@@ -465,7 +476,8 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
         "Witan",
         html`<h1>Witan</h1><p class="muted">You are signed in.</p>
 <ul>
-${steward ? html`<li><a href="/approvals">Waiting for approval</a></li>
+${admin ? html`<li><a href="/admin">Administration</a></li>
+` : ""}${steward ? html`<li><a href="/approvals">Waiting for approval</a></li>
 <li><a href="/declassifications">Requests to declassify</a></li>
 ` : ""}<li><a href="/account/factors">Second factors and recovery codes</a></li>
 </ul>

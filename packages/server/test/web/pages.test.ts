@@ -113,6 +113,8 @@ describe("human pages", () => {
     const csp = String(consent.res.headers["content-security-policy"]);
     expect(csp).toBe(CSP.replace("form-action 'self'", "form-action 'self' http://localhost:8080"));
     expect(csp).not.toMatch(/unsafe-inline|unsafe-eval|\*/);
+    // BP-38 V1: Cancel is the quiet button, never the filled one.
+    expect(consent.res.body).toContain('<button type="submit" class="secondary" name="decision" value="deny">Cancel</button>');
   });
 
   it("self-hosted stylesheet: served from a fixed allow-list, nothing else is reachable, no inline style on any page", async () => {
@@ -121,6 +123,8 @@ describe("human pages", () => {
     expect(css.headers["content-type"]).toBe("text/css; charset=utf-8");
     expect(css.headers["x-content-type-options"]).toBe("nosniff");
     expect(css.body).not.toMatch(/@import|url\(|expression\(/i);
+    // BP-38: a second form is never indented; only buttons that share a line get a gap.
+    expect(css.body).not.toContain("form + form");
     // Slice 2d: the "or" sits as far from "Sign in" as from the passkey button below it (Ivy I-1), and a busy passkey button shows it is working (Ivy P-1).
     expect(css.body).toContain("#passkey-or + p > button { margin-top: 0; }");
     expect(css.body).toContain('button[aria-disabled="true"] { cursor: progress; }');

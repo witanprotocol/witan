@@ -3,7 +3,7 @@
 // TC-AUTH-014 (CIMD validation) and TC-AUTH-026 (loopback redirect port), through documents on the harness host.
 import { beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../adapter.js";
-import { notBuilt, type CaseEnv } from "./support.js";
+import type { CaseEnv } from "./support.js";
 
 const name = (envVar: string, fallback: string): string => process.env[envVar] ?? fallback;
 /** A name the server container resolves to a private address (run script: --add-host, nothing listens there). */
@@ -289,7 +289,6 @@ export function cimdCases(env: CaseEnv): void {
     });
     // The harness listener always has a port, so the document cannot be served from an HTTPS URL with no port (TC-AUTH-016: report P2 as skipped).
     it.skip("TC-AUTH-016 P2 the default port written out is A2", () => undefined);
-    notBuilt("TC-AUTH-016 admin page","the admin page is not built (slice 3); the consent page part is built");
   });
 
   describe("TC-AUTH-026 loopback redirect port", () => {

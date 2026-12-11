@@ -61,8 +61,11 @@ describe("decrypt and permit structure", () => {
     // `items/sealing.ts` is the only one that touches item data. The provider unwraps the org key, the signer opens its own sealed signing key and
     // the cursor module opens its own sealed pagination cursor (a position and an expiry, no item content), the one-time upgrade (`upgrade/precheck.ts`) opens a person record before the serving store can, and
     // `accounts/store.ts` opens the sealed person record that holds a person's second factors (REQ-CRYPT-111): no item content either.
-    // The audit log opens its own sealed detail (`audit/detail.ts`) and its own sealed view cursor (`audit/view.ts`); neither holds item content.
-    expect(importersOf("crypto/aead.js", "open")).toEqual(["accounts/store.ts", "audit/detail.ts", "audit/view.ts", "crypto/local-provider.ts", "items/sealing.ts", "oauth/signer.ts", "search/cursor.ts", "upgrade/precheck.ts"]);
+    // The audit log opens its own sealed detail (`audit/detail.ts`), which holds no item content. The page cursors of the queues and the audit view
+    // (`web/page-cursor.ts`, slice 3 Tasks 13 and 14) hold a position and an expiry, no content.
+    expect(importersOf("crypto/aead.js", "open")).toEqual([
+      "accounts/store.ts", "audit/detail.ts", "crypto/local-provider.ts", "items/sealing.ts", "oauth/signer.ts", "search/cursor.ts", "upgrade/precheck.ts", "web/page-cursor.ts",
+    ]);
   });
 
   it("no module outside authz/pep.ts imports issuePermit, so no other module can make a Permit", () => {
@@ -101,6 +104,11 @@ describe("decrypt and permit structure", () => {
       // The audit log reads its keys, floor and start marker from the keyring (BP-27).
       // The directory restore and the one-time upgrade set floors and entries and read the keyring as its owner (BP-33).
       "directory/restore.ts", "upgrade/gate.ts", "upgrade/precheck.ts", "upgrade/seal.ts",
+      // The admin page's account creation writes the person key and the lookup entry, as `directory/accounts.ts` does (BP-39 Task 7).
+      "admin/accounts-create.ts",
+      // The local operator's signing key command opens the keyring as its owner, as `cli/reenable.ts` does, and the signing key service it shares with
+      // the admin page calls the store's rotate and revoke (BP-39 Task 12).
+      "cli/keys.ts", "keys/signing-admin.ts",
       // The start-time step that adds the credential entries of passkeys bound before passkey sign-in takes the gate's owner keyring (slice 2d, REQ-CRYPT-129).
       "directory/credential-entries.ts",
       "cli/audit.ts", "cli/restore.ts", "audit/append.ts", "audit/floor.ts", "audit/gate.ts", "audit/restore.ts", "audit/scheduled-verify.ts", "audit/setup.ts", "audit/verify.ts",

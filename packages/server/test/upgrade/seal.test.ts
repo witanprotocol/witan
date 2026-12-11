@@ -131,7 +131,7 @@ describe("the upgrade of an earlier release's directory: gate and seal phase", (
     expect((await l.owner.query("select to_regclass('public.directory_upgrade') as t")).rows[0].t).toBeNull(); // no 2c migration ran
   });
 
-  it("refuses an account record that does not open, with its handle and a restore as the way back, and never makes an empty record of it (Cass B1)", async () => {
+  it("refuses an account record that does not open, with its handle and a restore as the way back, one integrity alert, and never makes an empty record of it (Cass B1; TC-CRYPT-035 i)", async () => {
     l = await startLegacy2b({ accounts: base });
     const target = l.handles.get("ana") as string;
     const other = l.handles.get("Jose\u0301") as string;
@@ -142,8 +142,12 @@ describe("the upgrade of an earlier release's directory: gate and seal phase", (
       if (damage === "corrupt") await l.owner.query("update account_records set sealed = $2 where person_handle = $1", [target, Buffer.concat([row.subarray(0, row.length - 1), Buffer.from([row[row.length - 1]! ^ 1])])]);
       if (damage === "swap") await l.owner.query("update account_records set sealed = $2 where person_handle = $1", [target, otherRow]);
       if (damage === "key") await l.ringPool.query("delete from person_keys where person_handle = $1", [target]);
+      const alerts = async (): Promise<number> => (await (l as Legacy2b).owner.query("select coalesce(sum(occurrences), 0)::int as n from integrity_alerts")).rows[0].n as number;
+      const alertsBefore = await alerts();
       const err = await checkBeforeMigrations({ cfg: l.cfg, clock: l.clock, log, unlock: () => unlock(l as Legacy2b) }).catch((e: unknown) => e);
       expect(err, damage).toBeInstanceOf(UpgradeRefusal);
+      // The check runs on the earlier release's alert table, before any migration of this release: it raises one alert there (REQ-CRYPT-129 items 3 and 5).
+      expect((await alerts()) - alertsBefore, `${damage}: one integrity alert`).toBe(1);
       expect((err as Error).message).toContain(target);
       expect((err as Error).message).toContain("restore");
       expect((err as Error).message).not.toContain("ana ");
@@ -153,6 +157,10 @@ describe("the upgrade of an earlier release's directory: gate and seal phase", (
       await l.owner.query("update account_records set sealed = $2 where person_handle = $1", [target, row]);
       if (damage === "key") break;
     }
+    // The migration keeps the alerts and maps them to an alert about a person record (REQ-CRYPT-130 item 1; 0065).
+    await runMigrations(l.cfg);
+    const kinds = (await l.owner.query("select distinct kind, subject_type from integrity_alerts")).rows as { kind: string; subject_type: string }[];
+    expect(kinds).toContainEqual({ kind: "person_record", subject_type: "person" });
   });
 
   it("a resumed upgrade refuses an account whose sealed row was removed after its floor was raised, and seals nothing for it (Sol S1)", async () => {

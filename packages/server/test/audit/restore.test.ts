@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
@@ -105,6 +106,7 @@ describe("witan restore (REQ-AUD-063, 062, 032, 043; REQ-CRYPT-062; REQ-SEC-071 
       k.clock.advanceMinutes(1);
     }
     heads = (await rows()).slice(1).map(headOf);
+    await settleAllAlerts();
     await q("delete from integrity_alerts where kind = 'audit_chain'");
     await q("update read_log_state set resume_at = null, marker = null");
     await q("create table if not exists readlog.marker (singleton boolean primary key default true check (singleton), marker bytea not null check (length(marker) >= 16))");

@@ -17,6 +17,8 @@ export interface LimitsDeps {
   productionThrottle: ThrottleConfig;
   /** The hold after the first binding in this build, in seconds (the recovery hold is always 24 hours). Absent: 24 hours. */
   firstBindingHoldSeconds?: number;
+  /** The failed setup attempts after which a setup code is voided (REQ-PRIN-029 item 4.3), handed in by the entry point so this module imports no account code. */
+  setupVoidFailures?: number;
 }
 
 /** The answer. `N` is 1: a wait applies from the first failure on one account (the schedule's first entry). The factor counter shares the schedule. */
@@ -40,6 +42,8 @@ export function limitsOf(d: LimitsDeps) {
     recoveryHoldSeconds: HOLD_MS / 1000,
     firstBindingHoldSeconds: d.firstBindingHoldSeconds ?? HOLD_MS / 1000,
     challengeSeconds: CHALLENGE_SECONDS,
+    // The failed setup attempts after which a setup code is voided (REQ-PRIN-029 item 4.3): TC-AUTH-052 and TC-CRYPT-036 (e) read it (slice 3).
+    ...(d.setupVoidFailures !== undefined ? { setupVoidFailures: d.setupVoidFailures } : {}),
     productionLongestWaitSeconds: longestWait(d.productionThrottle.waitsSeconds),
     // Slice 2d (decision #286): passkey sign-in with no name. Every refusal uses up its attempt, so an attempt holds one assertion (A = 1); the source
     // limit is the shared one (S); a source holds at most `openAttempts` live attempts.

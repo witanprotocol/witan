@@ -6,8 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { pageActor, systemActor } from "../../src/audit/actor.js";
 import { MAX_REFS_PER_RECORD } from "../../src/audit/append.js";
 import { withAuditedTx } from "../../src/audit/tx.js";
-import { adminViewerFor, auditEntriesFor, AuditViewUnavailable, openAuditCursor, sealAuditCursor, type AdminViewer, type AuditViewDeps, type ViewEntry } from "../../src/audit/view.js";
-import type { AuditEntry } from "../../src/audit/vocabulary.js";
+import { adminViewerFor, AUDIT_GROUP_ACTIONS, auditEntriesFor, AuditViewUnavailable, type AdminViewer, type AuditViewDeps, type AuditViewFilters, type ViewEntry } from "../../src/audit/view.js";
+import { ACTIONS, type AuditEntry } from "../../src/audit/vocabulary.js";
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
 import { ID_PREFIXES, mintId } from "../../src/ids.js";
 import { InvalidCursor } from "../../src/search/cursor.js";
@@ -60,15 +60,18 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     });
   };
 
-  /** Every entry the viewer is shown, page by page. */
-  async function viewAll(viewer: AdminViewer, limit = 100): Promise<ViewEntry[]> {
+  const SESSION = "ps-view-test";
+  const pageOf = (viewer: AdminViewer, o: { limit?: number; cursor?: string; filters?: AuditViewFilters; sessionId?: string } = {}) =>
+    auditEntriesFor(deps, viewer, { sessionId: o.sessionId ?? SESSION, ...(o.limit ? { limit: o.limit } : {}), ...(o.cursor ? { cursor: o.cursor } : {}), ...(o.filters ? { filters: o.filters } : {}) });
+  /** Every entry the viewer is shown, page by page, newest first. */
+  async function viewAll(viewer: AdminViewer, limit = 100, filters?: AuditViewFilters): Promise<ViewEntry[]> {
     const out: ViewEntry[] = [];
     let cursor: string | undefined;
     for (let i = 0; i < 500; i++) {
-      const page = await auditEntriesFor(deps, viewer, { limit, ...(cursor ? { cursor } : {}) });
+      const page = await pageOf(viewer, { limit, ...(cursor ? { cursor } : {}), ...(filters ? { filters } : {}) });
       out.push(...page.entries);
-      if (!page.next) return out;
-      cursor = page.next;
+      if (!page.older) return out;
+      cursor = page.older;
     }
     throw new Error("too many pages");
   }
@@ -264,16 +267,16 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
 
     const hal = await makePerson("hal", { admin: true });
     const viewer = (await adminViewerFor(deps, { handle: hal as PersonHandle, kind: "full" }))!;
-    const first = await auditEntriesFor(deps, viewer, { limit: 1 });
+    const first = await pageOf(viewer, { limit: 1 });
     expect(first.entries).toHaveLength(1);
-    expect(first.next).toBeDefined();
+    expect(first.older).toBeDefined();
     await k.db.pool.query("update users set is_admin = false where person_id = (select id from persons where person_handle = $1)", [hal]);
-    expect(await auditEntriesFor(deps, viewer, { limit: 1, cursor: first.next! })).toEqual({ entries: [] });
+    expect(await pageOf(viewer, { limit: 1, cursor: first.older! })).toEqual({ entries: [] });
     await k.db.pool.query("update users set is_admin = true, status = 'disabled' where person_id = (select id from persons where person_handle = $1)", [hal]);
-    expect(await auditEntriesFor(deps, viewer, { limit: 1 })).toEqual({ entries: [] });
+    expect(await pageOf(viewer, { limit: 1 })).toEqual({ entries: [] });
   });
 
-  it("paging is by entry, in order of the time of the first record then action_id; a boundary does not depend on how many records an entry has", async () => {
+  it("paging is by entry, newest first by the time of the first record then action_id; a boundary does not depend on how many records an entry has", async () => {
     const mk = async (records: number) => {
       const id = h.audit.newActionId();
       for (let i = 0; i < records; i++) {
@@ -285,35 +288,156 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     await tick();
     const ids = [await mk(1), await mk(3), await mk(2)]; // the same clock instant: the tie is broken by action_id
     const all = await viewAll(dave, 100);
-    const sorted = [...all].sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : a.actionId < b.actionId ? -1 : 1));
+    const sorted = [...all].sort((a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : a.actionId < b.actionId ? 1 : -1));
     expect(all.map((e) => e.actionId)).toEqual(sorted.map((e) => e.actionId));
     expect(new Set(all.map((e) => e.actionId)).size).toBe(all.length); // no entry twice
     const single = (await viewAll(dave, 1)).map((e) => e.actionId);
     expect(single).toEqual(all.map((e) => e.actionId)); // one entry per page gives the same entries in the same order
     for (const id of ids) expect(single.filter((x) => x === id)).toHaveLength(1);
-    expect((await auditEntriesFor(deps, dave, { limit: 2 })).entries).toHaveLength(2);
+    expect((await pageOf(dave, { limit: 2 })).entries).toHaveLength(2);
+    // Walking back from the second page gives the first page again, in the same order.
+    const p1 = await pageOf(dave, { limit: 2 });
+    const p2 = await pageOf(dave, { limit: 2, cursor: p1.older! });
+    expect(p1.newer).toBeUndefined();
+    expect(p2.newer).toBeDefined();
+    expect((await pageOf(dave, { limit: 2, cursor: p2.newer! })).entries.map((e) => e.actionId)).toEqual(p1.entries.map((e) => e.actionId));
   });
 
-  it("the cursor is sealed and bound to the viewer, holds a time and an action_id and no seq, and expires", async () => {
-    const page = await auditEntriesFor(deps, dave, { limit: 1 });
-    const token = page.next!;
+  it("the cursor is the sealed page cursor, bound to the viewer, the page session and the filters, holds no seq, and expires (REQ-AUD-051 item 1)", async () => {
+    const filters: AuditViewFilters = { group: "versions" };
+    const page = await pageOf(dave, { limit: 1, filters });
+    const token = page.older!;
     expect(token).toMatch(/^[A-Za-z0-9_-]+$/);
     const plain = Buffer.from(token, "base64url").toString("latin1");
     expect(plain).not.toContain(page.entries[0]!.actionId);
     expect(plain).not.toContain(page.entries[0]!.time);
-    const opened = openAuditCursor(k.keys, k.clock, dave.handle, token);
-    expect(Object.keys(opened).sort()).toEqual(["actionId", "time"]);
-    expect(opened).toEqual({ time: page.entries[0]!.time, actionId: page.entries[0]!.actionId });
-    // Another viewer, a flipped byte, nonsense and an old cursor are all the same refusal.
+    expect((await pageOf(dave, { limit: 1, filters, cursor: token })).entries).toHaveLength(1);
     const other = (await adminViewerFor(deps, { handle: (await makePerson("ivy", { admin: true })) as PersonHandle, kind: "full" }))!;
-    expect(() => openAuditCursor(k.keys, k.clock, other.handle, token)).toThrow(InvalidCursor);
     const flipped = Buffer.from(token, "base64url");
     flipped[flipped.length - 1] = (flipped[flipped.length - 1] ?? 0) ^ 1;
-    expect(() => openAuditCursor(k.keys, k.clock, dave.handle, flipped.toString("base64url"))).toThrow(InvalidCursor);
-    await expect(auditEntriesFor(deps, dave, { cursor: "not a cursor" })).rejects.toThrow(InvalidCursor);
-    const stale = sealAuditCursor(k.keys, k.clock, dave.handle, opened, 1000);
-    await tick(1);
-    expect(() => openAuditCursor(k.keys, k.clock, dave.handle, stale)).toThrow(InvalidCursor);
+    // Another viewer, another page session, other filters, no filters, a flipped byte and nonsense are all the same refusal.
+    for (const attempt of [
+      () => pageOf(other, { limit: 1, filters, cursor: token }),
+      () => pageOf(dave, { limit: 1, filters, cursor: token, sessionId: "ps-other" }),
+      () => pageOf(dave, { limit: 1, filters: { group: "accounts" }, cursor: token }),
+      () => pageOf(dave, { limit: 1, filters: { group: "versions", handle: w.alice }, cursor: token }),
+      () => pageOf(dave, { limit: 1, cursor: token }),
+      () => pageOf(dave, { limit: 1, filters, cursor: flipped.toString("base64url") }),
+      () => pageOf(dave, { limit: 1, filters, cursor: "not a cursor" }),
+    ]) {
+      await expect(attempt()).rejects.toThrow(InvalidCursor);
+    }
+    await tick(15);
+    await expect(pageOf(dave, { limit: 1, filters, cursor: token })).rejects.toThrow(InvalidCursor);
+  });
+
+  it("TC-LEAK-086: a rollback in a hidden scope that writes many records and one that writes one give pages with the same entries, and boundaries fall between entries", async () => {
+    const story = async (rolled: number) => {
+      const before = h.audit.newActionId();
+      const rollback = h.audit.newActionId();
+      const after = h.audit.newActionId();
+      await tick();
+      await append({ actionId: before, action: "group.create", actor: actor(w.carol), refs: [{ type: "group", id: finGroup, role: "subject" }] });
+      const vs = await versions(rolled, { scopeId: w.scopes.fin, scopeKind: "group", status: "withheld", writer: w.alice });
+      await tick();
+      await append({ actionId: rollback, action: "version.rollback", actor: actor(w.carol), refs: [{ type: "agent", id: "ag-r", role: "selector" }, ...refsOf("scope", [w.scopes.fin], ""), ...refsOf("version", vs, "withheld")], attrs: { mode: "withhold" }, counts: { withheld: rolled } });
+      await tick();
+      await append({ actionId: after, action: "group.create", actor: actor(w.carol), refs: [{ type: "group", id: finGroup, role: "subject" }] });
+      const p1 = await pageOf(dave, { limit: 2 });
+      const p2 = await pageOf(dave, { limit: 2, cursor: p1.older! });
+      return { ids: [after, rollback, before], p1: p1.entries.map((e) => e.actionId), p2: p2.entries.map((e) => e.actionId), entry: byId([...p1.entries, ...p2.entries], rollback) };
+    };
+    expect(1200).toBeGreaterThan(2 * MAX_REFS_PER_RECORD); // the second rollback is split over three records or more
+    const one = await story(1);
+    const many = await story(1200);
+    expect(Number((await k.db.pool.query("select count(*) as n from audit_records where action_id = $1", [many.ids[1]])).rows[0]?.n)).toBeGreaterThan(2);
+    for (const s of [one, many]) {
+      expect(s.p1).toEqual([s.ids[0], s.ids[1]]);
+      expect(s.p2[0]).toBe(s.ids[2]);
+    }
+    expect(normal(many.entry)).toEqual(normal(one.entry));
+    expect(many.entry).toMatchObject({ hasHidden: true });
+  });
+
+  it("access configuration entries name the scope to an admin who is not a member, while a rollback entry in that scope shows the marker (REQ-AUD-051 item 4)", async () => {
+    const map = h.audit.newActionId();
+    const steward = h.audit.newActionId();
+    const rollback = h.audit.newActionId();
+    await tick();
+    await append({ actionId: map, action: "scope.map", actor: actor(w.carol), refs: [{ type: "scope", id: w.scopes.fin, role: "subject" }, { type: "group", id: finGroup, role: "mapped" }] });
+    await append({ actionId: steward, action: "steward.add", actor: actor(w.carol), refs: [{ type: "person", id: w.alice, role: "subject" }, { type: "scope", id: w.scopes.fin, role: "" }] });
+    const vs = await versions(1, { scopeId: w.scopes.fin, scopeKind: "group", status: "withheld", writer: w.alice });
+    await append({ actionId: rollback, action: "version.rollback", actor: actor(w.carol), refs: [{ type: "agent", id: "ag-z", role: "selector" }, ...refsOf("scope", [w.scopes.fin], ""), ...refsOf("version", vs, "withheld")], attrs: { mode: "withhold" } });
+    const entries = await viewAll(dave);
+    expect(byId(entries, map)).toMatchObject({ hasHidden: false, refs: [{ type: "scope", id: w.scopes.fin }, { type: "group", id: finGroup }] });
+    expect(byId(entries, steward)).toMatchObject({ hasHidden: false, refs: [{ type: "person", id: w.alice }, { type: "scope", id: w.scopes.fin }] });
+    expect(byId(entries, rollback)).toMatchObject({ hasHidden: true, refs: [{ type: "agent", id: "ag-z" }] });
+  });
+
+  it("the grants of one approval stay apart by place, effect and change, each with its own scope, so none is lost (Quinn Q2)", async () => {
+    const approve = h.audit.newActionId();
+    await tick();
+    const grant = (selector: string, effect: string, actions: string, scope?: string) =>
+      append({ actionId: approve, action: "agent.grant", actor: actor(w.carol), refs: [{ type: "agent", id: "ag-q2", role: "subject" }, ...(scope ? [{ type: "scope" as const, id: scope, role: "selector" }] : [])], attrs: { effect, change: "added", selector, actions } });
+    await append({ actionId: approve, action: "agent.status", actor: actor(w.carol), refs: [{ type: "agent", id: "ag-q2", role: "subject" }], attrs: { change: "approve", status: "approved" } });
+    await grant("private", "allow", "read+write_private");
+    await grant("scope", "allow", "read", w.scopes.fin);
+    await grant("scope", "allow", "propose", w.scopes.fin);
+    await grant("org", "deny", "read");
+    const e = byId(await viewAll(dave), approve);
+    const grants = e?.actions.filter((a) => a.action === "agent.grant") ?? [];
+    expect(grants.map((a) => ({ ...a.attrs, scope: a.scope }))).toEqual([
+      { effect: ["allow"], change: ["added"], selector: ["private"], actions: ["read+write_private"], scope: undefined },
+      { effect: ["allow"], change: ["added"], selector: ["scope"], actions: ["read", "propose"], scope: w.scopes.fin },
+      { effect: ["deny"], change: ["added"], selector: ["org"], actions: ["read"], scope: undefined },
+    ]);
+  });
+
+  // Kai T1 and N2: an entry that mixes grants with a record naming a version dave cannot read is not access configuration, so it keeps the marker, shows
+  // no scope on a grant, and splits grant lines only by place, effect and change, never by a hidden scope (the marker does not show how many).
+  it("grants next to a record naming a hidden version keep the marker, show no scope, and are not split by hidden scope (REQ-AUD-051)", async () => {
+    const mixed = h.audit.newActionId();
+    await tick();
+    const [hidden] = await versions(1, { scopeId: w.scopes.fin, scopeKind: "group", status: "withheld", writer: w.alice });
+    for (const scope of [w.scopes.fin, w.scopes.other]) {
+      await append({ actionId: mixed, action: "agent.grant", actor: actor(w.carol), refs: [{ type: "agent", id: "ag-t1", role: "subject" }, { type: "scope", id: scope, role: "selector" }], attrs: { effect: "allow", change: "added", selector: "scope", actions: "read" } });
+    }
+    await append({ actionId: mixed, action: "version.restore", actor: actor(w.carol), refs: [...refsOf("version", [hidden!], "restored"), ...refsOf("scope", [w.scopes.fin], "")], attrs: { status: "published" } });
+    const e = byId(await viewAll(dave), mixed);
+    expect(e?.hasHidden).toBe(true);
+    const grants = e?.actions.filter((a) => a.action === "agent.grant") ?? [];
+    expect(grants).toHaveLength(1);
+    expect(grants[0]).not.toHaveProperty("scope");
+    expect(JSON.stringify(e)).not.toContain(w.scopes.fin);
+    expect(JSON.stringify(e)).not.toContain(hidden!);
+  });
+
+  it("filters narrow only: a group of actions, an exact handle as actor or subject (a partial handle finds nothing), and a range of days", async () => {
+    const own = h.audit.newActionId();
+    const subject = h.audit.newActionId();
+    await tick(24 * 60);
+    const day = k.clock.now().toISOString().slice(0, 10);
+    await append({ actionId: own, action: "factor.bind", actor: actor(w.bob), refs: [{ type: "person", id: w.bob, role: "subject" }, { type: "factor", id: "fac_AAAAAAAAAAAAAAAAAAAAAA", role: "" }], attrs: { kind: "totp" } });
+    await tick();
+    await append({ actionId: subject, action: "account.role", actor: actor(w.carol), refs: [{ type: "person", id: w.bob, role: "subject" }], attrs: { change: "granted" } });
+    const all = await viewAll(dave);
+    const ids = async (filters: AuditViewFilters) => (await viewAll(dave, 100, filters)).map((e) => e.actionId);
+    const subset = (xs: string[]) => expect(all.map((e) => e.actionId)).toEqual(expect.arrayContaining(xs));
+    const byBob = await ids({ handle: w.bob });
+    expect(byBob).toEqual(expect.arrayContaining([own, subject]));
+    subset(byBob);
+    expect(await ids({ handle: w.bob.slice(0, -2) })).toEqual([]);
+    expect(await ids({ group: "factors", handle: w.bob })).toEqual([own]);
+    expect(await ids({ group: "accounts", from: day, to: day })).toEqual([subject]);
+    expect(await ids({ from: day, to: day })).toEqual([subject, own]);
+    expect((await ids({ to: day })).length).toBe(all.length);
+    for (const bad of [{ group: "everything" }, { from: "2026-02-30" }, { to: "yesterday" }]) expect(await ids(bad), JSON.stringify(bad)).toEqual([]);
+  });
+
+  it("every action of the vocabulary is in exactly one group of the filter", () => {
+    const grouped = Object.values(AUDIT_GROUP_ACTIONS).flat();
+    expect([...grouped].sort()).toEqual(Object.keys(ACTIONS).sort());
+    expect(new Set(grouped).size).toBe(grouped.length);
   });
 
   it("a decision point that cannot decide gives no entries at all, never an unfiltered one", async () => {
@@ -328,7 +452,7 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
         return w.directory.facts(handle, within);
       },
     };
-    await expect(auditEntriesFor({ ...deps, directory: flaky }, dave, { limit: 100 })).rejects.toBeInstanceOf(AuditViewUnavailable);
+    await expect(auditEntriesFor({ ...deps, directory: flaky }, dave, { sessionId: SESSION, limit: 100 })).rejects.toBeInstanceOf(AuditViewUnavailable);
   });
 
   it("types: a ViewEntry has no seq, no record count and no per-record field; an AdminViewer is built only by adminViewerFor", () => {

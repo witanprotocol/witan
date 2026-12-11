@@ -23,13 +23,13 @@ import { rollbackAndRelease } from "../db/release.js";
 import type { DirectoryFacts, PersonHandle } from "../directory/types.js";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { raiseAlert } from "../alerts/raise.js";
 import type { Clock } from "../clock.js";
 import { lp } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { actions, AuditUnavailable, factorRefFromStore, newFactorRef, withAuditedTx, withAuditRetries, type Audit, type AuditEntry, type AppendedHead } from "../audit/index.js";
 import type { Sessions } from "../auth/sessions.js";
 import { failureClass } from "../authz/context.js";
-import { bumpIntegrityAlert } from "../items/store.js";
 import { freshnessHeldUntil, passwordHeldNow } from "./hold.js";
 import { epochHolds } from "./issue.js";
 import { notify } from "./notices.js";
@@ -142,11 +142,14 @@ const OWNER_SQL = {
   session: { table: "page_sessions", live: "revoked_at is null and session_kind = 'full' and created_at > $2::timestamptz - interval '24 hours' and (expires_at is null or expires_at > $2)" },
 } as const;
 
+/**
+ * `cap`: this reservation reached the cap, so a wrong password must run the disable transaction (`passwordFailed`). `setupFailures`: the count of failed
+ * setup attempts after this one was counted (REQ-PRIN-029 item 4.3); it moves only for a setup attempt.
+ */
+export type Reservation = { ok: true; id: string; subject: Subject; source: string; cap: boolean; setupFailures: number } | { ok: false };
+
 /** An options request's passkey sign-in owner with its new live challenge, or a refusal with a wait (slice 2d). */
 export type PasskeyBegun = (Extract<PasskeyBegin, { ok: true }> & { challenge: Uint8Array<ArrayBuffer> }) | Extract<PasskeyBegin, { ok: false }>;
-
-/** `cap`: this reservation reached the cap, so a wrong password must run the disable transaction (`passwordFailed`). */
-export type Reservation = { ok: true; id: string; subject: Subject; source: string; cap: boolean } | { ok: false };
 
 /** How long a cap reservation may stand before a later attempt or the hourly tick runs its disable again: the check it belongs to has long ended. */
 export const CAP_RETRY_AFTER_MS = 60_000;
@@ -277,10 +280,12 @@ export class Guard {
 
   /**
    * The atomic step before a password check. Returns a reservation to verify against, or `{ ok: false }` when the attempt must be refused without
-   * checking the password and without counting (a wait in force, a disabled account, a source over its limit).
+   * checking the password and without counting (a wait in force, a disabled account, a source over its limit). `setup`: an attempt of the setup page
+   * (REQ-PRIN-029 item 4.3, #277 item 8): the same statements, the waits and the source limit of REQ-SEC-062 items 1 and 2, and the setup count; the
+   * disable of item 3 neither refuses it nor is reached by it.
    */
-  async reservePassword(subject: Subject, source: string): Promise<Reservation> {
-    const r = await this.reserve(subject, source);
+  async reservePassword(subject: Subject, source: string, opts: { setup?: boolean } = {}): Promise<Reservation> {
+    const r = await this.reserve(subject, source, opts.setup === true);
     if ("staleCap" in r) {
       // A cap reservation older than 60 seconds belongs to an attempt whose disable never committed: this attempt is refused as a failed check, and the
       // disable is tried again (an unreachable audit log leaves everything as it was and the next attempt tries once more).
@@ -290,7 +295,7 @@ export class Guard {
     return r;
   }
 
-  private async reserve(subject: Subject, source: string): Promise<Reserved> {
+  private async reserve(subject: Subject, source: string, setup: boolean): Promise<Reserved> {
     const now = this.d.clock.now();
     const windowEnd = (started: Date): number => started.getTime() + this.d.throttle.counterWindowSeconds * 1000;
     let fresh = false;
@@ -330,24 +335,25 @@ export class Guard {
       const srcExpired = windowEnd(src.window_started) <= now.getTime();
       const srcFailures = srcExpired ? 0 : src.failures;
       const refused =
-        (subject.kind === "person" && acc.pw_disabled) || (waitUntil !== null && waitUntil.getTime() > now.getTime()) || srcFailures >= this.d.throttle.sourceFailureLimit;
+        (subject.kind === "person" && acc.pw_disabled && !setup) || (waitUntil !== null && waitUntil.getTime() > now.getTime()) || srcFailures >= this.d.throttle.sourceFailureLimit;
       // While a cap reservation stands, every attempt on the account is refused without checking and without counting.
       if (capReservation !== null && acc.pw_cap_at !== null && now.getTime() - acc.pw_cap_at.getTime() >= CAP_RETRY_AFTER_MS) return { ok: false, staleCap: { id: capReservation } } as const;
       if (refused || capReservation !== null) return { ok: false } as const;
       const n = failures + 1;
       const id = randomUUID();
-      const cap = n >= this.d.throttle.maxFailures;
+      const cap = !setup && n >= this.d.throttle.maxFailures;
       const wait = waitAfter(n, this.d.throttle.waitsSeconds, acc.pw_longest_wait);
       // At the cap the count stays at L minus 1 and the cap reservation is set instead of the disable: the disable and its record commit together
-      // after the check (`passwordFailed`), never alone.
-      await c.query(
+      // after the check (`passwordFailed`), never alone. A setup attempt also counts on `setup_failures` in this same statement, for every subject kind, and
+      // the counting window never starts that count again (REQ-CRYPT-111 item 12.2, Cass I3); a sign-in adds 0.
+      const counted = await c.query<{ setup_failures: number }>(
         `update account_guard set pw_failures = $2, pw_wait_until = $3, pw_reservation = $4, updated_at = $5,
-                pw_cap_reservation = $7, pw_cap_at = $8, window_started = case when $6 then $5 else window_started end
-          where subject = $1`,
-        [key, cap ? failures : n, new Date(now.getTime() + wait * 1000), id, now, subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime(), cap ? id : null, cap ? now : null],
+                pw_cap_reservation = $7, pw_cap_at = $8, window_started = case when $6 then $5 else window_started end, setup_failures = setup_failures + $9
+          where subject = $1 returning setup_failures`,
+        [key, cap ? failures : n, new Date(now.getTime() + wait * 1000), id, now, subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime(), cap ? id : null, cap ? now : null, setup ? 1 : 0],
       );
       await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [source, srcFailures + 1, srcExpired, now]);
-      return { ok: true, id, subject: { kind: subject.kind, key }, source, cap } as const;
+      return { ok: true, id, subject: { kind: subject.kind, key }, source, cap, setupFailures: counted.rows[0]?.setup_failures ?? 0 } as const;
     });
     if (fresh) this.admittedOne();
     return out;
@@ -382,6 +388,21 @@ export class Guard {
     await this.tx(async (c) => {
       await c.query(
         `update account_guard set pw_failures = 0, pw_wait_until = null, pw_cap_reservation = null, pw_cap_at = null, updated_at = $3
+          where subject = $1 and pw_reservation = $2`,
+        [r.subject.key, r.id, this.d.clock.now()],
+      );
+      await c.query("update source_guard set failures = greatest(failures - 1, 0) where source = $1", [r.source]);
+    });
+  }
+
+  /**
+   * A setup attempt whose code verified (REQ-PRIN-029 item 4.3: a failed attempt is one whose code is not verified): as `passwordSucceeded`, and the setup
+   * count this reservation raised is given back. Completion then starts every count again in its own transaction.
+   */
+  async setupVerified(r: Extract<Reservation, { ok: true }>): Promise<void> {
+    await this.tx(async (c) => {
+      await c.query(
+        `update account_guard set pw_failures = 0, pw_wait_until = null, pw_cap_reservation = null, pw_cap_at = null, setup_failures = greatest(setup_failures - 1, 0), updated_at = $3
           where subject = $1 and pw_reservation = $2`,
         [r.subject.key, r.id, this.d.clock.now()],
       );
@@ -792,8 +813,9 @@ export class Guard {
    * One passkey assertion for an account, in one transaction with the locks in the server's order (person share, record share, users share, then the owner
    * row and the source row for update). The challenge is used up first, whether or not the assertion then verifies; the credential must be one of this
    * account's own whatever the client sent. A failure is counted on the owner (the page session or sign-in attempt that holds the challenge), never on the
-   * account, and on the source as a wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises the content-free
-   * alert in the same transaction. The account must be active and not blocked by an erasure, read on this transaction (slice 2d, Kai I6).
+   * account, and on the source as a wait, never towards any disable (REQ-SEC-075 item 3). A regression of the signature counter raises an alert, after
+   * the transaction, naming the account the credential is bound to. The account must be active and not blocked by an erasure, read on this transaction
+   * (slice 2d, Kai I6).
    */
   async attemptAssertion<T>(handle: PersonHandle, a: AssertionAttempt<T>): Promise<FactorOutcome<T>> {
     return this.assertOnce("second_factor", handle, { ...a, userHandle: null, onSuccess: (tx, ctx) => a.onSuccess(tx, ctx) });
@@ -909,15 +931,16 @@ export class Guard {
         await c.query(`update ${o.table} set assertion_failures = $2, assertion_wait_until = $3${mode === "passkey_signin" ? ", used_at = $4" : ""} where id = $1`, [a.owner.id, n, new Date(now.getTime() + wait * 1000), ...(mode === "passkey_signin" ? [now] : [])]);
         await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [a.source, srcFailures + 1, srcExpired, now]);
       }
-      // The alert of a regression is content-free and is written on this transaction: it commits with the bookkeeping of the failure, or neither does, so it
-      // cannot be lost on its own (a failed write ends the request in an error and the attempt is not kept; fix round 1, item 9, Rex I4).
-      if (alert) await bumpIntegrityAlert(c, "passkey_counter", "", now);
       await c.query("commit");
       committed = true;
       return outcome;
     } finally {
       await rollbackAndRelease(c, committed);
       await a.accounts.settleFloors(c);
+      // The alert of a regression is raised after the transaction, off the request path (REQ-CRYPT-130 item 8; this reverses fix round 1 item 9): its
+      // write cannot change the answer, which stays the wrong-assertion one, and a crash before the write can lose it (item 9). It names the account the
+      // credential is bound to, the person whose passkey may have been copied (item 2; decision #290(6)), and never the credential ID or the source.
+      if (alert) raiseAlert({ pool: this.d.pool, clock: this.d.clock }, { kind: "passkey_counter", subject: { type: "person", handle } });
     }
   }
 }

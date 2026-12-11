@@ -204,7 +204,7 @@ async function restoreWithLock(backupTime: string, deps: RestoreCliDeps, hooks: 
     } else {
       const unlocked = await unlockKeys(deps.cfg, deps.clock, { log: deps.err });
       try {
-        const dir = await restoreDirectory({ pool, ring: owner, keys: unlocked, report: makeIntegrityReporter({ pool, ring: owner, clock: deps.clock }) });
+        const dir = await restoreDirectory({ pool, ring: owner, keys: unlocked, report: makeIntegrityReporter({ pool, ring: owner, clock: deps.clock, wait: true }) });
         deps.out(
           `directory: ${dir.floorsSet} record floors set, ${dir.entriesAdded} lookup entries (names and passkeys) added, ${dir.entriesRemoved} removed` +
             (dir.unreadable.length > 0 ? `; records that do not open (kept fail closed): ${dir.unreadable.join(", ")}` : "") +

@@ -28,7 +28,10 @@ export interface Fault {
   appliesTo?: "item_evaluations";
 }
 
-/** The named points at which a test may stop or fail a step of the server (transitions, the sweep, a verified factor). Each fires once. */
+/**
+ * The named points at which a test may stop or fail a step of the server (transitions, the sweep, a verified factor, from slice 2d the credential entry
+ * steps, and from slice 3 the admin actions, the signing key change, the setup page and the alert write). Each fires once.
+ */
 export const STEP_NAMES = [
   "after_new_wrap",
   "after_state_commit",
@@ -41,6 +44,13 @@ export const STEP_NAMES = [
   "after_cred_entry_insert",
   "after_commit_before_entry_removal",
   "after_status_read",
+  // Slice 3: the admin actions, the signing key change, the setup page and the alert write.
+  "admin_after_form_consumed",
+  "admin_before_commit",
+  "signing_key_after_audit",
+  "setup_after_code_verified",
+  "setup_in_locked_change",
+  "alert_before_write",
 ] as const;
 export type StepName = (typeof STEP_NAMES)[number];
 export const STEP_MODES = ["error", "exit", "hold"] as const;

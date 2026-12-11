@@ -71,13 +71,22 @@ export interface Sessions {
   revokeOtherSessions(handle: PersonHandle, exceptSessionId: string, db?: Pick<PoolClient, "query">): Promise<void>;
   /** Revokes every page session of the person and runs every registered revoker (OAuth families, REQ-SEC-016). With `db` it runs on the caller's transaction. */
   revokeSessionsFor(handle: PersonHandle, db?: Pick<PoolClient, "query">): Promise<void>;
+  /** Revokes this one page session (a binding or recovery session that signs out, REQ-SEC-016), and nothing else of the account. */
+  revokeSession(sessionId: string): Promise<void>;
   addRevoker(fn: Revoker): void;
+  /** Runs with the IDs of the page sessions each revocation ended (the admin drafts are dropped by page session ID, never by handle, Kai M2). */
+  addSessionRevoker(fn: (sessionIds: readonly string[]) => void): void;
 }
 
 const hashToken = (t: string): string => createHash("sha256").update(t).digest("hex");
 
 export function createSessions(pool: Pool, clock: Clock): Sessions {
   const revokers: Revoker[] = [];
+  const sessionRevokers: Array<(sessionIds: readonly string[]) => void> = [];
+  const ended = (rows: ReadonlyArray<{ id: string }>): void => {
+    const ids = rows.map((r) => r.id);
+    if (ids.length > 0) for (const fn of sessionRevokers) fn(ids);
+  };
   async function load(cookie: string, kind: "full" | "recovery"): Promise<PageSession | null> {
     if (!cookie) return null;
     const { rows } = await pool.query<{
@@ -141,11 +150,13 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
 
     async revokeOtherSessions(handle, exceptSessionId, within) {
       const revoke = async (db: Pick<PoolClient, "query">): Promise<void> => {
-        await db.query(
+        const r = await db.query<{ id: string }>(
           `update page_sessions set revoked_at = $3
-            where revoked_at is null and id <> $2 and person_id = (select id from persons where person_handle = $1)`,
+            where revoked_at is null and id <> $2 and person_id = (select id from persons where person_handle = $1)
+           returning id`,
           [handle, exceptSessionId, clock.now()],
         );
+        ended(r.rows);
         for (const fn of revokers) await fn(handle, db);
       };
       // On the caller's transaction (a factor removal, Task 12: the record row first, then the sessions), the revocation commits or rolls back with the change.
@@ -165,13 +176,20 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
       }
     },
 
+    async revokeSession(sessionId) {
+      const r = await pool.query<{ id: string }>("update page_sessions set revoked_at = $2 where id = $1 and revoked_at is null returning id", [sessionId, clock.now()]);
+      ended(r.rows);
+    },
+
     async revokeSessionsFor(handle, within) {
       const revoke = async (tx: Pick<PoolClient, "query">): Promise<void> => {
-        await tx.query(
+        const r = await tx.query<{ id: string }>(
           `update page_sessions set revoked_at = $2
-            where revoked_at is null and person_id = (select id from persons where person_handle = $1)`,
+            where revoked_at is null and person_id = (select id from persons where person_handle = $1)
+           returning id`,
           [handle, clock.now()],
         );
+        ended(r.rows);
         for (const fn of revokers) await fn(handle, tx);
       };
       // On the caller's transaction (the disable of a factor at its cap), the revocation commits or rolls back with the change that causes it.
@@ -194,6 +212,10 @@ export function createSessions(pool: Pool, clock: Clock): Sessions {
 
     addRevoker(fn) {
       revokers.push(fn);
+    },
+
+    addSessionRevoker(fn) {
+      sessionRevokers.push(fn);
     },
   };
 }

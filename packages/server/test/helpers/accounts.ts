@@ -70,7 +70,7 @@ export async function setTestPassword(store: Pick<AccountRecordStore, "changeRec
   const r = await store.changeRecord(handle as PersonHandle, (rec) => {
     rec.passwordHash = hash ?? `h:${password}`;
     rec.passwordLong = [...password].length >= 15;
-    rec.passwordEpoch += 1;
+    rec.passwordEpoch = (rec.passwordEpoch ?? 0) + 1;
   });
   if (r.kind !== "ok") throw new Error(`could not set the password: ${r.kind}`);
 }
@@ -79,6 +79,7 @@ export async function setTestPassword(store: Pick<AccountRecordStore, "changeRec
 export async function hashOf(store: Pick<AccountRecordStore, "openRecord">, handle: string): Promise<string> {
   const o = await store.openRecord(handle as PersonHandle);
   if (o.kind !== "ok") throw new Error(`no readable record: ${o.kind}`);
+  if (o.record.passwordHash === undefined) throw new Error("no password");
   return o.record.passwordHash;
 }
 

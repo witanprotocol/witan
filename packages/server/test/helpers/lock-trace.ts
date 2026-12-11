@@ -12,6 +12,15 @@ import { lockRank } from "../../src/db/lock-order.js";
  */
 export function lockedTable(sql: string): string | null {
   const s = sql.replace(/\s+/g, " ").trim().toLowerCase();
+  // A row lock covers the outer query's tables, never a subquery's; `for update of x` names the alias it locks.
+  if (/ for (?:update|share)\b/.test(s)) {
+    let outer = s;
+    for (let prev = ""; prev !== outer; ) [prev, outer] = [outer, outer.replace(/\((?:select|with) [^()]*\)/g, "()")];
+    const alias = / for (?:update|share) of (\w+)/.exec(outer)?.[1];
+    const aliased = alias ? new RegExp(`\\b(?:from|join) (?:public\\.)?(\\w+)(?: as)? ${alias}\\b`).exec(outer) : null;
+    const t = aliased?.[1] ?? (alias && /\bfrom (?:public\.)?(\w+)/.exec(outer)?.[1] === alias ? alias : null) ?? /\bfrom (?:public\.)?(\w+)/.exec(outer)?.[1];
+    if (t && !/^(?:update|delete|insert)/.test(s)) return t;
+  }
   // The credential locks (lock order rule 8), named by their class.
   if (s.startsWith(`select pg_advisory_xact_lock(${CREDENTIAL_LOCK_CLASS}, `)) return "credential_locks";
   const m =
@@ -39,7 +48,12 @@ export function traced(pool: Pool): { pool: Pool; trace: Trace } {
   const holders = new WeakMap<object, { log: string[] | null }>();
   const wrapped = new Proxy(pool, {
     get(target, prop) {
-      if (prop !== "connect") return Reflect.get(target, prop, target) as unknown;
+      // Everything but `connect` runs on the pool itself: `pool.query` takes a client with the callback form of `connect`, which the traced one does not
+      // offer, and a single statement outside a transaction is not part of any traced transaction.
+      if (prop !== "connect") {
+        const v = Reflect.get(target, prop, target) as unknown;
+        return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      }
       return async (): Promise<PoolClient> => {
         const client = await target.connect();
         const log: string[] = [];

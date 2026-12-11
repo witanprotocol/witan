@@ -7,7 +7,7 @@ import cookie from "@fastify/cookie";
 import formbody from "@fastify/formbody";
 import type { Sessions } from "../auth/sessions.js";
 import { KeyServiceUnavailable, type KeyService } from "../crypto/key-service.js";
-import type { Directory } from "../directory/types.js";
+import type { Directory, PersonHandle } from "../directory/types.js";
 import { systemClock, type Clock } from "../clock.js";
 import { mountMcp } from "../mcp/endpoint.js";
 import { registerAuthorize } from "../oauth/authorize.js";
@@ -24,12 +24,20 @@ import { Guard } from "../accounts/guard.js";
 import { Notices } from "../accounts/notices.js";
 import { clientAddress, trustedMatcher } from "../accounts/source.js";
 import type { ThrottleConfig } from "../accounts/waits.js";
+import { notBuiltServices } from "../admin/api.js";
+import { DraftStore } from "../admin/drafts.js";
+import { buildAdminServices, type AdminServiceDeps } from "../admin/services.js";
+import type { AdminStep as AdminStepName } from "../admin/commit.js";
+import { createSetupPage } from "../accounts/setup-page.js";
+import { registerAdmin } from "../web/admin/index.js";
 import { registerAssets } from "../web/assets.js";
 import { failurePage, notFoundPage } from "../web/layout.js";
 import { HUMAN_PAGES } from "../web/pages.js";
 import { registerApprovals } from "../web/approval.js";
 import { registerDeclassifications } from "../web/declassify.js";
 import { isPrivilegedAccount } from "../accounts/hold.js";
+import { isOrgAdmin } from "../directory/admin.js";
+import { listAccounts } from "../directory/list.js";
 import { registerEnrol } from "../web/enrol.js";
 import { registerRecover } from "../web/recover.js";
 import { hashPassword } from "../directory/builtin.js";
@@ -46,11 +54,16 @@ import { defaultHashGate, registerSignin } from "../web/signin.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { registerHealth } from "./health.js";
 
+type AdminStep = (name: AdminStepName) => Promise<void> | void;
+type SetupStep = (name: "after_code_verified" | "in_locked_change") => Promise<void> | void;
+
 export interface AppDeps {
   cfg: Config;
   pool: Pool;
   /** Absent in tests of slice 1 routes that need no keys. */
   keys?: KeyService;
+  /** The keyring store: the admin page's account creation writes the person key and the lookup entry (slice 3 Task 7). */
+  ring?: AdminServiceDeps["ring"];
   directory?: Directory;
   sessions?: Sessions;
   /** Source of "now" for expiry decisions; the test seam moves it. */
@@ -78,6 +91,9 @@ export interface AppDeps {
   firstBindingHoldMs?: number;
   /** The operational log (REQ-CRYPT-070): one content-free line per request. Absent in most tests. */
   log?: (msg: string) => void;
+  /** Test build only: the named points of the admin actions and of the setup page (plan Task 23). The release entry point sets neither. */
+  adminStep?: AdminStep;
+  setupStep?: SetupStep;
   /** Bounds the password hashing of the sign-in page, the change page and the removal that sets a password (item 7, REQ-SEC-081 item 3). Default: `defaultHashGate()`; tests pass a small one. */
   hashGate?: Gate;
   /** Makes the stored form of a new password for the factor page (Task 12). Default: Argon2id; tests pass a cheap one. */
@@ -133,6 +149,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const store = createOAuthStore(pool, clock);
     // Sign-out and admin revocation end OAuth sessions too (REQ-SEC-016).
     sessions.addRevoker((handle, db) => store.revokeFamiliesFor(handle, db));
+    // The admin input kept across a step-up goes with the page session that kept it (REQ-ADM-005, Kai M2).
+    const drafts = new DraftStore(clock);
+    sessions.addSessionRevoker((ids) => drafts.dropSessions(ids));
     sessions.addRevoker(async (handle, db) => {
       // Outstanding authorization codes die with the sign-out (they are also bound to the page session).
       await db.query(
@@ -153,7 +172,47 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         : undefined;
       const notices = new Notices(pool, clock);
       registerAssets(scope);
-      registerNotices(scope, { cfg, sessions, notices });
+      const accountsForNotices = deps.accounts;
+      registerNotices(scope, {
+        cfg,
+        sessions,
+        notices,
+        ...(accountsForNotices
+          ? {
+              admin: {
+                isAdmin: (h: string) => isOrgAdmin(pool, h),
+                nameOf: async (h: string) => {
+                  const l = (await listAccounts({ pool, accounts: accountsForNotices }, h as PersonHandle))[0];
+                  return !l || l.unreadable ? null : l.name;
+                },
+              },
+            }
+          : {}),
+      });
+      // One gate for every Argon2 hash of a password request (REQ-SEC-081 item 3, last sentence; BP-42): sign-in, the change page, the removal that sets a
+      // password and the setup page (REQ-SEC-080 item 1).
+      const hashGate = deps.hashGate ?? defaultHashGate();
+      const adminServices =
+        deps.keys && deps.ring && deps.accounts && deps.audit && guard
+          ? buildAdminServices({ pool, audit: deps.audit, accounts: deps.accounts, ring: deps.ring, keys: deps.keys, clock, records: deps.accounts, totpDisabled: (h) => guard.totpDisabled(h), drafts, sessions, cfg, directory, ...(deps.notice ? { testBuild: true } : {}), ...(deps.adminStep ? { step: deps.adminStep } : {}), ...(deps.signer ? { signer: deps.signer } : {}) })
+          : notBuiltServices();
+      const setup =
+        deps.keys && deps.accounts && deps.audit && throttle
+          ? createSetupPage({
+              keysServing: () => throttle.keysServing(),
+              guard: throttle.guard,
+              directory,
+              accounts: deps.accounts,
+              hashGate,
+              hash: deps.hash ?? hashPassword,
+              orgName: () => readOrgName(deps.keys as KeyService, pool),
+              audit: deps.audit,
+              clock,
+              ...(deps.log ? { log: deps.log } : {}),
+              ...(deps.setupStep ? { step: deps.setupStep } : {}),
+            })
+          : undefined;
+      registerAdmin(scope, { cfg, sessions, clock, services: adminServices, ...(setup ? { setup } : {}), ...(throttle ? { isTrusted: throttle.isTrusted } : {}) });
       const attempts = new SigninAttempts(pool, clock);
       if (throttle && deps.accounts && deps.tools && deps.audit) registerApprovals(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
       if (throttle && deps.accounts && deps.tools && deps.audit) registerDeclassifications(scope, { cfg, sessions, accounts: deps.accounts, guard: throttle.guard, clock, tools: deps.tools, audit: deps.audit, ...(deps.log ? { log: deps.log } : {}) });
@@ -167,7 +226,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       // The checks of a password change (REQ-SEC-081): the current password is checked on the sign-in counter, inside the sign-in's hash bound. The change page
       // and the removal of a last factor that sets a new password (REQ-SEC-076 item 3) share them. One gate for all three, built here whatever the caller
       // passes, so every Argon2 hash of a password request takes a place in the same bound (REQ-SEC-081 item 3, last sentence; BP-42).
-      const hashGate = deps.hashGate ?? defaultHashGate();
       const passwordDeps: PasswordDeps | undefined = throttle && enrol && deps.accounts
         ? {
             enrol,
@@ -184,10 +242,10 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       if (throttle && passwordDeps) registerPassword(scope, { sessions, guard: throttle.guard, isTrusted: throttle.isTrusted, password: passwordDeps });
       if (enrol && deps.accounts) registerRecover(scope, { cfg, pool, sessions, accounts: deps.accounts, enrol, clock, ...(throttle ? { totpDisabled: (h) => throttle.guard.totpDisabled(h) } : {}) });
       const recover = throttle && enrol && deps.accounts ? { store: deps.accounts, guard: throttle.guard, sessions, attempts, audit: enrol.audit, clock } : undefined;
-      registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(recover ? { recover } : {}), isPrivileged: (h) => isPrivilegedAccount(pool, h), ...(deps.log ? { log: deps.log } : {}), hashGate, ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}), ...(deps.unthrottledSignin ? { unthrottled: true as const } : {}) });
+      registerSignin(scope, { cfg, directory, sessions, notices, clock, ...(recover ? { recover } : {}), isPrivileged: (h) => isPrivilegedAccount(pool, h), isAdmin: (h) => isOrgAdmin(pool, h), ...(deps.log ? { log: deps.log } : {}), hashGate, ...(deps.accounts ? { accounts: deps.accounts, attempts } : {}), ...(throttle ? { throttle } : {}), ...(deps.notice ? { notice: deps.notice } : {}), ...(deps.unthrottledSignin ? { unthrottled: true as const } : {}) });
       registerMetadata(scope, cfg, tokens);
       registerAuthorize(scope, { cfg, pool, clock, sessions, notices, ...(deps.accounts ? { accounts: deps.accounts } : {}), ...(deps.cimd ? { cimd: deps.cimd } : {}) });
-      registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}) });
+      registerToken(scope, { cfg, pool, clock, directory, tokens, store, ...(deps.cimd ? { cimd: deps.cimd } : {}), ...(deps.audit ? { audit: deps.audit } : {}) });
       mountMcp(scope, { cfg, tokens, directory, store, ...(deps.tools ? { tools: deps.tools } : {}) });
     });
   }

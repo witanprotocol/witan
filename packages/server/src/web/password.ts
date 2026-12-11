@@ -87,7 +87,7 @@ ${signOutForm(csrf)}`;
           : html`<p class="warning" role="note">The 24-hour wait is over, but this session confirmed it was you while the wait was still running. ${stepup} once more, then change your password.</p>`;
         break;
       default:
-        body = html`<p class="warning" role="note"><strong>Password sign-in is turned off for your account.</strong> Password sign-in is turned off for your account after too many wrong passwords, so you cannot change your password here. Whoever runs your Witan server can turn it back on with <code>witan reenable</code>. Nothing was changed.</p>`;
+        body = html`<p class="warning" role="note"><strong>Password sign-in is turned off for your account.</strong> Password sign-in is turned off for your account after too many wrong passwords, so you cannot change your password here. Ask an administrator to turn it back on. Nothing was changed.</p>`;
     }
     return sendHtml(reply, status, page("Change your password", html`<h1>Change your password</h1>\n${body}\n<p><a href="/account/factors">Back to your second factors</a></p>`));
   }
@@ -101,7 +101,7 @@ ${signOutForm(csrf)}`;
         "Change your password",
         html`<h1>Change your password</h1>
 ${opts.stepped ? html`<p class="success" role="status">You confirmed it is you. Now change your password.</p>\n` : ""}${opts.message ? html`<p class="${opts.status === 401 ? "warning" : "error"}" role="alert">${opts.message}</p>\n` : ""}<p class="muted">The new password needs at least 8 characters, and at least 15 if you want to be able to remove your last second factor later. When it changes, every other session of yours ends and the AI apps connected to your account are disconnected: you will have to connect them again.</p>
-<p class="muted">Wrong current passwords count: too many turn password sign-in off for your account until whoever runs your Witan server turns it back on.</p>
+<p class="muted">Wrong current passwords count: too many turn password sign-in off for your account until an administrator turns it back on.</p>
 <form method="post" action="${PASSWORD_PATH}">
 <input type="hidden" name="csrf" value="${csrf}">
 <label>Current password <input type="password" name="current_password" autocomplete="current-password" required></label>

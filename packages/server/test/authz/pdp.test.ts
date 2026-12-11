@@ -41,12 +41,13 @@ describe("decision point", () => {
     await addGrant(db.pool, "ag-specific-allow-broad-deny", { selector: "groups", actions: ["read"], effect: "deny" });
     await addAgent(db.pool, w.orgId, "ag-blocked", "blocked");
     await addGrant(db.pool, "ag-blocked", { selector: "org", actions: ["read"], effect: "allow" });
-    pdp = createPdp({ db: db.pool, directory: w.directory, orgId: w.orgId });
+    pdp = createPdp({ db: db.pool, directory: w.directory, orgId: w.orgId, onBadState: (id) => badStates.push(id) });
   });
   afterAll(async () => {
     await db.stop();
   });
 
+  const badStates: string[] = [];
   /** Both decisions of a pair, with no early stop, so a row of the table can say which half denied. */
   async function decide(person: string, agent: string, action: string, scope: string, status: string, ownPrivate: string, writer = person) {
     const req = pairRequest(person, agent, action, { scope, status, writer }, contextFor(w, ownPrivate));
@@ -75,6 +76,18 @@ describe("decision point", () => {
       const person = who === "alice" ? w.alice : w.bob;
       const [user] = await decide(person, "ag-org", "read", scope, status, S().priv[who === "alice" ? "alice" : "bob"]);
       expect(user).toBe(expected);
+    });
+
+    it("a status and scope type that are not allowed together is a deny and raises the bad state hook; an allowed one, or an erased version, raises nothing (REQ-CRYPT-130 item 9)", async () => {
+      const at = badStates.length;
+      expect((await decide(w.alice, "ag-org", "read", S().priv.alice, "published", S().priv.alice))[0]).toBe(false);
+      expect((await decide(w.alice, "ag-org", "read", S().fin, "pending", S().priv.alice))[0]).toBe(false);
+      expect((await decide(w.alice, "ag-org", "read", S().fin, "private", S().priv.alice))[0]).toBe(false);
+      expect(badStates.length).toBe(at + 3);
+      await decide(w.alice, "ag-org", "read", S().fin, "published", S().priv.alice);
+      await decide(w.alice, "ag-org", "read", S().priv.alice, "pending", S().priv.alice);
+      await decide(w.alice, "ag-org", "read", S().fin, "erased", S().priv.alice);
+      expect(badStates.length).toBe(at + 3);
     });
 
     it("a version whose `writer` property names the person but whose scope is someone else's is denied", async () => {

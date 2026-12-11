@@ -16,7 +16,7 @@ import { dirSupport } from "./dir-support.js";
 import { fixtureSanity } from "./leak.js";
 import { grep } from "../grep.js";
 import type { World } from "./world.js";
-import { notBuilt } from "./support.js";
+import { alertRowsText, notBuilt } from "./support.js";
 
 /** A client address no other part of the run has used. */
 const source = (): string => nextSource();
@@ -48,13 +48,11 @@ export function throttleCases(w: World): void {
   };
 
   describe("TC-AUTH-030 sign-in throttling", () => {
-    notBuilt("TC-AUTH-030 admin re-enable", "the admin's re-enable (dave's page), the (g) admin page warning and the first run of (j) need the admin page (slice 3)");
-    notBuilt("TC-AUTH-030 (g) out-of-band channel", "the out-of-band notice channel is not built (slice 3)");
+    notBuilt("TC-AUTH-030 (g) out-of-band channel", "the out-of-band notice channel is not built (decision #277 item 9, REQ-SEC-062 item 4)");
     notBuilt("TC-AUTH-030 passkey re-enable", "waits for spec follow-up SF5 (TC-AUTH-030 (g) wording) and the out-of-band channel");
     notBuilt("TC-AUTH-030 email address", "the email address safeguards (REQ-PRIN-024, 025) are not built");
     notBuilt("TC-AUTH-030 (i) no trusted proxy", "the first half of (i) needs a deployment with no trusted proxy; the run's deployment trusts the harness's proxy");
     it.skip("TC-AUTH-030 (h) device token", () => undefined);
-    notBuilt("TC-AUTH-030 (c), (g) account comparison and audit", "the comparison of erin's account before and after the re-enable (authenticators, groups, no user created, no session issued) needs the account read seam of slice 3, and the notice of the re-enable needs the out-of-band channel (slice 3)");
     notBuilt("TC-AUTH-030 (h) run 3", "the third run needs the server's declared number of device-token failures, which the limits declaration does not carry yet");
     it.skip("TC-AUTH-030 (g) passkey path", () => undefined);
     // These cases test the waits themselves: the driver must not wait them out between attempts.
@@ -174,7 +172,7 @@ export function throttleCases(w: World): void {
           const disabled = (await since(m)).filter((x) => x.action === "account.password_disable" && x.refs.some(([t, id]) => t === "person" && id === handle));
           expect(disabled, `after L such attempts password sign-in is disabled: one account.password_disable record (each attempt counted on her account); her handle is ${handle}; the records of the run: ${(await since(m)).map((x) => x.action).join(", ")}; per attempt: ${trail.join(" || ")}; ${await a.guardState()}`).toHaveLength(1);
           expect((await alertCount()) - alertsBefore, "the integrity alert is raised").toBeGreaterThanOrEqual(1);
-          expect(grep(Buffer.from(await a.sql("item", "select row_to_json(r)::text from integrity_alerts r"), "utf8"), [user, handle]), "and is content-free").toEqual([]);
+          expect(grep(await alertRowsText(a, [handle]), [user, handle]), "and is content-free: no name, and her handle only as the subject of her record's alert (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
         } finally {
           await D.stopped();
           await D.putBack(handle, copy);

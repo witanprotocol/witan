@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +26,7 @@ describe("changing the embedding model", () => {
     await o.query("delete from search.state");
     await o.query("delete from search.entries");
     await o.query("delete from item_versions");
+    await settleAllAlerts();
     await o.query("delete from integrity_alerts");
   });
 

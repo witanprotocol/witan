@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import type { PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { mcpActor, systemActor } from "../../src/audit/actor.js";
@@ -39,6 +40,7 @@ describe("the audit append path", () => {
     h.hooks.afterSeqAssigned = undefined;
     h.hooks.afterAppend = undefined;
     await k.db.pool.query("drop trigger if exists audit_test_fail on audit_records");
+    await settleAllAlerts();
     await k.db.pool.query("delete from integrity_alerts where kind = 'audit_chain'");
   });
 
@@ -297,7 +299,7 @@ describe("the audit append path", () => {
     const before = await count();
     for (let i = 0; i < 2; i++) await expect(withAuditedTx(audit, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry())))).rejects.toBeInstanceOf(AuditUnavailable);
     expect(await count()).toBe(before);
-    expect((await h.alerts()).map((a) => a.key_id)).toEqual([`floor_invalid@${f.seq}`]);
+    expect((await h.alerts()).map((a) => a.seq)).toEqual([`${f.seq}`]);
     await h.owner.lowerAuditFloor({ orgId: f.orgId, epoch: f.epoch, seq: f.seq, mac: f.mac, tag: f.tag });
     audit.markWhole(); // the failure sticks in the process until the gate has checked the log again
   });
@@ -437,7 +439,7 @@ describe("the audit append path", () => {
       const seq = String(n + 1);
       await inject(seq, 2);
       await expect(attempt(fresh())).rejects.toBeInstanceOf(AuditUnavailable);
-      expect((await h.alerts()).map((x) => x.key_id)).toEqual([`epoch_order@${seq}`]);
+      expect((await h.alerts()).map((x) => x.seq)).toEqual([`${seq}`]);
       expect(await count()).toBe(n + 1);
       await k.db.pool.query("delete from audit_records where seq = $1", [seq]);
     });
@@ -446,7 +448,7 @@ describe("the audit append path", () => {
       const n = await count();
       await inject("9007199254740990", 1);
       await expect(attempt(fresh())).rejects.toBeInstanceOf(AuditUnavailable);
-      expect((await h.alerts()).map((x) => x.key_id)).toEqual(["seq_range@0"]);
+      expect((await h.alerts()).map((x) => x.seq)).toEqual(["0"]);
       expect(await count()).toBe(n + 1);
       await k.db.pool.query("delete from audit_records where seq = 9007199254740990");
     });
@@ -471,7 +473,7 @@ describe("the audit append path", () => {
       await k.db.pool.query("delete from audit_records where seq = 1");
       await expect(tryAppend(fresh())).rejects.toBeInstanceOf(AuditUnavailable);
       expect(await count()).toBe(before - 1);
-      expect((await h.alerts()).map((x) => x.key_id)).toEqual(["missing_start@1"]);
+      expect((await h.alerts()).map((x) => x.seq)).toEqual(["1"]);
       await putBack(first);
     });
 
@@ -479,7 +481,7 @@ describe("the audit append path", () => {
       const first = await keepFirst();
       await k.db.pool.query("update audit_records set action = 'account.password_disable' where seq = 1");
       await expect(tryAppend(fresh())).rejects.toBeInstanceOf(AuditUnavailable);
-      expect((await h.alerts()).map((x) => x.key_id)).toEqual(["missing_start@1"]);
+      expect((await h.alerts()).map((x) => x.seq)).toEqual(["1"]);
       await k.db.pool.query("update audit_records set action = $1 where seq = 1", [first.action]);
       await k.db.pool.query("update audit_records set mac = decode(repeat('ab', 32), 'hex') where seq = 1");
       await expect(tryAppend(fresh())).rejects.toBeInstanceOf(AuditUnavailable);
@@ -566,7 +568,7 @@ describe("the audit append path", () => {
     expect(await count()).toBe(n + 1);
     up = false; // a lost connection later: refused again, no alert (nothing is wrong with the log)
     await expect(withAuditedTx(a, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry("lost-again"))))).rejects.toBeInstanceOf(AuditUnavailable);
-    expect((await h.alerts()).map((x) => x.key_id)).toEqual([]);
+    expect((await h.alerts()).map((x) => x.seq)).toEqual([]);
   });
 
   // Last: it cuts the log below the floor and rebuilds it.
@@ -586,7 +588,7 @@ describe("the audit append path", () => {
     expect((await h.owner.auditFloor())?.seq).toBe(newest);
     const alerts = await h.alerts();
     expect(alerts).toHaveLength(1);
-    expect(alerts[0]).toMatchObject({ key_id: `below_floor@${newest}`, occurrences: 3 });
+    expect(alerts[0]).toMatchObject({ seq: `${newest}`, occurrences: 3 });
     expect(h.logs.join("\n")).not.toMatch(/alice|cut\d/);
     await k.db.pool.query("truncate audit_records");
     await startAuditRecords(k, h.owner);

@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 // The tool test environment (Task 7): the search environment plus tool dependencies, a way to call a tool as a person through an agent, and an HTTP
 // app that serves the real /mcp endpoint with a fake token service (the OAuth layer has its own tests).
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { createSessions } from "../../src/auth/sessions.js";
@@ -201,7 +202,8 @@ export async function startToolEnv(): Promise<ToolEnv> {
         await c.query("set local session_replication_role = replica");
         await c.query("truncate search.entries, item_versions cascade");
         await c.query("truncate readlog.entries");
-        await c.query("truncate integrity_alerts");
+        await settleAllAlerts();
+        await c.query("truncate alert_seen, integrity_alerts");
         await c.query("commit");
       } finally {
         c.release();

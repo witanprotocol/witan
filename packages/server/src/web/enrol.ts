@@ -21,6 +21,7 @@ import type { AccountRecordStore } from "../accounts/store.js";
 import { otpauthUri, toBase32 } from "../accounts/totp.js";
 import { isBinding, SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
 import type { Config } from "../config.js";
+import { FIXED } from "./admin/copy.js";
 import { html, markerNote, showText, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, signOutForm } from "./layout.js";
 import { humanRoute } from "./pages.js";
@@ -60,7 +61,7 @@ const REFUSALS: Partial<Record<Why, string>> = {
   password_wrong: "The current password was not accepted. Nothing was changed.",
   password_wait: "You cannot try again yet. Too many wrong passwords were entered for this account, so the password you typed was not checked. Wait a little, then try again. Nothing was changed.",
   password_stale: "Your password changed while this request was being made, so nothing was changed. Try again.",
-  password_disabled: "Password sign-in is turned off for this account after too many wrong passwords. Whoever runs this server can turn it back on with the witan reenable command. Nothing was changed.",
+  password_disabled: "Password sign-in is turned off for your account after too many wrong passwords, so you cannot change your password here. Ask an administrator to turn it back on. Nothing was changed.",
   recovery_password: "A recovery page cannot change your password, and it cannot remove your last second factor while your password is shorter than 15 characters. Add a new second factor here, sign in with it, and change your password in a normal session. Nothing was changed.",
   password_session: "Your password can be changed only in a session that you started with a second factor. Sign in again with your second factor. Nothing was changed.",
   password_held: "Your password cannot be changed in this session yet. A second factor was added, recovered or reset in the last 24 hours, so for your safety the password stays the same for a day. Nothing was changed.",
@@ -169,7 +170,9 @@ ${!recovery && !binding && bound ? html`<h2>Password</h2>
     if (!session) return toSignin(req, reply);
     const q = req.query as Record<string, unknown>;
     const returnTo = q["return_to"] !== undefined ? safeReturnTo(q["return_to"], cfg.publicBaseUrl) : undefined;
-    return factorsPage(reply, session, { prompt: q["prompt"] === "1", done: doneLine(q), ...(returnTo ? { returnTo } : {}) });
+    // A binding or recovery session that tried an admin address is sent here with a fixed key and told why (REQ-SEC-082 item 3; Uma I1).
+    const adminNote = q["notice"] === "admin" ? html`<p class="notice" role="note">${FIXED.afterSignin}</p>\n` : "";
+    return factorsPage(reply, session, { prompt: q["prompt"] === "1", done: html`${adminNote}${doneLine(q)}`, ...(returnTo ? { returnTo } : {}) });
   });
 
   // ---- TOTP ------------------------------------------------------------------------------------------------------------------------------------
@@ -318,7 +321,7 @@ ${out.why === "wrong_code" ? codeForm(csrf) : ""}
 ${markerNote(markers)}${last ? html`<p class="warning" role="note"><strong>This is your last second factor.</strong> After you remove it you will sign in with your password only, and approving or administering will need a second factor again. This cannot be undone.</p>
 ` : html`<p>You will no longer be able to use it to sign in or to confirm it is you.</p>
 `}<p class="muted">Your other sessions end, and the AI apps connected to your account are disconnected: you will have to connect them again.</p>
-${needsPassword && !recovery ? html`<p class="muted">Wrong current passwords count: too many turn password sign-in off for your account until whoever runs your Witan server turns it back on.</p>
+${needsPassword && !recovery ? html`<p class="muted">Wrong current passwords count: too many turn password sign-in off for your account until an administrator turns it back on.</p>
 ` : ""}${needsPassword && recovery ? html`<p class="muted">Your last second factor stays while your password is shorter than 15 characters. Add a new one instead.</p>
 ` : html`<form method="post" action="${`${base}/${encodeURIComponent(factor)}/remove`}">
 <input type="hidden" name="csrf" value="${csrf}">

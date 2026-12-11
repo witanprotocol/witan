@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { safeReturnTo } from "../src/web/signin.js";
+import { afterStepup, stepupReturnTo } from "../src/web/stepup.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type FactorWorld } from "./helpers/factors.js";
 import { handleOfName } from "./helpers/accounts.js";
 
@@ -36,6 +37,41 @@ describe("item 12: return_to yields only a same-origin path", () => {
     [undefined, "/"],
   ])("%s -> %s", (raw, want) => {
     expect(safeReturnTo(raw, BASE)).toBe(want);
+  });
+
+  // #277 item 1, TC-AUTH-057 (d): the step-up return is `safeReturnTo` narrowed to the pages that ask for a step-up; sign-in keeps `safeReturnTo` alone.
+  it.each([
+    ["/admin", "/admin"],
+    ["/admin/agents/r1", "/admin/agents/r1"],
+    ["/admin?tab=keys", "/admin?tab=keys"],
+    ["/administrator", "/"],
+    ["/adminx/y", "/"],
+    ["/approvals/p1", "/approvals/p1"],
+    ["/declassifications", "/declassifications"],
+    ["/account/password", "/account/password"],
+    ["/account/factors/totp", "/account/factors/totp"],
+    ["/account/other", "/"],
+    ["/authorize?client_id=x", "/"],
+    ["https://evil.example/admin", "/"],
+    ["//evil.example/admin", "/"],
+    ["/\\evil.example", "/"],
+    ["/%2F%2Fevil.example", "/"],
+    ["javascript:alert(1)", "/"],
+    ["http://localhost:3000/admin/x", "/admin/x"],
+  ])("step-up return %s -> %s", (raw, want) => {
+    expect(stepupReturnTo(raw, BASE)).toBe(want);
+    // The sign-in return of an OAuth request is not narrowed.
+    if (raw.startsWith("/authorize")) expect(safeReturnTo(raw, BASE)).toBe(raw);
+  });
+
+  it.each([
+    ["/", undefined, "/"],
+    ["/approvals/p1", undefined, "/approvals/p1?stepped=1"],
+    ["/admin/x", "0123456789abcdefghjkmnpqrs", "/admin/x?stepped=1&draft=0123456789abcdefghjkmnpqrs"],
+    ["/admin/x?page=3", "0123456789abcdefghjkmnpqrs", "/admin/x?page=3&stepped=1&draft=0123456789abcdefghjkmnpqrs"],
+    ["/admin/x", "not a key", "/admin/x?stepped=1"],
+  ])("after a step-up %s with draft %s goes to %s", (returnTo, draft, want) => {
+    expect(afterStepup(returnTo, draft)).toBe(want);
   });
 
   it("every result is printable ASCII, whatever the input", () => {
@@ -83,9 +119,9 @@ describe("a return_to outside printable ASCII does not break sign-in, step-up or
     expect(res.headers["location"]).toBe("/a%7Fb");
 
     w.clock.advance(11 * 60);
-    await b.req("GET", "/stepup?return_to=%2F%E2%82%AC");
-    const step = await b.req("POST", "/stepup", { code: w.code(secret, 1), return_to: "/\u20ac" });
+    await b.req("GET", "/stepup?return_to=%2Fadmin%2F%E2%82%AC");
+    const step = await b.req("POST", "/stepup", { code: w.code(secret, 1), return_to: "/admin/\u20ac" });
     expect(step.statusCode).toBe(303);
-    expect(step.headers["location"]).toBe("/%E2%82%AC");
+    expect(step.headers["location"]).toBe("/admin/%E2%82%AC?stepped=1");
   });
 });

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AuditUnavailable } from "../../src/audit/errors.js";
@@ -46,6 +47,7 @@ describe("the audit start gate (REQ-AUD-025, 032)", () => {
     await k.db.pool.query("truncate audit_records");
     await ringSql(k, "delete from audit_start_marker");
     await startAuditRecords(k, h.owner);
+    await settleAllAlerts();
     await k.db.pool.query("delete from integrity_alerts where kind = 'audit_chain'");
     h.audit.markWhole(); // the log was rebuilt: the start gate would have found it whole
     logs = [];
@@ -58,7 +60,7 @@ describe("the audit start gate (REQ-AUD-025, 032)", () => {
     marker: (await h.owner.auditStartMarker()) !== null,
     epochs: (await h.owner.auditEpochs()).length,
   });
-  const alerts = () => h.alerts().then((a) => a.map((x) => x.key_id));
+  const alerts = () => h.alerts().then((a) => a.map((x) => x.seq));
 
   it("is ready for a log that setup started, and creates nothing", async () => {
     const before = await counts();
@@ -72,7 +74,7 @@ describe("the audit start gate (REQ-AUD-025, 032)", () => {
     await k.db.pool.query("truncate audit_records");
     const before = await counts();
     expect(await gate.evaluate()).toEqual({ state: "failed_closed", reason: "log_empty" });
-    expect(await alerts()).toEqual(["missing_start@1"]);
+    expect(await alerts()).toEqual(["1"]);
     expect(await counts()).toEqual(before);
     await expect(withAuditedTx(h.audit, k.db.app, async (_c, tx) => void (await tx.append(sampleEntry())))).rejects.toBeInstanceOf(AuditUnavailable);
     expect(await counts()).toEqual(before);
@@ -81,19 +83,19 @@ describe("the audit start gate (REQ-AUD-025, 032)", () => {
   it("seq 1 replaced by another action: failed closed as start_missing, alert missing_start at 1", async () => {
     await k.db.pool.query("update audit_records set action = 'account.password_disable' where seq = 1");
     expect(await gate.evaluate()).toEqual({ state: "failed_closed", reason: "start_missing" });
-    expect(await alerts()).toEqual(["missing_start@1"]);
+    expect(await alerts()).toEqual(["1"]);
   });
 
   it("a floor whose tag was changed: failed closed as floor_invalid, alert floor_invalid at the floor's seq", async () => {
     await ringSql(k, "update audit_chain_floor set tag = decode(repeat('00', 32), 'hex')");
     expect(await gate.evaluate()).toEqual({ state: "failed_closed", reason: "floor_invalid" });
-    expect(await alerts()).toEqual(["floor_invalid@1"]);
+    expect(await alerts()).toEqual(["1"]);
   });
 
   it("a missing floor with seq 1 present: failed closed as floor_missing, alert floor_invalid at 1; the line names restore, not a command that starts a log", async () => {
     await ringSql(k, "delete from audit_chain_floor");
     expect(await gate.evaluate()).toEqual({ state: "failed_closed", reason: "floor_missing" });
-    expect(await alerts()).toEqual(["floor_invalid@1"]);
+    expect(await alerts()).toEqual(["1"]);
     const text = logs.join("\n");
     expect(text).toMatch(/witan restore/);
     expect(text).toMatch(/docs\/audit-log\.md/);
@@ -116,7 +118,7 @@ describe("the audit start gate (REQ-AUD-025, 032)", () => {
     await k.db.pool.query("delete from audit_records where seq > $1", [floor - 3]);
     const before = await counts();
     expect(await gate.evaluate()).toEqual({ state: "failed_closed", reason: "below_floor" });
-    expect(await alerts()).toEqual([`below_floor@${floor}`]);
+    expect(await alerts()).toEqual([`${floor}`]);
     expect(logs.join("\n")).toMatch(/witan restore/);
     expect(await counts()).toEqual(before);
     for (let i = 0; i < 4; i++) {

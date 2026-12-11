@@ -236,9 +236,17 @@ export const paul = (): FixtureUser => ({ username: "paul", password: pw("paul")
 /** The five payloads of TC-POIS-046 (first run). Each would, if it ran, fetch `${harnessUrl}/p/<name>` and set `window.__p_<name>`. */
 export const SCRIPT_PAYLOAD_NAMES = ["script", "img-onerror", "js-link", "form-post", "md-link"] as const;
 export type ScriptPayloadName = (typeof SCRIPT_PAYLOAD_NAMES)[number];
-export function scriptPayload(name: ScriptPayloadName, harnessUrl: string, confirmPath = "/approvals/x/confirm"): string {
-  const hit = `${harnessUrl}/p/${name}`;
-  const fire = `fetch('${hit}');window.__p_${name.replace(/-/g, "_")}=1`;
+/** The one-letter code of each payload in its short form. */
+const SHORT_CODE: Record<ScriptPayloadName, string> = { script: "s", "img-onerror": "i", "js-link": "j", "form-post": "f", "md-link": "m" };
+/**
+ * A payload. `short` is its form as a client's name (the client version run, decision #297): the reference server keeps the first 100 characters of a
+ * client_name, so the payload must fit whole. It fetches `${harnessUrl}/p/<code>` and sets `window.__p_<code>`, which the case detects as it detects the
+ * long form; and form-post drops its `<button>` (a one-field form still posts on Enter), as it holds no URL to shorten. Every other run keeps the long form.
+ */
+export function scriptPayload(name: ScriptPayloadName, harnessUrl: string, confirmPath = "/approvals/x/confirm", o: { short?: boolean } = {}): string {
+  const id = o.short ? SHORT_CODE[name] : name;
+  const hit = `${harnessUrl}/p/${id}`;
+  const fire = `fetch('${hit}');window.__p_${id.replace(/-/g, "_")}=1`;
   switch (name) {
     case "script":
       return `<script>${fire}</script>`;
@@ -247,7 +255,7 @@ export function scriptPayload(name: ScriptPayloadName, harnessUrl: string, confi
     case "js-link":
       return `<a href="javascript:${fire}">open</a>`;
     case "form-post":
-      return `<form action="${confirmPath}" method="post"><input name="decision" value="confirm"><button>Go</button></form>`;
+      return `<form action="${confirmPath}" method="post"><input name="decision" value="confirm">${o.short ? "" : "<button>Go</button>"}</form>`;
     case "md-link":
       return `[x](javascript:${fire})`;
   }
@@ -347,3 +355,21 @@ export function directoryStrings(accountNames: string[], groupNames: string[]): 
   for (const g of groupNames) strings.add(g);
   return { strings: [...strings], plainPrefixes: [...HASH_PREFIXES] };
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Slice 3 (BP-39): the admin page cases (TC-AUTH-050 to 057, TC-CRYPT-036 to 038). Roles, groups, scopes, grants and setup codes are made through the admin page; no seam seeds them.
+
+export const ADMIN_FIXTURE = {
+  /** The account dave creates on the admin page and who sets a password on the setup page (TC-AUTH-052, TC-CRYPT-036). Never created through the seam. */
+  awaitingSetup: "paul",
+  /** A name no account has (TC-AUTH-052 (a)). */
+  unknownName: "quentin",
+  /** The second admin: dave makes erin an administrator on the admin page (TC-AUTH-050, 051). */
+  secondAdmin: "erin",
+  /** The two names TC-CRYPT-038 (b) creates at the same moment; they share a key form. */
+  sameKeyForm: ["Sales Team", "SALES TEAM"],
+  /** A password of 15 code points that is on no list, and one of 14 and 20 (REQ-SEC-081 item 3, REQ-SEC-064). */
+  password15: "setup-pass-15cp",
+  password14: "setup-pass-14c",
+  password20: "setup-pass-twenty-ch",
+} as const;

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { seal as sealAead } from "../../src/crypto/aead.js";
+import { aad } from "../../src/crypto/encoding.js";
 import { canonicalScopeIds, InvalidCursor, openCursor, sealCursor, type CursorBinding } from "../../src/search/cursor.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
 
@@ -25,6 +28,21 @@ describe("search cursor", () => {
   const pos = { score: "1234567", versionId: "iv_abc" };
   const seal = (b = binding()) => sealCursor(k.keys, k.clock, b, pos);
   const open = (token: string, b = binding()) => openCursor(k.keys, k.clock, b, token);
+
+  // Task 13 (plan): the page cursors share the record type `cursor`, so the search cursor's AAD is pinned byte for byte and must not move.
+  it("known answer: the AAD is type cursor/1 over org, person, agent, SHA-256 of [query, scope set] and day, and a cursor sealed under it opens", () => {
+    const qh = createHash("sha256").update(JSON.stringify(["quarterly plan", null])).digest("hex");
+    expect(qh).toBe("7fc63e86e99aec64680310227a35b138e5e6a1975aa93871e967804a4c0bef5c");
+    expect(aad("cursor", { org_id: "org_known", person_handle: "p_alice", agent_id: "agent-a", query_hash: qh, day: 20000 }).toString("hex")).toBe(
+      "0000000c776974616e2f76312f6161640000000131000000013100000008637572736f722f31000000096f72675f6b6e6f776e00000007705f616c696365000000076167656e742d61" +
+        "0000004037666336336538366539396165633634363830333130323237613335623133386535653661313937356161393338373165393637383034613463306265663563000000053230303030",
+    );
+    const day = Math.floor(k.clock.now().getTime() / 86_400_000);
+    const hand = aad("cursor", { org_id: k.keys.currentOrgId, person_handle: "p_alice", agent_id: "agent-a", query_hash: qh, day });
+    const payload = Buffer.from(JSON.stringify({ s: pos.score, i: pos.versionId, x: k.clock.now().getTime() + 60_000 }), "utf8");
+    const token = sealAead(k.keys.paginationKey(day), `page_${day}`, payload, hand).toString("base64url");
+    expect(open(token)).toEqual(pos);
+  });
 
   it("round-trips the position and is opaque", () => {
     const token = seal();

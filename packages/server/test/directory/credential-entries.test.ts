@@ -12,6 +12,7 @@ import { newFactorRef } from "../../src/audit/index.js";
 import { KeyServiceUnavailable, type KeyService } from "../../src/crypto/key-service.js";
 import { backfillCredentialEntries, type CredentialBackfillDeps } from "../../src/directory/credential-entries.js";
 import type { PersonHandle } from "../../src/directory/types.js";
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { makeIntegrityReporter } from "../../src/items/integrity.js";
 import { createKeyringOwner, type KeyringOwner } from "../../src/keyring/store.js";
 import { directoryGate } from "../../src/upgrade/gate.js";
@@ -31,7 +32,7 @@ describe("builtin-cred entries for passkeys bound before passkey sign-in (slice 
   const mac = (id: string): Buffer => credentialMac(w.k.keys, id);
   const entryOf = (id: string): Promise<string | null> => w.ring.findLookupEntry(mac(id));
   const alerts = async (): Promise<number> =>
-    Number((await w.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where key_id = 'person-record'")).rows[0]?.n);
+    Number((await settleAllAlerts(), await w.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'person_record'")).rows[0]?.n);
   const ready = (): Promise<boolean> => owner.credentialEntriesReady();
   const credentialsOf = async (h: PersonHandle): Promise<Array<{ ref: string; credentialId: string }>> => {
     const r = await w.store.openRecord(h);

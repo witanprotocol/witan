@@ -3,6 +3,8 @@
 import { sweepOrphanEntries } from "./directory/entry-sweep.js";
 import { configureBlocklist } from "./accounts/blocklist.js";
 import { sweepChallenges } from "./accounts/webauthn.js";
+import { sweepForms } from "./admin/forms.js";
+import { closeAlerts, expireAlerts } from "./alerts/raise.js";
 import { PasskeySignins } from "./accounts/passkey-signin.js";
 import { failureClass } from "./authz/context.js";
 import type { FastifyInstance } from "fastify";
@@ -39,6 +41,7 @@ import { Guard, type GuardStep } from "./accounts/guard.js";
 import { AccountRecordStore, type StoreStep } from "./accounts/store.js";
 import { makeIntegrityReporter } from "./items/integrity.js";
 import type { ThrottleConfig } from "./accounts/waits.js";
+import type { AdminStep } from "./admin/commit.js";
 import { buildApp } from "./http/app.js";
 import type { CimdDeps } from "./oauth/cimd.js";
 import type { Embedder } from "./search/embedder.js";
@@ -93,6 +96,9 @@ export async function createServer(
     wrapProvider?: (p: KeyProvider) => KeyProvider;
     /** Test build only: called after each account the one-time directory upgrade seals; it may throw to stop the start. */
     upgradeFault?: (sealedInThisRun: number) => void | Promise<void>;
+    /** Test build only: called at the named points of the admin actions and of the setup page (plan Task 23). */
+    adminStep?: (name: AdminStep) => Promise<void> | void;
+    setupStep?: (name: "after_code_verified" | "in_locked_change") => Promise<void> | void;
     /** Test build only: called at the named points of the account record store (see `StoreStep`). */
     accountStep?: (name: StoreStep) => Promise<void> | void;
     /** Test build only: called after the upgrade's cutover commits and before its storage rewrite. */
@@ -174,6 +180,12 @@ export async function createServer(
   };
   if (keys.serving()) await startSigner();
   keys.onReady(startSigner);
+  // A retired signing key verifies for 20 minutes after its rotation and is then destroyed with its private part (REQ-SEC-065 item 2): the signer
+  // already stops trusting it at that time; this destroys the row and writes the `signing_key_destroyed` key log entry within a minute of it.
+  const signingKeyTimer = setInterval(() => {
+    void ring.destroyExpiredSigningKeys(clock.now()).catch((e: unknown) => extra.log?.(`signing key expiry failed: ${failureClass(e)}`));
+  }, 60_000);
+  signingKeyTimer.unref();
   // The audit log (BP-27): the head pool is one connection used only by the holder of the audit lock; the start gate only reads and creates nothing.
   // It is evaluated before the server listens, again when the key service picks up a key that setup created, and every hour.
   const log0 = extra.log ?? (() => undefined);
@@ -258,6 +270,7 @@ export async function createServer(
     cfg,
     pool,
     keys,
+    ring,
     guard,
     accounts: extra.wrapAccounts ? extra.wrapAccounts(accounts) : accounts,
     audit,
@@ -271,6 +284,8 @@ export async function createServer(
     ...(extra.throttle ? { throttle: extra.throttle } : {}),
     ...(extra.firstBindingHoldMs !== undefined ? { firstBindingHoldMs: extra.firstBindingHoldMs } : {}),
     ...(extra.log ? { log: extra.log } : {}),
+    ...(extra.adminStep ? { adminStep: extra.adminStep } : {}),
+    ...(extra.setupStep ? { setupStep: extra.setupStep } : {}),
   });
   // Counters of unknown names and of sources leave with their counting window (REQ-CRYPT-111 item 3).
     // The 15-minute key re-check, and the pickup of a key that setup creates after the server started.
@@ -305,6 +320,10 @@ export async function createServer(
     // A cap (password or factor) whose disable never committed is tried again (Task 3R, S2): the hourly tick of the account guard.
     void guard.retryStaleCaps({ accounts, sessions }).catch((e: unknown) => extra.log?.(`cap retry failed: ${failureClass(e)}`));
     void sweepChallenges(pool, clock).catch((e: unknown) => extra.log?.(`challenge sweep failed: ${failureClass(e)}`));
+    // Admin forms older than a day and the forms of revoked page sessions (REQ-SEC-049, plan Task 2).
+    void sweepForms(pool, clock.now()).catch((e: unknown) => extra.log?.(`admin form sweep failed: ${failureClass(e)}`));
+    // Integrity alerts whose last occurrence is more than 90 days old (REQ-CRYPT-130 item 4), with their seen marks.
+    void expireAlerts(pool).catch((e: unknown) => extra.log?.(`alert expiry failed: ${failureClass(e)}`));
     // Slice 2d: the owners of passkey sign-ins that expired, with their challenges.
     void new PasskeySignins(pool, clock).sweep().catch((e: unknown) => extra.log?.(`passkey sign-in sweep failed: ${failureClass(e)}`));
     // Lookup entries that map to no account (a creation that stopped half way) leave after their grace, so the name can be used again (REQ-CRYPT-111 item 2).
@@ -323,10 +342,15 @@ export async function createServer(
     clearInterval(sweepTimer);
     stopRecount();
     clearInterval(gateTimer);
+    clearInterval(signingKeyTimer);
+    lazy.signer.stop?.();
     maintenance.stop();
     await projection?.idle();
     await verifier.idle();
     await keys.close();
+    // What the alert queues counted in this period is written before their pools close (REQ-CRYPT-130 item 8).
+    await closeAlerts(pool).catch(() => undefined);
+    await closeAlerts(alertPool).catch(() => undefined);
     await headPool.end().catch(() => undefined);
     await alertPool.end().catch(() => undefined);
     await ring.close();

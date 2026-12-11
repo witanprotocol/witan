@@ -16,13 +16,30 @@ import { wrapSpecOf, type WrapSpec, type WrapState, type WrapValues } from "./wr
 type Db = Pick<Pool | PoolClient, "query">;
 
 const scopeKeyId = (orgKeyVersion: number): string => `scope-meta_${orgKeyVersion}`;
-const scopeAad = (orgId: string, scopeId: string, orgKeyVersion: number): Buffer =>
-  aad("scope", { org_id: orgId, scope_id: scopeId, field: "name", org_key_version: orgKeyVersion });
+const scopeAad = (orgId: string, scopeId: string, orgKeyVersion: number, field: "name" | "description" = "name"): Buffer =>
+  aad("scope", { org_id: orgId, scope_id: scopeId, field, org_key_version: orgKeyVersion });
 
 /** A group or org scope name, sealed under the scope metadata key (REQ-CRYPT-124). The org key version rides in the sealed value's key ID. */
 export function sealScopeName(keys: KeyService, scopeId: string, name: string): Buffer {
   const v = keys.orgKeyVersion;
   return seal(keys.scopeMetadataKey(v), scopeKeyId(v), Buffer.from(name, "utf8"), scopeAad(keys.currentOrgId, scopeId, v));
+}
+
+/** A group scope's description (slice 3, REQ-ADM-030), sealed as the name is but with `field` `description`, so neither value opens as the other. */
+export function sealScopeDescription(keys: KeyService, scopeId: string, text: string): Buffer {
+  const v = keys.orgKeyVersion;
+  return seal(keys.scopeMetadataKey(v), scopeKeyId(v), Buffer.from(text, "utf8"), scopeAad(keys.currentOrgId, scopeId, v, "description"));
+}
+
+/** Opens a group scope's description: null when none is set, `undefined` when it fails to open. */
+export function openScopeDescription(keys: KeyService, scopeId: string, sealed: Buffer | null): string | null | undefined {
+  if (sealed === null) return null;
+  try {
+    const v = Number(/^scope-meta_(\d+)$/.exec(sealedKeyIdOf(sealed))?.[1]);
+    return open(keys.scopeMetadataKey(v), sealed, scopeAad(keys.currentOrgId, scopeId, v, "description"), scopeKeyId(v)).toString("utf8");
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -43,9 +60,9 @@ export async function readOrgName(keys: KeyService, db: Db): Promise<string | nu
 /**
  * Opens the names of the given scopes: org and group scopes only (a private scope's name is the fixed `Private`, built by the caller).
  * Callers pass only the scope references REQ-ITEM-013 lets this caller see. A name that fails to open is left out of the map, and the
- * caller treats that as an integrity failure of the version (REQ-AUTHZ-043).
+ * caller treats that as an integrity failure of the version (REQ-AUTHZ-043). `onFail` is told of each name that fails to open, for its alert (REQ-CRYPT-002).
  */
-export async function openScopeNames(keys: KeyService, db: Db, scopeIds: readonly string[]): Promise<Map<string, string | undefined>> {
+export async function openScopeNames(keys: KeyService, db: Db, scopeIds: readonly string[], onFail?: () => void): Promise<Map<string, string | undefined>> {
   const out = new Map<string, string | undefined>();
   if (scopeIds.length === 0) return out;
   const { rows } = await db.query<{ id: string; kind: string; sealed_name: Buffer | null }>(
@@ -62,6 +79,7 @@ export async function openScopeNames(keys: KeyService, db: Db, scopeIds: readonl
       out.set(r.id, open(keys.scopeMetadataKey(v), r.sealed_name, scopeAad(keys.currentOrgId, r.id, v), scopeKeyId(v)).toString("utf8"));
     } catch {
       out.set(r.id, undefined);
+      onFail?.();
     }
   }
   return out;

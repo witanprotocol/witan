@@ -20,22 +20,40 @@
 //     transaction begins, and the generation floor is raised after it commits (a raise that fails is retried by the next open or change). A keyring READ
 //     (the person key and the floor in one statement) may be made while the record row is held `for share` or `for update`: that read is what the lock
 //     exists for (Cass I1). The upgrade's advisory lock comes before everything in this list.
-//  8. (Slice 2d, Rex 2) The credential locks (`CREDENTIAL_LOCK_CLASS` in `src/accounts/store.ts`) are transaction advisory locks of the item store, first in
-//     this list: a binding's change takes the lock of the ID it binds before `persons`, and the cleanup of removed IDs takes theirs before it re-reads the
-//     record. The cleanup's re-read holds the record row for share inside a savepoint and rolls back to it before it deletes the entries, so its keyring
-//     write is made under the credential locks only, never under a row lock (rule 7). The binding's renewal of its entry's revision (Rex 2, round 3) is
-//     likewise a keyring write made under its credential lock before it locks `persons`. Several are taken in ascending key order.
+//  8. (Slice 2d, Rex 2) The credential locks (`CREDENTIAL_LOCK_CLASS` in `src/accounts/store.ts`) are transaction advisory locks of the item store, before
+//     `persons` in this list (after the slice 3 rows of rule 9, which no path that takes a credential lock holds): a binding's change takes the lock of the
+//     ID it binds before `persons`, and the cleanup of removed IDs takes theirs before it re-reads the record. The cleanup's re-read holds the record row
+//     for share inside a savepoint and rolls back to it before it deletes the entries, so its keyring write is made under the credential locks only, never
+//     under a row lock (rule 7). The binding's renewal of its entry's revision (Rex 2, round 3) is likewise a keyring write made under its credential lock
+//     before it locks `persons`. Several are taken in ascending key order. An admin action that removes a credential (the reset) runs the cleanup after
+//     its commit, on its own transaction.
+//  9. (Slice 3) Before every row below: the transaction-scoped advisory lock `NAMES_LOCK(org)` (group and scope name uniqueness, `src/admin/names.ts`),
+//     then the `org` row (`for share` by every admin action, `for update` by those that grant or remove the admin role or disable or enable an account:
+//     the last-admin lock, REQ-PRIN-031 item 3), then the `admin_forms` row `for update` (single use, REQ-SEC-049). `runAdminAction` takes all three
+//     itself, in this order, before its body (Cass I5). A child row's generation trigger updates its parent row, which comes earlier in the order and which
+//     every path has locked already.
 
 /** Tables in the order their rows are locked. Version rows are locked in ascending version ID when a path locks several. */
 export const LOCK_ORDER = [
+  // Slice 3: the last-admin lock and the single-use form row (rule 9). The names advisory lock comes before both.
+  "org",
+  "admin_forms",
   // Slice 2d (Rex 2): not a table; the advisory locks of rule 8.
   "credential_locks",
   "persons",
   "account_records",
   "account_guard",
-  // Slice 2d (Kai I6): an assertion reads the account's status on its transaction with the user row for share, after the record. Slice 3 has `groups`
-  // between `account_guard` and `users`, so `users` sits after `account_guard` here too (Remy N-R1).
+  // Slice 3: the directory and authorisation rows an admin action changes. Slice 2d (Kai I6): an assertion reads the account's status on its transaction
+  // with the user row for share, after the record.
+  "groups",
   "users",
+  "group_members",
+  "scopes",
+  "scope_groups",
+  "scope_stewards",
+  "agents",
+  "agent_grants",
+  "agent_grants_before_reset",
   "item_versions",
   // The rows that hang off a version come right after it.
   "proposals",
@@ -44,6 +62,9 @@ export const LOCK_ORDER = [
   // Slice 2d: the owner of a passkey sign-in, in the place of a password sign-in attempt (a transaction holds one or the other).
   "passkey_signins",
   "page_sessions",
+  // Slice 3: the OAuth session families and refresh tokens an admin revocation or a block ends (REQ-SEC-016).
+  "oauth_sessions",
+  "oauth_refresh_tokens",
   "source_guard",
   "webauthn_challenges",
   "passkey_state",

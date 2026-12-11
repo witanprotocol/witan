@@ -8,6 +8,7 @@
 // A page response that carries a title or content of a version records every such version in the read log, on the page's own transaction, and commits
 // before the first byte is sent (`commitPageReads`). If that fails the page carries no title or content of any version (Kai PI12).
 import type { PoolClient } from "pg";
+import { raiseAlert } from "../alerts/raise.js";
 import { getOrgId } from "../directory/org.js";
 import { stewardScopesOf } from "../directory/stewards.js";
 import { record, recordedScope } from "../items/read-log.js";
@@ -68,7 +69,7 @@ export async function establishPageContext(deps: ContextDeps, handle: PersonHand
   };
   try {
     await client.query("begin isolation level repeatable read");
-    const basePdp = createPdp({ db: client, directory, orgId });
+    const basePdp = createPdp({ db: client, directory, orgId, onBadState: (id) => raiseAlert({ pool: deps.pool, clock: deps.clock }, { kind: "status_scope", subject: { type: "item", operatorRef: id } }) });
     const pdp: Pdp = deps.wrapPdp ? deps.wrapPdp(basePdp) : basePdp;
     if (!(await pdp.health())) throw new ContextUnavailable("decision_point");
     const ctx: PepContext = {

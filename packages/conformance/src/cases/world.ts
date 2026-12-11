@@ -64,8 +64,9 @@ export class World {
       const h = this.harness();
       const path = `/agents/${agent}`;
       const clientId = h.serverUrl(path);
-      // A2 (REQ-PRIN-012) needs every redirect on the document's own host, so the redirect is on the harness host too.
-      const redirectUri = new URL("/cb", clientId).href;
+      // A2 (REQ-PRIN-012) needs every redirect on the document's own host, so the redirect is on the harness host too. loopy is the fixture's A3 entry
+      // (registration cimd-loopback): its only redirect is loopback, which the harness reads from the Location header without following it.
+      const redirectUri = agent === "loopy" ? "http://127.0.0.1:8123/cb" : new URL("/cb", clientId).href;
       h.serve(path, {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -75,6 +76,19 @@ export class World {
       this.clients.set(agent, c);
     }
     return c;
+  }
+
+  /**
+   * Replaces the metadata document the harness serves for the agent's client ID (same client ID, other redirect URIs or authentication method): the next time the
+   * server fetches it the client's identity has changed (REQ-PRIN-022; TC-AUTH-032 runs 3 and 5, TC-AUTH-054 (a) and (h)). `redirectUris` are written as given, so a case can name another origin.
+   */
+  serveClientDocument(agent: AgentName, o: { redirectUris: string[]; authMethod?: string }): void {
+    const c = this.client(agent);
+    this.harness().serve(new URL(c.clientId).pathname, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: c.clientId, client_name: agent, redirect_uris: o.redirectUris, token_endpoint_auth_method: o.authMethod ?? "none" }),
+    });
   }
 
   /** Builds the base fixture once. Order matters: PA, PB and PF are written before any read in their context (observed sources empty). */

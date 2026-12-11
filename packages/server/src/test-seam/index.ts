@@ -12,7 +12,7 @@ import { setPassword } from "../accounts/enrol.js";
 import { hashPassword } from "../directory/builtin.js";
 import { createBuiltinAccount, type AccountDeps } from "../directory/accounts.js";
 import { ensureOrgId } from "../directory/org.js";
-import { ensureOrgScope } from "../items/store.js";
+import { createGroupRow, ensureOrgScope } from "../items/store.js";
 import type { PersonHandle } from "../directory/types.js";
 import { registerClient } from "../oauth/clients.js";
 import type { KeyService } from "../crypto/key-service.js";
@@ -23,8 +23,6 @@ import { registerSignHook, seamAllowed } from "./sign-hook.js";
 import { registerTamper } from "./tamper.js";
 import { credentialMac } from "../accounts/credential-mac.js";
 import { groupId, lockGroupNames, personOf, type Q } from "./lookup.js";
-import { randomUUID } from "node:crypto";
-import { sealGroupName } from "../items/sealing.js";
 import { Faults, registerFaults } from "./faults.js";
 import { auditInspector, registerAuditSeam, type AuditSeamDeps } from "./audit-seam.js";
 import { registerInspect } from "./inspect.js";
@@ -138,7 +136,12 @@ export function registerTestSeam(
   registerSignHook(app, { signer: deps.signer, ring: deps.ring, clock, hookToken: deps.hookToken });
   // Slice 2d: the credential entry kinds compute the MAC through the server's own function, from the ID the harness sends (Cass I8).
   const keys = deps.keys;
-  registerTamper(app, { pool, keyring: deps.keyringPool, ...(keys ? { credentialMac: (id: string) => credentialMac(keys, id) } : {}) });
+  registerTamper(app, {
+    pool,
+    keyring: deps.keyringPool,
+    ...(deps.audit ? { serving: deps.audit.appPool } : {}),
+    ...(keys ? { credentialMac: (id: string) => credentialMac(keys, id) } : {}),
+  });
   registerInspect(app, { pool, keyring: deps.keyringPool, ...(deps.audit && deps.keys ? { audit: auditInspector({ ...deps.audit, pool, keys: deps.keys }) } : {}) });
   if (deps.audit && deps.keys) registerAuditSeam(app, { ...deps.audit, pool, keys: deps.keys, clock });
   registerFaults(app, { pool, faults: deps.faults ?? new Faults() });
@@ -184,9 +187,8 @@ export function registerTestSeam(
           const form = keyForm(g.name);
           if (taken.has(form)) throw new SeamRefused("duplicate_group");
           taken.add(form);
-          const id = randomUUID();
-          await client.query("insert into groups (id, sealed_name) values ($1, $2)", [id, sealGroupName(deps.keys as KeyService, id, g.name)]);
-          groupIds.set(g.name, id);
+          // Through the function the admin page's group creation uses (plan Task 23), never a row of its own.
+          groupIds.set(g.name, await createGroupRow(client, deps.keys as KeyService, g.name));
         }
         await ensureOrgScope(client, await ensureOrgId(client, deps.keys?.currentOrgId));
         await client.query("commit");

@@ -23,7 +23,7 @@ import { issueAfterPasskey, issueAfterPassword } from "../accounts/issue.js";
 import { CredentialIdInvalid } from "../accounts/credential-mac.js";
 import { PASSKEY_SIGNIN_COOKIE, PASSKEY_SIGNIN_LIFETIME_MS, type PasskeySignin, type PasskeySignins } from "../accounts/passkey-signin.js";
 import type { KeyService } from "../crypto/key-service.js";
-import { afterStepup, openWindow } from "./stepup.js";
+import { afterStepup, draftKeyOf, openWindow, stepupReturnTo } from "./stepup.js";
 
 export interface WebauthnDeps {
   cfg: Config;
@@ -266,7 +266,7 @@ export function registerWebauthn(app: FastifyInstance, deps: WebauthnDeps): void
         // A held passkey (bound after a recovery, REQ-SEC-077 item 4) verifies but leaves the freshness window closed; at step-up the page then says until when.
         if (who.purpose === "stepup") {
           if (v.heldUntil) return { next: `/stepup/held?until=${encodeURIComponent(v.heldUntil.toISOString())}` };
-          return (await openWindow(tx, who.owner.id, now, !v.passwordHeld)) ? { next: afterStepup(safeReturnTo(body["return_to"], cfg.publicBaseUrl)) } : null;
+          return (await openWindow(tx, who.owner.id, now, !v.passwordHeld)) ? { next: afterStepup(stepupReturnTo(body["return_to"], cfg.publicBaseUrl), draftKeyOf(body["draft"])) } : null;
         }
         if (!(await attempts.consume(tx, who.owner.id))) return null;
         // The epoch the attempt's password was verified at must still be the record's (REQ-CRYPT-111 item 11); an attempt with none answers as a wrong password.

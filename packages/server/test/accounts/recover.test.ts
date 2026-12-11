@@ -236,10 +236,12 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
       expect(src("recover.ts")).not.toContain("getPageSession");
       for (const f of readdirSync(dir).filter((x) => x.endsWith(".ts") && x !== "recover.ts")) {
         // The passkey options and verify routes read both, for the `register` purpose only (a recovery session may bind a passkey).
-        if (f === "webauthn-routes.ts") continue;
+        if (f === "webauthn-routes.ts" || f === "signin.ts") continue;
         expect(src(f), f).not.toContain("getRecoverySession");
       }
       expect(src("webauthn-routes.ts").match(/getRecoverySession/g)?.length).toBe(1); // the one `registrar` helper
+      // Sign-out reads it once, only to end that recovery session and nothing else (BP-35, REQ-SEC-016).
+      expect(src("signin.ts").match(/getRecoverySession/g)?.length).toBe(1);
     });
   });
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../src/alerts/raise.js";
 import { randomBytes } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
 import pg from "pg";
@@ -185,7 +186,7 @@ describe("startup key state", () => {
       await ring.end();
     }
   };
-  const alerts = async () => (await db.pool.query<{ kind: string; key_id: string }>("select kind, key_id from integrity_alerts where kind = 'keyring'")).rows;
+  const alerts = async () => (await settleAllAlerts(), await db.pool.query<{ kind: string; subject_type: string }>("select kind, subject_type from integrity_alerts where kind = 'keyring'")).rows;
 
   it("an org row with no org key is existing data: the server refuses as for a lost keyring and names a restore, and creates nothing (fix round 1 item 6)", async () => {
     await ensureOrgId(db.pool);
@@ -193,7 +194,7 @@ describe("startup key state", () => {
     expect(msg).toMatch(/witan restore/);
     expect(await orgKeyCount()).toBe(0);
     expect(await keyLog()).toEqual([]);
-    expect(await alerts()).toEqual([{ kind: "keyring", key_id: "org_key_lost" }]);
+    expect(await alerts()).toEqual([{ kind: "keyring", subject_type: "none" }]);
     // Setup refuses the same way, before it creates an org key, and does not reuse the org row's ID.
     await expect(setup()).rejects.toThrow(/witan restore/);
     expect(await orgKeyCount()).toBe(0);
@@ -216,7 +217,7 @@ describe("startup key state", () => {
     const msg = await refuses(/no org key/);
     expect(msg).toMatch(/witan restore/);
     expect(msg).not.toMatch(/setup pending|finish-setup|witan setup/);
-    expect(await alerts()).toEqual([{ kind: "keyring", key_id: "org_key_lost" }]);
+    expect(await alerts()).toEqual([{ kind: "keyring", subject_type: "none" }]);
     await expect(setup()).rejects.toThrow(/witan restore|already complete/);
     expect(await orgKeyCount()).toBe(0);
     expect(await keyLog()).toEqual([]);

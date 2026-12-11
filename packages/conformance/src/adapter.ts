@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { AccountDriver } from "./accounts.js";
+import { AdminDriver } from "./admin-driver.js";
 import { parseForms } from "./forms.js";
 import type { DirectoryFixture, FixtureGrant, FixtureScope, FixtureUser, SeamItem } from "./fixture.js";
 
@@ -120,7 +121,12 @@ export type Tamper =
    * Keyring: age every wrap of one data key by this many seconds (`created_at = now() - interval`), owner connection, test build only.
    * The harness realises "advance the clock past the grace" for the wrap sweep this way, with release code unchanged (plan Task 16, call 17).
    */
-  | { store: "keyring"; versionId: string; wrapAgeSeconds: number };
+  | { store: "keyring"; versionId: string; wrapAgeSeconds: number }
+  /**
+   * Item store: damages one group's sealed name so it fails to open (TC-CRYPT-007 group runs, TC-LEAK-085, TC-CRYPT-038), bypassing the server: `POST /__test/tamper` with
+   * `{store: "item", groupId, damage: "sealed_name"}` (plan Task 23). The group ID is the one the admin page shows in its path.
+   */
+  | { store: "item"; groupId: string; damage: "sealed_name" };
 
 /**
  * The step names of a transition and of the sweep at which a test can inject a failure or hold the work (plan Task 1 and Task 16, TC-CRYPT-032).
@@ -157,6 +163,8 @@ export interface Limits {
   firstBindingHoldSeconds?: number;
   recoveryHoldSeconds?: number;
   challengeSeconds: number;
+  /** The failed setup page attempts after which a setup code is voided (REQ-PRIN-029 item 4.3, at most 10). Absent: 10. */
+  setupVoidFailures?: number;
   /**
    * Where the server offers passkey sign-in without an account name (REQ-SEC-074 item 8), the values it declares for its test configuration (TC-AUTH-040 (l)): `A`, the
    * failed assertions in one sign-in attempt after which it refuses more in that attempt; `S`, the failed assertions from one source after which it refuses assertions from
@@ -438,6 +446,8 @@ export interface ServerAdapter {
 
   /** The harness side of the second-factor flows: browsers, sign-in with a factor, binding through the real pages, codes against the seam clock. No seam route binds or reads a factor (REQ-SEC-068 item 7). */
   readonly accounts: AccountDriver;
+  /** The harness side of the admin page and the setup page (slice 3, plan Task 22): a signed-in admin's browser and the forms of the page. No seam route sets a role, grant, steward, setup code or form token (Kai M5). */
+  readonly admin: AdminDriver;
   /** The server clock as the seam last set it (real time until `setClock` is called; a restart resets it, see assumption 8). */
   serverNow(): Date;
   /** `GET /__test/limits`: N, M, L, the waits and the lifetimes the throttle was configured with for this run. */
@@ -511,6 +521,18 @@ export interface ServerAdapter {
   resetTo(name: string): Promise<void>;
   /** The documented restore: puts the snapshot back with the server stopped and runs `witan restore --backup-time` on it. The server stays stopped; the case starts it. */
   restoreBackup(name: string, backupTime: Date): Promise<CommandResult>;
+  /**
+   * TC-AUD-007: the fault points of the local operator's signing key command, which runs in its own process where the seam's faults do not reach. With the
+   * deployment's administrative storage credentials: `audit_append` makes every audit record insert fail, `signing_key_change` every change of a signing key
+   * row in the keyring. The returned function removes the fault.
+   */
+  operatorFault(target: "audit_append" | "signing_key_change"): Promise<() => Promise<void>>;
+  /**
+   * TC-AUD-007 (c): runs a local operator command in the server container, holds every signing key change in the keyring, and kills the command's process
+   * (SIGKILL) as soon as `stopWhen` holds (polled every 200 ms, at most 60 s); the hold is released after the kill. Answers whether the command was killed
+   * (false: it ended by itself first, or `stopWhen` never held).
+   */
+  operatorKilledWhen(tool: "witan", args: string[], stopWhen: () => Promise<boolean>): Promise<boolean>;
   /** `POST /__test/faults` for `audit_append` or `action_write`, in mode `error` (or `timeout` for the append). `clearFaults` removes it. */
   setAuditFault(target: "audit_append" | "action_write", mode: "error" | "timeout"): Promise<void>;
   /** `POST /__test/audit-hook`: holds the next audited action at the point, or stops the process there; `releaseAudit` lets a held one go (answers how many). */
@@ -565,6 +587,7 @@ const hidden = (html: string): Record<string, string> => {
 
 export class HttpAdapter implements ServerAdapter {
   readonly accounts: AccountDriver;
+  readonly admin: AdminDriver;
   /** Milliseconds the seam clock is ahead of real time (0 until `setClock`). */
   private clockOffsetMs = 0;
   constructor(
@@ -579,6 +602,7 @@ export class HttpAdapter implements ServerAdapter {
       (u) => this.passwords.get(u) ?? "",
       (opts.publicOrigin ?? baseUrl).origin,
     );
+    this.admin = new AdminDriver(this.accounts);
     this.accounts.diagnose = () => this.guardState();
     this.accounts.guardOf = async (user) => {
       // The account names are sealed (REQ-CRYPT-111): the guard rows are keyed by the person handle, which the seam resolves through the real lookup path.
@@ -1129,14 +1153,51 @@ export class HttpAdapter implements ServerAdapter {
     return this.json("/__test/faults", "POST", { target: "transition_step", step: f.step, mode: f.mode }, 204);
   }
   async operator(tool: "reenable" | "setup" | "witan", args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-    const c = process.env["WITAN_CONFORMANCE_APP_CONTAINER"];
-    if (!c) throw new Error("operator needs WITAN_CONFORMANCE_APP_CONTAINER (the conformance run script sets it)");
+    // In this deployment's own server container (D8 for TC-AUD-007).
+    const c = this.container("WITAN_CONFORMANCE_APP_CONTAINER");
     try {
       const { stdout, stderr } = await run("docker", ["exec", c, "node", `dist/cli/${tool}.js`, ...args]);
       return { code: 0, stdout, stderr };
     } catch (e) {
       const x = e as { code?: number; stdout?: string; stderr?: string };
       return { code: typeof x.code === "number" ? x.code : 1, stdout: x.stdout ?? "", stderr: x.stderr ?? "" };
+    }
+  }
+  async operatorFault(target: "audit_append" | "signing_key_change"): Promise<() => Promise<void>> {
+    // A trigger that raises, made with the administrative credentials: it refuses the owner's writes as well as the serving role's.
+    const [db, table, when] = target === "audit_append" ? (["item", "audit_records", "insert"] as const) : (["keyring", "signing_keys", "update or delete"] as const);
+    await this.sql(db, `create function conf_operator_fault() returns trigger language plpgsql as $$ begin raise exception 'conformance fault: ${target}'; end $$;
+      create trigger conf_operator_fault before ${when} on ${table} for each row execute function conf_operator_fault();`);
+    return async () => void (await this.sql(db, `drop trigger if exists conf_operator_fault on ${table}; drop function if exists conf_operator_fault();`));
+  }
+  async operatorKilledWhen(tool: "witan", args: string[], stopWhen: () => Promise<boolean>): Promise<boolean> {
+    const app = this.container("WITAN_CONFORMANCE_APP_CONTAINER");
+    const db = this.container("WITAN_CONFORMANCE_DB_CONTAINER");
+    const holder = "conf_operator_hold";
+    // The reference server changes a signing key only under this transaction-scoped advisory lock of the keyring (keyring/store.ts SIGNING_KEY_LOCK); a
+    // session that holds it keeps the command between its committed record and its keyring change.
+    await run("docker", ["exec", "-d", "-e", `PGAPPNAME=${holder}`, db, "psql", "-U", "witan", "-d", "witan_keyring", "-c", "select pg_advisory_lock(7340003), pg_sleep(120)"]);
+    const release = async (): Promise<void> => void (await this.sql("keyring", `select pg_terminate_backend(pid) from pg_stat_activity where application_name = '${holder}'`));
+    try {
+      for (let i = 0; i < 50; i++) {
+        if ((await this.sql("keyring", `select count(*) from pg_locks l join pg_stat_activity s on s.pid = l.pid where l.locktype = 'advisory' and l.granted and s.application_name = '${holder}'`)).trim() === "1") break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const pidFile = `/tmp/conf-operator-${String(process.pid)}.pid`;
+      const argv = ["node", `dist/cli/${tool}.js`, ...args].map((x) => `'${x.replace(/'/g, "'\\''")}'`).join(" ");
+      await run("docker", ["exec", "-d", app, "sh", "-c", `${argv} >/dev/null 2>&1 & echo $! > ${pidFile}; wait`]);
+      const alive = async (): Promise<boolean> => (await this.exec("docker", ["exec", app, "sh", "-c", `kill -0 "$(cat ${pidFile})" 2>/dev/null`])).code === 0;
+      for (let i = 0; i < 300; i++) {
+        if (await stopWhen()) {
+          if (!(await alive())) return false;
+          await run("docker", ["exec", app, "sh", "-c", `kill -9 "$(cat ${pidFile})"`]);
+          return true;
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return false;
+    } finally {
+      await release();
     }
   }
   addSteward(scopeId: string, username: string): Promise<void> {

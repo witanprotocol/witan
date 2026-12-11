@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { Algorithm, hash, verify } from "@node-rs/argon2";
 import type { Pool, PoolClient } from "pg";
-import { Credentials, type CredentialDeps, type VerifyResult } from "../accounts/credentials.js";
+import { Credentials, type CredentialDeps, type SetupOpen, type VerifyResult } from "../accounts/credentials.js";
 import type { AccountRecordStore } from "../accounts/store.js";
 import type { AccountLookup, Directory, DirectoryFacts, PersonHandle } from "./types.js";
 
@@ -78,6 +78,10 @@ export class BuiltinDirectory implements Directory {
 
   async verifyAccount(handle: PersonHandle | null, typedName: string, password: string): Promise<VerifyResult> {
     return this.creds().verify(handle, typedName, password);
+  }
+
+  async openForSetup(handle: PersonHandle | null, typedName: string): Promise<SetupOpen> {
+    return this.creds().openForSetup(handle, typedName);
   }
 
   async credentialUnchanged(handle: PersonHandle, passwordEpoch: number, within: Pick<PoolClient, "query">): Promise<boolean> {

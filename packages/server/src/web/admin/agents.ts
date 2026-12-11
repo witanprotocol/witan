@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+// The agent pages (plan Task 18; REQ-ADM-040 to 043, REQ-AUTHZ-044, REQ-PRIN-012, 013, 022; Uma F9, wireframes 12 to 15). An agent is named by what it calls itself (marked as
+// its own choice) and by its client ID, the full address of its description for a metadata document client, which tells two agents of one host apart (Uma
+// M1); the path carries the registry entry's own reference. A website, a return address and the client ID are shown as text and never inside an attribute
+// (REQ-ADM-002 item 4) other than an accessible name, which the `html` tag escapes. An agent of identity level A3 or A4 carries the reason in a warning box, and a save that would widen it to
+// every shared scope goes through a warning page first (REQ-ADM-042).
+import type { FastifyInstance } from "fastify";
+import type { AgentDetail, AgentRef, AgentSummary, FormToken, GrantCell } from "../../admin/api.js";
+import { html, type Html } from "../html.js";
+import { forbiddenPage, notFoundPage } from "../layout.js";
+import { accessSummary, cellName, cellText, matrixTable, parseCells, rowKey } from "./access-matrix.js";
+import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
+import { AGENTS, WARNING } from "./copy.js";
+import type { AdminDeps } from "./index.js";
+import { P } from "./paths.js";
+import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
+
+const SECTION = "agents" as const;
+type Drafted = Awaited<ReturnType<AdminCtx["draft"]>>;
+const NONE: Drafted = {};
+
+/** What the agent calls itself, or its client ID when it gave no name (Uma M1: never the host, which two agents may share). */
+export const agentName = (a: AgentSummary): string => a.displayName ?? a.address;
+/** Whether an administrator gave the name when registering the client, so it is not the agent's own claim (Uma N1). */
+const nameGiven = (a: AgentSummary): boolean => a.registration === "preregistered";
+/** The accessible name of a button about the agent: its name with the qualifier and its client ID (Uma M1). */
+const agentLabel = (a: AgentSummary): string => AGENTS.labelOf(a.displayName, a.address, nameGiven(a));
+/** The agent's name as a heading line: "Calls itself" for a name the agent chose, "Name" for one an administrator gave. */
+const nameLine = (a: AgentSummary, name: string): Html =>
+  nameGiven(a) ? html`${AGENTS.nameGiven(name)} <span class="muted">${AGENTS.nameGivenNote}</span>` : html`${AGENTS.callsItself(name)} <span class="muted">${AGENTS.nameChosen}</span>`;
+/** Where the agent comes from: its website and description for a metadata document client, its client ID otherwise (never labelled a website). */
+const origin = (a: AgentSummary): [string, string][] =>
+  a.registration === "cimd"
+    ? [
+        [AGENTS.website, a.clientHost],
+        [AGENTS.description, a.address],
+      ]
+    : [[AGENTS.clientId, a.address]];
+const btn = (href: string, label: string, aria: string, danger = false): Html => html`<a class="button${danger ? " danger" : " secondary"}" href="${href}" aria-label="${aria}">${label}</a>`;
+
+function levelWarning(a: AgentSummary): Html {
+  const r = a.levelReason;
+  if (r === undefined) return html``;
+  const returns = a.redirectHosts.join(", ");
+  const text =
+    r === "loopback_only" ? AGENTS.reason.loopback_only(returns) : r === "redirect_other_origin" ? AGENTS.reason.redirect_other_origin(returns, a.clientHost) : r === "loopback_and_other" ? AGENTS.reason.loopback_and_other : AGENTS.reason.dynamic_registration;
+  return html`<div class="warning"><strong>${AGENTS.warningLead}</strong> ${text}</div>`;
+}
+
+/** The agent's buttons; `details` is left out on the agent's own page, which would link to itself (Ivy). */
+function actionsOf(a: AgentSummary, details = true): Html {
+  const n = agentLabel(a);
+  return actions(
+    a.status === "new" ? btn(P.agent(a.ref, "/approve"), AGENTS.approve, AGENTS.approveLabel(n)) : "",
+    a.status === "approved" ? btn(P.agent(a.ref, "/access"), AGENTS.changeAccess, AGENTS.changeAccessLabel(n)) : "",
+    a.status === "blocked" ? btn(P.agent(a.ref, "/unblock"), AGENTS.unblock, AGENTS.unblockLabel(n)) : btn(P.agent(a.ref, "/block"), AGENTS.block, AGENTS.blockLabel(n), true),
+    details ? btn(P.agent(a.ref), AGENTS.details, AGENTS.detailsLabel(n)) : "",
+  );
+}
+
+function agentCard(a: AgentSummary): Html {
+  return html`<div class="block"><h3>${a.displayName !== undefined ? nameLine(a, a.displayName) : AGENTS.noName}</h3>${factsList([
+    ...origin(a),
+    [AGENTS.returnsTo, a.redirectHosts.join(", ")],
+    [AGENTS.identityCheck, AGENTS.level[a.level]],
+  ])}${levelWarning(a)}${a.reset ? html`<p>${AGENTS.resetNote} <a href="${P.agent(a.ref)}">${AGENTS.seeChanged}</a></p>` : ""}${actionsOf(a)}</div>`;
+}
+
+// ---- One agent -----------------------------------------------------------------------------------------------------------------------------------
+
+const methodOf = (m: AgentDetail["method"]): string => AGENTS.method[m];
+const hostsOf = (h: string[]): string => h.join(", ");
+/** Where the agent comes from and returns to: its website (a metadata document) or its client ID, then its redirect hosts. */
+const hostFacts = (a: AgentSummary): [string, string][] => [
+  a.registration === "cimd" ? [AGENTS.website, a.clientHost] : [AGENTS.clientId, a.address],
+  [AGENTS.returnsTo, hostsOf(a.redirectHosts)],
+];
+
+function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
+  const a = d.agent;
+  const n = agentName(a);
+  const reg = d.registration === "cimd" ? AGENTS.published(d.metadataUrl ?? "") : d.registration === "dcr" ? AGENTS.dcr : AGENTS.preregistered;
+  const identity = html`<section class="block"><h2>${AGENTS.identityH}</h2>${factsList([
+    ...hostFacts(a),
+    [AGENTS.signInMethod, methodOf(d.method)],
+    [AGENTS.registration, reg],
+    [AGENTS.identityCheck, AGENTS.level[a.level]],
+  ])}${levelWarning(a)}</section>`;
+  const changed =
+    d.before && d.now
+      ? html`<section class="block" id="changed"><h2>${AGENTS.changedH}</h2><table class="data"><caption>${AGENTS.changedH}</caption><thead><tr><th scope="col"></th><th scope="col">${AGENTS.before}</th><th scope="col">${AGENTS.now}</th></tr></thead><tbody><tr><th scope="row">${AGENTS.signInMethod}</th><td>${methodOf(d.before.method)}</td><td>${methodOf(d.now.method)}</td></tr><tr><th scope="row">${AGENTS.returnsTo}</th><td>${hostsOf(d.before.redirectHosts)}</td><td>${hostsOf(d.now.redirectHosts)}</td></tr></tbody></table><p>${AGENTS.becauseReset}</p>${
+          d.earlierGrants.length > 0 ? html`<p>${AGENTS.earlierAccess}</p><ul class="stack">${d.earlierGrants.map((g) => html`<li>${cellText(d, g)}</li>`)}</ul><p class="muted">${AGENTS.giveBackHint}</p>` : ""
+        }</section>`
+      : "";
+  const status =
+    a.status === "new"
+      ? html`<p>${AGENTS.statusNew}</p>`
+      : a.status === "approved"
+        ? html`<p>${AGENTS.statusApproved}</p>`
+        : html`<p>${AGENTS.statusBlocked}</p><p class="muted">${AGENTS.blockedNarrow(n)}</p>`;
+  const access = accessSummary(d).map((s) => html`<p>${s}</p>`);
+  // The heading is the agent's name; right below it, whether the agent chose it or an administrator gave it (wireframe 13, REQ-PRIN-013, Uma N1).
+  const chosen = a.displayName !== undefined ? html`<p class="muted">${nameGiven(a) ? AGENTS.nameGivenNote : AGENTS.nameChosen}</p>` : "";
+  return html`${chosen}${extra.box ? focusBox(extra.box) : ""}${identity}${changed}<section class="block"><h2>${AGENTS.statusH}</h2>${status}${actionsOf(a, false)}</section><section class="block"><h2>${AGENTS.accessH}</h2>${access}${
+    a.status === "blocked" && d.forms["agent.grants"] ? actions(btn(P.agent(a.ref, "/access"), AGENTS.changeAccess, AGENTS.changeAccessLabel(agentLabel(a)))) : ""
+  }</section>`;
+}
+
+async function detailPage(ctx: AdminCtx, d: AgentDetail, extra: PageExtra = {}) {
+  // No agent form keeps a draft: a draft key here is only ever another form's, so it shows as expired.
+  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: d.agent.status === "blocked" ? "agent.unblock" : "agent.block", objectRef: d.agent.ref }) : NONE;
+  const line = extra.line ?? drafted.line;
+  return ctx.page({ h1: agentName(d.agent), section: SECTION, line, ...(extra.status ? { status: extra.status } : {}), body: detailBody(ctx, d, extra) });
+}
+
+// ---- Approve and change access ---------------------------------------------------------------------------------------------------------------------
+
+type Mode = "approve" | "access";
+
+async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: PageExtra = {}) {
+  const a = d.agent;
+  const n = agentName(a);
+  const back = { href: P.agent(a.ref), label: AGENTS.back(n) };
+  const h1 = mode === "approve" ? AGENTS.approveH1(n) : AGENTS.changeH1(n);
+  const token = d.forms[mode === "approve" ? "agent.approve" : "agent.grants"];
+  const action = P.agent(a.ref, mode === "approve" ? "/approve" : "/access");
+
+  // The warning step before a widening save (REQ-ADM-042): everything posted is carried, with the new single-use token.
+  if (extra.confirm) {
+    const w = WARNING[extra.confirm.warning](n);
+    const carried = Object.entries(ctx.form?.fields ?? {}).map(([k, v]) => hidden(k, v));
+    return ctx.page({
+      h1: w.h1,
+      section: SECTION,
+      narrow: true,
+      body: html`${levelWarning(a)}<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${postForm({ action, csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit" class="danger">${w.save}</button>`, cancelLink(action, w.back))}` })}`,
+    });
+  }
+  if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back, SECTION);
+
+  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: d.agent.ref }) : NONE;
+  const line = extra.line ?? drafted.line;
+  // The choices as posted, or as a step-up kept them (Quinn Q1), else as stored.
+  const kept = ctx.form === null ? drafted.kept : undefined;
+  const posted = ctx.form ? ctx.form.withPrefix("c__") : null;
+  const postedCells = posted
+    ? Object.fromEntries(Object.entries(posted).map(([k, v]) => [`c__${k}`, v]))
+    : kept?.cells
+      ? Object.fromEntries(kept.cells.map((c) => [cellName(rowKey(c.selector), c.action), c.effect]))
+      : null;
+  const modeNow = ctx.form?.get("access") ?? kept?.access ?? "personal";
+  const sameCell = (x: GrantCell, y: GrantCell): boolean => rowKey(x.selector) === rowKey(y.selector) && x.action === y.action && x.effect === y.effect;
+  const gaPosted = new Set(
+    ctx.form ? Object.keys(ctx.form.withPrefix("ga__")) : d.earlierGrants.flatMap((g, i) => ((kept?.giveAgain ?? []).some((k) => sameCell(k, g)) ? [String(i)] : [])),
+  );
+  const modes =
+    mode === "approve"
+      ? html`<fieldset><legend>${AGENTS.howMuch(n)}</legend>${choice({ id: "access", type: "radio", name: "access", value: "personal", label: AGENTS.modePersonal, help: AGENTS.modePersonalHelp, checked: modeNow === "personal" })}${choice({
+          id: "access-preset",
+          type: "radio",
+          name: "access",
+          value: "preset",
+          label: AGENTS.modePreset,
+          help: d.presetAllowed ? AGENTS.modePresetHelp : AGENTS.modePresetOff,
+          checked: modeNow === "preset",
+          disabled: !d.presetAllowed,
+        })}${choice({ id: "access-choose", type: "radio", name: "access", value: "choose", label: AGENTS.modeChoose, help: AGENTS.modeChooseHelp, checked: modeNow === "choose" })}</fieldset>${
+          d.earlierGrants.length > 0 ? html`<fieldset><legend>${AGENTS.earlierH}</legend>${d.earlierGrants.map((g, i) => choice({ id: `ga-${i}`, type: "checkbox", name: `ga__${i}`, value: "1", label: AGENTS.giveAgain(cellText(d, g)), checked: gaPosted.has(String(i)) }))}</fieldset>` : ""
+        }`
+      : "";
+  return ctx.page({
+    h1,
+    section: SECTION,
+    line,
+    ...(extra.status ? { status: extra.status } : {}),
+    body: html`${extra.box ? focusBox(extra.box) : ""}${levelWarning(a)}${postForm({
+      action,
+      csrf: ctx.csrf,
+      token,
+      children: html`${modes}${matrixTable(d, postedCells)}<p class="muted">${AGENTS.denyWins}</p>${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : AGENTS.saveAccess}</button>`, cancelLink(P.agent(a.ref), AGENTS.cancel))}${mode === "access" ? html`<p class="muted">${AGENTS.changeNote}</p>` : ""}`,
+    })}`,
+  });
+}
+
+// ---- Registration --------------------------------------------------------------------------------------------------------------------------------
+
+export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
+  const ref = (ctx: AdminCtx): AgentRef => ctx.params["entryRef"] as AgentRef;
+  const load = (ctx: AdminCtx): Promise<AgentDetail | null> => ctx.services.agents.detail(ctx.actor, ref(ctx));
+
+  adminRoute(app, deps, { method: "GET", path: "/admin/agents" }, async (ctx) => {
+    const list = await ctx.services.agents.list(ctx.actor);
+    const section = (status: AgentSummary["status"]): Html => {
+      const rows = list.filter((a) => a.status === status);
+      return rows.length === 0 ? html`` : html`<h2>${AGENTS.sections[status]} (${rows.length})</h2>${rows.map(agentCard)}`;
+    };
+    return ctx.page({
+      h1: AGENTS.h1,
+      section: SECTION,
+      body: list.length === 0 ? html`<p class="notice">${AGENTS.empty}</p>` : html`<p class="muted">${AGENTS.intro}</p>${section("new")}${section("approved")}${section("blocked")}`,
+    });
+  });
+
+  adminRoute(app, deps, { method: "GET", path: "/admin/agents/:entryRef" }, async (ctx) => {
+    const d = await load(ctx);
+    return d === null ? notFoundPage(ctx.reply) : detailPage(ctx, d);
+  });
+
+  /** One action of an agent that comes back to its page. */
+  const shared = (d: AgentDetail) => ({ names: { agent: agentName(d.agent) }, subject: agentName(d.agent), back: { href: P.agent(d.agent.ref), label: AGENTS.back(agentName(d.agent)) } });
+
+  for (const mode of ["approve", "access"] as const) {
+    adminRoute(app, deps, { method: "GET", path: `/admin/agents/:entryRef/${mode}` }, async (ctx) => {
+      const d = await load(ctx);
+      return d === null ? notFoundPage(ctx.reply) : accessPage(ctx, d, mode);
+    });
+    adminRoute(app, deps, { method: "POST", path: `/admin/agents/:entryRef/${mode}`, form: { fields: ["access"], prefixes: ["c__", "ga__"] } }, async (ctx) => {
+      const token = ctx.form?.token;
+      if (!token) return forbiddenPage(ctx.reply);
+      const d = await load(ctx);
+      if (d === null) return notFoundPage(ctx.reply);
+      const cells = parseCells(d, Object.fromEntries(Object.entries(ctx.form?.withPrefix("c__") ?? {})));
+      let r;
+      if (mode === "access") r = await ctx.services.agents.saveGrants(ctx.actor, token as FormToken, ref(ctx), { cells });
+      else {
+        const picked = ctx.form?.get("access");
+        const giveAgain: GrantCell[] = Object.keys(ctx.form?.withPrefix("ga__") ?? {}).flatMap((i) => (d.earlierGrants[Number(i)] ? [d.earlierGrants[Number(i)] as GrantCell] : []));
+        r = await ctx.services.agents.approve(ctx.actor, token as FormToken, ref(ctx), { cells: picked === "choose" ? cells : [], preset: picked === "preset", giveAgain });
+      }
+      return ctx.result(r, {
+        done: (line) => ctx.redirect(P.agent(ref(ctx)), line),
+        formPath: P.agent(ref(ctx), `/${mode}`),
+        rerender: async (extra) => {
+          const fresh = await load(ctx);
+          return fresh === null ? notFoundPage(ctx.reply) : accessPage(ctx, fresh, mode, extra);
+        },
+        ...shared(d),
+      });
+    });
+  }
+
+  for (const kind of ["block", "unblock"] as const) {
+    const page = async (ctx: AdminCtx, d: AgentDetail, extra: PageExtra = {}) => {
+      const n = agentName(d.agent);
+      const token = d.forms[kind === "block" ? "agent.block" : "agent.unblock"];
+      const h1 = kind === "block" ? AGENTS.blockH1(n) : AGENTS.unblockH1(n);
+      const back = { href: P.agent(d.agent.ref), label: AGENTS.back(n) };
+      if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back, SECTION);
+      // Both show the address that tells two agents of one name apart: its own description, or its client ID (REQ-PRIN-013, Uma N2). Unblocking also
+      // shows the redirect hosts and, at A3 or A4, the warning of REQ-ADM-040 (REQ-ADM-043, Quinn Q4).
+      const a = d.agent;
+      const hosts =
+        kind === "unblock"
+          ? html`${factsList([...origin(a), [AGENTS.returnsTo, hostsOf(a.redirectHosts)]])}${levelWarning(a)}`
+          : factsList(origin(a));
+      const body =
+        kind === "block"
+          ? [AGENTS.blockBody(n)]
+          : [d.returnsTo === "approved" ? AGENTS.unblockApproved(n) : AGENTS.unblockNew(n), ...(d.returnsTo === "approved" ? accessSummary(d) : [])];
+      return ctx.page({
+        h1,
+        section: SECTION,
+        narrow: true,
+        ...(extra.status ? { status: extra.status } : {}),
+        body: html`${extra.box ? focusBox(extra.box) : ""}${hosts}${confirmBody({ consequences: body, form: { action: P.agent(d.agent.ref, `/${kind}`), csrf: ctx.csrf, token, label: kind === "block" ? AGENTS.blockButton : AGENTS.unblockButton, ...(kind === "block" ? { danger: true } : {}) }, cancelHref: back.href, cancelLabel: AGENTS.cancel })}`,
+      });
+    };
+    adminRoute(app, deps, { method: "GET", path: `/admin/agents/:entryRef/${kind}` }, async (ctx) => {
+      const d = await load(ctx);
+      return d === null ? notFoundPage(ctx.reply) : page(ctx, d);
+    });
+    adminRoute(app, deps, { method: "POST", path: `/admin/agents/:entryRef/${kind}` }, async (ctx) => {
+      const token = ctx.form?.token;
+      if (!token) return forbiddenPage(ctx.reply);
+      const d = await load(ctx);
+      if (d === null) return notFoundPage(ctx.reply);
+      const r = kind === "block" ? await ctx.services.agents.block(ctx.actor, token as FormToken, ref(ctx)) : await ctx.services.agents.unblock(ctx.actor, token as FormToken, ref(ctx));
+      return ctx.result(r, {
+        done: (line) => ctx.redirect(P.agent(ref(ctx)), line),
+        formPath: P.agent(ref(ctx), `/${kind}`),
+        rerender: async (extra) => {
+          const fresh = await load(ctx);
+          return fresh === null ? notFoundPage(ctx.reply) : page(ctx, fresh, extra);
+        },
+        ...shared(d),
+      });
+    });
+  }
+}

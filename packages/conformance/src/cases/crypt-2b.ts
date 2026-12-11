@@ -176,19 +176,32 @@ export function crypt2bCases(w: World): void {
       const p = await propose(w, "alice", "S-fin");
       const b = await session("carol");
       await a.faultTransition({ step: "before_old_wrap_removal", mode: "error" });
-      await rejectOnPage(b, p.marker).catch(() => undefined);
+      // The injected error may end the reject's request; a queue that does not list the version is a failure of the case, not that error.
+      await rejectOnPage(b, p.marker).catch((e: unknown) => {
+        if (/the queue does not list/.test(String(e))) throw e;
+      });
       await a.tamper({ store: "keyring", versionId: p.versionId, wrapAgeSeconds: PAST_GRACE_SECONDS });
       await a.faultTransition({ step: "sweep_after_read", mode: "hold" });
       let swept = false;
       const sweeping = a.sweepOnce().finally(() => {
         swept = true;
       });
-      await new Promise((r) => setTimeout(r, 2000));
-      expect(swept, "the sweep pass is held at sweep_after_read: it has not finished").toBe(false);
-      const again = await w.call("alice", "claude", "brain_propose", { item_id: p.itemId, target_scope_id: w.scope("S-fin") });
-      expect(again.isError, again.text).toBe(false);
-      await a.releaseHold("sweep_after_read");
-      await sweeping;
+      let released = false;
+      try {
+        await new Promise((r) => setTimeout(r, 2000));
+        expect(swept, "the sweep pass is held at sweep_after_read: it has not finished").toBe(false);
+        const again = await w.call("alice", "claude", "brain_propose", { item_id: p.itemId, target_scope_id: w.scope("S-fin") });
+        expect(again.isError, again.text).toBe(false);
+        await a.releaseHold("sweep_after_read");
+        released = true;
+        await sweeping;
+      } finally {
+        // A failure above must not leave the sweep held: its request would stay open until a later case stops the server, and fail there unhandled.
+        if (!released) {
+          await a.releaseHold("sweep_after_read").catch(() => undefined);
+          await sweeping.catch(() => undefined);
+        }
+      }
       const state = await settle(p, "(f)", ["private", "published"]);
       expect(state, "PF is committed as pending with target S-fin").toBe("pending");
       expect((await a.inspect(p.itemId)).fields["target_scope_id"]).toBe(w.scope("S-fin"));

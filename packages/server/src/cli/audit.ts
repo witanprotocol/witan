@@ -6,7 +6,7 @@ import { loadConfig, type Config } from "../config.js";
 import { ownerAuditKeys, StartupRefusal, type OwnerAuditKeys } from "../crypto/key-service.js";
 import { createPool } from "../db/pool.js";
 import { ownerUrls, refuseOrdinaryOwner } from "../db/owner-role.js";
-import { bumpIntegrityAlert } from "../items/store.js";
+import { writeAlertNow } from "../alerts/raise.js";
 import { createKeyringStore } from "../keyring/store.js";
 import { AuditUnavailable, UnknownAuditEpoch } from "../audit/errors.js";
 import { exportRecords, verifyAndExport } from "../audit/export.js";
@@ -184,7 +184,7 @@ export async function runAuditCli(argv: readonly string[], deps: AuditCliDeps): 
           }
         : undefined;
       const range = { ...(c.from !== undefined ? { from: c.from } : {}), ...(c.to !== undefined ? { to: c.to } : {}) };
-      const onOpenFailed = async (seq: number): Promise<void> => void (await bumpIntegrityAlert(pool, "audit_chain", `open_failed@${seq}`, deps.clock.now()).catch(() => false));
+      const onOpenFailed = async (seq: number): Promise<void> => void (await writeAlertNow(pool, { kind: "audit_chain", subject: { type: "audit_seq", seq } }, deps.clock.now()).catch(() => false));
       if (!keys) {
         // REQ-AUD-050: without keys nothing can be verified; every record that can be read is still written, as stored.
         deps.err(JSON.stringify(errorResult()));

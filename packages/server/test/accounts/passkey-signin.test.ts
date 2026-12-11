@@ -13,6 +13,7 @@ import { notify } from "../../src/accounts/notices.js";
 import { PASSKEY_SIGNIN_COOKIE, PASSKEY_SIGNINS_PER_SOURCE, PasskeySignins } from "../../src/accounts/passkey-signin.js";
 import { ATTEMPT_COOKIE, SigninAttempts } from "../../src/accounts/signin.js";
 import { AccountRecordStore } from "../../src/accounts/store.js";
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { challengeHash, challengeOf, claimChallenge, dummyPasskeyEntry, issueChallenge, relyingParty, verifyAssertion, type ChallengeOwner } from "../../src/accounts/webauthn.js";
 import type { KeyService } from "../../src/crypto/key-service.js";
 import { BuiltinDirectory } from "../../src/directory/builtin.js";
@@ -191,7 +192,7 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
     if (r.kind !== "ok" || !r.record.webauthnUserId) throw new Error("no user id");
     return r.record.webauthnUserId;
   };
-  const alerts = async (): Promise<number> => Number((await w.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts")).rows[0]?.n);
+  const alerts = async (): Promise<number> => Number((await settleAllAlerts(), await w.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts")).rows[0]?.n);
   const live = (h: string) => w.liveSessions(h);
 
   interface Try {
@@ -422,7 +423,8 @@ describe("passkey sign-in in the guard (slice 2d Task 6)", () => {
       // The assertion transaction: from its guard setting to its commit; the off-path alert of an unreadable record and the owner set-up are outside it.
       const from = seen.findIndex((q, i) => q.startsWith("select set_config('witan.guard'") && seen[i + 1]?.startsWith("select 1 from persons where person_handle = $1 for share"));
       const to = seen.indexOf("commit", from);
-      const tx = seen.slice(from, to + 1).filter((q) => !/integrity_alerts|key_log/.test(q));
+      // Slice 3 raises the alert through `witan_alert_raise` on a connection of its own; it can land inside the slice.
+      const tx = seen.slice(from, to + 1).filter((q) => !/integrity_alerts|witan_alert_raise|key_log/.test(q));
       traces.push(tx);
       const writes = tx.filter((q) => /^(insert|update|delete)\b/i.test(q));
       expect(writes.map((q) => /^(?:insert into|update) (\w+)/i.exec(q)?.[1]), label).toEqual(["source_guard", "webauthn_challenges", "passkey_signins", "source_guard"]);

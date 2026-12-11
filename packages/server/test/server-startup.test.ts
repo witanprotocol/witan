@@ -214,8 +214,8 @@ describe("createServer startup", () => {
       const again = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
       await again.verifier.idle();
       expect(again.verifier.last()?.result).toMatchObject({ result: "broken", first_failure: { seq: 1, reason: "mac_mismatch" } });
-      const alerts = await owner.query<{ key_id: string }>("select key_id from integrity_alerts where kind = 'audit_chain' order by key_id");
-      expect(alerts.rows.map((r) => r.key_id)).toContain("mac_mismatch@1");
+      const alerts = await owner.query<{ seq: string }>("select subject as seq from integrity_alerts where kind = 'audit_chain' and subject_type = 'audit_seq'");
+      expect(alerts.rows.map((r) => r.seq)).toContain("1");
       await again.app.close();
       await again.pool.end();
     } finally {

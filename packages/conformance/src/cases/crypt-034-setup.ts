@@ -3,13 +3,12 @@
 // TC-CRYPT-034 (a), the first-run setup run (spec/security/crypto/conformance-cases.md; REQ-CRYPT-111 items 1 to 3, REQ-PRIN-027). Runs on D8, the only deployment with a
 // reset command: the harness has a copy of the migrated, empty store ("migrated", taken by scripts/conformance-run.sh before D8's own setup). First-run setup creates the first
 // admin with a name whose key form another spelling shares; the seam then refuses the other spelling, and no store holds either spelling. The name has 11 bytes, so the
-// full Grep encodings apply. Written from the spec text. Not built: the admin page as a path that creates accounts (slice 3).
+// full Grep encodings apply. Written from the spec text. The admin page's path that creates accounts (slice 3) is in admin-clauses.ts, on the main deployment.
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { ServerAdapter } from "../adapter.js";
 import { directoryStrings, keyForm } from "../fixture.js";
 import { binaryControl, grepDirectory } from "../grep.js";
-import { notBuilt } from "./support.js";
 import type { World } from "./world.js";
 import { firstDifference } from "./dir-support.js";
 
@@ -53,6 +52,5 @@ export function crypt034SetupCases(a: ServerAdapter, w: World): void {
       expect(grepDirectory(dumps.physical ?? Buffer.alloc(0), dir, { binary: true }), "a physical copy holds no account name").toEqual([]);
       expect(binaryControl(dumps.physical ?? Buffer.alloc(0)), "control: a short class M text value is found in the same physical copy through its length header").not.toEqual([]);
     });
-    notBuilt("TC-CRYPT-034 (a) admin page", "the admin page as a path that creates accounts is slice 3");
   });
 }

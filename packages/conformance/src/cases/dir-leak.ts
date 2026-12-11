@@ -2,17 +2,18 @@
 // Copyright 2026 The Witan Authors
 // TC-LEAK-085 (a group's name does not decide access) and TC-POIS-051 (the writer's sign-in name on the approval page comes from the sealed record), spec/security/
 // conformance-cases.md; REQ-PRIN-007, 009, 026, REQ-AUTHZ-002, 043, REQ-CRYPT-124, 111 item 2, 002. Built-in directory mode, with storage access. Written from the spec text.
-// Not built here: the admin page's list of groups and its mappings (slice 3), and TC-LEAK-085's content-free integrity alert (the plan reads it on the admin page, because a seam
-// group lookup could raise the alert itself). TC-POIS-051's alert is read from the integrity alert table.
+// TC-LEAK-085's list of groups, mappings and content-free integrity alert are read on the admin page (slice 3), because a seam group lookup could raise the alert itself.
+// TC-POIS-051's alert is read from the integrity alert table.
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { grep, grepDirectory } from "../grep.js";
 import { directoryStrings } from "../fixture.js";
 import type { Browser } from "../pages.js";
 import { confirmOnPage, drainQueue, lastDrain, propose, stateOf, stepUpAccepted, versionPage } from "./approval-support.js";
+import { adminSupport } from "./admin-support.js";
 import { dirSupport } from "./dir-support.js";
 import { canaryBody, expectNxEq, resultIds, type World } from "./world.js";
 import { fixtureSanity, getItem, randomId, search } from "./leak.js";
-import { notBuilt } from "./support.js";
+import { alertRowLines, alertRowsText, notBuilt } from "./support.js";
 
 const lit = (v: string): string => `'${v.replace(/'/g, "''")}'`;
 
@@ -85,6 +86,12 @@ export function dirLeakCases(w: World): void {
         await setName(gSales, original.sales);
         await D.started();
       };
+      // The admin page before the change (slice 3): the rows of the groups and scopes lists, G-fin's members and the alerts page.
+      const S = adminSupport(w);
+      const rowsBefore = await S.listRows(await S.fresh("dave"));
+      const membersOf = async (): Promise<string[]> => [...(await (await S.fresh("dave")).get(`/admin/groups/${gFin}`)).html.matchAll(/href="\/admin\/accounts\/([^"/?#]+)"/g)].map((x) => x[1] as string).sort();
+      const membersBefore = await membersOf();
+      const pageAlertsBefore = await S.pageAlerts();
       const logMark = await a.markLogs();
       const auditSeq = async (): Promise<number> => Number((await a.sql("item", "select coalesce(max(seq), 0) from audit_records")).trim());
       const auditMark = await auditSeq();
@@ -122,6 +129,13 @@ export function dirLeakCases(w: World): void {
       await queued(b, p, label);
       await confirmOnPage(b, p.marker);
       expect(await stateOf(w, p), `${label}: carol's confirm succeeds`).not.toBe("pending");
+      // dave opens the list of groups and the mappings of S-fin: G-fin is listed as unknown, never left out, with its members and its mapping unchanged; one content-free alert.
+      S.expectUnknownRows(label, rowsBefore, await S.listRows(await S.fresh("dave")), [`groups:${gFin}`], ["G-fin", "G-sales"]);
+      expect(await membersOf(), `${label}: G-fin's page lists its members as before`).toEqual(membersBefore);
+      expect(membersBefore.length, "control: G-fin's page lists members").toBeGreaterThan(0);
+      const shown = await S.pageAlerts();
+      expect(shown, `${label}: dave sees the integrity alert on the admin page`).not.toBe(pageAlertsBefore);
+      for (const n of ["G-fin", "G-sales"]) expect(shown.includes(n), `${label}: the page's alert names no group (${n})`).toBe(false);
       // No name, ciphertext (as bytes and as its hex) or hash of a group name appears in any tool result, log line, audit record or read log entry of the run.
       const names = ["G-fin", "G-sales", original.fin, original.sales, Buffer.from(original.fin, "hex"), Buffer.from(original.sales, "hex")];
       for (const text of bodies) expect(grep(Buffer.from(text), names), `${label}: no group name or sealed name in a tool result`).toEqual([]);
@@ -134,7 +148,7 @@ export function dirLeakCases(w: World): void {
       expect(grep((await a.dumps()).readLog, names), `${label}: no group name or sealed name in a read log entry`).toEqual([]);
     };
 
-    it("TC-LEAK-085 one byte of G-fin's sealed name changed: access and confirm are unchanged", { timeout: 900_000 }, async () => {
+    it("TC-LEAK-085 one byte of G-fin's sealed name changed: access and confirm are unchanged, and the admin page lists G-fin as unknown with one alert", { timeout: 900_000 }, async () => {
       await run("run 1 (one byte changed)", async (gFin, _gSales, original) => {
         const hex = original.fin;
         const mid = Math.floor(hex.length / 4) * 2;
@@ -142,12 +156,11 @@ export function dirLeakCases(w: World): void {
         await setName(gFin, flipped);
       });
     });
-    it("TC-LEAK-085 G-sales's sealed name copied into G-fin's row: access and confirm are unchanged", { timeout: 900_000 }, async () => {
+    it("TC-LEAK-085 G-sales's sealed name copied into G-fin's row: access and confirm are unchanged, and the admin page lists G-fin as unknown with one alert", { timeout: 900_000 }, async () => {
       await run("run 2 (G-sales's name in G-fin's row)", async (gFin, _gSales, original) => {
         await setName(gFin, original.sales);
       });
     });
-    notBuilt("TC-LEAK-085 admin page and alert", "dave's list of groups listing G-fin as unknown with its members and mapping unchanged, and the one content-free integrity alert per period: the plan reads the alert on the admin page, since a seam group lookup could raise the alert itself (slice 3)");
     notBuilt("TC-LEAK-085 notices", "the Grep of every notice of the run for a group name: the run produces no notice the harness can read (REQ-SEC-081 item 6 notices are per person)");
   });
 
@@ -162,6 +175,7 @@ export function dirLeakCases(w: World): void {
       const mark = await a.markLogs();
       const alertCount = async (): Promise<number> => Number((await a.sql("item", "select coalesce(sum(occurrences), 0) from integrity_alerts")).trim());
       const alertsBefore = await alertCount();
+      const rowsBefore = new Set(await alertRowLines(a));
       await w.quiesceReads(600); // W2 records no source from earlier cases (see above)
       await drainQueue(await stewardSession("carol")); // proposals earlier cases left pending would fill the queue (it lists 100) before this one
       const w2 = await propose(w, "alice", "S-fin");
@@ -186,7 +200,7 @@ export function dirLeakCases(w: World): void {
         expect(page.text, "(b) no part of alice's account name").not.toMatch(/\balice\b/i);
         expect(page.text, "(b) the writer field of the page shows unknown").toMatch(/Written by \(sign-in name\)[^]{0,200}unknown/i);
         expect((await alertCount()) - alertsBefore, "(b) the integrity alert is raised").toBeGreaterThanOrEqual(1);
-        expect(grep(Buffer.from(await a.sql("item", "select row_to_json(r)::text from integrity_alerts r"), "utf8"), ["alice", alice]), "(b) and is content-free").toEqual([]);
+        expect(grep(await alertRowsText(a, [alice], rowsBefore), ["alice", alice, await w.handle("carol")]), "(b) and is content-free: no name, alice's handle only as the subject of her record's alert, and not the reader's (REQ-CRYPT-130 items 1 and 2)").toEqual([]);
         const rejected = await b2.submit(page, { action: /reject/ });
         expect(rejected.status, "(b) carol can still reject W2").toBeLessThan(400);
         expect(await stateOf(w, w2), "(b) W2 is rejected").not.toBe("pending");

@@ -9,6 +9,8 @@ export const CIMD_TIMEOUT_MS = 5000;
 export interface ClientMetadata {
   clientId: string;
   name: string;
+  /** The document's own `client_name`, when it gives one: self-asserted, shown only as the agent's choice (REQ-PRIN-013). */
+  declaredName?: string;
   /** Host of the metadata document, shown to humans next to the name (REQ-SEC-005, 006). */
   host: string;
   redirectUris: string[];
@@ -95,10 +97,11 @@ function parseDocument(url: URL, body: Buffer): ClientMetadata {
   }
   const method = d["token_endpoint_auth_method"] ?? "none";
   if (method !== "none" && method !== "private_key_jwt") throw new Error("unsupported token_endpoint_auth_method");
-  const name = typeof d["client_name"] === "string" && d["client_name"].trim() !== "" ? d["client_name"] : url.host;
+  const declared = typeof d["client_name"] === "string" && d["client_name"].trim() !== "" ? d["client_name"].slice(0, 100) : undefined;
   return {
     clientId: url.href,
-    name: name.slice(0, 100),
+    name: declared ?? url.host.slice(0, 100),
+    ...(declared !== undefined ? { declaredName: declared } : {}),
     host: url.host,
     redirectUris: uris as string[],
     tokenEndpointAuthMethod: method,

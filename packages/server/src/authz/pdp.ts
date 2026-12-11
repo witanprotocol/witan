@@ -69,6 +69,9 @@ interface GrantRecord {
 }
 
 const PAGE_SIZE = 100;
+/** The statuses a version may have in a private scope and in a shared one (REQ-AUTHZ-015, REQ-CRYPT-122; the wraps of `items/wrap-spec.ts`). */
+const PRIVATE_STATUSES = new Set(["private", "superseded", "pending"]);
+const SHARED_STATUSES = new Set(["published", "superseded", "withheld"]);
 const asRecord = (v: unknown): Record<string, unknown> | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 
@@ -85,7 +88,7 @@ export async function memberOfScope(db: Db, scope: { id: string; kind: "private"
   return rows.length > 0;
 }
 
-export function createPdp(deps: { db: Db; directory: Directory; orgId: string }): Pdp {
+export function createPdp(deps: { db: Db; directory: Directory; orgId: string; onBadState?: (versionId: string) => void }): Pdp {
   const { db, directory, orgId } = deps;
   const facts = new Map<string, Promise<DirectoryFacts>>();
   const factsOf = (handle: string): Promise<DirectoryFacts> => {
@@ -144,12 +147,24 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string })
     return (await qualifyingStewards(db, id, recorded)).includes(handle);
   }
 
+  /**
+   * REQ-CRYPT-130 item 9, REQ-AUTHZ-015 (#154 option B): a version whose status and scope type form a combination no wrap fits is denied, as a hidden
+   * version is, and raises a `bad_state` alert off the path. Erased versions are refused elsewhere and raise nothing.
+   */
+  function allowedState(props: EvaluationRequest["resource"]["properties"], scope: ScopeRecord, id: string): boolean {
+    if (props.status === "erased") return true;
+    const fits = (scope.kind === "private" ? PRIVATE_STATUSES : SHARED_STATUSES).has(props.status);
+    if (!fits) deps.onBadState?.(id);
+    return fits;
+  }
+
   /** REQ-AUTHZ-002: the user half. The scope record decides; the `writer` property and every other context key are ignored. */
   async function decideUser(handle: string, action: string, props: EvaluationRequest["resource"]["properties"], id: string): Promise<boolean> {
     const f = await factsOf(handle);
     if (f.status !== "active") return false;
     const scope = await scopeRecord(props.scope);
     if (!scope) return false;
+    if ((action === "read" || action === "approve_read") && !allowedState(props, scope, id)) return false;
     switch (action) {
       case "approve_read":
         return props.status === "pending" && (await stewardMayRead(handle, f, id, props));

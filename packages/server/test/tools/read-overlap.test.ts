@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import Fastify from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pdp } from "../../src/authz/pdp.js";
@@ -22,10 +23,11 @@ describe("a read that overlaps a transition raises no false integrity alert", ()
   beforeEach(async () => {
     await e.reset();
     e.transitionStep.current = undefined;
+    await settleAllAlerts();
     await e.k.db.pool.query("delete from integrity_alerts");
   });
 
-  const alerts = async () => (await e.k.db.pool.query<{ kind: string }>("select kind from integrity_alerts order by kind")).rows.map((r) => r.kind);
+  const alerts = async () => (await settleAllAlerts(), await e.k.db.pool.query<{ kind: string }>("select kind from integrity_alerts order by kind")).rows.map((r) => r.kind);
 
   /** A decision point that holds the first item check until `release()`, after the request has read its row under its snapshot. */
   function gated() {
@@ -145,7 +147,7 @@ describe("a read that overlaps a transition raises no false integrity alert", ()
     expect(t.statusCode).toBe(204);
     const got = await e.call("brain_get", { item_id: id }, { person: e.w.alice });
     expect(got.isError).toBe(true);
-    expect(await alerts()).toEqual(["missing_data_key"]);
+    expect(await alerts()).toEqual(["item_missing_data_key"]);
     await app.close();
   });
 });

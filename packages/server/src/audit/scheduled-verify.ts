@@ -3,7 +3,7 @@
 import type { Pool } from "pg";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
-import { bumpIntegrityAlert } from "../items/store.js";
+import { raiseAlert } from "../alerts/raise.js";
 import type { KeyringStore } from "../keyring/store.js";
 import type { VerifyResult } from "./schema-types.js";
 import { verifyChain, verifyKeysFromService } from "./verify.js";
@@ -57,11 +57,8 @@ export function createScheduledVerifier(d: ScheduledVerifierDeps): ScheduledVeri
       lastCompleted = at;
       if (result.result === "broken") {
         const { seq, reason } = result.first_failure;
-        try {
-          await bumpIntegrityAlert(d.pool, "audit_chain", `${reason}@${seq}`, at);
-        } catch {
-          // The log line below still tells the operator.
-        }
+        // Raised, never awaited (REQ-CRYPT-130 item 8); the log line below still tells the operator.
+        raiseAlert({ pool: d.pool, clock: d.clock }, { kind: "audit_chain", subject: { type: "audit_seq", seq } });
         d.log(`the audit chain is broken: ${reason} at seq ${seq}; audited actions may fail until the log is restored (docs/audit-log.md)`);
       }
     }

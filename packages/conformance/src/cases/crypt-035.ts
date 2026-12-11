@@ -7,7 +7,7 @@
 // Written from the spec text. Start-up fault points (read from the environment value WITAN_TEST_FAULT, exit mode): `upgrade_after_accounts:<k>` stops after k accounts
 // are sealed (run (c)); `upgrade_after_cutover` stops after the cutover commits and before the storage rewrite completes (run (h)). Grep limits (spec section 1): a name
 // under 8 bytes counts as a whole stored value only, and the seeded store carries one account with a name of 8 bytes or more (`upgrade-source-long-name`) and the setup
-// admin, so the full encodings run on the upgrade path too. Not built here: the integrity alerts (admin page, slice 3). Not applicable: an account with a personal-data
+// admin, so the full encodings run on the upgrade path too. The integrity alerts of (e) and (i) are read in the alert store and on the admin page (slice 3). Not applicable: an account with a personal-data
 // erasure in progress (the earlier release offers no erasure).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ServerAdapter } from "../adapter.js";
@@ -50,6 +50,15 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
     expect(await count("keyring", `select count(*) from key_log where id > ${since} and (trigger = 'upgrade' or action_id is not null)`), `${label}: no key log entry of the upgrade (trigger upgrade or an action ID) was written`).toBe(0);
   };
   const keyLogMax = (): Promise<number> => count("keyring", "select coalesce(max(id), 0) from key_log");
+  /** The alert rows about one person's record (REQ-CRYPT-130 item 1: one row per kind and subject, its count raised on a recurrence). */
+  const personAlerts = (handle: string): Promise<number> => count("item", `select count(*) from integrity_alerts where subject_type = 'person' and subject = ${lit(handle)}`);
+  /** dave's view of the alerts page (REQ-ADM-051), and the check that it shows an alert and no account name (REQ-CRYPT-130 item 2). */
+  const pageShowsAlert = async (label: string): Promise<void> => {
+    const cards = await a.admin.alertRows(await a.admin.fresh("dave"));
+    expect(cards.length, `${label}: dave sees an integrity alert on the admin page`).toBeGreaterThan(0);
+    const text = cards.join("\n");
+    for (const n of NAMES) expect(new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text), `${label}: the alert names no account (${n})`).toBe(false);
+  };
   const withoutAudit = (s: string): string => withoutTable(Buffer.from(s, "latin1"), "audit_records", "integrity_alerts", "audit_chain_floor", "key_log").toString("latin1");
   const started = async (label: string, o: { fault?: string } = {}): Promise<{ output: string }> => {
     const r = await a.startWith(o);
@@ -193,7 +202,7 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
       // Asserted last, so the snapshot the later cases start from exists even where this fails.
       expect(hanaSignedIn, hanaMessage).toBe(false);
     });
-    notBuilt("TC-CRYPT-035 (a) alert", "no integrity alert is expected in (a); the clause that the alert is content-free applies to (e) and (i), whose alerts are read on the admin page (slice 3)");
+    notBuilt("TC-CRYPT-035 (a) alert", "the spec text of (a) names no integrity alert, so the clause this line was declared for is not identified; asked of Kai (BP-39 integration report) rather than guessed");
 
     it("TC-CRYPT-035 (b) no plaintext left: no directory string in the dumps and the physical copy after the upgrade, the planner statistics included", { timeout: 900_000 }, async () => {
       await a.resetTo("seeded");
@@ -280,10 +289,21 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         await a.sql("item", seed.rows[n] as string);
       }
       await started("(e) with the copies put back");
+      const before = { carol: await personAlerts(seed.handles["carol"] as string), frank: await personAlerts(seed.handles["frank"] as string) };
       await D.expectLikeWrongPassword("(e) carol", "carol");
       await D.expectLikeWrongPassword("(e) frank", "frank");
+      // "with one alert": one alert row about each account's record, written off the request path (REQ-CRYPT-130 item 8), shown to dave and naming no account.
+      for (const n of ["carol", "frank"] as const) {
+        const h = seed.handles[n] as string;
+        let rows = await personAlerts(h);
+        for (let i = 0; i < 50 && rows === before[n]; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+          rows = await personAlerts(h);
+        }
+        expect(rows - before[n], `(e) ${n}'s sign-in raises one alert about her record`).toBe(1);
+      }
+      await pageShowsAlert("(e)");
     });
-    notBuilt("TC-CRYPT-035 (e) alert", "the one content-free integrity alert of run (e) is read on the admin page (slice 3)");
 
     it("TC-CRYPT-035 (f) keys missing: the server does not serve, writes nothing, and names the failed check", { timeout: 600_000 }, async () => {
       await a.resetTo("seeded");
@@ -342,12 +362,24 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         ["person key deleted", () => a.sql("keyring", `delete from person_keys where person_handle = ${lit(carol)}`)],
         ["frank's row copied into carol's", () => a.sql("item", `update account_records set sealed = (select sealed from account_records where person_handle = ${lit(frank)}), person_key_version = (select person_key_version from account_records where person_handle = ${lit(frank)}) where person_handle = ${lit(carol)}`)],
       ];
+      const rowJson = async (db: "item" | "keyring", table: string): Promise<string> => (await a.sql(db, `select row_to_json(r)::text from ${table} r where person_handle = ${lit(carol)}`)).trim();
       for (const [label, damage] of damages) {
         await a.resetTo("seeded");
+        const seededRecord = await rowJson("item", "account_records");
+        const seededKey = await rowJson("keyring", "person_keys");
+        expect(seededRecord !== "" && seededKey !== "", "control: carol has a seeded record row and person key").toBe(true);
+        const undo = async (): Promise<void> => {
+          await a.stopServer().catch(() => undefined);
+          await a.sql("item", `delete from account_records where person_handle = ${lit(carol)}; insert into account_records select * from json_populate_record(null::account_records, ${lit(seededRecord)})`);
+          await a.sql("keyring", `delete from person_keys where person_handle = ${lit(carol)}; insert into person_keys select * from json_populate_record(null::person_keys, ${lit(seededKey)})`);
+        };
         await damage();
         const before = await state();
         const logMark = await a.markLogs();
         const logBefore = await keyLogMax();
+        // The refused start runs before this release's migrations: the alert table has the earlier release's columns, so its rows are counted, not read by subject.
+        const alertRowCount = (): Promise<number> => count("item", "select count(*) from integrity_alerts");
+        const alertsBefore = await alertRowCount();
         const r = await a.startWith({});
         expect(r.listening, `${label}: it refuses to serve`).toBe(false);
         expect(r.output, `${label}: its message names carol's person handle`).toContain(carol);
@@ -362,9 +394,17 @@ export function crypt035Cases(a: ServerAdapter, w: World): void {
         expect(await upgradeCount(), `${label}: export holds no deployment.upgrade record`).toBe(0);
         await noUpgradeLog(`(i) ${label}`, logBefore);
         expect(grepDirectory(Buffer.from(await a.sql("item", "select row_to_json(r)::text from integrity_alerts r"), "utf8"), dirStrings()), `${label}: any alert row the refusal added holds no directory string`).toEqual([]);
+        // The alert clause: one content-free alert about carol's record (REQ-CRYPT-130 items 1 and 2). The admin page cannot be read while the server refuses, so the damage
+        // is undone in place (carol's rows put back as they were seeded; the alert store is left as the refusal wrote it), the upgrade completes, and dave reads the page.
+        expect((await alertRowCount()) - alertsBefore, `${label}: the refusal raised one alert`).toBe(1);
+        await undo();
+        await started(`(i) ${label}: the damage undone`);
+        expect(await upgradeCount(), `${label}: control: with the damage undone the upgrade completes`).toBe(1);
+        expect(await alertRowCount(), `${label}: the alert the refusal raised is kept through the upgrade`).toBeGreaterThanOrEqual(alertsBefore + 1);
+        await pageShowsAlert(`(i) ${label}`);
+        await a.stopServer();
       }
     });
-    notBuilt("TC-CRYPT-035 (i) alert", "the one content-free integrity alert where a record fails to open is read on the admin page (slice 3); the item store comparison leaves audit records out so the alert record is allowed");
 
     it("TC-CRYPT-035 (j) restore across the upgrade: the item store before it with a keyring after it is refused before either store changes; a matching pair passes the check", { timeout: 900_000 }, async () => {
       const cause = /upgrade|sealed directory|directory marker/i;

@@ -117,8 +117,9 @@ describe("the search projection writes no planner statistics of item content (BP
 
   /**
    * An owner role as a managed PostgreSQL gives one: BYPASSRLS (what refuseOrdinaryOwner accepts), not a superuser, owning the projection and its schema,
-   * and owning every table of the public schema, as the role that ran the earlier migrations does: the migrations after 0061 alter some of them (0062
-   * alters webauthn_challenges). `dbOwner` makes it the database's owner; `checkpoint` grants pg_checkpoint, with or without INHERIT.
+   * and owning every table and function of the public schema (not an extension's), as the role that ran the earlier migrations does: the migrations
+   * after 0061 alter or reference some of them (0062 alters webauthn_challenges, 0063 references page_sessions, 0064 adds triggers to users, 0069 replaces
+   * scopes_app_insert_guard). `dbOwner` makes it the database's owner; `checkpoint` grants pg_checkpoint, with or without INHERIT.
    */
   async function managedOwner(owner: pg.Client, cfg: Config, rights: { dbOwner: boolean; checkpoint: "none" | "inherit" | "no inherit" }): Promise<Config> {
     await owner.query("create role bp41_owner login bypassrls password 'bp41-owner-pw'");
@@ -126,6 +127,9 @@ describe("the search projection writes no planner statistics of item content (BP
     await owner.query("alter table search.entries owner to bp41_owner");
     await owner.query("grant usage, create on schema public to bp41_owner");
     await owner.query("do $$ declare t text; begin for t in select tablename from pg_tables where schemaname = 'public' loop execute format('alter table public.%I owner to bp41_owner', t); end loop; end $$");
+    await owner.query(
+      "do $$ declare f regprocedure; begin for f in select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e') loop execute format('alter function %s owner to bp41_owner', f); end loop; end $$",
+    );
     if (rights.dbOwner) await owner.query("select format('alter database %I owner to bp41_owner', current_database()) as q").then((r) => owner.query(r.rows[0].q as string));
     if (rights.checkpoint !== "none") await owner.query(`grant pg_checkpoint to bp41_owner with inherit ${rights.checkpoint === "inherit" ? "true" : "false"}`);
     return as(cfg, "bp41_owner", "bp41-owner-pw");

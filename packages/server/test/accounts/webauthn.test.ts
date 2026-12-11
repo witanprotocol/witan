@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { execFileSync } from "node:child_process";
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -338,6 +339,24 @@ describe("passkeys", () => {
     expect(await windowAt(h)).toEqual(before);
   });
 
+  // TC-AUTH-057 (d) through the passkey: the same allow-list and draft key as the TOTP step-up (#277 item 1, REQ-ADM-005).
+  it.each([
+    ["https://evil.example/admin", undefined, "/"],
+    ["//evil.example/admin", undefined, "/"],
+    ["/\\evil.example", undefined, "/"],
+    ["/%2F%2Fevil.example", undefined, "/"],
+    ["javascript:alert(1)", undefined, "/"],
+    ["/administrator", undefined, "/"],
+    ["/admin/agents/r1", "0123456789abcdefghjkmnpqrs", "/admin/agents/r1?stepped=1&draft=0123456789abcdefghjkmnpqrs"],
+    ["/account/factors", undefined, "/account/factors?stepped=1"],
+  ])("a passkey step-up with return_to %s returns to %s", async (returnTo, draft, next) => {
+    const { auth, b } = await signedIn("passret");
+    const o = await options(b, "stepup");
+    const res = await b.json("/webauthn/verify", { purpose: "stepup", response: auth.assert(o.challenge), return_to: returnTo, ...(draft ? { draft } : {}) });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true, next });
+  });
+
   it("a used challenge is refused the second time, even with a correct assertion", async () => {
     const { auth, b } = await signedIn("used");
     const o = await options(b, "stepup");
@@ -536,7 +555,7 @@ describe("passkeys", () => {
       expect(Number(st.rows[0]?.sign_count)).toBe(7);
     });
 
-    it("an equal non-zero counter and a lower one are refused, with a content-free alert row", async () => {
+    it("an equal non-zero counter and a lower one are refused, with an alert row naming only the account the credential is bound to (#290(6))", async () => {
       const { h, auth, b } = await signedIn("counterEq");
       expect((await verify(b, "stepup", auth.assert((await options(b, "stepup")).challenge, { counter: 5 }))).statusCode).toBe(200);
       w.clock.advance(11 * 60);
@@ -546,10 +565,12 @@ describe("passkeys", () => {
         expect([res.statusCode, res.json()]).toEqual([401, { error: "failed" }]);
       }
       expect(await windowAt(h)).toEqual(before);
-      const alerts = await w.k.db.pool.query("select * from integrity_alerts where kind = 'passkey_counter'");
-      expect(alerts.rowCount).toBeGreaterThanOrEqual(1);
-      expect(JSON.stringify(alerts.rows)).not.toContain(h);
+      await settleAllAlerts();
+      const alerts = await w.k.db.pool.query("select * from integrity_alerts where kind = 'passkey_counter' and subject = $1", [h]);
+      expect(alerts.rowCount).toBe(1);
+      expect(alerts.rows[0]).toMatchObject({ subject_type: "person", subject: h });
       expect(JSON.stringify(alerts.rows)).not.toContain(auth.id);
+      expect(JSON.stringify(alerts.rows)).not.toMatch(/127\.0\.0\.1|::1|::ffff/);
       // The stored counter did not move.
       const st = await w.k.db.pool.query("select sign_count from passkey_state where person_handle = $1", [h]);
       expect(Number(st.rows[0]?.sign_count)).toBe(5);
@@ -677,8 +698,8 @@ describe("passkeys", () => {
     });
   });
 
-  describe("the counter regression alert is part of the verification (fix round 1, item 9, Rex I4)", () => {
-    it("if the alert cannot be written the attempt is not kept: nothing is counted and the request errors instead of a quiet generic failure", async () => {
+  describe("the counter regression alert is raised off the request path (REQ-CRYPT-130 item 8, reversing fix round 1 item 9)", () => {
+    it("if the alert cannot be written the answer is still the wrong-assertion one: the failure is counted and the counter does not move", async () => {
       const { h, auth, b } = await signedIn("alertfail");
       expect((await verify(b, "stepup", auth.assert((await options(b, "stepup")).challenge, { counter: 5 }))).statusCode).toBe(200);
       w.clock.advance(11 * 60);
@@ -687,9 +708,10 @@ describe("passkeys", () => {
       try {
         const o = await options(b, "stepup");
         const res = await verify(b, "stepup", auth.assert(o.challenge, { counter: 3 }));
-        expect(res.statusCode).toBeGreaterThanOrEqual(500);
+        expect([res.statusCode, res.json()]).toEqual([401, { error: "failed" }]);
+        await settleAllAlerts();
         const owner = await w.k.db.pool.query("select assertion_failures from page_sessions where person_id = (select id from persons where person_handle = $1) order by created_at desc limit 1", [h]);
-        expect(Number(owner.rows[0]?.assertion_failures)).toBe(0); // the failure was not counted: the attempt rolled back
+        expect(Number(owner.rows[0]?.assertion_failures)).toBe(1); // the failure is counted as any wrong assertion is
         const st = await w.k.db.pool.query("select sign_count from passkey_state where person_handle = $1", [h]);
         expect(Number(st.rows[0]?.sign_count)).toBe(5);
       } finally {

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AccountRecordStore } from "../../src/accounts/store.js";
 import { credentialMac } from "../../src/accounts/credential-mac.js";
-import type { PersonRecord } from "../../src/accounts/record.js";
+import { newRecord, parseRecord, type PersonRecord } from "../../src/accounts/record.js";
 import type { PoolClient } from "pg";
 import { seal } from "../../src/crypto/aead.js";
 import { aad } from "../../src/crypto/encoding.js";
@@ -96,7 +97,7 @@ describe("the sealed person record", () => {
     const o = await store.openRecord(h);
     return o.kind === "ok" ? o.record.passkeys.map((p) => p.ref).sort() : o.kind;
   };
-  const alerts = async () => Number((await k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where key_id = 'person-record'")).rows[0]?.n);
+  const alerts = async () => Number((await settleAllAlerts(), await k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'person_record'")).rows[0]?.n);
   const rowOf = async (h: string) => (await k.db.pool.query("select * from account_records where person_handle = $1", [h])).rows[0];
   /** Captures everything written to stdout and stderr and the console while `fn` runs. */
   async function captured(fn: () => Promise<void>): Promise<string> {
@@ -253,10 +254,12 @@ describe("the sealed person record", () => {
       }
     });
     expect(errors).toContain("unreadable");
-    for (const text of [errors, log, JSON.stringify((await k.db.pool.query("select * from integrity_alerts")).rows), JSON.stringify(await k.ring.allKeyLog())]) {
-      expect(text).not.toContain(CANARY);
-      expect(text).not.toContain(h);
-    }
+    const alertRows = (await settleAllAlerts(), await k.db.pool.query<{ subject_type: string; subject: string | null }>("select * from integrity_alerts")).rows;
+    for (const text of [errors, log, JSON.stringify(alertRows), JSON.stringify(await k.ring.allKeyLog())]) expect(text).not.toContain(CANARY);
+    // The alert names the account whose record failed as its subject (REQ-CRYPT-130 items 1 and 2, Cass I1); the key lifecycle log, which is not purged at
+    // erasure, never holds the handle; nor do the errors or the log.
+    for (const text of [errors, log, JSON.stringify(await k.ring.allKeyLog())]) expect(text).not.toContain(h);
+    expect(alertRows.filter((r) => r.subject === h).map((r) => r.subject_type)).toEqual(["person"]);
     expect((await alerts()) - before).toBe(1);
   });
 
@@ -519,5 +522,73 @@ describe("the sealed person record", () => {
         expect(line, `${f}: ${line}`).not.toMatch(/(unreadable|unavailable).*kind: "none"|kind: "none".*(unreadable|unavailable)/);
       }
     }
+  });
+});
+
+// Record format 2 as amended for accounts awaiting setup (BP-39 Task 6; REQ-CRYPT-111 items 1 and 12, REQ-CRYPT-128 items 3 and 9, Cass I3).
+describe("record format 2: the password fields and the setup code", () => {
+  const HASH = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA";
+  const CODE_HASH = "a".repeat(64);
+  const withPassword = { format: 2, generation: 3, name: "Dana", passwordHash: HASH, passwordLong: true, passwordEpoch: 2, firstBindingAt: null, totp: null, pendingTotp: null, passkeys: [], webauthnUserId: null, recoveryHashes: [], holdEventAt: null };
+  const { passwordHash: _h, passwordLong: _l, passwordEpoch: _e, ...noPassword } = withPassword;
+  const awaiting = { ...noPassword, setupCodeHash: CODE_HASH, setupCodeExpiry: "2026-12-12T10:00:00.000Z" };
+  const opens = (v: unknown): boolean => parseRecord(Buffer.from(JSON.stringify(v))) !== null;
+  const drop = (v: Record<string, unknown>, ...keys: string[]) => Object.fromEntries(Object.entries(v).filter(([k]) => !keys.includes(k)));
+  const passkeyEntry = { ref: "pk", credentialId: "Y3JlZA", publicKey: "cHVi", alg: -7, backupEligible: false, name: "laptop", addedAt: "2026-12-05T10:00:00.000Z" };
+
+  it("a 2c record (no setup code fields) opens unchanged", () => {
+    const r = parseRecord(Buffer.from(JSON.stringify(withPassword)));
+    expect(r).toEqual(withPassword);
+  });
+
+  it("a record awaiting setup opens with the code, and without it (cancelled, voided or never issued)", () => {
+    expect(opens(awaiting)).toBe(true);
+    expect(opens(noPassword)).toBe(true);
+  });
+
+  it.each([
+    ["the hash alone", ["passwordLong", "passwordEpoch"]],
+    ["the flag alone", ["passwordHash", "passwordEpoch"]],
+    ["the epoch alone", ["passwordHash", "passwordLong"]],
+    ["no hash", ["passwordHash"]],
+    ["no flag", ["passwordLong"]],
+    ["no epoch", ["passwordEpoch"]],
+  ])("the password fields present together or absent together: %s fails to open", (_n, gone) => {
+    expect(opens(drop(withPassword, ...gone))).toBe(false);
+  });
+
+  it.each([
+    ["an active TOTP secret", { totp: { secret: "c2VjcmV0c2VjcmV0c2VjcmV0" } }],
+    ["a pending TOTP secret", { pendingTotp: { secret: "c2VjcmV0", expiresAt: "2026-12-09T10:10:00.000Z" } }],
+    ["a passkey", { passkeys: [passkeyEntry] }],
+    ["a WebAuthn user ID", { webauthnUserId: "dXNlcg" }],
+    ["a recovery code hash", { recoveryHashes: ["b".repeat(64)] }],
+    ["a hold event", { holdEventAt: "2026-12-09T10:00:00.000Z" }],
+    ["a first binding time", { firstBindingAt: "2026-12-09T10:00:00.000Z" }],
+  ])("a record without the password fields that holds %s fails to open", (_n, extra) => {
+    expect(opens({ ...noPassword, ...extra })).toBe(false);
+    expect(opens({ ...awaiting, ...extra })).toBe(false);
+  });
+
+  it("a record with the password fields and a setup code fails to open", () => {
+    expect(opens({ ...withPassword, setupCodeHash: CODE_HASH, setupCodeExpiry: "2026-12-12T10:00:00.000Z" })).toBe(false);
+  });
+
+  it.each([
+    ["the hash without the expiry", drop(awaiting, "setupCodeExpiry")],
+    ["the expiry without the hash", drop(awaiting, "setupCodeHash")],
+    ["a hash that is not 64 hex digits", { ...awaiting, setupCodeHash: "A".repeat(64) }],
+    ["an expiry that is not a time", { ...awaiting, setupCodeExpiry: "soon" }],
+    ["a null hash", { ...awaiting, setupCodeHash: null }],
+  ])("a setup code with %s fails to open", (_n, v) => {
+    expect(opens(v)).toBe(false);
+  });
+
+  it("newRecord makes either shape: with a password, or awaiting setup with no password and the code", () => {
+    expect(opens(newRecord({ name: "Dana", passwordHash: HASH, passwordLong: false }))).toBe(true);
+    const fresh = newRecord({ name: "Dana", setupCode: { hash: CODE_HASH, expiresAt: "2026-12-12T10:00:00.000Z" } });
+    expect(fresh).not.toHaveProperty("passwordHash");
+    expect(fresh).toMatchObject({ setupCodeHash: CODE_HASH, setupCodeExpiry: "2026-12-12T10:00:00.000Z" });
+    expect(opens(fresh)).toBe(true);
   });
 });

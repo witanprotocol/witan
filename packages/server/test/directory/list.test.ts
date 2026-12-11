@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 // The list of built-in accounts for the admin page of slice 3 (REQ-SEC-069, REQ-PRIN-028 item 2; TC-AUTH-049 b): admins first, an unreadable record listed
 // with its handle and its roles and no name, a person whose `users` row was deleted still listed, and an outage that is not "unreadable".
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { listAccounts, ListUnavailable } from "../../src/directory/list.js";
 import { startFactorWorld, type FactorWorld } from "../helpers/factors.js";
@@ -15,7 +16,7 @@ describe("listAccounts", () => {
     await w.stop();
   });
   const list = () => listAccounts({ pool: w.k.db.pool, accounts: w.store });
-  const alerts = async (): Promise<number> => Number((await w.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where key_id = 'person-record'")).rows[0]?.n);
+  const alerts = async (): Promise<number> => Number((await settleAllAlerts(), await w.k.db.pool.query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts where kind = 'person_record'")).rows[0]?.n);
 
   it("lists admins first with their names, and an account with no record as unreadable with its handle, admin flag and steward scopes, never a name", async () => {
     const member = await w.mkUser("lister-member");

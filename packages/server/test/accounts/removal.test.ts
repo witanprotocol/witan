@@ -156,7 +156,8 @@ describe("a removal that sets a new password is a counted password change", () =
         const now = w.realVerified.length;
         const disabled = await b.req("POST", REMOVE, { current_password: a.password, new_password: NEW, new_password_again: NEW });
         expect(disabled.statusCode).toBe(400);
-        expect(disabled.body).toContain("turn it back on with the witan reenable command.");
+        expect(disabled.body).toContain("Ask an administrator to turn it back on. Nothing was changed.");
+        expect(disabled.body).not.toContain("witan reenable");
         expect(disabled.body).not.toContain("`");
         expect(w.realVerified.length).toBe(now);
         await untouched(a);
@@ -177,7 +178,7 @@ describe("a removal that sets a new password is a counted password change", () =
       expect(after.totp).toBeNull();
       expect(after.passwordHash).toBe(`h:${NEW}`);
       expect(after.passwordLong).toBe(true);
-      expect(after.passwordEpoch).toBe(before.passwordEpoch + 1);
+      expect(after.passwordEpoch).toBe((before.passwordEpoch as number) + 1);
       expect(await changeRecords()).toBe(records + 1);
       expect(await failures(a.h)).toBe(0);
     });
@@ -322,7 +323,7 @@ describe("a removal that sets a new password is a counted password change", () =
       const r = await rec(a.h);
       expect(r.totp).not.toBeNull();
       expect(r.passwordHash).not.toBe(`h:${NEW}`);
-      expect(r.passwordEpoch).toBeGreaterThanOrEqual(before.passwordEpoch);
+      expect(r.passwordEpoch).toBeGreaterThanOrEqual(before.passwordEpoch as number);
       expect(await changeRecords()).toBe(records);
     });
 

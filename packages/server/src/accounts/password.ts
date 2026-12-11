@@ -19,7 +19,7 @@ import { newPasswordAcceptable } from "./blocklist.js";
 import { latestPasswordHoldEnd, Refused, requireGate, run, setPassword, type EnrolDeps, type Outcome, type Why } from "./enrol.js";
 import type { Guard } from "./guard.js";
 import { notify } from "./notices.js";
-import type { PersonRecord } from "./record.js";
+import { hasPassword, type PersonRecord } from "./record.js";
 import { hasFactors } from "./signin.js";
 
 export interface PasswordDeps {
@@ -28,7 +28,8 @@ export interface PasswordDeps {
   pool: Pick<Pool, "query">;
   guard: Pick<Guard, "checkPasswordForChange" | "passwordDisabled">;
   /** Checks a password against a stored hash. */
-  verify: (hash: string, password: string) => Promise<boolean>;
+  /** With `null`, the dummy check (REQ-SEC-062 item 5); its answer is never taken. */
+  verify: (hash: string | null, password: string) => Promise<boolean>;
   /** Makes the stored form of the new password (Argon2id). */
   hash: (password: string) => Promise<string>;
   /** A place in the sign-in's hash gate, held around the check and the hash (REQ-SEC-081 item 3, last sentence). Null: no place free. */
@@ -71,9 +72,11 @@ export async function checkCurrentAndHash(
   const release = await d.slot(input.source);
   if (!release) return { kind: "refused", why: "password_wait" };
   try {
-    const checked = await d.guard.checkPasswordForChange(handle, input.source, () => d.verify(before.passwordHash, input.current));
+    // REQ-CRYPT-111 item 12.6: a record with no password answers every current password as wrong, with the work of one.
+    const check = (): Promise<boolean> => (hasPassword(before) ? d.verify(before.passwordHash, input.current) : d.verify(null, input.current).then(() => false));
+    const checked = await d.guard.checkPasswordForChange(handle, input.source, check);
     if (checked === "refused") return { kind: "refused", why: "password_wait" };
-    if (checked === "wrong") return { kind: "refused", why: "password_wrong" };
+    if (checked === "wrong" || !hasPassword(before)) return { kind: "refused", why: "password_wrong" };
     return { kind: "ok", nextHash: await d.hash(input.next), epoch: before.passwordEpoch };
   } finally {
     release();

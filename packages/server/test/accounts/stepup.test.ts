@@ -54,12 +54,48 @@ describe("step-up and freshness", () => {
     await other.signin(name, PASSWORD, { code: w.code(secret) });
     w.clock.advance(11 * 60);
     expect([await fresh(b), await fresh(other)]).toEqual([false, false]);
-    const page = await b.req("GET", "/stepup?return_to=%2Fwhere");
+    const page = await b.req("GET", "/stepup?return_to=%2Fapprovals%2Fp1");
     expect(page.statusCode).toBe(200);
-    const res = await b.req("POST", "/stepup", { code: w.code(secret), return_to: "/where" });
+    const res = await b.req("POST", "/stepup", { code: w.code(secret), return_to: "/approvals/p1" });
     expect(res.statusCode).toBe(303);
-    expect(res.headers["location"]).toBe("/where");
+    expect(res.headers["location"]).toBe("/approvals/p1?stepped=1");
     expect([await fresh(b), await fresh(other)]).toEqual([true, false]);
+  });
+
+  // TC-AUTH-057 (d), #277 item 1: the step-up returns only to a page that asks for one; the admin page gets its draft key back (REQ-ADM-005).
+  const DRAFT = "0123456789abcdefghjkmnpqrs";
+  it.each([
+    ["https://evil.example/admin", undefined, "/"],
+    ["//evil.example/admin", undefined, "/"],
+    ["/\\evil.example", undefined, "/"],
+    ["/%2F%2Fevil.example", undefined, "/"],
+    ["javascript:alert(1)", undefined, "/"],
+    ["/administrator", DRAFT, "/"],
+    ["/where", undefined, "/"],
+    ["/admin/agents/r1", DRAFT, `/admin/agents/r1?stepped=1&draft=${DRAFT}`],
+    ["/admin/accounts?page=2", DRAFT, `/admin/accounts?page=2&stepped=1&draft=${DRAFT}`],
+    ["/admin/agents/r1", "<img src=x>", "/admin/agents/r1?stepped=1"],
+    ["/account/password", undefined, "/account/password?stepped=1"],
+    ["/account/factors", undefined, "/account/factors?stepped=1"],
+    ["/declassifications/d1", undefined, "/declassifications/d1?stepped=1"],
+  ])("a TOTP step-up with return_to %s (draft %s) returns to %s", async (returnTo, draft, location) => {
+    const { secret, b } = await factored("ret");
+    w.clock.advance(11 * 60);
+    const page = await b.req("GET", `/stepup?return_to=${encodeURIComponent(returnTo)}${draft ? `&draft=${encodeURIComponent(draft)}` : ""}`);
+    expect(page.body).not.toContain("evil.example");
+    expect(page.body).not.toContain("<img");
+    const res = await b.req("POST", "/stepup", { code: w.code(secret), return_to: returnTo, ...(draft ? { draft } : {}) });
+    expect(res.statusCode).toBe(303);
+    expect(res.headers["location"]).toBe(location);
+  });
+
+  it("the admin lead says where the person returns to; a held factor's page has the recovery or reset copy", async () => {
+    const { b } = await factored("lead");
+    const page = await b.req("GET", "/stepup?return_to=%2Fadmin%2Fgroups");
+    expect(page.body).toContain("Confirm it is you to continue. You then return to the page you were on.");
+    const held = await b.req("GET", `/stepup/held?until=${encodeURIComponent(new Date(w.clock.now().getTime() + 3_600_000).toISOString())}`);
+    expect(held.body).toContain("It was added after a recovery or a reset of this account, so for now it signs you in but does not unlock approvals or administration.");
+    expect(held.body).toContain("Until then, another steward or administrator can do this for you, or you can use a factor you added before.");
   });
 
   it("a wrong code, a replayed code and a code in a wait do not open the window", async () => {

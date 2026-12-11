@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { retimeReadLog } from "../../src/test-seam/clock-jump.js";
@@ -72,7 +73,7 @@ describe("brain_propose", () => {
       const afterGet = await get(id);
       expect((afterGet.structured as { item: WireItem }).item).toMatchObject({ id, status: "pending", content: "A private note body" });
       expect(e.alarms).toEqual([]);
-      expect(Number((await e.k.db.pool.query("select count(*) as n from integrity_alerts")).rows[0].n)).toBe(0);
+      expect(Number((await settleAllAlerts(), await e.k.db.pool.query("select count(*) as n from integrity_alerts")).rows[0].n)).toBe(0);
     });
 
     it("it is recorded in the read log for the writer, and listed in search for the writer only", async () => {

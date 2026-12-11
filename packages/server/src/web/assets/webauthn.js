@@ -127,9 +127,10 @@
           userHandle: r.userHandle ? toB64url(r.userHandle) : undefined,
         },
       };
+      const draft = field("draft") ? field("draft").value : undefined;
       let res;
       try {
-        res = await post("/webauthn/verify", { purpose, response, return_to: returnTo });
+        res = await post("/webauthn/verify", { purpose, response, return_to: returnTo, draft });
       } catch {
         return say(LINES.start);
       }

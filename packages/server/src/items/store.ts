@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The item store's queries. The only module that reads the item tables (Task 5 and 6 add the version queries).
+import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { KeyService } from "../crypto/key-service.js";
 import { ID_PREFIXES, mintId } from "../ids.js";
 import { assertScopeNameAllowed } from "./scope-names.js";
-import { sealScopeName } from "./sealing.js";
+import { sealGroupName, sealScopeDescription, sealScopeName } from "./sealing.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
 
@@ -31,12 +32,31 @@ export async function ensurePrivateScope(db: Db, orgId: string, ownerHandle: str
   return id;
 }
 
-/** Creates a group scope with a sealed name, mapped to directory groups. The reserved-name check runs on the plaintext in memory (REQ-ITEM-014). */
-export async function createGroupScope(db: Db, keys: KeyService, a: { orgId: string; name: string; groupIds: string[] }): Promise<string> {
+/**
+ * Creates a group scope with a sealed name and an optional sealed description, mapped to directory groups. The reserved-name check runs on the plaintext
+ * in memory (REQ-ITEM-014). The admin page's scope creation and the test seam's seeding both create a scope here (plan Task 23).
+ */
+export async function createGroupScope(db: Db, keys: KeyService, a: { orgId: string; name: string; description?: string | null; groupIds: string[] }): Promise<string> {
   assertScopeNameAllowed(a.name);
   const id = mintId(ID_PREFIXES.scope);
-  await db.query("insert into scopes (id, org_id, kind, sealed_name) values ($1, $2, 'group', $3)", [id, a.orgId, sealScopeName(keys, id, a.name)]);
+  const description = a.description ?? null;
+  await db.query("insert into scopes (id, org_id, kind, sealed_name, sealed_description) values ($1, $2, 'group', $3, $4)", [
+    id,
+    a.orgId,
+    sealScopeName(keys, id, a.name),
+    description === null ? null : sealScopeDescription(keys, id, description),
+  ]);
   for (const g of a.groupIds) await db.query("insert into scope_groups (scope_id, group_id) values ($1, $2)", [id, g]);
+  return id;
+}
+
+/**
+ * Creates a group with its sealed name (REQ-CRYPT-124) and returns its ID. The caller checks the name and its uniqueness under the names lock. The admin
+ * page's group creation and the test seam's seeding both create a group here (plan Task 23).
+ */
+export async function createGroupRow(db: Db, keys: KeyService, name: string): Promise<string> {
+  const id = randomUUID();
+  await db.query("insert into groups (id, sealed_name) values ($1, $2)", [id, sealGroupName(keys, id, name)]);
   return id;
 }
 
@@ -180,21 +200,6 @@ export async function scanSealedRows(db: Db, afterId: string, limit: number): Pr
     [afterId, limit],
   );
   return rows.map(toSealed);
-}
-
-/**
- * Counts one integrity failure in its hour (REQ-CRYPT-044: aggregated per key ID and hour). Content-free: a kind code and a key ID, no reader.
- * Returns true for the first failure of that kind and key in the hour.
- */
-export async function bumpIntegrityAlert(db: Db, kind: string, keyId: string, at: Date): Promise<boolean> {
-  const hour = new Date(Math.floor(at.getTime() / 3_600_000) * 3_600_000);
-  const { rows } = await db.query<{ inserted: boolean }>(
-    `insert into integrity_alerts (kind, key_id, hour) values ($1, $2, $3)
-     on conflict (kind, key_id, hour) do update set occurrences = integrity_alerts.occurrences + 1
-     returning (xmax = 0) as inserted`,
-    [kind, keyId, hour],
-  );
-  return rows[0]?.inserted === true;
 }
 
 /** The agent facts a version records at write time (REQ-PROV-002, 013, REQ-ITEM-020): its assurance level and display name, as the registry holds them now. */

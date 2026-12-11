@@ -31,6 +31,7 @@ import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, showText, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
+import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { pageOpener } from "./page-open.js";
 import { humanRoute } from "./pages.js";
 import { declassPath, isProposalRef, isRequirementRef, oneValue } from "./refs.js";
@@ -49,6 +50,8 @@ export interface DeclassifyPageDeps {
 
 /** The most sources one page shows (a proposal can have many; the page is a decision, not an index). */
 const SOURCE_LIMIT = 20;
+/** One page of the request list (Uma F11). */
+const PAGE = 25;
 
 const unavailablePage = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
 const noLongerPage = (reply: FastifyReply): FastifyReply =>
@@ -84,10 +87,41 @@ export function registerDeclassifications(app: FastifyInstance, deps: Declassify
   humanRoute(app, { method: "GET", path: "/declassifications", session: "page" }, async (req, reply) => {
     const session = await sessionOf(req);
     if (!session) return toSignin(req, reply);
+    const cursorText = (req.query as Record<string, unknown> | undefined)?.["cursor"];
+    if (cursorText !== undefined && typeof cursorText !== "string") return notFoundPage(reply);
     const ctx = await contextFor(reply, session.handle);
     if (!ctx) return reply;
     try {
-      const offered = await offeredTo(ctx.client, session.handle);
+      // REQ-WRT-029: the offer rule first, then 25 a page in the order of the request IDs, with a sealed cursor bound to the page session; no filters.
+      const binding = { kind: "page:declassify" as const, viewer: session.handle, sessionId: session.id, filters: {} };
+      let from: PageCursor | null = null;
+      if (cursorText) {
+        try {
+          from = openPageCursor(tools.keys, clock, binding, cursorText);
+        } catch (e) {
+          if (!(e instanceof InvalidCursor)) throw e;
+          return sendHtml(reply, 200, page("Declassification requests", html`<h1>Requests to declassify</h1>
+<p role="status">This page of the list is out of date. Start again from the first page.</p>
+<p><a href="/declassifications">First page</a></p>`));
+        }
+      }
+      const all = (await offeredTo(ctx.client, session.handle)).sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+      const filled = await fillPage<OfferedRequest>({
+        size: PAGE,
+        from,
+        posOf: (r) => [r.id],
+        next: async (dir, pos, n) => {
+          const rest = pos === null ? all : dir === "after" ? all.filter((r) => r.id > (pos[0] as string)) : all.filter((r) => r.id < (pos[0] as string)).reverse();
+          return rest.slice(0, n);
+        },
+        // Nothing of a version is opened for this list.
+        open: async (rows) => new Set(rows.map((r) => r.id)),
+      });
+      const offered = filled.shown;
+      const first = offered[0];
+      const last = offered[offered.length - 1];
+      const prev = filled.earlier && first ? html`<a href="/declassifications?cursor=${sealPageCursor(tools.keys, clock, binding, { dir: "before", pos: [first.id] })}">Previous page</a> ` : "";
+      const next = filled.later && last ? html`<a href="/declassifications?cursor=${sealPageCursor(tools.keys, clock, binding, { dir: "after", pos: [last.id] })}">Next page</a>` : html`<span>This is the last page.</span>`;
       const names = await openScopeNames(tools.keys, ctx.client, [...new Set(offered.flatMap((r) => [r.recordedScopeId, r.targetScopeId]))]);
       let markers = 0;
       const show = (s: string): Html => {
@@ -99,10 +133,11 @@ export function registerDeclassifications(app: FastifyInstance, deps: Declassify
         (r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(names.get(r.recordedScopeId) ?? "a scope")}, proposed for ${show(names.get(r.targetScopeId) ?? "another scope")}</a></li>`,
       );
       // Nothing of a version is read here, so nothing is recorded.
-      sendHtml(reply, 200, page("Declassification requests", html`<h1>Requests to declassify</h1>
+      sendHtml(reply, 200, page("Declassification requests", html`<h1>Requests to declassify: ${String(all.length)}</h1>
 ${doneLine(req.query)}${markerNote(markers)}${items.length === 0 ? html`<p>Nothing is waiting for you.</p>` : html`<ul>
 ${items}
-</ul>`}`));
+</ul>
+<p class="pager">${prev}${next}</p>`}`));
     } catch (e) {
       deps.log?.(`declassification list unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       unavailablePage(reply);

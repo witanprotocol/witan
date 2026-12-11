@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { createHash } from "node:crypto";
-import { decodeProtectedHeader, jwtVerify, importJWK, SignJWT, generateKeyPair, exportJWK } from "jose";
+import { decodeProtectedHeader, jwtVerify, importJWK, SignJWT, generateKeyPair, exportJWK, type CryptoKey } from "jose";
 import pg from "pg";
 import { runner } from "node-pg-migrate";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createSigner } from "../../src/oauth/signer.js";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { KeyServiceUnavailable } from "../../src/crypto/key-service.js";
+import { createSigner, newSigningKey, SIGNER_RELOAD_MS, SIGNER_REVOCATION_BOUND_MS } from "../../src/oauth/signer.js";
 import { createTokenService, InvalidToken } from "../../src/oauth/tokens.js";
 import { createKeyringOwner } from "../../src/keyring/store.js";
 import { startKeyed, type Keyed } from "../helpers/keys.js";
@@ -90,6 +91,125 @@ describe("sealed signing key (REQ-CRYPT-031, 123)", () => {
     await expect(createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined })).rejects.toThrow();
     await pool.query("update signing_keys set kid = left(kid, length(kid) - 1)");
     await pool.end();
+  });
+
+  // Cass B1: a row whose `usable` is not true (SQL NULL included) is not trusted; only a usable retired row verifies.
+  it("a retired row with usable null is neither published nor used to verify", async () => {
+    const first = await createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined, reloadMs: 0 });
+    const old = first.currentKid();
+    await k.ring.rotateSigningKey(old, await newSigningKey(k.keys), { actionId: "a-usable-null", actor: "local_operator", at: k.clock.now() });
+    const nulled = new Proxy(k.ring, {
+      get: (t, p, r) =>
+        p === "signingKeyRows"
+          ? async () => (await t.signingKeyRows()).map((x) => (x.state === "retired" ? { ...x, usable: null } : x))
+          : (Reflect.get(t, p, r) as unknown),
+    });
+    const signer = await createSigner({ keys: k.keys, ring: nulled as typeof k.ring, clock: k.clock, log: () => undefined, reloadMs: 0 });
+    expect(signer.verificationKey(old)).toBeUndefined();
+    expect(signer.publicJwks().map((j) => j.kid)).not.toContain(old);
+    const plain = await createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined, reloadMs: 0 });
+    expect(plain.verificationKey(old)).toBeDefined();
+  });
+
+  // Rex blocking, Cass M5 (REQ-SEC-067 item 3), round 2: with the production defaults (no interval or bound passed), keys read more than 10 seconds
+  // ago are not used while the keyring cannot be read, and the periodic re-read starts early enough that a good read lands inside those 10 seconds.
+  it("with the defaults, stops signing, verifying and publishing 10 s after its last good read, re-reads before then, and resumes on a good read", async () => {
+    let failing = false;
+    let reads = 0;
+    const flaky = new Proxy(k.ring, {
+      get: (t, p, r) =>
+        p === "signingKeyRows"
+          ? async () => {
+              reads += 1;
+              if (failing) throw new Error("keyring unreachable");
+              return t.signingKeyRows();
+            }
+          : (Reflect.get(t, p, r) as unknown),
+    });
+    let mono = 0;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const signer = await createSigner({ keys: k.keys, ring: flaky as typeof k.ring, clock: k.clock, log: () => undefined, monotonic: () => mono });
+    try {
+      const kid = signer.currentKid();
+      const token = await signer.sign({}, { sub: "x" });
+      // No re-read at all: the startup read holds for exactly 10 s and not a millisecond more.
+      mono = 10_000;
+      expect(signer.verificationKey(kid)).toBeDefined();
+      await expect(signer.sign({}, { sub: "x" })).resolves.toBeTypeOf("string");
+      mono = 10_001;
+      expect(signer.verificationKey(kid)).toBeUndefined();
+      expect(signer.publicJwks()).toEqual([]);
+      expect(() => signer.currentKid()).toThrow(KeyServiceUnavailable);
+      await expect(signer.sign({}, { sub: "x" })).rejects.toThrow(KeyServiceUnavailable);
+      // A good read brings it back; it counts from when the read started.
+      await signer.refresh?.();
+      expect(signer.verificationKey(kid)).toBeDefined();
+      // The timer re-reads well before the 10 s are up, leaving time for the read itself.
+      const before = reads;
+      mono = 10_001 + SIGNER_RELOAD_MS;
+      vi.advanceTimersByTime(SIGNER_RELOAD_MS);
+      await signer.refresh?.();
+      expect(reads).toBeGreaterThan(before);
+      expect(SIGNER_RELOAD_MS).toBeLessThanOrEqual(SIGNER_REVOCATION_BOUND_MS - 2_000);
+      // Then the keyring becomes unreachable: the last good read started at `readStart`; 10 s later nothing signs.
+      const readStart = mono;
+      failing = true;
+      mono = readStart + SIGNER_RELOAD_MS;
+      vi.advanceTimersByTime(SIGNER_RELOAD_MS);
+      await expect(signer.refresh?.()).rejects.toThrow(/unreachable/);
+      mono = readStart + 10_000;
+      expect(signer.verificationKey(kid)).toBeDefined();
+      mono = readStart + 10_001;
+      expect(signer.verificationKey(kid)).toBeUndefined();
+      expect(await signer.lookup?.(kid)).toBeUndefined();
+      expect(signer.publicJwks()).toEqual([]);
+      await expect(signer.sign({}, { sub: "x" })).rejects.toThrow(KeyServiceUnavailable);
+      failing = false;
+      await signer.refresh?.();
+      expect(signer.verificationKey(kid)).toBeDefined();
+      expect(signer.publicJwks().map((j) => j.kid)).toContain(kid);
+      await expect(jwtVerify(token, signer.verificationKey(kid) as CryptoKey)).resolves.toBeDefined();
+    } finally {
+      signer.stop?.();
+      vi.useRealTimers();
+    }
+  });
+
+  // Rex, round 2 recheck item 5 (fix round 3, R3-1): the startup read's age counts from when that read started, as a periodic read's does, so a slow
+  // startup read does not stretch the bound. When startup creates the key, the rows used are the second read's, so the age counts from its start.
+  it.each([
+    ["finds the key", 1],
+    ["creates the key", 2],
+  ] as const)("a startup read that %s counts the 10 s from when the read it uses started", async (_label, reads) => {
+    // A current key exists whichever tests ran before.
+    (await createSigner({ keys: k.keys, ring: k.ring, clock: k.clock, log: () => undefined, reloadMs: 0 })).stop?.();
+    let mono = 0;
+    let n = 0;
+    // Each read takes 2 s on the monotonic clock. With two reads the first finds no key, so startup makes one (the keyring keeps the key it holds and
+    // refuses a second current one) and reads again from 2 000 ms.
+    const slow = new Proxy(k.ring, {
+      get: (t, p, r) =>
+        p === "signingKeyRows"
+          ? async () => {
+              n += 1;
+              const rows = await t.signingKeyRows();
+              mono += 2_000;
+              return n < reads ? [] : rows;
+            }
+          : (Reflect.get(t, p, r) as unknown),
+    });
+    const signer = await createSigner({ keys: k.keys, ring: slow as typeof k.ring, clock: k.clock, log: () => undefined, reloadMs: 0, maxAgeMs: SIGNER_REVOCATION_BOUND_MS, monotonic: () => mono });
+    expect(n).toBe(reads);
+    const kid = signer.currentKid();
+    const startedAt = (reads - 1) * 2_000;
+    mono = startedAt + SIGNER_REVOCATION_BOUND_MS;
+    expect(signer.verificationKey(kid)).toBeDefined();
+    await expect(signer.sign({}, { sub: "x" })).resolves.toBeTypeOf("string");
+    mono = startedAt + SIGNER_REVOCATION_BOUND_MS + 1;
+    expect(signer.verificationKey(kid)).toBeUndefined();
+    expect(signer.publicJwks()).toEqual([]);
+    expect(() => signer.currentKid()).toThrow(KeyServiceUnavailable);
+    await expect(signer.sign({}, { sub: "x" })).rejects.toThrow(KeyServiceUnavailable);
   });
 });
 

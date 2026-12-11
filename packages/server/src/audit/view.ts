@@ -1,23 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-import { createHash } from "node:crypto";
 import type { Pool } from "pg";
+import type { AuditActionGroup } from "../admin/api.js";
 import type { Clock } from "../clock.js";
-import { CryptoError, open, seal, sealedKeyId } from "../crypto/aead.js";
-import { aad, UnknownLayout } from "../crypto/encoding.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { isOrgAdmin } from "../directory/admin.js";
 import type { Directory } from "../directory/types.js";
-import { CURSOR_TTL_MS, InvalidCursor } from "../search/cursor.js";
+import { fillPage, openPageCursor, sealPageCursor, type PageBinding, type PageCursor } from "../web/page-cursor.js";
 import type { FullPageSession } from "./actor.js";
 import { createReadabilityOracle, ReadabilityUnavailable } from "./readable.js";
 import type { ActorKind, RefType } from "./record.js";
 import { safeAttrs, safeCounts, safeRefs, type AuditRow } from "./rows.js";
-import { TIME_PATTERN } from "./schema-types.js";
 
 /**
  * The admin audit view, data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 exception 3, REQ-PRIN-018): what the admin page shows, with no `seq`, no number
- * of records, no version or scope the viewing admin may not read and no count that could reveal one. The page itself is slice 3.
+ * of records, no version or scope the viewing admin may not read and no count that could reveal one.
  */
 
 /** The viewing admin, produced only by `adminViewerFor` from a full page session. It holds a handle and nothing that grants anything: every page is checked again. */
@@ -56,6 +53,8 @@ export interface ViewAction {
   agent: string;
   /** The distinct values of each attribute, in order of first appearance. A `version.restore` `status` is left out when the entry names anything hidden. */
   attrs: Record<string, string[]>;
+  /** The scope an `agent.grant` is about, when its selector is a scope: the grants of one action are told apart by place, effect and change (Quinn Q2). */
+  scope?: string;
 }
 
 /** An entry: every record with one `action_id`. It carries no `seq`, no count of records and nothing per record. */
@@ -71,16 +70,55 @@ export interface ViewEntry {
   counts?: Record<string, number>;
 }
 
+/** The filters of REQ-AUD-051 item 2. Each narrows only; a value that is not one of the allowed forms matches no entry. */
+export interface AuditViewFilters {
+  /** One of `AUDIT_ACTION_GROUPS`: an entry with a record of an action of the group. */
+  group?: string;
+  /** An exact person handle, as the actor of a record or a person it names (REQ-ADM-011). */
+  handle?: string;
+  /** `YYYY-MM-DD`, UTC, inclusive: the time of the entry's first record. */
+  from?: string;
+  to?: string;
+}
+
 export interface AuditPageRequest {
+  /** The page session's stored row ID: the cursor is bound to it and to the filters (REQ-AUD-051 item 1). */
+  sessionId: string;
+  filters?: AuditViewFilters;
   /** 1 to 100, default 50. */
   limit?: number;
   cursor?: string;
 }
 
+/** `older` continues newest first (Next page); `newer` is the page before this one. Neither is present where there is nothing more that way. */
 export interface AuditPageResult {
   entries: ViewEntry[];
-  next?: string;
+  newer?: string;
+  older?: string;
 }
+
+/** The groups of actions of the filter (REQ-AUD-051 item 2): every action of the vocabulary is in exactly one. */
+export const AUDIT_GROUP_ACTIONS: Readonly<Record<AuditActionGroup, readonly string[]>> = {
+  accounts: [
+    "account.create", "account.setup_code", "account.email", "account.display_name", "account.password_change", "account.password_disable",
+    "account.password_reenable", "account.recovery", "account.disable", "account.enable", "account.role", "account.sessions_revoke", "person.erase",
+  ],
+  factors: ["factor.bind", "factor.remove", "factor.reset", "factor.disable", "recovery_codes.issue"],
+  groups_scopes: ["group.create", "group.change", "group.delete", "group.member_add", "group.member_remove", "scope.create", "scope.change", "scope.map", "scope.unmap", "steward.add", "steward.remove"],
+  agents: ["agent.status", "agent.grant", "token.issue"],
+  versions: [
+    "version.delete", "version.restore", "version.rollback", "version.system_reject", "version.restore_return", "version.approve", "version.declassify",
+    "version.reject", "version.declassify_reject", "version.withhold",
+  ],
+  settings_keys: ["setting.observation_window", "setting.org_name", "signing_key.rotate", "signing_key.revoke", "signing_key.provider_disable"],
+  server: ["audit.start", "deployment.upgrade", "deployment.restore", "action.failed"],
+};
+
+/**
+ * The access configuration actions of REQ-AUD-051 item 4: they name no version, and on their entries a scope reference is shown to every admin, so the
+ * marker rule does not apply to their scope references. `action.failed` shares the `action_id` of the action that failed and names nothing.
+ */
+const ACCESS_CONFIGURATION = new Set(["agent.grant", "scope.create", "scope.change", "scope.map", "scope.unmap", "steward.add", "steward.remove"]);
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -104,58 +142,6 @@ export async function adminViewerFor(deps: Pick<AuditViewDeps, "pool" | "directo
   return (await stillAdmin(deps, session.handle)) ? makeViewer(session.handle) : null;
 }
 
-// The cursor: sealed under the day's pagination key like a search cursor (REQ-AUTHZ-038), bound to the viewer, holding the last entry's time and
-// `action_id` and an expiry, never a `seq`. It carries no permission: every page re-checks the admin and recomputes what is readable.
-const AUDIT_VIEW = "audit_view";
-const DAY_MS = 86_400_000;
-const dayOf = (ms: number): number => Math.floor(ms / DAY_MS);
-const ACTION_ID = /^act_[0-9A-Za-z]{1,64}$/;
-
-export interface AuditCursorPosition {
-  time: string;
-  actionId: string;
-}
-
-const aadOf = (keys: Pick<KeyService, "currentOrgId">, handle: string, day: number): Buffer =>
-  aad("cursor", { org_id: keys.currentOrgId, person_handle: handle, agent_id: AUDIT_VIEW, query_hash: createHash("sha256").update(AUDIT_VIEW).digest("hex"), day });
-
-export function sealAuditCursor(keys: Pick<KeyService, "paginationKey" | "currentOrgId">, clock: Pick<Clock, "now">, handle: string, pos: AuditCursorPosition, ttlMs = CURSOR_TTL_MS): string {
-  const now = clock.now().getTime();
-  const day = dayOf(now);
-  const payload = Buffer.from(JSON.stringify({ t: pos.time, a: pos.actionId, x: now + ttlMs }), "utf8");
-  return seal(keys.paginationKey(day), `page_${day}`, payload, aadOf(keys, handle, day)).toString("base64url");
-}
-
-/** Opens a cursor for this viewer, or throws `InvalidCursor` (never anything more specific). */
-export function openAuditCursor(keys: Pick<KeyService, "paginationKey" | "currentOrgId">, clock: Pick<Clock, "now">, handle: string, token: string): AuditCursorPosition {
-  const now = clock.now().getTime();
-  let sealed: Buffer;
-  let keyId: string;
-  let day: number;
-  try {
-    if (!/^[A-Za-z0-9_-]+$/.test(token)) throw new InvalidCursor();
-    sealed = Buffer.from(token, "base64url");
-    keyId = sealedKeyId(sealed);
-    const m = /^page_(\d+)$/.exec(keyId);
-    if (!m) throw new InvalidCursor();
-    day = Number(m[1]);
-    if (day !== dayOf(now) && day !== dayOf(now) - 1) throw new InvalidCursor();
-  } catch {
-    throw new InvalidCursor();
-  }
-  const key = keys.paginationKey(day); // a key service problem is not a bad cursor and propagates
-  try {
-    const v: unknown = JSON.parse(open(key, sealed, aadOf(keys, handle, day), keyId).toString("utf8"));
-    const o = typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null;
-    if (!o || typeof o["t"] !== "string" || !TIME_PATTERN.test(o["t"]) || typeof o["a"] !== "string" || !ACTION_ID.test(o["a"]) || typeof o["x"] !== "number") throw new InvalidCursor();
-    if (now >= o["x"]) throw new InvalidCursor();
-    return { time: o["t"], actionId: o["a"] };
-  } catch (e) {
-    if (e instanceof InvalidCursor || e instanceof CryptoError || e instanceof UnknownLayout || e instanceof SyntaxError) throw new InvalidCursor();
-    throw e;
-  }
-}
-
 /** One entry from all the records of one action, in `seq` order. `canRead` is the viewer's readability of versions and scopes, decided for this page. */
 function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" | "scope"; id: string }) => boolean): ViewEntry {
   const first = rows[0] as AuditRow;
@@ -163,11 +149,19 @@ function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" 
   const refs = new Map<string, ViewRef>();
   const counts: Record<string, number> = {};
   let hasHidden = false;
+  // A record that names no version or scope (the `agent.approve` of an approval with its grants) leaves the entry one of access configuration (Quinn Q2).
+  const namesNone = (r: AuditRow): boolean => safeRefs(r).every(([type]) => type !== "version" && type !== "scope");
+  const configuration = rows.some((r) => ACCESS_CONFIGURATION.has(r.action)) && rows.every((r) => ACCESS_CONFIGURATION.has(r.action) || r.action === "action.failed" || namesNone(r));
   for (const r of rows) {
-    const key = [r.action, r.actor_kind, r.actor, r.agent].join("\u0000");
+    // The grants of one action are kept apart by place, scope, effect and change, else an approval would show only its first permission (Quinn Q2).
+    // An access configuration entry names its scope to every admin (REQ-AUD-051 item 4), so this shows nothing the entry's references do not.
+    const grantScope = r.action === "agent.grant" ? safeRefs(r).find(([type]) => type === "scope")?.[1] : undefined;
+    // Only there: elsewhere a split by a scope the viewer may not read would show how many hidden scopes there are (Kai N2).
+    const grantKey = r.action === "agent.grant" ? ["selector", "effect", "change"].map((n) => safeAttrs(r)[n] ?? "").concat(configuration ? (grantScope ?? "") : "") : [];
+    const key = [r.action, r.actor_kind, r.actor, r.agent, ...grantKey].join("\u0000");
     let a = actions.get(key);
     if (!a) {
-      a = { action: r.action, actorKind: r.actor_kind, actor: r.actor, agent: r.agent, attrs: {}, attrMap: new Map() };
+      a = { action: r.action, actorKind: r.actor_kind, actor: r.actor, agent: r.agent, attrs: {}, attrMap: new Map(), ...(grantScope !== undefined && configuration ? { scope: grantScope } : {}) };
       actions.set(key, a);
     }
     for (const [name, value] of Object.entries(safeAttrs(r))) {
@@ -176,7 +170,7 @@ function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" 
       a.attrMap.set(name, list);
     }
     for (const [type, id, role] of safeRefs(r)) {
-      if ((type === "version" || type === "scope") && !canRead({ type, id })) {
+      if ((type === "version" || (type === "scope" && !configuration)) && !canRead({ type, id })) {
         hasHidden = true;
         continue;
       }
@@ -203,30 +197,110 @@ function buildEntry(rows: readonly AuditRow[], canRead: (ref: { type: "version" 
   return out;
 }
 
+const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DAY_MS = 86_400_000;
+
+/** A calendar date as `YYYY-MM-DD`, or null. */
+function dateOf(text: string | undefined): number | null {
+  const m = text === undefined ? null : DATE.exec(text);
+  if (!m) return null;
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Date(ms).toISOString().slice(0, 10) === text ? ms : null;
+}
+
+interface Head {
+  id: string;
+  time: string;
+}
+
 /**
- * One page of the audit view for an admin. The admin check runs again for every page (a demotion or a disabled account gives an empty page), the
- * readable versions and scopes are decided for this page and this viewer alone, and paging is by entry in order of the time of its first record, then
- * `action_id`, so a page boundary does not depend on how many records an entry has. A decision point that cannot decide gives `AuditViewUnavailable`.
+ * The SQL condition of the filters on an entry `f` (its `action_id` and the time of its first record), or null where a filter value can match nothing.
+ * Every condition only narrows (REQ-AUD-051 item 2); no filter by version or scope exists.
  */
-export async function auditEntriesFor(deps: AuditViewDeps, viewer: AdminViewer, page: AuditPageRequest = {}): Promise<AuditPageResult> {
+function filterSql(f: AuditViewFilters, params: unknown[]): string | null {
+  const where: string[] = [];
+  if (f.group !== undefined) {
+    const actions = Object.hasOwn(AUDIT_GROUP_ACTIONS, f.group) ? AUDIT_GROUP_ACTIONS[f.group as AuditActionGroup] : null;
+    if (!actions) return null;
+    params.push(actions);
+    where.push(`exists (select 1 from audit_records r where r.action_id = f.action_id and r.action = any($${params.length}::text[]))`);
+  }
+  if (f.handle !== undefined) {
+    params.push(f.handle);
+    const h = `$${params.length}`;
+    where.push(
+      `exists (select 1 from audit_records r where r.action_id = f.action_id and ((r.actor_kind = 'person' and r.actor = ${h})
+         or exists (select 1 from jsonb_array_elements(r.refs) e where e->>0 = 'person' and e->>1 = ${h})))`,
+    );
+  }
+  if (f.from !== undefined) {
+    if (dateOf(f.from) === null) return null;
+    params.push(f.from);
+    where.push(`f.time_text collate "C" >= $${params.length}::text collate "C"`);
+  }
+  if (f.to !== undefined) {
+    const to = dateOf(f.to);
+    if (to === null) return null;
+    params.push(new Date(to + DAY_MS).toISOString().slice(0, 10));
+    where.push(`f.time_text collate "C" < $${params.length}::text collate "C"`);
+  }
+  return where.length === 0 ? "true" : where.join(" and ");
+}
+
+/**
+ * One page of the audit view for an admin (REQ-AUD-051, REQ-ADM-060). The admin check runs again for every page (a demotion or a disabled account
+ * gives an empty page), the readable versions and scopes are decided for this page and this viewer alone, in one step for the page (item 5), and paging
+ * is by entry, newest first by the time of its first record, then `action_id`, so a page boundary does not depend on how many records an entry has. The
+ * cursor is the page cursor of kind `page:audit`, bound to the page session and the filters; one that does not open throws `InvalidCursor`. A decision
+ * point that cannot decide gives `AuditViewUnavailable`.
+ */
+export async function auditEntriesFor(deps: AuditViewDeps, viewer: AdminViewer, page: AuditPageRequest): Promise<AuditPageResult> {
   const limit = page.limit ?? DEFAULT_LIMIT;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new RangeError("limit must be 1 to 100");
+  const f = page.filters ?? {};
+  const binding: PageBinding = {
+    kind: "page:audit",
+    viewer: viewer.handle,
+    sessionId: page.sessionId,
+    filters: { group: f.group ?? null, handle: f.handle ?? null, from: f.from ?? null, to: f.to ?? null },
+  };
+  const from: PageCursor | null = page.cursor === undefined ? null : openPageCursor(deps.keys, deps.clock, binding, page.cursor);
   if (!(await stillAdmin(deps, viewer.handle))) return { entries: [] };
-  const after = page.cursor === undefined ? null : openAuditCursor(deps.keys, deps.clock, viewer.handle, page.cursor);
+  const base: unknown[] = [];
+  const cond = filterSql(f, base);
+  if (cond === null) return { entries: [] };
 
-  const heads = (
-    await deps.pool.query<{ action_id: string; time_text: string }>(
-      `select action_id, time_text from (select distinct on (action_id) action_id, time_text from audit_records order by action_id, seq) f
-        where $1::text is null or (f.time_text collate "C", f.action_id collate "C") > ($1::text collate "C", $2::text collate "C")
-        order by f.time_text collate "C", f.action_id collate "C"
-        limit $3`,
-      [after?.time ?? null, after?.actionId ?? null, limit + 1],
-    )
-  ).rows;
-  const shown = heads.slice(0, limit);
+  const filled = await fillPage<Head>({
+    size: limit,
+    from,
+    posOf: (r) => [r.time, r.id],
+    // Every entry is shown (a hidden reference is the marker), so nothing is left out of a page.
+    open: async (rows) => new Set(rows.map((r) => r.id)),
+    next: async (dir, pos, n) => {
+      const params = [...base];
+      let at = "true";
+      if (pos !== null) {
+        params.push(pos[0], pos[1]);
+        const op = dir === "after" ? "<" : ">";
+        at = `(f.time_text collate "C", f.action_id collate "C") ${op} ($${params.length - 1}::text collate "C", $${params.length}::text collate "C")`;
+      }
+      params.push(n);
+      const order = dir === "after" ? "desc" : "asc";
+      return (
+        await deps.pool.query<{ action_id: string; time_text: string }>(
+          `select f.action_id, f.time_text from (select distinct on (action_id) action_id, time_text from audit_records order by action_id, seq) f
+            where ${cond} and ${at}
+            order by f.time_text collate "C" ${order}, f.action_id collate "C" ${order}
+            limit $${params.length}`,
+          params,
+        )
+      ).rows.map((r) => ({ id: r.action_id, time: r.time_text }));
+    },
+  });
+  const shown = filled.shown;
   if (shown.length === 0) return { entries: [] };
 
-  const rows = (await deps.pool.query<AuditRow>("select * from audit_records where action_id = any($1::text[]) order by seq", [shown.map((h) => h.action_id)])).rows;
+  const rows = (await deps.pool.query<AuditRow>("select * from audit_records where action_id = any($1::text[]) order by seq", [shown.map((h) => h.id)])).rows;
   const byAction = new Map<string, AuditRow[]>();
   for (const r of rows) byAction.set(r.action_id, [...(byAction.get(r.action_id) ?? []), r]);
 
@@ -238,10 +312,13 @@ export async function auditEntriesFor(deps: AuditViewDeps, viewer: AdminViewer, 
     throw e;
   }
   const entries = shown.flatMap((h) => {
-    const its = byAction.get(h.action_id);
+    const its = byAction.get(h.id);
     return its && its.length > 0 ? [buildEntry(its, (ref) => oracle.canRead(ref))] : [];
   });
-  const last = shown[shown.length - 1] as { action_id: string; time_text: string };
-  const next = heads.length > limit ? sealAuditCursor(deps.keys, deps.clock, viewer.handle, { time: last.time_text, actionId: last.action_id }) : undefined;
-  return next === undefined ? { entries } : { entries, next };
+  const first = shown[0] as Head;
+  const last = shown[shown.length - 1] as Head;
+  const out: AuditPageResult = { entries };
+  if (filled.earlier) out.newer = sealPageCursor(deps.keys, deps.clock, binding, { dir: "before", pos: [first.time, first.id] });
+  if (filled.later) out.older = sealPageCursor(deps.keys, deps.clock, binding, { dir: "after", pos: [last.time, last.id] });
+  return out;
 }
