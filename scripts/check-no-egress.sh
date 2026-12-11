@@ -146,14 +146,16 @@ cap_lines() { docker logs "$1" 2>&1 | grep -E '^[0-9]{10}\.' || true; }
 # Reads capture lines on stdin, prints those that are not allowed. Allowed: Postgres on 5432, port 3000 (inbound and loopback), DNS questions of the
 # Postgres name's length (20 bytes; 31 when the resolver adds an EDNS0 OPT record, 11 bytes, as `options edns0` in resolv.conf does on GitHub's Ubuntu
 # runners) from loopback to Docker's embedded resolver on any port (it is reached through a random port after NAT), answered with the database's
-# address, IPv6 neighbour discovery and ARP (no data leaves on them).
+# address, IPv6 neighbour discovery and ARP (no data leaves on them). tcpdump decodes any UDP packet to or from port 49152 (an ordinary ephemeral
+# port, and one the resolver or the server can draw) as "BCM-LI-SHIM" (Broadcom lawful intercept) and then prints no length: such a question
+# is allowed on the same terms, and the count of questions against verified answers below is what ties it to the database name.
 violations() {
   local db
   db="$(db_re)"
   grep -v -E 'ICMP6,|ARP,' \
     | grep -v -E "${db}\.5432( |:)|> ${db}\.5432" \
     | grep -v -E "(127\.0\.0\.1|${APP_IP//./\\.})\.3000( |:)" \
-    | grep -v -E '127\.0\.0\.1\.[0-9]+ > 127\.0\.0\.11\.[0-9]+: UDP, length (20|31)$' \
+    | grep -v -E '127\.0\.0\.1\.[0-9]+ > 127\.0\.0\.11\.[0-9]+: (UDP, length (20|31)|BCM-LI-SHIM: .*)$' \
     | grep -v -E "127\.0\.0\.11\.53 > 127\.0\.0\.1\.[0-9]+: [0-9]+ 1/0/0 A ${db} \(38\)\$" || true
 }
 check_phase() { # phase name
@@ -169,7 +171,7 @@ check_phase() { # phase name
     fail "phase '$phase': traffic other than Postgres, port 3000 and DNS for the database name left the server"
   fi
   # Every allowed DNS question needs its verified answer: a question the check cannot read must not go unanswered.
-  q="$(printf '%s\n' "$new" | grep -cE '127\.0\.0\.1\.[0-9]+ > 127\.0\.0\.11\.[0-9]+: UDP, length (20|31)$' || true)"
+  q="$(printf '%s\n' "$new" | grep -cE '127\.0\.0\.1\.[0-9]+ > 127\.0\.0\.11\.[0-9]+: (UDP, length (20|31)|BCM-LI-SHIM: .*)$' || true)"
   r="$(printf '%s\n' "$new" | grep -cE "127\.0\.0\.11\.53 > 127\.0\.0\.1\.[0-9]+: [0-9]+ 1/0/0 A $(db_re) \(38\)\$" || true)"
   [ "$q" = "$r" ] || fail "phase '$phase': $q DNS questions but $r verified answers"
   if docker logs "$PROXY" 2>&1 | grep -q .; then
