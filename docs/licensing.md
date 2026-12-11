@@ -94,7 +94,7 @@ Development-only tools that are never shipped (linters, test runners) may use an
 
 ## Contribution check (DCO)
 
-Every commit needs a `Signed-off-by` line (see `CONTRIBUTING.md`). The repository is public. The DCO app is installed at the first outside contribution (decision #101); until then the maintainer certifies each squash merge with his own sign-off. The planned enforcement:
+Every commit needs a `Signed-off-by` line (see `CONTRIBUTING.md`). The repository is public. The DCO app is installed at the first outside contribution (decision #101); until then nothing checks pull requests automatically. The maintainer certifies each squash merge with their own sign-off, and keeps doing so after the app is installed. The planned enforcement:
 
 - **The DCO GitHub app** (`github.com/apps/dco`), made a required status check on `main`. It checks every commit in a pull request and skips merge commits and bot accounts. Settings in `.github/dco.yml`:
 

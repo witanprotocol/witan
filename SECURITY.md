@@ -2,9 +2,9 @@
 <!-- Copyright 2026 The Witan Authors -->
 # Security policy
 
-## Status: alpha, for local evaluation only
+## Status: alpha, for evaluation only
 
-Witan is in alpha (`v0.1.0-alpha.1`). Run it on your own machine, on localhost, to evaluate it. Do not put real data, real people's accounts or anything you cannot lose into it, and do not expose it to the internet. Alpha builds have had no independent security audit.
+Witan is in alpha (`v0.1.0-alpha.1`). It is for evaluation. Do not put real data, real people's accounts or anything you cannot lose into it. The shipped compose file publishes Caddy on ports 80 and 443 on every host interface, and it offers a `tunnel` profile that gives the server a public HTTPS name. So anyone on your network can reach the server, and anyone on the internet can if you use the tunnel or have a public address. Block those ports with a firewall or bind them to `127.0.0.1`, and do not use the `tunnel` profile unless you accept that exposure. Alpha builds have had no independent security audit.
 
 ## Report a vulnerability privately
 
@@ -19,14 +19,14 @@ What to include:
 - What you found and where: the component, the file or endpoint, and the version or image tag.
 - Steps to reproduce, or a short proof of concept. A failing request or a short script is best.
 - What an attacker gains: for example reading another person's items, acting as another principal, or bypassing the audit log.
-- Your configuration if it matters (compose file changes, identity provider, embedder setting).
+- Your configuration if it matters (compose file changes, embedder setting).
 - Whether you want to be credited, and under what name.
 
 Please test only against your own instance. Do not access, change or keep data that is not yours.
 
 ## What to expect
 
-- We acknowledge a report within a few working days. This is a small volunteer project, so we give no guaranteed response time.
+- We acknowledge a report within a few working days. This is a small project, so we give no guaranteed response time.
 - We tell you whether we accept it as a vulnerability, and we keep you informed while we fix it.
 - We agree a disclosure date with you. We publish a GitHub security advisory with the fix and credit you, if you want that.
 - There is no bug bounty. We cannot pay for reports.
@@ -39,6 +39,8 @@ Upgrading from one alpha to the next is not supported. Nothing promises that dat
 
 ## Scope
 
-In scope: the reference server, the schemas and specification, the conformance suite, and the container image and compose files we publish.
+In scope: the reference server, the schemas and specification, the conformance suite, and the container image and compose files we publish. This includes the shipped defaults: findings against the compose file's published ports (80 and 443) and its `tunnel` profile are in scope.
 
-Out of scope: a deployment you changed to be reachable from the internet, a problem in a third-party dependency that is not reachable through Witan (report it to that project), and findings that need access to the host, the key file or the database credentials, which an operator already holds.
+Findings that need database read or write access are in scope wherever the specification claims a control against a database reader or writer: the sealed records and their bindings (REQ-CRYPT-022, REQ-CRYPT-128), the sealed account directory, and the audit chain. A leaked dump, a backup or SQL access that breaks one of those claims is a vulnerability.
+
+Out of scope: findings that need access to the host, the server container or the key file, which the operator already holds, and the residual risks the threat model lists (`spec/security/threat-model.md`), where the specification claims nothing; and a problem in a third-party dependency that is not reachable through Witan (report it to that project).
