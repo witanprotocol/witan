@@ -2,8 +2,8 @@
 // Copyright 2026 The Witan Authors
 // Setup codes (REQ-CRYPT-111 item 12, REQ-PRIN-029). The value, its stored form and its expiry; the mutations that issue, replace, cancel and void a code
 // inside the locked read, change and seal of the person record (`changeWithin` on an admin transaction, `changeRecord` on the setup page and the deferred
-// void); and the class M count of failed setup attempts (item 12.2, Cass I3), which starts again only in the transaction of a sealed change that issues,
-// replaces or cancels a code, or completes setup. Nothing here logs, throws or returns a code except `newSetupCode` and `issueSetupCode`, whose caller
+// void); and the class M count of failed setup attempts (item 12.2, Cass I3), which starts again, with the setup counter and its wait (#316), only in the
+// transaction of a sealed change that issues, replaces or cancels a code, or completes setup. Nothing here logs, throws or returns a code except `newSetupCode` and `issueSetupCode`, whose caller
 // shows it once (REQ-PRIN-029 item 2).
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -62,10 +62,13 @@ export function setupCodeMatches(record: PersonRecord, handle: PersonHandle, pre
   return timingSafeEqual(got, want) && pending !== null && normaliseRecoveryCode(presented) !== null;
 }
 
-/** Starts the count of failed setup attempts again, on the record's transaction (the guard row comes after the record row in the lock order). */
+/**
+ * Starts the count of failed setup attempts again, and the setup counter with its wait (REQ-PRIN-029 item 4.3, #316: a new code is never held back by a
+ * guesser's wait), on the record's transaction (the guard row comes after the record row in the lock order). The password counter and the source keep theirs.
+ */
 async function resetSetupFailures(tx: Pick<PoolClient, "query">, handle: PersonHandle): Promise<void> {
   await tx.query("select set_config('witan.guard', '1', true)");
-  await tx.query("update account_guard set setup_failures = 0 where subject = $1", [handle]);
+  await tx.query("update account_guard set setup_failures = 0, su_failures = 0, su_wait_until = null, su_reservation = null where subject = $1", [handle]);
 }
 
 /**
@@ -142,7 +145,7 @@ export async function completeSetup(
   record.passwordEpoch = 1;
   await tx.query(
     `update account_guard set pw_failures = 0, pw_wait_until = null, pw_disabled = false, pw_cap_reservation = null, pw_cap_at = null, pw_longest_wait = false,
-            setup_failures = 0, updated_at = $2
+            setup_failures = 0, su_failures = 0, su_wait_until = null, su_reservation = null, updated_at = $2
       where subject = $1`,
     [handle, now],
   );

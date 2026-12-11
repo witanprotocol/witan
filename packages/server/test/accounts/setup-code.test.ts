@@ -102,13 +102,20 @@ describe("the setup code in the sealed record and the setup failure count", () =
   };
   const setupFailures = async (key: string): Promise<number> => Number((await w.guardRow(key))?.["setup_failures"] ?? -1);
   const ensureRow = (key: string) => w.k.db.pool.query("insert into account_guard (subject, kind) values ($1, 'person') on conflict do nothing", [key]);
+  /** The void count, and as many consecutive failures with a wait in force on the setup counter and on the password counter. */
+  const LATER = new Date(Date.UTC(2100, 0, 1));
   const setCount = async (key: string, n: number) => {
     await ensureRow(key);
-    await w.k.db.pool.query("update account_guard set setup_failures = $2 where subject = $1", [key, n]);
+    await w.k.db.pool.query("update account_guard set setup_failures = $2, su_failures = $2, su_wait_until = $3, pw_failures = $2, pw_wait_until = $3 where subject = $1", [key, n, LATER]);
+  };
+  /** Issuing, replacing and cancelling a code start the void count and the setup counter with its wait again, never the password counter (#316). */
+  const expectReset = async (key: string, passwordFailures: number) => {
+    expect(await setupFailures(key)).toBe(0);
+    expect(await w.guardRow(key)).toMatchObject({ su_failures: 0, su_wait_until: null, pw_failures: passwordFailures, pw_wait_until: LATER });
   };
   const issue = (h: PersonHandle) => w.store.changeRecord(h, (rec, tx) => issueSetupCode(rec, tx, h, w.clock.now()));
 
-  it("issues for an account awaiting setup: the record holds the hash and the expiry from the sealed record only, and the count starts again in the same transaction", async () => {
+  it("issues for an account awaiting setup: the record holds the hash and the expiry from the sealed record only, and the counts start again in the same transaction", async () => {
     const { handle } = await awaiting();
     await ensureRow(handle);
     await setCount(handle, 4);
@@ -119,7 +126,7 @@ describe("the setup code in the sealed record and the setup failure count", () =
     const rec = await open(handle);
     expect(rec.setupCodeHash).toBe(setupCodeHash(handle, issued?.display ?? ""));
     expect(Date.parse(rec.setupCodeExpiry ?? "")).toBe(w.clock.now().getTime() + SETUP_CODE_LIFETIME_MS);
-    expect(await setupFailures(handle)).toBe(0);
+    await expectReset(handle, 4);
     // Nothing outside the sealed record holds a code, its hash or its expiry: the only setup column of either store is the class M count.
     const cols = async (c: { query: pg.Client["query"] }) =>
       (await c.query<{ c: string }>("select table_name || '.' || column_name as c from information_schema.columns where table_schema = 'public' and column_name ilike '%setup%' order by 1")).rows.map((r) => r.c);
@@ -139,6 +146,7 @@ describe("the setup code in the sealed record and the setup failure count", () =
     expect(out).toBe("rolled back");
     expect((await open(handle)).setupCodeHash).toBe(before);
     expect(await setupFailures(handle)).toBe(3);
+    expect(await w.guardRow(handle)).toMatchObject({ su_failures: 3, su_wait_until: LATER });
     expect(first.kind).toBe("ok");
   });
 
@@ -153,7 +161,7 @@ describe("the setup code in the sealed record and the setup failure count", () =
     const rec = await open(handle);
     expect(setupCodeMatches(rec, handle, first, w.clock.now())).toBe(false);
     expect(setupCodeMatches(rec, handle, second?.display ?? "", w.clock.now())).toBe(true);
-    expect(await setupFailures(handle)).toBe(0);
+    await expectReset(handle, 5);
   });
 
   it("cancelling removes the code and resets the count; cancelling with no code changes nothing", async () => {
@@ -166,7 +174,7 @@ describe("the setup code in the sealed record and the setup failure count", () =
     expect(rec.setupCodeHash).toBeUndefined();
     expect(rec.setupCodeExpiry).toBeUndefined();
     expect(setupCodeMatches(rec, handle, a.kind === "ok" ? a.value.display : "", w.clock.now())).toBe(false);
-    expect(await setupFailures(handle)).toBe(0);
+    await expectReset(handle, 2);
     const again = await w.store.changeRecord(handle, (r, tx) => cancelSetupCode(r, tx, handle));
     expect(again.kind === "ok" && again.value).toBe(false);
   });
@@ -212,8 +220,11 @@ describe("the setup code in the sealed record and the setup failure count", () =
     for (const subject of [{ kind: "person" as const, key: handle }, { kind: "unknown" as const, key: unknown }]) {
       const a = await w.guard.reservePassword(subject, "src-a", { setup: true });
       expect(a.ok && a.setupFailures).toBe(1);
+      // The setup counter is apart from the password counter (REQ-PRIN-029 item 4.3, #315): a setup attempt counts on `su_*` only, a sign-in on `pw_*` only.
+      expect(await w.guardRow(subject.key)).toMatchObject({ su_failures: 1, pw_failures: 0, pw_wait_until: null });
       const b = await w.guard.reservePassword(subject, "src-a");
       expect(b.ok).toBe(true);
+      expect(await w.guardRow(subject.key)).toMatchObject({ su_failures: 1, pw_failures: 1 });
       expect(await setupFailures(subject.key)).toBe(1);
       w.clock.advance(86_400 + 1);
       const c = await w.guard.reservePassword(subject, "src-a", { setup: true });
@@ -243,7 +254,8 @@ describe("the setup code in the sealed record and the setup failure count", () =
       return seen;
     };
     const known = await traced({ kind: "person", key: handle });
-    expect(known.some((s) => /^update account_guard set pw_failures = \$2.*setup_failures = setup_failures \+/.test(s))).toBe(true);
+    expect(known.some((s) => /^update account_guard set su_failures = \$2.*setup_failures = setup_failures \+ 1/.test(s))).toBe(true);
+    expect(known.some((s) => /^update account_guard set pw_failures/.test(s)), "a setup attempt writes no password column").toBe(false);
     expect(await traced({ kind: "unknown", key: unknown })).toEqual(known);
   });
 
