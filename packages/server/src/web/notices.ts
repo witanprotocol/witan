@@ -102,7 +102,7 @@ export function describe(n: Notice): string {
     const what = n.kind === "client_registered" ? `The client${id} was registered` : `The registered client${id} was changed: its ${fieldsText(n.clientFields ?? "")} changed`;
     // No value is in the notice (a look-alike name is the attack), so it points to the record in the audit log and to the operator, who can show them (decision #320).
     const redirect = n.kind === "client_changed" && (n.clientFields ?? "").split("+").includes("redirect_uris") ? " If the client's redirect host changed, its agent goes back to new at its next sign-in and needs approval again." : "";
-    return `${what}, by ${BY[n.actorRole]}, on ${when}. The audit log on the admin page has the record.${redirect} If you did not expect this, tell the person who runs this server now.`;
+    return `${what}, by ${BY[n.actorRole]}, on ${when}. The audit log on the admin page has the record, and the person who runs this server can show you the client's details.${redirect} If you did not expect this, tell the person who runs this server now.`;
   }
   if (!n.aboutSelf) return `${WHAT_OTHER[n.kind]}, by ${n.actorRole === "holder" ? "its holder" : BY[n.actorRole]}, on ${when}.`;
   if (n.kind === "factor_disabled") return `${WHAT_OWN[n.kind]}, on ${when}. Someone may know your password. Add a new authenticator app and tell an administrator.`;

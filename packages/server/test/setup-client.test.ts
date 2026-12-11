@@ -47,6 +47,10 @@ describe("witan setup client (fix round 2, item 14; alpha.2 T21, REQ-PRIN-035)",
     (await pool().query("select actor_kind, actor, attrs, counts, refs from audit_records where action = 'client.register' and refs::text like $1 order by seq", [`%"${clientId}"%`])).rows;
   const notices = async (clientId: string) =>
     (await pool().query("select person_handle, subject_handle, kind, actor_role, client_id, client_fields from notices where client_id = $1 order by person_handle, created_at", [clientId])).rows;
+  // The text an admin reads for a stored notice row (REQ-PRIN-035 item 5).
+  const noticeText = (n: { kind: "client_registered" | "client_changed"; actor_role: "local_operator"; client_id: string; client_fields: string | null }) =>
+    describeNotice({ id: "n", kind: n.kind, actorRole: n.actor_role, aboutSelf: false, createdAt: new Date(), clientId: n.client_id, clientFields: n.client_fields ?? undefined });
+  const DETAILS = /The audit log on the admin page has the record, and the person who runs this server can show you the client's details\./;
   const everythingWritten = async (clientId: string) =>
     JSON.stringify([await records(clientId), (await pool().query("select * from notices where client_id = $1", [clientId])).rows]);
 
@@ -126,6 +130,7 @@ describe("witan setup client (fix round 2, item 14; alpha.2 T21, REQ-PRIN-035)",
     expect(told.map((n) => n.person_handle).sort()).toEqual([...admins].sort());
     expect(told.map((n) => n.person_handle)).not.toContain(member);
     expect(told.every((n) => n.kind === "client_registered" && n.actor_role === "local_operator" && n.client_id === id && n.client_fields === null)).toBe(true);
+    for (const n of told) expect(noticeText(n)).toMatch(DETAILS);
     const written = await everythingWritten(id);
     for (const leak of ["K9 Tool", "127.0.0.1", "8765", "localhost", "callback"]) expect(written, leak).not.toContain(leak);
   });
@@ -158,6 +163,7 @@ describe("witan setup client (fix round 2, item 14; alpha.2 T21, REQ-PRIN-035)",
     const changed = (await notices(id)).filter((n) => n.kind === "client_changed");
     expect(changed.map((n) => n.person_handle).sort()).toEqual([...admins].sort());
     expect(changed.every((n) => n.client_fields === "name")).toBe(true);
+    for (const n of changed) expect(noticeText(n)).toMatch(DETAILS);
     const written = await everythingWritten(id);
     for (const name of ["K9 Tool", "Claude Code"]) expect(written, name).not.toContain(name);
 
@@ -303,10 +309,11 @@ describe("witan setup client (fix round 2, item 14; alpha.2 T21, REQ-PRIN-035)",
     expect(describeNotice({ ...base, kind: "client_changed", clientFields: "auth_method" })).toMatch(/authentication method/);
   });
 
-  it("the notice points to the `client.register` record in the audit log and to the person who runs the server, not to the agents page; a redirect change adds the consequence (decision #320)", () => {
+  it("the notice points to the `client.register` record in the audit log and says the person who runs the server can show the client's details, not to the agents page; a redirect change adds the consequence (decision #320)", () => {
     const base = { id: "n1", actorRole: "local_operator" as const, aboutSelf: true, createdAt: new Date("2026-12-11T10:00:00Z"), clientId: "notes-cli" };
     for (const n of [describeNotice({ ...base, kind: "client_registered" }), describeNotice({ ...base, kind: "client_changed", clientFields: "name" })]) {
       expect(n).toMatch(/audit log/);
+      expect(n).toMatch(/the person who runs this server can show you the client's details/);
       expect(n).toMatch(/tell the person who runs this server/);
       expect(n).not.toMatch(/agents page/);
       expect(n).not.toMatch(/back to new/);
