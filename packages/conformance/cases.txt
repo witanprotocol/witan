@@ -339,6 +339,12 @@ TC-AUTH-057 input kept across a step-up comes back as text, and the step-up retu
 TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (d) the TOTP step-up returns only to an allowed path
 TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (d) the passkey step-up returns to the start page for a hostile return_to, and to an allowed page as asked
 TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (e) the step-up rule does not reach sign-in: an OAuth authorization request returns to itself after sign-in
+TC-AUTH-060 the setup page does not delay password sign-in TC-AUTH-060 (a) a completed account across pages: each failed setup request is followed at once by a sign-in from another source that succeeds
+TC-AUTH-060 the setup page does not delay password sign-in TC-AUTH-060 (b) no cap through the setup page: L plus one setup failures disable nothing, and the next wrong password meets the first wait
+TC-AUTH-060 the setup page does not delay password sign-in TC-AUTH-060 (c) the setup page is still throttled: during a setup wait C gets the one response and is not used; after it, C is accepted
+TC-AUTH-060 the setup page does not delay password sign-in TC-AUTH-060 (d) the other direction: a wait of password sign-in does not hold back the setup page
+TC-AUTH-060 the setup page does not delay password sign-in TC-AUTH-060 (f) the source limit is shared: M setup failures from S1 refuse paul's sign-in from S1; from S3 it succeeds
+TC-AUTH-060 the setup page does not delay password sign-in TC-AUTH-060 (g) a new code ends the setup wait, also after a cancel; it does not reset the source counter
 TC-CRYPT TC-CRYPT-001 no directory string in the item store or the keyring (directory strings; the fixture gives alice no display name or email, so only her account name is searched)
 TC-CRYPT TC-CRYPT-001 no plaintext in the item store (item canaries)
 TC-CRYPT TC-CRYPT-002 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]

@@ -346,6 +346,10 @@ export class KeyService {
   guardMac(keyForm: string): string {
     return createHmac("sha256", this.lookupKey()).update(lp("witan/v1/builtin-name-guard")).update(lp(keyForm)).digest("hex");
   }
+  /** The setup counter key of a name that leads to no account (REQ-CRYPT-111 item 3, #316): a label of its own, apart from its password counter (hex). */
+  setupGuardMac(keyForm: string): string {
+    return createHmac("sha256", this.lookupKey()).update(lp("witan/v1/builtin-setup-guard")).update(lp(keyForm)).digest("hex");
+  }
   paginationKey(day: number): KeyObject {
     return this.key("witan/v1/page", this.currentOrgId, day);
   }

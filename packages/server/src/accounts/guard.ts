@@ -19,6 +19,10 @@
 // with its record, and `pw_disabled` is never set without its record. Only the re-enable paths of Task 14 ever set it back to false.
 //
 // No password path writes a `factor_*` or `totp_*` column, and nothing deletes the guard row of a real account (the app role has no delete grant).
+//
+// The setup page (REQ-PRIN-029 item 4.3, decisions #315 and #316) runs the same reservation on its own counter, the `su_*` columns: the same waits, its own
+// consecutive count and wait, no cap, and for a name that leads to no account a row of its own under the label `witan/v1/builtin-setup-guard`. A setup
+// attempt never reads or writes a `pw_*` column and a sign-in never a `su_*` one, so neither page delays the other; the source row stays shared.
 import { rollbackAndRelease } from "../db/release.js";
 import type { DirectoryFacts, PersonHandle } from "../directory/types.js";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -42,8 +46,9 @@ import { keyForm } from "./name.js";
 import { ipv6Prefix } from "./source.js";
 import { DEFAULT_UNKNOWN_ROW_CAP, UNKNOWN_RECOUNT_MS, waitAfter, type ThrottleConfig } from "./waits.js";
 
-/** The one row that unknown names share once there are too many of them. */
+/** The one row that unknown names share once there are too many of them: one for password sign-in, one for the setup page (REQ-CRYPT-111 item 3). */
 const OVERFLOW_SUBJECT = "unknown-overflow";
+const SETUP_OVERFLOW_SUBJECT = "unknown-setup-overflow";
 
 export type Subject = { kind: "person" | "unknown"; key: string };
 
@@ -53,7 +58,7 @@ export type GuardStep = "after_factor_verified" | "after_status_read";
 export interface GuardDeps {
   pool: Pool;
   clock: Clock;
-  keys: Pick<KeyService, "lookupKey" | "serving" | "guardMac">;
+  keys: Pick<KeyService, "lookupKey" | "serving" | "guardMac" | "setupGuardMac">;
   throttle: ThrottleConfig;
   /** The audit log's append path: the cap disable writes its record through it (Task 3R). */
   audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">;
@@ -144,9 +149,12 @@ const OWNER_SQL = {
 
 /**
  * `cap`: this reservation reached the cap, so a wrong password must run the disable transaction (`passwordFailed`). `setupFailures`: the count of failed
- * setup attempts after this one was counted (REQ-PRIN-029 item 4.3); it moves only for a setup attempt.
+ * setup attempts after this one was counted (REQ-PRIN-029 item 4.3); it moves only for a setup attempt. `before`: for a setup attempt, the setup counter
+ * as this reservation found it, so that `setupGiveBack` can give it back.
  */
-export type Reservation = { ok: true; id: string; subject: Subject; source: string; cap: boolean; setupFailures: number } | { ok: false };
+export type Reservation =
+  | { ok: true; id: string; subject: Subject; source: string; cap: boolean; setupFailures: number; before?: { failures: number; waitUntil: Date | null } }
+  | { ok: false };
 
 /** An options request's passkey sign-in owner with its new live challenge, or a refusal with a wait (slice 2d). */
 export type PasskeyBegun = (Extract<PasskeyBegin, { ok: true }> & { challenge: Uint8Array<ArrayBuffer> }) | Extract<PasskeyBegin, { ok: false }>;
@@ -217,10 +225,13 @@ export class Guard {
     this.admitted += 1;
   }
 
-  /** A real account's subject is its person handle; a name that matches no account is keyed by an HMAC under the lookup key, never by the name. */
-  subjectFor(name: string, handle: PersonHandle | null): Subject {
+  /**
+   * A real account's subject is its person handle; a name that matches no account is keyed by an HMAC under the lookup key, never by the name, with the
+   * label of the password counter or, for the setup page (`setup`), of the setup counter (REQ-CRYPT-111 item 3).
+   */
+  subjectFor(name: string, handle: PersonHandle | null, opts: { setup?: boolean } = {}): Subject {
     if (handle !== null) return { kind: "person", key: handle };
-    return { kind: "unknown", key: this.d.keys.guardMac(keyForm(name)) };
+    return { kind: "unknown", key: opts.setup === true ? this.d.keys.setupGuardMac(keyForm(name)) : this.d.keys.guardMac(keyForm(name)) };
   }
 
   sourceKey(address: string): string {
@@ -281,8 +292,9 @@ export class Guard {
   /**
    * The atomic step before a password check. Returns a reservation to verify against, or `{ ok: false }` when the attempt must be refused without
    * checking the password and without counting (a wait in force, a disabled account, a source over its limit). `setup`: an attempt of the setup page
-   * (REQ-PRIN-029 item 4.3, #277 item 8): the same statements, the waits and the source limit of REQ-SEC-062 items 1 and 2, and the setup count; the
-   * disable of item 3 neither refuses it nor is reached by it.
+   * (REQ-PRIN-029 item 4.3, #277 item 8, #315): the same steps on the setup counter instead of the password counter, with the waits and the source limit of
+   * REQ-SEC-062 items 1 and 2, and the setup count. Neither the password counter's wait, the disable of item 3 nor a cap reservation refuses it, and it
+   * writes none of them; the subject of an unknown name must be the setup one (`subjectFor` with `setup`).
    */
   async reservePassword(subject: Subject, source: string, opts: { setup?: boolean } = {}): Promise<Reservation> {
     const r = await this.reserve(subject, source, opts.setup === true);
@@ -310,20 +322,29 @@ export class Guard {
       const peek = (await c.query<{ failures: number; window_started: Date }>("select failures, window_started from source_guard where source = $1", [source])).rows[0];
       if (peek && windowEnd(peek.window_started) > now.getTime() && peek.failures >= this.d.throttle.sourceFailureLimit) return { ok: false } as const;
       const have = await c.query("select 1 from account_guard where subject = $1", [key]);
-      if (subject.kind === "unknown" && have.rowCount === 0 && (this.unknownRows === null || this.unknownRows >= this.rowCap())) key = OVERFLOW_SUBJECT;
+      if (subject.kind === "unknown" && have.rowCount === 0 && (this.unknownRows === null || this.unknownRows >= this.rowCap())) key = setup ? SETUP_OVERFLOW_SUBJECT : OVERFLOW_SUBJECT;
       const made = await c.query("insert into account_guard (subject, kind, window_started) values ($1, $2, $3) on conflict do nothing", [key, subject.kind, now]);
       fresh = subject.kind === "unknown" && made.rowCount === 1;
       const acc = (
-        await c.query<{ pw_failures: number; pw_wait_until: Date | null; pw_disabled: boolean; pw_longest_wait: boolean; window_started: Date; pw_cap_reservation: string | null; pw_cap_at: Date | null }>(
-          "select pw_failures, pw_wait_until, pw_disabled, pw_longest_wait, window_started, pw_cap_reservation, pw_cap_at from account_guard where subject = $1 for update",
-          [key],
-        )
+        await c.query<{
+          pw_failures: number;
+          pw_wait_until: Date | null;
+          pw_disabled: boolean;
+          pw_longest_wait: boolean;
+          window_started: Date;
+          pw_cap_reservation: string | null;
+          pw_cap_at: Date | null;
+          su_failures: number;
+          su_wait_until: Date | null;
+        }>("select pw_failures, pw_wait_until, pw_disabled, pw_longest_wait, window_started, pw_cap_reservation, pw_cap_at, su_failures, su_wait_until from account_guard where subject = $1 for update", [key])
       ).rows[0];
       if (!acc) throw new Error("guard row missing");
-      // A row of an unknown name lives for the counting window and then starts again.
-      let failures = acc.pw_failures;
-      let waitUntil = acc.pw_wait_until;
-      let capReservation = acc.pw_cap_reservation;
+      // A row of an unknown name lives for the counting window and then starts again. A setup attempt reads only the setup counter: the password counter's
+      // wait, its disable and its cap reservation are not its business (REQ-PRIN-029 item 4.3).
+      let failures = setup ? acc.su_failures : acc.pw_failures;
+      let waitUntil = setup ? acc.su_wait_until : acc.pw_wait_until;
+      let capReservation = setup ? null : acc.pw_cap_reservation;
+      const before = { failures, waitUntil };
       if (subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime()) {
         failures = 0;
         waitUntil = null;
@@ -342,18 +363,30 @@ export class Guard {
       const n = failures + 1;
       const id = randomUUID();
       const cap = !setup && n >= this.d.throttle.maxFailures;
+      const restart = subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime();
+      if (setup) {
+        // The setup counter: its own count and wait, never the longest wait of a re-enable, which belongs to the password (REQ-SEC-062 item 3). The same
+        // statement counts on `setup_failures`, for every subject kind, and the counting window never starts that count again (REQ-CRYPT-111 item 12.2).
+        const counted = await c.query<{ setup_failures: number }>(
+          `update account_guard set su_failures = $2, su_wait_until = $3, su_reservation = $4, updated_at = $5,
+                  window_started = case when $6 then $5 else window_started end, setup_failures = setup_failures + 1
+            where subject = $1 returning setup_failures`,
+          [key, n, new Date(now.getTime() + waitAfter(n, this.d.throttle.waitsSeconds, false) * 1000), id, now, restart],
+        );
+        await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [source, srcFailures + 1, srcExpired, now]);
+        return { ok: true, id, subject: { kind: subject.kind, key }, source, cap: false, setupFailures: counted.rows[0]?.setup_failures ?? 0, before } as const;
+      }
       const wait = waitAfter(n, this.d.throttle.waitsSeconds, acc.pw_longest_wait);
       // At the cap the count stays at L minus 1 and the cap reservation is set instead of the disable: the disable and its record commit together
-      // after the check (`passwordFailed`), never alone. A setup attempt also counts on `setup_failures` in this same statement, for every subject kind, and
-      // the counting window never starts that count again (REQ-CRYPT-111 item 12.2, Cass I3); a sign-in adds 0.
-      const counted = await c.query<{ setup_failures: number }>(
+      // after the check (`passwordFailed`), never alone.
+      await c.query(
         `update account_guard set pw_failures = $2, pw_wait_until = $3, pw_reservation = $4, updated_at = $5,
-                pw_cap_reservation = $7, pw_cap_at = $8, window_started = case when $6 then $5 else window_started end, setup_failures = setup_failures + $9
-          where subject = $1 returning setup_failures`,
-        [key, cap ? failures : n, new Date(now.getTime() + wait * 1000), id, now, subject.kind === "unknown" && windowEnd(acc.window_started) <= now.getTime(), cap ? id : null, cap ? now : null, setup ? 1 : 0],
+                pw_cap_reservation = $7, pw_cap_at = $8, window_started = case when $6 then $5 else window_started end
+          where subject = $1`,
+        [key, cap ? failures : n, new Date(now.getTime() + wait * 1000), id, now, restart, cap ? id : null, cap ? now : null],
       );
       await c.query("update source_guard set failures = $2, window_started = case when $3 then $4 else window_started end where source = $1", [source, srcFailures + 1, srcExpired, now]);
-      return { ok: true, id, subject: { kind: subject.kind, key }, source, cap, setupFailures: counted.rows[0]?.setup_failures ?? 0 } as const;
+      return { ok: true, id, subject: { kind: subject.kind, key }, source, cap, setupFailures: 0 } as const;
     });
     if (fresh) this.admittedOne();
     return out;
@@ -362,20 +395,32 @@ export class Guard {
   /**
    * Counts one failure on the typed name's own counter (the `guardMac` row), and nothing else: no `source_guard` increment, no reservation, no disable.
    * Used when a lookup entry led to a record whose name is not the typed one (decision 2): the pointed-at account already took the reservation, and the
-   * typed name's row takes this one, so the name is throttled as an unknown name is. Never throws past the caller's answer: a failure is logged and ignored.
+   * typed name's row takes this one, so the name is throttled as an unknown name is. `setup`: the typed name's setup counter instead (its own row, under the
+   * setup label), for the setup page. Never throws past the caller's answer: a failure is logged and ignored.
    */
-  async countNameFailure(name: string): Promise<void> {
-    const key = this.d.keys.guardMac(keyForm(name));
+  async countNameFailure(name: string, opts: { setup?: boolean } = {}): Promise<void> {
+    const setup = opts.setup === true;
+    const key = this.subjectFor(name, null, { setup }).key;
     const now = this.d.clock.now();
     let fresh = false;
     await this.tx(async (c) => {
       fresh = (await c.query("insert into account_guard (subject, kind, window_started) values ($1, 'unknown', $2) on conflict do nothing", [key, now])).rowCount === 1;
-      const row = (await c.query<{ pw_failures: number; window_started: Date; pw_longest_wait: boolean }>("select pw_failures, window_started, pw_longest_wait from account_guard where subject = $1 for update", [key])).rows[0];
+      const row = (
+        await c.query<{ pw_failures: number; su_failures: number; window_started: Date; pw_longest_wait: boolean }>(
+          "select pw_failures, su_failures, window_started, pw_longest_wait from account_guard where subject = $1 for update",
+          [key],
+        )
+      ).rows[0];
       if (!row) return;
       const expired = row.window_started.getTime() + this.d.throttle.counterWindowSeconds * 1000 <= now.getTime();
-      const n = (expired ? 0 : row.pw_failures) + 1;
-      const wait = waitAfter(n, this.d.throttle.waitsSeconds, row.pw_longest_wait);
-      await c.query("update account_guard set pw_failures = $2, pw_wait_until = $3, updated_at = $4, window_started = case when $5 then $4 else window_started end where subject = $1", [key, n, new Date(now.getTime() + wait * 1000), now, expired]);
+      const n = (expired ? 0 : setup ? row.su_failures : row.pw_failures) + 1;
+      const wait = new Date(now.getTime() + waitAfter(n, this.d.throttle.waitsSeconds, !setup && row.pw_longest_wait) * 1000);
+      await c.query(
+        setup
+          ? "update account_guard set su_failures = $2, su_wait_until = $3, updated_at = $4, window_started = case when $5 then $4 else window_started end where subject = $1"
+          : "update account_guard set pw_failures = $2, pw_wait_until = $3, updated_at = $4, window_started = case when $5 then $4 else window_started end where subject = $1",
+        [key, n, wait, now, expired],
+      );
     });
     if (fresh) this.admittedOne();
   }
@@ -396,17 +441,37 @@ export class Guard {
   }
 
   /**
-   * A setup attempt whose code verified (REQ-PRIN-029 item 4.3: a failed attempt is one whose code is not verified): as `passwordSucceeded`, and the setup
-   * count this reservation raised is given back. Completion then starts every count again in its own transaction.
+   * A setup attempt whose code verified (REQ-PRIN-029 item 4.3: a failed attempt is one whose code is not verified): as `passwordSucceeded` on the setup
+   * counter, and the setup count this reservation raised is given back. It never touches the password counter. Completion then starts every count again
+   * in its own transaction.
    */
   async setupVerified(r: Extract<Reservation, { ok: true }>): Promise<void> {
     await this.tx(async (c) => {
       await c.query(
-        `update account_guard set pw_failures = 0, pw_wait_until = null, pw_cap_reservation = null, pw_cap_at = null, setup_failures = greatest(setup_failures - 1, 0), updated_at = $3
-          where subject = $1 and pw_reservation = $2`,
+        `update account_guard set su_failures = 0, su_wait_until = null, su_reservation = null, setup_failures = greatest(setup_failures - 1, 0), updated_at = $3
+          where subject = $1 and su_reservation = $2`,
         [r.subject.key, r.id, this.d.clock.now()],
       );
       await c.query("update source_guard set failures = greatest(failures - 1, 0) where source = $1", [r.source]);
+    });
+  }
+
+  /**
+   * Gives back a setup reservation on an account whose code was never checked against it: the setup counter and its wait as the reservation found them, and
+   * its count toward voiding one lower, only while no later attempt has counted on it. The wait is checked before the record is opened (REQ-CRYPT-111
+   * item 5), so the account has counted before the setup page knows whether the record can be read or holds the typed name. Used when (1) the lookup entry
+   * led to a record of another name (items 2 and 3): the name leads to no account, so a stale entry never makes that account wait nor voids its code
+   * (Rex round 2), and the caller counts the failure on the typed name (`countNameFailure` with `setup`); and (2) the record could not be read because
+   * the key service stopped serving: an outage is not a failed attempt. The source keeps its count, as at sign-in.
+   */
+  async setupGiveBack(r: Extract<Reservation, { ok: true }>): Promise<void> {
+    if (r.subject.kind !== "person" || !r.before) return;
+    await this.tx(async (c) => {
+      await c.query(
+        `update account_guard set su_failures = $3, su_wait_until = $4, su_reservation = null, setup_failures = greatest(setup_failures - 1, 0), updated_at = $5
+          where subject = $1 and su_reservation = $2`,
+        [r.subject.key, r.id, r.before?.failures ?? 0, r.before?.waitUntil ?? null, this.d.clock.now()],
+      );
     });
   }
 

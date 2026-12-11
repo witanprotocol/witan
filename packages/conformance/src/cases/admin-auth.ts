@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Slice 3 admin page cases (spec/security/conformance-cases.md section 5, TC-AUTH-050 to 057), built-in directory mode. Written from the spec text. dave, erin and the
+// Slice 3 admin page cases (spec/security/conformance-cases.md section 5, TC-AUTH-050 to 057, and TC-AUTH-060 of alpha.2), built-in directory mode. Written from the spec text. dave, erin and the
 // other people of the spec are scratch accounts where a case changes their roles, so a run leaves the fixture as it found it; every role, group, scope, grant and setup
 // code is made on the admin page and the setup page, and never through the seam (Kai M5). Waits, holds and lifetimes use the test build's short values (`/__test/limits`).
 //
@@ -8,8 +8,9 @@
 // posts a fresh-only action is "refused at once or sent to step up, the window not started" (TC-AUTH-050), and no setup code is checked at the mail sink, because this build
 // has no out-of-band channel (REQ-SEC-062 item 4: the clause is the expected failure listed in `expected-failures.txt`).
 import { randomBytes } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ADMIN_FORM, ADMIN_PATH, SETUP_CODE, accountActionPattern, cellOverrides, outcomeOf, type Outcome } from "../admin-driver.js";
+import { nextSource } from "../accounts.js";
 import { ADMIN_FIXTURE, FIXTURE_AGENT_GRANTS } from "../fixture.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { shape, stepUpAccepted, uniq } from "./approval-support.js";
@@ -408,14 +409,16 @@ export function adminAuthCases(w: World): void {
       const p = await created("p52e");
       for (let i = 0; i < 10; i++) {
         await acc.signIn(p.name, { password: `wrong-${uniq("w")}`, factor: "none" });
-        await waitOut();
+        if (i < 9) await waitOut();
       }
+      // The ten wrong sign-ins impose no wait on the setup page (REQ-PRIN-029 item 4.3): at once, C with a short password is checked, not refused unchecked.
+      expect((await setup(p.name, p.code, ADMIN_FIXTURE.password14)).text, "checked at once after the sign-ins: refused for the password's length").toMatch(/Choose a password with at least 15/i);
       for (let i = 0; i < voidAt - 1; i++) {
         await setup(p.name, randomCode(), ADMIN_FIXTURE.password20);
         await waitOut();
       }
       const short = await setup(p.name, p.code, ADMIN_FIXTURE.password14);
-      expect(short.text, "refused for the password's length: the code was not voided by the sign-ins").toMatch(/15|characters|too short|at least/i);
+      expect(short.text, "refused for the password's length: the code was not voided by the sign-ins").toMatch(/Choose a password with at least 15/i);
       const m = await S.mark();
       await setup(p.name, randomCode(), ADMIN_FIXTURE.password20);
       await waitOut();
@@ -470,12 +473,16 @@ export function adminAuthCases(w: World): void {
       expect(outcomeOf((await adm.turnOff(await S.fresh("dave"), p.handle)).out), "dave disables the account").toBe("ok");
       const unknown = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
       const baseline = await setup(unknown, p.code, ADMIN_FIXTURE.password20);
+      // dave is made fresh before the last request: his sign-in moves the clock to a TOTP step he has not used, which can carry it past the setup wait.
+      let dave: Browser | undefined;
       for (let i = 0; i < lim.N; i++) {
         if (i > 0) await waitOut();
+        if (i === lim.N - 1) dave = await S.fresh("dave");
         D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), `request ${String(i + 1)} for the disabled account`, [unknown, p.name]);
       }
+      if (dave === undefined) throw new Error("the server declares N below 1");
       expect(await signsInWith(p.name, ADMIN_FIXTURE.password20), "the password does not sign the account in").toBe(false);
-      expect(outcomeOf((await adm.turnOn(await S.fresh("dave"), p.handle)).out), "dave enables the account during the wait").toBe("ok");
+      expect(outcomeOf((await adm.turnOn(dave, p.handle)).out), "dave enables the account during the wait").toBe("ok");
       D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), "at once, the same response: a wait is in force", [unknown, p.name]);
       await waitOut();
       if (lim.N >= (lim.setupVoidFailures ?? 10)) return; // the code was voided by those failures: the spec's last sentence, covered by the void record of (e)
@@ -510,6 +517,150 @@ export function adminAuthCases(w: World): void {
       await waitOut();
       expect((await setup(p.name, p.code, ADMIN_FIXTURE.password20)).status, "C is accepted after the wait").toBeLessThan(400);
       expect((await S.records(m, "account.setup_code")).some((r) => r.attrs["change"] === "voided"), "no voided record").toBe(false);
+    }, 1_800_000);
+  });
+
+  // ============================================================================================================================================================
+  describe("TC-AUTH-060 the setup page does not delay password sign-in", () => {
+    beforeAll(sanity("TC-AUTH-060 start"), 240_000);
+    afterAll(clean("TC-AUTH-060 end"), 120_000);
+    // These runs test the waits themselves: the driver must not wait them out before a sign-in.
+    beforeEach(() => {
+      acc.waitsOut = false;
+    });
+    afterEach(() => {
+      acc.waitsOut = true;
+    });
+
+    const P = ADMIN_FIXTURE.password20;
+    /** Three client addresses of the run's own (TC-AUTH-030's S1, S2, S3), named in `X-Forwarded-For` through the trusted proxy. */
+    const sources = (): { S1: string; S2: string; S3: string } => ({ S1: nextSource(), S2: nextSource(), S3: nextSource() });
+    const setupFrom = (src: string, name: string, code: string, password = P): Promise<Pg> => adm.setup(acc.browserFrom(src), name, code, password);
+    const signInFrom = async (src: string, name: string, password: string): Promise<boolean> =>
+      acc.signedIn((await acc.signIn(name, { browser: acc.browserFrom(src), password, factor: "none" })).browser);
+    /** dave creates the account and its holder completes setup with P (paul of the spec). */
+    const completedAccount = async (prefix: string): Promise<{ name: string; handle: string }> => {
+      const p = await created(prefix);
+      expect((await setup(p.name, p.code, P)).status, `${p.name} completes setup`).toBeLessThan(400);
+      return p;
+    };
+    /** (e) In the state the run is in: `paul` with any code, `rita` with a wrong code and `quentin` with any code get the same status and body. */
+    const equalAnswers = async (label: string, paul: string, rita: string): Promise<void> => {
+      const quentin = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
+      const base = await setup(quentin, randomCode(), P);
+      D.expectSameResponse(base, await setup(paul, randomCode(), P), `${label} (e): paul with any code`, [quentin, paul]);
+      D.expectSameResponse(base, await setup(rita, randomCode(), P), `${label} (e): rita with a wrong code`, [quentin, rita]);
+    };
+    /** Wrong codes for the account until a setup wait is in force (N wrong codes, each wait but the last waited out). */
+    const intoSetupWait = async (name: string, n: number): Promise<void> => {
+      for (let i = 0; i < n; i++) {
+        await setup(name, randomCode(), P);
+        if (i < n - 1) await waitOut();
+      }
+    };
+
+    it("TC-AUTH-060 (a) a completed account across pages: each failed setup request is followed at once by a sign-in from another source that succeeds", async () => {
+      const lim = await S.limits();
+      const paul = await completedAccount("p60a");
+      const s = sources();
+      // N setup requests from S1 (a few more where N is small, still under the source limit M), each followed at once by paul's sign-in from S2.
+      const rounds = Math.max(1, Math.min(lim.N + 2, lim.M - 1));
+      for (let i = 0; i < rounds; i++) {
+        if (i > 0) await waitOut();
+        await setupFrom(s.S1, paul.name, randomCode());
+        expect(await signInFrom(s.S2, paul.name, P), `sign-in from S2 at once after setup failure ${String(i + 1)}`).toBe(true);
+      }
+      await equalAnswers("after (a)", paul.name, (await created("r60a")).name);
+    }, 900_000);
+
+    it("TC-AUTH-060 (b) no cap through the setup page: L plus one setup failures disable nothing, and the next wrong password meets the first wait", async () => {
+      const lim = await S.limits();
+      const paul = await completedAccount("p60b");
+      const m = await S.mark();
+      for (let i = 0; i <= lim.L; i++) {
+        await setup(paul.name, randomCode(), P);
+        await waitOut();
+      }
+      expect(await S.records(m, "account.password_disable"), "export holds no account.password_disable").toEqual([]);
+      const s = sources();
+      expect(await signInFrom(s.S2, paul.name, `wrong-${uniq("w")}`), "one wrong password").toBe(false);
+      // The server's first wait, not a longer one: once it has passed, P signs paul in.
+      await D.jump((lim.firstWaitSeconds + 1) * 1000);
+      expect(await signInFrom(s.S2, paul.name, P), "after the first wait, P signs paul in").toBe(true);
+      await equalAnswers("after (b)", paul.name, (await created("r60b")).name);
+    }, 1_800_000);
+
+    it("TC-AUTH-060 (c) the setup page is still throttled: during a setup wait C gets the one response and is not used; after it, C is accepted", async () => {
+      const lim = await S.limits();
+      const rita = await created("r60c");
+      await intoSetupWait(rita.name, lim.N);
+      const unknown = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
+      D.expectSameResponse(await setup(unknown, rita.code, P), await setup(rita.name, rita.code, P), "C during the setup wait gets the one response", [unknown, rita.name]);
+      await equalAnswers("during the wait of (c)", (await completedAccount("p60c")).name, rita.name);
+      await waitOut();
+      expect((await setup(rita.name, rita.code, P)).status, "after the wait, C is accepted: it was not used").toBeLessThan(400);
+    }, 900_000);
+
+    it("TC-AUTH-060 (d) the other direction: a wait of password sign-in does not hold back the setup page", async () => {
+      const lim = await S.limits();
+      const rita = await created("r60d");
+      const s = sources();
+      for (let i = 0; i < lim.N; i++) {
+        if (i > 0) await waitOut();
+        expect(await signInFrom(s.S2, rita.name, `wrong-${uniq("w")}`), `wrong password ${String(i + 1)}`).toBe(false);
+      }
+      expect((await setupFrom(s.S1, rita.name, rita.code)).status, "at once, C is accepted on the setup page").toBeLessThan(400);
+      await equalAnswers("after (d)", (await completedAccount("p60d")).name, rita.name);
+    }, 900_000);
+
+    it("TC-AUTH-060 (f) the source limit is shared: M setup failures from S1 refuse paul's sign-in from S1; from S3 it succeeds", async () => {
+      const lim = await S.limits();
+      const paul = await completedAccount("p60f");
+      const s = sources();
+      for (let i = 0; i < lim.M; i++) await setupFrom(s.S1, `${ADMIN_FIXTURE.unknownName}${uniq("")}`, randomCode());
+      const fromS1 = await acc.signIn(paul.name, { browser: acc.browserFrom(s.S1), password: P, factor: "none" });
+      expect(await acc.signedIn(fromS1.browser), "from S1 refused").toBe(false);
+      expect(await signInFrom(s.S3, paul.name, P), "from S3 it succeeds").toBe(true);
+      // Last: this wrong password puts paul's account in its first wait, which this describe does not wait out.
+      const wrongFromS4 = await acc.signIn(paul.name, { browser: acc.browserFrom(nextSource()), password: `wrong-${uniq("w")}`, factor: "none" });
+      D.expectSameResponse(wrongFromS4.page, fromS1.page, "the one response of REQ-SEC-062 item 5", [paul.name, paul.name]);
+    }, 900_000);
+
+    it("TC-AUTH-060 (g) a new code ends the setup wait, also after a cancel; it does not reset the source counter", async () => {
+      const lim = await S.limits();
+      // dave is made fresh before each wait starts: a step-up may move the clock to a new TOTP step, which would end the wait it is meant to cut short.
+      const inWait = async (name: string, code: string): Promise<void> => {
+        const unknown = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
+        D.expectSameResponse(await setup(unknown, code, P), await setup(name, code, P), "the right code is refused: a setup wait is in force", [unknown, name]);
+      };
+      // A replaced code during the wait.
+      const rita = await created("r60g");
+      const d1 = await S.fresh("dave");
+      await intoSetupWait(rita.name, lim.N);
+      await inWait(rita.name, rita.code);
+      const m = await S.mark();
+      const c2 = await adm.newSetupCode(d1, rita.handle);
+      expect(c2.code, "dave is shown C2").toBeDefined();
+      expect((await setup(rita.name, c2.code as string, P)).status, "at once, C2 is accepted").toBeLessThan(400);
+      expect((await S.records(m, "account.setup_code")).some((r) => r.attrs["change"] === "replaced"), "account.setup_code replaced").toBe(true);
+      // A cancelled code, then a new one, during the wait.
+      const rita2 = await created("r60g2");
+      const d2 = await S.fresh("dave");
+      await intoSetupWait(rita2.name, lim.N);
+      await inWait(rita2.name, rita2.code);
+      expect(outcomeOf((await adm.cancelSetupCode(d2, rita2.handle)).out), "dave cancels C").toBe("ok");
+      const c3 = await adm.newSetupCode(d2, rita2.handle);
+      expect(c3.code, "dave is shown C2").toBeDefined();
+      expect((await setup(rita2.name, c3.code as string, P)).status, "at once, C2 is accepted after the cancel").toBeLessThan(400);
+      // The source counter is not reset by a new code.
+      const rita3 = await created("r60g3");
+      const s = sources();
+      for (let i = 0; i < lim.M; i++) await setupFrom(s.S1, `${ADMIN_FIXTURE.unknownName}${uniq("")}`, randomCode());
+      const c4 = await adm.newSetupCode(await S.fresh("dave"), rita3.handle);
+      expect(c4.code, "dave is shown C2").toBeDefined();
+      const unknown = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
+      D.expectSameResponse(await setup(unknown, randomCode(), P), await setupFrom(s.S1, rita3.name, c4.code as string), "from S1, C2 gets the one response", [unknown, rita3.name]);
+      expect((await setupFrom(s.S3, rita3.name, c4.code as string)).status, "from S3, C2 is accepted: it was not used").toBeLessThan(400);
     }, 1_800_000);
   });
 
