@@ -47,7 +47,7 @@ describe("admin services contract", () => {
     expect([...DONE_KEYS]).toEqual(COPY_DECK_7_2.filter((k) => k !== "display_name_saved" && k !== "stepped" && k !== "draft_expired"));
     expect([...FORM_LINE_KEYS]).toEqual(["stepped", "draft_expired"]);
     expect([...REFUSAL_KEYS]).toEqual([
-      "last_admin", "role_before_setup", "steward_not_member", "setup_code_set_up", "erasing", "group_in_use", "preset_not_allowed", "blocked_widening",
+      "last_admin", "role_before_setup", "steward_not_member", "setup_code_set_up", "erasing", "group_in_use", "preset_not_allowed", "blocked_widening", "blocked_new", "conflicting_choices",
       "check_running", "self_disable", "not_readable",
     ]);
     expect([...FIELD_ERROR_KEYS]).toEqual([
