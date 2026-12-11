@@ -122,9 +122,10 @@ services:
     networks:
       default:
         ipv4_address: 172.31.77.10
+    # Loopback only by default, like the app port above. To open it to the network, set WITAN_BIND=0.0.0.0 (see docs/operators.md, "Opening it to the network").
     ports:
-      - "80:80"
-      - "443:443"
+      - "${WITAN_BIND:-127.0.0.1}:${WITAN_HTTP_PORT:-80}:80"
+      - "${WITAN_BIND:-127.0.0.1}:${WITAN_HTTPS_PORT:-443}:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

@@ -59,6 +59,10 @@ describe("sign-in with a TOTP factor", () => {
     expect(first.statusCode).toBe(200);
     expect(first.body).toContain('name="code"');
     expect(first.body).toContain('action="/signin/code"');
+    // Browsers compile `pattern` with the v flag, where a bare hyphen in a class is invalid (Q-13).
+    const pattern = /name="code"[^>]* pattern="([^"]*)"/.exec(first.body)?.[1] ?? "";
+    expect(() => new RegExp(`^(?:${pattern})$`, "v")).not.toThrow();
+    expect(new RegExp(`^(?:${pattern})$`, "v").test("ab-12 cd")).toBe(true);
     expect(b.session()).toBeUndefined();
     expect(b.jar.has("__Host-witan_attempt")).toBe(true);
     expect(await sessionCount(h)).toBe(0);

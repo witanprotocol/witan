@@ -118,7 +118,7 @@ function codeForm(csrf: string): Html {
   return html`<h1>Enter your code</h1>
 <form method="post" action="/signin/code" autocomplete="off">
 <input type="hidden" name="csrf" value="${csrf}">
-<label>6-digit code from your authenticator app, or a recovery code <input type="text" name="code" autocomplete="one-time-code" pattern="[0-9A-Za-z -]*" required autofocus></label>
+<label>6-digit code from your authenticator app, or a recovery code <input type="text" name="code" autocomplete="one-time-code" pattern="[0-9A-Za-z\\- ]*" required autofocus></label>
 <button type="submit">Continue</button>
 </form>
 ${passkeyControl("signin")}`;
@@ -462,7 +462,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   humanRoute(app, { method: "GET", path: "/", session: "page" }, async (req, reply) => {
     const session = await sessions.getPageSession(req.cookies[SESSION_COOKIE] ?? "");
     if (!session) {
-      return sendHtml(reply, 200, page("Witan", html`<h1>Witan</h1><p><a href="/signin">Sign in</a></p>`));
+      return sendHtml(reply, 200, page("Home", html`<h1>Witan</h1><p><a href="/signin">Sign in</a></p>`));
     }
     const csrf = issueCsrf(reply);
     // The lists of a steward are offered to an admin or a steward only; the second factors to everyone who is signed in (final review U4).

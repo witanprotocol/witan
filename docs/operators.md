@@ -23,6 +23,34 @@ Without `WITAN_TRUSTED_PROXIES` the server takes the connection's own address as
 
 The optional tunnel profile connects from another address that is not trusted, so behind a tunnel all clients share one source. Put a rate limit at the tunnel provider.
 
+## Opening it to the network
+
+By default the compose file publishes Caddy on this machine only: `127.0.0.1` ports 80 and 443, next to the app on `127.0.0.1:3000`. Nobody else on the network can reach the sign-in page or `/mcp`. Opening it is your choice, and it is the point where the exposure of a new server starts, so set a real name and a strong admin password first.
+
+To open it, set these in `deploy/compose/.env` and run `docker compose up -d` again:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `WITAN_BIND` | `127.0.0.1` | The host address Caddy listens on. `0.0.0.0` listens on every interface. |
+| `WITAN_HTTP_PORT` | `80` | The host port for HTTP. Caddy answers there with a redirect to HTTPS. |
+| `WITAN_HTTPS_PORT` | `443` | The host port for HTTPS. |
+| `WITAN_HOSTNAME` | `localhost` | The public host name, with its DNS pointing at this machine. Caddy gets its certificate for this name. |
+| `WITAN_PUBLIC_BASE_URL` | `http://localhost:3000` | The issuer and MCP base URL that clients see. For HTTPS it is `https://` plus `WITAN_HOSTNAME`. |
+
+Open it only with a real `WITAN_HOSTNAME` and a matching `WITAN_PUBLIC_BASE_URL`. Passkeys are tied to that host name (see below), and with `localhost` Caddy uses its own local certificate, which no other machine trusts. If you change the ports, the public URL must carry the HTTPS port (for example `https://brain.example.com:8443`).
+
+The tunnel profile does not use these ports. `cloudflared` reaches `witan:3000` over the compose network, so it works with `WITAN_BIND` left at `127.0.0.1`. Everything that arrives through it shares one source address and so one source limit (see "Behind a proxy").
+
+## Troubleshooting: "Pool overlaps"
+
+If `docker compose up` stops with `failed to create network ... Pool overlaps with other one on this address space`, another Docker network, for example a second Witan checkout or the stopped network of an earlier run, already uses the subnet `172.31.77.0/24`. Nothing starts. Choose a free subnet and change three values together, in `deploy/compose/compose.yaml`:
+
+1. `networks.default.ipam.config.subnet`, the subnet itself.
+2. `services.caddy.networks.default.ipv4_address`, an address inside the new subnet.
+3. `WITAN_TRUSTED_PROXIES` under `services.witan.environment`, the same address as Caddy's.
+
+If the third value does not match the second, every person's sign-in comes from the proxy's address and shares one source limit (REQ-SEC-062). If the old network is only a leftover, `docker compose down` in that checkout frees the subnet.
+
 ## Passkeys and the host name (REQ-SEC-074 item 9)
 
 A passkey is tied to the host name of `WITAN_PUBLIC_BASE_URL`. Browsers offer passkeys only on `http://localhost` and on HTTPS. If the host name changes, every registered passkey stops working, and each holder signs in with an authenticator app code or a recovery code (recovery, REQ-SEC-077) and registers the passkey again. Decide the host name before people register passkeys; the quickstart stays on `localhost` until HTTPS is set up.
@@ -47,7 +75,7 @@ Recovery codes are shown once, when a holder binds the first second factor. Keep
 
 ## The admin page (REQ-ADM, REQ-PRIN-029 to 031)
 
-**First steps.** After `witan setup`, the first admin signs in, binds an authenticator app or a passkey, and follows "Administration" from Home to `/admin`. Only a signed-in, enabled admin reaches it; a member, a person who still has to bind a factor and a signed-out visitor each get a fixed page that names nothing. Every change on the page is one form, used once, and is written to the audit log; a change that widens access asks for the second factor again when the last one is older than the freshness window, and brings the admin back to the form with what was typed. The page sends `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, and puts no name or other value in a URL, only IDs.
+**First steps.** After `witan setup`, the first admin signs in, binds an authenticator app or a passkey, and follows "Administration" from Home to `/admin`. Only a signed-in, enabled admin reaches it; a member, a person who still has to bind a factor and a signed-out visitor each get a fixed page that names nothing. Every change on the page is one form, used once, and is written to the audit log; a change that widens access asks for the second factor again when the last one is older than the freshness window, and brings the admin back to the form with what was typed, except on the group membership form (Q-08): there the entries are not kept in this alpha, so after the step-up the admin searches and ticks again. The page sends `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, and puts no name or other value in a URL, only IDs.
 
 **New colleagues and setup codes.** An admin creates an account with a name, optionally with groups, and gets a setup code. The code is shown once, in that response, and lives 72 hours; the server never mails it and keeps only its hash in the person's sealed record. Hand it over yourself, over a channel the person already trusts. The person opens `/setup-account`, types the name, the code and a new password, and every admin gets a notice. Ten failed attempts void the code and tell every admin; issue a new one from the account's screen. A code can be cancelled there too. Known limit (#274): a name whose record does not open, together with a lapse of the key service during the same read, gets the page's one refusal where other requests get "unavailable"; it needs an account already in an alert state and a lapse at that moment, which nobody can arrange on purpose.
 

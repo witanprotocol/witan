@@ -41,7 +41,7 @@ export const REFRESH_MS = 15 * 60_000;
  */
 const REFRESH_EVERY_MS = 12 * 60_000;
 const RETRY_AFTER_FAILURE_MS = 60_000;
-const DEFAULT_HOST_PATH = "deploy/compose/secrets/witan-kek";
+const DEFAULT_HOST_PATH = "witan-kek in your secrets folder (WITAN_SECRETS_DIR; default deploy/compose/secrets)";
 
 // Texts follow the brand strategist's wording (BP-23). Where one conflicts with a requirement, the requirement wins: the mode check is
 // "writable by a user other than its owner" (REQ-CRYPT-119 item 4), not "mode must be 0400".
@@ -58,7 +58,7 @@ function keyFileRefusal(e: KeyFileError): StartupRefusal {
           "the matching key file. It will not create a new one.",
           "",
           "Restore your key file from your backup to that path, then start again.",
-          `In the default compose setup the host path is ${DEFAULT_HOST_PATH}.`,
+          `In the compose setup the file is ${DEFAULT_HOST_PATH}.`,
         ].join("\n"),
       );
     case "malformed":
