@@ -6,7 +6,8 @@
 //   the session's freshness window (Kai PN1: the session row is read again, not the object the route loaded), the proposal reference, the confirmer's
 //   steward role and membership of the target, the readiness of the proposal (declassifications, pending sources of another writer), the writer's
 //   account and membership of the target from the same directory facts, and the agent the version was written through.
-// The audit record `version.approve` is the last statement of the same transaction (REQ-AUD-070), through the audit interface's manual shape: the floor
+// The audit record `version.approve` carries `self` when the confirmer is the writer of the version (REQ-WRT-014 item 2). It is the last statement of the
+// same transaction (REQ-AUD-070), through the audit interface's manual shape: the floor
 // is read before the transaction, the record is appended last, the commit is the transition's own, and the floor is raised after it.
 //
 // A version that supersedes another (T5, REQ-WRT-031) is refused here: `brain_supersede` is not built in this slice, so no version with a predecessor can
@@ -116,7 +117,7 @@ async function attemptApprove(deps: ApproveDeps, input: ApproveInput): Promise<A
         if (closed.rowCount !== 1) throw new ApproveRefused();
         await insertEvents(tx, row.id, ["approve"], person, at);
         // The last statement on the client (the interface refuses any other after it, but the commit).
-        head = await deps.audit.append(tx, floorRead, actions.versionApprove({ actor, published: row.id, targetScope: to.scopeId }));
+        head = await deps.audit.append(tx, floorRead, actions.versionApprove({ actor, published: row.id, targetScope: to.scopeId, self: row.writerHandle === person }));
       },
     },
   ).catch((e: unknown) => {

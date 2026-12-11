@@ -639,6 +639,10 @@ TC-POIS approval page TC-POIS-049 history [not built yet: the history feature is
 TC-POIS approval page TC-POIS-049 publication sets the approver, the version number and the trust level (history clause excluded)
 TC-POIS approval page TC-POIS-050 (c) list check: the queue and version pages offer no form or action that takes more than one version
 TC-POIS approval page TC-POIS-050 no single action confirms two versions
+TC-POIS approval page TC-POIS-052 (a) to (c) the page, the record and the provenance of a steward's own version
+TC-POIS approval page TC-POIS-052 (d) a steward's own declassification is shown and recorded, and does not carry into the approval or the provenance
+TC-POIS approval page TC-POIS-052 (d2) a source steward who is not the writer sees no self-confirmation text and leaves no self
+TC-POIS approval page TC-POIS-052 (e) the org steward's own version is shown, recorded, and marked in the provenance
 TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 client version: each payload as a client's name, on carol's version pages and dave's admin agents pages
 TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 first run: five script payloads in titles, contents and the client name
 TC-POIS-046 agent-written script never runs on a human page TC-POIS-046 free-text labels

@@ -46,12 +46,19 @@ describe("audit log (wireframe 19)", () => {
       pageOf([
         entry({ actions: [{ action: "version.restore", actorKind: "person", actor: ref(H.carol, "dave"), attrs: { status: ["approved"] } }], refs: [], hasHidden: true, counts: { versions: 4 } }),
         entry({ actions: [{ action: "version.approve", actorKind: "person", actor: ref(H.carol, "carol"), attrs: {} }], refs: [{ type: "version", role: "subject", scope: scope("S1", "Sales") }] }),
+        entry({ actions: [{ action: "version.approve", actorKind: "person", actor: ref(H.carol, "carol"), attrs: { self: ["true"] } }], refs: [{ type: "version", role: "subject", scope: scope("S1", "Sales") }] }),
+        entry({ actions: [{ action: "version.declassify", actorKind: "person", actor: ref(H.carol, "carol"), attrs: { self: ["true"] } }], refs: [{ type: "version", role: "subject", scope: scope("S1", "Sales") }] }),
+        entry({ actions: [{ action: "version.approve", actorKind: "person", actor: ref(H.carol, "erin"), attrs: { self: ["true"] } }], refs: [], hasHidden: true }),
       ]),
     );
     const t = textOf((await a.get("/admin/audit", "admin")).body);
     expect(t).toContain("dave restored versions or scopes you cannot see.");
     expect(t).not.toMatch(/restored[^.]*\b4\b|approved/);
     expect(t).toContain("carol published a version in Sales.");
+    // REQ-WRT-014: `self` is shown on an entry that hides nothing, and left out where it would tell that the actor wrote a version the admin cannot read.
+    expect(t).toContain("carol published a version in Sales, which they wrote themselves.");
+    expect(t).toContain("carol declassified a version in Sales, a proposal they wrote themselves.");
+    expect(t).not.toMatch(/erin[^.]*wrote/);
   });
 
   it("a scope action reads as a sentence whether the scope is named or not (Ivy)", async () => {
