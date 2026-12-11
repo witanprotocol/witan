@@ -86,6 +86,12 @@ const isGrantActions = (v: string): boolean => {
   const parts = v.split("+");
   return parts.every((p) => (GRANT_ACTION_NAMES as readonly string[]).includes(p)) && parts.join("+") === [...new Set(parts)].sort().join("+");
 };
+/** `client.register` `fields`: from `auth_method`, `name` and `redirect_uris`, each once, sorted, joined with `+`. */
+export const CLIENT_FIELDS = ["auth_method", "name", "redirect_uris"] as const;
+const isClientFields = (v: string): boolean => {
+  const parts = v.split("+");
+  return parts.every((p) => (CLIENT_FIELDS as readonly string[]).includes(p)) && parts.join("+") === [...new Set(parts)].sort().join("+");
+};
 const isWindow = (v: string): boolean => /^[1-9][0-9]{3,4}$/.test(v) && Number(v) >= 3600 && Number(v) <= 86400;
 
 const page: SessionKind[] = ["page"];
@@ -365,6 +371,18 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
     rule: (e) => (((e.refs ?? []).some((r) => r.type === "scope") === (e.attrs?.["selector"] === "scope")) ? null : "ref_role:scope:selector"),
   },
   "setting.org_name": { actors: ["person"], sessions: page, refs: [], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  // The local operator registers a pre-registered client or changes one (REQ-PRIN-035). Names no display name, redirect URI or host (REQ-AUD-011).
+  "client.register": {
+    actors: ["local_operator"],
+    sessions: [],
+    refs: [rd("agent", "subject")],
+    attrs: { change: all(["added", "changed"]), fields: opt(undefined, isClientFields), level: all(["A1", "A2", "A3", "A4"]) },
+    counts: { redirect_uris: { required: true } },
+    detail: [],
+    enabledInThisBuild: true,
+    // `fields` is written for a change, and for nothing else.
+    rule: (e) => ((e.attrs?.["change"] === "changed") === (e.attrs?.["fields"] !== undefined) ? null : e.attrs?.["change"] === "changed" ? "attr_missing:fields" : "attr_key:fields"),
+  },
 };
 
 /** What a caller hands to `append`: the action's whole entry, before any split over records. The actor is an `AuditActor` of `actor.ts`. */

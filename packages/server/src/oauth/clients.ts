@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import type { Pool } from "pg";
+import { adminHandles, notify } from "../accounts/notices.js";
+import { assuranceLevel } from "../agents/registry.js";
+import { actions, localOperatorActor, withAuditedTx, type Audit } from "../audit/index.js";
+import type { Clock } from "../clock.js";
 import { fetchClientMetadata, isValidClientIdUrl, type CimdDeps } from "./cimd.js";
 
 export interface Client {
@@ -18,6 +22,7 @@ export interface Client {
 
 export class UnknownClient extends Error {}
 
+/** Raw upsert with no record and no notice: for tests and the test seam. The operator's command is `registerClientAudited` (REQ-PRIN-035). */
 export async function registerClient(
   pool: Pool,
   c: { clientId: string; name: string; redirectUris: string[] },
@@ -26,6 +31,69 @@ export async function registerClient(
     `insert into oauth_clients (client_id, client_name, redirect_uris) values ($1, $2, $3)
      on conflict (client_id) do update set client_name = $2, redirect_uris = $3`,
     [c.clientId, c.name, c.redirectUris],
+  );
+}
+
+/** First-run setup has not made the first admin (REQ-PRIN-035 item 1). */
+export class NoFirstAdmin extends Error {}
+
+export type ClientField = "auth_method" | "name" | "redirect_uris";
+export type ClientChange = { change: "added" } | { change: "changed"; fields: ClientField[] } | { change: "unchanged" };
+
+const sameSet = (a: readonly string[], b: readonly string[]): boolean => {
+  const x = new Set(a);
+  const y = new Set(b);
+  return x.size === y.size && [...x].every((u) => y.has(u));
+};
+
+/**
+ * The operator's registration of a pre-registered client (REQ-PRIN-035). In one transaction, with the client's row locked: the comparison with what is
+ * registered, the write, a notice for every admin and the `client.register` record as the last statement. A request that changes nothing writes nothing.
+ * The record not being appendable ends the command with nothing changed (`AuditUnavailable`, REQ-AUD-023). Read committed, as the registry's redemption: a
+ * concurrent command for the same new client waits on the insert and then compares against the committed row.
+ */
+export async function registerClientAudited(
+  d: { pool: Pool; audit: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">; clock: Clock },
+  c: { clientId: string; name: string; redirectUris: string[] },
+): Promise<ClientChange> {
+  const actor = localOperatorActor();
+  const level = assuranceLevel({ source: "registered", tokenEndpointAuthMethod: "none", redirectUris: c.redirectUris, host: null });
+  return withAuditedTx(
+    d.audit,
+    d.pool,
+    async (db, tx): Promise<ClientChange> => {
+      if ((await db.query("select 1 from users where is_admin limit 1")).rowCount === 0) throw new NoFirstAdmin();
+      let result: ClientChange;
+      const made = await db.query("insert into oauth_clients (client_id, client_name, redirect_uris) values ($1, $2, $3) on conflict (client_id) do nothing", [c.clientId, c.name, c.redirectUris]);
+      if (made.rowCount === 1) result = { change: "added" };
+      else {
+        const { rows } = await db.query<{ client_name: string; redirect_uris: string[] }>("select client_name, redirect_uris from oauth_clients where client_id = $1 for update", [c.clientId]);
+        const cur = rows[0];
+        if (!cur) throw new Error("client row vanished under its lock");
+        const fields: ClientField[] = [];
+        if (cur.client_name !== c.name) fields.push("name");
+        if (!sameSet(cur.redirect_uris, c.redirectUris)) fields.push("redirect_uris");
+        if (fields.length === 0) return { change: "unchanged" };
+        await db.query("update oauth_clients set client_name = $2, redirect_uris = $3 where client_id = $1", [c.clientId, c.name, c.redirectUris]);
+        result = { change: "changed", fields };
+      }
+      const at = d.clock.now();
+      const fields = result.change === "changed" ? result.fields.join("+") : undefined;
+      for (const h of await adminHandles(db)) {
+        await notify(db, {
+          recipients: [h],
+          subject: h,
+          kind: result.change === "added" ? "client_registered" : "client_changed",
+          actorRole: "local_operator",
+          at,
+          clientId: c.clientId,
+          ...(fields !== undefined ? { clientFields: fields } : {}),
+        });
+      }
+      await tx.append(actions.clientRegister({ actor, clientId: c.clientId, level, redirectUris: c.redirectUris.length, ...(result.change === "changed" ? { fields: result.fields } : {}) }));
+      return result;
+    },
+    { begin: async (db) => void (await db.query("begin")) },
   );
 }
 
