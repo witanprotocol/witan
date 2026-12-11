@@ -24,9 +24,9 @@ describe("the consent page warns for A3 and A4 (Kai I-F1)", () => {
     await db.stop();
   });
 
-  const consentFor = async (redirect_uri: string) => {
+  const consentFor = async (redirect_uri: string, client_id = DOC_URL) => {
     const cookie = await signIn(env.app);
-    return openConsent(env.app, cookie, { client_id: DOC_URL, redirect_uri, code_challenge: pkce().challenge, code_challenge_method: "S256" });
+    return openConsent(env.app, cookie, { client_id, redirect_uri, code_challenge: pkce().challenge, code_challenge_method: "S256" });
   };
   const plain = (body: string): string => body.replace(/<[^>]*>/g, "").replace(/&#39;/g, "'");
 
@@ -60,5 +60,15 @@ describe("the consent page warns for A3 and A4 (Kai I-F1)", () => {
     doc = { client_id: DOC_URL, client_name: "Local", redirect_uris: ["http://localhost/cb"] };
     const consent = await consentFor("http://localhost:4000/cb");
     expect(consent.res.body).toContain('data-warning="a3"');
+  });
+
+  it("TC-AUTH-058 (b3): a document with no name on a host over 200 code points is named by no part of its host, and the host is still shown as its address", async () => {
+    const host = `c.${"a".repeat(63)}.${"a".repeat(63)}.${"a".repeat(63)}.example`;
+    const url = `https://${host}/metadata.json`;
+    doc = { client_id: url, client_name: " ", redirect_uris: [`https://${host}/cb`] };
+    const consent = await consentFor(`https://${host}/cb`, url);
+    expect(consent.res.statusCode).toBe(200);
+    expect(consent.res.body).toContain("<h1>Allow this application?</h1>");
+    expect(plain(consent.res.body)).toContain(`This application (client document at ${host}) asks to connect`);
   });
 });
