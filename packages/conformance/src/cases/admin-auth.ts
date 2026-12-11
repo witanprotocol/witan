@@ -473,12 +473,16 @@ export function adminAuthCases(w: World): void {
       expect(outcomeOf((await adm.turnOff(await S.fresh("dave"), p.handle)).out), "dave disables the account").toBe("ok");
       const unknown = `${ADMIN_FIXTURE.unknownName}${uniq("")}`;
       const baseline = await setup(unknown, p.code, ADMIN_FIXTURE.password20);
+      // dave is made fresh before the last request: his sign-in moves the clock to a TOTP step he has not used, which can carry it past the setup wait.
+      let dave: Browser | undefined;
       for (let i = 0; i < lim.N; i++) {
         if (i > 0) await waitOut();
+        if (i === lim.N - 1) dave = await S.fresh("dave");
         D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), `request ${String(i + 1)} for the disabled account`, [unknown, p.name]);
       }
+      if (dave === undefined) throw new Error("the server declares N below 1");
       expect(await signsInWith(p.name, ADMIN_FIXTURE.password20), "the password does not sign the account in").toBe(false);
-      expect(outcomeOf((await adm.turnOn(await S.fresh("dave"), p.handle)).out), "dave enables the account during the wait").toBe("ok");
+      expect(outcomeOf((await adm.turnOn(dave, p.handle)).out), "dave enables the account during the wait").toBe("ok");
       D.expectSameResponse(baseline, await setup(p.name, p.code, ADMIN_FIXTURE.password20), "at once, the same response: a wait is in force", [unknown, p.name]);
       await waitOut();
       if (lim.N >= (lim.setupVoidFailures ?? 10)) return; // the code was voided by those failures: the spec's last sentence, covered by the void record of (e)
@@ -616,9 +620,10 @@ export function adminAuthCases(w: World): void {
       for (let i = 0; i < lim.M; i++) await setupFrom(s.S1, `${ADMIN_FIXTURE.unknownName}${uniq("")}`, randomCode());
       const fromS1 = await acc.signIn(paul.name, { browser: acc.browserFrom(s.S1), password: P, factor: "none" });
       expect(await acc.signedIn(fromS1.browser), "from S1 refused").toBe(false);
-      const wrongFromS3 = await acc.signIn(paul.name, { browser: acc.browserFrom(nextSource()), password: `wrong-${uniq("w")}`, factor: "none" });
-      D.expectSameResponse(wrongFromS3.page, fromS1.page, "the one response of REQ-SEC-062 item 5", [paul.name, paul.name]);
       expect(await signInFrom(s.S3, paul.name, P), "from S3 it succeeds").toBe(true);
+      // Last: this wrong password puts paul's account in its first wait, which this describe does not wait out.
+      const wrongFromS4 = await acc.signIn(paul.name, { browser: acc.browserFrom(nextSource()), password: `wrong-${uniq("w")}`, factor: "none" });
+      D.expectSameResponse(wrongFromS4.page, fromS1.page, "the one response of REQ-SEC-062 item 5", [paul.name, paul.name]);
     }, 900_000);
 
     it("TC-AUTH-060 (g) a new code ends the setup wait, also after a cancel; it does not reset the source counter", async () => {
