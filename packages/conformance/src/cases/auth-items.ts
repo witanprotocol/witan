@@ -144,7 +144,7 @@ export function authItemCases(w: World): void {
           }
         }
       });
-      // (b3) needs a separate run whose one exempt harness host name has more than 200 octets; the harness host is fixed per run (known-skips.txt).
+      // (b3) is not built yet: it needs a separate deployment whose exempt harness host has more than 200 octets (known-skips.txt).
       it.skip("TC-AUTH-058 (b3) over-long host", () => undefined);
       // (c) applies to a server that takes display names from an external directory; this server has none (built-in directory only, known-skips.txt).
       it.skip("TC-AUTH-058 (c) external directory display name", () => undefined);
