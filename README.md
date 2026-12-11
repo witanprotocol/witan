@@ -25,7 +25,7 @@ Every request is checked for two principals: what the person may see, and what t
 
 The design targets:
 
-- **Stock MCP clients** such as Claude and ChatGPT, through a plain set of MCP tools over remote MCP with OAuth, with no client changes. This is a design goal. The alpha has not yet been demonstrated against Claude or ChatGPT, so treat compatibility with any named client as untested.
+- **Stock MCP clients** such as Claude and ChatGPT, through a plain set of MCP tools over remote MCP with OAuth, with no client changes. This is a design goal. At alpha.1 only the OAuth flow that Claude Code uses was exercised (by script, see the quickstart); Claude, ChatGPT and other clients are untested.
 - **Custom agents** that negotiate the Witan extension for richer history and metadata.
 - **Small businesses:** one `docker compose up`, built-in users and groups.
 - **Enterprises:** sign-in with Entra ID through OIDC, scopes mapped to Entra groups, group membership checked live so removals take effect within about 15 minutes. Okta is in the spec but not tested in v0.1.
@@ -37,13 +37,13 @@ The reference server runs from this repository with Docker. In the alpha you can
 - Set up the first admin from the command line, then sign in on the web, with a second factor (authenticator app or passkey) and recovery codes.
 - Use the admin page at `/admin`: create colleagues (each gets a one-time setup code you hand over yourself), groups and scopes, approve or block connected agents, rotate the token signing key, and read the audit log.
 - Connect an MCP client at `/mcp`, sign it in through the server's OAuth page, and approve it as an agent on the admin page.
-- Run the conformance suite in [`packages/conformance/`](packages/conformance) against a server.
+- Run the conformance suite ([`packages/conformance/`](packages/conformance)) with `scripts/conformance-run.sh`. The script builds its own test image of the server and starts its own deployments; it cannot be pointed at the quickstart server. It needs Docker.
 
-Not in the alpha: Entra ID or Okta sign-in, SCIM, email notices (the server sends none), and a hosted service. Deleting notes, erasure and rollback are not built, and only four of the eleven protocol tools exist (`brain_remember`, `brain_search`, `brain_get`, `brain_propose`; `brain_reject` is among the missing). The only way to remove data in the alpha is `docker compose -f deploy/compose/compose.yaml down -v`, which deletes the whole database. The full v0.1 surface and what it leaves out is in [`docs/scope.md`](docs/scope.md).
+Not in the alpha: Entra ID or Okta sign-in, SCIM, email notices (the server sends none), and a hosted service. Deleting notes, erasure and rollback are not built, and only four of the eleven protocol tools exist (`brain_remember`, `brain_search`, `brain_get`, `brain_propose`; `brain_reject` is among the missing). The only way to remove a note in the alpha is `docker compose -f deploy/compose/compose.yaml down -v`, which deletes the whole database. The full v0.1 surface and what it leaves out is in [`docs/scope.md`](docs/scope.md).
 
 ## Quickstart (alpha, evaluation only)
 
-You need Docker with Compose, and Git. The first build downloads images and the embedding model, so allow about 2 to 3 minutes on a fast connection, most of it the embedding model download. Later starts take seconds.
+You need Docker with Compose, and Git. The first build downloads images and the embedding model, so allow about 3 to 5 minutes on a fast connection, most of it the embedding model download. Later starts take seconds.
 
 1. **Get the alpha.** Clone the repository at the release tag:
 
@@ -72,13 +72,13 @@ You need Docker with Compose, and Git. The first build downloads images and the 
 
 5. **Connect an agent over MCP.** Point an MCP client that supports remote servers with OAuth at `http://localhost:3000/mcp`. For Claude Code that is, for example, `claude mcp add --transport http witan http://localhost:3000/mcp`. The client opens the server's sign-in page; sign in and choose "Approve". The server has no open client registration. At alpha.1 the OAuth flow that Claude Code uses, with its published client metadata document, was tested end to end and needs no `witan setup client`, as long as the server container can reach claude.ai over HTTPS (the interactive step of the `claude` command itself was not tested). A client that publishes no such document needs `witan setup client` first (see [`docs/audit-log.md`](docs/audit-log.md)).
 
-6. **Approve the agent.** A newly connected agent starts as `new` and can use only that person's private notes. To give it more, open `/admin/agents` as admin, find it under "New", choose "Approve and set access", and pick a preset or your own scopes and actions. Writes made by an agent are private to the person until a steward of the target scope confirms them on the approval page, which is outside the agent. The alpha does not require a second person: a steward can confirm their own proposal.
+6. **Approve the agent.** A newly connected agent starts as `new` and can use only that person's private notes. To give it more, open `/admin/agents` as admin, find it under "New", and choose "Approve and set access". For Claude Code, choose "Choose scopes and actions": the shared-scopes preset is not available to an agent that connects from localhost. A note an agent writes with `brain_remember` stays private to the person. An agent can propose a note to a scope it was granted with `brain_propose`; a steward of that scope confirms it under "Waiting for approval" on Home (`/approvals`), a page the agent cannot use. Admins are stewards of the organisation scope. The alpha does not require a second person: a steward can confirm their own proposal.
 
-**If something fails.** A "Pool overlaps" error means the fixed subnet of the compose file (172.31.77.0/24) clashes with another network, for example a second copy of the stack. Change the subnet, Caddy's address and `WITAN_TRUSTED_PROXIES` together. If ports 80 or 443 are busy, move them with `WITAN_HTTP_PORT` and `WITAN_HTTPS_PORT`.
+**If something fails.** A "Pool overlaps" error means the fixed subnet of the compose file (172.31.77.0/24) clashes with another network, for example a second copy of the stack. Change the subnet, Caddy's address and `WITAN_TRUSTED_PROXIES` together, all three in `deploy/compose/compose.yaml` (see "Troubleshooting: Pool overlaps" in [`docs/operators.md`](docs/operators.md)). If ports 80 or 443 are busy, set `WITAN_HTTP_PORT` and `WITAN_HTTPS_PORT` in `deploy/compose/.env`.
 
 To stop, run `docker compose -f deploy/compose/compose.yaml down`. Add `-v` to also delete the database (the key file stays in `deploy/compose/secrets` and the next setup reuses it).
 
-Operating notes (throttling, proxies, passkeys, backup and restore, key rotation) are in [`docs/operators.md`](docs/operators.md). Report a security problem as described in [`SECURITY.md`](SECURITY.md), not in a public issue.
+Operating notes (throttling, proxies, passkeys, restore after a backup, key rotation) are in [`docs/operators.md`](docs/operators.md). Report a security problem as described in [`SECURITY.md`](SECURITY.md), not in a public issue.
 
 ## What is in this repository
 
@@ -88,7 +88,7 @@ Operating notes (throttling, proxies, passkeys, backup and restore, key rotation
 | [`spec/security/`](spec/security/) | The principal and permission model, threat model with known limits, leakage, poisoning and sign-in test cases, and in [`spec/security/crypto/`](spec/security/crypto/) the encryption, key management and operator access design. |
 | [`schemas/`](schemas/README.md) | JSON Schema 2020-12 definitions for items, provenance, errors and every tool, with examples checked against them. |
 | [`packages/server/`](packages/server) | The TypeScript reference server (Node, PostgreSQL), run by the compose file in [`deploy/compose/`](deploy/compose). |
-| [`packages/conformance/`](packages/conformance) | The conformance suite. |
+| [`packages/conformance/`](packages/conformance) | The conformance suite, run with `scripts/conformance-run.sh`. |
 | [`docs/scope.md`](docs/scope.md) | What v0.1 is and is not. |
 | [`docs/licensing.md`](docs/licensing.md) | Which license covers which path. |
 | [`docs/operators.md`](docs/operators.md) | Sign-in throttling, proxies, passkeys, recovery and restore, for operators. |
