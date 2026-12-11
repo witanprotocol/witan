@@ -13,6 +13,8 @@ alter table account_guard add column su_wait_until timestamptz;
 alter table account_guard add column su_reservation uuid;
 
 -- Down Migration
+-- Drops only the three columns. Rows keyed by the setup label, and the `unknown-setup-overflow` row, stay behind; they are harmless: they are of kind
+-- `unknown`, so they expire with the counting window, and alpha.1 never computes those keys.
 alter table account_guard drop column su_reservation;
 alter table account_guard drop column su_wait_until;
 alter table account_guard drop column su_failures;

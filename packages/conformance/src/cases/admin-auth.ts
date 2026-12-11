@@ -412,13 +412,13 @@ export function adminAuthCases(w: World): void {
         if (i < 9) await waitOut();
       }
       // The ten wrong sign-ins impose no wait on the setup page (REQ-PRIN-029 item 4.3): at once, C with a short password is checked, not refused unchecked.
-      expect((await setup(p.name, p.code, ADMIN_FIXTURE.password14)).text, "checked at once after the sign-ins: refused for the password's length").toMatch(/15|characters|too short|at least/i);
+      expect((await setup(p.name, p.code, ADMIN_FIXTURE.password14)).text, "checked at once after the sign-ins: refused for the password's length").toMatch(/Choose a password with at least 15/i);
       for (let i = 0; i < voidAt - 1; i++) {
         await setup(p.name, randomCode(), ADMIN_FIXTURE.password20);
         await waitOut();
       }
       const short = await setup(p.name, p.code, ADMIN_FIXTURE.password14);
-      expect(short.text, "refused for the password's length: the code was not voided by the sign-ins").toMatch(/15|characters|too short|at least/i);
+      expect(short.text, "refused for the password's length: the code was not voided by the sign-ins").toMatch(/Choose a password with at least 15/i);
       const m = await S.mark();
       await setup(p.name, randomCode(), ADMIN_FIXTURE.password20);
       await waitOut();
