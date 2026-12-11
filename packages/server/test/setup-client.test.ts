@@ -40,9 +40,18 @@ describe("witan setup client (fix round 2, item 14)", () => {
     ["a plain http non-loopback redirect URI", { clientId: "c", redirectUris: ["http://x.test/cb"] }],
     ["a custom scheme", { clientId: "c", redirectUris: ["myapp://cb"] }],
     ["a name over 200 code points (REQ-PRIN-034 item 2)", { clientId: "long-name", name: "\u{1F600}".repeat(201), redirectUris: ["https://x.test/cb"] }],
+    ["an empty name (AgentRef.name has minLength 1)", { clientId: "empty-name", name: "", redirectUris: ["https://x.test/cb"] }],
+    ["a name of White_Space only (U+3000, U+0085, U+0020)", { clientId: "blank-name", name: "\u3000\u0085 ", redirectUris: ["https://x.test/cb"] }],
   ])("refuses %s", async (_n, c) => {
     await expect(runSetupClient(db.pool, { name: "C", ...c })).rejects.toBeInstanceOf(SetupRefused);
     expect((await db.pool.query("select 1 from oauth_clients where client_id = $1", [c.clientId.trim()])).rowCount).toBe(0);
+  });
+
+  it("a long client ID given with no name is refused for the ID the name defaults to, not as an over-long name someone gave", async () => {
+    const clientId = "c".repeat(201);
+    const refused = runSetupClient(db.pool, parseClientArgs(["--id", clientId, "--redirect", "https://x.test/cb"]));
+    await expect(refused).rejects.toThrow("the client ID is longer than 200 characters and the name defaults to it: give a --name of at most 200 characters");
+    expect((await db.pool.query("select 1 from oauth_clients where client_id = $1", [clientId])).rowCount).toBe(0);
   });
 
   it("accepts a name of 200 code points, counted as code points (400 UTF-16 code units here)", async () => {
