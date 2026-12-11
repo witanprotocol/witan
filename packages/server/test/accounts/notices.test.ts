@@ -147,9 +147,12 @@ describe("next-sign-in notices", () => {
 
   it("the table holds no name, secret or address (dump grep), and only the kinds and roles of the enums", async () => {
     await write([ana], bea, "recovery_used", "holder");
+    // A row id in hex can hold "bea" (it did in CI); one such id is set here, so the check matches a name, not a substring of a hex id.
+    await db.pool.query("update notices set id = '00000000-0000-4000-8bea-0000000000be' where id = (select id from notices limit 1)");
     const dump = JSON.stringify((await db.pool.query("select * from notices")).rows);
     const bare = dump.replace(/ph_[a-z0-9_-]+/gi, "");
-    for (const c of ["ana", "bea", PASSWORD, "totp"]) expect(bare).not.toContain(c);
+    for (const c of ["ana", "bea"]) expect(bare).not.toMatch(new RegExp(`(?<![0-9a-z])${c}(?![0-9a-z])`, "i"));
+    for (const c of [PASSWORD, "totp"]) expect(bare).not.toContain(c);
     // No address: a dotted quad, not the substring "10." that a timestamp such as 16:06:10.102Z contains.
     expect(bare).not.toMatch(/(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])/);
     await expect(db.pool.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at) values ($1, $1, 'made_up', 'holder', now())", [ana])).rejects.toThrow(/check/);
