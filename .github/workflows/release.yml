@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Witan Authors
+# The alpha release workflow (decision #305). A pushed tag `v*` builds the release image once for amd64 and arm64, runs the test-seam absence
+# check (TC-AUTH-034) on that very image, pushes it to GHCR under the tag only (no `latest`, no moving tag), attests its provenance, attaches an SBOM
+# per platform and opens a DRAFT pre-release that names the image digest. Nothing is published to anyone until the owner publishes the draft.
+# Inputs only ever reach a shell through `env:`, never through `${{ }}` inside a script.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/witanprotocol/witan
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    # The only job, and the only place with write permissions.
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version-file: .nvmrc }
+      - name: Refuse a tag that is not this server's version on main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./packages/server/package.json').version")"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "The tag '$TAG' is not a version tag (vMAJOR.MINOR.PATCH, optionally with a pre-release part)." >&2
+            exit 1
+          fi
+          if [ "$TAG" != "v$version" ]; then
+            echo "The tag '$TAG' does not match the server package version '$version' (packages/server/package.json). Nothing was built." >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "The tagged commit is not on main. A release is only ever built from main." >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      # The containerd image store lets one local image hold both platforms, so the image that is checked is the image that is pushed.
+      - name: Use the containerd image store
+        run: |
+          set -euo pipefail
+          echo '{"features":{"containerd-snapshotter":true}}' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
+          docker info --format '{{ .DriverStatus }}' | tee /dev/stderr | grep -q 'io.containerd.snapshotter'
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with: { platforms: arm64 }
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Refuse a tag that is already published
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "$IMAGE:$TAG already exists. A published tag is never overwritten." >&2
+            exit 1
+          fi
+      - name: Build the release image once, for both platforms
+        env:
+          TAG: ${{ github.ref_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/amd64,linux/arm64 --load \
+            -f packages/server/Dockerfile \
+            --build-arg WITAN_VERSION="$VERSION" --build-arg WITAN_REVISION="$REVISION" \
+            -t "$IMAGE:$TAG" .
+      - name: Check the release image (TC-AUTH-034) on that build
+        env:
+          TAG: ${{ github.ref_name }}
+        run: CHECK_IMAGE="$IMAGE:$TAG" scripts/check-release-image.sh
+      - name: Check the labels
+        env:
+          TAG: ${{ github.ref_name }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for platform in linux/amd64 linux/arm64; do
+            docker image inspect --platform "$platform" "$IMAGE:$TAG" --format '{{ json .Config.Labels }}' \
+              | jq -e --arg v "$VERSION" --arg r "$REVISION" '
+                  .["org.opencontainers.image.version"] == $v
+                  and .["org.opencontainers.image.revision"] == $r
+                  and .["org.opencontainers.image.source"] == "https://github.com/witanprotocol/witan"
+                  and .["org.opencontainers.image.licenses"] == "Apache-2.0"
+                  and (.["org.opencontainers.image.title"] | length > 0)
+                  and (.["org.opencontainers.image.description"] | length > 0)'
+          done
+      - name: Push the image (the tag only)
+        id: push
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE:$TAG"
+          manifest="$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{ json .Manifest }}')"
+          digest="$(jq -r .digest <<<"$manifest")"
+          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then echo "Unexpected digest '$digest'." >&2; exit 1; fi
+          platforms="$(jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")' <<<"$manifest")"
+          if [ "$platforms" != "amd64,arm64" ]; then echo "The pushed image holds '$platforms', not amd64 and arm64." >&2; exit 1; fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/witanprotocol/witan
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      # The SBOM is made from the pushed image, by digest, one per platform.
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        env:
+          SYFT_PLATFORM: linux/amd64
+        with:
+          image: ghcr.io/witanprotocol/witan@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: sbom-amd64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        env:
+          SYFT_PLATFORM: linux/arm64
+        with:
+          image: ghcr.io/witanprotocol/witan@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: sbom-arm64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/witanprotocol/witan
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: sbom-amd64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/witanprotocol/witan
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: sbom-arm64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Open the draft pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Draft. Replace this text with the release notes before publishing."
+            echo
+            echo "## Container image"
+            echo
+            echo "- Image: \`$IMAGE@$DIGEST\`"
+            echo "- Tag: \`$IMAGE:$TAG\` (platforms: linux/amd64, linux/arm64). There is no \`latest\` tag."
+            echo "- Digest: \`$DIGEST\`"
+            echo "- Provenance and SBOM attestations are attached to the image in the registry; the SBOMs (SPDX JSON, one per platform) are also release assets."
+            echo
+            echo "Verify the provenance:"
+            echo
+            echo '```sh'
+            echo "gh attestation verify oci://$IMAGE@$DIGEST --owner witanprotocol"
+            echo '```'
+          } > release-notes.md
+          gh release create "$TAG" --draft --prerelease --verify-tag --title "$TAG" --notes-file release-notes.md \
+            sbom-amd64.spdx.json sbom-arm64.spdx.json

@@ -19,7 +19,8 @@ acquire_lock release-check
 trap release_lock EXIT
 
 PG_IMAGE="$(sed -n 's/^ *image: \(pgvector\/pgvector:[^ ]*\)$/\1/p' deploy/compose/compose.yaml)" # the single pin Dependabot tracks
-IMG=witan-release-check
+# CHECK_IMAGE: an image that is already built (the release workflow checks the very image it then pushes). Without it the script builds its own.
+IMG="${CHECK_IMAGE:-witan-release-check}"
 NET=witan-release-check-net
 PUBNET=witan-release-check-pub
 PROBE_NAME="ca-probe.check.test"
@@ -45,7 +46,9 @@ on_exit() {
 trap on_exit EXIT
 cleanup
 
-docker build -q -f packages/server/Dockerfile -t "$IMG" .
+if [ -z "${CHECK_IMAGE:-}" ]; then
+  docker build -q -f packages/server/Dockerfile -t "$IMG" .
+fi
 
 # Static check: no seam, no sources and no tests anywhere in the image filesystem (not only /app/dist).
 # Third-party packages under node_modules are not ours to police, so they are excluded.
@@ -100,7 +103,7 @@ if [ -n "$gpu" ]; then
 fi
 # The model with its manifest, licence and attribution, and the licence texts; the runtime's own telemetry switched off.
 if ! docker run --rm --entrypoint sh "$IMG" -c \
-  'test -f /opt/witan/models/all-MiniLM-L6-v2/witan-model.json && test -f /opt/witan/models/all-MiniLM-L6-v2/LICENSE && test -f /opt/witan/models/all-MiniLM-L6-v2/ATTRIBUTION.txt && test -f /opt/witan/licenses/THIRD_PARTY_NOTICES.md && test -f /opt/witan/licenses/onnxruntime/ThirdPartyNotices.txt && test "$ORT_DISABLE_TELEMETRY" = 1'; then
+  'test -f /opt/witan/models/all-MiniLM-L6-v2/witan-model.json && test -f /opt/witan/models/all-MiniLM-L6-v2/LICENSE && test -f /opt/witan/models/all-MiniLM-L6-v2/ATTRIBUTION.txt && test -f /opt/witan/licenses/THIRD_PARTY_NOTICES.md && test -f /opt/witan/licenses/LICENSE-CC-BY-4.0 && test -s /opt/witan/licenses/npm-licenses.txt && test -f /opt/witan/licenses/onnxruntime/ThirdPartyNotices.txt && test "$ORT_DISABLE_TELEMETRY" = 1'; then
   echo "FAIL: the embedding model, its licence files or the runtime telemetry switch are missing from the release image" >&2
   exit 1
 fi

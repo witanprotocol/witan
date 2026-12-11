@@ -4,6 +4,25 @@
 
 The Witan reference server container image includes the components below in addition to the dependencies listed in `pnpm-lock.yaml`. Their licence texts are kept in `deploy/third-party/` in this repository and are copied unchanged into the image at `/opt/witan/licenses/`.
 
+## Base image and operating system packages
+
+- The image is built on the official Node.js image (`node:26.13.1-slim`), which is Debian. Its operating system packages keep their own licences, in `/usr/share/doc/*/copyright` inside the image, and Node.js keeps its own in `/usr/local/LICENSE`. The source of the Debian packages is available from Debian (<https://www.debian.org/distrib/packages>, <https://sources.debian.org/>); the base image's own build files are at <https://github.com/nodejs/docker-node>. Witan changes none of them.
+
+## npm packages
+
+- The production dependencies of the server are installed from the npm registry at the versions in `pnpm-lock.yaml`. Every package that ships a licence file keeps it next to its code in `/app/node_modules`.
+- `/opt/witan/licenses/npm-licenses.txt` collects the licence and notice files of every npm package in the image. It is generated when the image is built (`deploy/gen-npm-licenses.mjs`), and the build fails for a package that has no licence text.
+- Three packages ship no licence file, only a statement in their README or manifest. Their MIT texts are kept in `deploy/third-party/npm/` (copied into the image at `/opt/witan/licenses/npm/`), taken from the licence statement of each package at the version in the lock file, and included in `npm-licenses.txt`:
+  - `abstract-logging` 2.0.1, MIT, by James Sumners (the package names the MIT licence and links to it; it states no year, so none is given).
+  - `pg-types` 2.2.0, MIT, Copyright (c) 2014 Brian M. Carlson.
+  - `pgpass` 1.0.5, MIT, Copyright (c) 2013-2016 Hannes Hörl.
+- The same directory holds the MIT texts of the packages that ship none for another reason: `onnxruntime-node` and `onnxruntime-common` (the text of the section below) and the Linux binary packages of `@node-rs/argon2`.
+
+## Rust code in @node-rs/argon2
+
+- Passwords are hashed with Argon2id by `@node-rs/argon2` 2.2.2, whose Linux binaries (`@node-rs/argon2-linux-x64-gnu` and `-arm64-gnu`) are compiled Rust. The npm package carries only its own MIT licence (Copyright (c) 2020-present LongYinan). The crates built into the binary, with their versions, licences and licence texts, are listed in `deploy/third-party/rust/@node-rs__argon2@2.2.2.txt` (copied into the image at `/opt/witan/licenses/rust/`). They are MIT, Apache-2.0 or both, with ISC (`libloading`) and the Unlicense (`memchr`, alternative to MIT). The Argon2 algorithm port (`argon2-rust`) is MIT and records in its NOTICE that the reference implementation is offered under CC0 1.0 or Apache-2.0.
+- The list was made from the upstream `Cargo.lock` at the package's tag with `cargo tree` for both Linux targets. A new version of the package needs the list made again; the image build fails until a file for that version exists.
+
 ## Embedding model: all-MiniLM-L6-v2
 
 - Used by the local embedder (`WITAN_EMBEDDER=local`, the default) to turn text into vectors for search.
