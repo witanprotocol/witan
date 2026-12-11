@@ -23,6 +23,9 @@ function run(cmd, { docker = "exit 0", env = {}, setup = () => {} } = {}) {
   mkdirSync(work);
   writeFileSync(join(bin, "docker"), `#!/usr/bin/env bash\nset -u\n${docker}\n`);
   chmodSync(join(bin, "docker"), 0o755);
+  // A no-op sleep, so retries do not slow the tests.
+  writeFileSync(join(bin, "sleep"), "#!/usr/bin/env bash\n");
+  chmodSync(join(bin, "sleep"), 0o755);
   const out = join(root, "github_output");
   const genv = join(root, "github_env");
   writeFileSync(out, "");
@@ -106,11 +109,18 @@ test("check-tag accepts only an annotated tag of the server's version on main, a
   for (const r of [light, notVersion, other, offMain]) assert.equal(r.envFile, "");
 });
 
-test("refuse-published passes only when the registry says the tag does not exist, and fails closed on any other error", () => {
-  const absent = run("refuse-published", { docker: `echo "ERROR: registry.test/witan:v${VERSION}: not found" >&2; exit 1` });
-  assert.equal(absent.status, 0, absent.stderr);
-  const unknown = run("refuse-published", { docker: `echo "ERROR: MANIFEST_UNKNOWN: manifest unknown" >&2; exit 1` });
-  assert.equal(unknown.status, 0, unknown.stderr);
+test("refuse-published passes only when the registry says the tag does not exist or is out of reach, and fails closed on any other error", () => {
+  // GHCR answers a package that does not exist yet (the first push) with a refused pull token, never with "not found".
+  for (const err of [
+    `registry.test/witan:v${VERSION}: not found`,
+    "MANIFEST_UNKNOWN: manifest unknown",
+    "denied: requested access to the resource is denied",
+    `failed to authorize: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token: 403 Forbidden`,
+  ]) {
+    const r = run("refuse-published", { docker: `echo "ERROR: ${err}" >&2; exit 1` });
+    assert.equal(r.status, 0, `${err}: ${r.stderr}`);
+    assert.match(r.stdout, /is not published yet/);
+  }
 
   const exists = run("refuse-published", { docker: `echo "Name: registry.test/witan:v${VERSION}"` });
   assert.equal(exists.status, 1);
@@ -156,10 +166,14 @@ const index = (archs) =>
       { digest: D("f"), platform: { os: "unknown", architecture: "unknown" } },
     ],
   });
-const pushDocker = ({ manifest = index([["amd64", "b"], ["arm64", "c"]]), localId = D("a") } = {}) => `
+// `fails` is how many times the registry read-back fails before it answers (a counter file next to the fake).
+const pushDocker = ({ manifest = index([["amd64", "b"], ["arm64", "c"]]), localId = D("a"), fails = 0 } = {}) => `
 case "$1 $2" in
   "push registry.test/witan:v${VERSION}") ;;
-  "buildx imagetools") echo '${manifest}' ;;
+  "buildx imagetools")
+    n="$(cat "$(dirname "$0")/reads" 2>/dev/null || echo 0)"; echo $((n + 1)) >"$(dirname "$0")/reads"
+    if [ "$n" -lt ${fails} ]; then echo "ERROR: 502 Bad Gateway" >&2; exit 1; fi
+    echo '${manifest}' ;;
   "image inspect") echo '${localId}' ;;
   *) exit 9 ;;
 esac`;
@@ -169,6 +183,15 @@ test("push records the index digest and each platform's manifest digest, and fai
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(ok.output, `digest=${D("a")}\ndigest-amd64=${D("b")}\ndigest-arm64=${D("c")}\n`);
 
+  // The tag is published by then, so a transient registry error on the read-back is retried rather than failing the job.
+  const flaky = run("push", { docker: pushDocker({ fails: 4 }) });
+  assert.equal(flaky.status, 0, flaky.stderr);
+  assert.equal(flaky.output, ok.output);
+  const down = run("push", { docker: pushDocker({ fails: 5 }) });
+  assert.equal(down.status, 1);
+  assert.match(down.stderr, /502 Bad Gateway/);
+  assert.match(down.stderr, /Could not read back/);
+
   const other = run("push", { docker: pushDocker({ localId: D("e") }) });
   assert.equal(other.status, 1);
   assert.match(other.stderr, /is not the image that was checked/);
@@ -176,7 +199,10 @@ test("push records the index digest and each platform's manifest digest, and fai
   const oneArch = run("push", { docker: pushDocker({ manifest: index([["amd64", "b"]]) }) });
   assert.equal(oneArch.status, 1);
   assert.match(oneArch.stderr, /holds 'amd64', not amd64 and arm64/);
-  for (const r of [other, oneArch]) assert.equal(r.output, "");
+  const otherAfterRetry = run("push", { docker: pushDocker({ localId: D("e"), fails: 2 }) });
+  assert.equal(otherAfterRetry.status, 1);
+  assert.match(otherAfterRetry.stderr, /is not the image that was checked/);
+  for (const r of [down, other, oneArch, otherAfterRetry]) assert.equal(r.output, "");
 });
 
 test("check-pushed reads both platforms' labels from the registry", () => {

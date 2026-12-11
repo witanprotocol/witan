@@ -44,13 +44,16 @@ check_tag() {
   echo "VERSION=$pkg_version" >>"$GITHUB_ENV"
 }
 
-# A published tag is never overwritten. Only the registry saying the tag does not exist lets the release go on; any other error stops it.
+# A published tag is never overwritten. Only the registry saying the tag does not exist, or refusing access to it, lets the release go on; any other
+# error (5xx, 429, a timeout) stops it. GHCR answers a package that does not exist yet (the first push) with a refused pull token ("denied",
+# "403 Forbidden"), never "not found", and does not tell missing from out of reach. Counting a refusal as absent cannot overwrite a tag: a token
+# that cannot pull the package cannot push to it either, so `docker push` then fails before anything is published.
 refuse_published() {
   local out
   if out="$(docker buildx imagetools inspect "$IMAGE:$TAG" 2>&1)"; then
     die "$IMAGE:$TAG already exists. A published tag is never overwritten."
   fi
-  if grep -qiE 'not found|manifest unknown|name unknown' <<<"$out"; then
+  if grep -qiE 'not found|manifest unknown|name unknown|denied|403 Forbidden' <<<"$out"; then
     echo "$IMAGE:$TAG is not published yet."
   else
     echo "$out" >&2
@@ -90,10 +93,16 @@ check_local() {
 
 # Push the tag only, then prove the registry holds the image that was checked: its index digest is the local image's id (the containerd store's id is
 # the index digest) and it holds exactly amd64 and arm64. Outputs the index digest and each platform's manifest digest.
+# The tag is published once `docker push` returns, and a re-run refuses a published tag, so the read-back is retried on a transient registry error.
+# Only reading is retried: a wrong digest or platform list still fails at once.
 push() {
-  local manifest index platforms local_id p d outputs
+  local manifest index platforms local_id p d outputs i
   docker push "$IMAGE:$TAG"
-  manifest="$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{ json .Manifest }}')"
+  for i in 1 2 3 4 5; do
+    manifest="$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{ json .Manifest }}')" && break
+    [ "$i" -lt 5 ] || die "Could not read back $IMAGE:$TAG from the registry after the push (the registry answered as above). The tag is probably published: check it in the registry before re-running, because a re-run refuses a published tag."
+    sleep 5
+  done
   index="$(jq -r .digest <<<"$manifest")"
   [[ "$index" =~ ^sha256:[0-9a-f]{64}$ ]] || die "Unexpected digest '$index'."
   platforms="$(jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")' <<<"$manifest")"
