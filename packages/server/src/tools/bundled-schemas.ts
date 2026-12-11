@@ -318,6 +318,10 @@ export const BUNDLED_SCHEMAS = {
         "approved_at": {
          "$ref": "#/$defs/common.schema.json/$defs/Timestamp"
         },
+        "self_approved": {
+         "description": "Present, with the value true, only when approver is the writer: the person the version was written for confirmed it, and no second person reviewed it. Derived when the result is built, never stored (REQ-WRT-014 item 3).",
+         "const": true
+        },
         "superseded_at": {
          "$ref": "#/$defs/common.schema.json/$defs/Timestamp"
         },
@@ -350,6 +354,9 @@ export const BUNDLED_SCHEMAS = {
          "approved_at"
         ],
         "approved_at": [
+         "approver"
+        ],
+        "self_approved": [
          "approver"
         ]
        },
@@ -1096,6 +1103,10 @@ export const BUNDLED_SCHEMAS = {
         "approved_at": {
          "$ref": "#/$defs/common.schema.json/$defs/Timestamp"
         },
+        "self_approved": {
+         "description": "Present, with the value true, only when approver is the writer: the person the version was written for confirmed it, and no second person reviewed it. Derived when the result is built, never stored (REQ-WRT-014 item 3).",
+         "const": true
+        },
         "superseded_at": {
          "$ref": "#/$defs/common.schema.json/$defs/Timestamp"
         },
@@ -1128,6 +1139,9 @@ export const BUNDLED_SCHEMAS = {
          "approved_at"
         ],
         "approved_at": [
+         "approver"
+        ],
+        "self_approved": [
          "approver"
         ]
        },
@@ -2151,6 +2165,10 @@ export const BUNDLED_SCHEMAS = {
         "approved_at": {
          "$ref": "#/$defs/common.schema.json/$defs/Timestamp"
         },
+        "self_approved": {
+         "description": "Present, with the value true, only when approver is the writer: the person the version was written for confirmed it, and no second person reviewed it. Derived when the result is built, never stored (REQ-WRT-014 item 3).",
+         "const": true
+        },
         "superseded_at": {
          "$ref": "#/$defs/common.schema.json/$defs/Timestamp"
         },
@@ -2183,6 +2201,9 @@ export const BUNDLED_SCHEMAS = {
          "approved_at"
         ],
         "approved_at": [
+         "approver"
+        ],
+        "self_approved": [
          "approver"
         ]
        },
@@ -3182,6 +3203,10 @@ export const BUNDLED_SCHEMAS = {
         "approved_at": {
          "$ref": "#/$defs/common.schema.json/$defs/Timestamp"
         },
+        "self_approved": {
+         "description": "Present, with the value true, only when approver is the writer: the person the version was written for confirmed it, and no second person reviewed it. Derived when the result is built, never stored (REQ-WRT-014 item 3).",
+         "const": true
+        },
         "superseded_at": {
          "$ref": "#/$defs/common.schema.json/$defs/Timestamp"
         },
@@ -3214,6 +3239,9 @@ export const BUNDLED_SCHEMAS = {
          "approved_at"
         ],
         "approved_at": [
+         "approver"
+        ],
+        "self_approved": [
          "approver"
         ]
        },
@@ -4219,6 +4247,10 @@ export const BUNDLED_SCHEMAS = {
         "approved_at": {
          "$ref": "#/$defs/common.schema.json/$defs/Timestamp"
         },
+        "self_approved": {
+         "description": "Present, with the value true, only when approver is the writer: the person the version was written for confirmed it, and no second person reviewed it. Derived when the result is built, never stored (REQ-WRT-014 item 3).",
+         "const": true
+        },
         "superseded_at": {
          "$ref": "#/$defs/common.schema.json/$defs/Timestamp"
         },
@@ -4251,6 +4283,9 @@ export const BUNDLED_SCHEMAS = {
          "approved_at"
         ],
         "approved_at": [
+         "approver"
+        ],
+        "self_approved": [
          "approver"
         ]
        },

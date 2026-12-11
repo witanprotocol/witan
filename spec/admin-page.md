@@ -2,7 +2,7 @@
 
 Requirement prefix: `REQ-ADM-`. Test cases: `TC-AUTH-`, `TC-LEAK-`, `TC-CRYPT-` and `TC-AUD-` in `spec/security/conformance-cases.md`, `spec/security/crypto/conformance-cases.md` and `spec/audit-log.md`. Schema: `schemas/audit-log.schema.json` (records the page writes, kept chain heads).
 
-Status: draft, 2026-12-06 (BP-39, slice 3 design), under the calls of that date on the reviews of the security model owner and the crypto architect; revised the same day after the review of PR #41 (round 1) and the ruling on `spec/open-issues.md` OI-37 (option B): plain page numbers for the account list (REQ-ADM-004), input kept across a step-up as a SHOULD and how it is stored (REQ-ADM-005), the overview list as a minimum (REQ-ADM-007), groups at account creation and the address of the setup page (REQ-ADM-014), the reset page's factor sentence without the length flag (REQ-ADM-015), the length of a short reference (REQ-ADM-021), giving earlier grants again (REQ-ADM-041), the unblock page (REQ-ADM-043), group subjects of alerts (REQ-ADM-051) and what the erasure bound covers (REQ-ADM-070). Revised 2026-12-09 after the review of the slice 3 build plan: the step-up return rule of REQ-ADM-005 holds for every step-up the server serves, through either factor, allows the holder's own password and second factor pages next to the admin, approval and declassification pages, matches paths at a segment boundary, falls back to the start page, and does not govern the return of sign-in. Revised 2026-12-09 after the slice 3 review (BP-39): the three admin forms that only narrow access are not bound to a generation (REQ-SEC-049). Revised 2026-12-11 (BP-62, decision #312): REQ-ADM-040 marks only a name the agent chose, as REQ-PRIN-013 requires. Every requirement here is normative.
+Status: draft, 2026-12-06 (BP-39, slice 3 design), under the calls of that date on the reviews of the security model owner and the crypto architect; revised the same day after the review of PR #41 (round 1) and the ruling on `spec/open-issues.md` OI-37 (option B): plain page numbers for the account list (REQ-ADM-004), input kept across a step-up as a SHOULD and how it is stored (REQ-ADM-005), the overview list as a minimum (REQ-ADM-007), groups at account creation and the address of the setup page (REQ-ADM-014), the reset page's factor sentence without the length flag (REQ-ADM-015), the length of a short reference (REQ-ADM-021), giving earlier grants again (REQ-ADM-041), the unblock page (REQ-ADM-043), group subjects of alerts (REQ-ADM-051) and what the erasure bound covers (REQ-ADM-070). Revised 2026-12-09 after the review of the slice 3 build plan: the step-up return rule of REQ-ADM-005 holds for every step-up the server serves, through either factor, allows the holder's own password and second factor pages next to the admin, approval and declassification pages, matches paths at a segment boundary, falls back to the start page, and does not govern the return of sign-in. Revised 2026-12-09 after the slice 3 review (BP-39): the three admin forms that only narrow access are not bound to a generation (REQ-SEC-049). Revised 2026-12-11 (BP-62, decision #312): REQ-ADM-040 marks only a name the agent chose, as REQ-PRIN-013 requires. Revised 2026-12-11 (decision #315): the approval example records no `removed` grant, and an approval whose inputs disagree on a cell is refused (REQ-AUTHZ-044 item 2). Every requirement here is normative.
 
 ## Purpose
 
@@ -164,7 +164,7 @@ Cache-Control: no-store
 Referrer-Policy: no-referrer
 ```
 
-The server records `agent.status` with `change` `approve` and `status` `approved`, three `agent.grant` records for the defaults on `private`, and the `agent.grant` records of the preset, all under one `action_id`.
+The server records `agent.status` with `change` `approve` and `status` `approved`, three `agent.grant` records for the defaults on `private`, and the `agent.grant` records of the preset, all with `change` `added` and under one `action_id`, and no `removed` record (REQ-AUTHZ-044 item 2).
 
 The same POST after the client changed its redirect hosts since the page loaded (REQ-SEC-049, REQ-PRIN-022):
 
@@ -195,6 +195,7 @@ X-Frame-Options: DENY
 | Deleting a mapped group | Refused until unmapped (REQ-PRIN-033 item 3) |
 | A widening action on an account whose record fails to open | Not offered, and refused if posted (REQ-ADM-013 item 1) |
 | The preset for an A3 or A4 entry; a grant on a `new` entry outside its approval | Refused; nothing changes (REQ-AUTHZ-044 items 1 and 3) |
+| An approval whose inputs (the form's cells, the preset, earlier grants given again) give one cell two different values, for example a deny in the form and the preset's allow | Refused; nothing changes and no record is written (REQ-AUTHZ-044 item 2) |
 | The audit append fails | The action fails and changes nothing (REQ-AUD-023) |
 | The key service is not serving | Actions that need a person record or the last-admin count are refused; the page says the service is unavailable, the same for every account (REQ-CRYPT-111 item 5, REQ-PRIN-031 item 3) |
 
