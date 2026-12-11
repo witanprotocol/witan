@@ -8,7 +8,7 @@ import { agentDetail, approveAgent, blockAgent, giveAgentGrantAgain, listAgents,
 import type { AdminActor, AgentRef, FormToken, GrantCell } from "../../src/admin/api.js";
 import { DraftStore } from "../../src/admin/drafts.js";
 import { recordRedemption } from "../../src/agents/registry.js";
-import type { Client } from "../../src/oauth/clients.js";
+import { resolveClient, type Client } from "../../src/oauth/clients.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
 const uniq = (p: string): string => `${p}${randomUUID().slice(0, 8)}`;
@@ -93,6 +93,25 @@ describe("the agents section", () => {
     await redeem({ ...named, name: "Acme Notes 2", declaredName: "Acme Notes 2" });
     expect((await agentDetail(d, a, ref))?.agent.displayName).toBe("Acme Notes 2");
     expect(await approveAgent(d, a, token, ref, { cells: [], preset: false, giveAgain: [] })).toMatchObject({ kind: "stale" });
+  });
+
+  it("REQ-PRIN-034 item 3: names that differ only after code point 200 are one kept name, so a sign-in with the other leaves the entry and its generation alone", async () => {
+    const url = `https://${uniq("long")}.example/client.json`;
+    const head = "N".repeat(200);
+    const fetched = (tail: string) =>
+      resolveClient(pool(), url, {
+        lookup: async () => ["93.184.216.34"],
+        transport: async () => ({
+          status: 200,
+          body: Buffer.from(JSON.stringify({ client_id: url, client_name: `${head}${tail}`, redirect_uris: [`${new URL(url).origin}/cb`], token_endpoint_auth_method: "none" })),
+        }),
+      });
+    const row = async () => (await pool().query<{ client_name: string; generation: string }>("select client_name, generation from agents where client_id = $1", [url])).rows[0];
+    await redeem(await fetched("A"));
+    const before = await row();
+    expect(before?.client_name).toBe(head);
+    await redeem(await fetched("B, a different tail"));
+    expect(await row()).toEqual(before);
   });
 
   it("TC-AUTH-054 (a): an approve after the client's redirect origin changed is stale; the entry stays new with no grant, and the detail shows both sets of hosts", async () => {
