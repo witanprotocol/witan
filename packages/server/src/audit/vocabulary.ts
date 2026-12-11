@@ -284,12 +284,14 @@ export const ACTIONS: Readonly<Record<string, ActionDef>> = {
     actors: ["person"],
     sessions: mcpOrPage,
     refs: [rd("version", "published"), rd("version", "superseded", "?"), rd("scope", "target")],
-    attrs: {},
+    // REQ-WRT-014 item 2: written only when the confirming steward is the writer of the version.
+    attrs: { self: opt(["true"]) },
     counts: {},
     detail: [],
     enabledInThisBuild: true,
   },
-  "version.declassify": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "pending"), rd("scope", "source")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
+  // `self` as on version.approve, for a declassification confirmed by the writer of the proposal (REQ-WRT-014 item 2).
+  "version.declassify": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "pending"), rd("scope", "source")], attrs: { self: opt(["true"]) }, counts: {}, detail: [], enabledInThisBuild: true },
   "version.reject": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "returned"), rd("scope", "target")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },
   // A source steward rejects a declassification (REQ-SEC-037, REQ-WRT-040): it never names the target scope (REQ-AUD-071, REQ-AUD-051).
   "version.declassify_reject": { actors: ["person"], sessions: mcpOrPage, refs: [rd("version", "returned"), rd("scope", "source")], attrs: {}, counts: {}, detail: [], enabledInThisBuild: true },

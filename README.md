@@ -17,7 +17,7 @@ Witan is not another memory store and not a search engine over your files. It ho
 ## How it works
 
 1. **Write.** A person asks their AI tool to remember something. The item is private to that person, who can use it at once.
-2. **Approve.** A steward of the target team confirms it on a small approval page that no agent can drive. (In the alpha a steward can confirm their own proposal.) Agents can propose; they can never approve.
+2. **Approve.** A steward of the target team confirms it on a small approval page that no agent can drive. (A steward can confirm their own proposal: the page says "You wrote this. No one else will review it.", the audit record carries `self`, and the published version's provenance carries `self_approved: true`. This is not four-eyes review.) Agents can propose; they can never approve.
 3. **Find.** Everyone in that team can now find the item from whichever AI tool they use, with its provenance: who wrote it, through which agent, who approved it, and which sources it cites.
 4. **Everyone else finds nothing.** To someone outside the team, the item does not exist: no error that hints at it, no count that includes it, no title in someone else's citations.
 

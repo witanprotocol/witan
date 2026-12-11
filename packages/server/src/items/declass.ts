@@ -137,3 +137,12 @@ export async function offeredTo(db: Db, handle: string): Promise<OfferedRequest[
   );
   return rows.map((r) => ({ id: r.id, versionId: r.version_id, recordedScopeId: r.recorded_scope_id, targetScopeId: r.target_scope_id, proposalRef: r.proposal_ref }));
 }
+
+/**
+ * Whether the person of this connection, offered the requirement for `recordedScopeId` of proposal `versionId`, is the writer of that proposal (REQ-WRT-014):
+ * the source steward cannot read the version row, so the database answers, and only for a person who may confirm it now.
+ */
+export async function isOwnProposal(db: Db, versionId: string, recordedScopeId: string): Promise<boolean> {
+  const { rows } = await db.query<{ own: boolean }>("select witan_declass_self($1, $2) as own", [versionId, recordedScopeId]);
+  return rows[0]?.own === true;
+}

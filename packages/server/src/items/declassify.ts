@@ -13,6 +13,7 @@ import type { Audit, AppendedHead } from "../audit/index.js";
 import type { PageSession } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import { windowOpen } from "./approve.js";
+import { isOwnProposal } from "./declass.js";
 import type { TransitionDeps } from "./transition.js";
 
 export interface DeclassifyDeps {
@@ -71,7 +72,7 @@ async function attempt(deps: DeclassifyDeps, input: DeclassifyInput): Promise<De
       return { kind: "refused", why: "stale" };
     }
     // The last statement on the client (the interface refuses any other after it, but the commit).
-    head = await deps.audit.append(client, floorRead, actions.versionDeclassify({ actor, pending: locked.version_id, sourceScope: locked.recorded_scope_id }));
+    head = await deps.audit.append(client, floorRead, actions.versionDeclassify({ actor, pending: locked.version_id, sourceScope: locked.recorded_scope_id, self: await isOwnProposal(client, locked.version_id, locked.recorded_scope_id) }));
     commitSent = true;
     await client.query("commit");
   } catch (e) {

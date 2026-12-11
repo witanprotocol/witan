@@ -57,8 +57,8 @@ const SPEC: Record<string, { actors: ActorKind[]; required: string[]; optional: 
   "signing_key.provider_disable": { actors: ["provider_staff"], required: [], optional: [], counts: [], requiredCounts: [], detail: ["request_ref"] },
   "token.issue": { actors: ["person"], required: ["jti"], optional: [], counts: [], requiredCounts: [], detail: [] },
   "setting.observation_window": { actors: ["person"], required: ["old", "new"], optional: [], counts: [], requiredCounts: [], detail: [] },
-  "version.approve": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
-  "version.declassify": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
+  "version.approve": { actors: ["person"], required: [], optional: ["self"], counts: [], requiredCounts: [], detail: [] },
+  "version.declassify": { actors: ["person"], required: [], optional: ["self"], counts: [], requiredCounts: [], detail: [] },
   "version.declassify_reject": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.reject": { actors: ["person"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
   "version.withhold": { actors: ["system"], required: [], optional: [], counts: [], requiredCounts: [], detail: [] },
@@ -337,6 +337,20 @@ describe("validateEntry", () => {
   it("refuses an action.failed that names an action outside the table", () => {
     refused({ ...valid["action.failed"]!, attrs: { failed_action: "made.up" } });
     refused({ ...valid["action.failed"]!, attrs: { failed_action: "action.failed" } });
+  });
+
+  it("REQ-WRT-014 item 2: `self` is the string true on version.approve and version.declassify, and nothing else; the builders write it only when asked", () => {
+    for (const a of ["version.approve", "version.declassify"]) {
+      expect(() => validateEntry({ ...valid[a]!, attrs: { self: "true" } })).not.toThrow();
+      refused({ ...valid[a]!, attrs: { self: "false" } }, "attr_value:self");
+      refused({ ...valid[a]!, attrs: { self: "yes" } }, "attr_value:self");
+    }
+    const refs = { published: "iv_1", targetScope: "sc_1", pending: "iv_1", sourceScope: "sc_1" };
+    expect(actions.versionApprove({ actor: person, ...refs }).attrs).toBeUndefined();
+    expect(actions.versionApprove({ actor: person, ...refs, self: true }).attrs).toEqual({ self: "true" });
+    expect(actions.versionApprove({ actor: person, ...refs, self: false }).attrs).toBeUndefined();
+    expect(actions.versionDeclassify({ actor: person, ...refs }).attrs).toBeUndefined();
+    expect(actions.versionDeclassify({ actor: person, ...refs, self: true }).attrs).toEqual({ self: "true" });
   });
 
   it("refuses an empty or over-long reference ID and a control character", () => {

@@ -517,6 +517,42 @@ describe("the approval page", () => {
   });
 
   // Slice 3 Task 13: REQ-WRT-029 items 1 to 6, REQ-AUTHZ-031; TC-LEAK-087, TC-POIS-038, TC-POIS-050 (c) as the list check.
+  // REQ-WRT-014 (TC-POIS-052 a to c): a steward who confirms what they wrote is told so before the control, the audit record says `self`, and the
+  // provenance of the published version says `self_approved`; a version someone else wrote carries none of the three.
+  describe("self-confirmation (REQ-WRT-014)", () => {
+    const SELF = "You wrote this. No one else will review it.";
+    it("says so in the queue entry and on the page before the confirm control for carol's own versions, whichever agent wrote them, and for no one else's; records self; marks provenance", async () => {
+      const v1 = await a.proposal({ writer: a.e.w.carol, agent: "ag-all", title: "Own through one agent" });
+      const v2 = await a.proposal({ writer: a.e.w.carol, agent: "ag-wonly", title: "Own through another agent" });
+      const v3 = await a.proposal({ title: "Alice wrote this" });
+      const queue = (await carol.req("GET", "/approvals")).body;
+      const entry = (id: string) => queue.slice(queue.indexOf(`/approvals/${id}`), queue.indexOf("</li>", queue.indexOf(`/approvals/${id}`)));
+      expect(entry(v1)).toContain(SELF);
+      expect(entry(v2)).toContain(SELF);
+      expect(entry(v3)).not.toContain(SELF);
+      for (const [id, own] of [[v1, true], [v2, true], [v3, false]] as const) {
+        const page = (await carol.req("GET", `/approvals/${id}`)).body;
+        if (own) expect(page.indexOf(SELF), id).toBeGreaterThan(-1);
+        else expect(page).not.toContain(SELF);
+        if (own) expect(page.indexOf(SELF)).toBeLessThan(page.indexOf(`action="/approvals/${id}/confirm"`));
+        expect((await confirm(carol, id)).statusCode).toBe(303);
+      }
+      const attrsOf = async (id: string) =>
+        (await pool().query<{ attrs: Record<string, string> }>("select attrs from audit_records where action = 'version.approve' and refs::text like $1", [`%${id}%`])).rows.map((r) => r.attrs);
+      expect(await attrsOf(v1)).toEqual([{ self: "true" }]);
+      expect(await attrsOf(v2)).toEqual([{ self: "true" }]);
+      expect(await attrsOf(v3)).toEqual([{}]);
+      const provenance = async (id: string, person: string) => ((await a.e.call("brain_get", { item_id: id }, { person })).structured as { item: { trust_level: string; provenance: Record<string, unknown> } }).item;
+      for (const who of [a.erin, a.e.w.carol]) {
+        expect((await provenance(v1, who)).provenance.self_approved).toBe(true);
+        const other = await provenance(v3, who);
+        expect(other.trust_level).toBe("reviewed");
+        expect("self_approved" in other.provenance).toBe(false);
+      }
+      expect(JSON.stringify((await a.e.call("brain_search", { query: "quarter" }, { person: a.erin })).structured)).toContain('"self_approved":true');
+    });
+  });
+
   describe("paging and filters (slice 3)", () => {
     const decode = (s: string) => s.replace(/&amp;/g, "&");
     const link = (body: string, label: string) => decode(new RegExp(`href="([^"]+)">${label}<`).exec(body)?.[1] ?? "");

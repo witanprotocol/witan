@@ -108,7 +108,7 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
     },
     async proposal(o = {}) {
       const writer = o.writer ?? e.w.alice;
-      const priv = writer === e.w.alice ? e.w.scopes.priv.alice : e.w.scopes.priv.bob;
+      const priv = writer === e.w.alice ? e.w.scopes.priv.alice : writer === e.w.carol ? e.w.scopes.priv.carol : e.w.scopes.priv.bob;
       const target = o.target ?? e.w.scopes.fin;
       const id = await e.put({
         scope: priv,
