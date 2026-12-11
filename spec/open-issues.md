@@ -1,6 +1,6 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, and OI-26, OI-27 and OI-37 on 2026-12-06. No issue is open.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, OI-26, OI-27 and OI-37 on 2026-12-06, and OI-38 on 2026-12-11. No issue is open.
 
 ## Open
 
@@ -9,6 +9,14 @@ No issue is open.
 The audit log mechanics that slice 2b relies on are specified in `spec/audit-log.md` (BP-27), on the three conditions set for them: an action and its audit record commit together or not at all (REQ-AUD-020); TC-CRYPT-013 verifies the chain through the setup CLI's verification command, or in a test build the inspection hook, until the admin page exists (REQ-AUD-041); and the audit log is built before any slice 2b task that writes an audit record.
 
 ## Resolved
+
+### Resolved on 2026-12-11
+
+OI-38 was raised in the name length specification (BP-62). Settled under the owner's standing delegation (owner may overrule), and reviewed by the security model owner the same day; REQ-PRIN-034 item 3 is not Provisional.
+
+| Issue | Ruling | Rationale |
+|---|---|---|
+| OI-38. A name from outside the brain that is longer than its limit | Option B: a name an outside party gives (the `client_name` of a client ID metadata document or of an RFC 7591 registration request, or a display name from an external directory) that is longer than 200 code points keeps its first 200 code points, with nothing added, and the client, registration or sign-in goes ahead; a name the server fills from the client identifier's host is left absent when it is longer than 200 code points, never cut; a name from outside counts as absent when its kept form is empty or only code points of the Unicode property White_Space, so 200 spaces followed by `Acme` is absent; an over-long name never by itself refuses a client, while the size limits of REQ-SEC-005 still apply; a fetched and a held name are compared in their kept forms; the admin page MAY flag a shortened name outside the name; when names from outside are cleaned in a later version, the order is clean, NFC, count, cut. The agent name limit is 200 code points, the `maxLength` of `AgentRef.name`. A built-in display name that is empty after cleaning and trimming is refused, and removal stays its own action (`spec/security/access-model.md` REQ-PRIN-034 items 1 to 4, REQ-PRIN-026 item 5, TC-AUTH-058). | Refusing (option A) would let another party's document decide whether a client works for every user, and the admin cannot fix that document; for a directory name, refusing cannot mean refusing the sign-in. Treating every over-long name as absent (option C) shows a client with a long name only as its host. A kept prefix adds nothing an attacker lacks, since every prefix of 200 code points or fewer is a name it could send whole. A host is the exception: a cut keeps the left-most labels, which the domain's holder chooses, and drops the registrable domain that identifies the client. 200 is the limit of every other name on the wire; the reference server's 100 would have needed the schema lowered. |
 
 ### Resolved on 2026-12-06
 
