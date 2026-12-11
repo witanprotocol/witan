@@ -1,28 +1,22 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, and OI-26, OI-27 and OI-37 on 2026-12-06. OI-38 is open.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, OI-26, OI-27 and OI-37 on 2026-12-06, and OI-38 on 2026-12-11. No issue is open.
 
 ## Open
 
-Raised 2026-12-11 (BP-62). Awaits a ruling by the project owner and the review of the security model owner.
-
-### OI-38. A name from outside the brain that is longer than its limit
-
-Every name has a limit of 200 Unicode code points, except a built-in account name (256), and a name that a person types on a surface of the brain itself is refused when it is longer (`spec/security/access-model.md` REQ-PRIN-034 items 1 and 2). That rule settles group, scope, org and account names and the display name of a built-in account: the person who typed the name is there to shorten it. Some names come from another party: the `client_name` of a client ID metadata document or of a dynamic registration request, a value the server fills an agent's name from when the client gives none (the reference server uses the client identifier's host), and a person's display name from an external directory. The deployment's admin cannot change them. Today the reference server keeps the first 100 UTF-16 code units of a `client_name`, which can split a surrogate pair, and the specification says nothing. Neither the client ID metadata document draft (section 10.10) nor RFC 7591 (sections 2 and 3.2.1) limits the length of `client_name`; both let the authorization server decide how it presents it, and RFC 7591 lets it replace a requested value.
-
-| Option | What it does | Trade-off |
-|---|---|---|
-| A | Refuse everywhere. A metadata document or registration request whose `client_name` is longer than 200 code points is invalid: the authorization request is refused with `invalid_client`, a registration with `invalid_client_metadata` (RFC 7591 section 3.2.2). A directory display name that is too long is not stored, and the person has no display name. | One rule for every name typed or sent, and no cut point. But a cosmetic field decides whether a client works for every user, the admin cannot fix another party's document, and an approved client whose document later gives a longer name stops working at the next fetch. For a directory name, refusing cannot mean refusing the sign-in, so A is in fact "refuse, or leave out". |
-| B | Refuse on the brain's own surfaces; keep the first 200 code points of a name from outside, add nothing to them, and use only the kept name everywhere. Written as REQ-PRIN-034 item 3. | Never refuses a client, a registration or a sign-in for a cosmetic field; deterministic and testable (TC-AUTH-058 run (b)); closest to what the reference server does today. Two rules, and the kept name is a prefix the client did not choose. A kept prefix adds nothing an attacker lacks, since every prefix of 200 code points or fewer is a name it could send whole. |
-| C | Refuse on the brain's own surfaces; treat a name from outside that is longer than its limit as absent: the agent has no display name, as when its document gives none (RFC 7591 section 2 lets the server show the client identifier instead), and the person has no display name. | No cut point, and no name is shown that its source did not give in full; reuses the path for a missing name. A client with a long name shows only as its host, and a name of 200 code points shows whole while one of 201 shows nothing. A server that fills a missing name from the host needs the same rule for a host longer than 200 code points. |
-
-Recommendation: B, with the limit of 200 code points for an agent's display name, the length of `AgentRef.name` in `schemas/common.schema.json` and of every other name on the wire. The alternative limit is the reference server's 100, which would need `AgentRef.name` lowered to 100. If A or C is ruled, REQ-PRIN-034 item 3, the last two rows of its table and TC-AUTH-058 run (b) change with it.
-
-Not part of this issue: whether a `client_name` is cleaned (control, bidirectional and default-ignorable code points removed) and normalised to NFC before it is stored, as a built-in account's display name is (REQ-PRIN-026 item 5). Today it is stored as given and pages mark its invisible code points (REQ-SEC-078 item 4, TC-POIS-046 second run), so under B the cut is counted on the value as given.
+No issue is open.
 
 The audit log mechanics that slice 2b relies on are specified in `spec/audit-log.md` (BP-27), on the three conditions set for them: an action and its audit record commit together or not at all (REQ-AUD-020); TC-CRYPT-013 verifies the chain through the setup CLI's verification command, or in a test build the inspection hook, until the admin page exists (REQ-AUD-041); and the audit log is built before any slice 2b task that writes an audit record.
 
 ## Resolved
+
+### Resolved on 2026-12-11
+
+OI-38 was raised in the name length specification (BP-62). Settled under the owner's standing delegation (owner may overrule); REQ-PRIN-034 item 3 stays **Provisional** until the security model owner has reviewed it.
+
+| Issue | Ruling | Rationale |
+|---|---|---|
+| OI-38. A name from outside the brain that is longer than its limit | Option B: a name an outside party gives (the `client_name` of a client ID metadata document or of an RFC 7591 registration request, or a display name from an external directory) that is longer than 200 code points keeps its first 200 code points, with nothing added, and the client, registration or sign-in goes ahead; a name the server fills from the client identifier's host is left absent when it is longer than 200 code points, never cut; an empty name from outside counts as absent; a fetched and a held name are compared in their kept forms; the admin page MAY flag a shortened name outside the name; when names from outside are cleaned in a later version, the order is clean, NFC, count, cut. The agent name limit is 200 code points, the `maxLength` of `AgentRef.name`. A built-in display name that is empty after cleaning and trimming is refused, and removal stays its own action (`spec/security/access-model.md` REQ-PRIN-034 items 1 to 4, REQ-PRIN-026 item 5, TC-AUTH-058). | Refusing (option A) would let another party's document decide whether a client works for every user, and the admin cannot fix that document; for a directory name, refusing cannot mean refusing the sign-in. Treating every over-long name as absent (option C) shows a client with a long name only as its host. A kept prefix adds nothing an attacker lacks, since every prefix of 200 code points or fewer is a name it could send whole. A host is the exception: a cut keeps the left-most labels, which the domain's holder chooses, and drops the registrable domain that identifies the client. 200 is the limit of every other name on the wire; the reference server's 100 would have needed the schema lowered. |
 
 ### Resolved on 2026-12-06
 
