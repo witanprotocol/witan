@@ -22,6 +22,7 @@ Every item version records who wrote it, through which agent, who approved it, w
 | `agent` | server | The OAuth client, with its assurance level at write time; null only for content typed into a brain user interface |
 | `created_at` | server | Time of the write |
 | `approver`, `approved_at` | server | The steward who confirmed it on the approval page, and when |
+| `self_approved` | server | `true` when `approver` is the writer: the version was confirmed by the person it was written for, and no second person reviewed it. Derived when the result is built, never stored, and omitted unless `true` (`spec/write-approval.md` REQ-WRT-014) |
 | `superseded_at` | server | When a successor replaced it |
 | `sources` | writer | Declared sources: brain items and outside documents |
 | `observed_sources` | server | Brain items the server returned to the writer within the observation window before the write, plus the sources carried through the writer's own private and pending versions (`REQ-PROV-007`) |
@@ -82,6 +83,8 @@ Namespace `prov:` is `http://www.w3.org/ns/prov#`. Namespace `witan:` is `https:
 | Item citation in `sources` or `observed_sources` | the version `prov:wasDerivedFrom` the cited version (observed ones qualified with `witan:observed`) |
 | External citation | the version `prov:wasDerivedFrom` a `prov:Entity` identified by the cited URI |
 | `withhold`, `erase` events | the version `prov:wasInvalidatedBy` the activity |
+
+`self_approved` has no PROV term of its own: an export shows a self-confirmation as the same `prov:Person` in the version's `prov:wasAttributedTo` and in the association of its `approve` activity.
 
 ## Examples
 
@@ -228,6 +231,32 @@ The same provenance in PROV-O, JSON-LD (informative; no schema):
       "prov:qualifiedAssociation": { "@type": "prov:Association",
         "prov:agent": { "@id": "witan:user/usr_mh6q9z4jz3w01fw761pjkef5q9" }, "prov:hadRole": { "@id": "witan:approver" } } }
   ]
+}
+```
+
+A version that its writer confirmed as a steward of the target scope (`spec/write-approval.md` REQ-WRT-014). The provenance in a tool result, with the extension not negotiated, so without `history`:
+
+```json
+{
+  "writer": {
+    "id": "usr_mh6q9z4jz3w01fw761pjkef5q9",
+    "type": "user",
+    "display_name": "Priya Nair"
+  },
+  "agent": {
+    "client_id": "https://chat.example.com/oauth/client-metadata.json",
+    "name": "Example Chat",
+    "assurance": "A2"
+  },
+  "created_at": "2026-11-21T08:14:52Z",
+  "approver": {
+    "id": "usr_mh6q9z4jz3w01fw761pjkef5q9",
+    "type": "user",
+    "display_name": "Priya Nair"
+  },
+  "approved_at": "2026-11-21T08:20:07Z",
+  "self_approved": true,
+  "sources": []
 }
 ```
 
