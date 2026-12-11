@@ -64,6 +64,8 @@ describe("item fixture (spec section 1 and the S-nn extension)", () => {
     expect(FIXTURE_REMEMBERED.find((i) => i.key === "PF")?.target).toBe("S-fin");
     expect(FIXTURE_AGENT_GRANTS["newbie"]).toEqual([]);
     for (const g of FIXTURE_AGENT_GRANTS["claude"] ?? []) expect(g.actions).not.toContain("approve");
+    // Section 1: claude and its siblings are approved with the defaults on `private` stored, as an approval stores them (REQ-AUTHZ-044 item 2).
+    for (const agent of ["claude", "chatgpt", "app"]) expect(FIXTURE_AGENT_GRANTS[agent]).toContainEqual({ selector: "private", actions: ["read", "write_private", "delete"], effect: "allow" });
   });
 
   it("holds no em dash", () => {

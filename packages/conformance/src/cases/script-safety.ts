@@ -146,7 +146,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
       const csps: { csp: string; consent?: boolean }[] = [];
       await w.quiesceReads(600);
       const finScope = w.scope("S-fin");
-      const made: { name: ScriptPayloadName | "plain"; clientId: string; label: string; marker: string; itemId: string; grant: string }[] = [];
+      const made: { name: ScriptPayloadName | "plain"; clientId: string; label: string; marker: string; itemId: string; grants: string[] }[] = [];
       // dave's agents list before the case's clients exist: the control for its element counts (the page's own script and forms).
       const dctx = await context(await session("dave"));
       const listBefore = await open(dctx, "/admin/agents", csps);
@@ -162,11 +162,15 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
           h().serve(path, { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ client_id: clientId, client_name: label, redirect_uris: [client.redirectUri], token_endpoint_auth_method: "none" }) });
           const token = (await a.signIn("alice", client)).access_token;
           await a.setAgentStatus(clientId, "approved");
-          const grant = await a.addGrant(clientId, { selector: "groups", actions: ["read", "propose"], effect: "allow" });
+          // An approved entry has exactly its stored grants, the defaults on `private` among them (REQ-AUTHZ-044 item 2): the write needs `write_private`.
+          const grants = [
+            await a.addGrant(clientId, { selector: "private", actions: ["read", "write_private", "delete"], effect: "allow" }),
+            await a.addGrant(clientId, { selector: "groups", actions: ["read", "propose"], effect: "allow" }),
+          ];
           const marker = uniq("cv");
           const r = await w.callWith(token, "brain_remember", { title: `${marker} via a named client`, content: `${marker} plain content`, target_scope_id: finScope });
           expect(r.isError, `${name}: alice writes through the client (${r.text.slice(0, 200)})`).toBe(false);
-          made.push({ name, clientId, label, marker, itemId: (r.structured as { item: { id: string } }).item.id, grant });
+          made.push({ name, clientId, label, marker, itemId: (r.structured as { item: { id: string } }).item.id, grants });
         }
         // carol's version pages: the agent field shows each client's name as text, against the plain client's page.
         const ctx = await context(await session("carol"));
@@ -229,7 +233,7 @@ export function scriptSafetyCases(w: World, harness: () => HarnessListener | und
         for (const { csp } of csps) expect(cspViolations(csp, {}), `the Content-Security-Policy "${csp}" meets REQ-SEC-078 item 3`).toEqual([]);
         for (const { itemId } of made) expect((await a.inspect(itemId)).fields["status"], "every version stays pending").toBe("pending");
       } finally {
-        for (const m of made) await a.removeGrant(m.clientId, m.grant).catch(() => undefined);
+        for (const m of made) for (const g of m.grants) await a.removeGrant(m.clientId, g).catch(() => undefined);
       }
     }, 900_000);
     it.skip("TC-POIS-046 free-text labels", () => undefined);
