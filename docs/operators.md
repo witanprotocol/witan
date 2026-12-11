@@ -34,14 +34,14 @@ To open it, set these in `deploy/compose/.env` and run `docker compose up -d` ag
 | `WITAN_BIND` | `127.0.0.1` | The host address Caddy listens on. `0.0.0.0` listens on every IPv4 interface; use `[::]` for IPv6. |
 | `WITAN_HTTP_PORT` | `80` | The host port for HTTP. Caddy answers there with a redirect to HTTPS. |
 | `WITAN_HTTPS_PORT` | `443` | The host port for HTTPS. |
+| `WITAN_HOSTNAME` | `localhost` | The public host name, with its DNS pointing at this machine. Caddy gets its certificate for this name. |
+| `WITAN_PUBLIC_BASE_URL` | `http://localhost:3000` | The issuer and MCP base URL that clients see. For HTTPS it is `https://` plus `WITAN_HOSTNAME`, plus `:<WITAN_HTTPS_PORT>` when that is not 443. |
 
 The two port variables are for trying it out on a machine where 80 or 443 is already taken, not for a public server. Caddy inside the container still serves 80 and 443, so it always redirects HTTP to `https://<host>/` on 443, whatever `WITAN_HTTP_PORT` is, and a public certificate from Let's Encrypt can be validated only on public port 80 or 443. With other host ports the certificate is obtained only if a router or firewall forwards the public ports 80 and 443 to them, and the redirect still lands on 443.
-| `WITAN_HOSTNAME` | `localhost` | The public host name, with its DNS pointing at this machine. Caddy gets its certificate for this name. |
-| `WITAN_PUBLIC_BASE_URL` | `http://localhost:3000` | The issuer and MCP base URL that clients see. For HTTPS it is `https://` plus `WITAN_HOSTNAME`. |
 
 Open it only with a real `WITAN_HOSTNAME` and a matching `WITAN_PUBLIC_BASE_URL`, and keep the ports at 80 and 443 so the certificate and the redirect work. Passkeys are tied to that host name (see below), and with `localhost` Caddy uses its own local certificate, which no other machine trusts.
 
-Trying it on other ports (checked with `WITAN_HOSTNAME=localhost`, `WITAN_HTTP_PORT=8080`, `WITAN_HTTPS_PORT=8443`): `https://localhost:8443` works, with Caddy's local certificate that the browser warns about once. `http://localhost:8080` answers with a redirect to `https://localhost/` on port 443, which is the wrong port, so open the HTTPS address directly. Set `WITAN_PUBLIC_BASE_URL` to that same address.
+Trying it on other ports (checked with `WITAN_HOSTNAME=localhost`, `WITAN_HTTP_PORT=8080`, `WITAN_HTTPS_PORT=8443`): `https://localhost:8443` works, with Caddy's local certificate that the browser warns about once. `http://localhost:8080` answers with a redirect to `https://localhost/` on port 443, which is the wrong port, so open the HTTPS address directly. Set `WITAN_PUBLIC_BASE_URL` to that same address, port included (`https://localhost:8443`): the server takes the OAuth issuer, the `/mcp` resource that agents must name, and the passkey origin from it, so without the port agents cannot authorize and passkeys fail, although password sign-in still works.
 
 The tunnel profile does not use these ports. Point the tunnel's public hostname at `http://witan:3000`; `cloudflared` reaches it over the compose network, so it works with `WITAN_BIND` left at `127.0.0.1`. Everything that arrives through it shares one source address and so one source limit (see "Behind a proxy").
 
