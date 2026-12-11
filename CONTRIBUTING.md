@@ -99,4 +99,4 @@ You may use AI tools. You are still the contributor: you must review the change,
 
 ## Code of conduct and security
 
-Be respectful and assume good intent. Please do not report security problems in public issues; a private reporting channel will be listed in `SECURITY.md`.
+Be respectful and assume good intent. Please do not report security problems in public issues; report them privately as described in `SECURITY.md`.
