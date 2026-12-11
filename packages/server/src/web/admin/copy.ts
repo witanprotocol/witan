@@ -617,6 +617,7 @@ export const AGENTS = {
   statusNew: "New. It can use only each person's private notes.",
   statusApproved: "Approved.",
   statusBlocked: "Blocked. Its sessions were ended. It cannot read or write anything.",
+  blockedNewNote: "It goes back to New when you unblock it. Choose its access when you approve it.",
   blockedNarrow: (name: string): string => `While ${name} is blocked you can only remove access or add a Deny. Unblock it to give it more.`,
   accessH: "Access",
   accessNone: "Can use only each person's private notes.",

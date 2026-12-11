@@ -9,9 +9,9 @@ import type { FastifyInstance } from "fastify";
 import type { AgentDetail, AgentRef, AgentSummary, FormToken, GrantCell } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
-import { accessSummary, cellName, cellText, matrixTable, parseCells, rowKey } from "./access-matrix.js";
+import { accessSummary, cellName, cellText, effectOf, matrixTable, parseCells, rowKey } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
-import { AGENTS, WARNING } from "./copy.js";
+import { AGENTS, REFUSAL, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";
 import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
@@ -98,7 +98,7 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
       ? html`<p>${AGENTS.statusNew}</p>`
       : a.status === "approved"
         ? html`<p>${AGENTS.statusApproved}</p>`
-        : html`<p>${AGENTS.statusBlocked}</p><p class="muted">${AGENTS.blockedNarrow(n)}</p>`;
+        : html`<p>${AGENTS.statusBlocked}</p><p class="muted">${d.returnsTo === "new" ? AGENTS.blockedNewNote : AGENTS.blockedNarrow(n)}</p>`;
   const access = accessSummary(d).map((s) => html`<p>${s}</p>`);
   // The heading is the agent's name; right below it, whether the agent chose it or an administrator gave it (wireframe 13, REQ-PRIN-013, Uma N1).
   const chosen = a.displayName !== undefined ? html`<p class="muted">${nameGiven(a) ? AGENTS.nameGivenNote : AGENTS.nameChosen}</p>` : "";
@@ -226,7 +226,15 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
       else {
         const picked = ctx.form?.get("access");
         const giveAgain: GrantCell[] = Object.keys(ctx.form?.withPrefix("ga__") ?? {}).flatMap((i) => (d.earlierGrants[Number(i)] ? [d.earlierGrants[Number(i)] as GrantCell] : []));
-        r = await ctx.services.agents.approve(ctx.actor, token as FormToken, ref(ctx), { cells: picked === "choose" ? cells : [], preset: picked === "preset", giveAgain });
+        // The table's own mode sends every cell. With the preset or the personal choice only the cells the admin changed from what the page showed go along: an
+        // untouched matrix shows "Not set" and must not void the defaults, and a stored deny shown back is not a new choice (TC-AUTH-054 (i5), Kai, Remy I1).
+        const sent = picked === "choose" ? cells : cells.filter((c) => c.effect !== effectOf(d.grants, c.selector, c.action));
+        r = await ctx.services.agents.approve(ctx.actor, token as FormToken, ref(ctx), { cells: sent, preset: picked === "preset", giveAgain });
+        // Two choices for one cell disagree: the approval form again, bound to the entry's current state, with every choice kept (spec row 198, Remy I2).
+        if (r.kind === "refused" && r.reason === "conflicting_choices") {
+          const fresh = await load(ctx);
+          return fresh === null ? notFoundPage(ctx.reply) : accessPage(ctx, fresh, mode, { box: REFUSAL.conflicting_choices({}).text, status: 409 });
+        }
       }
       return ctx.result(r, {
         done: (line) => ctx.redirect(P.agent(ref(ctx)), line),
