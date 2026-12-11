@@ -25,6 +25,7 @@ import { rewriteStorage } from "../upgrade/physical.js";
 import { checkCreatable } from "../accounts/name.js";
 import { ensureOrgId } from "../directory/org.js";
 import type { PersonHandle } from "../directory/types.js";
+import { CLIENT_NAME_MAX } from "../oauth/cimd.js";
 import { registerClient } from "../oauth/clients.js";
 import { isPlainLoopbackUri } from "../oauth/redirect.js";
 import { exitAfterFlush } from "../util/exit.js";
@@ -329,6 +330,8 @@ export async function runSetupClient(pool: Pool, c: ClientArgs): Promise<void> {
   if (clientId.startsWith("https://")) throw new SetupRefused("an https client ID is a client metadata document, not a registered client");
   if (c.redirectUris.length === 0) throw new SetupRefused("at least one redirect URI is required");
   c.redirectUris.forEach(checkRedirect);
+  // REQ-PRIN-034 item 2: a name the deployment gives is refused over its limit, counted in code points; nothing is written.
+  if (Array.from(c.name).length > CLIENT_NAME_MAX) throw new SetupRefused(`the client name is longer than ${CLIENT_NAME_MAX} characters`);
   await registerClient(pool, { clientId, name: c.name, redirectUris: c.redirectUris });
 }
 

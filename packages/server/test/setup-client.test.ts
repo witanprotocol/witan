@@ -39,8 +39,15 @@ describe("witan setup client (fix round 2, item 14)", () => {
     ["a redirect URI with userinfo", { clientId: "c", redirectUris: ["https://u@x.test/cb"] }],
     ["a plain http non-loopback redirect URI", { clientId: "c", redirectUris: ["http://x.test/cb"] }],
     ["a custom scheme", { clientId: "c", redirectUris: ["myapp://cb"] }],
+    ["a name over 200 code points (REQ-PRIN-034 item 2)", { clientId: "long-name", name: "\u{1F600}".repeat(201), redirectUris: ["https://x.test/cb"] }],
   ])("refuses %s", async (_n, c) => {
     await expect(runSetupClient(db.pool, { name: "C", ...c })).rejects.toBeInstanceOf(SetupRefused);
+    expect((await db.pool.query("select 1 from oauth_clients where client_id = $1", [c.clientId.trim()])).rowCount).toBe(0);
+  });
+
+  it("accepts a name of 200 code points, counted as code points (400 UTF-16 code units here)", async () => {
+    await runSetupClient(db.pool, { clientId: "name-200", name: "\u{1F600}".repeat(200), redirectUris: ["https://x.test/cb"] });
+    expect((await db.pool.query("select client_name from oauth_clients where client_id = 'name-200'")).rows).toEqual([{ client_name: "\u{1F600}".repeat(200) }]);
   });
 
   it("parses the command line, defaulting to the Claude Code loopback redirects", () => {
