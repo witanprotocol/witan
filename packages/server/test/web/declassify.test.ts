@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Browser } from "../helpers/factors.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 
@@ -119,12 +119,55 @@ describe("the declassification page", () => {
     expect(page.indexOf(SELF)).toBeLessThan(page.indexOf(`action="/declassifications/${ownReq.id}/confirm"`));
     expect((await confirm(carol, ownReq.id)).statusCode).toBe(303);
     expect(await attrsOf(own.id)).toEqual([{ self: "true" }]);
+    // The `self` of the declassification does not carry into the org steward's approval or into the provenance (TC-POIS-052 d).
+    const dave = await a.browserFor(a.admin);
+    const davePage = await dave.req("GET", `/approvals/${own.id}`);
+    expect(davePage.statusCode).toBe(200);
+    expect(davePage.body).not.toContain("You wrote this");
+    expect((await dave.req("GET", "/approvals")).body).not.toContain("You wrote this");
+    const form = { version: /name="version" value="([^"]+)"/.exec(davePage.body)?.[1] ?? "", proposal: /name="proposal" value="([^"]+)"/.exec(davePage.body)?.[1] ?? "" };
+    expect((await dave.req("POST", `/approvals/${own.id}/confirm`, form)).statusCode).toBe(303);
+    const approve = await pool().query<{ attrs: Record<string, string> }>("select attrs from audit_records where action = 'version.approve' and refs::text like $1", [`%${own.id}%`]);
+    expect(approve.rows.map((r) => r.attrs)).toEqual([{}]);
+    const read = (await a.e.call("brain_get", { item_id: own.id }, { person: a.hana })).structured as { item: { provenance: Record<string, unknown> } };
+    expect("self_approved" in read.item.provenance).toBe(false);
 
     const theirs = await laundering();
     const theirReq = await requirement(theirs.id, fin());
     expect((await carol.req("GET", `/declassifications/${theirReq.id}`)).body).not.toContain("You wrote this");
     expect((await confirm(carol, theirReq.id)).statusCode).toBe(303);
     expect(await attrsOf(theirs.id)).toEqual([{}]);
+  });
+
+  it("REQ-WRT-014: `self` is decided under the row lock: a steward role removed between the update and the audit record does not drop it (TC-POIS-052 d, race)", async () => {
+    const own = await laundering(false, a.e.w.carol);
+    const req = await requirement(own.id, fin());
+    // A directory change that commits right after the confirm's UPDATE, before any later statement of the same transaction.
+    const tpool = a.e.depsFor().transition?.pool;
+    if (!tpool) throw new Error("the test deployment has no transition pool");
+    const connect = tpool.connect.bind(tpool) as () => Promise<{ query: (...args: unknown[]) => Promise<unknown> }>;
+    let fired = 0;
+    const spy = vi.spyOn(tpool, "connect").mockImplementation((async () => {
+      const c = await connect();
+      const query = c.query.bind(c);
+      c.query = async (...args: unknown[]) => {
+        const r = await query(...args);
+        if (typeof args[0] === "string" && args[0].startsWith("update declassifications")) {
+          fired++;
+          await pool().query("delete from scope_stewards where scope_id = $1", [fin()]);
+        }
+        return r;
+      };
+      return c;
+    }) as never);
+    try {
+      expect((await confirm(carol, req.id)).statusCode).toBe(303);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fired).toBe(1);
+    const rows = await pool().query<{ attrs: Record<string, string> }>("select attrs from audit_records where action = 'version.declassify' and refs::text like $1", [`%${own.id}%`]);
+    expect(rows.rows.map((r) => r.attrs)).toEqual([{ self: "true" }]);
   });
 
   it("a confirm records one version.declassify record and closes the requirement; the proposal then reaches the stewards of the target with no mention of a declassification (TC-LEAK-083 a)", async () => {

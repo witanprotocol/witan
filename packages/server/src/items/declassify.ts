@@ -13,7 +13,6 @@ import type { Audit, AppendedHead } from "../audit/index.js";
 import type { PageSession } from "../auth/sessions.js";
 import type { Clock } from "../clock.js";
 import { windowOpen } from "./approve.js";
-import { isOwnProposal } from "./declass.js";
 import type { TransitionDeps } from "./transition.js";
 
 export interface DeclassifyDeps {
@@ -52,7 +51,7 @@ async function attempt(deps: DeclassifyDeps, input: DeclassifyInput): Promise<De
       await client.query("select set_config($1, $2, true)", [name, value]);
     }
     const locked = (
-      await client.query<{ version_id: string; recorded_scope_id: string; proposal_ref: string }>("select version_id, recorded_scope_id, proposal_ref from witan_declass_lock($1)", [input.requirementId])
+      await client.query<{ version_id: string; recorded_scope_id: string; proposal_ref: string; own: boolean }>("select version_id, recorded_scope_id, proposal_ref, own from witan_declass_lock($1)", [input.requirementId])
     ).rows[0];
     // The window: the session row itself, inside the lock (Kai PN1).
     if (!locked || locked.proposal_ref !== input.proposalRef) refused = { kind: "refused", why: "stale" };
@@ -72,7 +71,7 @@ async function attempt(deps: DeclassifyDeps, input: DeclassifyInput): Promise<De
       return { kind: "refused", why: "stale" };
     }
     // The last statement on the client (the interface refuses any other after it, but the commit).
-    head = await deps.audit.append(client, floorRead, actions.versionDeclassify({ actor, pending: locked.version_id, sourceScope: locked.recorded_scope_id, self: await isOwnProposal(client, locked.version_id, locked.recorded_scope_id) }));
+    head = await deps.audit.append(client, floorRead, actions.versionDeclassify({ actor, pending: locked.version_id, sourceScope: locked.recorded_scope_id, self: locked.own }));
     commitSent = true;
     await client.query("commit");
   } catch (e) {
