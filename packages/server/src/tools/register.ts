@@ -3,6 +3,7 @@
 // Registers the three tools on a per-request MCP server (REQ-TOOL-001 to 005, 013). The SDK is given the published schemas for `tools/list` and a
 // pass-through validator for calls: validation, its error shape and its fixed message are ours (REQ-TOOL-006), so the SDK's own argument errors,
 // which name properties and values, never reach a caller. Tool order and descriptions are static, so `tools/list` is the same for every caller.
+import { readFileSync } from "node:fs";
 import { McpServer, type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { ContextRejected } from "../authz/context.js";
 import type { TokenContext } from "../oauth/tokens.js";
@@ -42,7 +43,9 @@ function published(json: Record<string, unknown>): StandardSchemaWithJSON {
 
 const isRelease = (): boolean => process.env["NODE_ENV"] === "production";
 
-export const SERVER_INFO = { name: "witan", version: "0.0.0" } as const;
+// The version is the server package's own: `src/tools` and `dist/tools` are both two levels below the package.json (the image keeps it, without its scripts).
+const PACKAGE_VERSION = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version;
+export const SERVER_INFO = { name: "witan", version: PACKAGE_VERSION } as const;
 export const CAPABILITIES = { tools: {}, extensions: { [EXTENSION_ID]: EXTENSION_SETTINGS } } as const;
 
 /** A fresh server for one request, with the tools bound to this request's caller. */
