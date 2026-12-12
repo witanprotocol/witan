@@ -103,10 +103,10 @@ check_local() {
 
 # Publish the checked image under the tag in one tag write, then prove the registry holds it: its index digest is the local image's id (the containerd
 # store's id is the index digest) and it holds exactly amd64 and arm64. Outputs the index digest and each platform's manifest digest.
-# This Docker (28.0) pushes each manifest of an index to the tag, the platform manifests before the index, and GHCR refuses the second write to a
-# tag (403), which left a single platform manifest under the tag. So `docker push` only goes to the staging registry on the runner (STAGE, started
-# by the workflow), which takes those writes; `imagetools create` then copies the checked index from there: blobs, platform and attestation
-# manifests by digest, and the index, unchanged, to the tag in one write.
+# This Docker (28.0) pushes each manifest of an index to the tag, the platform manifests before the index. GHCR refuses the second write to the
+# tag of a package that the same push created (403), which left a single platform manifest under the tag. So `docker push` only goes to the
+# staging registry on the runner (STAGE, started by the workflow), which takes those writes; `imagetools create` then copies the checked index
+# from there: blobs, platform and attestation manifests by digest, and the index, unchanged, to the tag in one write.
 # The tag is published once `imagetools create` returns, and a re-run refuses a published tag, so the read-back is retried on a transient registry
 # error. Only reading is retried: a wrong digest or platform list still fails at once.
 push() {
