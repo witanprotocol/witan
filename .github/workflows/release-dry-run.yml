@@ -45,7 +45,7 @@ jobs:
           platforms: arm64
           image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           cache-image: false
-      # Started after the Docker restart above, which would stop a service container.
+      # Started after the Docker restart above, which would stop a service container. It holds both the image and the push's staging repository.
       - name: Start a local registry
         run: docker run -d --name registry -p 127.0.0.1:5000:5000 registry:3.1.4@sha256:638d463b27fba27db23aede408d3460dbf887a5062d5035d05cfeea5505df1e7
       - name: An unpublished tag is let through
