@@ -24,6 +24,12 @@ describe("decision point", () => {
     await addGrant(db.pool, "ag-new-denied", { selector: "private", actions: ["read"], effect: "deny" });
     await addAgent(db.pool, w.orgId, "ag-org", "approved");
     await addGrant(db.pool, "ag-org", { selector: "org", actions: ["read", "propose"], effect: "allow" });
+    // An approved agent whose stored private defaults an admin removed (REQ-AUTHZ-044 item 2): it has exactly its stored grants.
+    await addAgent(db.pool, w.orgId, "ag-no-defaults", "approved", { defaults: false });
+    await addGrant(db.pool, "ag-no-defaults", { selector: "org", actions: ["read"], effect: "allow" });
+    // An approved agent whose stored private allow keeps write_private but not read: it writes blind notes, and search leaves its private scope out.
+    await addAgent(db.pool, w.orgId, "ag-write-only", "approved", { defaults: false });
+    await addGrant(db.pool, "ag-write-only", { selector: "private", actions: ["write_private"], effect: "allow" });
     await addAgent(db.pool, w.orgId, "ag-groups", "approved");
     await addGrant(db.pool, "ag-groups", { selector: "groups", actions: ["read", "propose"], effect: "allow" });
     await addAgent(db.pool, w.orgId, "ag-scope", "approved");
@@ -127,7 +133,12 @@ describe("decision point", () => {
       ["a deny row still applies to a new agent", "ag-new-denied", "read", () => S().priv.alice, "private", false],
       ["an approved agent with an org grant reads org", "ag-org", "read", () => S().org, "published", true],
       ["an approved agent with an org grant does not read a group scope", "ag-org", "read", () => S().fin, "published", false],
-      ["an approved agent keeps the private defaults", "ag-org", "read", () => S().priv.alice, "private", true],
+      ["an approved agent reads private through the defaults its approval stored", "ag-org", "read", () => S().priv.alice, "private", true],
+      ["an approved agent whose stored defaults were removed does not read private", "ag-no-defaults", "read", () => S().priv.alice, "private", false],
+      ["nor writes private", "ag-no-defaults", "write_private", () => S().priv.alice, "private", false],
+      ["and still reads what its stored grants allow", "ag-no-defaults", "read", () => S().org, "published", true],
+      ["an approved agent with a stored private allow of write_private only writes private", "ag-write-only", "write_private", () => S().priv.alice, "private", true],
+      ["but does not read private", "ag-write-only", "read", () => S().priv.alice, "private", false],
       ["the groups selector matches every group scope", "ag-groups", "read", () => S().other, "published", true],
       ["the groups selector does not match the org scope", "ag-groups", "read", () => S().org, "published", false],
       ["the scope selector matches that scope only", "ag-scope", "read", () => S().fin, "published", true],
@@ -208,12 +219,14 @@ describe("decision point", () => {
       expect(ids(r)).toContain(S().priv.bob);
     });
 
-    it("returns for an agent the private scope of the context plus what its allow rows grant, minus its deny rows", async () => {
+    it("returns for an agent the private scope of the context (new) or its stored private grant (approved), plus what its allow rows grant, minus its deny rows", async () => {
       expect(ids(await search({ type: "agent", id: "ag-new" }, S().priv.alice))).toEqual([S().priv.alice]);
       expect(ids(await search({ type: "agent", id: "ag-org" }, S().priv.alice))).toEqual([S().org, S().priv.alice].sort());
       expect(ids(await search({ type: "agent", id: "ag-groups" }, S().priv.alice))).toEqual([S().fin, S().other, S().priv.alice].sort());
       expect(ids(await search({ type: "agent", id: "ag-scope" }, S().priv.alice))).toEqual([S().fin, S().priv.alice].sort());
       expect(ids(await search({ type: "agent", id: "ag-deny-org" }, S().priv.alice))).toEqual([S().priv.alice]);
+      expect(ids(await search({ type: "agent", id: "ag-no-defaults" }, S().priv.alice))).toEqual([S().org]);
+      expect(ids(await search({ type: "agent", id: "ag-write-only" }, S().priv.alice))).toEqual([]);
       expect(ids(await search({ type: "agent", id: "ag-new-denied" }, S().priv.alice))).toEqual([]);
       expect(ids(await search({ type: "agent", id: "ag-blocked" }, S().priv.alice))).toEqual([]);
       expect(ids(await search({ type: "agent", id: "ag-unknown" }, S().priv.alice))).toEqual([]);

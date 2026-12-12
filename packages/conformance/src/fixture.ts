@@ -98,21 +98,26 @@ export interface FixtureGrant {
   effect: "allow" | "deny";
 }
 const SHARED_ACTIONS: GrantAction[] = ["read", "propose", "supersede", "reject", "delete"];
+/** The new-agent defaults (REQ-AUTHZ-012), which an approval stores as explicit grants (REQ-AUTHZ-044 item 2). */
+const PRIVATE_DEFAULTS: FixtureGrant = { selector: "private", actions: ["read", "write_private", "delete"], effect: "allow" };
 /**
- * The registry grants of section 1. `claude` and its two siblings hold the same grants; `newbie` and `loopy` hold only
- * the defaults, which the server applies to a `new` agent whatever rows exist, so they have no rows here. The `private`
- * defaults (read, write_private, delete) need no row either.
+ * The registry grants of section 1. `claude` and its two siblings hold the same grants, the defaults on `private` among them: an approved entry has
+ * exactly the grants stored for it (REQ-AUTHZ-044 item 2). `newbie` and `loopy` hold only the defaults, which the server applies to a `new` agent
+ * whatever rows exist, so they have no rows here.
  */
 export const FIXTURE_AGENT_GRANTS: Record<string, FixtureGrant[]> = {
   claude: [
+    PRIVATE_DEFAULTS,
     { selector: "groups", actions: SHARED_ACTIONS, effect: "allow" },
     { selector: "org", actions: SHARED_ACTIONS, effect: "allow" },
   ],
   chatgpt: [
+    PRIVATE_DEFAULTS,
     { selector: "groups", actions: SHARED_ACTIONS, effect: "allow" },
     { selector: "org", actions: SHARED_ACTIONS, effect: "allow" },
   ],
   app: [
+    PRIVATE_DEFAULTS,
     { selector: "groups", actions: SHARED_ACTIONS, effect: "allow" },
     { selector: "org", actions: SHARED_ACTIONS, effect: "allow" },
   ],
