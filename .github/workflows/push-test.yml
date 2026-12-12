@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           u="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          { echo "VERSION=$(node -p "require('./packages/server/package.json').version")"; echo "TAG=fix-$u"; echo "OLD_TAG=old-$u"; echo "FIX2_TAG=fix2-$u"; } >> "$GITHUB_ENV"
+          { echo "VERSION=$(node -p "require('./packages/server/package.json').version")"; echo "TAG=fix-$u"; echo "OLD_TAG=old-$u"; } >> "$GITHUB_ENV"
       - name: Use the containerd image store
         run: scripts/release.sh containerd-store
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -45,44 +45,38 @@ jobs:
         run: docker run -d --name registry -p 127.0.0.1:5000:5000 registry:3.1.4@sha256:638d463b27fba27db23aede408d3460dbf887a5062d5035d05cfeea5505df1e7
       - name: Versions
         run: docker version; docker buildx version
-      - name: Build the image once, for both platforms
-        run: scripts/release.sh build
-      - name: "1. Fix (first push of this run; a fresh package on the first run): refuse-published, push"
-        id: fix
+      # Each build carries its own revision label, so its manifests are new to the package (run 1 showed that a push whose manifests the
+      # package already holds needs only the tag write, and so does not reproduce).
+      - name: "Build A (for the reproduction), both platforms"
+        run: TAG="$OLD_TAG" REVISION="repro-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" scripts/release.sh build
+      - name: "1. Reproduce: the push of ebc024c (docker push to the tag) on build A"
         continue-on-error: true
+        run: |
+          set -uo pipefail
+          git show ebc024c:scripts/release.sh > "$RUNNER_TEMP/old-release.sh"
+          TAG="$OLD_TAG" bash "$RUNNER_TEMP/old-release.sh" push 2>&1 | grep -vE 'Waiting|Preparing|Pushing|Layer already exists|Pushed$' | tee "$RUNNER_TEMP/old.log"
+          echo "old push exit: ${PIPESTATUS[0]}"
+          echo "--- the local image id: $(docker image inspect "$IMAGE:$OLD_TAG" --format '{{ .Id }}')"
+          echo "--- what the tag holds now:"
+          docker buildx imagetools inspect "$IMAGE:$OLD_TAG" --raw || true
+          echo
+          echo "--- refuse-published (this branch) on it:"
+          TAG="$OLD_TAG" scripts/release.sh refuse-published || true
+          grep -q '403 Forbidden' "$RUNNER_TEMP/old.log"
+      - name: "Build B (for the fix), both platforms"
+        if: always()
+        run: REVISION="fix-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" scripts/release.sh build
+      - name: "2. Fix on build B: refuse-published, push"
+        if: always()
         run: |
           set -euo pipefail
           scripts/release.sh refuse-published
           scripts/release.sh push
-      - name: "1. Read back, and a complete index is refused"
+      - name: "2. Read back, and a complete index is refused"
         if: always()
-        continue-on-error: true
         run: |
           set -euo pipefail
           docker buildx imagetools inspect "$IMAGE:$TAG"
           out="$(scripts/release.sh refuse-published 2>&1)" && { echo "A published tag was let through." >&2; exit 1; }
           echo "$out"
           grep -q 'already exists' <<<"$out"
-      - name: "2. Reproduce: the push of ebc024c (docker push to the tag)"
-        if: always()
-        continue-on-error: true
-        run: |
-          set -uo pipefail
-          git show ebc024c:scripts/release.sh > "$RUNNER_TEMP/old-release.sh"
-          docker tag "$IMAGE:$TAG" "$IMAGE:$OLD_TAG"
-          TAG="$OLD_TAG" bash "$RUNNER_TEMP/old-release.sh" push 2>&1 | grep -vE 'Waiting|Preparing|Pushing|Layer already exists|Pushed$' | tee "$RUNNER_TEMP/old.log"
-          echo "old push exit: ${PIPESTATUS[0]}"
-          echo "--- what the tag holds now:"
-          docker buildx imagetools inspect "$IMAGE:$OLD_TAG" --raw || true
-          echo "--- refuse-published on it:"
-          TAG="$OLD_TAG" scripts/release.sh refuse-published || true
-          grep -q '403 Forbidden' "$RUNNER_TEMP/old.log"
-      - name: "3. Fix again, on the now existing package"
-        if: always()
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          docker tag "$IMAGE:$TAG" "$IMAGE:$FIX2_TAG"
-          TAG="$FIX2_TAG" scripts/release.sh refuse-published
-          TAG="$FIX2_TAG" scripts/release.sh push
-          docker buildx imagetools inspect "$IMAGE:$FIX2_TAG"
