@@ -8,6 +8,8 @@
 set -euo pipefail
 
 PLATFORMS="amd64 arm64"
+# The staging registry on the runner that the image is pushed to before the registry (see push). Both workflows start it.
+STAGE=localhost:5000/witan-stage
 
 die() {
   echo "$*" >&2
@@ -47,11 +49,19 @@ check_tag() {
 # A published tag is never overwritten. Only the registry saying the tag does not exist, or refusing access to it, lets the release go on; any other
 # error (5xx, 429, a timeout) stops it. GHCR answers a package that does not exist yet (the first push) with a refused pull token ("denied",
 # "403 Forbidden"), never "not found", and does not tell missing from out of reach. Counting a refusal as absent cannot overwrite a tag: a token
-# that cannot pull the package cannot push to it either, so `docker push` then fails before anything is published.
+# that cannot pull the package cannot push to it either, so the push then fails before anything is published.
+# Anything under the tag stops the release. A complete index (amd64 and arm64) is a published release; anything else, such as the single platform
+# manifest a failed push leaves, is said to be partial, so the owner deletes it in the registry rather than bumping the version.
 refuse_published() {
-  local out
-  if out="$(docker buildx imagetools inspect "$IMAGE:$TAG" 2>&1)"; then
-    die "$IMAGE:$TAG already exists. A published tag is never overwritten."
+  local out platforms
+  if out="$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{ json .Manifest }}' 2>&1)"; then
+    platforms="$(jq -r 'if (.manifests | type) == "array"
+        then [.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")
+        else "none, a single image manifest, not an index" end' <<<"$out" 2>/dev/null)" || platforms=unreadable
+    if [ "$platforms" = "amd64,arm64" ]; then
+      die "$IMAGE:$TAG already exists. A published tag is never overwritten."
+    fi
+    die "$IMAGE:$TAG exists but is not a complete release image (linux platforms: ${platforms:-none}), as a failed push leaves it. A published tag is never overwritten, so nothing was built: delete that version in the registry, then re-run."
   fi
   if grep -qiE 'not found|manifest unknown|name unknown|denied|403 Forbidden' <<<"$out"; then
     echo "$IMAGE:$TAG is not published yet."
@@ -91,13 +101,23 @@ check_local() {
   done
 }
 
-# Push the tag only, then prove the registry holds the image that was checked: its index digest is the local image's id (the containerd store's id is
-# the index digest) and it holds exactly amd64 and arm64. Outputs the index digest and each platform's manifest digest.
-# The tag is published once `docker push` returns, and a re-run refuses a published tag, so the read-back is retried on a transient registry error.
-# Only reading is retried: a wrong digest or platform list still fails at once.
+# Publish the checked image under the tag in one tag write, then prove the registry holds it: its index digest is the local image's id (the containerd
+# store's id is the index digest) and it holds exactly amd64 and arm64. Outputs the index digest and each platform's manifest digest.
+# This Docker (28.0) pushes each manifest of an index to the tag, the platform manifests before the index. GHCR refuses the second write to the
+# tag of a package that the same push created (403), which left a single platform manifest under the tag. So `docker push` only goes to the
+# staging registry on the runner (STAGE, started by the workflow), which takes those writes; `imagetools create` then copies the checked index
+# from there: blobs, platform and attestation manifests by digest, and the index, unchanged, to the tag in one write.
+# The tag is published once `imagetools create` returns, and a re-run refuses a published tag, so the read-back is retried on a transient registry
+# error. Only reading is retried: a wrong digest or platform list still fails at once.
 push() {
-  local manifest index platforms local_id p d outputs i
-  docker push "$IMAGE:$TAG"
+  local manifest index platforms local_id staged p d outputs i
+  local_id="$(docker image inspect "$IMAGE:$TAG" --format '{{ .Id }}')"
+  [[ "$local_id" =~ ^sha256:[0-9a-f]{64}$ ]] || die "Unexpected local image id '$local_id'."
+  docker tag "$IMAGE:$TAG" "$STAGE:$TAG"
+  docker push "$STAGE:$TAG"
+  staged="$(docker buildx imagetools inspect "$STAGE:$TAG" --format '{{ json .Manifest }}' | jq -r .digest)"
+  [ "$staged" = "$local_id" ] || die "The staged image $staged is not the image that was checked ($local_id). Nothing was published."
+  docker buildx imagetools create --tag "$IMAGE:$TAG" "$STAGE@$local_id"
   for i in 1 2 3 4 5; do
     manifest="$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{ json .Manifest }}')" && break
     [ "$i" -lt 5 ] || die "Could not read back $IMAGE:$TAG from the registry after the push (the registry answered as above). The tag is probably published: check it in the registry before re-running, because a re-run refuses a published tag."
@@ -107,7 +127,6 @@ push() {
   [[ "$index" =~ ^sha256:[0-9a-f]{64}$ ]] || die "Unexpected digest '$index'."
   platforms="$(jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")' <<<"$manifest")"
   [ "$platforms" = "amd64,arm64" ] || die "The pushed image holds '$platforms', not amd64 and arm64."
-  local_id="$(docker image inspect "$IMAGE:$TAG" --format '{{ .Id }}')"
   [ "$local_id" = "$index" ] || die "The pushed image $index is not the image that was checked ($local_id)."
   outputs="digest=$index"$'\n'
   for p in $PLATFORMS; do

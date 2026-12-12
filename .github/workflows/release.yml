@@ -67,6 +67,10 @@ jobs:
         run: CHECK_IMAGE="$IMAGE:$TAG" scripts/check-release-image.sh
       - name: Check the labels and the native modules on both platforms
         run: scripts/release.sh check-local
+      # The push goes through a staging registry on the runner, so GHCR gets the index in one tag write (scripts/release.sh push). Same pin as
+      # release-dry-run.yml; started after the Docker restart above, which would stop it.
+      - name: Start the staging registry
+        run: docker run -d --name registry -p 127.0.0.1:5000:5000 registry:3.1.4@sha256:638d463b27fba27db23aede408d3460dbf887a5062d5035d05cfeea5505df1e7
       - name: Push the image (the tag only) and prove the pushed image is the checked one
         id: push
         run: scripts/release.sh push
