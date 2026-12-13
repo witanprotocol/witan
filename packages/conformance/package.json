@@ -11,7 +11,7 @@
     "run:local": "node src/expected.ts"
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "playwright": "1.65.2",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "vitest": "5.1.2"
