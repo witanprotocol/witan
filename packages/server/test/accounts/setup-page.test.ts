@@ -14,7 +14,7 @@ import { issueForm } from "../../src/admin/forms.js";
 import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import { withErasureBlock } from "../../src/directory/erasure-block.js";
 import type { Directory, PersonHandle } from "../../src/directory/types.js";
-import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { BASE_THROTTLE, NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
 const uniq = (p: string): string => `${p}${randomUUID().slice(0, 8)}`;
 const NEW_PASSWORD = "a new long enough passphrase";
@@ -102,11 +102,12 @@ describe("the setup page service", () => {
   };
   const disable = (h: PersonHandle): Promise<unknown> => w.k.db.pool.query("update users u set status = 'disabled' from persons p where p.id = u.person_id and p.person_handle = $1", [h]);
   const guardRow = async (subject: string) =>
-    (await w.k.db.pool.query<{ pw_failures: number; pw_wait_until: Date | null; setup_failures: number }>("select pw_failures, pw_wait_until, setup_failures from account_guard where subject = $1", [subject])).rows[0] ?? {
-      pw_failures: 0,
-      pw_wait_until: null,
-      setup_failures: 0,
-    };
+    (
+      await w.k.db.pool.query<{ pw_failures: number; pw_wait_until: Date | null; setup_failures: number; su_failures: number; su_wait_until: Date | null }>(
+        "select pw_failures, pw_wait_until, setup_failures, su_failures, su_wait_until from account_guard where subject = $1",
+        [subject],
+      )
+    ).rows[0] ?? { pw_failures: 0, pw_wait_until: null, setup_failures: 0, su_failures: 0, su_wait_until: null };
   const setupFailures = async (h: PersonHandle): Promise<number> => Number((await w.k.db.pool.query<{ n: number }>("select setup_failures as n from account_guard where subject = $1", [h])).rows[0]?.n ?? 0);
   const noticesOf = async (h: PersonHandle, kind: string): Promise<string[]> =>
     (await w.k.db.pool.query<{ person_handle: string }>("select person_handle from notices where subject_handle = $1 and kind = $2 order by 1", [h, kind])).rows.map((r) => r.person_handle);
@@ -223,6 +224,23 @@ describe("the setup page service", () => {
     }
   });
 
+  it("the key service stopping between the reservation and the record: unavailable, and the account's setup counts are given back", async () => {
+    const b = build();
+    const a = await created();
+    expect(await post(b, a.name, "0000-0000-0000-0000")).toEqual({ kind: "failed" });
+    const before = await guardRow(a.handle);
+    const original = directory.openForSetup?.bind(directory);
+    const lapse = vi.spyOn(directory, "openForSetup").mockImplementation(async (h, n) => (h === a.handle ? { kind: "unavailable" } : (original as NonNullable<typeof original>)(h, n)));
+    try {
+      expect(await post(b, a.name, a.code)).toEqual({ kind: "unavailable" });
+    } finally {
+      lapse.mockRestore();
+    }
+    // The wait is checked before the record (REQ-CRYPT-111 item 5), so the attempt counted first; nothing was checked, so it is given back.
+    expect(await guardRow(a.handle)).toEqual(before);
+    expect(await post(b, a.name, a.code)).toEqual({ kind: "done" });
+  });
+
   it("a request the gate turns away is unavailable and reserves and counts nothing", async () => {
     const b = build({ hashGate: { acquire: async () => null } });
     const a = await created();
@@ -294,9 +312,16 @@ describe("the setup page service", () => {
     } finally {
       c.release();
     }
+    expect((await guardRow(a.handle)).su_failures).toBe(1);
     expect(await post(b, a.name, a.code)).toEqual({ kind: "done" });
-    const row = (await w.k.db.pool.query<{ pw_disabled: boolean; setup_failures: number; pw_failures: number }>("select pw_disabled, setup_failures, pw_failures from account_guard where subject = $1", [a.handle])).rows[0];
-    expect(row).toEqual({ pw_disabled: false, setup_failures: 0, pw_failures: 0 });
+    const row = (
+      await w.k.db.pool.query<{ pw_disabled: boolean; setup_failures: number; pw_failures: number; su_failures: number; su_wait_until: Date | null }>(
+        "select pw_disabled, setup_failures, pw_failures, su_failures, su_wait_until from account_guard where subject = $1",
+        [a.handle],
+      )
+    ).rows[0];
+    // Completion starts every count again, the setup counter among them (REQ-PRIN-029 item 5).
+    expect(row).toEqual({ pw_disabled: false, setup_failures: 0, pw_failures: 0, su_failures: 0, su_wait_until: null });
   });
 
   it("two concurrent posts with the right code set the password once; the loser gets the one answer", async () => {
@@ -349,10 +374,13 @@ describe("the setup page service", () => {
       expect(await post(b, paul, erin.code)).toEqual({ kind: "failed" });
       expect(mismatch).toHaveBeenCalledWith(erin.handle);
       expect((await open(erin.handle)).passwordHash).toBeUndefined();
-      // Rex round 2: no person-level count or wait on the pointed-at account at all; the typed name's own row takes the failure.
-      expect(await guardRow(erin.handle)).toEqual({ pw_failures: 0, pw_wait_until: null, setup_failures: 0 });
-      expect((await guardRow(w.k.keys.guardMac(keyForm(paul))))?.pw_failures).toBe(1);
-      expect(count).not.toHaveBeenCalled();
+      // Rex round 2: no person-level count or wait on the pointed-at account at all; the typed name's own setup row takes the failure. The account's
+      // wait is checked before the record opens (REQ-CRYPT-111 item 5), so the reservation on the account is given back once the record shows another name.
+      expect(await guardRow(erin.handle)).toEqual({ pw_failures: 0, pw_wait_until: null, setup_failures: 0, su_failures: 0, su_wait_until: null });
+      expect((await guardRow(w.k.keys.setupGuardMac(keyForm(paul))))?.su_failures).toBe(1);
+      // Never on the typed name's password counter (REQ-CRYPT-111 item 3: its own label).
+      expect((await guardRow(w.k.keys.guardMac(keyForm(paul))))?.pw_failures).toBe(0);
+      expect(count).toHaveBeenCalledWith(paul, { setup: true });
       // Rex: the attempt is charged to the typed name only, never to the setup count of the account the entry points at, so a stale entry cannot void
       // that account's code (REQ-CRYPT-111).
       for (let i = 0; i < 10; i++) expect(await post(b, paul, "0000-0000-0000-0000")).toEqual({ kind: "failed" });
@@ -362,6 +390,156 @@ describe("the setup page service", () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  describe("TC-AUTH-060: the setup page does not delay password sign-in (REQ-PRIN-029 items 4.3 and 5, REQ-SEC-062 items 1 to 3)", () => {
+    // N consecutive failures reach the longest wait Wmax; L is the cap; M is the source limit (TC-AUTH-030's names, short test values).
+    const WAITS = [30, 60, 3600];
+    const N = WAITS.length;
+    const L = 5;
+    const M = 4;
+    const WRONG = "0000-0000-0000-0000";
+    const failed: SetupOutcome = { kind: "failed" };
+    let net = 0;
+    /** Three sources of their own for each run. */
+    const sources = (): { S1: string; S2: string; S3: string } => {
+      net += 1;
+      return { S1: `10.60.${net}.1`, S2: `10.60.${net}.2`, S3: `10.60.${net}.3` };
+    };
+    const postFrom = (b: Built, src: string, name: string, code: string, password = NEW_PASSWORD): Promise<SetupOutcome> =>
+      b.page.complete({ kind: "form", name, code, password, repeat: password, source: src });
+    const signin = async (src: string, name: string, password: string): Promise<number> => (await w.browser(src).signin(name, password)).statusCode;
+    /** Waits out the wait that follows the `i`-th consecutive failure (counted from 0). */
+    const waitOut = (i: number): void => w.clock.advance((WAITS[Math.min(i, WAITS.length - 1)] as number) + 1);
+    const completed = async (b: Built): Promise<{ name: string; handle: PersonHandle }> => {
+      const a = await created(uniq("Paul"));
+      expect(await post(b, a.name, a.code)).toEqual({ kind: "done" });
+      return a;
+    };
+    /** (e): in this state the page answers a completed account, a pending one with a wrong code and a name that leads nowhere alike. */
+    const equalAnswers = async (b: Built, paul: string, rita: string): Promise<void> => {
+      for (const [name, code] of [
+        [paul, WRONG],
+        [rita, "0000-0000-0000-0001"],
+        [uniq("Quentin"), WRONG],
+      ] as const)
+        expect(await post(b, name, code), name).toEqual(failed);
+    };
+
+    beforeAll(async () => {
+      await w.boot({ throttle: { ...BASE_THROTTLE, waitsSeconds: WAITS, maxFailures: L, sourceFailureLimit: M } });
+    });
+    afterAll(async () => {
+      await w.boot({ throttle: NO_WAIT });
+    });
+
+    it("(a) a failed setup request for a completed account never makes its password sign-in wait, from another source", async () => {
+      const b = build();
+      const s = sources();
+      const paul = await completed(b);
+      for (let i = 0; i < N; i++) {
+        expect(await postFrom(b, s.S1, paul.name, WRONG)).toEqual(failed);
+        expect(await signin(s.S2, paul.name, NEW_PASSWORD), `sign-in after setup failure ${i + 1}`).toBe(303);
+        const row = await guardRow(paul.handle);
+        expect(row.pw_failures).toBe(0);
+        expect(row.pw_wait_until).toBeNull();
+        expect(row.su_failures).toBe(i + 1);
+        waitOut(i);
+      }
+      await equalAnswers(b, paul.name, (await created()).name);
+    });
+
+    it("(b) setup failures never reach the cap: no disable, and the next wrong password gets the first wait", async () => {
+      const b = build();
+      const s = sources();
+      const paul = await completed(b);
+      for (let i = 0; i <= L; i++) {
+        expect(await post(b, paul.name, WRONG)).toEqual(failed);
+        waitOut(i);
+      }
+      expect((await actionsOf(paul.handle)).filter((x) => x.action === "account.password_disable")).toEqual([]);
+      expect(await signin(s.S2, paul.name, "a wrong passphrase of length")).toBe(401);
+      const row = await guardRow(paul.handle);
+      expect(row.pw_failures).toBe(1);
+      expect(row.pw_wait_until?.getTime()).toBe(w.clock.now().getTime() + (WAITS[0] as number) * 1000);
+      waitOut(0);
+      expect(await signin(s.S2, paul.name, NEW_PASSWORD)).toBe(303);
+      await equalAnswers(b, paul.name, (await created()).name);
+    });
+
+    it("(c) the setup page is still throttled: during a setup wait the right code is refused unchecked and not used; after it, accepted", async () => {
+      const b = build();
+      const rita = await created(uniq("Rita"));
+      for (let i = 0; i < N; i++) {
+        expect(await post(b, rita.name, WRONG)).toEqual(failed);
+        if (i < N - 1) waitOut(i);
+      }
+      expect((await guardRow(rita.handle)).su_wait_until?.getTime()).toBeGreaterThan(w.clock.now().getTime());
+      expect(await post(b, rita.name, rita.code)).toEqual(failed);
+      const rec = await open(rita.handle);
+      expect(rec.passwordHash).toBeUndefined();
+      expect(rec.setupCodeHash).toBeDefined();
+      await equalAnswers(b, (await completed(b)).name, rita.name);
+      waitOut(N - 1);
+      expect(await post(b, rita.name, rita.code)).toEqual({ kind: "done" });
+    });
+
+    it("(d) the other direction: a wait of password sign-in does not hold back the setup page", async () => {
+      const b = build();
+      const s = sources();
+      const rita = await created(uniq("Rita"));
+      for (let i = 0; i < N; i++) {
+        expect(await signin(s.S2, rita.name, "a wrong passphrase of length")).toBe(401);
+        if (i < N - 1) waitOut(i);
+      }
+      const row = await guardRow(rita.handle);
+      expect(row.pw_wait_until?.getTime()).toBeGreaterThan(w.clock.now().getTime());
+      expect(row.su_failures).toBe(0);
+      await equalAnswers(b, (await completed(b)).name, (await created()).name);
+      expect(await postFrom(b, s.S1, rita.name, rita.code)).toEqual({ kind: "done" });
+    });
+
+    it("(f) the source limit is shared: setup failures from one source refuse its sign-in; another source signs in", async () => {
+      const b = build();
+      const s = sources();
+      const paul = await completed(b);
+      for (let i = 0; i < M; i++) expect(await postFrom(b, s.S1, uniq("Nobody"), WRONG)).toEqual(failed);
+      expect(await signin(s.S1, paul.name, NEW_PASSWORD)).toBe(401);
+      expect(await signin(s.S3, paul.name, NEW_PASSWORD)).toBe(303);
+    });
+
+    it("(g) a new code, or a cancel then a new code, ends the setup wait; it does not reset the source counter", async () => {
+      const b = build();
+      const intoWait = async (h: PersonHandle, name: string): Promise<void> => {
+        for (let i = 0; i < N; i++) {
+          expect(await post(b, name, WRONG)).toEqual(failed);
+          if (i < N - 1) waitOut(i);
+        }
+        expect((await guardRow(h)).su_wait_until?.getTime()).toBeGreaterThan(w.clock.now().getTime());
+      };
+      // A replaced code.
+      const rita = await created(uniq("Rita"));
+      await intoWait(rita.handle, rita.name);
+      const c2 = await reissue(rita.handle);
+      expect((await guardRow(rita.handle)).su_failures).toBe(0);
+      expect(await post(b, rita.name, c2)).toEqual({ kind: "done" });
+      expect((await actionsOf(rita.handle)).filter((x) => x.action === "account.setup_code").map((x) => x.attrs["change"])).toEqual(["issued", "replaced"]);
+      // A cancelled code, then a new one.
+      const rita2 = await created(uniq("Rita"));
+      await intoWait(rita2.handle, rita2.name);
+      await fresh();
+      expect((await cancelAccountSetupCode(adminDeps, admin, await issueForm(w.k.db.app, admin.pageSessionId, "account.setup_code_cancel", rita2.handle, {}), rita2.handle)).kind).toBe("done");
+      const c3 = await reissue(rita2.handle);
+      expect(await post(b, rita2.name, c3)).toEqual({ kind: "done" });
+      // The source counter stays: a source at its limit is refused with the new code, which is not used; another source sets the password.
+      const s = sources();
+      const rita3 = await created(uniq("Rita"));
+      for (let i = 0; i < M; i++) expect(await postFrom(b, s.S1, uniq("Nobody"), WRONG)).toEqual(failed);
+      const c4 = await reissue(rita3.handle);
+      expect(await postFrom(b, s.S1, rita3.name, c4)).toEqual(failed);
+      expect((await open(rita3.handle)).setupCodeHash).toBeDefined();
+      expect(await postFrom(b, s.S3, rita3.name, c4)).toEqual({ kind: "done" });
+    });
   });
 
   it("the code and its hash are in no audit record, notice, guard row or log line after the setup", async () => {

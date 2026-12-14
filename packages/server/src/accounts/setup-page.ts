@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The setup page service (REQ-PRIN-029 items 4 and 5, REQ-CRYPT-111 items 2, 5 and 12, REQ-SEC-062 items 1, 2 and 5; plan Task 7). It runs in the order
-// of a sign-in (Kai I1, Cass I1): the key service, the form, the source, the name lookup, a place in the one hash gate, the reservation in setup mode;
-// then the record (or the reads of a name that leads nowhere), the code compared in constant time on every path, and one hash on every path. Every request
-// whose code is not verified gets the one answer `failed`. Only after the code verified: the repeat, the password rules and the hash of the new password;
+// of a sign-in (Kai I1, Cass I1, REQ-CRYPT-111 item 5): the key service, the form, the source, the name lookup, a place in the one hash gate, the
+// reservation on the setup counter (#315: apart from the password counter, so neither page delays the other); then the record (or the reads of a name that
+// leads nowhere), the code compared in constant time on every path, and one hash on every path. A request refused during a setup wait opens no record.
+// Every request whose code is not verified gets the one answer `failed`. Only after the code verified: the repeat, the password rules and the hash of the new password;
 // then one locked change checks everything again and sets the password. The void of a code at the count, and its notice, run after the response.
 import type { Clock } from "../clock.js";
 import type { Audit } from "../audit/index.js";
@@ -27,7 +28,7 @@ const NO_HANDLE = "ph_00000000000000000000000000" as PersonHandle;
 
 export interface SetupPageDeps {
   keysServing(): boolean;
-  guard: Pick<Guard, "sourceKey" | "sourceBlocked" | "subjectFor" | "reservePassword" | "setupVerified">;
+  guard: Pick<Guard, "sourceKey" | "sourceBlocked" | "subjectFor" | "reservePassword" | "setupVerified" | "setupGiveBack" | "countNameFailure">;
   directory: Pick<Directory, "lookupAccount" | "verifyPassword" | "openForSetup" | "facts">;
   accounts: Pick<AccountRecordStore, "changeRecord" | "openRecord">;
   /** The one gate of `buildApp` (REQ-SEC-080 item 1: the setup page is a declared password request). */
@@ -80,6 +81,7 @@ export function createSetupPage(d: SetupPageDeps): SetupPageService {
     const password = oversize ? "" : req.password;
     const source = d.guard.sourceKey(req.source);
     if (await d.guard.sourceBlocked(source)) return failed;
+    if (!d.directory.openForSetup) return unavailable;
     const account = name ? await d.directory.lookupAccount(name) : null;
     const handle = account?.handle ?? null;
     // A request the gate turns away has reserved and counted nothing.
@@ -88,18 +90,26 @@ export function createSetupPage(d: SetupPageDeps): SetupPageService {
     let next: { hash: string; long: boolean } | undefined;
     let voidFor: PersonHandle | null = null;
     try {
-      // The record is opened before anything is counted, on every path (REQ-SEC-062 item 5: the same reads whatever follows). A lookup entry that led to a
-      // record of another name (REQ-CRYPT-111, Rex) is counted as an unknown name: on the typed name's own row and the source, never on the account the
-      // entry points at, so it neither makes that account wait nor raises its setup count.
-      if (!d.directory.openForSetup) return unavailable;
-      const opened = await d.directory.openForSetup(handle, name);
-      if (opened.kind === "unavailable") return unavailable;
-      const mismatch = opened.kind === "wrong" && opened.mismatch === true;
-      const r = await d.guard.reservePassword(d.guard.subjectFor(name, mismatch ? null : handle), source, { setup: true });
+      // The wait of the setup counter is checked, and the attempt counted, before any record is opened (REQ-CRYPT-111 item 5).
+      const r = await d.guard.reservePassword(d.guard.subjectFor(name, handle, { setup: true }), source, { setup: true });
       if (!r.ok) {
-        // A refusal does the one hash and counts nothing (REQ-SEC-062 items 1 and 5).
+        // A refusal does the reads of a name that leads nowhere and the one hash, and counts nothing (REQ-SEC-062 items 1 and 5), as a refused sign-in does.
+        if ((await d.directory.openForSetup(null, name)).kind === "unavailable") return unavailable;
         await d.directory.verifyPassword(null, password);
         return failed;
+      }
+      const opened = await d.directory.openForSetup(handle, name);
+      if (opened.kind === "unavailable") {
+        await d.guard.setupGiveBack(r);
+        return unavailable;
+      }
+      // A lookup entry that led to a record of another name (REQ-CRYPT-111 items 2 and 3, Rex) is counted as an unknown name: on the typed name's own setup
+      // row and the source, never on the account the entry points at, whose reservation is given back, so it neither makes that account wait nor raises its
+      // setup count.
+      const mismatch = opened.kind === "wrong" && opened.mismatch === true;
+      if (mismatch) {
+        await d.guard.setupGiveBack(r);
+        await d.guard.countNameFailure(name, { setup: true });
       }
       const record = opened.kind === "ok" ? opened.record : NO_RECORD;
       // The comparison runs on every checked path; the count before this attempt decides whether the code still counts (item 12.4).
