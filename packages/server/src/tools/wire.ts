@@ -38,6 +38,8 @@ export interface WireItem {
     created_at: string;
     approver?: WirePrincipal;
     approved_at?: string;
+    /** REQ-WRT-014 item 3: present, and `true`, only when the approver is the writer. Derived here, never stored. */
+    self_approved?: true;
     sources: WireCitation[];
     observed_sources?: Array<{ type: "item"; item_id: string }>;
   };
@@ -147,7 +149,14 @@ export function toWireItem(i: WireInput): WireItem | null {
       writer: { id: m.writerHandle, type: "user" },
       agent,
       created_at: m.createdAt.toISOString(),
-      ...(m.approverHandle !== null && m.approvedAt !== null ? { approver: { id: m.approverHandle, type: "user" as const }, approved_at: m.approvedAt.toISOString() } : {}),
+      ...(m.approverHandle !== null && m.approvedAt !== null
+        ? {
+            approver: { id: m.approverHandle, type: "user" as const },
+            approved_at: m.approvedAt.toISOString(),
+            // Derived at read, never stored; the schema makes it depend on `approver`, so the same guard (REQ-WRT-014 item 3).
+            ...(m.approverHandle === m.writerHandle ? { self_approved: true as const } : {}),
+          }
+        : {}),
       sources,
       ...(observed.length > 0 ? { observed_sources: observed } : {}),
     },

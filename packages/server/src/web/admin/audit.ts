@@ -77,6 +77,9 @@ const plainActions = (v: string): string => {
   return list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : (list[0] ?? "");
 };
 
+/** REQ-WRT-014: the `self` mark of a confirmation, shown only on an entry that hides nothing (it would tell an admin that the actor wrote a version the admin cannot read, REQ-AUD-051). */
+const selfOf = (e: AuditEntryView, a: AuditEntryView["actions"][number], text: string): string => (!e.hasHidden && attr(a, "self") === "true" ? `, ${text}` : "");
+
 /** The sentence of one action, without its actor. A note-level entry that hides anything names no scope, no count and no status (REQ-AUD-051 item 3). */
 export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]): string {
   const objects = e.hasHidden ? AUDIT.hidden : `a version in ${scopeOf(e)}`;
@@ -158,12 +161,12 @@ export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]):
     case "signing_key.revoke":
       return `revoked a signing key${reasonOf(a)}`;
     case "version.approve":
-      return `published ${objects}`;
+      return `published ${objects}${selfOf(e, a, "which they wrote themselves")}`;
     case "version.reject":
     case "version.declassify_reject":
       return `rejected ${objects}`;
     case "version.declassify":
-      return `declassified ${objects}`;
+      return `declassified ${objects}${selfOf(e, a, "a proposal they wrote themselves")}`;
     case "version.delete":
       return `deleted ${objects}`;
     case "version.restore":

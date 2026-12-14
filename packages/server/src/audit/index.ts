@@ -70,19 +70,22 @@ interface Acting {
   actionId?: ActionId;
 }
 const idOf = (i: { actionId?: ActionId }): { actionId?: ActionId } => (i.actionId ? { actionId: i.actionId } : {});
+/** REQ-WRT-014 item 2: the attribute `self` exists only on a self-confirmation, and then it is the string `true`. */
+const selfAttr = (i: { self?: boolean }): { attrs?: { self: string } } => (i.self === true ? { attrs: { self: "true" } } : {});
 
 /** Typed builders of the entries `tx.append` and `audit.append` take. Each throws `AuditInputRefused` for a value the vocabulary does not allow. */
 export const actions = {
   /** A reviewer publishes a pending version, optionally superseding the one it replaces (REQ-AUD-070). */
-  versionApprove: (i: Acting & { published: string; superseded?: string; targetScope: string }): AuditEntry =>
+  versionApprove: (i: Acting & { published: string; superseded?: string; targetScope: string; self?: boolean }): AuditEntry =>
     built({
       ...idOf(i),
       action: "version.approve",
       actor: i.actor,
       refs: [ref("version", "published", i.published), ...(i.superseded ? [ref("version", "superseded", i.superseded)] : []), ref("scope", "target", i.targetScope)],
+      ...selfAttr(i),
     }),
-  versionDeclassify: (i: Acting & { pending: string; sourceScope: string }): AuditEntry =>
-    built({ ...idOf(i), action: "version.declassify", actor: i.actor, refs: [ref("version", "pending", i.pending), ref("scope", "source", i.sourceScope)] }),
+  versionDeclassify: (i: Acting & { pending: string; sourceScope: string; self?: boolean }): AuditEntry =>
+    built({ ...idOf(i), action: "version.declassify", actor: i.actor, refs: [ref("version", "pending", i.pending), ref("scope", "source", i.sourceScope)], ...selfAttr(i) }),
   versionReject: (i: Acting & { returned: string; targetScope: string }): AuditEntry =>
     built({ ...idOf(i), action: "version.reject", actor: i.actor, refs: [ref("version", "returned", i.returned), ref("scope", "target", i.targetScope)] }),
   /** The rejection of a declassification by a source steward: names the source scope, never the target (REQ-AUD-071). */
