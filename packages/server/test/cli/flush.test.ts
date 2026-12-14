@@ -167,10 +167,10 @@ describe("the CLIs keep the whole of a long message and their exit code on a ful
     expect(r.code).toBe(1);
   }, 30_000);
 
-  it("setup: a long unknown argument, the catch handler (1)", async () => {
+  it("setup: a long unknown argument, the usage error (64)", async () => {
     const r = await runWithHeldStderr("setup", ["client", LONG]);
     expectWhole(r.stderr, `${messageOf(() => parseClientArgs([LONG]))}\n`);
-    expect(r.code).toBe(1);
+    expect(r.code).toBe(64);
   }, 30_000);
 
   it("reenable: a long malformed option, the usage error (64)", async () => {

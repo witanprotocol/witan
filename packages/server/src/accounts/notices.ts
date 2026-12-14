@@ -28,6 +28,9 @@ export const NOTICE_KINDS = [
   // Slice 3 Task 12, to every admin: a signing key was rotated, or revoked (with the revoked key ID), from the page or by the local operator.
   "signing_key_rotated",
   "signing_key_revoked",
+  // Alpha.2 T21, to every admin (REQ-PRIN-035 item 5): the local operator registered a pre-registered client, or changed one. Client ID and field names only.
+  "client_registered",
+  "client_changed",
 ] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 export type ActorRole = "holder" | "admin" | "local_operator" | "system";
@@ -43,6 +46,10 @@ export interface Notice {
   keyId?: string;
   /** The account a notice about another account is about: read only for a recipient who is an admin at render (REQ-PRIN-026 exception 2). */
   subjectHandle?: string;
+  /** The pre-registered client a client notice is about: its ID, never its display name (REQ-CRYPT-112). */
+  clientId?: string;
+  /** The fields that changed, sorted and joined with `+`: `auth_method`, `name`, `redirect_uris`. For `client_changed`. */
+  clientFields?: string;
 }
 
 /** The handles of every admin of the org at this moment: the recipients of a notice that goes to "every admin". */
@@ -59,17 +66,19 @@ export async function adminHandles(tx: Pick<PoolClient, "query">): Promise<strin
  */
 export async function notify(
   tx: Pick<PoolClient, "query">,
-  n: { recipients: readonly string[]; subject: string; kind: NoticeKind; actorRole: ActorRole; at: Date; keyId?: string },
+  n: { recipients: readonly string[]; subject: string; kind: NoticeKind; actorRole: ActorRole; at: Date; keyId?: string; clientId?: string; clientFields?: string },
 ): Promise<void> {
   await tx.query("select set_config('witan.notify', '1', true)");
   for (const r of new Set(n.recipients)) {
-    await tx.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at, key_id) values ($1, $2, $3, $4, $5, $6)", [
+    await tx.query("insert into notices (person_handle, subject_handle, kind, actor_role, created_at, key_id, client_id, client_fields) values ($1, $2, $3, $4, $5, $6, $7, $8)", [
       r,
       n.subject,
       n.kind,
       n.actorRole,
       n.at,
       n.keyId ?? null,
+      n.clientId ?? null,
+      n.clientFields ?? null,
     ]);
   }
 }
@@ -97,8 +106,8 @@ export class Notices {
 
   async unreadFor(handle: string): Promise<Notice[]> {
     return this.asRecipient(handle, async (c) => {
-      const { rows } = await c.query<{ id: string; kind: NoticeKind; actor_role: ActorRole; subject_handle: string; created_at: Date; key_id: string | null }>(
-        "select id, kind, actor_role, subject_handle, created_at, key_id from notices where person_handle = $1 and dismissed_at is null order by created_at, id",
+      const { rows } = await c.query<{ id: string; kind: NoticeKind; actor_role: ActorRole; subject_handle: string; created_at: Date; key_id: string | null; client_id: string | null; client_fields: string | null }>(
+        "select id, kind, actor_role, subject_handle, created_at, key_id, client_id, client_fields from notices where person_handle = $1 and dismissed_at is null order by created_at, id",
         [handle],
       );
       return rows.map((r) => ({
@@ -108,6 +117,8 @@ export class Notices {
         aboutSelf: r.subject_handle === handle,
         createdAt: r.created_at,
         ...(r.key_id !== null ? { keyId: r.key_id } : {}),
+        ...(r.client_id !== null ? { clientId: r.client_id } : {}),
+        ...(r.client_fields !== null ? { clientFields: r.client_fields } : {}),
         ...(r.subject_handle !== handle ? { subjectHandle: r.subject_handle } : {}),
       }));
     });
