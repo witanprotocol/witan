@@ -27,7 +27,7 @@ This section stays at the level settled in the scope document. How the visible s
 
 **REQ-RET-005.** Where the permission model yields a deny from any source, that deny wins over any allow (`spec/security/access-model.md`). The retrieval layer MUST NOT add allows of its own: no retrieval option, filter or `scope_ids` value can make a hidden version visible.
 
-**REQ-RET-006.** Every item in every result MUST carry its `status`, `scope`, `label` (when set), `trust_level`, `agent_written` and `provenance` (writer, agent with assurance level, `created_at`, approver and `approved_at` when present, and `sources`), filtered per `REQ-RET-007` (REQ-SEC-022).
+**REQ-RET-006.** Every item in every result MUST carry its `status`, `scope`, `label` (when set), `trust_level`, `agent_written` and `provenance` (writer, agent with assurance level, `created_at`, approver and `approved_at` when present, `self_approved` when `true` (`spec/write-approval.md` REQ-WRT-014), and `sources`), filtered per `REQ-RET-007` (REQ-SEC-022).
 
 **REQ-RET-007.** Item citations in `provenance.sources` and `provenance.observed_sources`, and the `supersedes` and `superseded_by` fields, MUST be omitted when they refer to a version hidden from the caller. The omission MUST NOT be marked in any way: no placeholder, count or "redacted" marker (REQ-AUTHZ-033).
 
