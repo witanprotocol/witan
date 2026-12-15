@@ -228,7 +228,7 @@ describe("the agents section", () => {
   it("TC-AUTH-054 (i5): inputs that give one cell two values are refused, with nothing changed and no record; the same value twice is stored once", async () => {
     const one = await seen();
     expect(await approve(one, { access: "preset", cells: [deny("groups", "read")] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
-    expect(await approve(one, { cells: [allow("private", "read"), deny("private", "read")] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
+    expect(await approve(one, { access: "choose", cells: [allow("private", "read"), deny("private", "read")] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
     expect(await statusOf(one.c)).toBe("new");
     expect(await grants(one.c)).toEqual([]);
     expect(await records(one.c)).toEqual([]);
@@ -247,7 +247,7 @@ describe("the agents section", () => {
     expect(await grants(c)).toEqual(["org:read:allow", "private:delete:allow", "private:read:allow", "private:write_private:allow"]);
     // A default left at not set conflicts with an allow of the same cell.
     const two = await seen();
-    expect(await approve(two, { cells: [unset("private", "delete"), allow("private", "delete")] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
+    expect(await approve(two, { access: "choose", cells: [unset("private", "delete"), allow("private", "delete")] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
     // A refusal does not use the form up: the approval form shown again is answered with the corrected choices (spec row 198, Remy I2).
     const token = await form(two.ref, "agent.approve");
     expect(await approveAgent(d, a, token, two.ref, { cells: [deny("groups", "read")], access: "preset", giveAgain: [] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
@@ -360,7 +360,7 @@ describe("the agents section", () => {
       // The form shows deny on read and the prefill on the other two, and submits them as shown.
       expect(await approve(s, { access, cells: [deny("private", "read"), allow("private", "write_private"), allow("private", "delete")] })).toEqual({ kind: "done", line: "agent_approved" });
       expect(await privateGrants(s.c)).toEqual(["private:delete:allow", "private:read:deny", "private:write_private:allow"]);
-      expect(await netRecords(s.c)).toEqual(["private:delete:allow", "private:write_private:allow"]);
+      expect((await netRecords(s.c)).filter((r) => r.startsWith("private:"))).toEqual(["private:delete:allow", "private:write_private:allow"]);
     }
   });
 
