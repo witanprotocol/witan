@@ -2,7 +2,7 @@
 
 Requirement prefix: `REQ-ADM-`. Test cases: `TC-AUTH-`, `TC-LEAK-`, `TC-CRYPT-` and `TC-AUD-` in `spec/security/conformance-cases.md`, `spec/security/crypto/conformance-cases.md` and `spec/audit-log.md`. Schema: `schemas/audit-log.schema.json` (records the page writes, kept chain heads).
 
-Status: draft, 2026-12-06 (BP-39, slice 3 design), under the calls of that date on the reviews of the security model owner and the crypto architect; revised the same day after the review of PR #41 (round 1) and the ruling on `spec/open-issues.md` OI-37 (option B): plain page numbers for the account list (REQ-ADM-004), input kept across a step-up as a SHOULD and how it is stored (REQ-ADM-005), the overview list as a minimum (REQ-ADM-007), groups at account creation and the address of the setup page (REQ-ADM-014), the reset page's factor sentence without the length flag (REQ-ADM-015), the length of a short reference (REQ-ADM-021), giving earlier grants again (REQ-ADM-041), the unblock page (REQ-ADM-043), group subjects of alerts (REQ-ADM-051) and what the erasure bound covers (REQ-ADM-070). Revised 2026-12-09 after the review of the slice 3 build plan: the step-up return rule of REQ-ADM-005 holds for every step-up the server serves, through either factor, allows the holder's own password and second factor pages next to the admin, approval and declassification pages, matches paths at a segment boundary, falls back to the start page, and does not govern the return of sign-in. Revised 2026-12-09 after the slice 3 review (BP-39): the three admin forms that only narrow access are not bound to a generation (REQ-SEC-049). Revised 2026-12-11 (BP-62, decision #312): REQ-ADM-040 marks only a name the agent chose, as REQ-PRIN-013 requires. Revised 2026-12-11 (decisions #315 and #316): the approval example records no `removed` grant, an approval whose inputs disagree on a cell is refused and the form is shown again, and a blocked entry that returns to `new` takes no grant change (REQ-AUTHZ-044 items 1 and 2); then decision #317: such an entry is offered no form that changes its grants (REQ-ADM-043), and a grant given again over a stored grant with the other effect is refused. Every requirement here is normative.
+Status: draft, 2026-12-06 (BP-39, slice 3 design), under the calls of that date on the reviews of the security model owner and the crypto architect; revised the same day after the review of PR #41 (round 1) and the ruling on `spec/open-issues.md` OI-37 (option B): plain page numbers for the account list (REQ-ADM-004), input kept across a step-up as a SHOULD and how it is stored (REQ-ADM-005), the overview list as a minimum (REQ-ADM-007), groups at account creation and the address of the setup page (REQ-ADM-014), the reset page's factor sentence without the length flag (REQ-ADM-015), the length of a short reference (REQ-ADM-021), giving earlier grants again (REQ-ADM-041), the unblock page (REQ-ADM-043), group subjects of alerts (REQ-ADM-051) and what the erasure bound covers (REQ-ADM-070). Revised 2026-12-09 after the review of the slice 3 build plan: the step-up return rule of REQ-ADM-005 holds for every step-up the server serves, through either factor, allows the holder's own password and second factor pages next to the admin, approval and declassification pages, matches paths at a segment boundary, falls back to the start page, and does not govern the return of sign-in. Revised 2026-12-09 after the slice 3 review (BP-39): the three admin forms that only narrow access are not bound to a generation (REQ-SEC-049). Revised 2026-12-11 (BP-62, decision #312): REQ-ADM-040 marks only a name the agent chose, as REQ-PRIN-013 requires. Revised 2026-12-11 (decisions #315 and #316): the approval example records no `removed` grant, an approval whose inputs disagree on a cell is refused and the form is shown again, and a blocked entry that returns to `new` takes no grant change (REQ-AUTHZ-044 items 1 and 2); then decision #317: such an entry is offered no form that changes its grants (REQ-ADM-043), and a grant given again over a stored grant with the other effect is refused. Revised 2026-12-15 (decision #327): setting the cells one by one submits every cell and starts from the prefill of REQ-AUTHZ-044 item 6 (REQ-ADM-042, **Provisional** on OI-39 and OI-40), with an example and a security note. Every requirement here is normative.
 
 ## Purpose
 
@@ -106,7 +106,7 @@ An admin's own account offers no reset of its own factors (the admin uses their 
 
 **REQ-ADM-041.** Reset entries. For an entry reset under REQ-PRIN-022, the page MUST show the earlier and the new authentication method and redirect URI hosts, and SHOULD list the grants the entry held before the reset, without the new-agent defaults (REQ-AUTHZ-044 item 4), each with an action, in the approval form or once the entry is approved, that gives it again as an ordinary grant (REQ-AUTHZ-044 item 1).
 
-**REQ-ADM-042.** Approving and setting access. Approving a `new` entry and setting its grants is one admin form (REQ-AUTHZ-044 item 2). The page MAY offer the preset of REQ-AUTHZ-044 item 3, and MUST NOT offer it for an entry at level A3 or A4. Grants are set per selector (`private`, `groups`, `org`, and each group scope by name) and per grantable action (REQ-AUTHZ-010), each as allow, deny or not set; the page MUST state that a deny overrides an allow and that `approve`, `declassify`, `restore`, `rollback`, `erase` and `manage` are never granted to an agent (REQ-AUTHZ-013, 016). When a save would add an allow on `groups` or `org` for an entry at level A3 or A4, the page MUST show the warning of REQ-ADM-040 again before the save. Whether a save needs the freshness window follows the difference rule of REQ-SEC-048.
+**REQ-ADM-042.** Approving and setting access. Approving a `new` entry and setting its grants is one admin form (REQ-AUTHZ-044 item 2). The page MAY offer the preset of REQ-AUTHZ-044 item 3, and MUST NOT offer it for an entry at level A3 or A4. Grants are set per selector (`private`, `groups`, `org`, and each group scope by name) and per grantable action (REQ-AUTHZ-010), each as allow, deny or not set; the page MUST state that a deny overrides an allow and that `approve`, `declassify`, `restore`, `rollback`, `erase` and `manage` are never granted to an agent (REQ-AUTHZ-013, 016). When a save would add an allow on `groups` or `org` for an entry at level A3 or A4, the page MUST show the warning of REQ-ADM-040 again before the save. Whether a save needs the freshness window follows the difference rule of REQ-SEC-048. The approval form MAY offer the admin a choice of how to set access, for example the new-agent defaults only, the preset, or setting each cell one by one; an approval form that offers no such choice sets the cells one by one. When the admin sets the cells one by one, the form MUST submit a value for every cell it shows, and MUST start from the prefill of REQ-AUTHZ-044 item 6 under the rules of that item (**Provisional** on `spec/open-issues.md` OI-39 and OI-40).
 
 **REQ-ADM-043.** Blocking and unblocking. Blocking is a confirmation page that says that every session through the agent ends at once and that its pending proposals cannot be confirmed while it is blocked (REQ-AUTHZ-014, REQ-SEC-030); it needs no freshness window. Unblocking follows REQ-AUTHZ-044 item 5 and needs the freshness window. The unblock page MUST show the status the entry returns to, its client ID host and redirect hosts, the warning of REQ-ADM-040 for an entry at level A3 or A4, and the grants that apply again. For a blocked entry that returns to `new`, the page MUST NOT offer a form that changes its grants or gives an earlier grant again (REQ-ADM-041), because the server refuses every such change (REQ-AUTHZ-044 item 1), and SHOULD say that its access is chosen when it is approved.
 
@@ -166,6 +166,35 @@ Referrer-Policy: no-referrer
 
 The server records `agent.status` with `change` `approve` and `status` `approved`, three `agent.grant` records for the defaults on `private`, and the `agent.grant` records of the preset, all with `change` `added` and under one `action_id`, and no `removed` record (REQ-AUTHZ-044 item 2).
 
+Approving an agent by setting the cells one by one, with the prefilled `private` cells left as shown (REQ-AUTHZ-044 item 6). The form as served for an entry with status `new` and no stored grant, abridged to the `private` row and one shared cell:
+
+```html
+<select id="cell-private-read" name="c__private.read"><option value="unset">Not set</option><option value="allow" selected>Allow</option><option value="deny">Deny</option></select>
+<select id="cell-private-write_private" name="c__private.write_private"><option value="unset">Not set</option><option value="allow" selected>Allow</option><option value="deny">Deny</option></select>
+<select id="cell-private-delete" name="c__private.delete"><option value="unset" selected>Not set</option><option value="allow">Allow</option><option value="deny">Deny</option></select>
+<select id="cell-org-read" name="c__org.read"><option value="unset" selected>Not set</option><option value="allow">Allow</option><option value="deny">Deny</option></select>
+```
+
+The admin sets `read` on `org` to allow and submits:
+
+```http
+POST /admin/agents/agt_4k9m2x7c1q8v5n3b6z0t/approve HTTP/1.1
+Host: brain.example.com
+Cookie: __Host-witan_session=3Jd8...
+Content-Type: application/x-www-form-urlencoded
+
+csrf=Qm7x...&form=frm_2t6w9k3m0q5v8n1b4z7c&access=choose&c__private.read=allow&c__private.write_private=allow&c__private.delete=unset&c__org.read=allow&c__org.propose=unset&...
+```
+
+```http
+HTTP/1.1 303 See Other
+Location: /admin/agents/agt_4k9m2x7c1q8v5n3b6z0t
+Cache-Control: no-store
+Referrer-Policy: no-referrer
+```
+
+The server stores exactly allow `read` and `write_private` on `private` and allow `read` on `org`, and records `agent.status` with `change` `approve` and three `agent.grant` records with `change` `added`, under one `action_id`. No grant and no record names `delete` on `private`: the submission set it to not set, and no default is added to a submitted cell (REQ-AUTHZ-044 item 6). Had the admin set `read` on `private` to not set, no grant of it would be stored.
+
 The same POST after the client changed its redirect hosts since the page loaded (REQ-SEC-049, REQ-PRIN-022):
 
 ```http
@@ -207,6 +236,7 @@ X-Frame-Options: DENY
 - **Admin is not a read override.** The page shows scope names and configuration to admins who are not members, never item counts, titles or version IDs (REQ-PRIN-018, REQ-CRYPT-025). Alerts about versions carry no version reference (REQ-CRYPT-130 item 1). The audit view pages by entries and never shows titles (REQ-AUD-051, AB69); the log check still bounds the size of a hidden action between two checks (R18).
 - **Names stay sealed.** Account, group and scope names are opened per request, compared in memory under a lock, and never indexed or put into URLs or logs (REQ-PRIN-028, REQ-CRYPT-124, REQ-ADM-004); the page is not cached and sends no referrer (REQ-ADM-002).
 - **Setup codes.** The admin never knows a password; whoever uses a code first sets it, and the use is announced to every admin. A code is never issued for an account that has a password, so it is no admin back door to an existing account (REQ-PRIN-029, AB68).
+- **A prefill is not a hidden default.** The approval form prefills allow on `read` and `write_private` on `private` only where the admin sets the cells one by one, never over a stored grant, and never on the form for an approved or blocked entry; the admin sees each prefilled value and can change it, and the server stores what is submitted and adds no default to a submitted cell (REQ-AUTHZ-044 item 6). It gives an approved agent no more than it had while `new`. An admin who approves without changing them keeps those two grants, as intended; the agent page then lists them like every other grant, and they can be removed at any time.
 - **An agent driving a fresh admin's browser** can act within the window like the admin (R19); the announcements of role changes and enables, and the audit log, are the detective controls.
 - For review by the security model owner: every requirement of this file. For review by the crypto architect: REQ-ADM-002, 004, 005, 010, 014, 020, 021, 051, 061 and 071.
 
@@ -218,7 +248,7 @@ X-Frame-Options: DENY
 | TC-AUTH-051 | The last enabled admin (REQ-PRIN-031, REQ-ADM-013) |
 | TC-AUTH-052 | Account creation and the setup code (REQ-PRIN-029, REQ-ADM-014) |
 | TC-AUTH-053 | Access to the admin page is live (REQ-SEC-082, REQ-ADM-001) |
-| TC-AUTH-054 | Forms bound to the state shown; approval defaults; preset; mixed saves (REQ-SEC-049, REQ-AUTHZ-044, REQ-ADM-042) |
+| TC-AUTH-054 | Forms bound to the state shown; approval defaults; preset; the prefill of the approval form; mixed saves (REQ-SEC-049, REQ-AUTHZ-044, REQ-ADM-042) |
 | TC-AUTH-055 | Notices to admins and lookup by handle (REQ-PRIN-026, REQ-ADM-011, 050) |
 | TC-AUTH-056 | Sign-out of binding and recovery sessions (REQ-SEC-016) |
 | TC-AUTH-057 | Input kept across a step-up, and where the step-up returns to (REQ-ADM-005) |
