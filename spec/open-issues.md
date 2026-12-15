@@ -1,38 +1,23 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, OI-26, OI-27 and OI-37 on 2026-12-06, and OI-38 on 2026-12-11. OI-39 and OI-40 are open.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, OI-26, OI-27 and OI-37 on 2026-12-06, OI-38 on 2026-12-11, and OI-39 and OI-40 on 2026-12-15. No issue is open.
 
 ## Open
 
-OI-39 and OI-40 were raised on 2026-12-15 in the specification of the approval form's prefill (decision #327, REQ-AUTHZ-044 item 6). Each lists its options with their trade-offs; no option is chosen here.
-
-### OI-39. Which `private` cells the prefill sets
-
-REQ-AUTHZ-044 item 6 prefills allow on `private` where the admin sets the cells one by one. The new-agent defaults (REQ-AUTHZ-012) are `read`, `write_private` and `delete` on `private`.
-
-| Option | What it means | Trade-offs |
-|---|---|---|
-| A. `read` and `write_private` (the text as drafted) | `delete` on `private` is shown not set, so an untouched form stores no `delete`. | Least privilege: deleting one's own notes is a step the admin takes. Every tool on the person's own notes except `brain_delete` works (REQ-AUTHZ-042). An agent approved this way loses `delete`, which it had while `new`, so the prefill does not equal the `new` state. The option that applies the defaults only stores all three, so two options store different `private` grants for a form left as shown. |
-| B. `read`, `write_private` and `delete` | The prefill equals the defaults, so the `private` row shows exactly what the agent had while `new`. | Matches the wording of decision #327 ("it matches what the agent had as `new`") and the defaults-only option, so the table never contradicts that option on `private` (this also narrows OI-40). Grants `delete` of one's own private notes unless the admin changes it; deleting a private version is the writer's own action (REQ-AUTHZ-002). |
-
-Affected text: REQ-AUTHZ-044 item 6.1 and 6.5, REQ-ADM-042, TC-AUTH-054 (i9).
-
-### OI-40. A prefilled cell under the form's other options
-
-REQ-ADM-042 lets the approval form offer the defaults only, the preset, or setting each cell one by one. A form may show one table for every option without a script, as the reference server does, so the prefilled cells are visible whichever option the admin picks. Today, under the defaults-only and preset options, the reference server sends only the cells that differ from the stored grants.
-
-| Option | What it means | Trade-offs |
-|---|---|---|
-| A. Compare with what the form showed | Under the defaults-only and preset options, a cell left as shown (prefill included) is no input and a cell the admin changed is an input. | What the admin changes is what is stored, under every option. Under those two options, giving again an earlier deny on a prefilled cell is no conflict. Under OI-39 option A, `delete` on `private` shows not set but the defaults-only option still stores allow; under OI-39 option B the table and that option agree. |
-| B. Keep comparing with the stored grants | The prefilled allow differs from "no grant", so it is sent as an input under those two options too. | No change to the server's comparison. A prefilled cell the admin sets to not set under the defaults-only option is dropped and the default stores allow, a hidden default. Giving again an earlier deny of `read` or `write_private` on `private` is refused as conflicting although the admin changed nothing (a regression on today). |
-| C. Show the prefill only while the one-by-one option is selected | The table shows not set under the other options. | The other options are untouched. Needs a script or a separate step: the form opens on the defaults-only option, so without a script the admin who then picks one by one still sees not set, and the trap stays. |
-| D. Only the one-by-one option carries cells | The defaults-only and preset options submit no cells. | No ambiguity. Removes today's ability to add or deny cells on top of the defaults or the preset in one approval; a larger change to the page. |
-
-Affected text: REQ-AUTHZ-044 item 6, REQ-ADM-042.
+No issue is open.
 
 The audit log mechanics that slice 2b relies on are specified in `spec/audit-log.md` (BP-27), on the three conditions set for them: an action and its audit record commit together or not at all (REQ-AUD-020); TC-CRYPT-013 verifies the chain through the setup CLI's verification command, or in a test build the inspection hook, until the admin page exists (REQ-AUD-041); and the audit log is built before any slice 2b task that writes an audit record.
 
 ## Resolved
+
+### Resolved on 2026-12-15
+
+OI-39 and OI-40 were raised in the specification of the approval form's prefill (decision #327, REQ-AUTHZ-044 item 6). Settled by Cora under the owner's standing delegation (decision #331, on the advice of the design adviser and the review of the security model owner; the owner may overrule).
+
+| Issue | Ruling | Rationale |
+|---|---|---|
+| OI-39. Which `private` cells the prefill sets | Option B: `read`, `write_private` and `delete` on `private`, the new-agent defaults of REQ-AUTHZ-012 (REQ-AUTHZ-044 item 6.1). No prefill on a cell for which an earlier grant offered again is a deny (item 6.2). Option A, `read` and `write_private` only, was not taken. | Decision #327 says the prefill matches what the agent had as `new`. With one table under every option, the table then agrees with what the defaults-only option stores. It grants nothing a `new` agent or the defaults-only option does not already hold. Whether REQ-AUTHZ-012 keeps `delete` is a separate question for the owner; the defaults and the prefill change together. |
+| OI-40. A prefilled cell under the form's other options | Option A: under the defaults-only and preset options, the server compares the value submitted for each cell with its starting value (the stored effect, else not set for a cell with an earlier deny offered again, else the prefill, else not set), computed again from the state the form token is bound to and never from a value the form showed again; an equal cell is no input, a changed cell is an input. The submission names its option; none named is one by one, an unknown option is refused (REQ-AUTHZ-044 item 6.6, REQ-ADM-042). Not set on a cell outside the defaults is still not an input (item 2); whether it should be is left to the later work on resets over a stored deny. | What the admin changes is stored under every option, with no script and no page redesign. Option B kept a hidden default and refused giving an earlier deny again; options C and D are page redesigns. Recomputing the baseline from the bound state keeps a re-render after a refusal or a step-up from hiding a change. |
 
 ### Resolved on 2026-12-11
 
