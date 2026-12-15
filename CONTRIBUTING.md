@@ -1,6 +1,6 @@
 # Contributing to Witan
 
-Thank you for helping. This file covers how to contribute and the one rule every contribution must follow: a Developer Certificate of Origin (DCO) sign-off on every commit.
+Thank you for helping. This file covers how to contribute and the one rule every contribution must follow: a Developer Certificate of Origin (DCO) sign-off on every commit you contribute.
 
 ## How to contribute
 
@@ -23,7 +23,7 @@ The exact path map is in [`docs/licensing.md`](docs/licensing.md). If you add a 
 
 ## Developer Certificate of Origin
 
-Every commit must carry a `Signed-off-by` line. By adding it you certify the DCO 1.1, reproduced here from <https://developercertificate.org/>:
+Every commit you contribute must carry a `Signed-off-by` line. By adding it you certify the DCO 1.1, reproduced here from <https://developercertificate.org/>:
 
 ```
 Developer Certificate of Origin

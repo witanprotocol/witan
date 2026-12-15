@@ -106,8 +106,9 @@ Outside contributors sign off every commit (see `CONTRIBUTING.md`). The reposito
     thirdParty: false
   ```
 
-  `members: false` means the app does not check commits from repository members. Their work is certified on the squash commit instead, and outside contributors are checked on every commit. Individual remediation lets an author fix a missing sign-off with a follow-up commit. Third-party remediation stays off, because nobody may sign off for someone else.
+  `members: false` means the app skips only commits that an organization member authored and signed (shown as Verified on GitHub). An unsigned commit by a member still fails the check ("Commit by organization member is not verified"). Outside contributors are checked on every commit. Maintainer and agent work is certified on the squash commit. Individual remediation lets an author fix a missing sign-off with a follow-up commit. Third-party remediation stays off, because nobody may sign off for someone else.
 - **Bots** (for example Dependabot) are skipped by the app. Their pull requests still need a maintainer's review.
+- **Open choice at install (decision #307).** Agent commits are unsigned today, so with the app as a required check an agent pull request would fail. At install the owner chooses between signing agent commits (a signing key registered on GitHub) and an own CI job that skips the owner's and agents' commits and checks the squash commit after merge. Open one agent pull request first to see what the app does. Not settled.
 - **Fallback** if the repository moves to a host or foundation without the app: a CI job that fails when any commit between the base and head of a pull request lacks a `Signed-off-by` line matching its author.
 
 Commits made before the check is switched on are not rechecked.

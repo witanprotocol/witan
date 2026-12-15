@@ -107,7 +107,7 @@ A design-partner beta (`v0.1.0-beta.1`) follows the alpha, and a Python SDK foll
 
 Feedback on the spec and on how the alpha behaves is the most useful contribution right now. Please open an issue before anything larger than a typo.
 
-Every commit needs a Developer Certificate of Origin sign-off (`git commit -s`). There is no contributor license agreement. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Outside contributors sign off every commit with a Developer Certificate of Origin sign-off (`git commit -s`). There is no contributor license agreement. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## License
 
