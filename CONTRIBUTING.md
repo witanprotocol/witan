@@ -1,6 +1,6 @@
 # Contributing to Witan
 
-Thank you for helping. This file covers how to contribute and the one rule every contribution must follow: a Developer Certificate of Origin (DCO) sign-off on every commit.
+Thank you for helping. This file covers how to contribute and the one rule every contribution must follow: a Developer Certificate of Origin (DCO) sign-off on every commit you contribute.
 
 ## How to contribute
 
@@ -23,7 +23,7 @@ The exact path map is in [`docs/licensing.md`](docs/licensing.md). If you add a 
 
 ## Developer Certificate of Origin
 
-Every commit must carry a `Signed-off-by` line. By adding it you certify the DCO 1.1, reproduced here from <https://developercertificate.org/>:
+Every commit you contribute must carry a `Signed-off-by` line. By adding it you certify the DCO 1.1, reproduced here from <https://developercertificate.org/>:
 
 ```
 Developer Certificate of Origin
@@ -91,7 +91,7 @@ If the DCO check fails on your pull request:
 
 Only you can sign off your own work. Nobody else may add your `Signed-off-by` line for you.
 
-The check applies to everyone, maintainers included. Commits from bots such as Dependabot are skipped by the check, but a person reviews them, and a maintainer who adds commits to a bot's branch signs off those commits.
+The check applies to every commit from an outside contributor. Maintainer and agent work is certified by the owner's `Signed-off-by` line on the squash commit that lands it on `main`. Commits from bots such as Dependabot are skipped by the check, and a person reviews them before they merge.
 
 ### AI-assisted contributions
 
