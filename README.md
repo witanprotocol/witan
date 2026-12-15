@@ -4,7 +4,7 @@
 
 An open protocol, shipped as an MCP extension, and a self-hostable reference server, for one shared company brain that AI agents read and write under the company's own access rules.
 
-> **Status: alpha (`v0.1.0-alpha.1`).** A first reference server exists and runs. It is for **evaluation only**. Do not put real company data in it. The default compose file listens on this machine only. Expect breaking changes, and do not expect upgrades from one alpha to the next to be supported. The spec is a v0.1 draft and not stable. Not everything in the design below is built yet: see [What works in this alpha](#what-works-in-this-alpha).
+> **Status: alpha (`v0.1.0-alpha.2`).** A first reference server exists and runs. It is for **evaluation only**. Do not put real company data in it. The default compose file listens on this machine only. Expect breaking changes, and do not expect upgrades from one alpha to the next to be supported. The spec is a v0.1 draft and not stable. Not everything in the design below is built yet: see [What works in this alpha](#what-works-in-this-alpha).
 
 ## Why
 
@@ -48,7 +48,7 @@ You need Docker with Compose, and Git. The first build downloads images and the 
 1. **Get the alpha.** Clone the repository at the release tag:
 
    ```sh
-   git clone --branch v0.1.0-alpha.1 https://github.com/witanprotocol/witan.git
+   git clone --branch v0.1.0-alpha.2 https://github.com/witanprotocol/witan.git
    cd witan
    ```
 
@@ -58,7 +58,7 @@ You need Docker with Compose, and Git. The first build downloads images and the 
    docker compose -f deploy/compose/compose.yaml up -d --build --wait
    ```
 
-   By default everything listens on this machine only: the server on `http://localhost:3000`, and the Caddy proxy (ports 80 and 443) on 127.0.0.1. Opening it to the network, with `WITAN_BIND=0.0.0.0` and a real host name, or switching on the optional `tunnel` profile (Cloudflare Tunnel) is your choice as operator; see "Opening it to the network" in [`docs/operators.md`](docs/operators.md). Do not do either with real data in an alpha. The pre-built image `ghcr.io/witanprotocol/witan:v0.1.0-alpha.1` is published with the release; this quickstart builds from source.
+   By default everything listens on this machine only: the server on `http://localhost:3000`, and the Caddy proxy (ports 80 and 443) on 127.0.0.1. Opening it to the network, with `WITAN_BIND=0.0.0.0` and a real host name, or switching on the optional `tunnel` profile (Cloudflare Tunnel) is your choice as operator; see "Opening it to the network" in [`docs/operators.md`](docs/operators.md). Do not do either with real data in an alpha. The pre-built image `ghcr.io/witanprotocol/witan:v0.1.0-alpha.2` is published with the release; this quickstart builds from source.
 
 3. **Create the first admin.** The password is read from standard input, at least 15 characters. Replace the name and the password:
 

@@ -53,7 +53,7 @@ describe("MCP 2026-07-28", () => {
 
   it("server/discover names the version of the server package, which is the alpha release version", async () => {
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-    expect(pkg.version).toBe("0.1.0-alpha.1");
+    expect(pkg.version).toBe("0.1.0-alpha.2");
     const res = await modern("server/discover");
     const info = res.json<{ result: { _meta: Record<string, unknown> } }>().result._meta["io.modelcontextprotocol/serverInfo"];
     expect(info).toEqual({ name: "witan", version: pkg.version });
