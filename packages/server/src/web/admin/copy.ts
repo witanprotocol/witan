@@ -635,7 +635,6 @@ export const AGENTS = {
   allow: "Allow",
   deny: "Deny",
   doesNotApply: "Does not apply",
-  prefillNote: "Each person's private notes start at Allow for reading, writing and deleting, which is what a new agent can already do with them. Change a cell to Not set or Deny if the agent should not.",
   denyWins: "Deny wins over Allow. An agent is never allowed to approve or declassify proposals, restore or roll back versions, erase personal data, or manage Witan. People do those on these pages.",
   cellLabel: (action: string, row: string): string => `${action} in ${row}`,
   // Approve
@@ -647,7 +646,8 @@ export const AGENTS = {
   modePresetHelp: "Rejecting and deleting are not included; add them for a scope below if you need them.",
   modePresetOff: "Not available for this agent, because its identity is not checked well enough. Choose specific scopes below.",
   modeChoose: "Choose scopes and actions",
-  modeChooseHelp: "Set each cell of the table below.",
+  modeChooseHelp: (earlierDeny: boolean): string =>
+    `Set each cell of the table below. The cells for each person's private notes start at Allow for reading, writing and deleting, as a new agent has them, unless the agent already had a setting for one. Change a cell to Not set or Deny if the agent should not have it.${earlierDeny ? " A cell the agent was denied before starts at Not set. Under the two options above, a cell left at Not set is still given Allow, so select Deny to withhold it." : ""}`,
   giveAgain: (cell: string): string => `Give again: ${cell}`,
   earlierH: "Access it had before",
   approveButton: "Approve and save access",

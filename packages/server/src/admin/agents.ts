@@ -91,6 +91,16 @@ const selectorOf = (r: Pick<GrantRow, "selector" | "scope_id">): GrantSelector =
 const scopeIdOf = (s: GrantSelector): string | null => (s.kind === "scope" ? s.scopeId : null);
 const cellsOf = (rows: readonly GrantRow[]): GrantCell[] => rows.flatMap((r) => r.actions.map((action) => ({ selector: selectorOf(r), action, effect: r.effect })));
 const cellKey = (c: Pick<GrantCell, "selector" | "action">): string => `${c.selector.kind}:${scopeIdOf(c.selector) ?? ""}|${c.action}`;
+/** One earlier grant as the form token binds it: its cell and its effect. */
+const grantId = (c: GrantCell): string => `${cellKey(c)}|${c.effect}`;
+/** The stored cells by key; where rows of both effects hold one cell, the deny is the one kept, as the PDP and the page read it (REQ-AUTHZ-044 item 6.2). */
+const storedByCell = (cells: readonly GrantCell[]): Map<string, GrantCell> => {
+  const out = new Map<string, GrantCell>();
+  for (const c of cells) if (out.get(cellKey(c))?.effect !== "deny") out.set(cellKey(c), c);
+  return out;
+};
+const sameStrings = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+const stringsOf = (v: unknown): string[] | null => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null);
 
 async function grantRows(db: Db, clientId: string): Promise<GrantRow[]> {
   return (await db.query<GrantRow>("select selector, scope_id, actions, effect from agent_grants where client_id = $1 order by selector, scope_id, effect", [clientId])).rows;
@@ -221,8 +231,14 @@ export async function agentDetail(d: AgentServiceDeps, actor: AdminActor, ref: A
   const form = (kind: FormKind) => issueForm(d.pool, actor.pageSessionId, kind, ref, bound);
   const forms: AgentDetail["forms"] = {};
   // A blocked entry that returns to `new` takes no grant change (item 1), so it is offered neither form (REQ-ADM-043).
-  if (r.status === "new") forms["agent.approve"] = await form("agent.approve");
-  else if (!blockedNew(r)) forms["agent.grants"] = await form("agent.grants");
+  // The approval is also bound to what its starting values and its choices come from: the earlier grants it offers and the scopes it shows (item 6.6).
+  if (r.status === "new") {
+    forms["agent.approve"] = await issueForm(d.pool, actor.pageSessionId, "agent.approve", ref, {
+      ...bound,
+      earlier: earlier.map(grantId).sort(),
+      scopes: [...groupScopes.filter((id) => named.has(id as ScopeId))].sort(),
+    });
+  } else if (!blockedNew(r)) forms["agent.grants"] = await form("agent.grants");
   if (r.status !== "new" && !blockedNew(r) && earlier.length > 0) forms["agent.give_again"] = await form("agent.give_again");
   if (r.status === "blocked") forms["agent.unblock"] = await form("agent.unblock");
   // A block is not bound to the generation: a change of a grant never keeps an admin from blocking.
@@ -329,6 +345,14 @@ async function dropFromSnapshot(tx: AdminTx, clientId: string, cell: GrantCell):
   }
 }
 
+/** The cells of a submission that differ from their starting value now: what a step-up has to keep, since the page shows every other cell at its starting value. */
+async function changedCells(db: Db, ref: AgentRef, cells: readonly GrantSetting[]): Promise<GrantSetting[]> {
+  const r = await agentRow(db, ref);
+  if (!r) return [...cells];
+  const state = { status: r.status, grants: cellsOf(await grantRows(db, r.client_id)), earlierGrants: await earlierGrants(db, r.client_id) };
+  return cells.filter((c) => c.effect !== startingEffect(state, c.selector, c.action));
+}
+
 /**
  * Approves a `new` entry and sets its access in one fresh action (REQ-AUTHZ-044 item 2): `agent.status` `approve`, then the net grants only: the defaults as
  * explicit allow grants on `private` where the cell holds no stored grant (not under the one-by-one option, item 6.6), the form's choices (under the other options
@@ -336,16 +360,23 @@ async function dropFromSnapshot(tx: AdminTx, clientId: string, cell: GrantCell):
  * ticked to give again (refused over a stored grant with the other effect). Inputs that give one cell two values are refused. Clears the reset's earlier values and its snapshot.
  */
 export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token: FormToken, ref: AgentRef, input: AgentApproveInput): Promise<AdminResult> {
-  // The step-up keeps the option, the cells and the grants to give again for the form to show again (Quinn Q1).
-  return act(d, actor, token, "agent.approve", ref, { org: "share", draft: { access: input.access, cells: input.cells, giveAgain: input.giveAgain } }, async (tx, bound) => {
+  // The step-up keeps the option, the cells that differ from their starting value (the page fills the rest the same way) and the grants to give again (Quinn Q1).
+  const draftCells = d.drafts ? await changedCells(d.pool, ref, input.cells) : input.cells;
+  return act(d, actor, token, "agent.approve", ref, { org: "share", draft: { access: input.access, cells: draftCells, giveAgain: input.giveAgain } }, async (tx, bound) => {
     const r = await boundAgent(tx, ref, bound);
     if (r.status !== "new") return stale();
     if (input.access === "preset" && weak(r.level)) throw new AdminAbort({ kind: "refused", reason: "preset_not_allowed" });
     await checkCells(tx, [...input.cells, ...input.giveAgain]);
     const earlier = await earlierGrants(tx.client, r.client_id);
+    // The form is also bound to the earlier grants it offered and the scopes it showed: a change of either (an earlier grant expired, a scope was made since)
+    // ends the action as stale before any write, so a ticked grant is never dropped and no cell outside the form is stored (item 6.6). A form without them is stale.
+    const offeredEarlier = stringsOf(bound["earlier"]);
+    const offeredScopes = stringsOf(bound["scopes"]);
+    if (!offeredEarlier || !offeredScopes || !sameStrings(offeredEarlier, earlier.map(grantId).sort())) return stale();
+    if (input.cells.some((c) => c.selector.kind === "scope" && !offeredScopes.includes(c.selector.scopeId))) return stale();
     if (!input.giveAgain.every((g) => inSnapshot(earlier, g))) return stale();
     // The grants the entry holds once the action completes, computed once: what is stored, a default only where its cell holds no stored grant, then the inputs.
-    const stored = new Map(cellsOf(await grantRows(tx.client, r.client_id)).map((g) => [cellKey(g), g]));
+    const stored = storedByCell(cellsOf(await grantRows(tx.client, r.client_id)));
     // The starting value of each cell, from the state the token is bound to: the stored grants and the earlier grants of the entry (item 6.2).
     const state = { status: r.status, grants: [...stored.values()], earlierGrants: earlier };
     const submitted = submittedInputs(input, (c) => startingEffect(state, c.selector, c.action));

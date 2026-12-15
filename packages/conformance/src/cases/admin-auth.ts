@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { ADMIN_FORM, ADMIN_PATH, SETUP_CODE, accountActionPattern, cellOverrides, outcomeOf, type Outcome } from "../admin-driver.js";
 import { nextSource } from "../accounts.js";
 import { ADMIN_FIXTURE, FIXTURE_AGENT_GRANTS } from "../fixture.js";
+import { decodeEntities } from "../forms.js";
 import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { adminSupport, UNREADABLE_WORDS } from "./admin-support.js";
@@ -927,16 +928,16 @@ export function adminAuthCases(w: World): void {
       await documentGainsOtherOrigin("claude");
       expect(await statusOf("claude"), "control: claude is new after the reset").toBe("new");
     };
-    /** The name (`ga__<i>`) of the "Give again" choice whose text matches, as the approval page shows it. */
+    /** The name (`ga__<row>.<action>.<effect>`) of the "Give again" choice whose text matches, as the approval page shows it (entities decoded: the page escapes an apostrophe). */
     const giveAgainName = (page: Pg, label: RegExp): string => {
       const html = page.form({ action: /\/approve/ }).html;
       for (const m of html.matchAll(/<input\b[^>]*>/gi)) {
         const tag = m[0];
-        const name = /name="(ga__\d+)"/.exec(tag)?.[1];
+        const name = /name="(ga__[^"]+)"/.exec(tag)?.[1];
         const id = /id="([^"]+)"/.exec(tag)?.[1];
         if (name === undefined || id === undefined) continue;
         const text = new RegExp(`<label\\b[^>]*for="${id}"[^>]*>([\\s\\S]*?)</label>`, "i").exec(html)?.[1]?.replace(/<[^>]*>/g, "") ?? "";
-        if (label.test(text)) return name;
+        if (label.test(decodeEntities(text))) return name;
       }
       throw new Error(`the approval page offers no "Give again" choice matching ${String(label)}`);
     };
@@ -1166,32 +1167,40 @@ export function adminAuthCases(w: World): void {
         const tag = new RegExp(`<select\\b[^>]*name="c__private\\.${act}"[^>]*>`).exec(form.html)?.[0] ?? "";
         expect(tag, `the control of ${act} on private is a select`).not.toBe("");
         expect(tag, `and is enabled`).not.toMatch(/disabled/);
+        const body = new RegExp(`<select\\b[^>]*name="c__private\\.${act}"[^>]*>([\\s\\S]*?)</select>`).exec(form.html)?.[1] ?? "";
+        expect([...body.matchAll(/<option\b[^>]*value="(\w+)"/g)].map((o) => o[1]).sort(), `and offers not set, allow and deny`).toEqual(["allow", "deny", "unset"]);
       }
-      expect(form.choices, "the controls offer not set, allow and deny").toEqual(expect.arrayContaining(["unset", "allow", "deny"]));
       const others = form.fields.filter(([n]) => n.startsWith("c__") && !n.startsWith("c__private."));
       expect(others.length, "the form has controls for groups, org and group scopes").toBeGreaterThan(0);
       expect(others.filter(([, v]) => v !== "unset"), "every other control shows not set").toEqual([]);
       const m = await S.mark();
-      expect(outcomeOf(await d.submit(page, { action: /\/approve/ }, { access: "choose" })), "dave approves without changing a control").toBe("ok");
-      await expectNet(m, "newbie", "(i9a)", { expectShown: ["private.delete=allow", "private.read=allow", "private.write_private=allow"] });
-      w.forget();
-      expect((await getItem(w, "alice", "newbie", w.id("PA"))).isError, "brain_get of PA in ctx(alice, newbie) returns PA").toBe(false);
-      const stored = await w.call("alice", "newbie", "brain_remember", { title: `P${uniq("")}`, content: "A private note through newbie." });
-      expect(stored.isError, "brain_remember with no target stores a private version").toBe(false);
-      await resetEntry("newbie");
+      try {
+        expect(outcomeOf(await d.submit(page, { action: /\/approve/ }, { access: "choose" })), "dave approves without changing a control").toBe("ok");
+        await expectNet(m, "newbie", "(i9a)", { expectShown: ["private.delete=allow", "private.read=allow", "private.write_private=allow"] });
+        w.forget();
+        expect((await getItem(w, "alice", "newbie", w.id("PA"))).isError, "brain_get of PA in ctx(alice, newbie) returns PA").toBe(false);
+        const stored = await w.call("alice", "newbie", "brain_remember", { title: `P${uniq("")}`, content: "A private note through newbie." });
+        expect(stored.isError, "brain_remember with no target stores a private version").toBe(false);
+      } finally {
+        await resetEntry("newbie");
+      }
     }, 900_000);
 
     it("TC-AUTH-054 (i9b) a prefilled cell the admin changes is stored as changed, and the agent that cannot read cannot write either (REQ-TOOL-104)", async () => {
       const d = await S.fresh("dave");
       const m = await S.mark();
-      expect(outcomeOf(await approveOneByOne(d, await entryOf(d, "newbie"), { "private.read": "unset", "private.write_private": "deny" })), "dave approves newbie").toBe("ok");
-      const recs = (await agentRecords(m)).filter((r) => r.action === "agent.grant");
-      expect(recs.map(grantKey).sort(), "added: deny write_private and allow delete, nothing for read").toEqual(["private.delete=allow", "private.write_private=deny"]);
-      expect(recs.map((r) => r.attrs["change"]), "all additions").toEqual(recs.map(() => "added"));
-      w.forget();
-      expectNxEq(await getItem(w, "alice", "newbie", w.id("PA")), await getItem(w, "alice", "newbie", randomId()), "brain_get of PA in ctx(alice, newbie)");
-      const stored = await w.call("alice", "newbie", "brain_remember", { title: `P${uniq("")}`, content: "A private note through newbie." });
-      expect(stored.isError, "brain_remember with no target is refused as not found").toBe(true);
+      try {
+        expect(outcomeOf(await approveOneByOne(d, await entryOf(d, "newbie"), { "private.read": "unset", "private.write_private": "deny" })), "dave approves newbie").toBe("ok");
+        const recs = (await agentRecords(m)).filter((r) => r.action === "agent.grant");
+        expect(recs.map(grantKey).sort(), "added: deny write_private and allow delete, nothing for read").toEqual(["private.delete=allow", "private.write_private=deny"]);
+        expect(recs.map((r) => r.attrs["change"]), "all additions").toEqual(recs.map(() => "added"));
+        w.forget();
+        expectNxEq(await getItem(w, "alice", "newbie", w.id("PA")), await getItem(w, "alice", "newbie", randomId()), "brain_get of PA in ctx(alice, newbie)");
+        const stored = await w.call("alice", "newbie", "brain_remember", { title: `P${uniq("")}`, content: "A private note through newbie." });
+        expect(stored.isError, "brain_remember with no target is refused as not found").toBe(true);
+      } finally {
+        await resetEntry("newbie");
+      }
     }, 900_000);
 
     it("TC-AUTH-054 (i9c) a stored deny is shown, kept and not replaced by the prefill (storage access)", async () => {
@@ -1226,7 +1235,8 @@ export function adminAuthCases(w: World): void {
       const d3 = await S.fresh("dave");
       const m = await S.mark();
       const out = await approveOneByOne(d3, await entryOf(d3, "newbie"), {}, { access: "everything" });
-      expect(outcomeOf(out), "(3) an option the page does not offer is refused").not.toBe("ok");
+      expect(out.status, "(3) an option the page does not offer is refused with 409").toBe(409);
+      expect(out.says(/way of setting access is not offered/i), "(3) and the page says it is not offered").toBe(true);
       expect(await statusOf("newbie"), "(3) newbie stays new").toBe("new");
       expect(await agentRecords(m), "(3) export holds no agent.status or agent.grant record").toEqual([]);
     }, 1_800_000);
@@ -1257,12 +1267,13 @@ export function adminAuthCases(w: World): void {
       const ref = await entryOf(d, "newbie");
       expect(outcomeOf(await approveOneByOne(d, ref, { "private.read": "unset", "private.write_private": "deny" })), "setup: dave approves newbie as in (i9b)").toBe("ok");
       try {
-        const page = await (await S.fresh("dave")).get(ADMIN_PATH.agentAction(ref, "access"));
+        const own = await S.fresh("dave");
+        const page = await own.get(ADMIN_PATH.agentAction(ref, "access"));
         expect(cellValue(page, "private.read", "access"), "read on private shows not set").toBe("unset");
         expect(cellValue(page, "private.write_private", "access"), "write_private shows deny").toBe("deny");
         expect(cellValue(page, "private.delete", "access"), "delete shows allow").toBe("allow");
         const m = await S.mark();
-        await (await S.fresh("dave")).submit(page, { action: /\/access/ });
+        expect(outcomeOf(await own.submit(page, { action: /\/access/ })), "dave saves it from the browser that loaded it, and the save is accepted").toBe("ok");
         expect(await S.records(m, "agent.grant"), "no agent.grant record from that save").toEqual([]);
       } finally {
         await resetEntry("newbie");
@@ -1297,7 +1308,7 @@ export function adminAuthCases(w: World): void {
       expect(cellValue(shown, "private.read"), "read on private shows not set").toBe("unset");
       expect(cellValue(shown, "private.write_private"), "write_private shows allow").toBe("allow");
       expect(cellValue(shown, "private.delete"), "delete shows allow").toBe("allow");
-      expect(outcomeOf(await (await S.fresh("dave")).submit(shown, { action: /\/approve/ })), "dave submits it").toBe("ok");
+      expect(outcomeOf(await stale.submit(shown, { action: /\/approve/ })), "dave, fresh after the step-up, submits it from the same browser").toBe("ok");
       expect(await privateStored("newbie"), "no grant of read; write_private and delete stored").toBe("private:delete:allow private:write_private:allow");
       await resetEntry("newbie");
     }, 900_000);

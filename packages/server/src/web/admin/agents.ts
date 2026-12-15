@@ -6,10 +6,11 @@
 // (REQ-ADM-002 item 4) other than an accessible name, which the `html` tag escapes. An agent of identity level A3 or A4 carries the reason in a warning box, and a save that would widen it to
 // every shared scope goes through a warning page first (REQ-ADM-042).
 import type { FastifyInstance } from "fastify";
+import { isDefaultCell } from "../../admin/prefill.js";
 import { ACCESS_OPTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
-import { accessSummary, cellName, cellText, matrixTable, parseCells, rowKey } from "./access-matrix.js";
+import { accessSummary, cellName, cellText, giveAgainField, matrixTable, parseCells, rowKey } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
 import { AGENTS, REFUSAL, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
@@ -152,9 +153,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
   // A form shown again after a refusal keeps the option the admin chose, and a submission that names none is one by one (REQ-AUTHZ-044 item 6.6).
   const modeNow = ctx.form ? (ctx.form.get("access") ?? "choose") : (kept?.access ?? "personal");
   const sameCell = (x: GrantCell, y: GrantCell): boolean => rowKey(x.selector) === rowKey(y.selector) && x.action === y.action && x.effect === y.effect;
-  const gaPosted = new Set(
-    ctx.form ? Object.keys(ctx.form.withPrefix("ga__")) : d.earlierGrants.flatMap((g, i) => ((kept?.giveAgain ?? []).some((k) => sameCell(k, g)) ? [String(i)] : [])),
-  );
+  const gaPosted = new Set(ctx.form ? Object.keys(ctx.form.withPrefix("ga__")) : d.earlierGrants.filter((g) => (kept?.giveAgain ?? []).some((k) => sameCell(k, g))).map((g) => giveAgainField(g).slice("ga__".length)));
   const modes =
     mode === "approve"
       ? html`<fieldset><legend>${AGENTS.howMuch(n)}</legend>${choice({ id: "access", type: "radio", name: "access", value: "personal", label: AGENTS.modePersonal, help: AGENTS.modePersonalHelp, checked: modeNow === "personal" })}${choice({
@@ -166,8 +165,8 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
           help: d.presetAllowed ? AGENTS.modePresetHelp : AGENTS.modePresetOff,
           checked: modeNow === "preset",
           disabled: !d.presetAllowed,
-        })}${choice({ id: "access-choose", type: "radio", name: "access", value: "choose", label: AGENTS.modeChoose, help: AGENTS.modeChooseHelp, checked: modeNow === "choose" })}</fieldset>${
-          d.earlierGrants.length > 0 ? html`<fieldset><legend>${AGENTS.earlierH}</legend>${d.earlierGrants.map((g, i) => choice({ id: `ga-${i}`, type: "checkbox", name: `ga__${i}`, value: "1", label: AGENTS.giveAgain(cellText(d, g)), checked: gaPosted.has(String(i)) }))}</fieldset>` : ""
+        })}${choice({ id: "access-choose", type: "radio", name: "access", value: "choose", label: AGENTS.modeChoose, help: AGENTS.modeChooseHelp(d.earlierGrants.some((g) => g.effect === "deny" && isDefaultCell(g))), checked: modeNow === "choose" })}</fieldset>${
+          d.earlierGrants.length > 0 ? html`<fieldset><legend>${AGENTS.earlierH}</legend>${d.earlierGrants.map((g, i) => choice({ id: `ga-${i}`, type: "checkbox", name: giveAgainField(g), value: "1", label: AGENTS.giveAgain(cellText(d, g)), checked: gaPosted.has(giveAgainField(g).slice("ga__".length)) }))}</fieldset>` : ""
         }`
       : "";
   return ctx.page({
@@ -179,7 +178,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
       action,
       csrf: ctx.csrf,
       token,
-      children: html`${modes}${matrixTable(d, postedCells)}${mode === "approve" ? html`<p class="muted">${AGENTS.prefillNote}</p>` : ""}<p class="muted">${AGENTS.denyWins}</p>${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : AGENTS.saveAccess}</button>`, cancelLink(P.agent(a.ref), AGENTS.cancel))}${mode === "access" ? html`<p class="muted">${AGENTS.changeNote}</p>` : ""}`,
+      children: html`${modes}${matrixTable(d, postedCells)}<p class="muted">${AGENTS.denyWins}</p>${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : AGENTS.saveAccess}</button>`, cancelLink(P.agent(a.ref), AGENTS.cancel))}${mode === "access" ? html`<p class="muted">${AGENTS.changeNote}</p>` : ""}`,
     })}`,
   });
 }
@@ -226,19 +225,24 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
       const picked = mode === "approve" ? (ctx.form?.get("access") ?? "choose") : "choose";
       if (!(ACCESS_OPTIONS as readonly string[]).includes(picked)) {
         const f = REFUSAL.unknown_option({});
-        return ctx.fixed(409, f.h1, f.text, shared(d).back);
+        return ctx.fixed(409, f.h1, f.text, shared(d).back, SECTION);
       }
       let r;
       if (mode === "access") r = await ctx.services.agents.saveGrants(ctx.actor, token as FormToken, ref(ctx), { cells });
       else {
-        const giveAgain: GrantCell[] = Object.keys(ctx.form?.withPrefix("ga__") ?? {}).flatMap((i) => (d.earlierGrants[Number(i)] ? [d.earlierGrants[Number(i)] as GrantCell] : []));
-        // Every cell goes along under every option, with the option named: the server reads each value against the cell's starting value, computed from the state
-        // the token is bound to, so an untouched cell is no input and a changed one is (REQ-AUTHZ-044 item 6.6, TC-AUTH-054 (i5), (i9g)).
-        r = await ctx.services.agents.approve(ctx.actor, token as FormToken, ref(ctx), { access: picked as AccessOption, cells, giveAgain });
-        // Two choices for one cell disagree: the approval form again, bound to the entry's current state, with every choice kept (spec row 198, Remy I2).
-        if (r.kind === "refused" && r.reason === "conflicting_choices") {
-          const fresh = await load(ctx);
-          return fresh === null ? notFoundPage(ctx.reply) : accessPage(ctx, fresh, mode, { box: REFUSAL.conflicting_choices({}).text, status: 409 });
+        // A ticked grant is found by what it gives; one that is no longer offered (it expired since the form was shown) ends the action as stale, never dropped.
+        const ticked = Object.keys(ctx.form?.withPrefix("ga__") ?? {});
+        const giveAgain: GrantCell[] = ticked.flatMap((id) => d.earlierGrants.filter((g) => giveAgainField(g) === `ga__${id}`));
+        if (giveAgain.length !== ticked.length) r = { kind: "stale", why: "changed" } as const;
+        else {
+          // Every cell goes along under every option, with the option named: the server reads each value against the cell's starting value, computed from the state
+          // the token is bound to, so an untouched cell is no input and a changed one is (REQ-AUTHZ-044 item 6.6, TC-AUTH-054 (i5), (i9g)).
+          r = await ctx.services.agents.approve(ctx.actor, token as FormToken, ref(ctx), { access: picked as AccessOption, cells, giveAgain });
+          // Two choices for one cell disagree: the approval form again, bound to the entry's current state, with every choice kept (spec row 198, Remy I2).
+          if (r.kind === "refused" && r.reason === "conflicting_choices") {
+            const fresh = await load(ctx);
+            return fresh === null ? notFoundPage(ctx.reply) : accessPage(ctx, fresh, mode, { box: REFUSAL.conflicting_choices({}).text, status: 409 });
+          }
         }
       }
       return ctx.result(r, {

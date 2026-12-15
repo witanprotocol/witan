@@ -6,7 +6,7 @@ import type { FloorCollector } from "../accounts/store.js";
 import type { PersonHandle } from "../directory/types.js";
 import type { AccountAdminDeps } from "./accounts-create.js";
 import type { AdminActor, AdminResult, FormKind, FormToken } from "./api.js";
-import type { DraftInput } from "./drafts.js";
+import { LOST_DRAFT_KEY, type DraftInput } from "./drafts.js";
 import { AdminAbort, runAdminAction, type AdminTx, type BodyResult, type RunOpts } from "./commit.js";
 import type { Bound } from "./forms.js";
 
@@ -23,7 +23,9 @@ export interface ActOpts {
 
 export function act<T = undefined>(d: AccountAdminDeps, actor: AdminActor, token: FormToken, kind: FormKind, objectRef: string, o: ActOpts, body: Body<T>): Promise<AdminResult<T>> {
   const draft = o.draft;
-  const keep = d.drafts && draft ? { draft: () => d.drafts?.keep(actor.pageSessionId, kind, objectRef, draft) ?? ("" as never) } : {};
+  const store = d.drafts;
+  // A draft the store cannot keep (too large, too many) comes back as a key that names none, so the form after the step-up says its entries were not kept.
+  const keep = store && draft ? { draft: () => store.keep(actor.pageSessionId, kind, objectRef, draft) ?? LOST_DRAFT_KEY } : {};
   return runAdminAction<T>(d, actor, token, kind, objectRef, { locks: { org: o.org, ...(o.names ? { names: true as const } : {}) }, ...(o.target ? { target: o.target } : {}), ...(o.widens ? { widens: o.widens } : {}), ...keep }, body);
 }
 

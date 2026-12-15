@@ -216,7 +216,8 @@ describe("approve and the access matrix (wireframe 14)", () => {
     for (const name of ["c__groups.read", "c__org.read", "c__org.delete", "c__s-SCOPESALES.read"]) expect(shown(r.body, name), name).toBe("unset");
     // Enabled, in the same kind of control, with all three values on offer.
     expect(r.body).toMatch(/<select[^>]*name="c__private\.read"(?![^>]*disabled)[^>]*>\s*<option value="unset">Not set<\/option><option value="allow" selected>Allow<\/option><option value="deny">Deny<\/option>/);
-    expect(textOf(r.body)).toContain("Each person's private notes start at Allow for reading, writing and deleting");
+    expect(textOf(r.body)).toContain("The cells for each person's private notes start at Allow for reading, writing and deleting, as a new agent has them, unless the agent already had a setting for one.");
+    expect(textOf(r.body), "no earlier deny, so no sentence about Not set").not.toContain("select Deny to withhold it");
     // The same under every option: the page does not hide the prefill under "Personal notes only" or the preset.
     expect(r.body).toMatch(/id="access"[^>]*checked/);
   });
@@ -234,6 +235,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(shown(rb.body, "c__private.delete"), "an earlier deny starts the cell at not set").toBe("unset");
     expect(shown(rb.body, "c__private.read"), "an earlier allow does not change the prefill").toBe("allow");
     expect(shown(rb.body, "c__private.write_private")).toBe("allow");
+    expect(textOf(rb.body), "the page says why the cell is at Not set and how to withhold it").toContain("A cell the agent was denied before starts at Not set. Under the two options above, a cell left at Not set is still given Allow, so select Deny to withhold it.");
     await b.close();
     for (const status of ["approved", "blocked"] as const) {
       const c = await one(approveDetail(agent("A1", { displayName: "Mail Sorter", status })));
@@ -242,6 +244,28 @@ describe("approve and the access matrix (wireframe 14)", () => {
       expect(textOf(rc.body)).not.toContain("start at Allow");
       await c.close();
     }
+  });
+
+  it("rows of both effects on one cell are shown as deny, whatever their order", async () => {
+    const both = [{ selector: { kind: "private" }, action: "read", effect: "allow" }, { selector: { kind: "private" }, action: "read", effect: "deny" }] as AgentDetail["grants"];
+    for (const grants of [both, [...both].reverse()]) {
+      const a = await one(approveDetail(notes, { grants }));
+      expect(shown((await a.get("/admin/agents/NOTESREF/approve", "admin")).body, "c__private.read")).toBe("deny");
+      await a.close();
+    }
+  });
+
+  it("a ticked earlier grant that is no longer offered ends as stale and the server is not asked; the choices are named by what they give", async () => {
+    const earlier = [{ selector: salesRow.selector, action: "read", effect: "deny" }] as AgentDetail["earlierGrants"];
+    const approve = vi.fn(async () => done("agent_approved"));
+    const a = await one(approveDetail(agent("TW", { displayName: "Team Writer", reset: true }), { earlierGrants: earlier }), { approve });
+    expect((await a.get("/admin/agents/TW/approve", "admin")).body).toContain('name="ga__s-SCOPESALES.read.deny"');
+    const r = await a.post("/admin/agents/TW/approve", { token: "t", access: "choose", "ga__s-SCOPESALES.read.allow": "1" }, "admin");
+    expect(r.status).toBe(409);
+    expect(textOf(r.body)).toContain("changed while you were looking at it. Nothing was changed.");
+    expect(approve).not.toHaveBeenCalled();
+    await a.post("/admin/agents/TW/approve", { token: "t", access: "choose", "ga__s-SCOPESALES.read.deny": "1" }, "admin");
+    expect(approve).toHaveBeenLastCalledWith(ACTOR, "t", "TW", { access: "choose", cells: [], giveAgain: earlier });
   });
 
   it("the three ways to approve: personal only, the preset, or the table; the preset is aria-disabled with its reason for an A3 or A4 agent", async () => {
@@ -268,8 +292,8 @@ describe("approve and the access matrix (wireframe 14)", () => {
     const r = await a.get("/admin/agents/TW/approve", "admin");
     expect(textOf(r.body)).toContain("Give again: Read in Sales");
     expect(textOf(r.body)).toContain("Give again: Propose for sharing in Sales");
-    expect(r.body).not.toMatch(/name="ga__0"[^>]*checked/);
-    const p = await a.post("/admin/agents/TW/approve", { token: "tok-ap", access: "personal", ga__1: "1" }, "admin");
+    expect(r.body).not.toMatch(/name="ga__s-SCOPESALES.read.allow"[^>]*checked/);
+    const p = await a.post("/admin/agents/TW/approve", { token: "tok-ap", access: "personal", "ga__s-SCOPESALES.propose.allow": "1" }, "admin");
     expect(approve).toHaveBeenCalledWith(ACTOR, "tok-ap", "TW", { access: "personal", cells: [], giveAgain: [earlier[1]] });
     expect(p.headers["location"]).toBe("/admin/agents/TW?done=agent_approved");
   });
@@ -324,7 +348,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     const earlier = [{ selector: salesRow.selector, action: "read", effect: "allow" }] as AgentDetail["earlierGrants"];
     const approve = vi.fn(async () => ({ kind: "refused", reason: "conflicting_choices" }) as AdminResult<never>);
     const a = await one(approveDetail(agent("TW", { displayName: "Team Writer", reset: true }), { earlierGrants: earlier }), { approve });
-    const r = await a.post("/admin/agents/TW/approve", { token: "t", access: "choose", ga__0: "1", "c__s-SCOPESALES.read": "deny", "c__private.read": "unset" }, "admin");
+    const r = await a.post("/admin/agents/TW/approve", { token: "t", access: "choose", "ga__s-SCOPESALES.read.allow": "1", "c__s-SCOPESALES.read": "deny", "c__private.read": "unset" }, "admin");
     expect(r.status).toBe(409);
     // The chosen values come back as chosen, and a cell the admin did not touch starts at its starting value again (REQ-AUTHZ-044 item 6.3).
     expect(shown(r.body, "c__private.read")).toBe("unset");
@@ -333,7 +357,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(r.body).toContain("Approve");
     expect(hiddenOf(r.body, "/admin/agents/TW/approve", "token")).toBe("tok-ap");
     expect(r.body).toMatch(/name="c__s-SCOPESALES\.read"[^>]*>[\s\S]*?<option value="deny" selected>/);
-    expect(r.body).toMatch(/name="ga__0"[^>]*checked/);
+    expect(r.body).toMatch(/name="ga__s-SCOPESALES.read.allow"[^>]*checked/);
     expect(r.body).toMatch(/value="choose"[^>]*checked/);
   });
 
@@ -398,8 +422,8 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(g.body).toMatch(/name="c__private\.read"[^>]*>[\s\S]*?<option value="unset" selected>/);
     const p = await a.get("/admin/agents/NOTESREF/approve?draft=dka&stepped=1", "admin");
     expect(p.body).toMatch(/id="access-choose"[^>]*checked/);
-    expect(p.body).toMatch(/name="ga__1"[^>]*checked/);
-    expect(p.body).not.toMatch(/name="ga__0"[^>]*checked/);
+    expect(p.body).toMatch(/name="ga__s-SCOPESALES.propose.allow"[^>]*checked/);
+    expect(p.body).not.toMatch(/name="ga__s-SCOPESALES.read.allow"[^>]*checked/);
     expect(p.body).toMatch(/name="c__org\.read"[^>]*>[\s\S]*?<option value="deny" selected>/);
   });
 

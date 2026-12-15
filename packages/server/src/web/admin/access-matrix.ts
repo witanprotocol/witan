@@ -35,6 +35,9 @@ export function applies(selector: GrantSelector, action: GrantAction): boolean {
 
 export const cellName = (row: string, action: GrantAction): string => `c__${row}.${action}`;
 
+/** The field of a "Give again" choice, named by the grant it gives (its row, action and effect), not by its place in a list that can change. */
+export const giveAgainField = (c: GrantCell): string => `ga__${rowKey(c.selector)}.${c.action}.${c.effect}`;
+
 /** The matrix. `posted` holds the values of a form that came back (kept as typed), else each cell starts at its starting value (REQ-AUTHZ-044 item 6). */
 export function matrixTable(d: AgentDetail, posted: Record<string, string> | null): Html {
   const rows = rowsOf(d);

@@ -36,6 +36,8 @@ const CHOICES: Readonly<Record<keyof KeptChoices, (v: unknown) => boolean>> = {
   giveAgain: isCells(["allow", "deny"]),
 };
 export const DRAFT_TTL_MS = 30 * 60_000;
+/** The key of a draft that could not be kept: it has the shape of a key and names no draft, so the form shown after the step-up says its entries were not kept. */
+export const LOST_DRAFT_KEY = "0".repeat(26) as DraftKey;
 export const MAX_DRAFTS_PER_SESSION = 20;
 export const MAX_DRAFT_BYTES = 16 * 1024;
 

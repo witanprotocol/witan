@@ -22,8 +22,9 @@ export function startingEffect(
   action: GrantAction,
 ): GrantCell["effect"] | "unset" {
   const at = (g: GrantCell): boolean => g.action === action && sameSelector(g.selector, selector);
-  const stored = d.grants.find(at);
-  if (stored) return stored.effect;
+  // Rows of both effects on one cell (an older release, or storage) resolve deny first, as the PDP does, here and in the approval alike.
+  const stored = d.grants.filter(at);
+  if (stored.length > 0) return stored.some((g) => g.effect === "deny") ? "deny" : "allow";
   if (d.status !== "new" || !isDefaultCell({ selector, action })) return "unset";
   return d.earlierGrants.some((g) => at(g) && g.effect === "deny") ? "unset" : "allow";
 }
