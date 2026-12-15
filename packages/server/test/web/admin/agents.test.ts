@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdminResult, AgentDetail, AgentSummary, FormToken } from "../../../src/admin/api.js";
+import { startBasis } from "../../../src/admin/prefill.js";
 import { registerAdmin } from "../../../src/web/admin/index.js";
 import { agent, agentDetail, hiddenOf, scope, tok } from "./fixtures.js";
 import { ACTOR, makeApp, textOf, type Harness, type Over } from "./harness.js";
@@ -411,9 +412,9 @@ describe("approve and the access matrix (wireframe 14)", () => {
       { selector: { kind: "private" as const }, action: "read" as const, effect: "unset" as const },
     ];
     const earlier = [{ selector: salesRow.selector, action: "read", effect: "allow" }, { selector: salesRow.selector, action: "propose", effect: "allow" }] as AgentDetail["earlierGrants"];
-    const kept: Record<string, unknown> = { dkg: { cells }, dka: { access: "choose", cells, giveAgain: [earlier[1]] } };
-    const draft = vi.fn(async (_a: unknown, k: string) => kept[k] ?? null);
     const d = approveDetail(notes, { earlierGrants: earlier, grants: [{ selector: { kind: "private" }, action: "read", effect: "allow" }] });
+    const kept: Record<string, unknown> = { dkg: { cells }, dka: { access: "choose", cells, giveAgain: [earlier[1]], basis: startBasis(d) } };
+    const draft = vi.fn(async (_a: unknown, k: string) => kept[k] ?? null);
     const a = await app({ agents: { detail: vi.fn(async () => d) } as never, draft: draft as never });
     const g = await a.get("/admin/agents/NOTESREF/access?draft=dkg&stepped=1", "admin");
     expect(textOf(g.body)).toContain("You confirmed it is you");
@@ -425,6 +426,37 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(p.body).toMatch(/name="ga__s-SCOPESALES.propose.allow"[^>]*checked/);
     expect(p.body).not.toMatch(/name="ga__s-SCOPESALES.read.allow"[^>]*checked/);
     expect(p.body).toMatch(/name="c__org\.read"[^>]*>[\s\S]*?<option value="deny" selected>/);
+  });
+
+  it("back from a step-up, an approval draft is not refilled when what its starting values came from changed or a kept tick is no longer offered: the page says so and shows the current state (REQ-ADM-005 item 6)", async () => {
+    const payrollDeny = { selector: salesRow.selector, action: "read", effect: "deny" } as AgentDetail["earlierGrants"][number];
+    const privateDeny = { selector: { kind: "private" }, action: "read", effect: "deny" } as AgentDetail["earlierGrants"][number];
+    const groupsRead = { selector: { kind: "groups" as const }, action: "read" as const, effect: "allow" as const };
+    const now = approveDetail(notes, { earlierGrants: [] });
+    const kept: Record<string, unknown> = {
+      // A: a ticked earlier deny that expired during the step-up.
+      a: { access: "choose", cells: [groupsRead], giveAgain: [payrollDeny], basis: startBasis(approveDetail(notes, { earlierGrants: [payrollDeny] })) },
+      // B: personal notes left at Not set under an earlier deny that expired during the step-up; the draft holds no cell for it.
+      b: { access: "personal", cells: [], giveAgain: [], basis: startBasis(approveDetail(notes, { earlierGrants: [privateDeny] })) },
+      // A stored grant changed since the draft was kept.
+      c: { access: "choose", cells: [groupsRead], giveAgain: [], basis: startBasis(approveDetail(notes, { grants: [{ selector: { kind: "org" }, action: "read", effect: "deny" }] })) },
+      // The state is the same, but a kept tick names a grant the page does not offer.
+      d: { access: "choose", cells: [groupsRead], giveAgain: [payrollDeny], basis: startBasis(now) },
+      // A draft with no binding.
+      e: { access: "choose", cells: [groupsRead], giveAgain: [] },
+    };
+    const a = await app({ agents: { detail: vi.fn(async () => now) } as never, draft: vi.fn(async (_a: unknown, k: string) => kept[k] ?? null) as never });
+    for (const k of ["a", "b", "c", "d", "e"]) {
+      const r = await a.get(`/admin/agents/NOTESREF/approve?draft=${k}&stepped=1`, "admin");
+      const t = textOf(r.body);
+      expect(t, k).toContain("Notes Assistant changed while you were looking at it.");
+      expect(t, k).not.toContain("You confirmed it is you");
+      // Nothing of the draft is shown: the option and every cell are as the current state starts them.
+      expect(r.body, k).toMatch(/id="access"[^>]*checked/);
+      expect(r.body, k).toMatch(/name="c__groups\.read"[^>]*>[\s\S]*?<option value="unset" selected>/);
+      expect(r.body, k).toMatch(/name="c__private\.read"[^>]*>[\s\S]*?<option value="allow" selected>/);
+      expect(r.body, k).not.toContain("ga__");
+    }
   });
 
   it("a form that is not fresh goes to step-up with the draft key as its own parameter", async () => {

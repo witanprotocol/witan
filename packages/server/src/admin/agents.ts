@@ -31,7 +31,7 @@ import {
 import { AdminAbort, type AdminTx } from "./commit.js";
 import { issueForm, type Bound } from "./forms.js";
 import { grantDiffWidens } from "./freshness.js";
-import { DEFAULT_ACTIONS, isDefaultCell, startingEffect } from "./prefill.js";
+import { DEFAULT_ACTIONS, isDefaultCell, startBasis, startingEffect } from "./prefill.js";
 import { scopeRefs } from "./refs.js";
 
 export type AgentServiceDeps = AccountServiceDeps;
@@ -113,7 +113,10 @@ async function earlierGrants(db: Db, clientId: string): Promise<GrantCell[]> {
       where client_id = $1 and removed_at > now() - make_interval(days => $2) order by selector, scope_id, effect`,
     [clientId, EARLIER_GRANTS_DAYS],
   );
-  return cellsOf(rows).filter((c) => !(c.selector.kind === "private" && c.effect === "allow" && DEFAULT_ACTIONS.includes(c.action)));
+  // One cell and effect is offered once, however many rows hold it (a repeated action, or an older row with several actions over a newer one).
+  const once = new Map<string, GrantCell>();
+  for (const c of cellsOf(rows)) if (!(c.selector.kind === "private" && c.effect === "allow" && DEFAULT_ACTIONS.includes(c.action))) once.set(grantId(c), c);
+  return [...once.values()];
 }
 
 /** The stored cells with a save's settings applied: what the matrix holds after the save. */
@@ -345,12 +348,15 @@ async function dropFromSnapshot(tx: AdminTx, clientId: string, cell: GrantCell):
   }
 }
 
-/** The cells of a submission that differ from their starting value now: what a step-up has to keep, since the page shows every other cell at its starting value. */
-async function changedCells(db: Db, ref: AgentRef, cells: readonly GrantSetting[]): Promise<GrantSetting[]> {
+/**
+ * What a step-up keeps of a submission: the cells that differ from their starting value now, since the page shows every other cell at its starting value, and
+ * what those starting values came from (`basis`), so the page shows the draft again only while that is unchanged (REQ-ADM-005 item 6).
+ */
+async function changedCells(db: Db, ref: AgentRef, cells: readonly GrantSetting[]): Promise<{ cells: GrantSetting[]; basis: string[] }> {
   const r = await agentRow(db, ref);
-  if (!r) return [...cells];
+  if (!r) return { cells: [...cells], basis: [] };
   const state = { status: r.status, grants: cellsOf(await grantRows(db, r.client_id)), earlierGrants: await earlierGrants(db, r.client_id) };
-  return cells.filter((c) => c.effect !== startingEffect(state, c.selector, c.action));
+  return { cells: cells.filter((c) => c.effect !== startingEffect(state, c.selector, c.action)), basis: startBasis(state) };
 }
 
 /**
@@ -360,9 +366,10 @@ async function changedCells(db: Db, ref: AgentRef, cells: readonly GrantSetting[
  * ticked to give again (refused over a stored grant with the other effect). Inputs that give one cell two values are refused. Clears the reset's earlier values and its snapshot.
  */
 export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token: FormToken, ref: AgentRef, input: AgentApproveInput): Promise<AdminResult> {
-  // The step-up keeps the option, the cells that differ from their starting value (the page fills the rest the same way) and the grants to give again (Quinn Q1).
-  const draftCells = d.drafts ? await changedCells(d.pool, ref, input.cells) : input.cells;
-  return act(d, actor, token, "agent.approve", ref, { org: "share", draft: { access: input.access, cells: draftCells, giveAgain: input.giveAgain } }, async (tx, bound) => {
+  // The step-up keeps the option, the cells that differ from their starting value (the page fills the rest the same way), the grants to give again (Quinn Q1),
+  // and what the starting values came from, so a change during the step-up is shown as one, never as the admin's own entries.
+  const kept = d.drafts ? await changedCells(d.pool, ref, input.cells) : { cells: input.cells, basis: [] };
+  return act(d, actor, token, "agent.approve", ref, { org: "share", draft: { access: input.access, cells: kept.cells, giveAgain: input.giveAgain, basis: kept.basis } }, async (tx, bound) => {
     const r = await boundAgent(tx, ref, bound);
     if (r.status !== "new") return stale();
     if (input.access === "preset" && weak(r.level)) throw new AdminAbort({ kind: "refused", reason: "preset_not_allowed" });

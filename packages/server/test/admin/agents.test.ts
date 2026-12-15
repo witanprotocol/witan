@@ -5,9 +5,10 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AccountServiceDeps } from "../../src/admin/accounts.js";
 import { agentDetail, approveAgent, blockAgent, giveAgentGrantAgain, listAgents, saveAgentGrants, unblockAgent } from "../../src/admin/agents.js";
-import type { AdminActor, AgentRef, FormToken, GrantCell } from "../../src/admin/api.js";
+import type { AdminActor, AgentDetail, AgentRef, FormToken, GrantCell } from "../../src/admin/api.js";
 import { DraftStore, LOST_DRAFT_KEY } from "../../src/admin/drafts.js";
 import { issueForm } from "../../src/admin/forms.js";
+import { startBasis } from "../../src/admin/prefill.js";
 import { createScope, NEW_SCOPE_REF } from "../../src/admin/scopes.js";
 import { recordRedemption } from "../../src/agents/registry.js";
 import { resolveClient, type Client } from "../../src/oauth/clients.js";
@@ -441,12 +442,44 @@ describe("the agents section", () => {
     const view = [allow("private", "read"), deny("private", "write_private"), allow("private", "delete"), unset("groups", "read")];
     const held = await approveAgent({ ...d, drafts }, slow, await form(s.ref, "agent.approve", slow), s.ref, { access: "choose", cells: view, giveAgain: [] });
     expect(held).toMatchObject({ kind: "stepup" });
-    expect(drafts.get(slow.pageSessionId, held.kind === "stepup" ? held.draftKey : "")?.input).toEqual({ access: "choose", cells: [deny("private", "write_private")], giveAgain: [] });
+    expect(drafts.get(slow.pageSessionId, held.kind === "stepup" ? held.draftKey : "")?.input).toEqual({ access: "choose", cells: [deny("private", "write_private")], giveAgain: [], basis: [] });
     // More changed cells than 16 KiB holds: nothing is kept, and the key is the one that names no draft.
     const many = Array.from({ length: 400 }, (_, i) => ({ selector: { kind: "scope" as const, scopeId: `sc_${String(i).padStart(26, "0")}` as never }, action: "read" as const, effect: "deny" as const }));
     const lost = await approveAgent({ ...d, drafts }, slow, await form(s.ref, "agent.approve", slow), s.ref, { access: "choose", cells: many, giveAgain: [] });
     expect(lost).toEqual({ kind: "stepup", draftKey: LOST_DRAFT_KEY });
     expect(drafts.get(slow.pageSessionId, LOST_DRAFT_KEY)).toBeNull();
+  });
+
+  it("a step-up draft of the approval is bound to what its starting values came from, as the page computes it: an earlier deny that expires during the step-up changes it (REQ-ADM-005 item 6)", async () => {
+    const { c, ref } = await approved();
+    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read")] });
+    await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8087/cb`] });
+    const drafts = new DraftStore(w.clock);
+    const slow = await admin({ fresh: false });
+    // Personal notes read left at Not set, its starting value under the earlier deny: the draft holds no cell for it, only the state it was compared with.
+    const held = await approveAgent({ ...d, drafts }, slow, await form(ref, "agent.approve", slow), ref, { access: "personal", cells: [unset("private", "read"), allow("private", "write_private"), allow("private", "delete")], giveAgain: [] });
+    expect(held).toMatchObject({ kind: "stepup" });
+    const kept = drafts.get(slow.pageSessionId, held.kind === "stepup" ? held.draftKey : "")?.input;
+    expect(kept).toMatchObject({ access: "personal", cells: [], giveAgain: [] });
+    expect(kept?.basis).toEqual(startBasis((await agentDetail(d, a, ref)) as AgentDetail));
+    expect(kept?.basis).toContain("earlier|private:|read|deny");
+    await pool().query("delete from agent_grants_before_reset where client_id = $1 and effect = 'deny'", [c.clientId]);
+    expect(startBasis((await agentDetail(d, a, ref)) as AgentDetail)).not.toEqual(kept?.basis);
+    expect(await statusOf(c)).toBe("new");
+  });
+
+  it("an earlier grant held by more than one row is offered once and given again once, not stale on every save (R2-3)", async () => {
+    const { c, ref } = await approved();
+    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read")] });
+    await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8088/cb`] });
+    await pool().query(
+      `insert into agent_grants_before_reset (client_id, selector, scope_id, actions, effect, removed_at)
+         select client_id, selector, scope_id, actions, effect, removed_at from agent_grants_before_reset where client_id = $1`,
+      [c.clientId],
+    );
+    expect((await agentDetail(d, a, ref))?.earlierGrants).toEqual([deny("private", "read")]);
+    expect(await approve({ ref }, { access: "choose", cells: [unset("private", "read")], giveAgain: [deny("private", "read")] })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await privateGrants(c)).toEqual(["private:read:deny"]);
   });
 
   it("saving the access as it is answers that nothing changed, with no record (Uma S1, Remy N1)", async () => {
@@ -478,7 +511,7 @@ describe("the agents section", () => {
     const chosen = { cells: [allow("groups", "read")], access: "choose" as const, giveAgain: [{ selector: { kind: "private" as const }, action: "read" as const, effect: "allow" as const }] };
     const held = await approveAgent({ ...d, drafts }, slow, await form(fresh.ref, "agent.approve", slow), fresh.ref, chosen);
     expect(held).toMatchObject({ kind: "stepup" });
-    expect(drafts.get(slow.pageSessionId, held.kind === "stepup" ? held.draftKey : "")?.input).toEqual({ access: "choose", cells: chosen.cells, giveAgain: chosen.giveAgain });
+    expect(drafts.get(slow.pageSessionId, held.kind === "stepup" ? held.draftKey : "")?.input).toEqual({ access: "choose", cells: chosen.cells, giveAgain: chosen.giveAgain, basis: [] });
     expect(await saveAgentGrants(d, slow, await form(ref, "agent.grants", slow), ref, { cells: [unset("private", "delete")] })).toEqual({ kind: "done", line: "access_saved" });
     expect(await grants(c)).toEqual(["private:read:allow", "private:write_private:allow"]);
   });

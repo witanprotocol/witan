@@ -6,13 +6,13 @@
 // (REQ-ADM-002 item 4) other than an accessible name, which the `html` tag escapes. An agent of identity level A3 or A4 carries the reason in a warning box, and a save that would widen it to
 // every shared scope goes through a warning page first (REQ-ADM-042).
 import type { FastifyInstance } from "fastify";
-import { isDefaultCell } from "../../admin/prefill.js";
+import { isDefaultCell, startBasis } from "../../admin/prefill.js";
 import { ACCESS_OPTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
 import { accessSummary, cellName, cellText, giveAgainField, matrixTable, parseCells, rowKey } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
-import { AGENTS, REFUSAL, WARNING } from "./copy.js";
+import { AGENTS, REFUSAL, STALE, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";
 import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
@@ -20,6 +20,7 @@ import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
 const SECTION = "agents" as const;
 type Drafted = Awaited<ReturnType<AdminCtx["draft"]>>;
 const NONE: Drafted = {};
+const sameList = (a: readonly string[] | null, b: readonly string[]): boolean => a !== null && a.length === b.length && a.every((x, i) => x === b[i]);
 
 /** What the agent calls itself, or its client ID when it gave no name (Uma M1: never the host, which two agents may share). */
 export const agentName = (a: AgentSummary): string => a.displayName ?? a.address;
@@ -140,7 +141,16 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
   }
   if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back, SECTION);
 
-  const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: d.agent.ref }) : NONE;
+  const sameCell = (x: GrantCell, y: GrantCell): boolean => rowKey(x.selector) === rowKey(y.selector) && x.action === y.action && x.effect === y.effect;
+  const fetched: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: d.agent.ref }) : NONE;
+  // An approval draft keeps only the cells that differ from their starting value, so it is shown again only while what those came from is unchanged and every
+  // kept tick is still offered. Otherwise the page shows the current state and says it changed, never a changed page as the admin's own entries (REQ-ADM-005 item 6).
+  const moved =
+    mode === "approve" &&
+    fetched.kept !== undefined &&
+    (!sameList(fetched.kept.basis ?? null, startBasis(d)) || !(fetched.kept.giveAgain ?? []).every((k) => d.earlierGrants.some((g) => sameCell(k, g))));
+  const drafted: Drafted = moved ? NONE : fetched;
+  const box = extra.box ?? (moved ? STALE.changed(n) : undefined);
   const line = extra.line ?? drafted.line;
   // The choices as posted, or as a step-up kept them (Quinn Q1), else as stored.
   const kept = ctx.form === null ? drafted.kept : undefined;
@@ -152,7 +162,6 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
       : null;
   // A form shown again after a refusal keeps the option the admin chose, and a submission that names none is one by one (REQ-AUTHZ-044 item 6.6).
   const modeNow = ctx.form ? (ctx.form.get("access") ?? "choose") : (kept?.access ?? "personal");
-  const sameCell = (x: GrantCell, y: GrantCell): boolean => rowKey(x.selector) === rowKey(y.selector) && x.action === y.action && x.effect === y.effect;
   const gaPosted = new Set(ctx.form ? Object.keys(ctx.form.withPrefix("ga__")) : d.earlierGrants.filter((g) => (kept?.giveAgain ?? []).some((k) => sameCell(k, g))).map((g) => giveAgainField(g).slice("ga__".length)));
   const modes =
     mode === "approve"
@@ -174,7 +183,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
     section: SECTION,
     line,
     ...(extra.status ? { status: extra.status } : {}),
-    body: html`${extra.box ? focusBox(extra.box) : ""}${levelWarning(a)}${postForm({
+    body: html`${box ? focusBox(box) : ""}${levelWarning(a)}${postForm({
       action,
       csrf: ctx.csrf,
       token,

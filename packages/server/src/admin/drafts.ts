@@ -34,6 +34,7 @@ const CHOICES: Readonly<Record<keyof KeptChoices, (v: unknown) => boolean>> = {
   access: (v) => (ACCESS_OPTIONS as readonly unknown[]).includes(v),
   cells: isCells(["allow", "deny", "unset"]),
   giveAgain: isCells(["allow", "deny"]),
+  basis: isStrings,
 };
 export const DRAFT_TTL_MS = 30 * 60_000;
 /** The key of a draft that could not be kept: it has the shape of a key and names no draft, so the form shown after the step-up says its entries were not kept. */

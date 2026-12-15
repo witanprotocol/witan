@@ -28,3 +28,12 @@ export function startingEffect(
   if (d.status !== "new" || !isDefaultCell({ selector, action })) return "unset";
   return d.earlierGrants.some((g) => at(g) && g.effect === "deny") ? "unset" : "allow";
 }
+
+/**
+ * What the starting values of an approval form come from, as a sorted list: the stored grants and the earlier grants offered, each by its cell and effect. A
+ * step-up draft that keeps only the cells that differ from their starting value is bound to it, and is shown again only while it is unchanged (REQ-ADM-005 item 6).
+ */
+export function startBasis(d: { grants: readonly GrantCell[]; earlierGrants: readonly GrantCell[] }): string[] {
+  const id = (c: GrantCell): string => `${c.selector.kind}:${c.selector.kind === "scope" ? c.selector.scopeId : ""}|${c.action}|${c.effect}`;
+  return [...new Set([...d.grants.map((g) => `stored|${id(g)}`), ...d.earlierGrants.map((g) => `earlier|${id(g)}`)])].sort();
+}

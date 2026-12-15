@@ -126,6 +126,8 @@ export interface KeptChoices {
   readonly access?: AccessOption;
   readonly cells?: readonly GrantSetting[];
   readonly giveAgain?: readonly GrantCell[];
+  /** What the approval form's starting values came from when its draft was kept (`startBasis`); the draft is shown again only while it is unchanged. */
+  readonly basis?: readonly string[];
 }
 
 /** The admin's own entries, given back to the page after a field error or a step-up so it can show them again. Never a secret (REQ-ADM-005 item 2). */
