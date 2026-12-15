@@ -137,7 +137,7 @@ describe("MCP endpoint behind the token check", () => {
     const tok = await fullFlow(env);
     const init = await post(INIT, tok.access_token);
     expect(init.statusCode).toBe(200);
-    expect(rpcJson(init).result.serverInfo).toEqual({ name: "witan", version: "0.1.0-alpha.1" });
+    expect(rpcJson(init).result.serverInfo).toEqual({ name: "witan", version: "0.1.0-alpha.2" });
     const list = await post(rpc("tools/list", 2), tok.access_token);
     expect(list.statusCode).toBe(200);
     expect(rpcJson(list).result.tools).toEqual([]);
