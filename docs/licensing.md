@@ -94,20 +94,20 @@ Development-only tools that are never shipped (linters, test runners) may use an
 
 ## Contribution check (DCO)
 
-Every commit needs a `Signed-off-by` line (see `CONTRIBUTING.md`). The repository is public. The DCO app is installed at the first outside contribution (decision #101); until then nothing checks pull requests automatically. The maintainer certifies each squash merge with their own sign-off, and keeps doing so after the app is installed. The planned enforcement:
+Outside contributors sign off every commit (see `CONTRIBUTING.md`). The repository is public. The DCO app is installed at the first outside contribution; until then nothing checks pull requests automatically. Maintainer and agent work is certified by the owner's `Signed-off-by` line on the squash commit, before and after the app is installed. The planned enforcement:
 
 - **The DCO GitHub app** (`github.com/apps/dco`), made a required status check on `main`. It checks every commit in a pull request and skips merge commits and bot accounts. Settings in `.github/dco.yml`:
 
   ```yaml
   require:
-    members: true
+    members: false
   allowRemediationCommits:
     individual: true
     thirdParty: false
   ```
 
-  `members: true` means maintainers sign off too; nobody is exempt. Individual remediation lets an author fix a missing sign-off with a follow-up commit. Third-party remediation stays off, because nobody may sign off for someone else.
-- **Bots** (for example Dependabot) are skipped by the app. Their pull requests still need a maintainer's review, and a maintainer who edits a bot's branch signs off their own commits.
+  `members: false` means the app does not check commits from repository members. Their work is certified on the squash commit instead, and outside contributors are checked on every commit. Individual remediation lets an author fix a missing sign-off with a follow-up commit. Third-party remediation stays off, because nobody may sign off for someone else.
+- **Bots** (for example Dependabot) are skipped by the app. Their pull requests still need a maintainer's review.
 - **Fallback** if the repository moves to a host or foundation without the app: a CI job that fails when any commit between the base and head of a pull request lacks a `Signed-off-by` line matching its author.
 
 Commits made before the check is switched on are not rechecked.
