@@ -83,6 +83,7 @@ export const REFUSAL_KEYS = [
   "blocked_widening",
   "blocked_new",
   "conflicting_choices",
+  "unknown_option",
   "check_running",
   "self_disable",
   "not_readable",
@@ -122,7 +123,7 @@ export interface KeptChoices {
   readonly groups?: readonly string[];
   readonly admin?: boolean;
   readonly stewardOf?: readonly string[];
-  readonly access?: "personal" | "preset" | "choose";
+  readonly access?: AccessOption;
   readonly cells?: readonly GrantSetting[];
   readonly giveAgain?: readonly GrantCell[];
 }
@@ -474,9 +475,14 @@ export interface AgentDetail {
   forms: Forms<"agent.approve" | "agent.grants" | "agent.give_again" | "agent.block" | "agent.unblock">;
 }
 
+/** How the approval form sets access (REQ-ADM-042): the new-agent defaults only, the preset, or every cell one by one. */
+export type AccessOption = "personal" | "preset" | "choose";
+export const ACCESS_OPTIONS: readonly AccessOption[] = ["personal", "preset", "choose"];
+
+/** What an approval form submits (REQ-AUTHZ-044 item 6.6): the option it names, every cell it shows, and the earlier grants ticked to give again. */
 export interface AgentApproveInput {
+  access: AccessOption;
   cells: GrantSetting[];
-  preset: boolean;
   giveAgain: GrantCell[];
 }
 

@@ -157,6 +157,7 @@ export const REFUSAL: Record<RefusalKey, (n: RefusalNames) => { h1: string; text
   blocked_widening: (n) => ({ h1: "The agent is blocked", text: `${nm(n.agent, "This agent")} is blocked. Unblock it before you give it more access. ${NOTHING}` }),
   blocked_new: (n) => ({ h1: "The agent is blocked", text: `${nm(n.agent, "This agent")} is blocked and has not been approved. Its access cannot be changed until you unblock it and approve it. ${NOTHING}` }),
   conflicting_choices: () => ({ h1: "The choices disagree", text: `Two of your choices give the same access different settings. Check the choices and send the form again. ${NOTHING}` }),
+  unknown_option: () => ({ h1: "That way of setting access is not offered", text: `The form named a way of setting access that this page does not offer. Open the approval page again and send the form from there. ${NOTHING}` }),
   check_running: () => ({ h1: "A check is already running", text: "A check is already running. Try again when it has finished." }),
   self_disable: () => ({ h1: "Your own account cannot be turned off", text: `You cannot turn off your own account. ${NOTHING}` }),
   not_readable: () => ({ h1: "The record cannot be opened", text: `This account's record cannot be opened, so this cannot be done. ${NOTHING}` }),
@@ -634,6 +635,7 @@ export const AGENTS = {
   allow: "Allow",
   deny: "Deny",
   doesNotApply: "Does not apply",
+  prefillNote: "Each person's private notes start at Allow for reading, writing and deleting, which is what a new agent can already do with them. Change a cell to Not set or Deny if the agent should not.",
   denyWins: "Deny wins over Allow. An agent is never allowed to approve or declassify proposals, restore or roll back versions, erase personal data, or manage Witan. People do those on these pages.",
   cellLabel: (action: string, row: string): string => `${action} in ${row}`,
   // Approve

@@ -4,6 +4,7 @@
 // action. Each cell is a select named by its visible word and its row ("Read in Sales"); a cell that cannot apply says "Does not apply" in words. The rows are not
 // wrapped in a group role. The cell names are `c__<row>.<action>`, one value each, so the form never repeats a field (Kai I6).
 import { GRANT_ACTIONS, type AgentDetail, type GrantAction, type GrantCell, type GrantSelector, type GrantSetting } from "../../admin/api.js";
+import { sameSelector, startingEffect } from "../../admin/prefill.js";
 import { html, type Html } from "../html.js";
 import { dataTable, selectControl, type Column } from "./components.js";
 import { AGENTS, COMMON } from "./copy.js";
@@ -13,8 +14,6 @@ export interface MatrixRow {
   label: string;
   selector: GrantSelector;
 }
-
-const same = (a: GrantSelector, b: GrantSelector): boolean => a.kind === b.kind && (a.kind !== "scope" || (b.kind === "scope" && a.scopeId === b.scopeId));
 
 export function rowKey(s: GrantSelector): string {
   return s.kind === "scope" ? `s-${s.scopeId}` : s.kind;
@@ -36,11 +35,7 @@ export function applies(selector: GrantSelector, action: GrantAction): boolean {
 
 export const cellName = (row: string, action: GrantAction): string => `c__${row}.${action}`;
 
-export function effectOf(grants: readonly GrantCell[], selector: GrantSelector, action: GrantAction): "allow" | "deny" | "unset" {
-  return grants.find((g) => g.action === action && same(g.selector, selector))?.effect ?? "unset";
-}
-
-/** The matrix. `posted` holds the values of a form that came back (kept as typed), else the grants as they are. */
+/** The matrix. `posted` holds the values of a form that came back (kept as typed), else each cell starts at its starting value (REQ-AUTHZ-044 item 6). */
 export function matrixTable(d: AgentDetail, posted: Record<string, string> | null): Html {
   const rows = rowsOf(d);
   const cols: Column<MatrixRow>[] = [
@@ -50,7 +45,7 @@ export function matrixTable(d: AgentDetail, posted: Record<string, string> | nul
       cell: (r) => {
         if (!applies(r.selector, action)) return html`<span class="muted">${AGENTS.doesNotApply}</span>`;
         const name = cellName(r.key, action);
-        const value = posted?.[name] ?? effectOf(d.grants, r.selector, action);
+        const value = posted?.[name] ?? startingEffect({ status: d.agent.status, grants: d.grants, earlierGrants: d.earlierGrants }, r.selector, action);
         return selectControl({
           id: `cell-${r.key}-${action}`,
           name,
@@ -83,7 +78,7 @@ export function parseCells(d: AgentDetail, fields: Record<string, string>): Gran
 
 /** "Read in Sales" for a cell, as used by the "Give again" choices and the access summary. */
 export function cellText(d: AgentDetail, c: GrantCell): string {
-  const row = rowsOf(d).find((r) => same(r.selector, c.selector));
+  const row = rowsOf(d).find((r) => sameSelector(r.selector, c.selector));
   return AGENTS.cellLabel(AGENTS.actions[c.action], row?.label ?? COMMON.unknown);
 }
 

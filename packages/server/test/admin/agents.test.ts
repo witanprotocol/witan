@@ -66,7 +66,7 @@ describe("the agents section", () => {
   };
   const approved = async (o: { redirects?: string[] } = {}) => {
     const s = await seen(o);
-    expect(await approveAgent(d, a, await form(s.ref, "agent.approve"), s.ref, { cells: [], preset: false, giveAgain: [] })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await approveAgent(d, a, await form(s.ref, "agent.approve"), s.ref, { cells: [], access: "personal", giveAgain: [] })).toEqual({ kind: "done", line: "agent_approved" });
     return s;
   };
   const grants = async (c: Client) =>
@@ -87,7 +87,7 @@ describe("the agents section", () => {
   };
   const deny = (kind: "private" | "groups" | "org", action: GrantCell["action"]): GrantCell => ({ selector: { kind }, action, effect: "deny" });
   const approve = async (s: { ref: AgentRef }, input: Partial<Parameters<typeof approveAgent>[4]> = {}, actor = a) =>
-    approveAgent(d, actor, await form(s.ref, "agent.approve", actor), s.ref, { cells: [], preset: false, giveAgain: [], ...input });
+    approveAgent(d, actor, await form(s.ref, "agent.approve", actor), s.ref, { cells: [], access: "personal", giveAgain: [], ...input });
   const store = (c: Client, selector: "private" | "groups" | "org", action: GrantCell["action"], effect: "allow" | "deny") =>
     pool().query("insert into agent_grants (client_id, selector, actions, effect) values ($1, $2, $3, $4)", [c.clientId, selector, [action], effect]);
   const allow = (kind: "private" | "groups" | "org", action: GrantCell["action"]): GrantCell => ({ selector: { kind }, action, effect: "allow" });
@@ -109,7 +109,7 @@ describe("the agents section", () => {
     const token = await form(ref, "agent.approve");
     await redeem({ ...named, name: "Acme Notes 2", declaredName: "Acme Notes 2" });
     expect((await agentDetail(d, a, ref))?.agent.displayName).toBe("Acme Notes 2");
-    expect(await approveAgent(d, a, token, ref, { cells: [], preset: false, giveAgain: [] })).toMatchObject({ kind: "stale" });
+    expect(await approveAgent(d, a, token, ref, { cells: [], access: "personal", giveAgain: [] })).toMatchObject({ kind: "stale" });
   });
 
   it("REQ-PRIN-034 item 3: names that differ only after code point 200 are one kept name, so a sign-in with the other leaves the entry and its generation alone", async () => {
@@ -135,7 +135,7 @@ describe("the agents section", () => {
     const { c, ref } = await seen();
     const token = await form(ref, "agent.approve");
     await redeem({ ...c, redirectUris: ["https://elsewhere.example:8443/cb"] });
-    expect(await approveAgent(d, a, token, ref, { cells: [], preset: false, giveAgain: [] })).toMatchObject({ kind: "stale", why: "changed" });
+    expect(await approveAgent(d, a, token, ref, { cells: [], access: "personal", giveAgain: [] })).toMatchObject({ kind: "stale", why: "changed" });
     expect(await statusOf(c)).toBe("new");
     expect(await grants(c)).toEqual([]);
     const detail = await agentDetail(d, a, ref);
@@ -159,7 +159,7 @@ describe("the agents section", () => {
     const { c, ref } = await seen();
     await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:444/cb`] });
     await redeem(c);
-    const out = await approveAgent(d, a, await form(ref, "agent.approve"), ref, { cells: [{ selector: { kind: "private" }, action: "delete", effect: "deny" }], preset: true, giveAgain: [] });
+    const out = await approveAgent(d, a, await form(ref, "agent.approve"), ref, { cells: [{ selector: { kind: "private" }, action: "delete", effect: "deny" }], access: "preset", giveAgain: [] });
     expect(out).toEqual({ kind: "done", line: "agent_approved" });
     expect(await grants(c)).toEqual([
       "groups:propose:allow",
@@ -184,7 +184,7 @@ describe("the agents section", () => {
 
     const loop = await seen({ redirects: ["http://127.0.0.1:7777/cb"] });
     expect(await agentDetail(d, a, loop.ref)).toMatchObject({ agent: { level: "A3", levelReason: "loopback_only" }, presetAllowed: false });
-    expect(await approveAgent(d, a, await form(loop.ref, "agent.approve"), loop.ref, { cells: [], preset: true, giveAgain: [] })).toEqual({ kind: "refused", reason: "preset_not_allowed" });
+    expect(await approveAgent(d, a, await form(loop.ref, "agent.approve"), loop.ref, { cells: [], access: "preset", giveAgain: [] })).toEqual({ kind: "refused", reason: "preset_not_allowed" });
     expect(await grants(loop.c)).toEqual([]);
   });
 
@@ -211,7 +211,7 @@ describe("the agents section", () => {
 
   it("TC-AUTH-054 (i3): the preset, and earlier grants given again after a reset, are recorded as the net grants too", async () => {
     const preset = await seen();
-    expect(await approve(preset, { preset: true })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await approve(preset, { access: "preset" })).toEqual({ kind: "done", line: "agent_approved" });
     expect(await netRecords(preset.c)).toEqual(await grants(preset.c));
 
     const { c, ref } = await approved();
@@ -227,7 +227,7 @@ describe("the agents section", () => {
 
   it("TC-AUTH-054 (i5): inputs that give one cell two values are refused, with nothing changed and no record; the same value twice is stored once", async () => {
     const one = await seen();
-    expect(await approve(one, { preset: true, cells: [deny("groups", "read")] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
+    expect(await approve(one, { access: "preset", cells: [deny("groups", "read")] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
     expect(await approve(one, { cells: [allow("private", "read"), deny("private", "read")] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
     expect(await statusOf(one.c)).toBe("new");
     expect(await grants(one.c)).toEqual([]);
@@ -250,8 +250,8 @@ describe("the agents section", () => {
     expect(await approve(two, { cells: [unset("private", "delete"), allow("private", "delete")] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
     // A refusal does not use the form up: the approval form shown again is answered with the corrected choices (spec row 198, Remy I2).
     const token = await form(two.ref, "agent.approve");
-    expect(await approveAgent(d, a, token, two.ref, { cells: [deny("groups", "read")], preset: true, giveAgain: [] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
-    expect(await approveAgent(d, a, token, two.ref, { cells: [], preset: true, giveAgain: [] })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await approveAgent(d, a, token, two.ref, { cells: [deny("groups", "read")], access: "preset", giveAgain: [] })).toEqual({ kind: "refused", reason: "conflicting_choices" });
+    expect(await approveAgent(d, a, token, two.ref, { cells: [], access: "preset", giveAgain: [] })).toEqual({ kind: "done", line: "agent_approved" });
   });
 
   it("TC-AUTH-054 (i6): a blocked new entry takes no grant change, and unblocking returns it to new with only the defaults (Kai I1)", async () => {
@@ -296,7 +296,7 @@ describe("the agents section", () => {
   it("TC-AUTH-054 (i8a), (i8b): the preset never replaces a stored deny, and an earlier allow given again over a stored deny is refused (decision #317)", async () => {
     const preset = await seen();
     await store(preset.c, "org", "read", "deny");
-    expect(await approve(preset, { preset: true })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await approve(preset, { access: "preset" })).toEqual({ kind: "done", line: "agent_approved" });
     expect(await grants(preset.c)).toEqual([
       "groups:propose:allow",
       "groups:read:allow",
@@ -320,6 +320,72 @@ describe("the agents section", () => {
     expect(await statusOf(c)).toBe("new");
     expect(await grants(c)).toEqual(["org:read:deny"]);
     expect((await records(c)).length).toBe(before);
+  });
+
+  const prefilled = [allow("private", "read"), allow("private", "write_private"), allow("private", "delete")];
+  const privateGrants = async (c: Client) => (await grants(c)).filter((g) => g.startsWith("private:"));
+
+  it("TC-AUTH-054 (i9a), (i9b), (i9d), (i9g): the prefilled private cells are the starting values; the one-by-one option stores what is submitted and adds no default, the others take a cell only where it differs (REQ-AUTHZ-044 item 6)", async () => {
+    // Defaults-only and preset: the untouched form submits the starting values, which are no input; the defaults fill the cells.
+    for (const access of ["personal", "preset"] as const) {
+      const s = await seen();
+      expect(await approve(s, { access, cells: [...prefilled, unset("groups", "read")] })).toEqual({ kind: "done", line: "agent_approved" });
+      expect(await privateGrants(s.c)).toEqual(["private:delete:allow", "private:read:allow", "private:write_private:allow"]);
+      expect(await netRecords(s.c)).toEqual(await grants(s.c));
+    }
+    // A changed cell is an input under the defaults-only option: read set to not set stores no read, write set to deny stores the deny.
+    const changed = await seen();
+    expect(await approve(changed, { access: "personal", cells: [unset("private", "read"), deny("private", "write_private"), allow("private", "delete")] })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await privateGrants(changed.c)).toEqual(["private:delete:allow", "private:write_private:deny"]);
+    expect(await netRecords(changed.c)).toEqual(await grants(changed.c));
+    // One by one: every cell holds exactly what was submitted, and a default is added to none.
+    const chosen = await seen();
+    expect(await approve(chosen, { access: "choose", cells: [...prefilled, allow("org", "read")] })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await grants(chosen.c)).toEqual(["org:read:allow", "private:delete:allow", "private:read:allow", "private:write_private:allow"]);
+    expect(await netRecords(chosen.c)).toEqual(await grants(chosen.c));
+    const off = await seen();
+    expect(await approve(off, { access: "choose", cells: [unset("private", "read"), deny("private", "write_private"), allow("private", "delete")] })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await privateGrants(off.c)).toEqual(["private:delete:allow", "private:write_private:deny"]);
+    // A cell the submission leaves out keeps what is stored, which for a new entry is no grant: no default.
+    const left = await seen();
+    expect(await approve(left, { access: "choose", cells: [allow("private", "read"), allow("private", "delete")] })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await privateGrants(left.c)).toEqual(["private:delete:allow", "private:read:allow"]);
+    expect(await netRecords(left.c)).toEqual(await grants(left.c));
+  });
+
+  it("TC-AUTH-054 (i9c): a stored deny on a prefilled cell is its starting value under every option and is never replaced by the prefill", async () => {
+    for (const access of ["personal", "preset", "choose"] as const) {
+      const s = await seen();
+      await store(s.c, "private", "read", "deny");
+      // The form shows deny on read and the prefill on the other two, and submits them as shown.
+      expect(await approve(s, { access, cells: [deny("private", "read"), allow("private", "write_private"), allow("private", "delete")] })).toEqual({ kind: "done", line: "agent_approved" });
+      expect(await privateGrants(s.c)).toEqual(["private:delete:allow", "private:read:deny", "private:write_private:allow"]);
+      expect(await netRecords(s.c)).toEqual(["private:delete:allow", "private:write_private:allow"]);
+    }
+  });
+
+  it("TC-AUTH-054 (i9i): no prefill over an earlier deny: not set is no input, so giving the deny again stores it with no conflict, and not giving it stores no grant under one by one", async () => {
+    const { c, ref } = await approved();
+    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read")] });
+    await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8083/cb`] });
+    expect((await agentDetail(d, a, ref))?.earlierGrants).toEqual([deny("private", "read")]);
+    const view = [unset("private", "read"), allow("private", "write_private"), allow("private", "delete")];
+    // Not giving it again: no read grant and no record of one.
+    expect(await approve({ ref }, { access: "choose", cells: view })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await privateGrants(c)).toEqual(["private:delete:allow", "private:write_private:allow"]);
+    // After a second reset, giving the deny again: stored, no conflict.
+    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read")] });
+    await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8084/cb`] });
+    expect(await approve({ ref }, { access: "choose", cells: view, giveAgain: [deny("private", "read")] })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await privateGrants(c)).toEqual(["private:delete:allow", "private:read:deny", "private:write_private:allow"]);
+  });
+
+  it("under a defaults-only option an earlier deny starts the cell at not set and the default still fills it, the known limit of REQ-AUTHZ-044 item 6", async () => {
+    const { c, ref } = await approved();
+    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read")] });
+    await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8085/cb`] });
+    expect(await approve({ ref }, { access: "personal", cells: [unset("private", "read"), allow("private", "write_private"), allow("private", "delete")] })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await privateGrants(c)).toEqual(["private:delete:allow", "private:read:allow", "private:write_private:allow"]);
   });
 
   it("saving the access as it is answers that nothing changed, with no record (Uma S1, Remy N1)", async () => {
@@ -348,7 +414,7 @@ describe("the agents section", () => {
     expect(drafts.get(slow.pageSessionId, up.kind === "stepup" ? up.draftKey : "", { kind: "agent.grants", objectRef: ref })?.input).toEqual({ cells });
     // So does an approval: the mode, the cells and the grants to give again.
     const fresh = await seen();
-    const chosen = { cells: [allow("groups", "read")], preset: false, giveAgain: [{ selector: { kind: "private" as const }, action: "read" as const, effect: "allow" as const }] };
+    const chosen = { cells: [allow("groups", "read")], access: "choose" as const, giveAgain: [{ selector: { kind: "private" as const }, action: "read" as const, effect: "allow" as const }] };
     const held = await approveAgent({ ...d, drafts }, slow, await form(fresh.ref, "agent.approve", slow), fresh.ref, chosen);
     expect(held).toMatchObject({ kind: "stepup" });
     expect(drafts.get(slow.pageSessionId, held.kind === "stepup" ? held.draftKey : "")?.input).toEqual({ access: "choose", cells: chosen.cells, giveAgain: chosen.giveAgain });
@@ -410,7 +476,7 @@ describe("the agents section", () => {
     expect(await grants(c)).toEqual([]);
     expect(await unblockAgent(d, a, await form(ref, "agent.unblock"), ref)).toEqual({ kind: "done", line: "agent_unblocked" });
     expect(await statusOf(c)).toBe("new");
-    expect(await approveAgent(d, a, await form(ref, "agent.approve"), ref, { cells: [], preset: false, giveAgain: [allow("groups", "read")] })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await approveAgent(d, a, await form(ref, "agent.approve"), ref, { cells: [], access: "personal", giveAgain: [allow("groups", "read")] })).toEqual({ kind: "done", line: "agent_approved" });
     expect(await grants(c)).toContain("groups:read:allow");
     expect((await pool().query("select count(*)::int as n from agent_grants_before_reset where client_id = $1", [c.clientId])).rows[0]).toEqual({ n: 0 });
   });

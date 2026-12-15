@@ -1080,7 +1080,9 @@ export function adminAuthCases(w: World): void {
       expect(new Set(recs.map((r) => r.attrs["action_id"])).size, "all under the approval's action_id").toBe(1);
       const grantRecs = recs.filter((r) => r.action === "agent.grant");
       expect(grantRecs.filter((r) => r.attrs["change"] === "removed").map(grantKey), "one removed record, for the deny").toEqual(["private.delete=deny"]);
-      expect(grantRecs.filter((r) => r.attrs["change"] === "added").map(grantKey), "the allow is added").toContain("private.delete=allow");
+      expect(grantRecs.filter((r) => r.attrs["change"] === "added").map(grantKey), "the allow of delete and the prefill's allow of read and write_private are added").toEqual(
+        expect.arrayContaining(["private.delete=allow", "private.read=allow", "private.write_private=allow"]),
+      );
       expect(grantRecs.filter((r) => String(r.attrs["actions"]).includes("delete")).length, "no record of a grant stored neither before nor after").toBe(2);
       await resetEntry("newbie");
     }, 1_200_000);
@@ -1141,6 +1143,194 @@ export function adminAuthCases(w: World): void {
         await reapproveClaude();
       }
     }, 1_200_000);
+
+    // ---- (i9) the prefill of the approval form (REQ-AUTHZ-044 item 6, REQ-ADM-042; decisions #327 and #331). Unless a part says otherwise, dave approves by setting the cells one by one. ----
+    /** The value a control of the approval or access form of the page shows, by the cell (`<selector>.<action>`; a group scope's selector is `s-<id>`). */
+    const cellValue = (page: Pg, cell: string, what: "approve" | "access" = "approve"): string | undefined => page.form({ action: new RegExp(`/${what}`) }).fields.find(([n]) => n === `c__${cell}`)?.[1];
+    const PRIVATE = ["read", "write_private", "delete"] as const;
+    /** Opens the approval form of the entry and submits it as the one-by-one option with the cells set as named (`<selector>.<action>` to value; `null` leaves the control out of the post). */
+    const approveOneByOne = async (d: Browser, ref: string, cells: Record<string, "allow" | "deny" | "unset" | null> = {}, extra: Record<string, string | null> = {}): Promise<Pg> => {
+      const page = await d.get(ADMIN_PATH.agentAction(ref, "approve"));
+      return d.submit(page, { action: /\/approve/ }, { access: "choose", ...Object.fromEntries(Object.entries(cells).map(([k, v]) => [`c__${k}`, v])), ...extra });
+    };
+    const privateStored = async (agent: "claude" | "newbie"): Promise<string> =>
+      (await a.sql("item", `select selector || ':' || array_to_string(actions, '+') || ':' || effect from agent_grants where client_id = ${quote(w.client(agent).clientId)} and selector = 'private' order by 1`)).trim().replace(/\s+/g, " ");
+
+    it("TC-AUTH-054 (i9a) the three private cells are shown at allow, enabled and changeable, nothing else is prefilled, and an untouched form stores them and the agent reads and writes private notes", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const page = await d.get(ADMIN_PATH.agentAction(ref, "approve"));
+      const form = page.form({ action: /\/approve/ });
+      for (const act of PRIVATE) {
+        expect(cellValue(page, `private.${act}`), `${act} on private shows allow`).toBe("allow");
+        const tag = new RegExp(`<select\\b[^>]*name="c__private\\.${act}"[^>]*>`).exec(form.html)?.[0] ?? "";
+        expect(tag, `the control of ${act} on private is a select`).not.toBe("");
+        expect(tag, `and is enabled`).not.toMatch(/disabled/);
+      }
+      expect(form.choices, "the controls offer not set, allow and deny").toEqual(expect.arrayContaining(["unset", "allow", "deny"]));
+      const others = form.fields.filter(([n]) => n.startsWith("c__") && !n.startsWith("c__private."));
+      expect(others.length, "the form has controls for groups, org and group scopes").toBeGreaterThan(0);
+      expect(others.filter(([, v]) => v !== "unset"), "every other control shows not set").toEqual([]);
+      const m = await S.mark();
+      expect(outcomeOf(await d.submit(page, { action: /\/approve/ }, { access: "choose" })), "dave approves without changing a control").toBe("ok");
+      await expectNet(m, "newbie", "(i9a)", { expectShown: ["private.delete=allow", "private.read=allow", "private.write_private=allow"] });
+      w.forget();
+      expect((await getItem(w, "alice", "newbie", w.id("PA"))).isError, "brain_get of PA in ctx(alice, newbie) returns PA").toBe(false);
+      const stored = await w.call("alice", "newbie", "brain_remember", { title: `P${uniq("")}`, content: "A private note through newbie." });
+      expect(stored.isError, "brain_remember with no target stores a private version").toBe(false);
+      await resetEntry("newbie");
+    }, 900_000);
+
+    it("TC-AUTH-054 (i9b) a prefilled cell the admin changes is stored as changed, and the agent that cannot read cannot write either (REQ-TOOL-104)", async () => {
+      const d = await S.fresh("dave");
+      const m = await S.mark();
+      expect(outcomeOf(await approveOneByOne(d, await entryOf(d, "newbie"), { "private.read": "unset", "private.write_private": "deny" })), "dave approves newbie").toBe("ok");
+      const recs = (await agentRecords(m)).filter((r) => r.action === "agent.grant");
+      expect(recs.map(grantKey).sort(), "added: deny write_private and allow delete, nothing for read").toEqual(["private.delete=allow", "private.write_private=deny"]);
+      expect(recs.map((r) => r.attrs["change"]), "all additions").toEqual(recs.map(() => "added"));
+      w.forget();
+      expectNxEq(await getItem(w, "alice", "newbie", w.id("PA")), await getItem(w, "alice", "newbie", randomId()), "brain_get of PA in ctx(alice, newbie)");
+      const stored = await w.call("alice", "newbie", "brain_remember", { title: `P${uniq("")}`, content: "A private note through newbie." });
+      expect(stored.isError, "brain_remember with no target is refused as not found").toBe(true);
+    }, 900_000);
+
+    it("TC-AUTH-054 (i9c) a stored deny is shown, kept and not replaced by the prefill (storage access)", async () => {
+      await withServerStopped(storeGrant("newbie", "private", "read", "deny"));
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const page = await d.get(ADMIN_PATH.agentAction(ref, "approve"));
+      expect(cellValue(page, "private.read"), "read on private shows deny").toBe("deny");
+      expect(cellValue(page, "private.write_private"), "write_private shows allow").toBe("allow");
+      expect(cellValue(page, "private.delete"), "delete shows allow").toBe("allow");
+      const m = await S.mark();
+      expect(outcomeOf(await d.submit(page, { action: /\/approve/ }, { access: "choose" })), "dave approves without changing a control").toBe("ok");
+      expect(await privateStored("newbie"), "the deny is still stored").toContain("private:read:deny");
+      w.forget();
+      expectNxEq(await getItem(w, "alice", "newbie", w.id("PA")), await getItem(w, "alice", "newbie", randomId()), "brain_get of PA in ctx(alice, newbie)");
+      const recs = (await agentRecords(m)).filter((r) => r.action === "agent.grant");
+      expect(recs.filter((r) => String(r.attrs["actions"]).includes("read")), "no agent.grant record of read on private").toEqual([]);
+      expect(recs.map(grantKey).sort(), "added records for write_private and delete").toEqual(["private.delete=allow", "private.write_private=allow"]);
+      await resetEntry("newbie");
+    }, 1_200_000);
+
+    it("TC-AUTH-054 (i9d) a one-by-one post that leaves out a control adds no default; with no option it is read the same way; an unknown option is refused", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      expect(outcomeOf(await approveOneByOne(d, ref, { "private.write_private": null })), "(1) the post names the option and leaves out write_private").toBe("ok");
+      expect(await privateStored("newbie"), "(1) allow read and delete stored, nothing for write_private").toBe("private:delete:allow private:read:allow");
+      await resetEntry("newbie");
+      const d2 = await S.fresh("dave");
+      expect(outcomeOf(await approveOneByOne(d2, await entryOf(d2, "newbie"), { "private.write_private": null }, { access: null })), "(2) the same post without the option field").toBe("ok");
+      expect(await privateStored("newbie"), "(2) as (1): no default is added").toBe("private:delete:allow private:read:allow");
+      await resetEntry("newbie");
+      const d3 = await S.fresh("dave");
+      const m = await S.mark();
+      const out = await approveOneByOne(d3, await entryOf(d3, "newbie"), {}, { access: "everything" });
+      expect(outcomeOf(out), "(3) an option the page does not offer is refused").not.toBe("ok");
+      expect(await statusOf("newbie"), "(3) newbie stays new").toBe("new");
+      expect(await agentRecords(m), "(3) export holds no agent.status or agent.grant record").toEqual([]);
+    }, 1_800_000);
+
+    it("TC-AUTH-054 (i9e) after a refusal the form shows the chosen values and the option, and the starting values elsewhere", async () => {
+      try {
+        await resetClaude();
+        const d = await S.fresh("dave");
+        const claude = await entryOf(d, "claude");
+        const page = await d.get(ADMIN_PATH.agentAction(claude, "approve"));
+        const give = giveAgainName(page, /read in (the )?org/i);
+        const m = await S.mark();
+        const out = await d.submit(page, { action: /\/approve/ }, { access: "choose", "c__private.read": "unset", "c__org.read": "deny", [give]: "1" });
+        expect(out.status, "refused as in (i5)").toBe(409);
+        expect(out.says(/disagree|different|conflict/i), "with the message that two choices disagree").toBe(true);
+        expect(out.form({ action: /\/approve/ }).fields.find(([n]) => n === "access")?.[1], "the one-by-one option is selected").toBe("choose");
+        expect(cellValue(out, "private.read"), "read on private shows not set").toBe("unset");
+        expect(cellValue(out, "private.write_private"), "write_private shows allow").toBe("allow");
+        expect(cellValue(out, "private.delete"), "delete shows allow").toBe("allow");
+        expect(await agentRecords(m), "nothing was written").toEqual([]);
+      } finally {
+        await reapproveClaude();
+      }
+    }, 1_800_000);
+
+    it("TC-AUTH-054 (i9f) the form that changes the access of an approved entry shows only what is stored and saves nothing when unchanged", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      expect(outcomeOf(await approveOneByOne(d, ref, { "private.read": "unset", "private.write_private": "deny" })), "setup: dave approves newbie as in (i9b)").toBe("ok");
+      try {
+        const page = await (await S.fresh("dave")).get(ADMIN_PATH.agentAction(ref, "access"));
+        expect(cellValue(page, "private.read", "access"), "read on private shows not set").toBe("unset");
+        expect(cellValue(page, "private.write_private", "access"), "write_private shows deny").toBe("deny");
+        expect(cellValue(page, "private.delete", "access"), "delete shows allow").toBe("allow");
+        const m = await S.mark();
+        await (await S.fresh("dave")).submit(page, { action: /\/access/ });
+        expect(await S.records(m, "agent.grant"), "no agent.grant record from that save").toEqual([]);
+      } finally {
+        await resetEntry("newbie");
+      }
+    }, 900_000);
+
+    it("TC-AUTH-054 (i9g) under the defaults-only option a changed cell is an input and an unchanged one is not", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const m = await S.mark();
+      const page = await d.get(ADMIN_PATH.agentAction(ref, "approve"));
+      expect(outcomeOf(await d.submit(page, { action: /\/approve/ }, { access: "personal", "c__private.read": "unset" })), "dave approves with read changed to not set").toBe("ok");
+      const recs = (await agentRecords(m)).filter((r) => r.action === "agent.grant");
+      expect(recs.map(grantKey).sort(), "no read, and write_private and delete added").toEqual(["private.delete=allow", "private.write_private=allow"]);
+      expect(await privateStored("newbie"), "stored the same").toBe("private:delete:allow private:write_private:allow");
+      await resetEntry("newbie");
+      const m2 = await S.mark();
+      expect(outcomeOf((await adm.setAccess(await S.fresh("dave"), await entryOf(await S.fresh("dave"), "newbie"), {}, { approve: true })).out), "in a fresh run, dave approves without changing any control").toBe("ok");
+      expect((await agentRecords(m2)).filter((r) => r.action === "agent.grant").map(grantKey).sort(), "as (d)").toEqual(["private.delete=allow", "private.read=allow", "private.write_private=allow"]);
+      await resetEntry("newbie");
+    }, 1_200_000);
+
+    it("TC-AUTH-054 (i9h) across a step-up the form comes back with the option and the chosen values", async () => {
+      const stale = await S.notFresh("dave");
+      const ref = await entryOf(stale, "newbie");
+      const page = await stale.get(ADMIN_PATH.agentAction(ref, "approve"));
+      const out = await stale.submit(page, { action: /\/approve/ }, { access: "choose", "c__private.read": "unset" });
+      expect(outcomeOf(out), "dave is sent to step up").toBe("stepup");
+      const back = await stale.submit(out, { field: "code" }, { code: await acc.code("dave") });
+      const shown = back.url.pathname.startsWith("/admin") ? back : await stale.get(ADMIN_PATH.agentAction(ref, "approve"));
+      expect(shown.form({ action: /\/approve/ }).fields.find(([n]) => n === "access")?.[1], "the one-by-one option is selected").toBe("choose");
+      expect(cellValue(shown, "private.read"), "read on private shows not set").toBe("unset");
+      expect(cellValue(shown, "private.write_private"), "write_private shows allow").toBe("allow");
+      expect(cellValue(shown, "private.delete"), "delete shows allow").toBe("allow");
+      expect(outcomeOf(await (await S.fresh("dave")).submit(shown, { action: /\/approve/ })), "dave submits it").toBe("ok");
+      expect(await privateStored("newbie"), "no grant of read; write_private and delete stored").toBe("private:delete:allow private:write_private:allow");
+      await resetEntry("newbie");
+    }, 900_000);
+
+    it("TC-AUTH-054 (i9i) no prefill over an earlier deny: read starts at not set, giving the deny again stores it with no conflict, not giving it stores nothing", async () => {
+      const earlierDeny = async (): Promise<{ page: Pg; d: Browser; claude: string }> => {
+        const d0 = await S.fresh("dave");
+        const claude = await entryOf(d0, "claude");
+        expect(outcomeOf((await adm.setAccess(d0, claude, { "private:read": "deny" })).out), "dave adds deny read on private to claude").toBe("ok");
+        await resetClaude();
+        const d = await S.fresh("dave");
+        return { d, claude, page: await d.get(ADMIN_PATH.agentAction(claude, "approve")) };
+      };
+      try {
+        const one = await earlierDeny();
+        expect(cellValue(one.page, "private.read"), "read on private shows not set").toBe("unset");
+        expect(cellValue(one.page, "private.write_private"), "write_private shows allow").toBe("allow");
+        expect(cellValue(one.page, "private.delete"), "delete shows allow").toBe("allow");
+        const give = giveAgainName(one.page, /read in each person's private notes/i);
+        const m = await S.mark();
+        expect(outcomeOf(await one.d.submit(one.page, { action: /\/approve/ }, { access: "choose", [give]: "1" })), "(1) giving the deny again: the approval completes").toBe("ok");
+        expect(await privateStored("claude"), "(1) deny read stored").toContain("private:read:deny");
+        expect((await agentRecords(m)).filter((r) => r.action === "agent.grant").map(grantKey), "(1) deny read recorded as added").toContain("private.read=deny");
+        await reapproveClaude();
+        const two = await earlierDeny();
+        const m2 = await S.mark();
+        expect(outcomeOf(await two.d.submit(two.page, { action: /\/approve/ }, { access: "choose" })), "(2) not giving it again: the approval completes").toBe("ok");
+        expect(await privateStored("claude"), "(2) no grant of read").not.toContain("private:read");
+        expect((await agentRecords(m2)).filter((r) => String(r.attrs["actions"]).includes("read") && r.attrs["selector"] === "private"), "(2) no record of read on private").toEqual([]);
+      } finally {
+        await reapproveClaude();
+      }
+    }, 2_400_000);
   });
 
   // ============================================================================================================================================================

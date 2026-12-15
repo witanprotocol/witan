@@ -6,10 +6,10 @@
 // (REQ-ADM-002 item 4) other than an accessible name, which the `html` tag escapes. An agent of identity level A3 or A4 carries the reason in a warning box, and a save that would widen it to
 // every shared scope goes through a warning page first (REQ-ADM-042).
 import type { FastifyInstance } from "fastify";
-import type { AgentDetail, AgentRef, AgentSummary, FormToken, GrantCell } from "../../admin/api.js";
+import { ACCESS_OPTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
-import { accessSummary, cellName, cellText, effectOf, matrixTable, parseCells, rowKey } from "./access-matrix.js";
+import { accessSummary, cellName, cellText, matrixTable, parseCells, rowKey } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
 import { AGENTS, REFUSAL, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
@@ -149,7 +149,8 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
     : kept?.cells
       ? Object.fromEntries(kept.cells.map((c) => [cellName(rowKey(c.selector), c.action), c.effect]))
       : null;
-  const modeNow = ctx.form?.get("access") ?? kept?.access ?? "personal";
+  // A form shown again after a refusal keeps the option the admin chose, and a submission that names none is one by one (REQ-AUTHZ-044 item 6.6).
+  const modeNow = ctx.form ? (ctx.form.get("access") ?? "choose") : (kept?.access ?? "personal");
   const sameCell = (x: GrantCell, y: GrantCell): boolean => rowKey(x.selector) === rowKey(y.selector) && x.action === y.action && x.effect === y.effect;
   const gaPosted = new Set(
     ctx.form ? Object.keys(ctx.form.withPrefix("ga__")) : d.earlierGrants.flatMap((g, i) => ((kept?.giveAgain ?? []).some((k) => sameCell(k, g)) ? [String(i)] : [])),
@@ -178,7 +179,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
       action,
       csrf: ctx.csrf,
       token,
-      children: html`${modes}${matrixTable(d, postedCells)}<p class="muted">${AGENTS.denyWins}</p>${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : AGENTS.saveAccess}</button>`, cancelLink(P.agent(a.ref), AGENTS.cancel))}${mode === "access" ? html`<p class="muted">${AGENTS.changeNote}</p>` : ""}`,
+      children: html`${modes}${matrixTable(d, postedCells)}${mode === "approve" ? html`<p class="muted">${AGENTS.prefillNote}</p>` : ""}<p class="muted">${AGENTS.denyWins}</p>${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : AGENTS.saveAccess}</button>`, cancelLink(P.agent(a.ref), AGENTS.cancel))}${mode === "access" ? html`<p class="muted">${AGENTS.changeNote}</p>` : ""}`,
     })}`,
   });
 }
@@ -221,15 +222,19 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
       const d = await load(ctx);
       if (d === null) return notFoundPage(ctx.reply);
       const cells = parseCells(d, Object.fromEntries(Object.entries(ctx.form?.withPrefix("c__") ?? {})));
+      // A submission that names no option sets the cells one by one; one that names an option the page does not offer is refused before any write (REQ-AUTHZ-044 item 6.6).
+      const picked = mode === "approve" ? (ctx.form?.get("access") ?? "choose") : "choose";
+      if (!(ACCESS_OPTIONS as readonly string[]).includes(picked)) {
+        const f = REFUSAL.unknown_option({});
+        return ctx.fixed(409, f.h1, f.text, shared(d).back);
+      }
       let r;
       if (mode === "access") r = await ctx.services.agents.saveGrants(ctx.actor, token as FormToken, ref(ctx), { cells });
       else {
-        const picked = ctx.form?.get("access");
         const giveAgain: GrantCell[] = Object.keys(ctx.form?.withPrefix("ga__") ?? {}).flatMap((i) => (d.earlierGrants[Number(i)] ? [d.earlierGrants[Number(i)] as GrantCell] : []));
-        // The table's own mode sends every cell. With the preset or the personal choice only the cells the admin changed from what the page showed go along: an
-        // untouched matrix shows "Not set" and must not void the defaults, and a stored deny shown back is not a new choice (TC-AUTH-054 (i5), Kai, Remy I1).
-        const sent = picked === "choose" ? cells : cells.filter((c) => c.effect !== effectOf(d.grants, c.selector, c.action));
-        r = await ctx.services.agents.approve(ctx.actor, token as FormToken, ref(ctx), { cells: sent, preset: picked === "preset", giveAgain });
+        // Every cell goes along under every option, with the option named: the server reads each value against the cell's starting value, computed from the state
+        // the token is bound to, so an untouched cell is no input and a changed one is (REQ-AUTHZ-044 item 6.6, TC-AUTH-054 (i5), (i9g)).
+        r = await ctx.services.agents.approve(ctx.actor, token as FormToken, ref(ctx), { access: picked as AccessOption, cells, giveAgain });
         // Two choices for one cell disagree: the approval form again, bound to the entry's current state, with every choice kept (spec row 198, Remy I2).
         if (r.kind === "refused" && r.reason === "conflicting_choices") {
           const fresh = await load(ctx);

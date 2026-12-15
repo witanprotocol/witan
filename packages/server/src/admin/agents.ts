@@ -31,13 +31,12 @@ import {
 import { AdminAbort, type AdminTx } from "./commit.js";
 import { issueForm, type Bound } from "./forms.js";
 import { grantDiffWidens } from "./freshness.js";
+import { DEFAULT_ACTIONS, isDefaultCell, startingEffect } from "./prefill.js";
 import { scopeRefs } from "./refs.js";
 
 export type AgentServiceDeps = AccountServiceDeps;
 type Db = Pick<PoolClient, "query">;
 
-/** The new-agent defaults (REQ-AUTHZ-012), written as explicit allow grants at approval. */
-const DEFAULT_ACTIONS: readonly GrantAction[] = ["read", "write_private", "delete"];
 /** The preset of REQ-AUTHZ-044 item 3. */
 const PRESET_ACTIONS: readonly GrantAction[] = ["read", "propose", "supersede"];
 /** How long the grants removed by a reset are offered again (#277 item 9, Q3). */
@@ -117,14 +116,21 @@ function applied(stored: readonly GrantCell[], settings: readonly GrantSetting[]
   return [...out.values()];
 }
 
-const isDefaultCell = (c: Pick<GrantCell, "selector" | "action">): boolean => c.selector.kind === "private" && DEFAULT_ACTIONS.includes(c.action);
+/**
+ * The cells of a submission that are an input (REQ-AUTHZ-044 item 6.6). One by one: the values submitted, except not set for a cell whose starting value is not set.
+ * The other options: only a cell whose value differs from its starting value, which is computed from the state the form token is bound to (`start`), never from
+ * what the form showed.
+ */
+function submittedInputs(input: AgentApproveInput, start: (c: GrantSetting) => GrantSetting["effect"]): GrantSetting[] {
+  return input.cells.filter((c) => (input.access === "choose" ? !(c.effect === "unset" && start(c) === "unset") : c.effect !== start(c)));
+}
 
 /**
  * What an approval's inputs give each cell (REQ-AUTHZ-044 item 2): the form's allow or deny, and its not set for a cell of the defaults only, the preset's
  * allow for a cell that holds no stored grant (the preset never replaces one, decision #317), and each grant given again. Returns `null` when two inputs give one
  * cell different values, or when a grant given again meets a stored grant with the other effect; the same value twice is one value.
  */
-function inputValues(input: AgentApproveInput, stored: ReadonlyMap<string, GrantCell>): Map<string, GrantSetting> | null {
+function inputValues(input: AgentApproveInput, cells: readonly GrantSetting[], stored: ReadonlyMap<string, GrantCell>): Map<string, GrantSetting> | null {
   const values = new Map<string, GrantSetting>();
   const give = (s: GrantSetting): boolean => {
     const key = cellKey(s);
@@ -133,8 +139,8 @@ function inputValues(input: AgentApproveInput, stored: ReadonlyMap<string, Grant
     values.set(key, s);
     return true;
   };
-  for (const s of input.cells) if ((s.effect !== "unset" || isDefaultCell(s)) && !give(s)) return null;
-  if (input.preset) {
+  for (const s of cells) if ((s.effect !== "unset" || isDefaultCell(s)) && !give(s)) return null;
+  if (input.access === "preset") {
     for (const kind of ["groups", "org"] as const) {
       for (const action of PRESET_ACTIONS) {
         const cell: GrantSetting = { selector: { kind }, action, effect: "allow" };
@@ -325,27 +331,31 @@ async function dropFromSnapshot(tx: AdminTx, clientId: string, cell: GrantCell):
 
 /**
  * Approves a `new` entry and sets its access in one fresh action (REQ-AUTHZ-044 item 2): `agent.status` `approve`, then the net grants only: the defaults as
- * explicit allow grants on `private` where the cell holds no stored grant, the form's choices, the preset (refused for A3 and A4, item 3; only where a cell holds no stored grant) and the earlier grants
+ * explicit allow grants on `private` where the cell holds no stored grant (not under the one-by-one option, item 6.6), the form's choices (under the other options
+ * only the cells that differ from their starting value), the preset (refused for A3 and A4, item 3; only where a cell holds no stored grant) and the earlier grants
  * ticked to give again (refused over a stored grant with the other effect). Inputs that give one cell two values are refused. Clears the reset's earlier values and its snapshot.
  */
 export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token: FormToken, ref: AgentRef, input: AgentApproveInput): Promise<AdminResult> {
-  // The step-up keeps the mode, the cells and the grants to give again for the form to show again (Quinn Q1).
-  const access = input.preset ? "preset" : input.cells.length > 0 ? "choose" : "personal";
-  return act(d, actor, token, "agent.approve", ref, { org: "share", draft: { access, cells: input.cells, giveAgain: input.giveAgain } }, async (tx, bound) => {
+  // The step-up keeps the option, the cells and the grants to give again for the form to show again (Quinn Q1).
+  return act(d, actor, token, "agent.approve", ref, { org: "share", draft: { access: input.access, cells: input.cells, giveAgain: input.giveAgain } }, async (tx, bound) => {
     const r = await boundAgent(tx, ref, bound);
     if (r.status !== "new") return stale();
-    if (input.preset && weak(r.level)) throw new AdminAbort({ kind: "refused", reason: "preset_not_allowed" });
+    if (input.access === "preset" && weak(r.level)) throw new AdminAbort({ kind: "refused", reason: "preset_not_allowed" });
     await checkCells(tx, [...input.cells, ...input.giveAgain]);
     const earlier = await earlierGrants(tx.client, r.client_id);
     if (!input.giveAgain.every((g) => inSnapshot(earlier, g))) return stale();
     // The grants the entry holds once the action completes, computed once: what is stored, a default only where its cell holds no stored grant, then the inputs.
     const stored = new Map(cellsOf(await grantRows(tx.client, r.client_id)).map((g) => [cellKey(g), g]));
-    const values = inputValues(input, stored);
+    // The starting value of each cell, from the state the token is bound to: the stored grants and the earlier grants of the entry (item 6.2).
+    const state = { status: r.status, grants: [...stored.values()], earlierGrants: earlier };
+    const submitted = submittedInputs(input, (c) => startingEffect(state, c.selector, c.action));
+    const values = inputValues(input, submitted, stored);
     if (values === null) throw new AdminAbort({ kind: "refused", reason: "conflicting_choices" });
     const c: Change = { tx, actor, clientId: r.client_id, actionId: tx.newActionId(), entries: [] };
     c.entries.push(adminActions.agentStatus({ actionId: c.actionId, actor: who(actor), clientId: r.client_id, change: "approve", status: "approved" }));
     const final = new Map(stored);
-    for (const action of DEFAULT_ACTIONS) {
+    // One by one, no default is added: each cell holds what was submitted for it (item 6.6).
+    for (const action of input.access === "choose" ? [] : DEFAULT_ACTIONS) {
       const cell: GrantCell = { selector: { kind: "private" }, action, effect: "allow" };
       if (!stored.has(cellKey(cell))) final.set(cellKey(cell), cell);
     }
