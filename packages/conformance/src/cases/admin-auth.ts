@@ -1368,7 +1368,7 @@ export function adminAuthCases(w: World): void {
         giveAgainName(page, /read in each person's private notes/i);
         await dropEarlier("claude", "private", "read", "deny");
         const m = await S.mark();
-        expect(outcomeOf(await d.submit(page, { action: /\/approve/ }, { access: "choose" })), "dave submits the form unchanged: stale").toBe("stale");
+        expect(outcomeOf(await d.submit(page, { action: /\/approve/ })), "dave submits the form unchanged: stale").toBe("stale");
         expect(await statusOf("claude"), "claude stays new").toBe("new");
         expect(await storedCount("claude"), "with no grant stored").toBe("0");
         expect(await agentRecords(m), "export holds no agent.status or agent.grant record of claude").toEqual([]);
@@ -1377,10 +1377,12 @@ export function adminAuthCases(w: World): void {
       }
     }, 2_400_000);
 
-    it("TC-AUTH-054 (i9k) the approval form is bound to the scopes it showed: a crafted cell on a scope made since is stale; the same form without it completes", async () => {
+    it("TC-AUTH-054 (i9k) the approval form is bound to the scopes it showed: a crafted cell on a scope made since is stale; another copy of the form without it completes", async () => {
       const d = await S.fresh("dave");
       const ref = await entryOf(d, "newbie");
+      // Two copies of the form, both opened before the scope exists, so no form is posted again after its stale answer (REQ-SEC-049: a form works once).
       const page = await d.get(ADMIN_PATH.agentAction(ref, "approve"));
+      const copy = await d.get(ADMIN_PATH.agentAction(ref, "approve"));
       const shown = new Set(page.form({ action: /\/approve/ }).fields.map(([n]) => n));
       expect((await adm.createScope(d, `Scope ${uniq("k")}`)).id, "setup: dave creates a group scope").toBeDefined();
       // The new scope's read control, as a form served now names it; the form dave opened before has no row for it.
@@ -1393,7 +1395,7 @@ export function adminAuthCases(w: World): void {
         expect(outcomeOf(out), "(1) the crafted cell on the new scope: stale").toBe("stale");
         expect(await statusOf("newbie"), "(1) newbie stays new").toBe("new");
         expect(await agentRecords(m), "(1) export holds no agent.status or agent.grant record of newbie").toEqual([]);
-        expect(outcomeOf(await d.submit(page, { action: /\/approve/ }, { access: "choose" })), "(2) the same form without that cell: the approval completes").toBe("ok");
+        expect(outcomeOf(await d.submit(copy, { action: /\/approve/ }, { access: "choose" })), "(2) the other copy, without that cell: the approval completes").toBe("ok");
         expect((await shownGrants("newbie")).filter((g) => g.startsWith(`${(cell as string).slice(3, -".read".length)}.`)), "(2) no grant on the new scope").toEqual([]);
       } finally {
         await resetEntry("newbie");
@@ -1426,8 +1428,8 @@ export function adminAuthCases(w: World): void {
         const ref = await entryOf(stale, "newbie");
         const out = await stale.submit(await stale.get(ADMIN_PATH.agentAction(ref, "approve")), { action: /\/approve/ });
         expect(outcomeOf(out), "(2) dave is sent to step up").toBe("stepup");
-        await documentGainsOtherOrigin("newbie");
-        expect(await statusOf("newbie"), "(2) control: newbie is new after its reset").toBe("new");
+        const other = await documentGainsOtherOrigin("newbie");
+        expect((await (await S.fresh("dave")).get(ADMIN_PATH.agentAction(ref, "approve"))).text, "(2) control: newbie was reset, its page shows both sets of hosts").toContain(other);
         const back = await stale.submit(out, { field: "code" }, { code: await acc.code("dave") });
         const shown = back.url.pathname.startsWith("/admin") ? back : await stale.get(ADMIN_PATH.agentAction(ref, "approve"));
         expect(shown.says(CHANGED), "(2) the form says the agent changed in the meantime").toBe(true);
