@@ -181,3 +181,79 @@ Volume snapshots and copies of whole WAL files (`pg_basebackup -X fetch`) taken 
 ## Replicated PostgreSQL
 
 The server's commit bound assumes that a commit is visible within the grace of the wraps it writes. With synchronous standbys, a stalled replica can delay visibility past that grace. Point the server at the primary, and use replicas for backups and reads of your own only.
+
+## The database password
+
+The compose file in `deploy/compose` sets three database passwords to fixed defaults, so that the quickstart needs no configuration. They are public, because they are in the repository:
+
+| Setting (`deploy/compose/.env`) | Default | What it protects |
+|---|---|---|
+| `POSTGRES_PASSWORD` | `witan-local-dev` | The owner role `witan`: it creates the databases, runs the migrations and the startup checks, and can change or delete anything in them. |
+| `WITAN_APP_DB_PASSWORD` | `witan-app-local-dev` | The role `witan_app`, which the running server uses under row-level security. |
+| `WITAN_INDEXER_DB_PASSWORD` | `witan-indexer-local-dev` | The roles that rebuild the search index. |
+
+**What the exposure is.** The `db` service publishes no port, so the database is not reachable from the network or from other programs on the host. Only containers on the stack's own compose network can reach it: the server and the key-file step, and the tunnel and Caddy containers when you start those profiles. Someone with Docker access on the host can reach it anyway, with or without the password. The default is therefore acceptable for an evaluation on a machine you alone use. Change all three before you publish the database port, put another container on the stack's network, share the host, or hold anything you cannot lose. The password does not replace the key file: nobody can read the data without it (see the README). It does let its holder delete or corrupt the data.
+
+**Change them on a new install, before the first start.** Put three long random values in `deploy/compose/.env` (`openssl rand -hex 24` makes one). Use only letters and digits: the compose file puts `POSTGRES_PASSWORD` into a connection URL without escaping it, and a `$` in a `.env` value is read as a variable.
+
+```sh
+POSTGRES_PASSWORD=<random value one>
+WITAN_APP_DB_PASSWORD=<random value two>
+WITAN_INDEXER_DB_PASSWORD=<random value three>
+```
+
+**Change them on an existing install.** `POSTGRES_PASSWORD` is read only when the database is created, so editing `.env` alone does not change the password of the existing database and the server then cannot connect ("password authentication failed for user witan"). Change the role first, then `.env`:
+
+1. Stop the server: `docker compose -f deploy/compose/compose.yaml stop witan`.
+2. Change the owner role's password inside the database. `\password` asks for the new one twice and keeps it out of your shell history:
+
+   ```sh
+   docker compose -f deploy/compose/compose.yaml exec db psql -U witan -d witan
+   witan=# \password witan
+   ```
+
+3. Set the same value as `POSTGRES_PASSWORD` in `deploy/compose/.env`, together with new values for the other two.
+4. Start again: `docker compose -f deploy/compose/compose.yaml up -d --wait`. The server sets the passwords of `witan_app` and the indexer roles to the values in `.env` at every start, so those two need no step of their own.
+
+The key file and the sealed data do not change, and nobody has to sign in again. The `.env` file is ignored by Git; keep it as secret as the key file.
+
+## Upgrading from one alpha to the next
+
+An upgrade from one alpha to the next is not supported (`SECURITY.md`): nothing promises that the data, the key file or the settings of one alpha open in the next, and a fix reaches you only in the next alpha. The way to try anyway, and to be able to go back, is below. It is for an instance you can afford to lose; do not do it to a deployment with data you cannot recreate.
+
+**Before.** Read the release notes of the new alpha for changed settings. Stop and back up with everything that holds the data stopped, so that the copy is whole:
+
+1. Stop every instance of the old release, not only this stack: an instance of the old release that keeps running against the database writes what the new release may not expect (one example is in "Passkey sign-in without a name"). `docker compose -f deploy/compose/compose.yaml --profile '*' stop` also stops the Caddy and tunnel containers.
+2. Copy the key file `deploy/compose/secrets/witan-kek` (or the folder `WITAN_SECRETS_DIR` names) to a place outside the checkout, and `deploy/compose/.env` if you have one. Without the key file nobody can read the data, and `git clean -x` deletes it.
+3. Copy the database volume. Both databases (`witan` and `witan_keyring`) are in the one volume. Find its name with `docker volume ls --filter name=witan-db` (when you start from `deploy/compose` it is `compose_witan-db`), and with the stack stopped run:
+
+   ```sh
+   docker run --rm -v compose_witan-db:/data:ro -v "$PWD":/backup alpine tar czf /backup/witan-db.tgz -C /data .
+   ```
+
+   Never use `down -v` to stop: it deletes the volume. Keep the copy as secret as the key file; it holds everything the database holds.
+
+**Upgrade.** In the checkout, move to the new tag and start with the same files and profiles you started with before:
+
+```sh
+git fetch --tags && git checkout v0.1.0-alpha.N
+docker compose -f deploy/compose/compose.yaml up -d --build --wait
+```
+
+**What to expect.**
+- The first start runs the migrations of both databases, and they only go forward: the old release cannot open a database that the new one has migrated. After the first start the copy of step 3 is the only way back.
+- The server serves nothing until the migrations and its startup checks have ended, and the first start can take minutes (the health check allows five). Watch `docker compose -f deploy/compose/compose.yaml logs -f witan` for the line `witan: listening`.
+- A start can refuse. The message names the failed check and nothing is served. Typical causes are a missing or different key file, a database password that no longer matches `.env`, and a database that a newer release has already migrated.
+- Whether sessions, passkeys, agent approvals and settings carry over is not promised. After it starts, sign in as two people, check the agents under `/admin/agents`, and run `witan audit verify` in the server container (see `docs/audit-log.md`).
+
+**If it fails and you want the old release back.** Put the old tag back, put the volume copy back, then treat it as a restore:
+
+```sh
+docker compose -f deploy/compose/compose.yaml down
+docker volume rm compose_witan-db
+docker volume create compose_witan-db
+docker run --rm -v compose_witan-db:/data -v "$PWD":/backup alpine tar xzf /backup/witan-db.tgz -C /data
+git checkout v0.1.0-alpha.M
+```
+
+Then follow "After a restore (R16)": put the key file back if it changed, run `witan restore --backup-time <the time of the copy, RFC 3339>` with the server stopped, and only then start the server. If you do not need the data, the simpler way back is a new deployment: `down -v`, then the quickstart of the new alpha.
