@@ -139,7 +139,7 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
           : html``;
     // The document host, the return host and a name are values a client supplied: shown as text with every invisible code point marked (REQ-SEC-078).
     // REQ-PRIN-013 item 4: every server fact (warning, host, registration note, return host) comes before a name the client chose, and the name ends the
-    // block, in its own sentence in its own element, with nothing after it but closing punctuation. The heading never holds a name. A client with no name
+    // block, in a paragraph of its own under the server's label (#93) and in its own element, with nothing after it but its closing quote. The heading never holds a name. A client with no name
     // (REQ-PRIN-034 item 4) is called "this application", never by a part of its host. A pre-registered client's name was given by an administrator and
     // stays first.
     const chosen = client.host !== null && client.declaredName !== undefined ? text(client.declaredName) : null;
@@ -150,7 +150,7 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     const body = html`<h1>Allow this application?</h1>
 ${warning}<p>${who} asks to connect to your Witan brain. After approval it returns to <strong>${text(redirectHost)}</strong>.</p>
 <p>This application will act as you. It gets only the access an administrator has granted it in your organisation; approving does not widen that.</p>
-${chosen === null ? html`` : html`<p>This application calls itself "<span class="chosen">${chosen}</span>".</p>\n`}<form method="post" action="/authorize">
+${chosen === null ? html`` : html`<p class="agent-name">Name it gives itself: "<span class="chosen">${chosen}</span>"</p>\n`}<form method="post" action="/authorize">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="consent" value="${nonce}">
 ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${hidden("code_challenge", r.v.challenge)}${hidden("code_challenge_method", "S256")}${hidden("state", r.v.state)}${hidden("resource", r.v.resource)}${hidden("response_type", "code")}<button type="submit" name="decision" value="approve">Approve</button>

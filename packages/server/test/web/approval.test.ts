@@ -147,7 +147,11 @@ describe("the approval page", () => {
         const pageBody = (await carol.req("GET", `/approvals/${ids[k]}`)).body;
         const page = /<dt>Agent<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1] ?? "";
         check(`${k} queue line`, line, c.text(warn(c.written)), c.name);
-        check(`${k} version page`, page, c.text(warn(c.written)), c.name);
+        // #93: on the version page the chosen name is not part of the server's sentence: it has a labelled block of its own, last on the Agent row.
+        const pageText = c.text(warn(c.written)).replace(', calls itself "', '\nName it gives itself: "');
+        check(`${k} version page`, c.name === null ? page : page.replace(/<\/p>$/, ""), pageText, c.name);
+        if (c.name !== null) expect(page, `${k} name block`).toMatch(/\n<p class="agent-name">Name it gives itself: "<span class="chosen">.*<\/span>"<\/p>$/s);
+        else expect(page, `${k} no name block`).not.toContain("agent-name");
         // Level and status are rows of their own, with the server's words, apart from the name's line.
         expect(pageBody, `${k} level row`).toMatch(/<dt>Agent level when it wrote this<\/dt><dd>/);
         expect(noChosen(pageBody), `${k} no forged level outside the name`).not.toContain("A1: proved");

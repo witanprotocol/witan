@@ -70,6 +70,13 @@ describe("the consent page warns for A3 and A4 (Kai I-F1)", () => {
     expect(consent.res.statusCode).toBe(200);
     expect(consent.res.body).toContain("<h1>Allow this application?</h1>");
     expect(plain(consent.res.body)).toContain(`This application (client document at ${host}) asks to connect`);
+    // #93: neither a blank name nor no `client_name` at all shows the host fallback as a chosen name: no span.chosen, no label for it.
+    for (const d of [doc, { client_id: url, redirect_uris: [`https://${host}/cb`] }]) {
+      doc = d;
+      const again = (await consentFor(`https://${host}/cb`, url)).res.body;
+      expect(again).not.toContain('class="chosen"');
+      expect(again).not.toContain("Name it gives itself");
+    }
   });
 
   // BP-62 consent page (decision 313 item 3, REQ-PRIN-013): every server fact comes before a name the client chose, and the name ends the block.
@@ -97,8 +104,12 @@ describe("the consent page warns for A3 and A4 (Kai I-F1)", () => {
       else expect(body).not.toContain("data-warning");
       expect(plain(before), "the document host comes before the name").toContain("client document at client.example");
       expect(plain(before), "the return host comes before the name").toContain(`it returns to ${returnHost}`);
-      expect(plain(before), "the server says whose words follow").toMatch(/calls itself "$/);
-      expect(body.slice(at + span.length), "only closing punctuation follows the name, then the form").toMatch(/^"\.<\/p>\n<form /);
+      expect(plain(before), "the server says whose words follow").toMatch(/Name it gives itself: "$/);
+      expect(body.slice(at + span.length), "only the closing quote follows the name, then the form").toMatch(/^"<\/p>\n<form /);
+      // #93: the name sits in a block of its own, with the server's label in it and no other sentence, so the boundary holds without the stylesheet.
+      const block = /<p class="agent-name">(?:(?!<\/p>).)*<\/p>/s.exec(body)?.[0] ?? "";
+      expect(block, "the block holds the label and the name").toContain(span);
+      expect(plain(block.replace(span, ""))).toBe('Name it gives itself: ""');
       // Nothing a name says can read as the server's own note: without the name, the page has no registration note, level or verdict.
       const without = plain(body.replace(span, ""));
       expect(without).not.toContain("registered with this server");

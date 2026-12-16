@@ -103,6 +103,15 @@ function agentHtml(show: (s: string) => Html, clientId: string, name: string | n
   return chosen === null ? show(known) : html`${show(known)}, calls itself "<span class="chosen">${show(chosen)}</span>"`;
 }
 
+/**
+ * The agent on the version page's Agent row: the server's part, then the name the agent chose in a block of its own under the server's label, last on the row
+ * (#93). The label is the server's sentence and the name never shares one with it, so the boundary holds without the stylesheet.
+ */
+function agentRowHtml(show: (s: string) => Html, clientId: string, name: string | null, redirectHosts: readonly string[], level: string | null): Html {
+  const { known, chosen } = agentParts(clientId, name, redirectHosts, level);
+  return chosen === null ? show(known) : html`${show(known)}\n<p class="agent-name">Name it gives itself: "<span class="chosen">${show(chosen)}</span>"</p>`;
+}
+
 /** The agent in a filter option, which holds text only: the chosen name quoted. */
 function agentOption(clientId: string, name: string | null, redirectHosts: readonly string[], level: string | null): string {
   const { known, chosen } = agentParts(clientId, name, redirectHosts, level);
@@ -376,7 +385,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
     const agentLine =
       meta.agentClientId === null
         ? html`<dd>None: written by a person.</dd>`
-        : html`<dd>${agentHtml(show, meta.agentClientId, meta.agentName, entry?.redirect_hosts ?? [], meta.agentLevel)}</dd>`;
+        : html`<dd>${agentRowHtml(show, meta.agentClientId, meta.agentName, entry?.redirect_hosts ?? [], meta.agentLevel)}</dd>`;
     // The level and the status are rows of their own, so the name the agent chose ends the Agent row (REQ-PRIN-013).
     const agentFacts =
       meta.agentClientId === null
