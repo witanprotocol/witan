@@ -91,7 +91,7 @@ The server MUST NOT return `invalid_state`, or any other error or message that d
 | `invalid_state` | The caller may act on the item, but not in its current state |
 | `unavailable` | An access decision or a dependency it needs failed, and the server failed closed; or, for a call that creates a version, writes are paused after a restore (REQ-SEC-071) |
 
-Servers SHOULD use these fixed messages so that `REQ-TOOL-008` holds trivially: `not_found`: "No item with this id is available to you."; `unavailable`: "The brain cannot check access right now. Try again later."
+Servers SHOULD use these fixed messages so that `REQ-TOOL-008` holds trivially: `not_found`: "No item or scope with this id is available to you."; `unavailable`: "The brain cannot check access right now. Try again later."
 
 ## Tools
 
@@ -670,13 +670,13 @@ Error example: the same response is returned whether `itm_01JDZZZ...` does not e
     "content": [
       {
         "type": "text",
-        "text": "{\"error\":{\"code\":\"not_found\",\"message\":\"No item with this id is available to you.\"}}"
+        "text": "{\"error\":{\"code\":\"not_found\",\"message\":\"No item or scope with this id is available to you.\"}}"
       }
     ],
     "structuredContent": {
       "error": {
         "code": "not_found",
-        "message": "No item with this id is available to you."
+        "message": "No item or scope with this id is available to you."
       }
     },
     "isError": true,
