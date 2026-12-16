@@ -29,6 +29,9 @@ button[aria-disabled="true"] { cursor: progress; }
 .chosen { font-style: italic; background: var(--surface); border: 1px solid var(--field); border-radius: 3px; padding: 0 .25em; unicode-bidi: isolate; overflow-wrap: anywhere; }
 /* In the version page's Agent field the name block belongs to the field, so it sits closer to the host text than one row to the next (Ivy I-1). */
 dd > .agent-name { margin: .25rem 0 0; padding-left: 0; }
+/* On the consent page the chosen-name block sits directly in main: the label lines up with the paragraphs above and the name sits one step in (Ivy R2-1). */
+main > .agent-name { padding-left: 0; }
+main > .agent-name dd { margin-left: 1.25rem; }
 .marker { background: var(--mark); color: var(--mark-fg); font: .85em ui-monospace, monospace; padding: 0 .2em; border-radius: 3px; }
 pre.content { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: .5rem 0; }
 /* Recovery codes and setup keys are copied by eye or by hand: a fixed-width face tells 0 from O and 1 from l. */
