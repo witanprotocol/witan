@@ -23,7 +23,7 @@ In this release disabled password sign-in is re-enabled on the host only, by the
 
 ### Behind a proxy
 
-Without `WITAN_TRUSTED_PROXIES` the server takes the connection's own address as the client, so behind a proxy every person shares one source and one source limit. The plain compose stack (`deploy/compose/compose.yaml` alone) has no proxy in front and leaves it empty; the server then logs one line at startup that says so, which is right for a localhost install. The Caddy profile is the proxy case: `deploy/compose/compose.caddy.yaml` gives Caddy the fixed address `172.31.77.10` on the subnet `172.31.77.0/24` and sets `WITAN_TRUSTED_PROXIES` to that one address, so the two cannot drift apart. List single addresses, not a whole private range: any host on a listed range can then claim to be any client. If the subnet clashes with a network on your host, set `WITAN_PROXY_SUBNET` and `WITAN_PROXY_ADDRESS` (see "Troubleshooting: Pool overlaps"). A proxy of your own that you put in front of the server is yours to list in `WITAN_TRUSTED_PROXIES` (in `deploy/compose/.env`).
+Without `WITAN_TRUSTED_PROXIES` the server takes the connection's own address as the client, so behind a proxy every person shares one source and one source limit. The plain compose stack (`deploy/compose/compose.yaml` alone) has no proxy in front and leaves it empty; the server then logs one line at startup that says so, which is right for a localhost install. The Caddy file is the proxy case: `deploy/compose/compose.caddy.yaml` defines Caddy, gives it the fixed address `172.31.77.10` on the subnet `172.31.77.0/24` and sets `WITAN_TRUSTED_PROXIES` to that one address, so the two cannot drift apart. List single addresses, not a whole private range: any host on a listed range can then claim to be any client. If the subnet clashes with a network on your host, set `WITAN_PROXY_SUBNET` and `WITAN_PROXY_ADDRESS` (see "Troubleshooting: Pool overlaps"). A proxy of your own that you put in front of the server is yours to list in `WITAN_TRUSTED_PROXIES` (in `deploy/compose/.env`).
 
 The optional tunnel profile connects from another address that is not trusted, so behind a tunnel all clients share one source. Put a rate limit at the tunnel provider.
 
@@ -31,13 +31,17 @@ The optional tunnel profile connects from another address that is not trusted, s
 
 The default compose stack is the database, the key-file step and the server, and the server's port is published on this machine only (`127.0.0.1:3000`). It starts no proxy, uses no ports 80 and 443 and fixes no subnet. Nobody else on the network can reach the sign-in page or `/mcp`. Opening it is your choice, and it is the point where the exposure of a new server starts, so set a real host name and a strong admin password first.
 
-The way to open it is the Caddy profile, which adds Caddy on ports 80 and 443 (also on this machine only until you say otherwise). Start it with both compose files and the profile:
+The way to open it is the Caddy file, which adds Caddy on ports 80 and 443 (also on this machine only until you say otherwise). Caddy is defined only in `compose.caddy.yaml`, so the base file alone cannot start it. Start it with both compose files:
 
 ```sh
-docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml --profile caddy up -d --wait
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml up -d --wait
 ```
 
-The second file gives Caddy its fixed address and trusts it as the proxy (see "Behind a proxy"); with `--profile caddy` alone Caddy starts but the server does not trust it, and every person shares one source limit.
+The second file defines Caddy, gives it a fixed address and trusts that address as the proxy (see "Behind a proxy"), so Caddy and the trust entry come together or not at all. Stop it with the same two files, or Caddy keeps running next to a stopped server:
+
+```sh
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml down
+```
 
 To open it to the network, set these in `deploy/compose/.env` and run the command above again:
 
@@ -59,12 +63,12 @@ The tunnel profile does not use these ports and needs neither Caddy nor the seco
 
 ## Troubleshooting: "Pool overlaps"
 
-The plain stack fixes no subnet, so it does not fail this way. Only the Caddy profile does: if `docker compose ... --profile caddy up` stops with `failed to create network ... Pool overlaps with other one on this address space`, another Docker network, for example a second Witan checkout with the Caddy profile or the stopped network of an earlier run, already uses the subnet `172.31.77.0/24`. Nothing starts. Choose a free subnet and set two values in `deploy/compose/.env`:
+The plain stack fixes no subnet, so it does not fail this way. Only the Caddy file does: if `docker compose -f ... -f ...compose.caddy.yaml up` stops with `failed to create network ... Pool overlaps with other one on this address space`, another Docker network, for example a second Witan checkout with the Caddy file or the stopped network of an earlier run, already uses the subnet `172.31.77.0/24`. Nothing starts. Choose a free subnet and set two values in `deploy/compose/.env`:
 
 1. `WITAN_PROXY_SUBNET`, the subnet itself, for example `172.31.99.0/24`.
 2. `WITAN_PROXY_ADDRESS`, an address inside it that is not the first or last one, for example `172.31.99.10`.
 
-Caddy takes that address and `WITAN_TRUSTED_PROXIES` follows it, so there is nothing else to edit. If the old network is only a leftover, `docker compose down` in that checkout frees the subnet.
+Caddy takes that address and `WITAN_TRUSTED_PROXIES` follows it, so there is nothing else to edit. If the old network is only a leftover, `docker compose down` in that checkout, with the same two files it was started with, frees the subnet.
 
 ## Passkeys and the host name (REQ-SEC-074 item 9)
 
