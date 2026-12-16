@@ -33,6 +33,7 @@ import { formTarget, issueForm, type Bound } from "./forms.js";
 import { grantDiffWidens } from "./freshness.js";
 import { DEFAULT_ACTIONS, grantId, isDefaultCell, startBasis, startingEffect } from "./prefill.js";
 import { scopeRefs } from "./refs.js";
+import { snapshotOf } from "./scopes.js";
 
 export type AgentServiceDeps = AccountServiceDeps;
 type Db = Pick<PoolClient, "query">;
@@ -222,12 +223,19 @@ export async function listAgents(d: AgentServiceDeps, _actor: AdminActor): Promi
 }
 
 export async function agentDetail(d: AgentServiceDeps, actor: AdminActor, ref: AgentRef): Promise<AgentDetail | null> {
-  const r = await agentRow(d.pool, ref);
-  if (!r) return null;
+  // The entry, its generation, the scopes, the earlier and the stored grants come from one snapshot, so the forms below are bound to exactly what the
+  // page shows: a change between two reads would show another admin's cells under a generation from before them, and a kept approval draft over them
+  // as the admin's own entries (REQ-ADM-005 item 6, Rex round 3). The forms are issued after it, on the pool.
+  const snap = await snapshotOf(d, async (c) => {
+    const r = await agentRow(c, ref);
+    if (!r) return null;
+    const groupScopes = (await c.query<{ id: string }>("select id from scopes where kind = 'group' order by id")).rows.map((s) => s.id);
+    const named = await scopeRefs(d.keys, c, { pool: d.pool, clock: d.clock }, groupScopes);
+    return { r, groupScopes, named, earlier: await earlierGrants(c, r.client_id), stored: await grantRows(c, r.client_id) };
+  });
+  if (!snap) return null;
+  const { r, groupScopes, named, earlier, stored } = snap;
   const method: AgentMethod = r.auth_method;
-  const groupScopes = (await d.pool.query<{ id: string }>("select id from scopes where kind = 'group' order by id")).rows.map((s) => s.id);
-  const named = await scopeRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock }, groupScopes);
-  const earlier = await earlierGrants(d.pool, r.client_id);
   const bound = { agents: Number(r.generation) };
   const form = (kind: FormKind) => issueForm(d.pool, actor.pageSessionId, kind, ref, bound);
   const forms: AgentDetail["forms"] = {};
@@ -257,7 +265,7 @@ export async function agentDetail(d: AgentServiceDeps, actor: AdminActor, ref: A
         }
       : {}),
     earlierGrants: earlier,
-    grants: cellsOf(await grantRows(d.pool, r.client_id)),
+    grants: cellsOf(stored),
     selectors: [
       { selector: { kind: "private" } },
       { selector: { kind: "groups" } },

@@ -94,6 +94,27 @@ describe("the agents section", () => {
     pool().query("insert into agent_grants (client_id, selector, actions, effect) values ($1, $2, $3, $4)", [c.clientId, selector, [action], effect]);
   const allow = (kind: "private" | "groups" | "org", action: GrantCell["action"]): GrantCell => ({ selector: { kind }, action, effect: "allow" });
   const unset = (kind: "private" | "groups" | "org", action: GrantCell["action"]) => ({ selector: { kind }, action, effect: "unset" as const });
+  /** The service deps with a pool that runs `between` once, just before the first read of the entry's stored grants, on the pool or on a connection. */
+  const torn = (clientId: string, between: () => Promise<unknown>): AccountServiceDeps => {
+    let fired = false;
+    const run = (target: object) => async (...args: unknown[]) => {
+      if (!fired && typeof args[0] === "string" && /from agent_grants where client_id/.test(args[0]) && Array.isArray(args[1]) && args[1][0] === clientId) {
+        fired = true;
+        await between();
+      }
+      return (Reflect.get(target, "query") as (...a: unknown[]) => unknown).apply(target, args);
+    };
+    const wrap = <T extends object>(target: T, connect?: () => Promise<object>): T =>
+      new Proxy(target, {
+        get(t, p) {
+          if (p === "query") return run(t);
+          if (p === "connect" && connect) return connect;
+          const v = Reflect.get(t, p, t) as unknown;
+          return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+        },
+      });
+    return { ...d, pool: wrap(d.pool, async () => wrap(await d.pool.connect())) };
+  };
   /** The basis the page compares a kept approval draft with: the entry's generation and the earlier grants its new form is bound to. */
   const pageBasis = async (ref: AgentRef): Promise<string[]> => {
     const det = (await agentDetail(d, a, ref)) as AgentDetail;
@@ -498,6 +519,27 @@ describe("the agents section", () => {
     expect(await statusOf(s.c)).toBe("new");
     expect((await agentDetail(d, a, s.ref))?.earlierGrants).toEqual([]);
     expect(await pageBasis(s.ref)).not.toEqual(plain?.basis);
+
+    // R4-1 (Rex, round 3): another admin approves the entry with personal notes read at Deny between the page's read of the entry and its read of the
+    // grants. The page reads one snapshot, so it shows the entry as its new form is bound to it, with none of the other admin's cells: the kept draft
+    // (no cell, every one left at its starting value) is never shown over a Deny the admin did not enter, and the next submission is stale.
+    const t = await seen();
+    const left = await submit(t.ref, await form(t.ref, "agent.approve", slow), [allow("private", "read"), allow("private", "write_private"), allow("private", "delete")]);
+    expect(left).toMatchObject({ cells: [] });
+    const other = await admin();
+    const otherForm = await form(t.ref, "agent.approve", other);
+    const between = () => approveAgent(d, other, otherForm, t.ref, { access: "choose", cells: [deny("private", "read"), allow("private", "write_private"), allow("private", "delete")], giveAgain: [] });
+    const det = (await agentDetail(torn(t.c.clientId, between), slow, t.ref)) as AgentDetail;
+    expect(await statusOf(t.c)).toBe("approved");
+    expect(await grants(t.c)).toContain("private:read:deny");
+    expect(det.agent.status).toBe("new");
+    expect(det.grants).toEqual([]);
+    expect(startBasis(det.generation, det.earlierGrants.map(grantId))).toEqual(left?.basis);
+    // The admin steps up, as the page sent them to, and submits the refilled form: it is bound to the snapshot's generation, so it is stale.
+    await pool().query("update page_sessions set second_factor_at = $2 where id = $1", [slow.pageSessionId, w.clock.now()]);
+    const again = await approveAgent({ ...d, drafts }, slow, det.forms["agent.approve"] as FormToken, t.ref, { access: "personal", cells: [], giveAgain: [] });
+    expect(again).toMatchObject({ kind: "stale" });
+    expect(await grants(t.c)).toContain("private:read:deny");
   });
 
   it("an earlier grant held by more than one row is offered once and given again once, not stale on every save (R2-3)", async () => {
