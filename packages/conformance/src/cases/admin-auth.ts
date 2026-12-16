@@ -1342,6 +1342,102 @@ export function adminAuthCases(w: World): void {
         await reapproveClaude();
       }
     }, 2_400_000);
+
+    /** Removes, by storage while the server runs, the earlier grants of the agent on this cell with this effect (as their 90 days ending would). */
+    const dropEarlier = (agent: "claude" | "newbie", selector: "private" | "groups" | "org", action: string, effect: "allow" | "deny"): Promise<string> =>
+      a.sql("item", `delete from agent_grants_before_reset where client_id = ${quote(w.client(agent).clientId)} and selector = ${quote(selector)} and ${quote(action)} = any(actions) and effect = ${quote(effect)}`);
+    const storedCount = async (agent: "claude" | "newbie"): Promise<string> => (await a.sql("item", `select count(*) from agent_grants where client_id = ${quote(w.client(agent).clientId)}`)).trim();
+    /** claude holds deny read on private, then is reset as in (i3): the deny and the fixture's grants are offered again. */
+    const claudeWithEarlierDeny = async (): Promise<string> => {
+      const d0 = await S.fresh("dave");
+      const claude = await entryOf(d0, "claude");
+      expect(outcomeOf((await adm.setAccess(d0, claude, { "private:read": "deny" })).out), "setup: dave adds deny read on private to claude").toBe("ok");
+      await resetClaude();
+      return claude;
+    };
+    /** The words of a form shown again after a step-up whose kept entries were shown: REQ-ADM-005 item 6 forbids them when the agent changed. */
+    const KEPT = /confirmed it is you|check your entries|entries (are|were) kept/i;
+    /** The words of a form whose object changed since it was shown (REQ-SEC-049), as the driver reads a stale answer. */
+    const CHANGED = /changed while you were looking/i;
+
+    it("TC-AUTH-054 (i9j) the approval form is bound to the earlier grants it offered: one removed while the form is open makes its submission stale, with nothing written (storage access)", async () => {
+      try {
+        const claude = await claudeWithEarlierDeny();
+        const d = await S.fresh("dave");
+        const page = await d.get(ADMIN_PATH.agentAction(claude, "approve"));
+        giveAgainName(page, /read in each person's private notes/i);
+        await dropEarlier("claude", "private", "read", "deny");
+        const m = await S.mark();
+        expect(outcomeOf(await d.submit(page, { action: /\/approve/ }, { access: "choose" })), "dave submits the form unchanged: stale").toBe("stale");
+        expect(await statusOf("claude"), "claude stays new").toBe("new");
+        expect(await storedCount("claude"), "with no grant stored").toBe("0");
+        expect(await agentRecords(m), "export holds no agent.status or agent.grant record of claude").toEqual([]);
+      } finally {
+        await reapproveClaude();
+      }
+    }, 2_400_000);
+
+    it("TC-AUTH-054 (i9k) the approval form is bound to the scopes it showed: a crafted cell on a scope made since is stale; the same form without it completes", async () => {
+      const d = await S.fresh("dave");
+      const ref = await entryOf(d, "newbie");
+      const page = await d.get(ADMIN_PATH.agentAction(ref, "approve"));
+      const shown = new Set(page.form({ action: /\/approve/ }).fields.map(([n]) => n));
+      expect((await adm.createScope(d, `Scope ${uniq("k")}`)).id, "setup: dave creates a group scope").toBeDefined();
+      // The new scope's read control, as a form served now names it; the form dave opened before has no row for it.
+      const later = await d.get(ADMIN_PATH.agentAction(ref, "approve"));
+      const cell = later.form({ action: /\/approve/ }).fields.map(([n]) => n).find((n) => n.startsWith("c__") && n.endsWith(".read") && !shown.has(n));
+      expect(cell, "a form served after the scope was made shows a row for it").toBeDefined();
+      const m = await S.mark();
+      try {
+        const out = await d.submit(page, { action: /\/approve/ }, { access: "choose" }, [[cell as string, "allow"]]);
+        expect(outcomeOf(out), "(1) the crafted cell on the new scope: stale").toBe("stale");
+        expect(await statusOf("newbie"), "(1) newbie stays new").toBe("new");
+        expect(await agentRecords(m), "(1) export holds no agent.status or agent.grant record of newbie").toEqual([]);
+        expect(outcomeOf(await d.submit(page, { action: /\/approve/ }, { access: "choose" })), "(2) the same form without that cell: the approval completes").toBe("ok");
+        expect((await shownGrants("newbie")).filter((g) => g.startsWith(`${(cell as string).slice(3, -".read".length)}.`)), "(2) no grant on the new scope").toEqual([]);
+      } finally {
+        await resetEntry("newbie");
+      }
+    }, 1_200_000);
+
+    it("TC-AUTH-054 (i9l) input kept across a step-up is not shown again once the agent changed: a ticked earlier grant removed, or a reset of the agent, during the step-up", async () => {
+      // (1) A ticked earlier deny is removed during the step-up (storage access, with the server running: a restart loses kept input).
+      try {
+        const claude = await claudeWithEarlierDeny();
+        const stale = await S.notFresh("dave");
+        const page = await stale.get(ADMIN_PATH.agentAction(claude, "approve"));
+        const give = giveAgainName(page, /read in each person's private notes/i);
+        const out = await stale.submit(page, { action: /\/approve/ }, { access: "choose", [give]: "1" });
+        expect(outcomeOf(out), "(1) dave is sent to step up").toBe("stepup");
+        await dropEarlier("claude", "private", "read", "deny");
+        const back = await stale.submit(out, { field: "code" }, { code: await acc.code("dave") });
+        const shown = back.url.pathname.startsWith("/admin") ? back : await stale.get(ADMIN_PATH.agentAction(claude, "approve"));
+        expect(shown.says(CHANGED), "(1) the form says the agent changed in the meantime").toBe(true);
+        expect(shown.says(KEPT), "(1) and does not say his entries were kept").toBe(false);
+        expect(shown.form({ action: /\/approve/ }).fields.filter(([n]) => n.startsWith("ga__")), "(1) no earlier grant is ticked to give again").toEqual([]);
+        expect(await statusOf("claude"), "(1) claude stays new").toBe("new");
+        expect(await storedCount("claude"), "(1) with no grant stored").toBe("0");
+      } finally {
+        await reapproveClaude();
+      }
+      // (2) The agent itself is reset while new, with no grant and no earlier grant, during the step-up.
+      try {
+        const stale = await S.notFresh("dave");
+        const ref = await entryOf(stale, "newbie");
+        const out = await stale.submit(await stale.get(ADMIN_PATH.agentAction(ref, "approve")), { action: /\/approve/ });
+        expect(outcomeOf(out), "(2) dave is sent to step up").toBe("stepup");
+        await documentGainsOtherOrigin("newbie");
+        expect(await statusOf("newbie"), "(2) control: newbie is new after its reset").toBe("new");
+        const back = await stale.submit(out, { field: "code" }, { code: await acc.code("dave") });
+        const shown = back.url.pathname.startsWith("/admin") ? back : await stale.get(ADMIN_PATH.agentAction(ref, "approve"));
+        expect(shown.says(CHANGED), "(2) the form says the agent changed in the meantime").toBe(true);
+        expect(shown.says(KEPT), "(2) and does not say his entries were kept").toBe(false);
+        expect(await statusOf("newbie"), "(2) newbie stays new").toBe("new");
+        expect(await storedCount("newbie"), "(2) with no grant stored").toBe("0");
+      } finally {
+        await resetEntry("newbie");
+      }
+    }, 2_400_000);
   });
 
   // ============================================================================================================================================================
