@@ -17,7 +17,7 @@ export interface ToolOutcome {
 const failure = (code: ErrorCode, message: string): ToolOutcome => Object.freeze({ isError: true, structured: Object.freeze({ error: Object.freeze({ code, message }) }) });
 
 /** REQ-TOOL-008, 007: the same result for an item that does not exist, is erased, is hidden, or may not be acted on. */
-export const NOT_FOUND: ToolOutcome = failure("not_found", "No item with this id is available to you.");
+export const NOT_FOUND: ToolOutcome = failure("not_found", "No item or scope with this id is available to you.");
 /** REQ-TOOL-009: an access decision or a dependency it needs failed; nothing was returned. Depends on the request context only. */
 export const UNAVAILABLE: ToolOutcome = failure("unavailable", "The brain cannot check access right now. Try again later.");
 /** REQ-TOOL-006: names no property and no value of the call. */

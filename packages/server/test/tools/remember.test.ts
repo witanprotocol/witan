@@ -118,6 +118,8 @@ describe("brain_remember (REQ-TOOL-101 to 104)", () => {
       const priv = await remember({ title: "t", content: "c", target_scope_id: e.w.scopes.priv.bob }, e.w.bob);
       const others = await remember({ title: "t", content: "c", target_scope_id: e.w.scopes.priv.alice }, e.w.bob);
       for (const r of [random, notMember, priv, others]) expect(r).toBe(NOT_FOUND);
+      // The words fit a scope as well as an item (#101), and say the same for a scope that is absent and one the person cannot see.
+      for (const r of [random, notMember]) expect(r.structured).toEqual({ error: { code: "not_found", message: "No item or scope with this id is available to you." } });
       expect(JSON.stringify([notMember, priv, others].map((r) => r.structured))).toBe(JSON.stringify([random, random, random].map((r) => r.structured)));
       expect(await versions()).toBe(0);
     });
