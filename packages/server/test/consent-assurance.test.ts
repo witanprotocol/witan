@@ -70,12 +70,17 @@ describe("the consent page warns for A3 and A4 (Kai I-F1)", () => {
     expect(consent.res.statusCode).toBe(200);
     expect(consent.res.body).toContain("<h1>Allow this application?</h1>");
     expect(plain(consent.res.body)).toContain(`This application (client document at ${host}) asks to connect`);
-    // #93: neither a blank name nor no `client_name` at all shows the host fallback as a chosen name: no span.chosen, no label for it.
-    for (const d of [doc, { client_id: url, redirect_uris: [`https://${host}/cb`] }]) {
-      doc = d;
-      const again = (await consentFor(`https://${host}/cb`, url)).res.body;
-      expect(again).not.toContain('class="chosen"');
-      expect(again).not.toContain("Name it gives itself");
+    // #93: neither a blank name nor no `client_name` at all shows the host fallback as a chosen name: no span.chosen, no label for it. The over-long host
+    // never gets a fallback name, so the same runs are made on a short host (DOC_URL), where the registry does fill the name from the host.
+    const short = { url: DOC_URL, redirect: "https://client.example/cb" };
+    for (const { url: u, redirect } of [{ url, redirect: `https://${host}/cb` }, short]) {
+      for (const d of [{ client_id: u, client_name: " ", redirect_uris: [redirect] }, { client_id: u, redirect_uris: [redirect] }]) {
+        doc = d;
+        const again = await consentFor(redirect, u);
+        expect(again.res.statusCode, `${u} ${JSON.stringify(d.client_name)}`).toBe(200);
+        expect(again.res.body, u).not.toContain('class="chosen"');
+        expect(again.res.body, u).not.toContain("Name it gives itself");
+      }
     }
   });
 
