@@ -192,7 +192,11 @@ The compose file in `deploy/compose` sets three database passwords to fixed defa
 | `WITAN_APP_DB_PASSWORD` | `witan-app-local-dev` | The role `witan_app`, which the running server uses under row-level security. |
 | `WITAN_INDEXER_DB_PASSWORD` | `witan-indexer-local-dev` | The roles that rebuild the search index. |
 
-**What the exposure is.** The `db` service publishes no port, so the database is not reachable from the network or from other programs on the host. Only containers on the stack's own compose network can reach it: the server and the key-file step, and the tunnel and Caddy containers when you start those profiles. Someone with Docker access on the host can reach it anyway, with or without the password. The default is therefore acceptable for an evaluation on a machine you alone use. Change all three before you publish the database port, put another container on the stack's network, share the host, or hold anything you cannot lose. The password does not replace the key file: nobody can read the data without it (see the README). It does let its holder delete or corrupt the data.
+**What the exposure is.** The `db` service publishes no port, so other machines cannot reach the database. That is all "not published" protects. Programs on this host can still reach the database container's own address on the compose network (on Linux, and on Docker Desktop alternatives such as OrbStack), and the database accepts any password-holder from there. With the default password, any local user or program on the host who finds that address connects as the owner role `witan`. The containers that reach it by design are the server and the key-file step, and Caddy and the tunnel when they run. The default is acceptable for an evaluation on a machine you alone use. Change all three before you share the host, publish the database port, put another container on the stack's network, or hold anything you cannot lose.
+
+**What the password gives.** The owner role reads and changes every table. Most data is sealed under the key file (account names and password hashes, item text, keys), and a holder of the password cannot read those without it (see the README). But the search index holds the words and the vectors of every live item in plain form, and the read log is not encrypted by the server either; both rest on database access control and on volume encryption, if you use it (`spec/security/crypto/key-management.md`, "Search projection" and "Read log store"; `SECURITY.md`). So the owner password guards reading as well as deleting and corrupting. The two other passwords give the same kind of access to the roles that run the server and rebuild the index.
+
+**What the server checks.** When `WITAN_PUBLIC_BASE_URL` is not `localhost` or a loopback address, the server refuses to start while any of the three still has the compose default, and names which. It does not check any other value. In particular, `deploy/compose/.env.example` ships `POSTGRES_PASSWORD=change-me`, which is just as public as the default and is not refused; if you copy that file, replace it, and add the two other lines, which the example does not have.
 
 **Change them on a new install, before the first start.** Put three long random values in `deploy/compose/.env` (`openssl rand -hex 24` makes one). Use only letters and digits: the compose file puts `POSTGRES_PASSWORD` into a connection URL without escaping it, and a `$` in a `.env` value is read as a variable.
 
@@ -202,7 +206,7 @@ WITAN_APP_DB_PASSWORD=<random value two>
 WITAN_INDEXER_DB_PASSWORD=<random value three>
 ```
 
-**Change them on an existing install.** `POSTGRES_PASSWORD` is read only when the database is created, so editing `.env` alone does not change the password of the existing database and the server then cannot connect ("password authentication failed for user witan"). Change the role first, then `.env`:
+**Change them on an existing install.** `POSTGRES_PASSWORD` is read only when the database is created, so editing `.env` alone does not change the password of the existing database. The key-file step then fails first, with `kek-init: could not check whether this brain already has a key, so it created nothing.` (see `docker compose -f deploy/compose/compose.yaml logs kek-init`), and the server does not start. That message is about the connection, not about a lost key. Change the role first, then `.env`:
 
 1. Stop the server: `docker compose -f deploy/compose/compose.yaml stop witan`.
 2. Change the owner role's password inside the database. `\password` asks for the new one twice and keeps it out of your shell history:
@@ -241,19 +245,26 @@ docker compose -f deploy/compose/compose.yaml up -d --build --wait
 ```
 
 **What to expect.**
-- The first start runs the migrations of both databases, and they only go forward: the old release cannot open a database that the new one has migrated. After the first start the copy of step 3 is the only way back.
+- The first start runs the migrations of both databases, and they only go forward. Nothing stops the old release from starting on a database that the new one has migrated: it runs no migration, raises no error and serves on a schema it was not written for, and what it writes the new release does not expect. Never start the old release on that database. After the first start the copy of step 3 is the only way back.
 - The server serves nothing until the migrations and its startup checks have ended, and the first start can take minutes (the health check allows five). Watch `docker compose -f deploy/compose/compose.yaml logs -f witan` for the line `witan: listening`.
-- A start can refuse. The message names the failed check and nothing is served. Typical causes are a missing or different key file, a database password that no longer matches `.env`, and a database that a newer release has already migrated.
+- A start can refuse. The message names the failed check and nothing is served. Typical causes are a missing or different key file, and a database password that no longer matches `.env`.
 - Whether sessions, passkeys, agent approvals and settings carry over is not promised. After it starts, sign in as two people, check the agents under `/admin/agents`, and run `witan audit verify` in the server container (see `docs/audit-log.md`).
 
-**If it fails and you want the old release back.** Put the old tag back, put the volume copy back, then treat it as a restore:
+**If it fails and you want the old release back.** Stop the new stack, put the volume copy back, put the old tag back and rebuild the old images. Without the rebuild Compose reuses the images it built for the new release (`compose-witan`, `compose-kek-init`), and every later command runs the new release on the restored copy, which then migrates it forward again.
 
 ```sh
-docker compose -f deploy/compose/compose.yaml down
+docker compose -f deploy/compose/compose.yaml --profile '*' down
 docker volume rm compose_witan-db
 docker volume create compose_witan-db
 docker run --rm -v compose_witan-db:/data -v "$PWD":/backup alpine tar xzf /backup/witan-db.tgz -C /data
 git checkout v0.1.0-alpha.M
+docker compose -f deploy/compose/compose.yaml build
 ```
 
-Then follow "After a restore (R16)": put the key file back if it changed, run `witan restore --backup-time <the time of the copy, RFC 3339>` with the server stopped, and only then start the server. If you do not need the data, the simpler way back is a new deployment: `down -v`, then the quickstart of the new alpha.
+Then follow "After a restore (R16)", with the old release's images and the key file of the copy put back if it changed. The restore command starts the database itself, so do not add `--no-deps`; run it with the server stopped, and only then start the server:
+
+```sh
+docker compose -f deploy/compose/compose.yaml run --rm witan witan restore --backup-time <the time of the copy, RFC 3339>
+```
+
+If you do not need the data, the simpler way back is a new deployment: `down -v`, then the quickstart of the new alpha.
