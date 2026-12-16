@@ -130,6 +130,11 @@ describe("human pages", () => {
     expect(css.body).toContain('button[aria-disabled="true"] { cursor: progress; }');
     // BP-62: a name an agent chose for itself is set apart, in a visible style (REQ-PRIN-013).
     expect(css.body).toMatch(/\.chosen \{[^}]*font-style: italic[^}]*border:/);
+    // #93: a name of any length wraps inside the column, and right-to-left letters in it cannot reorder the server's words around it.
+    expect(css.body).toMatch(/\.chosen \{[^}]*unicode-bidi: isolate[^}]*overflow-wrap: anywhere/);
+    // #93 (Ivy I-2, I-1): the box edge that shows where the name ends is the 3:1 field edge, and the name block in the Agent field sits close to its host text.
+    expect(css.body).toMatch(/\.chosen \{[^}]*border: 1px solid var\(--field\)/);
+    expect(css.body).toContain("dd > .agent-name { margin: .25rem 0 0; padding-left: 0; }");
     for (const bad of ["/assets/missing.css", "/assets/..%2Fpackage.json", "/assets/%2e%2e%2fpackage.json", "/assets/__proto__", "/assets/constructor", "/assets/witan.css%00"]) {
       const res = await env.app.inject({ method: "GET", url: bad });
       expect(res.statusCode, bad).toBe(404);

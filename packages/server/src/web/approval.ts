@@ -103,6 +103,16 @@ function agentHtml(show: (s: string) => Html, clientId: string, name: string | n
   return chosen === null ? show(known) : html`${show(known)}, calls itself "<span class="chosen">${show(chosen)}</span>"`;
 }
 
+/**
+ * The agent in the version page's Agent field: the server's part, then the name the agent chose in a block of its own, last in the field (#93). The server's
+ * label and the name are separate elements (a term and its description) and no quote characters wrap the name, so nothing it holds can close a boundary,
+ * with or without the stylesheet. The field keeps the host (REQ-PRIN-013 item 1).
+ */
+function agentRowHtml(show: (s: string) => Html, clientId: string, name: string | null, redirectHosts: readonly string[], level: string | null): Html {
+  const { known, chosen } = agentParts(clientId, name, redirectHosts, level);
+  return chosen === null ? show(known) : html`${show(known)}<dl class="agent-name"><dt>Name chosen by the agent</dt><dd><bdi class="chosen">${show(chosen)}</bdi></dd></dl>`;
+}
+
 /** The agent in a filter option, which holds text only: the chosen name quoted. */
 function agentOption(clientId: string, name: string | null, redirectHosts: readonly string[], level: string | null): string {
   const { known, chosen } = agentParts(clientId, name, redirectHosts, level);
@@ -376,8 +386,8 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
     const agentLine =
       meta.agentClientId === null
         ? html`<dd>None: written by a person.</dd>`
-        : html`<dd>${agentHtml(show, meta.agentClientId, meta.agentName, entry?.redirect_hosts ?? [], meta.agentLevel)}</dd>`;
-    // The level and the status are rows of their own, so the name the agent chose ends the Agent row (REQ-PRIN-013).
+        : html`<dd>${agentRowHtml(show, meta.agentClientId, meta.agentName, entry?.redirect_hosts ?? [], meta.agentLevel)}</dd>`;
+    // The level and the status are rows of their own and come before the Agent field, so no level or status in a name the agent chose sits above the true ones (REQ-PRIN-013).
     const agentFacts =
       meta.agentClientId === null
         ? ""
@@ -393,8 +403,8 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
 ${note}<dl>
 <dt>Target scope</dt><dd>${target}</dd>
 <dt>Written by (sign-in name)</dt><dd>${who}</dd>
-<dt>Agent</dt>${agentLine}
-${agentFacts}<dt>Review status</dt><dd>${show(TRUST[meta.trustLevel] ?? meta.trustLevel)}</dd>
+${agentFacts}<dt>Agent</dt>${agentLine}
+<dt>Review status</dt><dd>${show(TRUST[meta.trustLevel] ?? meta.trustLevel)}</dd>
 ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}</dl>
 <h2>Content</h2>
 <pre class="content">${content}</pre>
