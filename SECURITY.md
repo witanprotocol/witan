@@ -4,7 +4,7 @@
 
 ## Status: alpha, for evaluation only
 
-Witan is in alpha (`v0.1.0-alpha.2`). It is for evaluation. Do not put real data, real people's accounts or anything you cannot lose into it. The default compose file listens on this machine only: Caddy binds to `127.0.0.1`. Opening it to other machines (the `WITAN_BIND` setting) or using the `tunnel` profile, which gives the server a public HTTPS name, is your choice, and then anyone who can reach it can try it. Do not do either with data you care about. Alpha builds have had no independent security audit.
+Witan is in alpha (`v0.1.0-alpha.2`). It is for evaluation. Do not put real data, real people's accounts or anything you cannot lose into it. The default compose file listens on this machine only: the server binds to `127.0.0.1` and starts no proxy. Opening it to other machines (the `caddy` profile with the `WITAN_BIND` setting) or using the `tunnel` profile, which gives the server a public HTTPS name, is your choice, and then anyone who can reach it can try it. Do not do either with data you care about. Alpha builds have had no independent security audit.
 
 ## Report a vulnerability privately
 
