@@ -97,10 +97,11 @@ services:
       WITAN_APP_DB_PASSWORD: ${WITAN_APP_DB_PASSWORD:-witan-app-local-dev}
       WITAN_INDEXER_DB_PASSWORD: ${WITAN_INDEXER_DB_PASSWORD:-witan-indexer-local-dev}
       WITAN_PUBLIC_BASE_URL: ${WITAN_PUBLIC_BASE_URL:-http://localhost:3000}
-      # The one address of the Caddy service on the network below, never a whole range: only that address may say who the client is (X-Forwarded-For). Without
+      # Empty by default: the plain localhost stack has no proxy in front, so the connection's own address is the client. With the Caddy profile, compose.caddy.yaml gives
+      # Caddy one fixed address and sets this to exactly that address, never a whole range: only that address may say who the client is (X-Forwarded-For). Without
       # it every sign-in would come from the proxy's address and share one source limit (REQ-SEC-062). The tunnel profile connects from another address and is
       # not trusted, so behind it all clients share one source; put the rate limit at the tunnel provider.
-      WITAN_TRUSTED_PROXIES: 172.31.77.10
+      WITAN_TRUSTED_PROXIES: ${WITAN_TRUSTED_PROXIES:-}
     ports:
       - "127.0.0.1:${WITAN_PORT:-3000}:3000"
     # The image has no curl or wget, so the check runs node. `up --wait` returns only when this passes (migrations done, listening).
@@ -112,16 +113,16 @@ services:
       # The first start after an upgrade of an earlier release seals the account directory before it listens, which can take minutes; failures in this period do not count.
       start_period: 300s
 
+  # Optional TLS proxy for a real host name (ports 80 and 443), off by default so a plain localhost quickstart needs neither port and no fixed subnet.
+  # Start with both files: docker compose -f compose.yaml -f compose.caddy.yaml --profile caddy up -d --wait (docs/operators.md, "Opening it to the network").
   caddy:
+    profiles: ["caddy"]
     image: caddy:2.11.9
     restart: unless-stopped
     depends_on:
       - witan
     environment:
       WITAN_HOSTNAME: ${WITAN_HOSTNAME:-localhost}
-    networks:
-      default:
-        ipv4_address: 172.31.77.10
     # Loopback only by default, like the app port above. To open it to the network, set WITAN_BIND=0.0.0.0 and leave the ports at 80 and 443 (see docs/operators.md, "Opening it to the network").
     ports:
       - "${WITAN_BIND:-127.0.0.1}:${WITAN_HTTP_PORT:-80}:80"
@@ -142,13 +143,6 @@ services:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
     depends_on:
       - witan
-
-# A fixed subnet, so that Caddy has a fixed address that WITAN_TRUSTED_PROXIES can name. If it clashes with a network on your host, change the subnet, Caddy's address and WITAN_TRUSTED_PROXIES together (docs/operators.md, "Troubleshooting: Pool overlaps").
-networks:
-  default:
-    ipam:
-      config:
-        - subnet: 172.31.77.0/24
 
 volumes:
   witan-db:

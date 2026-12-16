@@ -4,6 +4,10 @@
 
 What an operator sets, what the server does with it, and the limits to know about. For the first run see the README. For the test-only components of the test image see `test-only-components.md`.
 
+## First start: setup is pending
+
+A new install has no account. Until `witan setup --admin <name>` has run, the server logs one line at startup that names that command, and the sign-in page says "Setup is pending". Run it as in the README (step 3): `docker compose -f deploy/compose/compose.yaml exec -T witan witan setup --admin <name>`, with the password on standard input. The server picks up the new account within a few seconds, with no restart, and the note goes away.
+
 ## Sign-in throttling (REQ-SEC-062)
 
 Every failed password attempt makes the next attempt on that account wait longer, and after a number of consecutive failures the account's password sign-in is disabled. The values are settings of the server, never of a request:
@@ -19,15 +23,23 @@ In this release disabled password sign-in is re-enabled on the host only, by the
 
 ### Behind a proxy
 
-Without `WITAN_TRUSTED_PROXIES` the server takes the connection's own address as the client, so behind a proxy every person shares one source and one source limit. The compose file in `deploy/compose` gives Caddy the fixed address `172.31.77.10` on a fixed subnet and sets `WITAN_TRUSTED_PROXIES` to that one address. List single addresses, not a whole private range: any host on a listed range can then claim to be any client. If the subnet clashes with a network on your host, change the subnet, Caddy's address and `WITAN_TRUSTED_PROXIES` together (see "Troubleshooting: Pool overlaps").
+Without `WITAN_TRUSTED_PROXIES` the server takes the connection's own address as the client, so behind a proxy every person shares one source and one source limit. The plain compose stack (`deploy/compose/compose.yaml` alone) has no proxy in front and leaves it empty; the server then logs one line at startup that says so, which is right for a localhost install. The Caddy profile is the proxy case: `deploy/compose/compose.caddy.yaml` gives Caddy the fixed address `172.31.77.10` on the subnet `172.31.77.0/24` and sets `WITAN_TRUSTED_PROXIES` to that one address, so the two cannot drift apart. List single addresses, not a whole private range: any host on a listed range can then claim to be any client. If the subnet clashes with a network on your host, set `WITAN_PROXY_SUBNET` and `WITAN_PROXY_ADDRESS` (see "Troubleshooting: Pool overlaps"). A proxy of your own that you put in front of the server is yours to list in `WITAN_TRUSTED_PROXIES` (in `deploy/compose/.env`).
 
 The optional tunnel profile connects from another address that is not trusted, so behind a tunnel all clients share one source. Put a rate limit at the tunnel provider.
 
 ## Opening it to the network
 
-By default the compose file publishes Caddy on this machine only: `127.0.0.1` ports 80 and 443, next to the app on `127.0.0.1:3000`. Nobody else on the network can reach the sign-in page or `/mcp`. Opening it is your choice, and it is the point where the exposure of a new server starts, so set a real host name and a strong admin password first.
+The default compose stack is the database, the key-file step and the server, and the server's port is published on this machine only (`127.0.0.1:3000`). It starts no proxy, uses no ports 80 and 443 and fixes no subnet. Nobody else on the network can reach the sign-in page or `/mcp`. Opening it is your choice, and it is the point where the exposure of a new server starts, so set a real host name and a strong admin password first.
 
-To open it, set these in `deploy/compose/.env` and run `docker compose up -d` again:
+The way to open it is the Caddy profile, which adds Caddy on ports 80 and 443 (also on this machine only until you say otherwise). Start it with both compose files and the profile:
+
+```sh
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml --profile caddy up -d --wait
+```
+
+The second file gives Caddy its fixed address and trusts it as the proxy (see "Behind a proxy"); with `--profile caddy` alone Caddy starts but the server does not trust it, and every person shares one source limit.
+
+To open it to the network, set these in `deploy/compose/.env` and run the command above again:
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -43,17 +55,16 @@ Open it only with a real `WITAN_HOSTNAME` and a matching `WITAN_PUBLIC_BASE_URL`
 
 Trying it on other ports (checked with `WITAN_HOSTNAME=localhost`, `WITAN_HTTP_PORT=8080`, `WITAN_HTTPS_PORT=8443`): `https://localhost:8443` works, with Caddy's local certificate that the browser warns about once. `http://localhost:8080` answers with a redirect to `https://localhost/` on port 443, which is the wrong port, so open the HTTPS address directly. Set `WITAN_PUBLIC_BASE_URL` to that same address, port included (`https://localhost:8443`): the server takes the OAuth issuer, the `/mcp` resource that agents must name, and the passkey origin from it, so without the port agents cannot authorize and passkeys fail, although password sign-in still works.
 
-The tunnel profile does not use these ports. Point the tunnel's public hostname at `http://witan:3000`; `cloudflared` reaches it over the compose network, so it works with `WITAN_BIND` left at `127.0.0.1`. Everything that arrives through it shares one source address and so one source limit (see "Behind a proxy").
+The tunnel profile does not use these ports and needs neither Caddy nor the second file. Point the tunnel's public hostname at `http://witan:3000`; `cloudflared` reaches it over the compose network, so it works with `WITAN_BIND` left at `127.0.0.1`. Everything that arrives through it shares one source address and so one source limit (see "Behind a proxy").
 
 ## Troubleshooting: "Pool overlaps"
 
-If `docker compose up` stops with `failed to create network ... Pool overlaps with other one on this address space`, another Docker network, for example a second Witan checkout or the stopped network of an earlier run, already uses the subnet `172.31.77.0/24`. Nothing starts. Choose a free subnet and change three values together, in `deploy/compose/compose.yaml`:
+The plain stack fixes no subnet, so it does not fail this way. Only the Caddy profile does: if `docker compose ... --profile caddy up` stops with `failed to create network ... Pool overlaps with other one on this address space`, another Docker network, for example a second Witan checkout with the Caddy profile or the stopped network of an earlier run, already uses the subnet `172.31.77.0/24`. Nothing starts. Choose a free subnet and set two values in `deploy/compose/.env`:
 
-1. `networks.default.ipam.config.subnet`, the subnet itself.
-2. `services.caddy.networks.default.ipv4_address`, an address inside the new subnet.
-3. `WITAN_TRUSTED_PROXIES` under `services.witan.environment`, the same address as Caddy's.
+1. `WITAN_PROXY_SUBNET`, the subnet itself, for example `172.31.99.0/24`.
+2. `WITAN_PROXY_ADDRESS`, an address inside it that is not the first or last one, for example `172.31.99.10`.
 
-If the third value does not match the second, every person's sign-in comes from the proxy's address and shares one source limit (REQ-SEC-062). If the old network is only a leftover, `docker compose down` in that checkout frees the subnet.
+Caddy takes that address and `WITAN_TRUSTED_PROXIES` follows it, so there is nothing else to edit. If the old network is only a leftover, `docker compose down` in that checkout frees the subnet.
 
 ## Passkeys and the host name (REQ-SEC-074 item 9)
 

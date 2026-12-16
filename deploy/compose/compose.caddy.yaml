@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Witan Authors
+# The Caddy profile's second file: the one place with a fixed subnet. Caddy gets one fixed address on it, and the server trusts exactly that address to say who
+# the client is (WITAN_TRUSTED_PROXIES, REQ-SEC-062). The plain stack (compose.yaml alone) has no subnet, so it cannot clash with another network on the host.
+# Start with: docker compose -f compose.yaml -f compose.caddy.yaml --profile caddy up -d --wait
+# If the subnet clashes with a network on your host ("Pool overlaps"), set WITAN_PROXY_SUBNET and WITAN_PROXY_ADDRESS (an address inside it) in .env: the
+# trusted proxy follows the address. Never trust a whole range (docs/operators.md, "Behind a proxy").
+services:
+  caddy:
+    networks:
+      default:
+        ipv4_address: ${WITAN_PROXY_ADDRESS:-172.31.77.10}
+  witan:
+    environment:
+      WITAN_TRUSTED_PROXIES: ${WITAN_PROXY_ADDRESS:-172.31.77.10}
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${WITAN_PROXY_SUBNET:-172.31.77.0/24}

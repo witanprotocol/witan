@@ -118,3 +118,19 @@ test("the secrets folder is git-ignored, and the smoke scripts use their own fol
     for (const l of script.split("\n").filter((x) => /\$DC up\b/.test(x))) assert.match(l, /--wait\b/, `${l.trim()} must use --wait`);
   }
 });
+
+// #100: the plain localhost quickstart starts the database, the key step and the server only. Caddy (ports 80 and 443) is behind the `caddy` profile, like
+// the tunnel, and the fixed subnet that lets WITAN_TRUSTED_PROXIES name Caddy lives only in the opt-in override file, with its address and subnet overridable.
+test("the default stack has no Caddy, no fixed subnet and no ports 80 or 443; the Caddy override carries the subnet and the trusted proxy together", () => {
+  assert.match(service("caddy"), /^\s+profiles: \["caddy"\]$/m);
+  assert.match(service("tunnel"), /^\s+profiles: \["tunnel"\]$/m);
+  assert.doesNotMatch(compose, /^\s+subnet:/m, "no subnet in the file that the default stack reads");
+  assert.doesNotMatch(compose, /ipv4_address/, "no fixed address in the file that the default stack reads");
+  assert.match(service("witan"), /WITAN_TRUSTED_PROXIES: \$\{WITAN_TRUSTED_PROXIES:-\}/);
+  for (const name of ["db", "kek-init", "witan"]) assert.doesNotMatch(service(name), /:(80|443)"/, `${name} publishes no port 80 or 443`);
+  const override = readFileSync(fileURLToPath(new URL("../deploy/compose/compose.caddy.yaml", import.meta.url)), "utf8");
+  const address = /ipv4_address: \$\{WITAN_PROXY_ADDRESS:-([\d.]+)\}/.exec(override)?.[1];
+  assert.ok(address, "Caddy gets its address from WITAN_PROXY_ADDRESS");
+  assert.match(override, /subnet: \$\{WITAN_PROXY_SUBNET:-[\d.]+\/\d+\}/);
+  assert.match(override, new RegExp(`WITAN_TRUSTED_PROXIES: \\$\\{WITAN_PROXY_ADDRESS:-${address.replaceAll(".", "\\.")}\\}`), "the trusted proxy is the address Caddy gets");
+});
