@@ -421,6 +421,16 @@ describe("roles (wireframe 07)", () => {
     expect(hiddenOf(r.body, `/admin/accounts/${H.carol}/roles`, "token")).toBe("tok-roles");
   });
 
+  it("with no steward box to offer, the page says why: no group scopes at all, or the person is in no group that reads one", async () => {
+    const none = await app({ ...withDetail(body(), { saveRoles: vi.fn() }), scopes: { list: vi.fn(async () => ({ scopes: [{ scope: scope("org", "Example Ltd", "org"), groups: [], stewards: [], broken: false }], forms: {} })) } as never });
+    const t0 = textOf((await none.get(`/admin/accounts/${H.carol}/roles`, "admin")).body);
+    expect(t0).toContain("There are no group scopes yet. Create a scope first.");
+    const a = await setup(body({ groups: [] }, summary(H.carol, "carol", { stewardOf: [] })));
+    const t1 = textOf((await a.get(`/admin/accounts/${H.carol}/roles`, "admin")).body);
+    expect(t1).toContain("carol is not a member of a group that reads a scope. Add them to a group first.");
+    expect(t1).not.toContain("There are no group scopes yet");
+  });
+
   it("the last administrator's box is aria-disabled and still sent, with the reason beside it", async () => {
     const a = await setup(body({ lastAdmin: true }, summary(H.carol, "dave", { admin: true })));
     const r = await a.get(`/admin/accounts/${H.carol}/roles`, "admin");

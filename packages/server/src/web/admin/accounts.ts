@@ -243,6 +243,8 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
       checked: isSteward(s.scope.id),
     });
   });
+  // Why there is no box: the org has no group scope, or (a record that opens) the person reads none of them. An unreadable record says nothing more than its note.
+  const stewardEmpty = groupScopes.length === 0 ? html`<p class="muted">${ACCOUNTS.stewardNoScopes}</p>` : readable ? html`<p class="muted">${ACCOUNTS.stewardNotMember(name)}</p>` : "";
   return ctx.page({
     h1: ACCOUNTS.rolesH1(name),
     section: SECTION,
@@ -253,7 +255,7 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
       action: P.account(a.handle, "/roles"),
       csrf: ctx.csrf,
       token,
-      children: html`${adminChoice}<fieldset><legend>${ACCOUNTS.stewardLegend}</legend><p class="muted">${ACCOUNTS.orgSteward}</p>${stewardChoices.length === 0 ? html`<p class="muted">${ACCOUNTS.stewardNoScopes}</p>` : stewardChoices}</fieldset>${actions(html`<button type="submit">${ACCOUNTS.saveRoles}</button>`, cancelLink(back, COMMON.cancel))}`,
+      children: html`${adminChoice}<fieldset><legend>${ACCOUNTS.stewardLegend}</legend><p class="muted">${ACCOUNTS.orgSteward}</p>${stewardChoices.length === 0 ? stewardEmpty : stewardChoices}</fieldset>${actions(html`<button type="submit">${ACCOUNTS.saveRoles}</button>`, cancelLink(back, COMMON.cancel))}`,
     })}`,
   });
 }
