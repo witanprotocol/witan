@@ -94,7 +94,7 @@ describe("the approval page", () => {
     it("names an agent by what the server knows first (hosts, a warning at A3 and A4), and a metadata document client's chosen name last, quoted and in its own element, on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021)", async () => {
       const add = (clientId: string, name: string | null, hosts: string[], level: string) =>
         pool().query(
-          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, 'client_id_metadata', 'none', $3, $5, 'approved', $4)
+          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, case when $1 like 'https://%' then 'client_id_metadata' else 'pre_registered' end, 'none', $3, $5, 'approved', $4)
            on conflict (client_id) do update set redirect_hosts = excluded.redirect_hosts, client_name = excluded.client_name, level = excluded.level`,
           [clientId, a.e.w.orgId, hosts, name, level],
         );
@@ -103,6 +103,18 @@ describe("the approval page", () => {
       const W3 = "warning: another program on the computer it runs on could claim to be it";
       const W4 = "warning: Witan cannot tie it to one website";
       const warn = (level: string) => (level === "A3" ? `, ${W3}` : level === "A4" ? `, ${W4}` : "");
+      // #94: the queue line carries its warning as a p.warning, marked up as the consent page marks its own, before everything else of the entry; the version
+      // page and the filter option keep it in their text. The warning is for the worse of the level written and the level now.
+      const WP = {
+        A3: '<p class="warning" role="note" data-warning="a3"><strong>Warning:</strong> Another program on the computer it runs on could claim to be it.</p>',
+        A4: '<p class="warning" role="note" data-warning="a4"><strong>Warning:</strong> Witan cannot tie it to one website.</p>',
+      } as Record<string, string>;
+      const LEVEL_ROW: Record<string, string> = {
+        A2: "A2: its identity is tied to its own website",
+        A3: "A3: runs on a computer you may share with other programs, so another program could claim to be it",
+        A4: "A4: Witan cannot tie it to one website",
+      };
+      const worse = (x: string, y: string) => (["A4", "A3", "A2", "A1"].find((l) => l === x || l === y) ?? x);
       // key: [client ID, chosen name or null, return hosts, level on the version, level in the registry now, the text a person reads for a given level]
       type Case = { id: string; name: string | null; hosts: string[]; written: string; now: string; text: (w: string) => string };
       const cases: Record<string, Case> = {
@@ -117,6 +129,10 @@ describe("the approval page", () => {
         // The version was written at A4 and the registry says A2 now: the queue line and the version page use the version's level, the filter the registry's.
         drift: { id: "https://drift.example/m.json", name: "Claude", hosts: ["https://drift.example"], written: "A4", now: "A2", text: (w) => `drift.example (returns to drift.example)${w}, calls itself "Claude"` },
       };
+      // The registry says A4 now and the version was written at A2: the warning is for A4, on the queue line and on the version page. A pre-registered
+      // public client with an https redirect is A4 too and gets the same words as every other A4 route.
+      cases.driftUp = { id: "https://driftup.example/m.json", name: "Claude", hosts: ["https://driftup.example"], written: "A2", now: "A4", text: (w) => `driftup.example (returns to driftup.example)${w}, calls itself "Claude"` };
+      cases.regA4 = { id: "reg-a4-client", name: "Reg Agent", hosts: ["https://app.reg.example"], written: "A4", now: "A4", text: (w) => `Reg Agent (registered with this server; returns to app.reg.example)${w}` };
       const ids: Record<string, string> = {};
       for (const [k, c] of Object.entries(cases)) {
         await add(c.id, c.name, c.hosts, c.now);
@@ -143,23 +159,33 @@ describe("the approval page", () => {
         expect(plain(noChosen(got)), `${where} outside the name`).not.toContain("A1: proved");
       };
       for (const [k, c] of Object.entries(cases)) {
-        const line = /through (.*)\.<\/span>$/s.exec(lines.find((l) => l.includes(`Q-${k}`)) ?? "")?.[1] ?? "";
+        const li = lines.find((l) => l.includes(`Q-${k}`)) ?? "";
+        const chosenName = c.id.startsWith("https://") ? c.name : null; // the name of a pre-registered client was given by the deployment
+        const line = /through (.*)\.<\/span>$/s.exec(li)?.[1] ?? "";
+        const shownLevel = worse(c.written, c.now);
+        // #94: the p.warning opens the entry, before the title and before the name; no warning text is left in the sentence; A1 and A2 get none.
+        if (WP[shownLevel]) expect(li.startsWith(WP[shownLevel]), `${k} queue warning`).toBe(true);
+        else expect(li, `${k} no queue warning`).not.toContain("data-warning");
+        expect(li.split("data-warning").length - 1, `${k} one queue warning at most`).toBe(WP[shownLevel] ? 1 : 0);
         const pageBody = (await carol.req("GET", `/approvals/${ids[k]}`)).body;
         const page = /<dt>Agent<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1] ?? "";
-        check(`${k} queue line`, line, c.text(warn(c.written)), c.name);
-        check(`${k} version page`, page, c.text(warn(c.written)), c.name);
-        // Level and status are rows of their own, with the server's words, apart from the name's line.
-        expect(pageBody, `${k} level row`).toMatch(/<dt>Agent level when it wrote this<\/dt><dd>/);
+        check(`${k} queue line`, line, c.text(""), chosenName);
+        check(`${k} version page`, page, c.text(warn(shownLevel)), chosenName);
+        // Level and status are rows of their own, with the server's words, apart from the name's line. Every A4 route has the one neutral wording, which gives
+        // no reason that holds for only some routes (#94).
+        expect(plain(/<dt>Agent level when it wrote this<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1] ?? ""), `${k} level row`).toBe(LEVEL_ROW[c.written]);
+        expect(/<dt>Agent status now<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1], `${k} status row`).toBe("approved");
         expect(noChosen(pageBody), `${k} no forged level outside the name`).not.toContain("A1: proved");
         // The words for the levels say a true reason, not that the agent registered itself (REQ-PRIN-012).
-        if (k === "drift") expect(pageBody).toContain("A4: Witan cannot tie it to one website, so its name is not checked");
         expect(pageBody).not.toContain("registered by itself");
         const optionText = c.text(warn(c.now));
         expect(options, k).toContain(optionText);
-        if (c.name !== null) expect(optionText.endsWith(`calls itself "${c.name}"`)).toBe(true);
+        if (chosenName !== null) expect(optionText.endsWith(`calls itself "${chosenName}"`)).toBe(true);
       }
-      const preLine = /through (.*)\.<\/span>$/s.exec(lines.find((l) => l.includes("Q-pre")) ?? "")?.[1] ?? "";
-      expect(plain(preLine)).toBe(`${pre}, ${W3}`);
+      const preLi = lines.find((l) => l.includes("Q-pre")) ?? "";
+      const preLine = /through (.*)\.<\/span>$/s.exec(preLi)?.[1] ?? "";
+      expect(preLi.startsWith(WP.A3 ?? "")).toBe(true);
+      expect(plain(preLine)).toBe(pre);
       expect(preLine).not.toContain('class="chosen"');
       expect(options).toContain(`${pre}, ${W3}`);
       expect(plain(/<dt>Agent<\/dt><dd>(.*?)<\/dd>/s.exec((await carol.req("GET", `/approvals/${ids.pre}`)).body)?.[1] ?? "")).toBe(`${pre}, ${W3}`);
