@@ -76,7 +76,7 @@ You need Docker with Compose, and Git. The first build downloads images and the 
 
 **If something fails.** If port 3000 is busy, set `WITAN_PORT` and `WITAN_PUBLIC_BASE_URL` (with the same port) in `deploy/compose/.env` and use that port in the addresses above. The plain stack fixes no subnet and uses no ports 80 or 443. If you use the Caddy file and see a "Pool overlaps" error, or its ports are busy, see "Troubleshooting: Pool overlaps" and "Opening it to the network" in [`docs/operators.md`](docs/operators.md).
 
-To stop, run `docker compose -f deploy/compose/compose.yaml down`. If you started it with the Caddy file, run `down` with the same two `-f` files, or Caddy keeps running. Add `-v` to also delete the database (the key file stays in `deploy/compose/secrets` and the next setup reuses it).
+To stop, run `docker compose -f deploy/compose/compose.yaml down`. If you started it with the Caddy file, run `down` with the same two `-f` files, or Caddy keeps running; if you used the tunnel profile, add `--profile tunnel` for the same reason. Every later `up` or `run` needs the same files and profiles too (see "Your compose files" in [`docs/operators.md`](docs/operators.md)). Add `-v` to also delete the database (the key file stays in `deploy/compose/secrets` and the next setup reuses it).
 
 Operating notes (throttling, proxies, passkeys, restore after a backup, key rotation) are in [`docs/operators.md`](docs/operators.md). Report a security problem as described in [`SECURITY.md`](SECURITY.md), not in a public issue.
 

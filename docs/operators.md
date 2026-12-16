@@ -4,6 +4,8 @@
 
 What an operator sets, what the server does with it, and the limits to know about. For the first run see the README. For the test-only components of the test image see `test-only-components.md`.
 
+**Your compose files.** The commands in this document name the base file, `deploy/compose/compose.yaml`, which is the plain stack. A deployment that uses the Caddy file or the tunnel profile runs every command that starts, recreates, runs, stops or removes its containers (`up`, `run`, `stop`, `down`) with the same files and profiles it was started with: put `-f deploy/compose/compose.caddy.yaml` after the first file if you use Caddy, and `--profile tunnel` if you use the tunnel. Leaving them out is not harmless. An `up` with the base file alone recreates the server with an empty `WITAN_TRUSTED_PROXIES`, so every client behind Caddy shares one source rate limit (see "Behind a proxy"), and a `stop` or `down` with it leaves Caddy or the tunnel running. `exec` and `logs` work on running containers and need no files beyond the first. Where a command below says "with your compose files", this is what it means.
+
 ## First start: setup is pending
 
 A new install has no account. Until `witan setup --admin <name>` has run, the server logs one line at startup that names that command, and the sign-in page says "Setup is pending". Run it as in the README (step 3): `docker compose -f deploy/compose/compose.yaml exec -T witan witan setup --admin <name>`, with the password on standard input. The server picks up the new account within a few seconds, with no restart, and the note goes away.
@@ -123,7 +125,7 @@ The audit log is restored with the item store, so after the restore it no longer
 
 After `witan restore`, in this order:
 
-1. With the server still stopped, revoke again every signing key that was revoked after the backup, one command each: `docker compose run --rm --no-deps witan witan keys revoke <key id> --reason <reason>`. Do not rotate instead: a rotation keeps the old key retired for 20 minutes, so tokens it signed keep verifying until then (see "Token signing keys" above). A key that was created and revoked after the keyring backup is not in the restored set, and the command refuses it with "no signing key in the set has that key ID"; that is fine.
+1. With the server still stopped, revoke again every signing key that was revoked after the backup, one command each: `docker compose run --rm --no-deps witan witan keys revoke <key id> --reason <reason>` (with your compose files). Do not rotate instead: a rotation keeps the old key retired for 20 minutes, so tokens it signed keep verifying until then (see "Token signing keys" above). A key that was created and revoked after the keyring backup is not in the restored set, and the command refuses it with "no signing key in the set has that key ID"; that is fine.
 2. Start the server, where only you can reach it if you can (the other removals can only be redone on the admin page, and no setting in this release closes sign-in, so a restored account can sign in meanwhile). Have an admin sign in and redo the other removals from the exported log.
 3. Only then tell people the server is back. Tell everyone who changed their password after the backup to change it again.
 
@@ -132,9 +134,9 @@ After `witan restore`, in this order:
 From slice 2c on, account names, password hashes and group names are no longer stored as plain text. Each account's name and password hash live in its sealed record; a name is found through a keyed lookup entry in the keyring; a group name is sealed with the organisation key. A database dump, a volume snapshot or a backup of the item store alone therefore holds none of them. This is true for a new install from its first day. On a deployment upgraded from slice 2b it is true from the upgrade on: copies made before the upgrade, and a volume snapshot taken soon after it, can still hold them (see "Before you upgrade" below). A deployment that ran slice 2b is upgraded once, by the server itself, on its first start of this release. You do not run a command.
 
 **Upgrading from slice 2b: what to do, in order.**
-1. Stop the server: `docker compose stop witan`.
+1. Stop the server: `docker compose stop witan` (with your compose files).
 2. Back up the database volume (`witan-db`) and the key file. This backup still holds account names and password hashes in plain text, so keep it as secret as the key file. It is your only way back if the upgrade fails: the earlier release cannot open a database that this release has already migrated.
-3. Start the new release: `docker compose up -d`. The first start takes longer and the server answers nothing until it is done, not even the health check. Watch `docker compose logs -f witan` for the line `the account directory upgrade is finished`.
+3. Start the new release: `docker compose up -d` (with your compose files). The first start takes longer and the server answers nothing until it is done, not even the health check. Watch `docker compose logs -f witan` for the line `the account directory upgrade is finished`.
 4. Check that you and one other person can sign in.
 5. Destroy every copy made before the upgrade: the backup of step 2 once you no longer need it, and every older `pg_dump` file, volume backup, disk or VM snapshot and host backup that includes the `witan-db` volume. If one of them may have left your control, ask people to change their passwords (see below).
 
@@ -187,7 +189,7 @@ From slice 2c on, account names, password hashes and group names are no longer s
 - Where the owner role may not switch the WAL (often so on a managed PostgreSQL service; the server then logs a line that says so), an administrator can run `select pg_switch_wal(); checkpoint;` once after the first start.
 Volume snapshots and copies of whole WAL files (`pg_basebackup -X fetch`) taken soon after the upgrade can still hold old rows in WAL files that PostgreSQL has not overwritten yet, as for the directory upgrade above. WAL archives that span the upgrade hold them.
 
-**PostgreSQL upgrades and restores.** Start this release once before you upgrade PostgreSQL to a new major version, or run `pg_upgrade --no-statistics`; `pg_upgrade` otherwise carries the old statistics across. A `pg_upgrade` that fails can leave a dump with statistics in its output folder: delete it. Restoring a whole dump made with statistics before v0.1 into a new database: its migration table predates 0061, so the first start runs it and removes them, but they reach the WAL in between; restore such a dump with `pg_restore --no-statistics`. Never import statistics from such a dump into a store that already runs v0.1: nothing removes them then. If that has happened, run as the owner role `alter table search.entries alter column tsv type tsvector, alter column embedding type vector;` and `insert into storage_rewrite_pending (what) values ('search_statistics') on conflict do nothing;`, then restart the server: it rewrites the catalog as on the upgrade. Dumps made after the upgrade hold no statistics of item text or embeddings, also when made with `--statistics`.
+**PostgreSQL upgrades and restores.** Start this release once before you upgrade PostgreSQL to a new major version, or run `pg_upgrade --no-statistics`; `pg_upgrade` otherwise carries the old statistics across. A `pg_upgrade` that fails can leave a dump with statistics in its output folder: delete it. Restoring a whole dump made with statistics before v0.1 into a new database: its migration table predates 0061, so the first start runs it and removes them, but they reach the WAL in between; restore such a dump with `pg_restore --no-statistics`. Never import statistics from such a dump into a store that already runs v0.1: nothing removes them then. If that has happened, run as the owner role `alter table search.entries alter column tsv type tsvector, alter column embedding type vector;` and `insert into storage_rewrite_pending (what) values ('search_statistics') on conflict do nothing;`, then restart the server with your compose files: it rewrites the catalog as on the upgrade. Dumps made after the upgrade hold no statistics of item text or embeddings, also when made with `--statistics`.
 
 **Old copies.** Copies made before the first start of v0.1 still hold the old statistics: `pg_basebackup` and other physical backups, volume, disk and VM snapshots, WAL archives, replicas, and database dumps made with statistics. Treat each one as the copies of the directory upgrade above: destroy it, or keep it as secret as the key file.
 
@@ -223,7 +225,7 @@ WITAN_INDEXER_DB_PASSWORD=<random value three>
 
 **Change them on an existing install.** `POSTGRES_PASSWORD` is read only when the database is created, so editing `.env` alone does not change the password of the existing database. The key-file step then fails first, with `kek-init: could not check whether this brain already has a key, so it created nothing.` (see `docker compose -f deploy/compose/compose.yaml logs kek-init`), and the server does not start. That message is about the connection, not about a lost key. Change the role first, then `.env`:
 
-1. Stop the server: `docker compose -f deploy/compose/compose.yaml stop witan`.
+1. Stop the server with your compose files: `docker compose -f deploy/compose/compose.yaml stop witan`, with the Caddy file added after the first on a Caddy deployment.
 2. Change the owner role's password inside the database. `\password` asks for the new one twice and keeps it out of your shell history:
 
    ```sh
@@ -232,7 +234,7 @@ WITAN_INDEXER_DB_PASSWORD=<random value three>
    ```
 
 3. Set the same value as `POSTGRES_PASSWORD` in `deploy/compose/.env`, together with new values for the other two.
-4. Start again: `docker compose -f deploy/compose/compose.yaml up -d --wait`. The server sets the passwords of `witan_app` and the indexer roles to the values in `.env` at every start, so those two need no step of their own.
+4. Start again with your compose files: `docker compose -f deploy/compose/compose.yaml up -d --wait`, or, on a Caddy deployment, `docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml up -d --wait`. The base file alone would restart a Caddy deployment's server with an empty `WITAN_TRUSTED_PROXIES`. The server sets the passwords of `witan_app` and the indexer roles to the values in `.env` at every start, so those two need no step of their own.
 
 The key file and the sealed data do not change, and nobody has to sign in again. The `.env` file is ignored by Git; keep it as secret as the key file.
 
@@ -242,7 +244,11 @@ An upgrade from one alpha to the next is not supported (`SECURITY.md`): nothing 
 
 **Before.** Read the release notes of the new alpha for changed settings. Stop and back up with everything that holds the data stopped, so that the copy is whole:
 
-1. Stop every instance of the old release, not only this stack: an instance of the old release that keeps running against the database writes what the new release may not expect (one example is in "Passkey sign-in without a name"). Use `docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml --profile '*' stop`: the second file makes it also stop the Caddy container of a stack started with the Caddy file, and `--profile '*'` the tunnel container (the files are only read, so it is the same command for a stack without Caddy).
+1. Stop every instance of the old release, not only this stack: an instance of the old release that keeps running against the database writes what the new release may not expect (one example is in "Passkey sign-in without a name"). Stop it from the checkout of the old release, with that release's own compose files, and name `--profile '*'` so that the tunnel container stops too:
+   - Release alpha.2 and earlier: the base file only, which defines Caddy itself, so `docker compose -f deploy/compose/compose.yaml --profile '*' stop` also stops Caddy. Those releases have no `compose.caddy.yaml`; naming it makes Compose exit with an error and the database keeps running.
+   - From the release that adds `compose.caddy.yaml` on: the same command for a stack without Caddy, and `docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml --profile '*' stop` for a stack started with the Caddy file (without the second file Caddy keeps running).
+
+   Check with `docker compose -f deploy/compose/compose.yaml ps` that nothing of the stack is still running before you go on.
 2. Copy the key file `deploy/compose/secrets/witan-kek` (or the folder `WITAN_SECRETS_DIR` names) to a place outside the checkout, and `deploy/compose/.env` if you have one. Without the key file nobody can read the data, and `git clean -x` deletes it.
 3. Copy the database volume. Both databases (`witan` and `witan_keyring`) are in the one volume. Find its name with `docker volume ls --filter name=witan-db` (when you start from `deploy/compose` it is `compose_witan-db`), and with the stack stopped run:
 
@@ -252,12 +258,14 @@ An upgrade from one alpha to the next is not supported (`SECURITY.md`): nothing 
 
    Never use `down -v` to stop: it deletes the volume. Keep the copy as secret as the key file; it holds everything the database holds.
 
-**Upgrade.** In the checkout, move to the new tag and start with the same files and profiles you started with before (add `-f deploy/compose/compose.caddy.yaml` after the first file if you use Caddy, and `--profile tunnel` for the tunnel):
+**Upgrade.** In the checkout, move to the new tag and start with your compose files and profiles. A stack of alpha.2 or earlier that ran Caddy needs the Caddy file now: Caddy was part of the base file there, and the base file of this release no longer starts it. Add `-f deploy/compose/compose.caddy.yaml` after the first file, and `--profile tunnel` if you ran the tunnel. For a Caddy stack the command is:
 
 ```sh
 git fetch --tags && git checkout v0.1.0-alpha.N
-docker compose -f deploy/compose/compose.yaml up -d --build --wait
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml up -d --build --wait
 ```
+
+Without Caddy, drop the second file. The Caddy file keeps the address `172.31.77.10` and the subnet `172.31.77.0/24` that alpha.2 used, so the trusted proxy stays the same.
 
 **What to expect.**
 - The first start runs the migrations of both databases, and they only go forward. Nothing stops the old release from starting on a database that the new one has migrated: it runs no migration, raises no error and serves on a schema it was not written for, and what it writes the new release does not expect. Never start the old release on that database. After the first start the copy of step 3 is the only way back.
@@ -265,7 +273,7 @@ docker compose -f deploy/compose/compose.yaml up -d --build --wait
 - A start can refuse. The message names the failed check and nothing is served. Typical causes are a missing or different key file, and a database password that no longer matches `.env`.
 - Whether sessions, passkeys, agent approvals and settings carry over is not promised. After it starts, sign in as two people, check the agents under `/admin/agents`, and run `witan audit verify` in the server container (see `docs/audit-log.md`).
 
-**If it fails and you want the old release back.** Stop the new stack, put the volume copy back, put the old tag back and rebuild the old images. Without the rebuild Compose reuses the images it built for the new release (`compose-witan`, `compose-kek-init`), and every later command runs the new release on the restored copy, which then migrates it forward again.
+**If it fails and you want the old release back.** Stop the new stack with the new release's compose files (the first command below names the Caddy file; leave it out if you did not use Caddy), put the volume copy back, put the old tag back and rebuild the old images. After the checkout use the compose files of the old release: for alpha.2 and earlier that is the base file only, which defines Caddy itself (the Caddy file does not exist there). Without the rebuild Compose reuses the images it built for the new release (`compose-witan`, `compose-kek-init`), and every later command runs the new release on the restored copy, which then migrates it forward again.
 
 ```sh
 docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml --profile '*' down
@@ -276,7 +284,7 @@ git checkout v0.1.0-alpha.M
 docker compose -f deploy/compose/compose.yaml build
 ```
 
-Then follow "After a restore (R16)", with the old release's images and the key file of the copy put back if it changed. The restore command starts the database itself, so do not add `--no-deps`; run it with the server stopped, and only then start the server:
+Then follow "After a restore (R16)", with the old release's images and the key file of the copy put back if it changed. The restore command starts the database itself, so do not add `--no-deps`; run it with the server stopped, and only then start the server, in both cases with the compose files of the old release (for alpha.2 and earlier the base file only, which defines Caddy itself):
 
 ```sh
 docker compose -f deploy/compose/compose.yaml run --rm witan witan restore --backup-time <the time of the copy, RFC 3339>
