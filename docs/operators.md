@@ -242,7 +242,7 @@ An upgrade from one alpha to the next is not supported (`SECURITY.md`): nothing 
 
 **Before.** Read the release notes of the new alpha for changed settings. Stop and back up with everything that holds the data stopped, so that the copy is whole:
 
-1. Stop every instance of the old release, not only this stack: an instance of the old release that keeps running against the database writes what the new release may not expect (one example is in "Passkey sign-in without a name"). `docker compose -f deploy/compose/compose.yaml --profile '*' stop` also stops the Caddy and tunnel containers.
+1. Stop every instance of the old release, not only this stack: an instance of the old release that keeps running against the database writes what the new release may not expect (one example is in "Passkey sign-in without a name"). Use `docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml --profile '*' stop`: the second file makes it also stop the Caddy container of a stack started with the Caddy file, and `--profile '*'` the tunnel container (the files are only read, so it is the same command for a stack without Caddy).
 2. Copy the key file `deploy/compose/secrets/witan-kek` (or the folder `WITAN_SECRETS_DIR` names) to a place outside the checkout, and `deploy/compose/.env` if you have one. Without the key file nobody can read the data, and `git clean -x` deletes it.
 3. Copy the database volume. Both databases (`witan` and `witan_keyring`) are in the one volume. Find its name with `docker volume ls --filter name=witan-db` (when you start from `deploy/compose` it is `compose_witan-db`), and with the stack stopped run:
 
@@ -252,7 +252,7 @@ An upgrade from one alpha to the next is not supported (`SECURITY.md`): nothing 
 
    Never use `down -v` to stop: it deletes the volume. Keep the copy as secret as the key file; it holds everything the database holds.
 
-**Upgrade.** In the checkout, move to the new tag and start with the same files and profiles you started with before:
+**Upgrade.** In the checkout, move to the new tag and start with the same files and profiles you started with before (add `-f deploy/compose/compose.caddy.yaml` after the first file if you use Caddy, and `--profile tunnel` for the tunnel):
 
 ```sh
 git fetch --tags && git checkout v0.1.0-alpha.N
@@ -268,7 +268,7 @@ docker compose -f deploy/compose/compose.yaml up -d --build --wait
 **If it fails and you want the old release back.** Stop the new stack, put the volume copy back, put the old tag back and rebuild the old images. Without the rebuild Compose reuses the images it built for the new release (`compose-witan`, `compose-kek-init`), and every later command runs the new release on the restored copy, which then migrates it forward again.
 
 ```sh
-docker compose -f deploy/compose/compose.yaml --profile '*' down
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml --profile '*' down
 docker volume rm compose_witan-db
 docker volume create compose_witan-db
 docker run --rm -v compose_witan-db:/data -v "$PWD":/backup alpine tar xzf /backup/witan-db.tgz -C /data
