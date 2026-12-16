@@ -228,7 +228,9 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
         checked: isAdmin,
         disabled: d.lastAdmin && a.admin,
       });
-  const visibleScopes = readable ? groupScopes : groupScopes.filter((s) => heldIds.has(s.scope.id));
+  // Only scopes the person is a member of, or already steward of (an inactive role stays so it can be removed); the server refuses the rest (#97).
+  const memberGroups = new Set(d.groups.map((g) => g.id));
+  const visibleScopes = groupScopes.filter((s) => heldIds.has(s.scope.id) || (readable && s.groups.some((g) => memberGroups.has(g.id))));
   const stewardChoices = visibleScopes.map((s) => {
     const inactive = s.stewards.find((st) => st.account.handle === a.handle)?.inactive;
     return choice({

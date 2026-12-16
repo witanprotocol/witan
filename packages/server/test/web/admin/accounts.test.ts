@@ -398,20 +398,22 @@ describe("roles (wireframe 07)", () => {
     scopes: [
       { scope: scope("org", "Example Ltd", "org"), groups: [], stewards: [], broken: false },
       { scope: scope("s1", "Sales"), groups: [], stewards: [{ account: ref(H.carol, "carol"), inactive: "not_member" as const }], broken: false },
-      { scope: scope("s2", "Office"), groups: [], stewards: [], broken: false },
+      { scope: scope("s2", "Office"), groups: [group("GRPSALES1", "Sales team", 8)], stewards: [], broken: false },
+      { scope: scope("s3", "Archive"), groups: [group("GRPOFFICE", "Office team", 12)], stewards: [], broken: false },
     ],
     forms: {},
   }));
   const setup = (d: AccountDetail, saveRoles = vi.fn()) => app({ ...withDetail(d, { saveRoles }), scopes: { list: scopes } as never });
-  const body = (over: Partial<AccountDetail> = {}, a = carol) => detail(a, { forms: { "account.roles": tok("roles") }, ...over });
+  const body = (over: Partial<AccountDetail> = {}, a = carol) => detail(a, { forms: { "account.roles": tok("roles") }, groups: [group("GRPSALES1", "Sales team", 8)], ...over });
 
-  it("shows the administrator box and one steward box per group scope; the org scope is a sentence, not a box; no-factor helper and the inactive-steward line", async () => {
+  it("shows the administrator box and a steward box per group scope the person is a member of or already steward of; the org scope is a sentence, not a box; no-factor helper and the inactive-steward line", async () => {
     const a = await setup(body());
     const r = await a.get(`/admin/accounts/${H.carol}/roles`, "admin");
     const t = textOf(r.body);
     expect(t).toContain("Roles for carol");
     expect(r.body).toMatch(/name="s__s1"[^>]*checked/);
     expect(r.body).toContain('name="s__s2"');
+    expect(r.body).not.toContain('name="s__s3"');
     expect(r.body).not.toContain('name="s__org"');
     expect(t).toContain("All administrators are stewards of the organisation scope.");
     expect(t).toContain("carol has no second factor. They can sign in as an administrator, but cannot make changes until they add one.");
