@@ -29,11 +29,14 @@ export function startingEffect(
   return d.earlierGrants.some((g) => at(g) && g.effect === "deny") ? "unset" : "allow";
 }
 
+/** One earlier grant as the approval form's token binds it, and as a step-up basis names it: its cell and its effect (REQ-AUTHZ-044 item 6.7). */
+export const grantId = (c: GrantCell): string => `${c.selector.kind}:${c.selector.kind === "scope" ? c.selector.scopeId : ""}|${c.action}|${c.effect}`;
+
 /**
- * What the starting values of an approval form come from, as a sorted list: the stored grants and the earlier grants offered, each by its cell and effect. A
- * step-up draft that keeps only the cells that differ from their starting value is bound to it, and is shown again only while it is unchanged (REQ-ADM-005 item 6).
+ * What the starting values of an approval form come from, as the form's token binds it: the entry's generation, which rises with every change of its status,
+ * how it identifies itself and its grants, and the earlier grants offered (each a `grantId`). A step-up draft that keeps only the cells that differ from their
+ * starting value is bound to the basis of the token it was submitted with, and is shown again only while the entry is still in that state (REQ-ADM-005 item 6).
  */
-export function startBasis(d: { grants: readonly GrantCell[]; earlierGrants: readonly GrantCell[] }): string[] {
-  const id = (c: GrantCell): string => `${c.selector.kind}:${c.selector.kind === "scope" ? c.selector.scopeId : ""}|${c.action}|${c.effect}`;
-  return [...new Set([...d.grants.map((g) => `stored|${id(g)}`), ...d.earlierGrants.map((g) => `earlier|${id(g)}`)])].sort();
+export function startBasis(generation: number, earlier: readonly string[]): string[] {
+  return [`generation|${String(generation)}`, ...[...new Set(earlier)].sort().map((e) => `earlier|${e}`)];
 }

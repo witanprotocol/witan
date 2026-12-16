@@ -6,7 +6,7 @@
 // (REQ-ADM-002 item 4) other than an accessible name, which the `html` tag escapes. An agent of identity level A3 or A4 carries the reason in a warning box, and a save that would widen it to
 // every shared scope goes through a warning page first (REQ-ADM-042).
 import type { FastifyInstance } from "fastify";
-import { isDefaultCell, startBasis } from "../../admin/prefill.js";
+import { grantId, isDefaultCell, startBasis } from "../../admin/prefill.js";
 import { ACCESS_OPTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
@@ -143,12 +143,13 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
 
   const sameCell = (x: GrantCell, y: GrantCell): boolean => rowKey(x.selector) === rowKey(y.selector) && x.action === y.action && x.effect === y.effect;
   const fetched: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: d.agent.ref }) : NONE;
-  // An approval draft keeps only the cells that differ from their starting value, so it is shown again only while what those came from is unchanged and every
-  // kept tick is still offered. Otherwise the page shows the current state and says it changed, never a changed page as the admin's own entries (REQ-ADM-005 item 6).
+  // An approval draft keeps only the cells that differ from their starting value, so it is shown again only while the entry is in the state the submitted form
+  // was bound to (its generation and the earlier grants offered, as the new form is bound to them) and every kept tick is still offered. Otherwise the page shows
+  // the current state and says it changed, never a changed page as the admin's own entries (REQ-ADM-005 item 6).
   const moved =
     mode === "approve" &&
     fetched.kept !== undefined &&
-    (!sameList(fetched.kept.basis ?? null, startBasis(d)) || !(fetched.kept.giveAgain ?? []).every((k) => d.earlierGrants.some((g) => sameCell(k, g))));
+    (!sameList(fetched.kept.basis ?? null, startBasis(d.generation, d.earlierGrants.map(grantId))) || !(fetched.kept.giveAgain ?? []).every((k) => d.earlierGrants.some((g) => sameCell(k, g))));
   const drafted: Drafted = moved ? NONE : fetched;
   const box = extra.box ?? (moved ? STALE.changed(n) : undefined);
   const line = extra.line ?? drafted.line;

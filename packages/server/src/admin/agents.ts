@@ -29,9 +29,9 @@ import {
   type ScopeId,
 } from "./api.js";
 import { AdminAbort, type AdminTx } from "./commit.js";
-import { issueForm, type Bound } from "./forms.js";
+import { formTarget, issueForm, type Bound } from "./forms.js";
 import { grantDiffWidens } from "./freshness.js";
-import { DEFAULT_ACTIONS, isDefaultCell, startBasis, startingEffect } from "./prefill.js";
+import { DEFAULT_ACTIONS, grantId, isDefaultCell, startBasis, startingEffect } from "./prefill.js";
 import { scopeRefs } from "./refs.js";
 
 export type AgentServiceDeps = AccountServiceDeps;
@@ -91,8 +91,6 @@ const selectorOf = (r: Pick<GrantRow, "selector" | "scope_id">): GrantSelector =
 const scopeIdOf = (s: GrantSelector): string | null => (s.kind === "scope" ? s.scopeId : null);
 const cellsOf = (rows: readonly GrantRow[]): GrantCell[] => rows.flatMap((r) => r.actions.map((action) => ({ selector: selectorOf(r), action, effect: r.effect })));
 const cellKey = (c: Pick<GrantCell, "selector" | "action">): string => `${c.selector.kind}:${scopeIdOf(c.selector) ?? ""}|${c.action}`;
-/** One earlier grant as the form token binds it: its cell and its effect. */
-const grantId = (c: GrantCell): string => `${cellKey(c)}|${c.effect}`;
 /** The stored cells by key; where rows of both effects hold one cell, the deny is the one kept, as the PDP and the page read it (REQ-AUTHZ-044 item 6.2). */
 const storedByCell = (cells: readonly GrantCell[]): Map<string, GrantCell> => {
   const out = new Map<string, GrantCell>();
@@ -248,6 +246,7 @@ export async function agentDetail(d: AgentServiceDeps, actor: AdminActor, ref: A
   else forms["agent.block"] = await issueForm(d.pool, actor.pageSessionId, "agent.block", ref, {});
   return {
     agent: summary(r),
+    generation: bound.agents,
     method,
     registration: REGISTRATION[r.registration],
     ...(r.registration === "client_id_metadata" ? { metadataUrl: r.client_id } : {}),
@@ -349,14 +348,22 @@ async function dropFromSnapshot(tx: AdminTx, clientId: string, cell: GrantCell):
 }
 
 /**
- * What a step-up keeps of a submission: the cells that differ from their starting value now, since the page shows every other cell at its starting value, and
- * what those starting values came from (`basis`), so the page shows the draft again only while that is unchanged (REQ-ADM-005 item 6).
+ * What a step-up keeps of a submission (REQ-ADM-005 item 6): the basis of the state the form token is bound to (the entry's generation and the earlier grants
+ * offered), taken from the token and never from what is read at submit, and the cells that differ from their starting value in that state, since the page shows
+ * every other cell at its starting value. When the entry is no longer in that state, no cell is kept: the page after the step-up finds the basis changed and
+ * says that the agent changed, and a token without the binding keeps a basis that names no generation, which the page never matches.
  */
-async function changedCells(db: Db, ref: AgentRef, cells: readonly GrantSetting[]): Promise<{ cells: GrantSetting[]; basis: string[] }> {
+async function keptChoices(db: Db, actor: AdminActor, token: FormToken, ref: AgentRef, cells: readonly GrantSetting[]): Promise<{ cells: GrantSetting[]; basis: string[] }> {
+  const form = await formTarget(db, actor.pageSessionId, token);
+  const generation = form?.kind === "agent.approve" && form.objectRef === ref ? form.bound["agents"] : undefined;
+  const offered = stringsOf(form?.bound["earlier"]);
+  if (typeof generation !== "number" || !offered) return { cells: [], basis: [] };
+  const basis = startBasis(generation, offered);
   const r = await agentRow(db, ref);
-  if (!r) return { cells: [...cells], basis: [] };
+  if (!r) return { cells: [], basis };
   const state = { status: r.status, grants: cellsOf(await grantRows(db, r.client_id)), earlierGrants: await earlierGrants(db, r.client_id) };
-  return { cells: cells.filter((c) => c.effect !== startingEffect(state, c.selector, c.action)), basis: startBasis(state) };
+  if (!sameStrings(basis, startBasis(Number(r.generation), state.earlierGrants.map(grantId)))) return { cells: [], basis };
+  return { cells: cells.filter((c) => c.effect !== startingEffect(state, c.selector, c.action)), basis };
 }
 
 /**
@@ -367,8 +374,8 @@ async function changedCells(db: Db, ref: AgentRef, cells: readonly GrantSetting[
  */
 export async function approveAgent(d: AgentServiceDeps, actor: AdminActor, token: FormToken, ref: AgentRef, input: AgentApproveInput): Promise<AdminResult> {
   // The step-up keeps the option, the cells that differ from their starting value (the page fills the rest the same way), the grants to give again (Quinn Q1),
-  // and what the starting values came from, so a change during the step-up is shown as one, never as the admin's own entries.
-  const kept = d.drafts ? await changedCells(d.pool, ref, input.cells) : { cells: input.cells, basis: [] };
+  // and the state the form token is bound to, so a change before or during the step-up is shown as one, never as the admin's own entries.
+  const kept = d.drafts ? await keptChoices(d.pool, actor, token, ref, input.cells) : { cells: input.cells, basis: [] };
   return act(d, actor, token, "agent.approve", ref, { org: "share", draft: { access: input.access, cells: kept.cells, giveAgain: input.giveAgain, basis: kept.basis } }, async (tx, bound) => {
     const r = await boundAgent(tx, ref, bound);
     if (r.status !== "new") return stale();

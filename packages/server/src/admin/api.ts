@@ -459,6 +459,8 @@ export interface AgentSummary {
 
 export interface AgentDetail {
   agent: AgentSummary;
+  /** The entry's generation, which its forms are bound to (REQ-SEC-049): a step-up draft of the approval is shown again only at this generation (REQ-ADM-005 item 6). */
+  generation: number;
   method: AgentMethod;
   registration: AgentRegistration;
   /** The client ID metadata document URL, as text only. */

@@ -43,15 +43,18 @@ export async function issueForm(db: Db, sessionId: string, kind: FormKind, objec
   return token;
 }
 
-/** The form kind and object a token of this page session was issued for, or null (unknown, malformed, another session). Reads, locks nothing. */
-export async function formTarget(db: Db, sessionId: string, token: string): Promise<{ kind: FormKind; objectRef: string } | null> {
+/**
+ * The form kind and object a token of this page session was issued for, and what it was bound to, or null (unknown, malformed, another session). Reads,
+ * locks nothing: never a check, which the action makes under its locks (`consumeForm`).
+ */
+export async function formTarget(db: Db, sessionId: string, token: string): Promise<{ kind: FormKind; objectRef: string; bound: Bound } | null> {
   if (typeof token !== "string" || !/^[0-9a-z]{26}$/.test(token)) return null;
-  const { rows } = await db.query<{ kind: FormKind; object_ref: string }>("select kind, object_ref from admin_forms where token_hash = $1 and page_session_id = $2", [
+  const { rows } = await db.query<{ kind: FormKind; object_ref: string; bound: Bound }>("select kind, object_ref, bound from admin_forms where token_hash = $1 and page_session_id = $2", [
     formTokenHash(token),
     sessionId,
   ]);
   const r = rows[0];
-  return r ? { kind: r.kind, objectRef: r.object_ref } : null;
+  return r ? { kind: r.kind, objectRef: r.object_ref, bound: r.bound } : null;
 }
 
 /**

@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdminResult, AgentDetail, AgentSummary, FormToken } from "../../../src/admin/api.js";
-import { startBasis } from "../../../src/admin/prefill.js";
+import { grantId, startBasis } from "../../../src/admin/prefill.js";
 import { registerAdmin } from "../../../src/web/admin/index.js";
 import { agent, agentDetail, hiddenOf, scope, tok } from "./fixtures.js";
 import { ACTOR, makeApp, textOf, type Harness, type Over } from "./harness.js";
@@ -172,6 +172,8 @@ describe("one agent (wireframe 13)", () => {
 
 describe("approve and the access matrix (wireframe 14)", () => {
   const approveDetail = (a = notes, over: Partial<AgentDetail> = {}) => detail(a, { forms: { "agent.approve": tok("ap"), "agent.grants": tok("gr") }, ...over });
+  /** The basis of a step-up draft kept from a form bound to this state (REQ-ADM-005 item 6). */
+  const basisOf = (x: AgentDetail): string[] => startBasis(x.generation, x.earlierGrants.map(grantId));
 
   it("is one table with a caption, a row per place, a select per cell named by its visible word and row, 'Does not apply' in words and no group role on rows", async () => {
     const a = await one(approveDetail());
@@ -413,7 +415,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     ];
     const earlier = [{ selector: salesRow.selector, action: "read", effect: "allow" }, { selector: salesRow.selector, action: "propose", effect: "allow" }] as AgentDetail["earlierGrants"];
     const d = approveDetail(notes, { earlierGrants: earlier, grants: [{ selector: { kind: "private" }, action: "read", effect: "allow" }] });
-    const kept: Record<string, unknown> = { dkg: { cells }, dka: { access: "choose", cells, giveAgain: [earlier[1]], basis: startBasis(d) } };
+    const kept: Record<string, unknown> = { dkg: { cells }, dka: { access: "choose", cells, giveAgain: [earlier[1]], basis: basisOf(d) } };
     const draft = vi.fn(async (_a: unknown, k: string) => kept[k] ?? null);
     const a = await app({ agents: { detail: vi.fn(async () => d) } as never, draft: draft as never });
     const g = await a.get("/admin/agents/NOTESREF/access?draft=dkg&stepped=1", "admin");
@@ -435,18 +437,19 @@ describe("approve and the access matrix (wireframe 14)", () => {
     const now = approveDetail(notes, { earlierGrants: [] });
     const kept: Record<string, unknown> = {
       // A: a ticked earlier deny that expired during the step-up.
-      a: { access: "choose", cells: [groupsRead], giveAgain: [payrollDeny], basis: startBasis(approveDetail(notes, { earlierGrants: [payrollDeny] })) },
+      a: { access: "choose", cells: [groupsRead], giveAgain: [payrollDeny], basis: basisOf(approveDetail(notes, { earlierGrants: [payrollDeny] })) },
       // B: personal notes left at Not set under an earlier deny that expired during the step-up; the draft holds no cell for it.
-      b: { access: "personal", cells: [], giveAgain: [], basis: startBasis(approveDetail(notes, { earlierGrants: [privateDeny] })) },
-      // A stored grant changed since the draft was kept.
-      c: { access: "choose", cells: [groupsRead], giveAgain: [], basis: startBasis(approveDetail(notes, { grants: [{ selector: { kind: "org" }, action: "read", effect: "deny" }] })) },
+      b: { access: "personal", cells: [], giveAgain: [], basis: basisOf(approveDetail(notes, { earlierGrants: [privateDeny] })) },
+      // A stored grant changed since the form was shown, or the agent was reset with no grant and no earlier grant to change (R2-A): the generation moved.
+      c: { access: "choose", cells: [groupsRead], giveAgain: [], basis: basisOf(approveDetail(notes, { generation: 6 })) },
       // The state is the same, but a kept tick names a grant the page does not offer.
-      d: { access: "choose", cells: [groupsRead], giveAgain: [payrollDeny], basis: startBasis(now) },
-      // A draft with no binding.
+      d: { access: "choose", cells: [groupsRead], giveAgain: [payrollDeny], basis: basisOf(now) },
+      // A draft with no binding, and one kept from a token with none (an older form): the basis names no generation.
       e: { access: "choose", cells: [groupsRead], giveAgain: [] },
+      f: { access: "choose", cells: [groupsRead], giveAgain: [], basis: [] },
     };
     const a = await app({ agents: { detail: vi.fn(async () => now) } as never, draft: vi.fn(async (_a: unknown, k: string) => kept[k] ?? null) as never });
-    for (const k of ["a", "b", "c", "d", "e"]) {
+    for (const k of ["a", "b", "c", "d", "e", "f"]) {
       const r = await a.get(`/admin/agents/NOTESREF/approve?draft=${k}&stepped=1`, "admin");
       const t = textOf(r.body);
       expect(t, k).toContain("Notes Assistant changed while you were looking at it.");
