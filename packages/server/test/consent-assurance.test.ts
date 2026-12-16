@@ -70,8 +70,8 @@ describe("the consent page warns for A3 and A4 (Kai I-F1)", () => {
     expect(consent.res.statusCode).toBe(200);
     expect(consent.res.body).toContain("<h1>Allow this application?</h1>");
     expect(plain(consent.res.body)).toContain(`This application (client document at ${host}) asks to connect`);
-    // #93: neither a blank name nor no `client_name` at all shows the host fallback as a chosen name: no span.chosen, no label for it. The over-long host
-    // never gets a fallback name, so the same runs are made on a short host (DOC_URL), where the registry does fill the name from the host.
+    // #93: neither a blank name nor no `client_name` at all shows the host fallback as a chosen name: no .chosen element, no label for it. The over-long host
+    // never gets a fallback name, so the same runs are made on a short host (DOC_URL), where metadata resolution fills `client.name` from the host.
     const short = { url: DOC_URL, redirect: "https://client.example/cb" };
     for (const { url: u, redirect } of [{ url, redirect: `https://${host}/cb` }, short]) {
       for (const d of [{ client_id: u, client_name: " ", redirect_uris: [redirect] }, { client_id: u, redirect_uris: [redirect] }]) {
@@ -79,7 +79,7 @@ describe("the consent page warns for A3 and A4 (Kai I-F1)", () => {
         const again = await consentFor(redirect, u);
         expect(again.res.statusCode, `${u} ${JSON.stringify(d.client_name)}`).toBe(200);
         expect(again.res.body, u).not.toContain('class="chosen"');
-        expect(again.res.body, u).not.toContain("Name it gives itself");
+        expect(again.res.body, u).not.toContain("Name chosen by the agent");
       }
     }
   });
@@ -93,28 +93,29 @@ describe("the consent page warns for A3 and A4 (Kai I-F1)", () => {
     ["A4", "https://client.example:8443/cb", ["https://client.example:8443/cb"], "client.example:8443", "a4"],
   ];
   describe.each([MIMIC, FORGED])("a client-chosen name of %j", (name) => {
-    it.each(LEVELS)("at %s the page states the server facts first and the name last, alone in its own sentence", async (_level, redirect, redirectUris, returnHost, warning) => {
+    it.each(LEVELS)("at %s the page states the server facts first and the name last, alone in a block of its own", async (_level, redirect, redirectUris, returnHost, warning) => {
       doc = { client_id: DOC_URL, client_name: name, redirect_uris: redirectUris };
       const consent = await consentFor(redirect);
       expect(consent.res.statusCode).toBe(200);
       const body = consent.res.body;
       expect(body).toContain("<h1>Allow this application?</h1>");
       const escaped = name.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
-      const span = `<span class="chosen">${escaped}</span>`;
+      const span = `<bdi class="chosen">${escaped}</bdi>`;
       const at = body.indexOf(span);
-      expect(at, "the name sits in span.chosen").toBeGreaterThan(-1);
+      expect(at, "the name sits in bdi.chosen").toBeGreaterThan(-1);
       expect(body.split(escaped).length - 1, "the name appears nowhere else").toBe(1);
       const before = body.slice(0, at);
       if (warning !== null) expect(before, "the warning comes before the name").toContain(`data-warning="${warning}"`);
       else expect(body).not.toContain("data-warning");
       expect(plain(before), "the document host comes before the name").toContain("client document at client.example");
       expect(plain(before), "the return host comes before the name").toContain(`it returns to ${returnHost}`);
-      expect(plain(before), "the server says whose words follow").toMatch(/Name it gives itself: "$/);
-      expect(body.slice(at + span.length), "only the closing quote follows the name, then the form").toMatch(/^"<\/p>\n<form /);
-      // #93: the name sits in a block of its own, with the server's label in it and no other sentence, so the boundary holds without the stylesheet.
-      const block = /<p class="agent-name">(?:(?!<\/p>).)*<\/p>/s.exec(body)?.[0] ?? "";
-      expect(block, "the block holds the label and the name").toContain(span);
-      expect(plain(block.replace(span, ""))).toBe('Name it gives itself: ""');
+      expect(plain(before), "the server says whose words follow").toMatch(/Name chosen by the agent$/);
+      // #93 (Uma I1): the label and the name are separate elements and no quote characters wrap the name, so nothing the name holds can close a boundary:
+      // the whole of dd is the name, and nothing follows it but the end of its block, then the form.
+      expect(body.slice(at + span.length), "nothing follows the name but the end of its block, then the form").toMatch(/^<\/dd><\/dl>\n<form /);
+      const block = /<dl class="agent-name">(?:(?!<\/dl>).)*<\/dl>/s.exec(body)?.[0] ?? "";
+      expect(block, "the block is the label, then the name, as separate elements").toBe(`<dl class="agent-name"><dt>Name chosen by the agent</dt><dd>${span}</dd></dl>`);
+      expect(plain(block.replace(span, "")), "no quote characters in the block outside the name").toBe("Name chosen by the agent");
       // Nothing a name says can read as the server's own note: without the name, the page has no registration note, level or verdict.
       const without = plain(body.replace(span, ""));
       expect(without).not.toContain("registered with this server");
