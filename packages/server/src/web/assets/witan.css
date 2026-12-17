@@ -38,3 +38,7 @@ pre.content { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; mar
 pre.codes, .setup-key { font: 1rem/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 ul, dl { padding-left: 1.25rem; }
 li + li, dd + dt { margin-top: .75rem; }
+/* A queue entry's warning opens the entry: no margin of its own above (the gap to the entry above is li + li's 12px), a small one below to its title (Ivy W-1). */
+li > .warning { margin: 0 0 .25rem; }
+/* A long chosen agent name must not widen the filter select past the page (Ivy Q-1). */
+select { max-width: 100%; }
