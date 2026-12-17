@@ -43,9 +43,14 @@ describe("createServer startup", () => {
     kf.cleanup();
   });
 
-  it("starts on a fresh database in setup pending, with both databases migrated", async () => {
-    const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: () => undefined });
+  it("starts on a fresh database in setup pending, with both databases migrated, says so in one log line and on the sign-in page (#100)", async () => {
+    const lines: string[] = [];
+    const srv = await createServer(env(container.getConnectionUri()), new OffsetClock(), { log: (m) => lines.push(m) });
     expect(srv.keys.setupPending()).toBe(true);
+    expect(lines.filter((l) => l.includes("witan setup --admin"))).toHaveLength(1);
+    const signin = await srv.app.inject({ method: "GET", url: "/signin" });
+    expect(signin.body).toContain("Setup is pending");
+    expect(signin.body).toContain("witan setup --admin");
     const res = await srv.app.inject({ method: "GET", url: "/healthz" });
     expect(res.statusCode).toBe(200);
     await srv.app.close();
@@ -164,6 +169,7 @@ describe("createServer startup", () => {
     // No tick is called here: the server's own timer finds the key within a few seconds, not at the 30 second tick (final review Q1).
     await vi.waitFor(() => expect(srv.keys.setupPending()).toBe(false), { timeout: 8000, interval: 250 });
     expect(srv.keys.serving()).toBe(true);
+    expect((await srv.app.inject({ method: "GET", url: "/signin" })).body).not.toContain("Setup is pending");
     const jws = await srv.signer.sign({}, { sub: "x" });
     expect(jws.split(".")).toHaveLength(3);
     const jwks = (await srv.app.inject({ method: "GET", url: "/.well-known/jwks.json" })).json<{ keys: { kid: string; d?: string }[] }>();

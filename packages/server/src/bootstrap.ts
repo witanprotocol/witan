@@ -226,6 +226,10 @@ export async function createServer(
   if (cfg.signin.trustedProxies.length === 0) {
     log("sign-in: WITAN_TRUSTED_PROXIES is empty, so the client address is the connection's own and X-Forwarded-For is ignored. Behind a reverse proxy every client then shares one address and one source limit; set it to the proxy's address or range");
   }
+  // A new install has no account and no org key yet: say what to run, once, so the operator is not left with a sign-in page that only fails (#100).
+  if (keys.setupPending()) {
+    log("setup is pending: no account exists yet. Create the first admin with `witan setup --admin <name>` (password on standard input); with the compose file: docker compose -f deploy/compose/compose.yaml exec -T witan witan setup --admin <name>");
+  }
   const baseEmbedder = extra.embedder ?? createEmbedder(cfg.embedder, log);
   const embedder = extra.wrapEmbedder ? extra.wrapEmbedder(baseEmbedder) : baseEmbedder;
   const icfg = indexerConfig(cfg);
