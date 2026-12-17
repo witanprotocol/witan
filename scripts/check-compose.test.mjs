@@ -137,5 +137,10 @@ test("the default stack has no Caddy, no fixed subnet and no ports 80 or 443; th
   const address = /ipv4_address: \$\{WITAN_PROXY_ADDRESS:-([\d.]+)\}/.exec(override)?.[1];
   assert.ok(address, "Caddy gets its address from WITAN_PROXY_ADDRESS");
   assert.match(override, /subnet: \$\{WITAN_PROXY_SUBNET:-[\d.]+\/\d+\}/);
-  assert.match(override, new RegExp(`WITAN_TRUSTED_PROXIES: \\$\\{WITAN_PROXY_ADDRESS:-${address.replaceAll(".", "\\.")}\\}`), "the trusted proxy is the address Caddy gets");
+  // Caddy's address first, then any proxy the operator listed in .env (a CDN in front of Caddy): the override must not discard the operator's list.
+  assert.match(
+    override,
+    new RegExp(`WITAN_TRUSTED_PROXIES: \\$\\{WITAN_PROXY_ADDRESS:-${address.replaceAll(".", "\\.")}\\}\\$\\{WITAN_TRUSTED_PROXIES:\\+,\\$\\{WITAN_TRUSTED_PROXIES\\}\\}$`, "m"),
+    "the trusted proxies are the address Caddy gets plus the operator's own list",
+  );
 });
