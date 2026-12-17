@@ -433,7 +433,7 @@ describe("the agents section", () => {
     expect(await statusOf(c)).toBe("new");
   });
 
-  it("the approval form is bound to the scopes it showed: a cell on a scope made since is stale, and a cell on a scope it showed is stored", async () => {
+  it("the approval form is bound to the scopes it showed: a cell on a scope made since is stale, before the step-up and before a refusal of the option, and a cell on a scope it showed is stored", async () => {
     const s = await seen();
     const token = await form(s.ref, "agent.approve");
     const made = await createScope(d, a, await issueForm(pool(), a.pageSessionId, "scope.create", NEW_SCOPE_REF, {}), { name: uniq("Scope"), group: { newName: uniq("Group") } });
@@ -442,6 +442,32 @@ describe("the agents section", () => {
     const cell = { selector: { kind: "scope" as const, scopeId: scopeId as NonNullable<typeof scopeId> }, action: "read" as const, effect: "allow" as const };
     expect(await approveAgent(d, a, token, s.ref, { access: "choose", cells: [cell], giveAgain: [] })).toMatchObject({ kind: "stale" });
     expect(await grants(s.c)).toEqual([]);
+    // Rex round 5 issue 1: a session that is not fresh gets the same answer before any step-up, so no draft keeps the cell for the page after it to preselect.
+    const drafts = new DraftStore(w.clock);
+    const slow = await admin({ fresh: false });
+    const late = await seen();
+    const slowToken = await form(late.ref, "agent.approve", slow);
+    const lateScope = await createScope(d, a, await issueForm(pool(), a.pageSessionId, "scope.create", NEW_SCOPE_REF, {}), { name: uniq("Scope"), group: { newName: uniq("Group") } });
+    const lateCell = { ...cell, selector: { kind: "scope" as const, scopeId: (lateScope.kind === "done" ? lateScope.value?.id : undefined) as NonNullable<typeof scopeId> } };
+    const view = [allow("private", "read"), allow("private", "write_private"), allow("private", "delete")];
+    expect(await approveAgent({ ...d, drafts }, slow, slowToken, late.ref, { access: "choose", cells: [...view, lateCell], giveAgain: [] })).toMatchObject({ kind: "stale", why: "changed" });
+    expect(await statusOf(late.c)).toBe("new");
+    expect(await grants(late.c)).toEqual([]);
+    // The token was not used: without the cell it goes on to the step-up, as before.
+    expect(await approveAgent({ ...d, drafts }, slow, slowToken, late.ref, { access: "choose", cells: view, giveAgain: [] })).toMatchObject({ kind: "stepup" });
+    // Rex round 5 issue 2: every stale check comes before a refusal of the option. An A3 entry with the preset it is not offered and a cell on a scope made
+    // since is stale, as is an option the page does not offer; without the cell each is refused.
+    const loop = await seen({ redirects: ["http://127.0.0.1:7778/cb"] });
+    const loopForms = [await form(loop.ref, "agent.approve"), await form(loop.ref, "agent.approve")];
+    const later = await createScope(d, a, await issueForm(pool(), a.pageSessionId, "scope.create", NEW_SCOPE_REF, {}), { name: uniq("Scope"), group: { newName: uniq("Group") } });
+    const laterCell = { ...cell, selector: { kind: "scope" as const, scopeId: (later.kind === "done" ? later.value?.id : undefined) as NonNullable<typeof scopeId> } };
+    for (const [i, access] of (["preset", null] as const).entries()) {
+      expect(await approveAgent(d, a, loopForms[i] as FormToken, loop.ref, { access, cells: [laterCell], giveAgain: [] }), String(access)).toMatchObject({ kind: "stale", why: "changed" });
+    }
+    expect(await approveAgent(d, a, loopForms[0] as FormToken, loop.ref, { access: "preset", cells: [], giveAgain: [] })).toEqual({ kind: "refused", reason: "preset_not_allowed" });
+    expect(await approveAgent(d, a, loopForms[1] as FormToken, loop.ref, { access: null, cells: [], giveAgain: [] })).toEqual({ kind: "refused", reason: "unknown_option" });
+    expect(await statusOf(loop.c)).toBe("new");
+    expect(await grants(loop.c)).toEqual([]);
     // The form served after the scope exists shows it, and takes a cell on it.
     expect(await approveAgent(d, a, await form(s.ref, "agent.approve"), s.ref, { access: "choose", cells: [cell], giveAgain: [] })).toEqual({ kind: "done", line: "agent_approved" });
     expect(await grants(s.c)).toEqual([`scope:read:allow`]);
@@ -469,9 +495,11 @@ describe("the agents section", () => {
     const held = await approveAgent({ ...d, drafts }, slow, await form(s.ref, "agent.approve", slow), s.ref, { access: "choose", cells: view, giveAgain: [] });
     expect(held).toMatchObject({ kind: "stepup" });
     expect(drafts.get(slow.pageSessionId, held.kind === "stepup" ? held.draftKey : "")?.input).toEqual({ access: "choose", cells: [deny("private", "write_private")], giveAgain: [], basis: await pageBasis(s.ref) });
-    // More changed cells than 16 KiB holds: nothing is kept, and the key is the one that names no draft.
-    const many = Array.from({ length: 400 }, (_, i) => ({ selector: { kind: "scope" as const, scopeId: `sc_${String(i).padStart(26, "0")}` as never }, action: "read" as const, effect: "deny" as const }));
-    const lost = await approveAgent({ ...d, drafts }, slow, await form(s.ref, "agent.approve", slow), s.ref, { access: "choose", cells: many, giveAgain: [] });
+    // More changed cells than 16 KiB holds: nothing is kept, and the key is the one that names no draft. The access form of an approved entry, since an approval
+    // form shows no row for scopes that do not exist and ends a cell on one as stale before any step-up.
+    const many = Array.from({ length: 400 }, (_, i) => ({ selector: { kind: "scope" as const, scopeId: `sc_${String(i).padStart(26, "0")}` as never }, action: "read" as const, effect: "allow" as const }));
+    const ok = await approved();
+    const lost = await saveAgentGrants({ ...d, drafts }, slow, await form(ok.ref, "agent.grants", slow), ok.ref, { cells: many });
     expect(lost).toEqual({ kind: "stepup", draftKey: LOST_DRAFT_KEY });
     expect(drafts.get(slow.pageSessionId, LOST_DRAFT_KEY)).toBeNull();
   });

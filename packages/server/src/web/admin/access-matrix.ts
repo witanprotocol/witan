@@ -38,11 +38,17 @@ export const cellName = (row: string, action: GrantAction): string => `c__${row}
 /** The field of an "Allow again" or "Deny again" choice, named by the grant it gives (its row, action and effect), not by its place in a list that can change. */
 export const giveAgainField = (c: GrantCell): string => `ga__${rowKey(c.selector)}.${c.action}.${c.effect}`;
 
+/** The text about one cell: the id of the note above the table that its control points at, and a short mark shown under the control. */
+export interface CellNote {
+  id: string;
+  mark?: string;
+}
+
 /**
  * The matrix. `posted` holds the values of a form that came back (kept as typed), else each cell starts at its starting value (REQ-AUTHZ-044 item 6).
- * `describedBy` names, for a cell, the id of the text about it above the table (REQ-ADM-042: a cell denied before).
+ * `notes` names, for a cell, the id of the text about it above the table and a short mark to show under its control (REQ-ADM-042: a cell denied before).
  */
-export function matrixTable(d: AgentDetail, posted: Record<string, string> | null, describedBy: (selector: GrantSelector, action: GrantAction) => string | undefined = () => undefined): Html {
+export function matrixTable(d: AgentDetail, posted: Record<string, string> | null, notes: (selector: GrantSelector, action: GrantAction) => CellNote | undefined = () => undefined): Html {
   const rows = rowsOf(d);
   const cols: Column<MatrixRow>[] = [
     { header: "Where", rowHeader: true, cell: (r) => r.label },
@@ -52,15 +58,15 @@ export function matrixTable(d: AgentDetail, posted: Record<string, string> | nul
         if (!applies(r.selector, action)) return html`<span class="muted">${AGENTS.doesNotApply}</span>`;
         const name = cellName(r.key, action);
         const value = posted?.[name] ?? startingEffect({ status: d.agent.status, grants: d.grants, earlierGrants: d.earlierGrants }, r.selector, action);
-        const about = describedBy(r.selector, action);
-        return selectControl({
+        const about = notes(r.selector, action);
+        return html`${selectControl({
           id: `cell-${r.key}-${action}`,
           name,
           label: AGENTS.cellLabel(AGENTS.actions[action], r.label),
           options: [["unset", AGENTS.notSet], ["allow", AGENTS.allow], ["deny", AGENTS.deny]],
           selected: value,
-          ...(about !== undefined ? { describedBy: about } : {}),
-        });
+          ...(about !== undefined ? { describedBy: about.id } : {}),
+        })}${about?.mark !== undefined ? html`<p class="help">${about.mark}</p>` : ""}`;
       },
     })),
   ];

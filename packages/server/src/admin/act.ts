@@ -17,6 +17,8 @@ export interface ActOpts {
   names?: true;
   target?: PersonHandle;
   draft?: DraftInput;
+  /** Checks against the token's own binding, before the freshness check (`RunOpts.check`). */
+  check?: RunOpts["check"];
   /** The server's own grant diff for the `diff` freshness rule, read under the action's locks (REQ-SEC-048). */
   widens?: RunOpts["widens"];
 }
@@ -26,7 +28,7 @@ export function act<T = undefined>(d: AccountAdminDeps, actor: AdminActor, token
   const store = d.drafts;
   // A draft the store cannot keep (too large, too many) comes back as a key that names none, so the form after the step-up says its entries were not kept.
   const keep = store && draft ? { draft: () => store.keep(actor.pageSessionId, kind, objectRef, draft) ?? LOST_DRAFT_KEY } : {};
-  return runAdminAction<T>(d, actor, token, kind, objectRef, { locks: { org: o.org, ...(o.names ? { names: true as const } : {}) }, ...(o.target ? { target: o.target } : {}), ...(o.widens ? { widens: o.widens } : {}), ...keep }, body);
+  return runAdminAction<T>(d, actor, token, kind, objectRef, { locks: { org: o.org, ...(o.names ? { names: true as const } : {}) }, ...(o.target ? { target: o.target } : {}), ...(o.check ? { check: o.check } : {}), ...(o.widens ? { widens: o.widens } : {}), ...keep }, body);
 }
 
 /** Ends the action as `stale` `changed`: the object is not in the state the form was bound to. */

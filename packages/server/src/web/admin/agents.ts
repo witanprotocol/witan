@@ -10,7 +10,7 @@ import { grantId, isDefaultCell, sameSelector, startBasis, startingEffect } from
 import { ACCESS_OPTIONS, GRANT_ACTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
-import { accessSummary, cellName, cellText, giveAgainField, matrixTable, parseCells, rowKey } from "./access-matrix.js";
+import { accessSummary, cellName, cellText, giveAgainField, matrixTable, parseCells, rowKey, type CellNote } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
 import { AGENTS, REFUSAL, STALE, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
@@ -194,13 +194,15 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
           a.status === "new" ? html`<p id="prefill-note">${AGENTS.prefillNote}</p>` : ""
         }${
           deniedBefore.length > 0
-            ? html`<p id="earlier-deny-note">${AGENTS.deniedBeforeNote(
-                deniedBefore.map((g) => cellText(d, g)),
-                [AGENTS.modePersonal, ...(d.presetAllowed ? [AGENTS.modePreset] : [])],
-              )}</p>`
+            ? html`<p id="earlier-deny-note">${AGENTS.deniedBeforeNote(deniedBefore.map((g) => cellText(d, g)))}</p>`
             : ""
         }`
       : "";
+  // A cell denied before points at the note that names it and carries a short mark under its control (Uma U-1, Ivy round 5); the other cells of the defaults
+  // point at the note on the prefill (Uma round 5).
+  const prefilled = mode === "approve" && a.status === "new";
+  const notes = (selector: GrantCell["selector"], action: GrantCell["action"]): CellNote | undefined =>
+    isDeniedBefore(selector, action) ? { id: "earlier-deny-note", mark: AGENTS.deniedBeforeMark } : prefilled && isDefaultCell({ selector, action }) ? { id: "prefill-note" } : undefined;
   return ctx.page({
     h1,
     section: SECTION,
@@ -210,7 +212,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
       action,
       csrf: ctx.csrf,
       token,
-      children: html`${modes}${matrixTable(d, postedCells, (selector, action) => (isDeniedBefore(selector, action) ? "earlier-deny-note" : undefined))}<p class="muted">${AGENTS.denyWins}</p>${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : AGENTS.saveAccess}</button>`, cancelLink(P.agent(a.ref), AGENTS.cancel))}${mode === "access" ? html`<p class="muted">${AGENTS.changeNote}</p>` : ""}`,
+      children: html`${modes}${matrixTable(d, postedCells, notes)}<p class="muted">${AGENTS.denyWins}</p>${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : AGENTS.saveAccess}</button>`, cancelLink(P.agent(a.ref), AGENTS.cancel))}${mode === "access" ? html`<p class="muted">${AGENTS.changeNote}</p>` : ""}`,
     })}`,
   });
 }
@@ -266,23 +268,22 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
       // kept as a trimmed draft across a step-up) and never dropped while the rest is saved (REQ-AUTHZ-044 item 6.7, Kai N-2). Both agent forms (decision #340).
       if (parsed === null) return ctx.result({ kind: "stale", why: "changed" }, answer);
       const cells = parsed;
-      // A submission that names no option sets the cells one by one; one that names an option the page does not offer is refused before any write (REQ-AUTHZ-044 item 6.6).
-      const picked = mode === "approve" ? (ctx.form?.get("access") ?? "choose") : "choose";
-      if (!(ACCESS_OPTIONS as readonly string[]).includes(picked)) {
-        const f = REFUSAL.unknown_option({});
-        return ctx.fixed(409, f.h1, f.text, shared(d).back, SECTION);
-      }
       let r;
       if (mode === "access") r = await ctx.services.agents.saveGrants(ctx.actor, token as FormToken, ref(ctx), { cells });
       else {
-        // A ticked grant is found by what it gives; one that is no longer offered (it expired since the form was shown) ends the action as stale, never dropped.
+        // A ticked grant is found by what it gives; one that is no longer offered (it expired since the form was shown) ends the action as stale, never dropped,
+        // and before the option is looked at: every stale check comes before a refusal (item 6.7, Rex round 5 issue 2).
         const ticked = Object.keys(ctx.form?.withPrefix("ga__") ?? {});
         const giveAgain: GrantCell[] = ticked.flatMap((id) => d.earlierGrants.filter((g) => giveAgainField(g) === `ga__${id}`));
         if (giveAgain.length !== ticked.length) r = { kind: "stale", why: "changed" } as const;
         else {
+          // A submission that names no option sets the cells one by one; one that names an option the page does not offer goes as none, and the server refuses it
+          // after its own stale checks, changing nothing (REQ-AUTHZ-044 item 6.6).
+          const named = ctx.form?.get("access") ?? "choose";
+          const access = (ACCESS_OPTIONS as readonly string[]).includes(named) ? (named as AccessOption) : null;
           // Every cell goes along under every option, with the option named: the server reads each value against the cell's starting value, computed from the state
           // the token is bound to, so an untouched cell is no input and a changed one is (REQ-AUTHZ-044 item 6.6, TC-AUTH-054 (i5), (i9g)).
-          r = await ctx.services.agents.approve(ctx.actor, token as FormToken, ref(ctx), { access: picked as AccessOption, cells, giveAgain });
+          r = await ctx.services.agents.approve(ctx.actor, token as FormToken, ref(ctx), { access, cells, giveAgain });
           // Two choices for one cell disagree: the approval form again, bound to the entry's current state, with every choice kept (spec row 198, Remy I2).
           if (r.kind === "refused" && r.reason === "conflicting_choices") {
             const fresh = await load(ctx);

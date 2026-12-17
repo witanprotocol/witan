@@ -485,7 +485,8 @@ export const ACCESS_OPTIONS: readonly AccessOption[] = ["personal", "preset", "c
 
 /** What an approval form submits (REQ-AUTHZ-044 item 6.6): the option it names, every cell it shows, and the earlier grants ticked to give again. */
 export interface AgentApproveInput {
-  access: AccessOption;
+  /** The option named; null for one the page does not offer, which the server refuses (`unknown_option`) only after the stale checks of item 6.7. */
+  access: AccessOption | null;
   cells: GrantSetting[];
   giveAgain: GrantCell[];
 }
