@@ -6,13 +6,13 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"error\":{\"code\":\"not_found\",\"message\":\"No item with this id is available to you.\"}}"
+        "text": "{\"error\":{\"code\":\"not_found\",\"message\":\"No item or scope with this id is available to you.\"}}"
       }
     ],
     "structuredContent": {
       "error": {
         "code": "not_found",
-        "message": "No item with this id is available to you."
+        "message": "No item or scope with this id is available to you."
       }
     },
     "isError": true,

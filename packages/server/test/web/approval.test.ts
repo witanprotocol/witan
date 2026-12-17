@@ -142,7 +142,9 @@ describe("the approval page", () => {
       const pre = "Test agent (registered with this server)";
       ids.pre = await a.proposal({ agent: "ag-all", title: "Q-pre" });
       const plain = (s: string) => s.replace(/<[^>]*>/g, "").replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)));
-      const noChosen = (s: string) => s.replace(/<span class="chosen">.*?<\/span>/gs, "");
+      const noChosen = (s: string) => s.replace(/<(span|bdi) class="chosen">.*?<\/\1>/gs, "");
+      // The Agent field of a version page: the server's part, then the name block, which holds a nested term and description (Review status follows the field).
+      const agentDd = (b: string) => /<dt>Agent<\/dt><dd>(.*?)<\/dd>\n<dt>Review status/s.exec(b)?.[1] ?? "";
       const queue = (await carol.req("GET", "/approvals")).body;
       const lines = [...queue.matchAll(/<li>(.*?)<\/li>/gs)].map((m) => m[1] ?? "");
       const optionHtml = /<select id="f-agent"[^>]*>(.*?)<\/select>/s.exec(queue)?.[1] ?? "";
@@ -168,11 +170,26 @@ describe("the approval page", () => {
         else expect(li, `${k} no queue warning`).not.toContain("data-warning");
         expect(li.split("data-warning").length - 1, `${k} one queue warning at most`).toBe(WP[shownLevel] ? 1 : 0);
         const pageBody = (await carol.req("GET", `/approvals/${ids[k]}`)).body;
-        const page = /<dt>Agent<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1] ?? "";
+        const page = agentDd(pageBody);
         check(`${k} queue line`, line, c.text(""), chosenName);
-        check(`${k} version page`, page, c.text(warn(shownLevel)), chosenName);
-        // Level and status are rows of their own, with the server's words, apart from the name's line. Every A4 route has the one neutral wording, which gives
-        // no reason that holds for only some routes (#94).
+        // #93: on the version page the chosen name is not part of the server's sentence: it has a labelled block of its own (a term and its description, the
+        // name in bdi.chosen, no quote characters), last in the Agent field, which keeps the host (REQ-PRIN-013 item 1).
+        const serverText = c.text(warn(shownLevel)).replace(/, calls itself ".*"$/s, "");
+        if (chosenName === null) {
+          expect(plain(page), `${k} version page`).toBe(serverText);
+          expect(page, `${k} no name block`).not.toContain("agent-name");
+          expect(page, `${k} no chosen element`).not.toContain('class="chosen"');
+        } else {
+          const m = /^(.*)<dl class="agent-name"><dt>Name chosen by the agent<\/dt><dd><bdi class="chosen">(.*)<\/bdi><\/dd><\/dl>$/s.exec(page);
+          expect(m, `${k} server's part, then the name block, last`).not.toBeNull();
+          expect(plain(m?.[1] ?? ""), `${k} server's part`).toBe(serverText);
+          expect(plain(m?.[2] ?? ""), `${k} chosen element`).toBe(chosenName);
+          expect(plain(noChosen(page)).replace("Name chosen by the agent", ""), `${k} no quote character wraps the name`).not.toContain('"');
+        }
+        // Level and status are rows of their own, before the Agent field, so no level in a name sits above the true one (Uma I2).
+        const order = ["<dt>Written by (sign-in name)</dt>", "<dt>Agent level when it wrote this</dt>", "<dt>Agent status now</dt>", "<dt>Agent</dt>", "<dt>Review status</dt>"].map((t) => pageBody.indexOf(t));
+        expect(order.every((at) => at > -1) && order.every((at, i) => i === 0 || at > (order[i - 1] ?? 0)), `${k} row order ${order}`).toBe(true);
+        // Every A4 route has the one neutral wording, which gives no reason that holds for only some routes (#94).
         expect(plain(/<dt>Agent level when it wrote this<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1] ?? ""), `${k} level row`).toBe(LEVEL_ROW[c.written]);
         expect(/<dt>Agent status now<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1], `${k} status row`).toBe("approved");
         expect(noChosen(pageBody), `${k} no forged level outside the name`).not.toContain("A1: proved");
@@ -188,7 +205,7 @@ describe("the approval page", () => {
       expect(plain(preLine)).toBe(pre);
       expect(preLine).not.toContain('class="chosen"');
       expect(options).toContain(`${pre}, ${W3}`);
-      expect(plain(/<dt>Agent<\/dt><dd>(.*?)<\/dd>/s.exec((await carol.req("GET", `/approvals/${ids.pre}`)).body)?.[1] ?? "")).toBe(`${pre}, ${W3}`);
+      expect(plain(agentDd((await carol.req("GET", `/approvals/${ids.pre}`)).body))).toBe(`${pre}, ${W3}`);
       // The name that imitates the server's note never opens a queue line, an option or the version page's Agent row.
       for (const t of [...lines.map((l) => plain(/through (.*)$/s.exec(l)?.[1] ?? "")), ...options]) expect(t.startsWith("Claude")).toBe(false);
       expect(queue).not.toContain("unnamed");

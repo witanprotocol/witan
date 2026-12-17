@@ -454,6 +454,7 @@ export const ACCOUNTS = {
   newCodeConfirmBody: "The earlier code stops working at once. The new code is shown once, on the next page.",
   rolesWarningFor: (name: string): string => `Roles for ${name}`,
   stewardNoScopes: "There are no group scopes yet. Create a scope first.",
+  stewardNotMember: (name: string): string => `${name} is not a member of a group that reads a scope. Add them to a group first.`,
   unreadableRolesOnly: "Because the record cannot be opened, you can only remove roles here.",
   rolesNotOffered: "Roles cannot be changed for this account now. Nothing was changed.",
 } as const;
