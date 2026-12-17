@@ -134,7 +134,10 @@ describe("human pages", () => {
     expect(css.body).toMatch(/\.chosen \{[^}]*unicode-bidi: isolate[^}]*overflow-wrap: anywhere/);
     // #93 (Ivy I-2, I-1): the box edge that shows where the name ends is the 3:1 field edge, and the name block in the Agent field sits close to its host text.
     expect(css.body).toMatch(/\.chosen \{[^}]*border: 1px solid var\(--field\)/);
-    expect(css.body).toContain("dd > .agent-name { margin: .25rem 0 0; padding-left: 0; }");
+    expect(css.body).toContain("dd > .agent-name { margin: .25rem 0 0; }");
+    // DESIGN-B: the chosen name is the agent's own writing, so it is in the written voice, and its block keeps the double rule on its left.
+    expect(css.body).toMatch(/\.chosen \{[^}]*font-family: var\(--serif\)/);
+    expect(css.body).toMatch(/dl\.agent-name \{[^}]*border-left: 4px double var\(--field\)/);
     for (const bad of ["/assets/missing.css", "/assets/..%2Fpackage.json", "/assets/%2e%2e%2fpackage.json", "/assets/__proto__", "/assets/constructor", "/assets/witan.css%00"]) {
       const res = await env.app.inject({ method: "GET", url: bad });
       expect(res.statusCode, bad).toBe(404);

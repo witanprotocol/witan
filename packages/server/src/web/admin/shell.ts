@@ -4,7 +4,7 @@
 // the one `<h1>` and right after it the lines of the last action, so the skip link and a screen reader reach them (Uma S5; WCAG 2.4.3, 4.1.3). Everything comes through the `html` tag. The page loads only first-party files (REQ-ADM-002).
 import type { Banners, ChangeStatus } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
-import { signOutForm } from "../layout.js";
+import { BAND, topBand } from "../layout.js";
 import { whenText } from "../time.js";
 import { banner, link } from "./components.js";
 import { NAV, SHELL, STATUS, type NavKey } from "./copy.js";
@@ -70,9 +70,9 @@ export function adminPage(o: ShellOptions): string {
 <script src="/assets/admin-time.js" defer></script>
 ${o.script ? html`<script src="/assets/${o.script}" defer></script>
 ` : ""}</head>
-<body class="admin">
-<a class="skip" href="#main">${SHELL.skip}</a>
-${b.testBuild ? banner("warning", SHELL.testBuildLead, SHELL.testBuild) : ""}${b.writePauseUntil ? banner("info", SHELL.pauseLead(whenText(new Date(b.writePauseUntil))), SHELL.pause) : ""}<header class="bar"><a class="title" href="/admin">${SHELL.header}</a><div class="who"><span class="muted">${SHELL.signedInAs(o.signedInAs)}</span> ${signOutForm(o.csrf)}</div></header>
+<body class="admin app">
+<a class="skip" href="#main">${BAND.skip}</a>
+${b.testBuild ? banner("warning", SHELL.testBuildLead, SHELL.testBuild) : ""}${b.writePauseUntil ? banner("info", SHELL.pauseLead(whenText(new Date(b.writePauseUntil))), SHELL.pause) : ""}${topBand({ signedInAs: o.signedInAs, csrf: o.csrf, current: "admin", steward: true, admin: true })}
 ${navSections(o.section)}
 ${changeStatus(o.status, o.path)}
 <main id="main" class="wide" tabindex="-1">${o.narrow ? html`<div class="narrow">` : ""}<h1 class="focus-target" tabindex="-1"${focus(!hasLines)}>${o.h1}</h1>

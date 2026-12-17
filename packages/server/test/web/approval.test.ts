@@ -55,6 +55,17 @@ describe("the approval page", () => {
       expect(res.body).toContain("Forecast note");
       expect(res.body).toContain(`/approvals/${id}`);
       expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
+      // The band (DESIGN-B DB-1): skip link, Approvals current with the number waiting for this steward, and Sign out; a filter does not change the number.
+      expect(res.body).toContain('<a class="skip" href="#main">');
+      expect(res.body).toContain('<a href="/approvals" aria-current="page">Approvals <span class="count">1</span></a>');
+      expect(res.body).toContain('<main id="main" tabindex="-1">');
+      expect(res.body).not.toContain('<a href="/admin">');
+      expect(res.body.match(/action="\/signout"/g)).toHaveLength(1);
+      const filtered = await carol.req("GET", `/approvals?scope=${a.e.w.scopes.fin}`);
+      expect(filtered.body).toContain('<a href="/approvals" aria-current="page">Approvals <span class="count">1</span></a>');
+      const version = await carol.req("GET", `/approvals/${id}`);
+      expect(version.body).toContain('<a href="/approvals" aria-current="page">Approvals</a>');
+      expect(version.body).not.toContain('class="count"');
     });
 
     it("lists nothing, and does not read, for a person who stewards no scope of it; a count appears nowhere else", async () => {

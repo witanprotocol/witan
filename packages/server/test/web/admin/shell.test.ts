@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChangeStatus } from "../../../src/admin/api.js";
 import { html } from "../../../src/web/html.js";
+import { page, type ShellInfo } from "../../../src/web/layout.js";
 import { adminPage } from "../../../src/web/admin/shell.js";
 import { textOf } from "./harness.js";
 
@@ -26,7 +27,9 @@ describe("admin shell", () => {
 
   it("aria-current is on the current section only, and the narrow menu is a details with no script", () => {
     const out = adminPage(base);
-    expect(out.match(/aria-current="page"/g)).toHaveLength(1);
+    // The band marks Administration; the section row marks one page of it.
+    const sections = out.slice(out.indexOf('<nav class="sections"'), out.indexOf("</nav>", out.indexOf('<nav class="sections"')));
+    expect(sections.match(/aria-current="page"/g)).toHaveLength(1);
     expect(out).toContain('<a href="/admin/accounts" aria-current="page">Accounts</a>');
     expect(out).toContain("<details><summary>Menu: Accounts</summary>");
     expect(out.match(/<script\b/g)).toHaveLength(1);
@@ -39,7 +42,7 @@ describe("admin shell", () => {
     expect(out).toContain("<strong>Test build.</strong> Parts that exist only for testing are switched on.");
     expect(out).toContain("<strong>Agents cannot save notes until 7 December 2026 at 17:00 UTC.</strong> Witan was restored from a backup.");
     expect(out.indexOf("Test build.")).toBeLessThan(out.indexOf("Agents cannot save notes"));
-    expect(out.indexOf("Agents cannot save notes")).toBeLessThan(out.indexOf('<header class="bar">'));
+    expect(out.indexOf("Agents cannot save notes")).toBeLessThan(out.indexOf('<header class="top">'));
     expect(adminPage(base)).not.toContain("Test build.");
   });
 
@@ -76,5 +79,53 @@ describe("admin shell", () => {
   it("loads nothing from another origin", () => {
     const out = adminPage(base);
     for (const m of out.matchAll(/(?:href|src|action)="([^"]*)"/g)) expect(m[1], m[0]).not.toMatch(/^(https?:)?\/\//);
+  });
+});
+
+// DESIGN-B DB-1: the one band every signed-in page wears (layout.ts `page()` and the admin shell share it); sign-in, refusal and error pages stay bare.
+describe("the signed-in band", () => {
+  const shell: ShellInfo = { signedInAs: "uma", csrf: "C", current: "approvals", steward: true, admin: true, approvals: 5 };
+  const withBand = (s: Partial<ShellInfo> = {}) => page("Approvals", html`<h1>Waiting for approval: 5</h1>`, { shell: { ...shell, ...s } });
+
+  it("a page with a shell has the skip link first, the band, then main with the id the skip link points at", () => {
+    const out = withBand();
+    expect(out).toContain('<a class="skip" href="#main">Skip to main content</a>');
+    expect(out.indexOf('class="skip"')).toBeLessThan(out.indexOf('<header class="top">'));
+    expect(out.indexOf('<header class="top">')).toBeLessThan(out.indexOf('<main id="main" tabindex="-1">'));
+    expect(out).toContain('<a class="brand" href="/">Witan</a>');
+    expect(out).toContain("Signed in as uma");
+    expect(out).toMatch(/<form method="post" action="\/signout"><input type="hidden" name="csrf" value="C"><button type="submit" class="secondary quiet">Sign out<\/button><\/form>/);
+  });
+
+  it("marks the current place with aria-current and shows the count on Approvals; each place only to those who may use it", () => {
+    const out = withBand();
+    expect(out.match(/aria-current="page"/g)).toHaveLength(1);
+    expect(out).toContain('<a href="/approvals" aria-current="page">Approvals <span class="count">5</span></a>');
+    expect(out).toContain('<a href="/admin">Administration</a>');
+    expect(out).toContain('<a href="/account/factors">Your account</a>');
+    expect(withBand({ approvals: undefined })).toContain('<a href="/approvals" aria-current="page">Approvals</a>');
+    expect(withBand({ current: "account" })).toContain('<a href="/account/factors" aria-current="page">Your account</a>');
+    const plain = withBand({ steward: false, admin: false, current: "account" });
+    expect(plain).not.toContain('href="/approvals"');
+    expect(plain).not.toContain('href="/admin"');
+    expect(plain).toContain('<a href="/account/factors" aria-current="page">Your account</a>');
+  });
+
+  it("escapes the name, and a page without a shell stays bare: no band, no skip link", () => {
+    expect(withBand({ signedInAs: '<b>"x"</b>' })).not.toContain("<b>");
+    const bare = page("Sign in", html`<h1>Sign in</h1>`);
+    expect(bare).not.toContain("<header");
+    expect(bare).not.toContain('class="skip"');
+    expect(bare).toContain("<main>");
+  });
+
+  it("the admin shell wears the same band, with Administration current, and keeps nav.sections beneath it", () => {
+    const out = adminPage(base);
+    expect(out).toContain('<header class="top">');
+    expect(out).toContain('<a href="/admin" aria-current="page">Administration</a>');
+    expect(out).toContain('<nav class="sections"');
+    expect(out.indexOf('<header class="top">')).toBeLessThan(out.indexOf('<nav class="sections"'));
+    // The band's one current place and the section's one current page.
+    expect(out.match(/aria-current="page"/g)).toHaveLength(2);
   });
 });

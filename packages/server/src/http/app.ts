@@ -50,6 +50,7 @@ import { PasskeySignins } from "../accounts/passkey-signin.js";
 import { SigninAttempts } from "../accounts/signin.js";
 import type { AccountRecordStore } from "../accounts/store.js";
 import { registerNotices } from "../web/notices.js";
+import { registerShellSource } from "../web/shell.js";
 import { defaultHashGate, registerSignin } from "../web/signin.js";
 import type { ToolDeps } from "../tools/shared.js";
 import { registerHealth } from "./health.js";
@@ -172,6 +173,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         : undefined;
       const notices = new Notices(pool, clock);
       registerAssets(scope);
+      // The band of the signed-in pages (layout.ts): the name, and whether Approvals and Administration are offered.
+      if (deps.accounts) registerShellSource(scope, { accounts: deps.accounts, isPrivileged: (h) => isPrivilegedAccount(pool, h), isAdmin: (h) => isOrgAdmin(pool, h) });
       const accountsForNotices = deps.accounts;
       registerNotices(scope, {
         cfg,

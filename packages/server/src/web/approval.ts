@@ -31,6 +31,7 @@ import type { ToolDeps } from "../tools/shared.js";
 import { externalLink, html, markerNote, showText, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
 import { pageOpener } from "./page-open.js";
+import { shellFor } from "./shell.js";
 import { humanRoute } from "./pages.js";
 import { declassPath, isProposalRef, isVersionId, oneValue, versionPath } from "./refs.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
@@ -217,11 +218,13 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
           if (!(e instanceof InvalidCursor)) throw e;
           return sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval</h1>
 <p role="status">This page of the list is out of date. Start again from the first page.</p>
-<p><a href="${queueHref(f)}">First page</a></p>`));
+<p><a href="${queueHref(f)}">First page</a></p>`, { shell: await shellFor(reply, session.handle, "approvals") }));
         }
       }
       const set = permitted(ctx, f);
       const total = Number((await ctx.client.query<{ n: string }>(`select count(*) as n from item_versions v where ${set.where}`, set.params)).rows[0]?.n ?? 0);
+      // The band counts everything waiting for this person, whatever filter the list wears. Counted here, while the page's transaction still holds its settings.
+      const waiting = f.scope === null && f.agent === null ? total : Number((await ctx.client.query<{ n: string }>(`select count(*) as n from item_versions v where ${all.where}`, all.params)).rows[0]?.n ?? 0);
       const toRef = (r: QueueRow): VersionRef => ({ id: r.id, scopeId: r.scope_id, status: r.status, writerHandle: r.writer_handle, targetScopeId: r.target_scope_id });
       const bodies = new Map<string, ItemBody>();
       const filled = await fillPage<QueueRow>({
@@ -296,6 +299,7 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
         f.scope !== null
           ? html`<p>Nothing is waiting for you in ${show(names.get(f.scope) ?? "this scope")}. <a href="/approvals">Show all my scopes.</a></p>`
           : html`<p>Nothing is waiting for you.</p>`;
+      const shell = await shellFor(reply, session.handle, "approvals", { approvals: waiting });
       sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval: ${String(total)}</h1>
 ${doneLine(req.query)}${markerNote(markers)}${filterForm}
 ${items.length === 0 ? empty : html`<ul>
@@ -308,7 +312,7 @@ ${items}
 <ul>
 ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(names.get(r.recordedScopeId) ?? "a scope")}, proposed for ${show(names.get(r.targetScopeId) ?? "another scope")}</a></li>`)}
 </ul>${offered.length > requests.length ? html`\n<p><a href="/declassifications">All requests to declassify</a></p>` : ""}`
-      }`));
+      }`, { shell }));
     } catch (e) {
       deps.log?.(`approval queue unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       unavailablePage(reply);
@@ -342,7 +346,7 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
       const view = await versionView(ctx, meta, body);
       await commitPageReads(ctx, [ref]);
       const csrf = issueCsrf(reply);
-      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, "Now choose Confirm and publish, or Reject.")}${view(csrf, proposal.ref)}`));
+      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, "Now choose Confirm and publish, or Reject.")}${view(csrf, proposal.ref)}`, { shell: await shellFor(reply, session.handle, "approvals") }));
     } catch (e) {
       deps.log?.(`approval page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);

@@ -21,7 +21,7 @@ import type { AccountLookup, Directory, PersonHandle } from "../directory/types.
 import { nameTooLong } from "../accounts/name.js";
 import { Gate } from "../util/gate.js";
 import { html, type Html } from "./html.js";
-import { forbiddenPage, page, sendHtml, signOutForm } from "./layout.js";
+import { forbiddenPage, page, sendHtml, signOutForm, type ShellInfo } from "./layout.js";
 import { humanRoute } from "./pages.js";
 
 export const CSRF_COOKIE = "__Host-witan_csrf";
@@ -469,6 +469,9 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
     const steward = deps.isPrivileged ? await deps.isPrivileged(session.handle) : false;
     // The way in to the admin pages, first, for an enabled admin only (Uma I2).
     const admin = deps.isAdmin ? await deps.isAdmin(session.handle) : false;
+    // The band names the person from their own sealed record (the handle when it does not open) and carries Sign out, so the body keeps no form of its own.
+    const record = accounts ? await accounts.openRecord(session.handle) : undefined;
+    const shell: ShellInfo | undefined = accounts ? { signedInAs: record?.kind === "ok" ? record.record.name : session.handle, csrf, steward, admin } : undefined;
     return sendHtml(
       reply,
       200,
@@ -481,7 +484,8 @@ ${admin ? html`<li><a href="/admin">Administration</a></li>
 <li><a href="/declassifications">Requests to declassify</a></li>
 ` : ""}<li><a href="/account/factors">Second factors and recovery codes</a></li>
 </ul>
-${signOutForm(csrf)}`,
+${shell ? "" : signOutForm(csrf)}`,
+        { shell },
       ),
     );
   });

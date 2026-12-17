@@ -70,6 +70,10 @@ describe("the pages after the final review", () => {
     expect(home.body).toContain('href="/account/factors"');
     expect(home.body).not.toContain('href="/approvals"');
     expect(home.body).toContain('action="/signout"');
+    // Home wears the band, which carries the one Sign out; the sign-in page stays bare.
+    expect(home.body).toContain('<header class="top">');
+    expect(home.body.match(/action="\/signout"/g)).toHaveLength(1);
+    expect((await member.b.req("GET", "/signin")).body).not.toContain('<header class="top">');
     const admin = await signedIn({ admin: true, totp: true });
     const adminHome = await admin.b.req("GET", "/");
     expect(adminHome.body).toContain('href="/approvals"');
