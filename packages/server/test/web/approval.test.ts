@@ -92,31 +92,35 @@ describe("the approval page", () => {
     });
 
     it("names an agent by what the server knows first (hosts, a warning at A3 and A4), and a metadata document client's chosen name last, quoted and in its own element, on the queue line, the agent filter and the version page (REQ-PRIN-013, REQ-WRT-021)", async () => {
-      const add = (clientId: string, name: string | null, hosts: string[], level: string) =>
+      const add = (clientId: string, name: string | null, hosts: string[], level: string, status = "approved") =>
         pool().query(
-          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, case when $1 like 'https://%' then 'client_id_metadata' else 'pre_registered' end, 'none', $3, $5, 'approved', $4)
-           on conflict (client_id) do update set redirect_hosts = excluded.redirect_hosts, client_name = excluded.client_name, level = excluded.level`,
-          [clientId, a.e.w.orgId, hosts, name, level],
+          `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, case when $1 like 'https://%' then 'client_id_metadata' else 'pre_registered' end, 'none', $3, $5, $6, $4)
+           on conflict (client_id) do update set redirect_hosts = excluded.redirect_hosts, client_name = excluded.client_name, level = excluded.level, status = excluded.status`,
+          [clientId, a.e.w.orgId, hosts, name, level, status],
         );
       const mimic = "Claude (registered with this server)";
       const forged = 'Claude" (A1: proved its identity with a key or secret; status now: approved)';
       const W3 = "warning: another program on the computer it runs on could claim to be it";
-      const W4 = "warning: Witan cannot tie it to one website";
-      const warn = (level: string) => (level === "A3" ? `, ${W3}` : level === "A4" ? `, ${W4}` : "");
+      const W4 = "warning: Witan cannot confirm which application this is";
+      // On the version page the warning says so when the level now is worse than the level written: "warning (level now A4): ...".
+      const warn = (level: string, written = level) => {
+        const w = level === "A3" ? W3 : level === "A4" ? W4 : null;
+        return w === null ? "" : `, ${level === written ? w : w.replace("warning:", `warning (level now ${level}):`)}`;
+      };
       // #94: the queue line carries its warning as a p.warning, marked up as the consent page marks its own, before everything else of the entry; the version
       // page and the filter option keep it in their text. The warning is for the worse of the level written and the level now.
       const WP = {
-        A3: '<p class="warning" role="note" data-warning="a3"><strong>Warning:</strong> Another program on the computer it runs on could claim to be it.</p>',
-        A4: '<p class="warning" role="note" data-warning="a4"><strong>Warning:</strong> Witan cannot tie it to one website.</p>',
+        A3: '<p class="warning" role="note" data-warning="a3"><strong>Warning:</strong> The application that wrote this runs on a computer where another program could claim to be it. Check it with care before you confirm it.</p>',
+        A4: '<p class="warning" role="note" data-warning="a4"><strong>Warning:</strong> Witan cannot confirm which application wrote this. Check it with care before you confirm it.</p>',
       } as Record<string, string>;
       const LEVEL_ROW: Record<string, string> = {
         A2: "A2: its identity is tied to its own website",
         A3: "A3: runs on a computer you may share with other programs, so another program could claim to be it",
-        A4: "A4: Witan cannot tie it to one website",
+        A4: "A4: the lowest level. Witan cannot confirm which application this is",
       };
       const worse = (x: string, y: string) => (["A4", "A3", "A2", "A1"].find((l) => l === x || l === y) ?? x);
       // key: [client ID, chosen name or null, return hosts, level on the version, level in the registry now, the text a person reads for a given level]
-      type Case = { id: string; name: string | null; hosts: string[]; written: string; now: string; text: (w: string) => string };
+      type Case = { id: string; name: string | null; hosts: string[]; written: string; now: string; status?: string; text: (w: string) => string };
       const cases: Record<string, Case> = {
         named: { id: "https://evil.example/m.json", name: "Claude", hosts: ["https://app.evil.example", "http://127.0.0.1:4000"], written: "A2", now: "A2", text: (w) => `evil.example (returns to app.evil.example, http://127.0.0.1:4000)${w}, calls itself "Claude"` },
         nameless: { id: "https://bare.example:8443/c.json", name: null, hosts: ["https://bare.example:8443"], written: "A2", now: "A2", text: (w) => `bare.example:8443 (returns to bare.example:8443)${w}, gave no name; client ID https://bare.example:8443/c.json` },
@@ -126,16 +130,16 @@ describe("the approval page", () => {
         forgedA2: { id: "https://forge2.example/m.json", name: forged, hosts: ["https://forge2.example"], written: "A2", now: "A2", text: (w) => `forge2.example (returns to forge2.example)${w}, calls itself "${forged}"` },
         forgedA3: { id: "https://forge3.example/m.json", name: forged, hosts: ["http://127.0.0.1:4000"], written: "A3", now: "A3", text: (w) => `forge3.example (returns to http://127.0.0.1:4000)${w}, calls itself "${forged}"` },
         forgedA4: { id: "https://forge4.example/m.json", name: forged, hosts: ["https://other.example"], written: "A4", now: "A4", text: (w) => `forge4.example (returns to other.example)${w}, calls itself "${forged}"` },
-        // The version was written at A4 and the registry says A2 now: the queue line and the version page use the version's level, the filter the registry's.
+        // The version was written at A4 and the registry says A2 now: the queue line and the version page use the worse level (A4, the one written), the filter the registry's.
         drift: { id: "https://drift.example/m.json", name: "Claude", hosts: ["https://drift.example"], written: "A4", now: "A2", text: (w) => `drift.example (returns to drift.example)${w}, calls itself "Claude"` },
       };
       // The registry says A4 now and the version was written at A2: the warning is for A4, on the queue line and on the version page. A pre-registered
       // public client with an https redirect is A4 too and gets the same words as every other A4 route.
-      cases.driftUp = { id: "https://driftup.example/m.json", name: "Claude", hosts: ["https://driftup.example"], written: "A2", now: "A4", text: (w) => `driftup.example (returns to driftup.example)${w}, calls itself "Claude"` };
+      cases.driftUp = { id: "https://driftup.example/m.json", name: "Claude", hosts: ["https://driftup.example"], written: "A2", now: "A4", status: "new", text: (w) => `driftup.example (returns to driftup.example)${w}, calls itself "Claude"` };
       cases.regA4 = { id: "reg-a4-client", name: "Reg Agent", hosts: ["https://app.reg.example"], written: "A4", now: "A4", text: (w) => `Reg Agent (registered with this server; returns to app.reg.example)${w}` };
       const ids: Record<string, string> = {};
       for (const [k, c] of Object.entries(cases)) {
-        await add(c.id, c.name, c.hosts, c.now);
+        await add(c.id, c.name, c.hosts, c.now, c.status);
         ids[k] = await a.proposal({ agent: c.id, agentName: c.name, agentLevel: c.written, title: `Q-${k}` });
       }
       // A pre-registered client (an administrator gave its name, level A3): no chosen name, and the warning ends the line.
@@ -174,7 +178,7 @@ describe("the approval page", () => {
         check(`${k} queue line`, line, c.text(""), chosenName);
         // #93: on the version page the chosen name is not part of the server's sentence: it has a labelled block of its own (a term and its description, the
         // name in bdi.chosen, no quote characters), last in the Agent field, which keeps the host (REQ-PRIN-013 item 1).
-        const serverText = c.text(warn(shownLevel)).replace(/, calls itself ".*"$/s, "");
+        const serverText = c.text(warn(shownLevel, c.written)).replace(/, calls itself ".*"$/s, "");
         if (chosenName === null) {
           expect(plain(page), `${k} version page`).toBe(serverText);
           expect(page, `${k} no name block`).not.toContain("agent-name");
@@ -191,10 +195,13 @@ describe("the approval page", () => {
         expect(order.every((at) => at > -1) && order.every((at, i) => i === 0 || at > (order[i - 1] ?? 0)), `${k} row order ${order}`).toBe(true);
         // Every A4 route has the one neutral wording, which gives no reason that holds for only some routes (#94).
         expect(plain(/<dt>Agent level when it wrote this<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1] ?? ""), `${k} level row`).toBe(LEVEL_ROW[c.written]);
-        expect(/<dt>Agent status now<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1], `${k} status row`).toBe("approved");
+        // The status row follows the registry's status, not a fixed word ("new, not yet approved" for driftUp).
+        expect(/<dt>Agent status now<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1], `${k} status row`).toBe(c.status === "new" ? "new, not yet approved" : "approved");
         expect(noChosen(pageBody), `${k} no forged level outside the name`).not.toContain("A1: proved");
         // The words for the levels say a true reason, not that the agent registered itself (REQ-PRIN-012).
         expect(pageBody).not.toContain("registered by itself");
+        // No A4 route is given a cause that the host shown beside it can contradict (a pre-registered public client, another port of its own host).
+        expect(pageBody + li, `${k} no cause for A4`).not.toContain("one website");
         const optionText = c.text(warn(c.now));
         expect(options, k).toContain(optionText);
         if (chosenName !== null) expect(optionText.endsWith(`calls itself "${chosenName}"`)).toBe(true);
