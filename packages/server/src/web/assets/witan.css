@@ -109,4 +109,4 @@ nav.sections a[aria-current=page] { font-weight: 650; box-shadow: inset 3px 0 0 
 /* A queue entry's warning opens the entry: no margin of its own above (the gap to the entry above is li + li's 12px), a small one below to its title (Ivy W-1). */
 li > .warning { margin: 0 0 .25rem; }
 /* A long chosen agent name must not widen the filter select past the page (Ivy Q-1). */
-select { max-width: 100%; }
+select { max-width: 100%; min-height: 2.75rem; padding: .5rem .6rem; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--field); border-radius: var(--radius); }

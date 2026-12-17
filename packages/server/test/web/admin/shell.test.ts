@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // Task 1: the shell (REQ-ADM-006; Uma 3.2, 3.3, 9, N2). Skip link first, banners, the five change states, the section navigation with no script.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ChangeStatus } from "../../../src/admin/api.js";
 import { html } from "../../../src/web/html.js";
@@ -127,5 +128,20 @@ describe("the signed-in band", () => {
     expect(out.indexOf('<header class="top">')).toBeLessThan(out.indexOf('<nav class="sections"'));
     // The band's one current place and the section's one current page.
     expect(out.match(/aria-current="page"/g)).toHaveLength(2);
+  });
+});
+
+// DESIGN-B, Kai's rule (decision #342): the serif face is a second signal that a person or an agent wrote the words, so no server sentence may take it.
+describe("the serif stack", () => {
+  const SERIF = /var\(--serif\)|\b(Charter|Bitstream Charter|Sitka Text|Cambria|Iowan Old Style|Georgia)\b|(?<!sans-)\bserif\b/;
+  it("is used only by .written, .chosen and the wordmark (.brand), in every stylesheet", () => {
+    for (const file of ["witan.css", "admin.css"]) {
+      const css = readFileSync(new URL(`../../../src/web/assets/${file}`, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+      for (const [, selector = "", body = ""] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const uses = body.split(";").filter((d) => SERIF.test(d) && !/^\s*--serif\s*:/.test(d) && !/^\s*font-family\s*:\s*var\(--sans\)/.test(d));
+        if (uses.length === 0) continue;
+        for (const one of selector.split(",")) expect(one.trim(), `${file}: ${one.trim()} sets ${uses.join(";")}`).toMatch(/\.(written|chosen|brand)$/);
+      }
+    }
   });
 });
