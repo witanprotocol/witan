@@ -19,7 +19,7 @@ export const BAND = {
   approvals: "Approvals",
   administration: "Administration",
   account: "Your account",
-  signedInAs: (name: string): string => `Signed in as ${name}`,
+  signedInAs: "Signed in as",
 } as const;
 
 export type ShellPlace = "approvals" | "admin" | "account";
@@ -43,7 +43,7 @@ export function topBand(s: ShellInfo): Html {
     html`<li><a href="${href}"${s.current === key ? html` aria-current="page"` : ""}>${label}${count === undefined ? "" : html` <span class="count">${count}</span>`}</a></li>`;
   return html`<header class="top"><a class="brand" href="/">${BAND.brand}</a>
 <nav class="primary" aria-label="${BAND.navLabel}"><ul>${s.steward ? place("approvals", "/approvals", BAND.approvals, s.approvals) : ""}${s.admin ? place("admin", "/admin", BAND.administration) : ""}${place("account", "/account/factors", BAND.account)}</ul></nav>
-<div class="who"><span>${BAND.signedInAs(s.signedInAs)}</span> ${signOutForm(s.csrf, "secondary quiet")}</div></header>`;
+<div class="who"><span>${BAND.signedInAs} <bdi>${s.signedInAs}</bdi></span> ${signOutForm(s.csrf, "secondary quiet")}</div></header>`;
 }
 
 /**

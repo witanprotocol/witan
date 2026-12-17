@@ -58,7 +58,8 @@ button[aria-disabled="true"] { cursor: progress; }
 dl.agent-name { margin: .625rem 0 0; padding: .375rem .875rem .5rem; width: fit-content; max-width: 100%; background: var(--claim-bg); border-left: 4px double var(--field); }
 dl.agent-name dt { font-size: .8125rem; color: var(--muted); }
 dl.agent-name dd { margin: 0; }
-dl.agent-name .chosen { padding: 0; background: none; border: 0; font-size: 1.0625rem; line-height: 1.4; }
+/* The double rule marks the whole block; the name keeps its own field edge inside it. */
+dl.agent-name .chosen { padding: 0 .25em; background: none; font-size: 1.0625rem; line-height: 1.4; }
 dd > .agent-name { margin: .25rem 0 0; }
 .marker { padding: 0 .2em; font: .85em ui-monospace, monospace; color: var(--mark-fg); background: var(--mark); border-radius: 2px; }
 pre.content { margin: .5rem 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -67,10 +68,10 @@ pre.codes, .setup-key { font: 1rem/1.6 ui-monospace, monospace; white-space: pre
 ul, dl { padding-left: 1.25rem; }
 li + li, dd + dt { margin-top: .75rem; }
 .skip { position: absolute; left: -999rem; }
-.skip:focus { left: 0; top: 0; z-index: 2; min-height: 2.75rem; padding: .6rem 1rem; background: var(--fg); color: var(--bg); }
+.skip:focus { left: var(--gutter, 0); top: 0; z-index: 2; min-height: 2.75rem; padding: .6rem 1rem; background: var(--fg); color: var(--bg); }
 
 /* The band: Witan in the written voice's face, the places this person may go, who is signed in, Sign out. Wraps on a phone. */
-header.top { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 2rem; padding: .5rem var(--gutter); color: var(--band-fg); background: var(--band); }
+header.top { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 2rem; padding: .5rem var(--gutter); color: var(--band-fg); background: var(--band); border-bottom: 1px solid var(--line); }
 header.top .brand { font: 600 1.375rem/1 var(--serif); color: inherit; text-decoration: none; }
 header.top :focus-visible { outline-color: var(--band-fg); }
 nav.primary { flex: 1 1 auto; }
@@ -80,29 +81,26 @@ nav.primary a { display: inline-flex; align-items: center; gap: .4rem; min-heigh
 nav.primary a:hover { text-decoration: underline; }
 nav.primary a[aria-current=page] { font-weight: 650; box-shadow: inset 0 -3px 0 currentColor; }
 .count { display: inline-block; min-width: 1.5rem; padding: 0 .4rem; font-size: .8125rem; line-height: 1.375rem; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--band); background: var(--band-fg); border-radius: 1rem; }
-.who { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; font-size: var(--step--1); }
+/* A name is written by an admin and can be long and unbroken: it wraps inside the band instead of widening it (WCAG 1.4.10). */
+.who { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; min-width: 0; max-width: 100%; font-size: var(--step--1); overflow-wrap: anywhere; }
 .who form { margin: 0; }
 .who button.quiet { min-height: 2rem; margin: 0; padding: .2rem .75rem; font-weight: 400; color: var(--band-fg); background: transparent; border-color: var(--band-fg); }
 /* The sections of the admin pages, a row under the band; a "Menu:" disclosure on a phone. */
 nav.sections { padding: .5rem var(--gutter); border-bottom: 1px solid var(--line); }
-nav.sections summary { display: block; min-height: 2.75rem; padding: .6rem .75rem; border: 1px solid var(--field); border-radius: var(--radius); cursor: pointer; }
+nav.sections summary { min-height: 2.75rem; padding: .6rem .75rem; border: 1px solid var(--field); border-radius: var(--radius); cursor: pointer; }
 nav.sections ul { list-style: none; margin: 0; padding: 0; }
+nav.sections ul.row { display: none; }
 nav.sections li { margin: 0; border-bottom: 1px solid var(--line); }
 nav.sections a { display: block; min-height: 2.75rem; padding: .6rem .75rem; color: var(--fg); text-decoration: none; }
 nav.sections a[aria-current=page] { font-weight: 650; box-shadow: inset 3px 0 0 var(--accent); }
 @media (min-width: 48rem) {
   nav.sections { padding-block: 0; }
-  nav.sections ul { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
+  nav.sections details.menu { display: none; }
+  nav.sections ul.row { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
   nav.sections li { border: 0; }
   nav.sections a { min-height: 0; padding: .6rem 0; font-size: var(--step--1); }
   nav.sections a[aria-current=page] { box-shadow: inset 0 -3px 0 var(--accent); }
   nav.sections li.home { margin-inline-start: auto; }
-}
-@supports selector(::details-content) {
-  @media (min-width: 48rem) {
-    nav.sections summary { display: none; }
-    nav.sections details::details-content { content-visibility: visible; display: block; }
-  }
 }
 @media (forced-colors: active) { .chosen, dl.agent-name, .warning, .marker-note { border-color: CanvasText; } }
 
@@ -110,3 +108,5 @@ nav.sections a[aria-current=page] { font-weight: 650; box-shadow: inset 3px 0 0 
 li > .warning { margin: 0 0 .25rem; }
 /* A long chosen agent name must not widen the filter select past the page (Ivy Q-1). */
 select { max-width: 100%; min-height: 2.75rem; padding: .5rem .6rem; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--field); border-radius: var(--radius); }
+/* Until the pages are laid out in columns, a line of text in the wide page stays readable. */
+body.app:not(.admin) main > :is(p, ul, ol, dl) { max-width: 45rem; }

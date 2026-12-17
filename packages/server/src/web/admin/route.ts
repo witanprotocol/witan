@@ -90,8 +90,8 @@ export interface AdminCtx {
   csrf: string;
   /** Renders a page in the shell. */
   page(o: PageOptions): Promise<FastifyReply>;
-  /** A page that holds only a heading, a sentence and one way on. */
-  fixed(status: number, h1: string, message: string, next: { href: string; label: string }, section?: NavKey): Promise<FastifyReply>;
+  /** A page that holds only a heading, a sentence and one way on. It is bare (no band): it is a refusal. */
+  fixed(status: number, h1: string, message: string, next: { href: string; label: string }): Promise<FastifyReply>;
   /** 303 to a path, with the done key as the only query when there is one. */
   redirect(to: string, done?: DoneKey): FastifyReply;
   /**
@@ -237,8 +237,9 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
       });
       return sendHtml(reply, o.status ?? 200, body, { adminHeaders: true });
     },
-    fixed(status, h1, message, next, section = "overview") {
-      return ctx.page({ h1, section, narrow: true, status, body: refusalBody(message, next) });
+    async fixed(status, h1, message, next) {
+      // A refusal is a bare page, like every other refusal: no band, no section row, and the admin page's headers.
+      return sendHtml(reply, status, page(h1, html`<h1>${h1}</h1>${refusalBody(message, next)}`), { adminHeaders: true });
     },
     redirect(to, done) {
       return reply.code(303).header("location", done ? `${to}?done=${done}` : to).header("cache-control", "no-store").send();

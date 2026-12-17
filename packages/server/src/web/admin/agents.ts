@@ -137,7 +137,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
       body: html`${levelWarning(a)}<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${postForm({ action, csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit" class="danger">${w.save}</button>`, cancelLink(action, w.back))}` })}`,
     });
   }
-  if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back, SECTION);
+  if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back);
 
   const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: d.agent.ref }) : NONE;
   const line = extra.line ?? drafted.line;
@@ -254,7 +254,7 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
       const token = d.forms[kind === "block" ? "agent.block" : "agent.unblock"];
       const h1 = kind === "block" ? AGENTS.blockH1(n) : AGENTS.unblockH1(n);
       const back = { href: P.agent(d.agent.ref), label: AGENTS.back(n) };
-      if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back, SECTION);
+      if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back);
       // Both show the address that tells two agents of one name apart: its own description, or its client ID (REQ-PRIN-013, Uma N2). Unblocking also
       // shows the redirect hosts and, at A3 or A4, the warning of REQ-ADM-040 (REQ-ADM-043, Quinn Q4).
       const a = d.agent;

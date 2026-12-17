@@ -84,6 +84,11 @@ describe("groups (wireframes 08, 09)", () => {
     expect(r.body).not.toContain("/delete");
     const del = await a.get("/admin/groups/GRPSALES1/delete", "admin");
     expect(del.status).toBe(409);
+    // A refusal is a bare page: no band, no section row; the admin page's headers stay.
+    expect(del.body).not.toContain("<header");
+    expect(del.body).not.toContain('class="sections"');
+    expect(del.headers["cache-control"]).toBe("no-store");
+    expect(textOf(del.body)).toContain("first remove it from Sales");
     const rn = await a.get("/admin/groups/GRPSALES1/rename", "admin");
     expect(textOf(rn.body)).toContain("The scope Sales uses this group. Renaming does not change who has access.");
   });

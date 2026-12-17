@@ -186,9 +186,9 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
   const a = d.account;
   const name = displayName(a);
   const back = P.account(a.handle);
-  if (a.readable && a.awaitingSetup) return ctx.fixed(409, ACCOUNTS.rolesH1(name), ACCOUNTS.rolesAfterSetup(name), { href: back, label: ACCOUNTS.backTo(name) }, SECTION);
+  if (a.readable && a.awaitingSetup) return ctx.fixed(409, ACCOUNTS.rolesH1(name), ACCOUNTS.rolesAfterSetup(name), { href: back, label: ACCOUNTS.backTo(name) });
   const token = extra.confirm?.token ?? d.forms["account.roles"];
-  if (token === undefined) return ctx.fixed(409, ACCOUNTS.rolesH1(name), ACCOUNTS.rolesNotOffered, { href: back, label: ACCOUNTS.backTo(name) }, SECTION);
+  if (token === undefined) return ctx.fixed(409, ACCOUNTS.rolesH1(name), ACCOUNTS.rolesNotOffered, { href: back, label: ACCOUNTS.backTo(name) });
 
   const scopes = await ctx.services.scopes.list(ctx.actor);
   const groupScopes = scopes.scopes.filter((s) => s.scope.kind === "group");

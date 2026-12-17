@@ -77,6 +77,8 @@ describe("the binding session (REQ-SEC-063)", () => {
     expect(page.body).not.toContain("/remove");
     expect(page.body).not.toContain("/account/recovery-codes");
     expect(page.body).toContain("can only add your first second factor");
+    // A restricted session keeps the bare page: no band.
+    expect(page.body).not.toContain('<header class="top">');
     const before = await passwordHash(h);
     for (const path of ["/account/factors/totp/remove", "/account/factors/pk_x/remove"]) {
       expect((await b.req("POST", path, { new_password: NEW_PASSWORD })).statusCode, path).toBe(403);

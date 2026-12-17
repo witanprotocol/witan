@@ -25,6 +25,7 @@ import { FIXED } from "./admin/copy.js";
 import { html, markerNote, showText, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, signOutForm } from "./layout.js";
 import { humanRoute } from "./pages.js";
+import { shellFor } from "./shell.js";
 import { qrSvg } from "./qr.js";
 import { oneValue } from "./refs.js";
 import { csrfOk, issueCsrf, MAX_PASSWORD_LENGTH, safeReturnTo } from "./signin.js";
@@ -162,7 +163,9 @@ ${bound && !recovery && !binding ? html`<h2>Recovery codes</h2>
 ${!recovery && !binding && bound ? html`<h2>Password</h2>
 <p><a href="/account/password">Change your password</a></p>
 ` : ""}${recovery ? html`<form method="post" action="/recover/end"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Finish and sign out</button></form>` : binding ? signOutForm(csrf) : html`<p><a href="/">Back</a></p>`}`;
-    return sendHtml(reply, opts.status ?? 200, page(recovery ? "Recover your account" : "Second factors", body, { registerScript: true }));
+    // The band is for a fully signed-in session only: a recovery or a binding session is restricted and keeps the bare page.
+    const shell = recovery || binding ? undefined : await shellFor(reply, session.handle, "account", csrf);
+    return sendHtml(reply, opts.status ?? 200, page(recovery ? "Recover your account" : "Second factors", body, { registerScript: true, shell }));
   }
 
   humanRoute(app, { method: "GET", path: base, session: m.session }, async (req, reply) => {

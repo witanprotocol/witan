@@ -4,7 +4,7 @@
 // factor kind, the setup key, the removal page, the notice text, the status lines and the plain times.
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { Notice } from "../../src/accounts/notices.js";
+import { notify, type Notice } from "../../src/accounts/notices.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { NO_WAIT, startFactorWorld, PASSWORD, type FactorWorld } from "../helpers/factors.js";
 import { describe as describeNotice } from "../../src/web/notices.js";
@@ -74,6 +74,23 @@ describe("the pages after the final review", () => {
     expect(home.body).toContain('<header class="top">');
     expect(home.body.match(/action="\/signout"/g)).toHaveLength(1);
     expect((await member.b.req("GET", "/signin")).body).not.toContain('<header class="top">');
+    // Your account leads to a page with the band, with that place marked current.
+    const factors = await member.b.req("GET", FACTORS);
+    expect(factors.body).toContain('<a href="/account/factors" aria-current="page">Your account</a>');
+    expect(factors.body.match(/action="\/signout"/g)).toHaveLength(1);
+    // So does the page of notices (a person with an unread notice is sent to it at sign-in).
+    const c = await w.k.db.pool.connect();
+    try {
+      await c.query("begin");
+      await notify(c, { recipients: [member.h], subject: member.h, kind: "factor_bound", actorRole: "holder", at: new Date() });
+      await c.query("commit");
+    } finally {
+      c.release();
+    }
+    const notices = await member.b.req("GET", "/notices");
+    expect(notices.statusCode).toBe(200);
+    expect(notices.body).toContain('<header class="top">');
+    expect(notices.body.match(/action="\/signout"/g)).toHaveLength(1);
     const admin = await signedIn({ admin: true, totp: true });
     const adminHome = await admin.b.req("GET", "/");
     expect(adminHome.body).toContain('href="/approvals"');

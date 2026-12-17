@@ -30,9 +30,11 @@ describe("admin shell", () => {
     const out = adminPage(base);
     // The band marks Administration; the section row marks one page of it.
     const sections = out.slice(out.indexOf('<nav class="sections"'), out.indexOf("</nav>", out.indexOf('<nav class="sections"')));
-    expect(sections.match(/aria-current="page"/g)).toHaveLength(1);
+    // The list is there twice, a "Menu:" disclosure for a phone and a row from 48rem, so the stylesheet needs no `::details-content`.
+    expect(sections.match(/aria-current="page"/g)).toHaveLength(2);
+    expect(sections).toContain('<ul class="row">');
     expect(out).toContain('<a href="/admin/accounts" aria-current="page">Accounts</a>');
-    expect(out).toContain("<details><summary>Menu: Accounts</summary>");
+    expect(out).toContain('<details class="menu"><summary>Menu: Accounts</summary>');
     expect(out.match(/<script\b/g)).toHaveLength(1);
     expect(out).toContain('<script src="/assets/admin-time.js" defer></script>');
     expect(out).not.toMatch(/\sstyle=|\son[a-z]+=/);
@@ -70,7 +72,7 @@ describe("admin shell", () => {
     expect(out.indexOf("</h1>")).toBeLessThan(out.indexOf("Roles saved."));
     expect(out).toMatch(/<div class="lines focus-target" tabindex="-1" autofocus><p class="success" role="status">Roles saved\.<\/p>/);
     expect(out).toMatch(/<h1 class="focus-target" tabindex="-1">Accounts<\/h1>/);
-    expect(out).toContain("Signed in as sam");
+    expect(out).toContain("Signed in as <bdi>sam</bdi>");
     expect(out).toContain('<div class="narrow">');
     // With no line, the heading takes the focus.
     expect(adminPage({ ...base, focusH1: true })).toMatch(/<h1 class="focus-target" tabindex="-1" autofocus>Accounts<\/h1>/);
@@ -94,7 +96,7 @@ describe("the signed-in band", () => {
     expect(out.indexOf('class="skip"')).toBeLessThan(out.indexOf('<header class="top">'));
     expect(out.indexOf('<header class="top">')).toBeLessThan(out.indexOf('<main id="main" tabindex="-1">'));
     expect(out).toContain('<a class="brand" href="/">Witan</a>');
-    expect(out).toContain("Signed in as uma");
+    expect(out).toContain("Signed in as <bdi>uma</bdi>");
     expect(out).toMatch(/<form method="post" action="\/signout"><input type="hidden" name="csrf" value="C"><button type="submit" class="secondary quiet">Sign out<\/button><\/form>/);
   });
 
@@ -127,7 +129,16 @@ describe("the signed-in band", () => {
     expect(out).toContain('<nav class="sections"');
     expect(out.indexOf('<header class="top">')).toBeLessThan(out.indexOf('<nav class="sections"'));
     // The band's one current place and the section's one current page.
-    expect(out.match(/aria-current="page"/g)).toHaveLength(2);
+    expect(out.match(/aria-current="page"/g)).toHaveLength(3);
+  });
+
+  it("the signed-in name is its own bdi (a long unbroken name wraps inside the band), and the stylesheet lets it wrap", () => {
+    const long = "n".repeat(256);
+    expect(withBand({ signedInAs: long })).toContain(`Signed in as <bdi>${long}</bdi>`);
+    const css = readFileSync(new URL("../../../src/web/assets/witan.css", import.meta.url), "utf8");
+    expect(css).toMatch(/\.who \{[^}]*min-width: 0[^}]*overflow-wrap: anywhere/);
+    expect(css).toMatch(/header\.top \{[^}]*border-bottom: 1px solid var\(--line\)/);
+    expect(css).not.toContain("details-content");
   });
 });
 

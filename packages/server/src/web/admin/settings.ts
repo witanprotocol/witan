@@ -97,7 +97,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
   const namePage = async (ctx: AdminCtx, extra: PageExtra = {}) => {
     const v = await ctx.services.settings.view(ctx.actor);
     const token = v.forms["setting.org_name"];
-    if (!token) return ctx.fixed(409, SETTINGS.orgH1, SETTINGS.notOffered, BACK, SECTION);
+    if (!token) return ctx.fixed(409, SETTINGS.orgH1, SETTINGS.notOffered, BACK);
     const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "setting.org_name", objectRef: ORG_NAME_REF });
     const kept = extra.kept ?? drafted.kept;
     const err = extra.errors?.name ? fieldError(extra.errors.name, "org") : undefined;
@@ -139,7 +139,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
 
   const rotatePage = async (ctx: AdminCtx, extra: PageExtra = {}) => {
     const token = (await ctx.services.keys.list(ctx.actor)).forms["key.rotate"];
-    if (!token) return ctx.fixed(409, SETTINGS.rotateH1, SETTINGS.notOffered, BACK, SECTION);
+    if (!token) return ctx.fixed(409, SETTINGS.rotateH1, SETTINGS.notOffered, BACK);
     // REQ-ADM-005 item 3 (Remy R1-2): the reason kept across a step-up comes back, with the line that says the step-up worked.
     const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "key.rotate", objectRef: ROTATE_REF });
     const refill: PageExtra = { ...extra, ...((extra.kept ?? drafted.kept) ? { kept: extra.kept ?? drafted.kept } : {}) };
@@ -167,7 +167,7 @@ export function registerSettings(app: FastifyInstance, deps: AdminDeps): void {
     if (!key) return notFoundPage(ctx.reply);
     const shown = id;
     const token = k.revokeForms[id];
-    if (!token) return ctx.fixed(409, SETTINGS.revokeH1(shown), SETTINGS.notOffered, BACK, SECTION);
+    if (!token) return ctx.fixed(409, SETTINGS.revokeH1(shown), SETTINGS.notOffered, BACK);
     const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "key.revoke", objectRef: id });
     const refill: PageExtra = { ...extra, ...((extra.kept ?? drafted.kept) ? { kept: extra.kept ?? drafted.kept } : {}) };
     return ctx.page({

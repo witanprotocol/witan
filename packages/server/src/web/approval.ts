@@ -216,9 +216,11 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
           from = openPageCursor(tools.keys, clock, binding, cursorText);
         } catch (e) {
           if (!(e instanceof InvalidCursor)) throw e;
+          // The band takes connections of its own: the page's connection goes back to the pool first.
+          await ctx.abort().catch(() => undefined);
           return sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval</h1>
 <p role="status">This page of the list is out of date. Start again from the first page.</p>
-<p><a href="${queueHref(f)}">First page</a></p>`, { shell: await shellFor(reply, session.handle, "approvals") }));
+<p><a href="${queueHref(f)}">First page</a></p>`, { shell: await shellFor(reply, session.handle, "approvals", issueCsrf(reply)) }));
         }
       }
       const set = permitted(ctx, f);
@@ -299,7 +301,10 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
         f.scope !== null
           ? html`<p>Nothing is waiting for you in ${show(names.get(f.scope) ?? "this scope")}. <a href="/approvals">Show all my scopes.</a></p>`
           : html`<p>Nothing is waiting for you.</p>`;
-      const shell = await shellFor(reply, session.handle, "approvals", { approvals: waiting });
+      // The band takes connections of its own: the page's connection goes back to the pool first. Its number is the queue of versions the page lists first;
+      // the requests to declassify below are a separate list and are not in it.
+      await ctx.abort().catch(() => undefined);
+      const shell = await shellFor(reply, session.handle, "approvals", issueCsrf(reply), { approvals: waiting });
       sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval: ${String(total)}</h1>
 ${doneLine(req.query)}${markerNote(markers)}${filterForm}
 ${items.length === 0 ? empty : html`<ul>
@@ -346,7 +351,8 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
       const view = await versionView(ctx, meta, body);
       await commitPageReads(ctx, [ref]);
       const csrf = issueCsrf(reply);
-      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, "Now choose Confirm and publish, or Reject.")}${view(csrf, proposal.ref)}`, { shell: await shellFor(reply, session.handle, "approvals") }));
+      await ctx.abort().catch(() => undefined);
+      return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, "Now choose Confirm and publish, or Reject.")}${view(csrf, proposal.ref)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
     } catch (e) {
       deps.log?.(`approval page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);

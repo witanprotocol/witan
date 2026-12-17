@@ -9,6 +9,7 @@ import { html, type Html } from "./html.js";
 import { adminNoticeLink, adminNoticeText, hasAdminWording, holderNoticeText } from "./admin/notice-names.js";
 import { forbiddenPage, notFoundPage, page, sendHtml } from "./layout.js";
 import { humanRoute } from "./pages.js";
+import { shellFor } from "./shell.js";
 import { csrfOk, issueCsrf, safeReturnTo } from "./signin.js";
 import { whenText } from "./time.js";
 
@@ -154,7 +155,7 @@ export function registerNotices(app: FastifyInstance, deps: { cfg: Config; sessi
 ${items}
 </ul>
 <p><a href="${returnTo}">Continue</a></p>
-<p class="muted">A notice stays until you dismiss it.</p>`));
+<p class="muted">A notice stays until you dismiss it.</p>`, { shell: await shellFor(reply, session.handle, undefined, csrf) }));
   });
 
   humanRoute(app, { method: "POST", path: "/notices/:id/dismiss", session: "page" }, async (req, reply) => {

@@ -30,11 +30,14 @@ export interface ShellOptions {
   script?: string;
 }
 
+/**
+ * The sections, twice: a "Menu:" disclosure for a phone and a plain row from 48rem, one of them hidden by the stylesheet at each width. A single list would need
+ * `::details-content` to show the row on a desktop, which Safari and Firefox do not all have yet.
+ */
 export const navSections = (current: NavKey): Html => {
   const label = NAV.find(([k]) => k === current)?.[1] ?? "";
-  return html`<nav class="sections" aria-label="${SHELL.navLabel}"><details><summary>${SHELL.menu(label)}</summary><ul>${NAV.map(
-    ([k, l, href]) => html`<li${k === "home" ? html` class="home"` : ""}><a href="${href}"${k === current ? html` aria-current="page"` : ""}>${l}</a></li>`,
-  )}</ul></details></nav>`;
+  const items = NAV.map(([k, l, href]) => html`<li${k === "home" ? html` class="home"` : ""}><a href="${href}"${k === current ? html` aria-current="page"` : ""}>${l}</a></li>`);
+  return html`<nav class="sections" aria-label="${SHELL.navLabel}"><details class="menu"><summary>${SHELL.menu(label)}</summary><ul>${items}</ul></details><ul class="row">${items}</ul></nav>`;
 };
 
 /** The one-line state of the REQ-SEC-048 window (Uma 3.3). "Confirm it is you" is always a plain link, never a button. */

@@ -6,7 +6,6 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import type { AccountRecordStore } from "../accounts/store.js";
 import type { PersonHandle } from "../directory/types.js";
 import type { ShellInfo, ShellPlace } from "./layout.js";
-import { issueCsrf } from "./signin.js";
 
 export interface ShellSource {
   accounts: Pick<AccountRecordStore, "openRecord">;
@@ -29,15 +28,20 @@ export function registerShellSource(app: FastifyInstance, source: ShellSource): 
 
 /**
  * The band of a signed-in page, or nothing when no source was registered. The name is the one in the person's own sealed record (the handle when it does not
- * open, as the admin shell does). `approvals` is the number waiting, only where the page already knows it.
+ * open, as the admin shell does). `csrf` is the page's own anti-CSRF token: a reply carries one token, so the band's Sign out form and the page's forms
+ * must hold the same value (a second `issueCsrf` on a request with no cookie would mint another and the page's forms would be refused). `approvals` is the
+ * number waiting, only where the page already knows it.
+ *
+ * It takes its own connections from the pool: call it only when the page holds none (after `ctx.abort()`), or ten requests that each hold one while waiting
+ * for a second can starve the pool.
  */
-export async function shellFor(reply: FastifyReply, handle: PersonHandle, current: ShellPlace | undefined, extra: { approvals?: number } = {}): Promise<ShellInfo | undefined> {
+export async function shellFor(reply: FastifyReply, handle: PersonHandle, current: ShellPlace | undefined, csrf: string, extra: { approvals?: number } = {}): Promise<ShellInfo | undefined> {
   const source = reply.server.shellSource;
   if (!source) return undefined;
   const [record, steward, admin] = await Promise.all([source.accounts.openRecord(handle), source.isPrivileged(handle), source.isAdmin(handle)]);
   return {
     signedInAs: record.kind === "ok" ? record.record.name : handle,
-    csrf: issueCsrf(reply),
+    csrf,
     current,
     steward,
     admin,

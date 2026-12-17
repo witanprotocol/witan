@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Browser } from "../helpers/factors.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { CSRF_COOKIE } from "../../src/web/signin.js";
 
 // The declassification page and its confirm (BP-26 Task 11; REQ-SEC-037, 030, 027 item 4, REQ-AUTHZ-002, 022, REQ-WRT-024, 037, REQ-CRYPT-025;
 // TC-LEAK-030 to 035, 037 (declassification part), 082 (a), (b), 083, 084 run 1; TC-POIS-045 (f) shape).
@@ -77,6 +78,12 @@ describe("the declassification page", () => {
     expect(res.statusCode).toBe(200);
     for (const text of ["Company note", "Derived from the salary bands", "Acme", "Finance source", "Salary bands"]) expect(res.body, text).toContain(text);
     expect(res.headers["referrer-policy"]).toBe("no-referrer");
+    // The band, on the list and on the page, with one anti-CSRF token on the page even for a browser that holds no CSRF cookie (the confirm and reject forms
+    // carry the page's token; a second token for the band would replace the cookie and they would be refused).
+    for (const body of [list.body, res.body]) {
+      expect(body).toContain('<a href="/approvals" aria-current="page">Approvals');
+      expect(body.match(/action="\/signout"/g)).toHaveLength(1);
+    }
     expect(await logged(a.e.w.carol, id)).toEqual([org()]);
     // The source's ID is on no URL and no form field; the proposal's is not either (the request's own random ID is the reference).
     const urls = [...res.body.matchAll(/(?:href|action|value)="([^"]*)"/g)].map((m) => m[1] ?? "");
@@ -84,6 +91,11 @@ describe("the declassification page", () => {
       expect(u, u).not.toContain(src);
       expect(u, u).not.toContain(id);
     }
+    const fresh = await a.browserFor(a.e.w.carol);
+    const tokens = [...(await fresh.req("GET", `/declassifications/${req.id}`)).body.matchAll(/name="csrf" value="([^"]+)"/g)].map((m) => m[1]);
+    expect(tokens.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(tokens).size).toBe(1);
+    expect(tokens[0]).toBe(fresh.jar.get(CSRF_COOKIE));
   });
 
   it("is offered to no one else: a member, a steward of another scope, an admin and a random reference get the same bytes, with no read and no change", async () => {

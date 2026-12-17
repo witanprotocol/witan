@@ -209,7 +209,7 @@ export function registerScopes(app: FastifyInstance, deps: AdminDeps): void {
     const token = d.forms[kind === "rename" ? "scope.rename" : "scope.describe"];
     const name = scopeName(d.scope);
     const h1 = kind === "rename" ? SCOPES.renameH1(name) : SCOPES.describeH1(name);
-    if (token === undefined) return ctx.fixed(409, h1, ACCOUNTS.notOffered, back(d), SECTION);
+    if (token === undefined) return ctx.fixed(409, h1, ACCOUNTS.notOffered, back(d));
     const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: kind === "rename" ? "scope.rename" : "scope.describe", objectRef: d.scope.id });
     const kept = extra.kept ?? drafted.kept;
     const line = extra.line ?? drafted.line;
