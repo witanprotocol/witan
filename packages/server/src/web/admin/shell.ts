@@ -57,9 +57,13 @@ export function changeStatus(s: ChangeStatus, path: string): Html {
   }
 }
 
+/** The test-build and write-pause banners (REQ-ADM-006): on every admin screen, a bare refusal included. */
+export function adminBanners(b: Banners): Html {
+  return html`${b.testBuild ? banner("warning", SHELL.testBuildLead, SHELL.testBuild) : ""}${b.writePauseUntil ? banner("info", SHELL.pauseLead(whenText(new Date(b.writePauseUntil))), SHELL.pause) : ""}`;
+}
+
 /** The whole admin document. Its `<title>` is the heading and the shell name, so the two never differ (BP-26 N1). */
 export function adminPage(o: ShellOptions): string {
-  const b = o.banners;
   const hasLines = o.lines !== undefined && o.lines.value.trim() !== "";
   const focus = (here: boolean): Html | string => (o.focusH1 && here ? html` autofocus` : "");
   return html`<!doctype html>
@@ -75,7 +79,7 @@ ${o.script ? html`<script src="/assets/${o.script}" defer></script>
 ` : ""}</head>
 <body class="admin app">
 <a class="skip" href="#main">${BAND.skip}</a>
-${b.testBuild ? banner("warning", SHELL.testBuildLead, SHELL.testBuild) : ""}${b.writePauseUntil ? banner("info", SHELL.pauseLead(whenText(new Date(b.writePauseUntil))), SHELL.pause) : ""}${topBand({ signedInAs: o.signedInAs, csrf: o.csrf, current: "admin", steward: true, admin: true })}
+${adminBanners(o.banners)}${topBand({ signedInAs: o.signedInAs, csrf: o.csrf, current: "admin", steward: true, admin: true })}
 ${navSections(o.section)}
 ${changeStatus(o.status, o.path)}
 <main id="main" class="wide" tabindex="-1">${o.narrow ? html`<div class="narrow">` : ""}<h1 class="focus-target" tabindex="-1"${focus(!hasLines)}>${o.h1}</h1>

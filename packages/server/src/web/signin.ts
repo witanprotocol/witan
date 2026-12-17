@@ -472,12 +472,13 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       return sendHtml(reply, 200, page("Home", html`<h1>Witan</h1><p><a href="/signin">Sign in</a></p>`));
     }
     const csrf = issueCsrf(reply);
-    // The lists of a steward are offered to an admin or a steward only; the second factors to everyone who is signed in (final review U4).
-    const steward = deps.isPrivileged ? await deps.isPrivileged(session.handle) : false;
-    // The way in to the admin pages, first, for an enabled admin only (Uma I2).
-    const admin = deps.isAdmin ? await deps.isAdmin(session.handle) : false;
     // The band (name, who sees which place, Sign out) is the same one every signed-in page wears, so it comes from the same place and carries this page's token.
     const shell = await shellFor(reply, session.handle, undefined, csrf);
+    // The lists of a steward are offered to an admin or a steward only; the second factors to everyone who is signed in (final review U4); the way in to the
+    // admin pages, first, for an enabled admin only (Uma I2). With a band, the body and the band use the one read of both (an admin demoted between two reads
+    // must not be offered a place by one and refused it by the other); a Home built with no shell source reads them itself.
+    const steward = shell ? shell.steward : deps.isPrivileged ? await deps.isPrivileged(session.handle) : false;
+    const admin = shell ? shell.admin : deps.isAdmin ? await deps.isAdmin(session.handle) : false;
     return sendHtml(
       reply,
       200,

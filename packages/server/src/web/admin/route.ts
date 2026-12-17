@@ -33,7 +33,7 @@ import type { AdminDeps } from "./index.js";
 import { refusalBody } from "./components.js";
 import { COMMON, DONE, FIXED, FORM_LINE, REFUSAL, STALE, type NavKey, type RefusalNames } from "./copy.js";
 import { parseForm, type FormSpec, type ParsedForm } from "./form-body.js";
-import { adminPage } from "./shell.js";
+import { adminBanners, adminPage } from "./shell.js";
 
 /** The only identifiers a path may carry (REQ-ADM-004): a person handle, a group ID, a scope ID, an agent registry entry's reference and a signing key ID. */
 export const ADMIN_PATH_PARAMS = ["handle", "groupId", "scopeId", "entryRef", "keyId"] as const;
@@ -238,8 +238,10 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
       return sendHtml(reply, o.status ?? 200, body, { adminHeaders: true });
     },
     async fixed(status, h1, message, next) {
-      // A refusal is a bare page, like every other refusal: no band, no section row, and the admin page's headers.
-      return sendHtml(reply, status, page(h1, html`<h1>${h1}</h1>${refusalBody(message, next)}`), { adminHeaders: true });
+      // A refusal is a bare page, like every other refusal: no band, no section row, and the admin page's headers. It still carries the test-build and
+      // write-pause banners, which every admin screen must (REQ-ADM-006).
+      const banners = await services.banners();
+      return sendHtml(reply, status, page(h1, html`<h1>${h1}</h1>${refusalBody(message, next)}`, { before: adminBanners(banners) }), { adminHeaders: true });
     },
     redirect(to, done) {
       return reply.code(303).header("location", done ? `${to}?done=${done}` : to).header("cache-control", "no-store").send();

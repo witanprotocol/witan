@@ -2,11 +2,15 @@
 // Copyright 2026 The Witan Authors
 // Task 1: the shell (REQ-ADM-006; Uma 3.2, 3.3, 9, N2). Skip link first, banners, the five change states, the section navigation with no script.
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import cookie from "@fastify/cookie";
+import Fastify from "fastify";
+import { describe, expect, it, vi } from "vitest";
 import type { ChangeStatus } from "../../../src/admin/api.js";
 import { html } from "../../../src/web/html.js";
 import { page, type ShellInfo } from "../../../src/web/layout.js";
 import { adminPage } from "../../../src/web/admin/shell.js";
+import { registerShellSource } from "../../../src/web/shell.js";
+import { registerSignin } from "../../../src/web/signin.js";
 import { textOf } from "./harness.js";
 
 const base = { h1: "Accounts", section: "accounts" as const, body: html`<p>Body</p>`, banners: { testBuild: false }, status: { state: "fresh", until: "2026-12-07T14:32:00.000Z" } as ChangeStatus, signedInAs: "sam", csrf: "C", path: "/admin/accounts" };
@@ -154,5 +158,35 @@ describe("the serif stack", () => {
         for (const one of selector.split(",")) expect(one.trim(), `${file}: ${one.trim()} sets ${uses.join(";")}`).toMatch(/\.(written|chosen|brand)$/);
       }
     }
+  });
+});
+
+// Rex round 1, nit 2: Home offers places in its body and in its band from one read, so a person demoted between two reads is not offered a place by one and
+// refused it by the other. The sources below disagree: the band's says "not an admin, not a steward", Home's own deps say the opposite.
+describe("Home with a band", () => {
+  it("takes the places of its body from the band's read; a Home built with no shell source reads them itself", async () => {
+    const own = { isPrivileged: vi.fn(async () => true), isAdmin: vi.fn(async () => true) };
+    const build = async (withShell: boolean) => {
+      const app = Fastify();
+      await app.register(cookie);
+      if (withShell) registerShellSource(app, { accounts: { openRecord: vi.fn(async () => ({ kind: "ok", record: { name: "uma" } })) } as never, isPrivileged: async () => false, isAdmin: async () => false });
+      registerSignin(app, { ...own, cfg: {}, directory: {}, sessions: { getPageSession: async () => ({ handle: "h:uma" }) }, hashGate: {} } as never);
+      return app;
+    };
+    const banded = await build(true);
+    const home = await banded.inject({ method: "GET", url: "/", cookies: { "__Host-witan_session": "s" } });
+    expect(home.statusCode).toBe(200);
+    expect(home.body).toContain('<header class="top">');
+    for (const place of ['href="/admin"', 'href="/approvals"', 'href="/declassifications"']) expect(home.body, place).not.toContain(place);
+    expect(home.body).toContain('href="/account/factors"');
+    expect(own.isAdmin).not.toHaveBeenCalled();
+    expect(own.isPrivileged).not.toHaveBeenCalled();
+    await banded.close();
+    const bare = await build(false);
+    const plain = await bare.inject({ method: "GET", url: "/", cookies: { "__Host-witan_session": "s" } });
+    expect(plain.body).not.toContain('<header class="top">');
+    expect(plain.body).toContain('href="/admin"');
+    expect(plain.body).toContain('href="/approvals"');
+    await bare.close();
   });
 });

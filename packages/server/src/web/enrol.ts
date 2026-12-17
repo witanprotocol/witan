@@ -164,7 +164,8 @@ ${!recovery && !binding && bound ? html`<h2>Password</h2>
 <p><a href="/account/password">Change your password</a></p>
 ` : ""}${recovery ? html`<form method="post" action="/recover/end"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Finish and sign out</button></form>` : binding ? signOutForm(csrf) : html`<p><a href="/">Back</a></p>`}`;
     // The band is for a fully signed-in session only: a recovery or a binding session is restricted and keeps the bare page.
-    const shell = recovery || binding ? undefined : await shellFor(reply, session.handle, "account", csrf);
+    // An error status (a refusal of a password, a code, a form) is a bare page, like every other refusal; so are the recovery and binding sessions.
+    const shell = recovery || binding || (opts.status ?? 200) >= 400 ? undefined : await shellFor(reply, session.handle, "account", csrf);
     return sendHtml(reply, opts.status ?? 200, page(recovery ? "Recover your account" : "Second factors", body, { registerScript: true, shell }));
   }
 

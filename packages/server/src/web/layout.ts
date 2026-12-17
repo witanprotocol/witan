@@ -50,7 +50,7 @@ export function topBand(s: ShellInfo): Html {
  * A page shell. The body must be built with `html` (REQ-SEC-078); the stylesheet is a self-hosted file, never an inline style. A signed-in page passes `shell`
  * and gets the skip link and the band; sign-in, refusal and error pages pass none and stay bare.
  */
-export function page(title: string, body: Html, opts: { passkeyScript?: boolean; registerScript?: boolean; shell?: ShellInfo | undefined } = {}): string {
+export function page(title: string, body: Html, opts: { passkeyScript?: boolean; registerScript?: boolean; shell?: ShellInfo | undefined; before?: Html } = {}): string {
   return html`<!doctype html>
 <html lang="en">
 <head>
@@ -59,7 +59,7 @@ export function page(title: string, body: Html, opts: { passkeyScript?: boolean;
 <title>${title} - Witan</title>
 <link rel="stylesheet" href="/assets/witan.css">
 ${opts.passkeyScript ? PASSKEY_SCRIPT : ""}${opts.registerScript ? REGISTER_SCRIPT : ""}</head>
-<body${opts.shell ? html` class="app"` : ""}>${opts.shell ? html`<a class="skip" href="#main">${BAND.skip}</a>
+<body${opts.shell ? html` class="app"` : ""}>${opts.before ?? ""}${opts.shell ? html`<a class="skip" href="#main">${BAND.skip}</a>
 ${topBand(opts.shell)}
 <main id="main" tabindex="-1">` : html`<main>`}
 ${body}

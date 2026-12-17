@@ -77,7 +77,10 @@ describe("groups (wireframes 08, 09)", () => {
   });
 
   it("a group a scope uses has no delete control: the text and a link to the scope stand in its place", async () => {
-    const a = await app({ groups: { detail: vi.fn(async () => gd({ mappedTo: [sales], forms: { "group.rename": tok("rn"), "group.member_add": tok("add") } })) } as never });
+    const a = await app({
+      groups: { detail: vi.fn(async () => gd({ mappedTo: [sales], forms: { "group.rename": tok("rn"), "group.member_add": tok("add") } })) } as never,
+      banners: vi.fn(async () => ({ testBuild: true, writePauseUntil: "2026-12-07T17:00:00.000Z" })),
+    });
     const r = await a.get("/admin/groups/GRPSALES1", "admin");
     expect(textOf(r.body)).toContain("Used by: Sales.");
     expect(textOf(r.body)).toContain("To delete this group, first remove it from Sales.");
@@ -88,6 +91,11 @@ describe("groups (wireframes 08, 09)", () => {
     expect(del.body).not.toContain("<header");
     expect(del.body).not.toContain('class="sections"');
     expect(del.headers["cache-control"]).toBe("no-store");
+    // ... but the test-build and write-pause banners stay (REQ-ADM-006), as on the group page itself.
+    for (const body of [r.body, del.body]) {
+      expect(textOf(body)).toContain("Test build.");
+      expect(textOf(body)).toContain("Agents cannot save notes until 7 December 2026 at 17:00 UTC.");
+    }
     expect(textOf(del.body)).toContain("first remove it from Sales");
     const rn = await a.get("/admin/groups/GRPSALES1/rename", "admin");
     expect(textOf(rn.body)).toContain("The scope Sales uses this group. Renaming does not change who has access.");

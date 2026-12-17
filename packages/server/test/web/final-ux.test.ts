@@ -78,6 +78,14 @@ describe("the pages after the final review", () => {
     const factors = await member.b.req("GET", FACTORS);
     expect(factors.body).toContain('<a href="/account/factors" aria-current="page">Your account</a>');
     expect(factors.body.match(/action="\/signout"/g)).toHaveLength(1);
+    // A refusal on that page (here the 400 for new passwords that differ, which is checked before anything is read) is bare, like every other refusal.
+    const totp = await signedIn({ totp: true });
+    expect((await totp.b.req("GET", FACTORS)).body).toContain('<header class="top">');
+    const mismatch = await totp.b.req("POST", `${FACTORS}/totp/remove`, { current_password: PASSWORD, new_password: "a brand new long passphrase", new_password_again: "another long passphrase" });
+    expect(mismatch.statusCode).toBe(400);
+    expect(mismatch.body).toContain("The two entries of the new password are not the same.");
+    expect(mismatch.body).not.toContain('<header class="top">');
+    expect(mismatch.body).not.toContain('class="skip"');
     // So does the page of notices (a person with an unread notice is sent to it at sign-in).
     const c = await w.k.db.pool.connect();
     try {

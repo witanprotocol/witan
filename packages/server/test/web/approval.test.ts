@@ -86,6 +86,17 @@ describe("the approval page", () => {
         await pool().query("delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)", [other, a.e.w.carol]);
         await pool().query("delete from group_members where group_id = md5('G-hr')::uuid and person_id = (select id from persons where person_handle = $1)", [a.e.w.carol]);
       }
+      // And the forms work: each action, posted with the token its own first-visit page rendered, does what it says (not only "the tokens are equal").
+      expect((await fresh.req("POST", `/approvals/${id}/confirm`, fields(first.body))).statusCode).toBe(303);
+      expect(await pending(id)).toBe(false);
+      const second = await a.proposal({ title: "Second note" });
+      const again = await a.browserFor(a.e.w.carol);
+      const page2 = await again.req("GET", `/approvals/${second}`);
+      expect(new Set([...page2.body.matchAll(/name="csrf" value="([^"]+)"/g)].map((m) => m[1])).size).toBe(1);
+      const rejected = await again.req("POST", `/approvals/${second}/reject`, fields(page2.body));
+      expect(rejected.statusCode).toBe(303);
+      expect(rejected.headers.location).toBe("/approvals?done=returned");
+      expect(await pending(second)).toBe(false);
     });
 
     it("lists nothing, and does not read, for a person who stewards no scope of it; a count appears nowhere else", async () => {
