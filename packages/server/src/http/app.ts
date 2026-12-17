@@ -168,6 +168,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         ? {
             guard,
             keysServing: () => signinThrottle.keys.serving(),
+            setupPending: () => signinThrottle.keys.setupPending(),
             isTrusted: trustedMatcher(signinThrottle.cfg.trustedProxies),
           }
         : undefined;

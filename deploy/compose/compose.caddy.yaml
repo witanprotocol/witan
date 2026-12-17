@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Witan Authors
+# Optional TLS proxy for a real host name (ports 80 and 443): the second compose file, and the only place that defines Caddy and a fixed subnet. The plain stack
+# (compose.yaml alone) has no proxy and no subnet, so it cannot clash with another network on the host, and it cannot start a proxy the server does not trust.
+# Caddy gets one fixed address, and the server trusts that address to say who the client is (WITAN_TRUSTED_PROXIES, REQ-SEC-062), plus any proxy you list there in .env.
+# Start with: docker compose -f compose.yaml -f compose.caddy.yaml up -d --wait   (stop it with the same two files and `down`; docs/operators.md, "Opening it to the network")
+# If the subnet clashes with a network on your host ("Pool overlaps"), set WITAN_PROXY_SUBNET and WITAN_PROXY_ADDRESS (an address inside it) in .env: the
+# trusted proxy follows the address. Never trust a whole range (docs/operators.md, "Behind a proxy").
+services:
+  caddy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    depends_on:
+      - witan
+    environment:
+      WITAN_HOSTNAME: ${WITAN_HOSTNAME:-localhost}
+    # Loopback only by default, like the app port. To open it to the network, set WITAN_BIND=0.0.0.0 and leave the ports at 80 and 443 (see docs/operators.md, "Opening it to the network").
+    ports:
+      - "${WITAN_BIND:-127.0.0.1}:${WITAN_HTTP_PORT:-80}:80"
+      - "${WITAN_BIND:-127.0.0.1}:${WITAN_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      default:
+        ipv4_address: ${WITAN_PROXY_ADDRESS:-172.31.77.10}
+  witan:
+    environment:
+      # Caddy's address, then any proxy of your own from .env (for example a CDN in front of Caddy), so this file adds Caddy and never drops your list.
+      WITAN_TRUSTED_PROXIES: ${WITAN_PROXY_ADDRESS:-172.31.77.10}${WITAN_TRUSTED_PROXIES:+,${WITAN_TRUSTED_PROXIES}}
+
+volumes:
+  caddy-data:
+  caddy-config:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${WITAN_PROXY_SUBNET:-172.31.77.0/24}

@@ -52,13 +52,13 @@ You need Docker with Compose, and Git. The first build downloads images and the 
    cd witan
    ```
 
-2. **Start the stack.** This builds the server image and starts the database, the key-file step, the server and a Caddy proxy:
+2. **Start the stack.** This builds the server image and starts the database, the key-file step and the server:
 
    ```sh
    docker compose -f deploy/compose/compose.yaml up -d --build --wait
    ```
 
-   By default everything listens on this machine only: the server on `http://localhost:3000`, and the Caddy proxy (ports 80 and 443) on 127.0.0.1. Opening it to the network, with `WITAN_BIND=0.0.0.0` and a real host name, or switching on the optional `tunnel` profile (Cloudflare Tunnel) is your choice as operator; see "Opening it to the network" in [`docs/operators.md`](docs/operators.md). Do not do either with real data in an alpha. The pre-built image `ghcr.io/witanprotocol/witan:v0.1.0-alpha.2` is published with the release; this quickstart builds from source.
+   The server listens on `http://localhost:3000`, on this machine only. Until step 3 has run, its log says that setup is pending (`docker compose -f deploy/compose/compose.yaml logs witan`) and the sign-in page says so too. Opening it to the network with a real host name uses the optional second compose file `compose.caddy.yaml` (Caddy on ports 80 and 443, with `WITAN_BIND=0.0.0.0`), and the optional `tunnel` profile (Cloudflare Tunnel) is another way; both are your choice as operator, see "Opening it to the network" in [`docs/operators.md`](docs/operators.md). Do not do either with real data in an alpha. The pre-built image `ghcr.io/witanprotocol/witan:v0.1.0-alpha.2` is published with the release; this quickstart builds from source.
 
 3. **Create the first admin.** The password is read from standard input, at least 15 characters. Replace the name and the password:
 
@@ -74,9 +74,9 @@ You need Docker with Compose, and Git. The first build downloads images and the 
 
 6. **Approve the agent.** A newly connected agent starts as `new` and can use only that person's private notes. To give it more, open `/admin/agents` as admin, find it under "New", and choose "Approve and set access". For Claude Code, choose "Choose scopes and actions": the shared-scopes preset is not available to an agent that connects from localhost. A note an agent writes with `brain_remember` stays private to the person. An agent can propose a note to a scope it was granted with `brain_propose`; a steward of that scope confirms it under "Waiting for approval" on Home (`/approvals`), a page the agent cannot use. Admins are stewards of the organisation scope. The alpha does not require a second person: a steward can confirm their own proposal.
 
-**If something fails.** A "Pool overlaps" error means the fixed subnet of the compose file (172.31.77.0/24) clashes with another network, for example a second copy of the stack. Change the subnet, Caddy's address and `WITAN_TRUSTED_PROXIES` together, all three in `deploy/compose/compose.yaml` (see "Troubleshooting: Pool overlaps" in [`docs/operators.md`](docs/operators.md)). If ports 80 or 443 are busy, set `WITAN_HTTP_PORT` and `WITAN_HTTPS_PORT` in `deploy/compose/.env`.
+**If something fails.** If port 3000 is busy, set `WITAN_PORT` and `WITAN_PUBLIC_BASE_URL` (with the same port) in `deploy/compose/.env` and use that port in the addresses above. The plain stack fixes no subnet and uses no ports 80 or 443. If you use the Caddy file and see a "Pool overlaps" error, or its ports are busy, see "Troubleshooting: Pool overlaps" and "Opening it to the network" in [`docs/operators.md`](docs/operators.md).
 
-To stop, run `docker compose -f deploy/compose/compose.yaml down`. Add `-v` to also delete the database (the key file stays in `deploy/compose/secrets` and the next setup reuses it).
+To stop, run `docker compose -f deploy/compose/compose.yaml down`. If you started it with the Caddy file, run `down` with the same two `-f` files, or Caddy keeps running; if you used the tunnel profile, add `--profile tunnel` for the same reason. Every later `up` or `run` needs the same files and profiles too (see "Your compose files" in [`docs/operators.md`](docs/operators.md)). Add `-v` to also delete the database (the key file stays in `deploy/compose/secrets` and the next setup reuses it).
 
 Operating notes (throttling, proxies, passkeys, restore after a backup, key rotation) are in [`docs/operators.md`](docs/operators.md). Report a security problem as described in [`SECURITY.md`](SECURITY.md), not in a public issue.
 

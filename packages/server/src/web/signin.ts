@@ -114,6 +114,9 @@ ${passkeyControl("passkey")}`;
 
 const unavailablePage = (): string => page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`);
 
+/** What a new install shows while no account exists (#100): the one thing that fixes it, for the operator who opens the page. */
+const SETUP_PENDING = "Setup is pending: no account exists yet. The person who runs this server creates the first admin on the server with `witan setup --admin <name>` (README, step 3).";
+
 /** The page that asks for the code after a correct password. Every account that has a factor gets this same page. */
 function codeForm(csrf: string): Html {
   return html`<h1>Enter your code</h1>
@@ -205,7 +208,7 @@ export interface SigninDeps {
   accounts?: AccountRecordStore;
   attempts?: SigninAttempts;
   clock?: { now(): Date };
-  throttle?: { guard: Guard; keysServing: () => boolean; isTrusted: (addr: string) => boolean };
+  throttle?: { guard: Guard; keysServing: () => boolean; /** True until setup has made the first admin and its key (#100). */ setupPending?: () => boolean; isTrusted: (addr: string) => boolean };
   /** A line shown above the form. Only the test build sets it, to say that it is a test build. */
   notice?: string;
   /**
@@ -224,6 +227,9 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   const { hashGate } = deps;
 
   const clock = deps.clock ?? { now: () => new Date() };
+
+  /** The test build's notice and, while setup is pending, the line that says so. */
+  const noticeNow = (): string | undefined => [notice, throttle?.setupPending?.() ? SETUP_PENDING : undefined].filter((n) => n !== undefined).join(" ") || undefined;
 
   /**
    * The one way a session is issued after a password was verified (REQ-CRYPT-111 item 11, threat model AB66): on the issuing transaction the account is still
@@ -245,7 +251,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
   humanRoute(app, { method: "GET", path: "/signin", session: "none" }, async (req, reply) => {
     const q = req.query as Record<string, unknown>;
     const returnTo = safeReturnTo(q["return_to"], cfg.publicBaseUrl);
-    return sendHtml(reply, 200, signinPage(form(issueCsrf(reply), returnTo, undefined, notice)));
+    return sendHtml(reply, 200, signinPage(form(issueCsrf(reply), returnTo, undefined, noticeNow())));
   });
 
   // Where the browser goes after a refused passkey at sign-in (REQ-SEC-074 item 5, TC-AUTH-040 (f), (j)): the page of a wrong password, the same for an
@@ -275,7 +281,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       handle = username && password ? await directory.authenticate(username, password) : null;
     } else {
       // The key service is checked first, before any name is looked up: while it is not serving every request gets the one page (Cass PI3).
-      if (!throttle.keysServing()) return sendHtml(reply, 503, page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`));
+      if (!throttle.keysServing()) return sendHtml(reply, 503, throttle.setupPending?.() ? page("Sign in", html`<h1>Setup is pending</h1><p>${SETUP_PENDING}</p>`) : unavailablePage());
       const source = throttle.guard.sourceKey(clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], throttle.isTrusted));
       // A source already over its limit is refused before it takes a place in the gate, and without the dummy hash: this tells it only about itself, and
       // a flood from one source then costs the server one read (fix round 3, item 3).
