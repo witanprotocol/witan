@@ -1327,7 +1327,7 @@ export function adminAuthCases(w: World): void {
       expect(cellValue(page, "private.read"), `${label}: read on private shows not set`).toBe("unset");
       const note = beforeTable(page);
       expect(note, `${label}: before the table, outside the choice of option, the page names read on private as denied before and starting at not set`).toMatch(/read in each person's private notes[^.]*denied before[^.]*not set/i);
-      expect(note, `${label}: and says that under the defaults-only option a cell left at not set is given allow`).toMatch(/personal notes only[^.]*left at not set[^.]*allow/i);
+      expect(note, `${label}: and says that under the other options a cell left at not set is given allow`).toMatch(/left at not set[^.]*allow/i);
     };
 
     it("TC-AUTH-054 (i9i) no prefill over an earlier deny: read starts at not set, the form opens on one by one and names the cell; giving the deny again stores it, not giving it stores nothing, the defaults-only option named gives the defaults, and a stale answer starts from the current state", async () => {
@@ -1437,7 +1437,7 @@ export function adminAuthCases(w: World): void {
       }
     }, 2_400_000);
 
-    it("TC-AUTH-054 (i9k) the approval form is bound to the scopes it showed: a crafted cell on a scope made since is stale; another copy of the form without it completes", async () => {
+    it("TC-AUTH-054 (i9k) the approval form is bound to the scopes it showed: a crafted cell on a scope made since is stale, before any step-up; another copy of the form without it completes", async () => {
       const d = await S.fresh("dave");
       const ref = await entryOf(d, "newbie");
       // Two copies of the form, both opened before the scope exists, so no form is posted again after its stale answer (REQ-SEC-049: a form works once).
@@ -1455,8 +1455,23 @@ export function adminAuthCases(w: World): void {
         expect(outcomeOf(out), "(1) the crafted cell on the new scope: stale").toBe("stale");
         expect(await statusOf("newbie"), "(1) newbie stays new").toBe("new");
         expect(await agentRecords(m), "(1) export holds no agent.status or agent.grant record of newbie").toEqual([]);
+        // (3) The same from a session that is not fresh (Rex round 5): the check against the scopes the form showed comes before the step-up, so no input kept
+        // across it holds the cell, and the page of the stale answer shows the new scope's read at not set.
+        const slow = await S.notFresh("dave");
+        const slowPage = await slow.get(ADMIN_PATH.agentAction(ref, "approve"));
+        const slowShown = new Set(slowPage.form({ action: /\/approve/ }).fields.map(([n]) => n));
+        expect((await adm.createScope(d, `Scope ${uniq("k")}`)).id, "(3) setup: dave creates another group scope").toBeDefined();
+        const slowCell = (await d.get(ADMIN_PATH.agentAction(ref, "approve"))).form({ action: /\/approve/ }).fields.map(([n]) => n).find((n) => n.startsWith("c__") && n.endsWith(".read") && !slowShown.has(n));
+        expect(slowCell, "(3) a form served after the second scope was made shows a row for it").toBeDefined();
+        const m3 = await S.mark();
+        const slowOut = await slow.submit(slowPage, { action: /\/approve/ }, { access: "choose" }, [[slowCell as string, "allow"]]);
+        expect(outcomeOf(slowOut), "(3) not fresh, the crafted cell on the new scope: stale, not a step-up").toBe("stale");
+        expect(await statusOf("newbie"), "(3) newbie stays new").toBe("new");
+        expect(await agentRecords(m3), "(3) export holds no agent.status or agent.grant record of newbie").toEqual([]);
+        expect(slowOut.form({ action: /\/approve/ }).fields.find(([n]) => n === slowCell)?.[1], "(3) the page of the stale answer shows the new scope's read at not set").toBe("unset");
         expect(outcomeOf(await d.submit(copy, { action: /\/approve/ }, { access: "choose" })), "(2) the other copy, without that cell: the approval completes").toBe("ok");
         expect((await shownGrants("newbie")).filter((g) => g.startsWith(`${(cell as string).slice(3, -".read".length)}.`)), "(2) no grant on the new scope").toEqual([]);
+        expect((await shownGrants("newbie")).filter((g) => g.startsWith(`${(slowCell as string).slice(3, -".read".length)}.`)), "(2) nor on the second").toEqual([]);
       } finally {
         await resetEntry("newbie");
       }
@@ -1527,7 +1542,8 @@ export function adminAuthCases(w: World): void {
       const alicePrivate = (await a.sql("item", `select id from scopes where kind = 'private' and owner_handle = ${quote(await a.handleOf("alice"))}`)).trim();
       expect(alicePrivate, "setup: alice's private scope, read from storage").not.toBe("");
       const crafted: [string, [string, string]][] = [
-        ["(1) a scope ID that names no scope", [`c__s-${randomId()}.read`, "allow"]],
+        // Well-formed, as the reference server mints scope IDs (a prefix and 26 lower-case Crockford base32 characters), so the ID itself is not malformed (Kai N-5).
+        ["(1) a scope ID that names no scope", [`c__s-sc_${Array.from(randomBytes(26), (b) => "0123456789abcdefghjkmnpqrstvwxyz"[b % 32]).join("")}.read`, "allow"]],
         ["(2) alice's private scope by its ID", [`c__s-${alicePrivate}.read`, "allow"]],
         ["(3) propose on private, which the row does not offer", ["c__private.propose", "allow"]],
         ["(4) approve on org, never granted to an agent", ["c__org.approve", "allow"]],
