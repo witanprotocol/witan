@@ -561,6 +561,9 @@ export const SCOPES = {
 
 // ---- Agents (Task 18; Uma F9, wireframes 12 to 15) ------------------------------------------------------------------------------------------------
 
+/** The legend of the earlier grants on the approval form, also named by the note on cells denied before. */
+const EARLIER_H = "Access it had before";
+
 export const AGENTS = {
   h1: "Agents",
   intro: "An agent is an AI app that people use with Witan. An agent can never see more than the person using it. Here you decide how much of that it may use.",
@@ -641,15 +644,32 @@ export const AGENTS = {
   approveH1: (name: string): string => `Approve ${name} and set its access`,
   howMuch: (name: string): string => `How much may ${name} do?`,
   modePersonal: "Personal notes only",
-  modePersonalHelp: "It reads, writes and deletes each person's own private notes, and nothing shared. These are saved as access you can change later.",
+  // True whatever the table holds, since the table counts under every option (Uma U-3, Quinn Q-5).
+  modePersonalHelp: "It reads, writes and deletes each person's own private notes, unless you change those cells in the table below. Shared scopes stay closed unless you allow them there. These are saved as access you can change later.",
   modePreset: "Read, propose and propose corrections in every shared scope the person belongs to",
   modePresetHelp: "Rejecting and deleting are not included; add them for a scope below if you need them.",
   modePresetOff: "Not available for this agent, because its identity is not checked well enough. Choose specific scopes below.",
   modeChoose: "Choose scopes and actions",
-  modeChooseHelp: (earlierDeny: boolean): string =>
-    `Set each cell of the table below. The cells for each person's private notes start at Allow for reading, writing and deleting, as a new agent has them, unless the agent already had a setting for one. Change a cell to Not set or Deny if the agent should not have it.${earlierDeny ? " A cell the agent was denied before starts at Not set. Under the two options above, a cell left at Not set is still given Allow, so select Deny to withhold it." : ""}`,
-  giveAgain: (cell: string): string => `Give again: ${cell}`,
-  earlierH: "Access it had before",
+  modeChooseHelp: "Set each cell of the table below.",
+  // Before the table and outside the choice of option, so it holds under every option (REQ-ADM-042, Uma U-1).
+  prefillNote:
+    "The cells for each person's private notes start at Allow for reading, writing and deleting, as a new agent has them, unless the agent already had a setting for one. What you set in the table is saved under whichever option you choose. Change a cell to Not set or Deny if the agent should not have it.",
+  /** The private cells that start at Not set because of an earlier deny, named in the table's words, and the options offered under which Not set still gives Allow (REQ-ADM-042). */
+  deniedBeforeNote: (cells: readonly string[], options: readonly string[]): string => {
+    const one = cells.length === 1;
+    const list = (xs: readonly string[], word: string): string => {
+      const all = [...xs];
+      const last = all.pop() ?? "";
+      return all.length === 0 ? last : `${all.join(", ")} ${word} ${last}`;
+    };
+    const it = one ? "it" : "them";
+    const head = `${list(cells, "and")} ${one ? "was" : "were"} denied before, so ${one ? "it starts" : "they start"} at Not set.`;
+    return options.length === 0
+      ? head
+      : `${head} With ${list([...options].map((o) => `"${o}"`), "or")}, a cell left at Not set is given Allow. To keep ${it} out, set ${it} to Deny, or tick "Deny again" for ${it} under "${EARLIER_H}".`;
+  },
+  giveAgain: (effect: "allow" | "deny", cell: string): string => `${effect === "allow" ? "Allow again" : "Deny again"}: ${cell}`,
+  earlierH: EARLIER_H,
   approveButton: "Approve and save access",
   saveAccess: "Save access",
   changeH1: (name: string): string => `Change the access of ${name}`,

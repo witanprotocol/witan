@@ -6,8 +6,8 @@
 // (REQ-ADM-002 item 4) other than an accessible name, which the `html` tag escapes. An agent of identity level A3 or A4 carries the reason in a warning box, and a save that would widen it to
 // every shared scope goes through a warning page first (REQ-ADM-042).
 import type { FastifyInstance } from "fastify";
-import { grantId, isDefaultCell, startBasis } from "../../admin/prefill.js";
-import { ACCESS_OPTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
+import { grantId, isDefaultCell, sameSelector, startBasis, startingEffect } from "../../admin/prefill.js";
+import { ACCESS_OPTIONS, GRANT_ACTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
 import { accessSummary, cellName, cellText, giveAgainField, matrixTable, parseCells, rowKey } from "./access-matrix.js";
@@ -15,7 +15,7 @@ import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, 
 import { AGENTS, REFUSAL, STALE, WARNING } from "./copy.js";
 import type { AdminDeps } from "./index.js";
 import { P } from "./paths.js";
-import { adminRoute, type AdminCtx, type PageExtra } from "./route.js";
+import { adminRoute, type AdminCtx, type PageExtra, type ResultHandlers } from "./route.js";
 
 const SECTION = "agents" as const;
 type Drafted = Awaited<ReturnType<AdminCtx["draft"]>>;
@@ -142,6 +142,8 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
   if (token === undefined) return ctx.fixed(409, h1, AGENTS.notOffered, back, SECTION);
 
   const sameCell = (x: GrantCell, y: GrantCell): boolean => rowKey(x.selector) === rowKey(y.selector) && x.action === y.action && x.effect === y.effect;
+  // A stale answer shows the current state from its starting values, never the option, cells or ticks of the stale submission (REQ-AUTHZ-044 item 6.3, Kai I-1).
+  const form = extra.stale === true ? null : ctx.form;
   const fetched: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: mode === "approve" ? "agent.approve" : "agent.grants", objectRef: d.agent.ref }) : NONE;
   // An approval draft keeps only the cells that differ from their starting value, so it is shown again only while the entry is in the state the submitted form
   // was bound to (its generation and the earlier grants offered, as the new form is bound to them) and every kept tick is still offered. Otherwise the page shows
@@ -154,16 +156,24 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
   const box = extra.box ?? (moved ? STALE.changed(n) : undefined);
   const line = extra.line ?? drafted.line;
   // The choices as posted, or as a step-up kept them (Quinn Q1), else as stored.
-  const kept = ctx.form === null ? drafted.kept : undefined;
-  const posted = ctx.form ? ctx.form.withPrefix("c__") : null;
+  const kept = form === null ? drafted.kept : undefined;
+  const posted = form ? form.withPrefix("c__") : null;
   const postedCells = posted
     ? Object.fromEntries(Object.entries(posted).map(([k, v]) => [`c__${k}`, v]))
     : kept?.cells
       ? Object.fromEntries(kept.cells.map((c) => [cellName(rowKey(c.selector), c.action), c.effect]))
       : null;
-  // A form shown again after a refusal keeps the option the admin chose, and a submission that names none is one by one (REQ-AUTHZ-044 item 6.6).
-  const modeNow = ctx.form ? (ctx.form.get("access") ?? "choose") : (kept?.access ?? "personal");
-  const gaPosted = new Set(ctx.form ? Object.keys(ctx.form.withPrefix("ga__")) : d.earlierGrants.filter((g) => (kept?.giveAgain ?? []).some((k) => sameCell(k, g))).map((g) => giveAgainField(g).slice("ga__".length)));
+  // The private cells that start at Not set because an earlier grant offered again is a deny (item 6.2): a stored grant on the cell gives its own value instead.
+  const state = { status: a.status, grants: d.grants, earlierGrants: d.earlierGrants };
+  const deniedBefore =
+    mode === "approve"
+      ? d.earlierGrants.filter((g) => g.effect === "deny" && isDefaultCell(g) && startingEffect(state, g.selector, g.action) === "unset").sort((x, y) => GRANT_ACTIONS.indexOf(x.action) - GRANT_ACTIONS.indexOf(y.action))
+      : [];
+  const isDeniedBefore = (selector: GrantCell["selector"], action: GrantCell["action"]): boolean => deniedBefore.some((g) => g.action === action && sameSelector(g.selector, selector));
+  // A form shown again after a refusal keeps the option the admin chose, and a submission that names none is one by one (REQ-AUTHZ-044 item 6.6). Shown from
+  // its starting values, it opens on one by one where a cell starts at Not set because of an earlier deny, as the other options would give it Allow (item 6.8).
+  const modeNow = form ? (form.get("access") ?? "choose") : (kept?.access ?? (deniedBefore.length > 0 ? "choose" : "personal"));
+  const gaPosted = new Set(form ? Object.keys(form.withPrefix("ga__")) : d.earlierGrants.filter((g) => (kept?.giveAgain ?? []).some((k) => sameCell(k, g))).map((g) => giveAgainField(g).slice("ga__".length)));
   const modes =
     mode === "approve"
       ? html`<fieldset><legend>${AGENTS.howMuch(n)}</legend>${choice({ id: "access", type: "radio", name: "access", value: "personal", label: AGENTS.modePersonal, help: AGENTS.modePersonalHelp, checked: modeNow === "personal" })}${choice({
@@ -174,9 +184,21 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
           label: AGENTS.modePreset,
           help: d.presetAllowed ? AGENTS.modePresetHelp : AGENTS.modePresetOff,
           checked: modeNow === "preset",
-          disabled: !d.presetAllowed,
-        })}${choice({ id: "access-choose", type: "radio", name: "access", value: "choose", label: AGENTS.modeChoose, help: AGENTS.modeChooseHelp(d.earlierGrants.some((g) => g.effect === "deny" && isDefaultCell(g))), checked: modeNow === "choose" })}</fieldset>${
-          d.earlierGrants.length > 0 ? html`<fieldset><legend>${AGENTS.earlierH}</legend>${d.earlierGrants.map((g, i) => choice({ id: `ga-${i}`, type: "checkbox", name: giveAgainField(g), value: "1", label: AGENTS.giveAgain(cellText(d, g)), checked: gaPosted.has(giveAgainField(g).slice("ga__".length)) }))}</fieldset>` : ""
+          // Not offered at A3 or A4: natively disabled, so it cannot be picked with the arrow keys (Uma U-5).
+          unavailable: !d.presetAllowed,
+        })}${choice({ id: "access-choose", type: "radio", name: "access", value: "choose", label: AGENTS.modeChoose, help: AGENTS.modeChooseHelp, checked: modeNow === "choose" })}</fieldset>${
+          d.earlierGrants.length > 0 ? html`<fieldset><legend>${AGENTS.earlierH}</legend>${d.earlierGrants.map((g, i) => choice({ id: `ga-${i}`, type: "checkbox", name: giveAgainField(g), value: "1", label: AGENTS.giveAgain(g.effect, cellText(d, g)), checked: gaPosted.has(giveAgainField(g).slice("ga__".length)) }))}</fieldset>` : ""
+        }${
+          // Between the choice of option and the table, so it is read under every option; a cell denied before is named in the table's words, with what the
+          // options offered do to it, and its control points at the note (REQ-ADM-042, Uma U-1).
+          a.status === "new" ? html`<p id="prefill-note">${AGENTS.prefillNote}</p>` : ""
+        }${
+          deniedBefore.length > 0
+            ? html`<p id="earlier-deny-note">${AGENTS.deniedBeforeNote(
+                deniedBefore.map((g) => cellText(d, g)),
+                [AGENTS.modePersonal, ...(d.presetAllowed ? [AGENTS.modePreset] : [])],
+              )}</p>`
+            : ""
         }`
       : "";
   return ctx.page({
@@ -188,7 +210,7 @@ async function accessPage(ctx: AdminCtx, d: AgentDetail, mode: Mode, extra: Page
       action,
       csrf: ctx.csrf,
       token,
-      children: html`${modes}${matrixTable(d, postedCells)}<p class="muted">${AGENTS.denyWins}</p>${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : AGENTS.saveAccess}</button>`, cancelLink(P.agent(a.ref), AGENTS.cancel))}${mode === "access" ? html`<p class="muted">${AGENTS.changeNote}</p>` : ""}`,
+      children: html`${modes}${matrixTable(d, postedCells, (selector, action) => (isDeniedBefore(selector, action) ? "earlier-deny-note" : undefined))}<p class="muted">${AGENTS.denyWins}</p>${actions(html`<button type="submit">${mode === "approve" ? AGENTS.approveButton : AGENTS.saveAccess}</button>`, cancelLink(P.agent(a.ref), AGENTS.cancel))}${mode === "access" ? html`<p class="muted">${AGENTS.changeNote}</p>` : ""}`,
     })}`,
   });
 }
@@ -230,7 +252,20 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
       if (!token) return forbiddenPage(ctx.reply);
       const d = await load(ctx);
       if (d === null) return notFoundPage(ctx.reply);
-      const cells = parseCells(d, Object.fromEntries(Object.entries(ctx.form?.withPrefix("c__") ?? {})));
+      const parsed = parseCells(d, Object.fromEntries(Object.entries(ctx.form?.withPrefix("c__") ?? {})));
+      const answer: ResultHandlers<unknown> = {
+        done: (line) => ctx.redirect(P.agent(ref(ctx)), line),
+        formPath: P.agent(ref(ctx), `/${mode}`),
+        rerender: async (extra) => {
+          const fresh = await load(ctx);
+          return fresh === null ? notFoundPage(ctx.reply) : accessPage(ctx, fresh, mode, extra);
+        },
+        ...shared(d),
+      };
+      // A cell the form did not show, or a value it does not offer, ends the post as stale first: before any write, before the freshness check (so it is never
+      // kept as a trimmed draft across a step-up) and never dropped while the rest is saved (REQ-AUTHZ-044 item 6.7, Kai N-2). Both agent forms (decision #340).
+      if (parsed === null) return ctx.result({ kind: "stale", why: "changed" }, answer);
+      const cells = parsed;
       // A submission that names no option sets the cells one by one; one that names an option the page does not offer is refused before any write (REQ-AUTHZ-044 item 6.6).
       const picked = mode === "approve" ? (ctx.form?.get("access") ?? "choose") : "choose";
       if (!(ACCESS_OPTIONS as readonly string[]).includes(picked)) {
@@ -255,15 +290,7 @@ export function registerAgents(app: FastifyInstance, deps: AdminDeps): void {
           }
         }
       }
-      return ctx.result(r, {
-        done: (line) => ctx.redirect(P.agent(ref(ctx)), line),
-        formPath: P.agent(ref(ctx), `/${mode}`),
-        rerender: async (extra) => {
-          const fresh = await load(ctx);
-          return fresh === null ? notFoundPage(ctx.reply) : accessPage(ctx, fresh, mode, extra);
-        },
-        ...shared(d),
-      });
+      return ctx.result(r, answer);
     });
   }
 
