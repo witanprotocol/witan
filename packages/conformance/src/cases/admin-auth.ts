@@ -1455,23 +1455,28 @@ export function adminAuthCases(w: World): void {
         expect(outcomeOf(out), "(1) the crafted cell on the new scope: stale").toBe("stale");
         expect(await statusOf("newbie"), "(1) newbie stays new").toBe("new");
         expect(await agentRecords(m), "(1) export holds no agent.status or agent.grant record of newbie").toEqual([]);
-        // (3) The same from a session that is not fresh (Rex round 5): the check against the scopes the form showed comes before the step-up, so no input kept
-        // across it holds the cell, and the page of the stale answer shows the new scope's read at not set.
+        expect(outcomeOf(await d.submit(copy, { action: /\/approve/ }, { access: "choose" })), "(2) the other copy, without that cell: the approval completes").toBe("ok");
+        expect((await shownGrants("newbie")).filter((g) => g.startsWith(`${(cell as string).slice(3, -".read".length)}.`)), "(2) no grant on the new scope").toEqual([]);
+      } finally {
+        await resetEntry("newbie");
+      }
+      // (3) The same from a session that is not fresh (Rex round 5): the check against the scopes the form showed comes before the step-up, so no input kept
+      // across it holds the cell, and the page of the stale answer shows the new scope's read at not set. The not-fresh sign-in moves the clock past the
+      // window, so the scope is made in a fresh session opened after it.
+      try {
         const slow = await S.notFresh("dave");
         const slowPage = await slow.get(ADMIN_PATH.agentAction(ref, "approve"));
         const slowShown = new Set(slowPage.form({ action: /\/approve/ }).fields.map(([n]) => n));
-        expect((await adm.createScope(d, `Scope ${uniq("k")}`)).id, "(3) setup: dave creates another group scope").toBeDefined();
-        const slowCell = (await d.get(ADMIN_PATH.agentAction(ref, "approve"))).form({ action: /\/approve/ }).fields.map(([n]) => n).find((n) => n.startsWith("c__") && n.endsWith(".read") && !slowShown.has(n));
-        expect(slowCell, "(3) a form served after the second scope was made shows a row for it").toBeDefined();
+        const d3 = await S.fresh("dave");
+        expect((await adm.createScope(d3, `Scope ${uniq("k")}`)).id, "(3) setup: dave creates another group scope").toBeDefined();
+        const slowCell = (await d3.get(ADMIN_PATH.agentAction(ref, "approve"))).form({ action: /\/approve/ }).fields.map(([n]) => n).find((n) => n.startsWith("c__") && n.endsWith(".read") && !slowShown.has(n));
+        expect(slowCell, "(3) a form served after the scope was made shows a row for it").toBeDefined();
         const m3 = await S.mark();
         const slowOut = await slow.submit(slowPage, { action: /\/approve/ }, { access: "choose" }, [[slowCell as string, "allow"]]);
         expect(outcomeOf(slowOut), "(3) not fresh, the crafted cell on the new scope: stale, not a step-up").toBe("stale");
         expect(await statusOf("newbie"), "(3) newbie stays new").toBe("new");
         expect(await agentRecords(m3), "(3) export holds no agent.status or agent.grant record of newbie").toEqual([]);
         expect(slowOut.form({ action: /\/approve/ }).fields.find(([n]) => n === slowCell)?.[1], "(3) the page of the stale answer shows the new scope's read at not set").toBe("unset");
-        expect(outcomeOf(await d.submit(copy, { action: /\/approve/ }, { access: "choose" })), "(2) the other copy, without that cell: the approval completes").toBe("ok");
-        expect((await shownGrants("newbie")).filter((g) => g.startsWith(`${(cell as string).slice(3, -".read".length)}.`)), "(2) no grant on the new scope").toEqual([]);
-        expect((await shownGrants("newbie")).filter((g) => g.startsWith(`${(slowCell as string).slice(3, -".read".length)}.`)), "(2) nor on the second").toEqual([]);
       } finally {
         await resetEntry("newbie");
       }
