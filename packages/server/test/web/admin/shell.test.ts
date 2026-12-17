@@ -142,6 +142,14 @@ describe("the signed-in band", () => {
     const css = readFileSync(new URL("../../../src/web/assets/witan.css", import.meta.url), "utf8");
     expect(css).toMatch(/\.who \{[^}]*min-width: 0[^}]*overflow-wrap: anywhere/);
     expect(css).toMatch(/header\.top \{[^}]*border-bottom: 1px solid var\(--line\)/);
+    // The banners sit on bare admin refusals too, which load only witan.css: the rules are there, not only in admin.css, and a banner on a page without the band has a column.
+    const adminCss = readFileSync(new URL("../../../src/web/assets/admin.css", import.meta.url), "utf8");
+    expect(css).toMatch(/\.banner \{[^}]*border-left-width: 4px/);
+    expect(css).toMatch(/\.banner\.warning \{[^}]*background: var\(--warn-bg\)[^}]*color: var\(--warn\)/);
+    expect(css).toMatch(/\.banner\.info \{/);
+    expect(css).toMatch(/body:not\(\.app\) > \.banner \{[^}]*margin: 1rem auto 0/);
+    expect(css).toMatch(/forced-colors: active\) \{ \.banner \{/);
+    expect(adminCss).not.toMatch(/^\.banner(\.warning|\.info)? \{/m);
     expect(css).not.toContain("details-content");
   });
 });

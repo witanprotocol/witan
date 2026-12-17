@@ -104,6 +104,14 @@ nav.sections a[aria-current=page] { font-weight: 650; box-shadow: inset 3px 0 0 
 }
 @media (forced-colors: active) { .chosen, dl.agent-name, .warning, .marker-note { border-color: CanvasText; } }
 
+/* The banners (test build, write pause): an admin page and a bare admin refusal both show them, so witan.css, which every page loads, holds their rules. */
+.banner { display: block; padding: .75rem 1rem; margin: 0 0 .5rem; border: 1px solid var(--line); border-left-width: 4px; border-radius: var(--radius); }
+.banner.warning { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn); }
+.banner.info { border-color: var(--accent); background: var(--info-bg); }
+/* On a page without the band the banner sits above main: it lines up with main's text column (26rem less its 1rem padding each side; 1rem from each edge of a phone). */
+body:not(.app) > .banner { width: min(24rem, calc(100% - 2rem)); margin: 1rem auto 0; }
+@media (forced-colors: active) { .banner { border: 2px solid CanvasText; } }
+
 /* A queue entry's warning opens the entry: no margin of its own above (the gap to the entry above is li + li's 12px), a small one below to its title (Ivy W-1). */
 li > .warning { margin: 0 0 .25rem; }
 /* A long chosen agent name must not widen the filter select past the page (Ivy Q-1). */

@@ -18,14 +18,10 @@ code.ref .grp { white-space: nowrap; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Banners and the change status */
-.banner { display: block; padding: .75rem 1rem; margin: 0 0 .5rem; border: 1px solid var(--line); border-left-width: 4px; border-radius: var(--radius); }
-.banner.warning { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn); }
-.banner.info { border-color: var(--accent); background: var(--info-bg); }
 .change-status { margin: .75rem 0; color: var(--muted); }
 .change-status.banner { color: var(--fg); }
 /* The banners and the change status sit between the band and main, outside it: they line up with the page's own left edge. */
 body.app > .banner, body.app > .change-status { margin: .75rem var(--pad) 0 var(--gutter); }
-@media (forced-colors: active) { .banner { border: 2px solid CanvasText; } }
 
 /* Forms (Ivy 7) */
 body.admin input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]), body.admin select, body.admin textarea { width: 100%; box-sizing: border-box; min-height: 2.75rem; padding: .6rem; font: inherit; border: 1px solid var(--field); border-radius: var(--radius); background: var(--surface); color: inherit; }
