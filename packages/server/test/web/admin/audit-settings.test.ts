@@ -107,7 +107,27 @@ describe("audit log (wireframe 19)", () => {
     // An administrator's own name for a client stays a server value (no .chosen), and the chosen name is in the block only.
     expect(body).toContain('<dl class="agent-name"><dt>Name chosen by the agent</dt><dd><bdi class="chosen">Acme Notes</bdi></dd></dl>');
     expect(body).not.toContain('class="chosen">Desk helper');
+    // Only an agent named by its host gets the client ID line; the others' sentences hold it already.
+    expect(t).toContain("Client ID: https://acme.example/a.json");
+    expect(t).not.toContain("Client ID: desk-01");
     expect(t).toContain("sam approved the agent at acme.example.");
+  });
+
+  // Remy I-2, Opus I-1, Uma R1-1: two metadata documents on one host, with the same chosen name, are told apart by their client IDs, a server fact.
+  it("two agents of one host differ by their client ID, shown before the name each chose, with the sentence linked to the agent's page when it has one", async () => {
+    const approve = (address: string, agentRef?: string) =>
+      entry({ actions: [{ action: "agent.status", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: ["approve"], status: ["approved"] } }], refs: [{ type: "agent", role: "subject", address, name: "Acme Notes", ...(agentRef ? { ref: agentRef } : {}) }] });
+    const a = await auditApp(pageOf([approve("https://shared.example/acme/client.json", "AGACME"), approve("https://shared.example/mallory/client.json")]));
+    const body = (await a.get("/admin/audit", "admin")).body;
+    // textOf turns the closing tag of the link into a space.
+    const t = textOf(body).replace(/ \./g, ".");
+    expect(t).toContain("sam approved the agent at shared.example. Client ID: https://shared.example/acme/client.json Name chosen by the agent Acme Notes");
+    expect(t).toContain("sam approved the agent at shared.example. Client ID: https://shared.example/mallory/client.json Name chosen by the agent Acme Notes");
+    expect(body).toContain('<p class="client-id">Client ID: <bdi>https://shared.example/acme/client.json</bdi></p>');
+    expect(body).toContain('approved <a href="/admin/agents/AGACME">the agent at <bdi>shared.example</bdi></a>.');
+    // An entry whose agent is no longer in the registry names it without a link.
+    expect(body).toContain("approved the agent at <bdi>shared.example</bdi>.");
+    expect(body.match(/<a href="\/admin\/agents\//g)).toHaveLength(1);
   });
 
   // Remy I-1: every name is its own element, escaped once, with an invisible code point marked, and the name an agent chose is in its block only (decision #348).

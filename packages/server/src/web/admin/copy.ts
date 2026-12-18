@@ -578,8 +578,9 @@ export const AGENTS = {
    * An accessible name: the address that tells two agents apart (Uma M1), then the name the agent chose, last, after "calls itself" in quotes, so it cannot read as
    * part of the label (Kai, DESIGN-B). A name an administrator gave when registering the client is the server's own and stays first, with its qualifier.
    */
-  labelOf: (name: string | undefined, address: string, given = false): string =>
-    name === undefined ? address : given ? `${name}, name given when it was registered, ${address}` : `${address}, calls itself "${name}"`,
+  /** `identity`: what the server knows, the host before the client-chosen address (Kai L1); the name the agent chose comes last. */
+  labelOf: (name: string | undefined, address: string, given: boolean, identity: string): string =>
+    name === undefined ? identity : given ? `${name}, name given when it was registered, ${address}` : `${identity}, calls itself "${name}"`,
   returnsTo: "Returns to",
   identityCheck: "Identity check",
   level: { A1: "A1: it proves its identity with a key", A2: "A2: its identity is tied to its own website", A3: "A3", A4: "A4" } as const,
@@ -864,6 +865,7 @@ export const AUDIT = {
   anAgent: "An agent",
   /** An agent named on an entry: its client ID in the sentence, and the name an administrator gave when registering it. A name the agent chose is not in the sentence: it follows in a block of its own (Kai, DESIGN-B). */
   theAgent: "the agent",
+  clientIdLead: "Client ID:",
   somebody: "Someone",
   reasonWords: { factors_lost: "lost every factor", factors_compromised: "a factor may have been taken", other: "other", key_exposed: "the key may have been exposed", host_compromised: "the server may have been broken into", staff_change: "someone left or changed role", precaution: "a precaution" } as const,
 } as const;

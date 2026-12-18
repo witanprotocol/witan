@@ -36,8 +36,11 @@ export function agentRef(a: AgentSummary, start = false): string {
 }
 /** The heading of the agent's own page: "Agent at HOST", "Agent CLIENT-ID", or the name an administrator gave it. */
 const agentHeading = (a: AgentSummary): string => (nameGiven(a) ? (a.displayName ?? "") : a.registration === "cimd" ? `Agent at ${a.clientHost}` : `Agent ${a.address}`);
-/** The accessible name of a button about the agent: its name with the qualifier and its client ID (Uma M1). */
-const agentLabel = (a: AgentSummary): string => AGENTS.labelOf(a.displayName, a.address, nameGiven(a));
+/**
+ * The accessible name of a button about the agent: what the server knows, as the card heading has it ("the agent at HOST (CLIENT-ID)"), then the name it chose
+ * last (Uma M1, Kai L1). A name an administrator gave keeps its qualifier and the client ID.
+ */
+const agentLabel = (a: AgentSummary): string => AGENTS.labelOf(a.displayName, a.address, nameGiven(a), a.registration === "cimd" ? `${agentRef(a)} (${a.address})` : agentRef(a));
 /**
  * The agent's heading line on a card, as `agentHeading` words it. A name an administrator gave when registering the client is the server's own and joined to its
  * note; a metadata document client also shows its full client ID, so two agents of one host differ (Opus N-2). The name the agent chose is never in a heading:
@@ -121,7 +124,7 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
   ])}${levelWarning(a)}${chosenBlock(a)}</section>`;
   const changed =
     d.before && d.now
-      ? html`<section class="block" id="changed"><h2>${AGENTS.changedH}</h2><table class="data"><caption>${AGENTS.changedH}</caption><thead><tr><th scope="col"></th><th scope="col">${AGENTS.before}</th><th scope="col">${AGENTS.now}</th></tr></thead><tbody><tr><th scope="row">${AGENTS.signInMethod}</th><td>${methodOf(d.before.method)}</td><td>${methodOf(d.now.method)}</td></tr><tr><th scope="row">${AGENTS.returnsTo}</th><td>${hostsOf(d.before.redirectHosts)}</td><td>${hostsOf(d.now.redirectHosts)}</td></tr></tbody></table><p>${AGENTS.becauseReset}</p>${
+      ? html`<section class="block" id="changed"><h2>${AGENTS.changedH}</h2><table class="data"><caption class="visually-hidden">${AGENTS.changedH}</caption><thead><tr><th scope="col"></th><th scope="col">${AGENTS.before}</th><th scope="col">${AGENTS.now}</th></tr></thead><tbody><tr><th scope="row">${AGENTS.signInMethod}</th><td>${methodOf(d.before.method)}</td><td>${methodOf(d.now.method)}</td></tr><tr><th scope="row">${AGENTS.returnsTo}</th><td>${hostsOf(d.before.redirectHosts)}</td><td>${hostsOf(d.now.redirectHosts)}</td></tr></tbody></table><p>${AGENTS.becauseReset}</p>${
           d.earlierGrants.length > 0 ? html`<p>${AGENTS.earlierAccess}</p><ul class="stack">${d.earlierGrants.map((g) => html`<li>${cellText(d, g)}</li>`)}</ul><p class="muted">${AGENTS.giveBackHint}</p>` : ""
         }</section>`
       : "";
@@ -132,9 +135,14 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
         ? html`<p>${AGENTS.statusApproved}</p>`
         : html`<p>${AGENTS.statusBlocked}</p><p class="muted">${d.returnsTo === "new" ? AGENTS.blockedNewNote : AGENTS.blockedNarrow(n)}</p>`;
   const access = accessSummary(d).map((s) => html`<p>${s}</p>`);
-  // The heading is what the server knows of the agent; an administrator's name carries its note right below. The name the agent chose is last in the Identity
-  // section, after the facts and the warning (REQ-PRIN-013 item 4, Kai F2, Uma M2).
-  const named = nameGiven(a) ? html`<p class="muted name-note">${AGENTS.nameGivenNote}</p>` : "";
+  // The heading is what the server knows of the agent; an administrator's name carries its note right below, and a metadata document client its full client ID,
+  // as its card does, so two agents of one host differ (Uma R1-2). The name the agent chose is last in the Identity section, after the facts and the warning
+  // (REQ-PRIN-013 item 4, Kai F2, Uma M2).
+  const named = nameGiven(a)
+    ? html`<p class="muted name-note">${AGENTS.nameGivenNote}</p>`
+    : a.registration === "cimd"
+      ? html`<p class="muted name-note">${AGENTS.clientId}: <bdi>${text(a.address)}</bdi></p>`
+      : "";
   return html`${named}${extra.box ? focusBox(extra.box) : ""}${identity}${changed}<section class="block"><h2>${AGENTS.statusH}</h2>${status}${actionsOf(a, false)}</section><section class="block"><h2>${AGENTS.accessH}</h2>${access}${
     a.status === "blocked" && d.forms["agent.grants"] ? actions(btn(P.agent(a.ref, "/access"), AGENTS.changeAccess, AGENTS.changeAccessLabel(agentLabel(a)))) : ""
   }</section>`;

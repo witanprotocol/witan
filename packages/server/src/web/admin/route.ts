@@ -31,7 +31,7 @@ import { csrfOk, issueCsrf } from "../signin.js";
 import { whenText } from "../time.js";
 import type { AdminDeps } from "./index.js";
 import { refusalBody } from "./components.js";
-import { COMMON, DONE, FIXED, FORM_LINE, REFUSAL, STALE, type NavKey, type RefusalNames } from "./copy.js";
+import { COMMON, DONE, FIXED, FORM_LINE, REFUSAL, SHELL, STALE, type NavKey, type RefusalNames } from "./copy.js";
 import { parseForm, type FormSpec, type ParsedForm } from "./form-body.js";
 import { adminBanners, adminPage } from "./shell.js";
 
@@ -241,9 +241,9 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
     },
     async fixed(status, h1, message, next) {
       // A refusal is a bare page, like every other refusal: no band, no section row, and the admin page's headers. It still carries the test-build and
-      // write-pause banners, which every admin screen must (REQ-ADM-006).
+      // write-pause banners, which every admin screen must (REQ-ADM-006), and its title is an admin page's, like the page it answers (Uma).
       const banners = await services.banners();
-      return sendHtml(reply, status, page(h1, html`<h1>${h1}</h1>${refusalBody(message, next)}`, { before: adminBanners(banners) }), { adminHeaders: true });
+      return sendHtml(reply, status, page(h1, html`<h1>${h1}</h1>${refusalBody(message, next)}`, { before: adminBanners(banners), fullTitle: SHELL.title(h1) }), { adminHeaders: true });
     },
     redirect(to, done) {
       return reply.code(303).header("location", done ? `${to}?done=${done}` : to).header("cache-control", "no-store").send();

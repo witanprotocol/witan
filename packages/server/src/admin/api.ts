@@ -540,9 +540,10 @@ export type AuditRefView =
   | { type: "version"; role: string; scope: ScopeRef }
   /**
    * A registry entry: its client ID and, when there is one, its name, read at render (Uma M1). `given` marks a name an administrator gave when
-   * registering the client, not one the agent chose (Uma N1).
+   * registering the client, not one the agent chose (Uma N1). `ref` is the entry's reference in its agent page's path, absent when the client is no longer
+   * registered (Remy I-2).
    */
-  | { type: "agent"; role: string; address: string; name?: string; given?: true }
+  | { type: "agent"; role: string; address: string; name?: string; given?: true; ref?: string }
   | { type: "other"; refType: string; role: string; id: string };
 
 export interface AuditEntryView {

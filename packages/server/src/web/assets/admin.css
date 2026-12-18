@@ -23,7 +23,7 @@ code.ref .grp { white-space: nowrap; }
 .change-status { margin: .75rem 0; color: var(--muted); }
 .change-status.banner { color: var(--fg); }
 /* The banners and the change status sit between the band and main, outside it: they line up with the page's own left edge. */
-body.app > .banner, body.app > .change-status { margin: .75rem var(--pad) 0 var(--gutter); }
+body.app > .banner, body.app > .change-status { margin: 1.5rem var(--pad) 0 var(--gutter); }
 
 /* Forms (Ivy 7) */
 body.admin input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]), body.admin select, body.admin textarea { width: 100%; box-sizing: border-box; min-height: 2.75rem; padding: .6rem; font: inherit; border: 1px solid var(--field); border-radius: var(--radius); background: var(--surface); color: inherit; }
@@ -89,6 +89,8 @@ div.block { margin-top: 1.5rem; }
 /* An agent's heading is where it comes from, or the name an administrator gave it; the name it chose follows in its own block (Kai, DESIGN-B). */
 div.block > h3 { margin: 0 0 .5rem; font-size: var(--step-0); font-weight: 600; }
 div.block > dl.agent-name { margin: 0 0 1rem; }
+/* An audit entry's server fact (the full client ID of an agent named by its host) sits between its sentence and the name the agent chose (Remy I-2). */
+td > p.client-id { margin: .375rem 0 0; }
 /* The audit filters are a ruled row, like the queue's, not a box. */
 body.admin form.filters { padding: 0 0 1rem; background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
 body.admin form.filters { align-items: start; }
@@ -104,7 +106,7 @@ table.data { width: 100%; border-collapse: collapse; }
 /* The table that follows a search form is set apart from it, so the caption never reads as the button's label (Ivy 2). */
 .filters ~ table.data { margin-top: 2rem; }
 /* The note that an administrator gave the name stays with the heading above it (Ivy 3). */
-h1 + p.name-note { margin: -1.25rem 0 1.5rem; }
+h1 + p.name-note { margin: -1.25rem 0 1.5rem; overflow-wrap: anywhere; }
 table.data caption { caption-side: top; text-align: left; font-weight: 700; font-size: .875rem; padding-bottom: .5rem; }
 table.data thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 table.data tbody { display: block; border-top: 2px solid var(--fg); }

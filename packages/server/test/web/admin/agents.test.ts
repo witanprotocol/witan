@@ -47,10 +47,10 @@ describe("agents list (wireframe 12)", () => {
   it("buttons are named per agent, and each agent page is reached by the entry reference only", async () => {
     const a = await list([notes, agent("MAILREF", { displayName: "Mail Sorter", status: "approved" }), agent("OLDREF", { displayName: "Old Sync", status: "blocked" })]);
     const r = await a.get("/admin/agents", "admin");
-    expect(r.body).toContain('aria-label="Approve and set access: https://notes.example.com/client.json, calls itself &#34;Notes Assistant&#34;"');
-    expect(r.body).toContain('aria-label="Block https://notes.example.com/client.json, calls itself &#34;Notes Assistant&#34;"');
-    expect(r.body).toContain('aria-label="Change access: https://notes.example.com/client.json, calls itself &#34;Mail Sorter&#34;"');
-    expect(r.body).toContain('aria-label="Unblock https://notes.example.com/client.json, calls itself &#34;Old Sync&#34;"');
+    expect(r.body).toContain('aria-label="Approve and set access: the agent at notes.example.com (https://notes.example.com/client.json), calls itself &#34;Notes Assistant&#34;"');
+    expect(r.body).toContain('aria-label="Block the agent at notes.example.com (https://notes.example.com/client.json), calls itself &#34;Notes Assistant&#34;"');
+    expect(r.body).toContain('aria-label="Change access: the agent at notes.example.com (https://notes.example.com/client.json), calls itself &#34;Mail Sorter&#34;"');
+    expect(r.body).toContain('aria-label="Unblock the agent at notes.example.com (https://notes.example.com/client.json), calls itself &#34;Old Sync&#34;"');
     expect(r.body).toContain('href="/admin/agents/NOTESREF/approve"');
     expect(r.body).toContain('href="/admin/agents/OLDREF/unblock"');
   });
@@ -76,7 +76,7 @@ describe("agents list (wireframe 12)", () => {
     expect(r.body).toContain('href="/admin/agents/R1"');
     expect(textOf(r.body)).toContain("Agent at noname.example.org (https://noname.example.org/agent.json)");
     expect(r.body.match(/Name chosen by the agent/g)).toHaveLength(1);
-    expect(r.body).toContain('aria-label="Block https://noname.example.org/agent.json"');
+    expect(r.body).toContain('aria-label="Block the agent at noname.example.org (https://noname.example.org/agent.json)"');
   });
 
   it("a pre-registered client's ID is labelled as a client ID, never as a website (Ivy)", async () => {
@@ -113,6 +113,8 @@ describe("one agent (wireframe 13)", () => {
     expect(r.body.match(/\s(?:href|src|action)="[^"]*client\.json[^"]*"/)?.[0]).toBeUndefined();
     // The page is headed by what the server knows (decision #348); the name it chose is the last thing in the Identity section, after the warning.
     expect(t).toMatch(/^Agent at writer\.example\.com - Witan administration /);
+    // Its full client ID right under the heading, as the cards show it, so two agents of one host differ; not in the title (Uma R1-2).
+    expect(r.body).toMatch(/<h1[^>]*>Agent at writer\.example\.com<\/h1>\s*<p class="muted name-note">Client ID: <bdi>https:\/\/notes\.example\.com\/client\.json<\/bdi><\/p>/);
     expect(t).toMatch(/Warning: this agent sends people back to writer\.example\.com:8443[^]*Witan cannot tell whether that address belongs to the same app\. Name chosen by the agent Team Writer Status/);
     // The page does not link to itself (Ivy).
     expect(r.body).not.toContain('href="/admin/agents/TW"');
@@ -141,6 +143,8 @@ describe("one agent (wireframe 13)", () => {
     const r = await a.get("/admin/agents/TW", "admin");
     const t = textOf(r.body);
     expect(t).toContain("Before Now");
+    // The section's heading names the table; its caption is for a listener only, so the words do not show twice (Ivy R1-1).
+    expect(r.body).toContain('<h2>What changed</h2><table class="data"><caption class="visually-hidden">What changed</caption>');
     expect(t).toContain("Sign-in method Proves its identity with a key Public app, no secret");
     expect(t).toContain("Returns to writer.example.com writer.example.com:8443");
     expect(t).toContain("Because of this, it was set back to New and its access was removed.");
@@ -748,6 +752,12 @@ describe("the name an agent chose", () => {
     expect(textOf(pages.get("approve") ?? "")).toContain(`Approve ${ref0} and set its access`);
     expect(textOf(pages.get("approve") ?? "")).toContain("How much may this agent do?");
     expect(textOf(pages.get("audit") ?? "")).toContain(`sam approved ${ref0}.`);
+    // An accessible name puts the server's identity first and the chosen name last (Kai L1).
+    const host = ref0.replace(/\./g, "\\.");
+    expect(pages.get("list")).toMatch(new RegExp(`aria-label="Block ${host}[^"]*, calls itself &#34;`));
+    expect(pages.get("list")).not.toMatch(/aria-label="Block https:/);
+    // The 409 page is an admin page like the others (Uma).
+    expect(titleOf(pages.get("not offered block") ?? "")).toBe(`Block ${ref0}? - Witan administration`);
     const notOffered = textOf(pages.get("not offered block") ?? "");
     expect(notOffered).toContain(`Block ${ref0}?`);
     expect(notOffered).toContain(`Back to ${ref0}`);
