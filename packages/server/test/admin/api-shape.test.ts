@@ -68,14 +68,15 @@ describe("admin responses (REQ-ADM-002)", () => {
     await app.close();
   });
 
-  it("serves the three admin assets from the allow-list", async () => {
+  it("serves the two admin assets from the allow-list, and no script that rewrites a time to the browser's zone (#98)", async () => {
     const app = Fastify();
     registerAssets(app);
-    for (const name of ["admin.css", "admin-time.js", "admin-heads.js"]) {
+    for (const name of ["admin.css", "admin-heads.js"]) {
       const res = await app.inject({ method: "GET", url: `/assets/${name}` });
       expect(res.statusCode, name).toBe(200);
       expect(res.headers["content-type"], name).toMatch(name.endsWith(".css") ? /^text\/css/ : /^text\/javascript/);
     }
+    expect((await app.inject({ method: "GET", url: "/assets/admin-time.js" })).statusCode).toBe(404);
     await app.close();
   });
 });

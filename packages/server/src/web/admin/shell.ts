@@ -74,7 +74,6 @@ export function adminPage(o: ShellOptions): string {
 <title>${SHELL.title(o.h1)}</title>
 <link rel="stylesheet" href="/assets/witan.css">
 <link rel="stylesheet" href="/assets/admin.css">
-<script src="/assets/admin-time.js" defer></script>
 ${o.script ? html`<script src="/assets/${o.script}" defer></script>
 ` : ""}</head>
 <body class="admin app">

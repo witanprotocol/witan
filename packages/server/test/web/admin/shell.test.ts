@@ -39,8 +39,8 @@ describe("admin shell", () => {
     expect(sections).toContain('<ul class="row">');
     expect(out).toContain('<a href="/admin/accounts" aria-current="page">Accounts</a>');
     expect(out).toContain('<details class="menu"><summary>Menu: Accounts</summary>');
-    expect(out.match(/<script\b/g)).toHaveLength(1);
-    expect(out).toContain('<script src="/assets/admin-time.js" defer></script>');
+    // No script rewrites a time to the browser's zone (#98): every time on an admin page stays in UTC, with the zone written.
+    expect(out).not.toMatch(/<script\b/);
     expect(out).not.toMatch(/\sstyle=|\son[a-z]+=/);
   });
 

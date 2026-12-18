@@ -11,7 +11,10 @@ import { ACTOR, makeApp, textOf, type Harness, type Over } from "./harness.js";
 import { H, group, hiddenOf, ref, scope, tok, unreadable } from "./fixtures.js";
 
 let h: Harness | undefined;
-afterEach(async () => void (await h?.close()));
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await h?.close();
+});
 const app = async (over: Over): Promise<Harness> => (h = await makeApp(registerAdmin, over));
 const entry = (over: Partial<AuditEntryView> = {}): AuditEntryView => ({ time: "2026-12-06T11:20:00Z", actionId: "a1", actions: [{ action: "account.role", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: ["granted"] } }], refs: [{ type: "person", role: "subject", account: ref(H.carol, "dave") }], hasHidden: false, ...over });
 const pageOf = (entries: AuditEntryView[], more: Partial<Extract<AuditPage, { kind: "page" }>> = {}): AuditPage => ({ kind: "page", entries, ...more });
@@ -20,9 +23,12 @@ const auditApp = (page: AuditPage | ((q: never) => AuditPage), extra: Record<str
 
 describe("audit log (wireframe 19)", () => {
   it("is one table of Time, Who and What with the plain sentences, in a page that loads the heads script", async () => {
+    // #98: a server in another zone (UTC+3, where 22:30 UTC is already the next day) still writes UTC, and the filter help says so.
+    vi.stubEnv("TZ", "Africa/Nairobi");
     const a = await auditApp(
       pageOf([
         entry(),
+        entry({ time: "2026-12-06T22:30:00Z", actions: [{ action: "account.password_disable", actorKind: "system", attrs: {} }], refs: [{ type: "person", role: "subject", account: ref(H.erin, "erin") }] }),
         entry({ time: "2026-12-06T09:12:00Z", actions: [{ action: "factor.reset", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { reason: ["factors_lost"] } }] }),
         entry({ time: "2026-12-06T03:12:00Z", actions: [{ action: "account.password_disable", actorKind: "system", attrs: {} }], refs: [{ type: "person", role: "subject", account: ref(H.erin, "erin") }] }),
         entry({ time: "2026-12-05T16:02:00Z", actions: [{ action: "factor.reset", actorKind: "local_operator", attrs: { reason: ["factors_lost"] } }], refs: [{ type: "person", role: "subject", account: ref(H.carol, "dave") }] }),
@@ -33,6 +39,10 @@ describe("audit log (wireframe 19)", () => {
     const t = textOf(r.body);
     expect(r.body).toContain("<caption>Audit log entries</caption>");
     expect(t).toContain("Time Who What");
+    expect(t).toContain("6 December 2026 at 11:20 UTC");
+    expect(t).toContain("6 December 2026 at 22:30 UTC");
+    expect(t).toContain("Dates and times are in UTC.");
+    expect(r.body).not.toContain("admin-time.js");
     expect(t).toContain("sam made dave an administrator.");
     expect(t).toContain("sam reset the second factors of dave (reason: lost every factor).");
     expect(t).toContain("Witan turned off password sign-in for erin after too many wrong passwords.");

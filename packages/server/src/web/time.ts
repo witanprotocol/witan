@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Times for people (final review U7, U8): a day, a month name and a time of day, with the time zone named. The server knows no time zone of the person, so it says UTC.
+// Times for people (final review U7, U8): a day, a month name and a time of day, with the time zone named. The server knows no time zone of the person, so it says UTC, here and on every admin page.
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"] as const;
 
 /** "7 December 2026 at 07:13 UTC". */

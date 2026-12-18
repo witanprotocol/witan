@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // Task 1: the component set (Ivy section 10). Values are text, never markup; no client URL inside an attribute; the focus and aria behaviour of Uma section 9.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { actions, cancelLink, choice, confirmBody, dataTable, errorSummary, factsList, field, focusBox, pager, postForm, reference, selectControl, setupCode, statusChip, textControl, time } from "../../../src/web/admin/components.js";
 
 const EVIL = `<img src=x onerror=alert(1)>`;
@@ -74,6 +74,10 @@ describe("components", () => {
     expect(time("2026-12-07T07:13:00Z").value).toContain('datetime="2026-12-07T07:13:00.000Z"');
     expect(time("2026-12-07T07:13:00Z").value).toContain("7 December 2026 at 07:13 UTC");
     expect(time("nonsense").value).toContain("Unknown");
+    // #98: the server's own zone never leaks in. In UTC+3 a quarter to midnight UTC is the next day, and the text still says UTC.
+    vi.stubEnv("TZ", "Africa/Nairobi");
+    expect(time("2026-12-07T23:45:00Z").value).toContain("7 December 2026 at 23:45 UTC");
+    vi.unstubAllEnvs();
     expect(setupCode("H7QK2M9DXW4RP3TN").value.match(/class="grp"/g)).toHaveLength(4);
     expect(reference("7K3M9QXA2BHD").value.match(/class="grp"/g)).toHaveLength(3);
   });
