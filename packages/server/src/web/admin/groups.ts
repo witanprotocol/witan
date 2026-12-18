@@ -4,7 +4,7 @@
 // is shown with its short reference and member count (REQ-ADM-021); a name that does not open is shown as unknown, never left out. Removing a person acts at once and
 // needs no freshness; adding people, renaming and deleting do. The person search is a POST: the term never goes in a URL (REQ-ADM-004).
 import type { FastifyInstance } from "fastify";
-import type { AccountSummary, AccountRef, FormToken, GroupDetail, GroupId, PersonHandle } from "../../admin/api.js";
+import type { AccountSummary, AccountRef, FormToken, GroupDetail, GroupId, KeptInput, PersonHandle } from "../../admin/api.js";
 import { NEW_GROUP_REF } from "../../admin/groups.js";
 import { html, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
@@ -38,7 +38,14 @@ interface GroupExtra extends PageExtra {
   search?: { term: string; found: AccountSummary[] };
 }
 
-function groupBody(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra): Html {
+/** The people the term finds who can be added: readable accounts that are not in the group yet. */
+async function findPeople(ctx: AdminCtx, d: GroupDetail, term: string): Promise<NonNullable<GroupExtra["search"]>> {
+  const r = await ctx.services.accounts.search(ctx.actor, term);
+  const inGroup = new Set<string>(d.members.map((m) => m.handle));
+  return { term, found: r.matches.filter((a) => a.readable && !inGroup.has(a.handle)) };
+}
+
+function groupBody(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra, kept?: KeptInput): Html {
   const g = d.group;
   const name = groupName(g.name);
   const used = d.mappedTo.length > 0;
@@ -62,6 +69,8 @@ function groupBody(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra): Html {
   ];
   const found = extra.search?.found ?? [];
   const add = d.forms["group.member_add"];
+  const ticked = new Set(kept?.members ?? []);
+  const peopleError = extra.errors?.people ? fieldError(extra.errors.people) : undefined;
   const addSection = html`<section class="block"><h2>${GROUPS.addH}</h2>${postForm({
     action: P.group(g.id, "/search"),
     csrf: ctx.csrf,
@@ -76,7 +85,9 @@ function groupBody(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra): Html {
             action: P.group(g.id, "/members"),
             csrf: ctx.csrf,
             ...(add !== undefined ? { token: add } : {}),
-            children: html`<fieldset><legend>${GROUPS.membersLabel}</legend>${found.map((a) => (a.readable ? choice({ id: `p-${a.handle}`, type: "checkbox", name: `p__${a.handle}`, value: "1", label: a.name }) : ""))}</fieldset>${actions(html`<button type="submit">${GROUPS.addButton}</button>`)}`,
+            children: html`<input type="hidden" name="term" value="${extra.search.term}"><fieldset id="people"${peopleError ? html` aria-describedby="people-error"` : ""}><legend>${GROUPS.membersLabel}</legend>${
+              peopleError ? html`<p class="field-error" id="people-error"><span>${COMMON.errorLead}</span> ${peopleError}</p>` : ""
+            }${found.map((a) => (a.readable ? choice({ id: `p-${a.handle}`, type: "checkbox", name: `p__${a.handle}`, value: "1", label: a.name, checked: ticked.has(a.handle) }) : ""))}</fieldset>${actions(html`<button type="submit">${GROUPS.addButton}</button>`)}`,
           })
   }</section>`;
 
@@ -87,13 +98,16 @@ function groupBody(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra): Html {
     : d.forms["group.delete"]
       ? html`<p class="separated">${btn(P.group(g.id, "/delete"), GROUPS.delete)}</p>`
       : "";
-  return html`${extra.box ? focusBox(extra.box) : ""}${unreadable}${lead}<section class="block"><h2>${GROUPS.people(g.members)}</h2>${d.members.length === 0 ? html`<p class="muted">${GROUPS.noPeople}</p>` : dataTable({ caption: GROUPS.people(g.members), columns: memberCols, rows: d.members })}</section>${addSection}${del}`;
+  return html`${extra.box ? focusBox(extra.box) : ""}${peopleError ? errorSummary([{ id: "people", text: peopleError }]) : ""}${unreadable}${lead}<section class="block"><h2>${GROUPS.people(g.members)}</h2>${d.members.length === 0 ? html`<p class="muted">${GROUPS.noPeople}</p>` : dataTable({ caption: GROUPS.peopleCaption(name), columns: memberCols, rows: d.members })}</section>${addSection}${del}`;
 }
 
 async function groupPage(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra = {}) {
   const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: "group.member_add", objectRef: d.group.id }) : NONE;
   const line = extra.line ?? drafted.line;
-  return ctx.page({ h1: groupName(d.group.name), section: SECTION, line, ...(extra.status ? { status: extra.status } : {}), body: groupBody(ctx, d, extra) });
+  // The search and the ticks come back after a step-up, or after a submit with nobody ticked: the term is searched again, not kept as results (REQ-ADM-005).
+  const kept = extra.kept ?? drafted.kept;
+  const search = extra.search ?? (kept?.term ? await findPeople(ctx, d, kept.term) : undefined);
+  return ctx.page({ h1: groupName(d.group.name), section: SECTION, line, ...(extra.status ? { status: extra.status } : {}), body: groupBody(ctx, d, { ...extra, ...(search ? { search } : {}) }, kept) });
 }
 
 // ---- Registration --------------------------------------------------------------------------------------------------------------------------------
@@ -166,24 +180,26 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
     if (d === null) return notFoundPage(ctx.reply);
     const term = (ctx.form?.get("term") ?? "").trim();
     if (term === "") return groupPage(ctx, d);
-    const r = await ctx.services.accounts.search(ctx.actor, term);
-    const inGroup = new Set<string>(d.members.map((m) => m.handle));
-    return groupPage(ctx, d, { search: { term, found: r.matches.filter((a) => a.readable && !inGroup.has(a.handle)) } });
+    return groupPage(ctx, d, { search: await findPeople(ctx, d, term) });
   });
 
-  adminRoute(app, deps, { method: "POST", path: "/admin/groups/:groupId/members", form: { prefixes: ["p__"] } }, async (ctx) => {
+  adminRoute(app, deps, { method: "POST", path: "/admin/groups/:groupId/members", form: { fields: ["term"], prefixes: ["p__"] } }, async (ctx) => {
     const token = ctx.form?.token;
     if (!token) return forbiddenPage(ctx.reply);
     const d = await load(ctx);
     if (d === null) return notFoundPage(ctx.reply);
     const handles = Object.keys(ctx.form?.withPrefix("p__") ?? {}) as PersonHandle[];
-    const r = await ctx.services.groups.addMembers(ctx.actor, token as FormToken, id(ctx), { handles });
+    const term = (ctx.form?.get("term") ?? "").trim();
+    // Nobody ticked is not a change that happened while the admin looked: say what to do, and keep the search results.
+    if (handles.length === 0) return groupPage(ctx, d, { errors: { people: "people_none" }, kept: { term, members: [] }, status: 400 });
+    const r = await ctx.services.groups.addMembers(ctx.actor, token as FormToken, id(ctx), { handles, term });
     return ctx.result(r, {
       done: (line) => ctx.redirect(P.group(id(ctx)), line),
       formPath: P.group(id(ctx)),
       rerender: async (extra) => {
         const fresh = await load(ctx);
-        return fresh === null ? notFoundPage(ctx.reply) : groupPage(ctx, fresh, extra);
+        // A changed group shows its current state: the search again, never the ticks of the stale submission (REQ-SEC-049).
+        return fresh === null ? notFoundPage(ctx.reply) : groupPage(ctx, fresh, { kept: { term }, ...extra });
       },
       names: names(d),
       subject: groupName(d.group.name),

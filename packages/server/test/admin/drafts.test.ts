@@ -62,6 +62,8 @@ describe("the draft store", () => {
     expect(drafts.get("s1", drafts.keep("s1", "account.create", "new", created) ?? "")?.input).toEqual(created);
     const roles = { admin: true, stewardOf: ["SC1", "SC2"] };
     expect(drafts.get("s1", drafts.keep("s1", "account.roles", "h", roles) ?? "")?.input).toEqual(roles);
+    const members = { term: "fra", members: ["GHOST9QXA2BHD4TRW6YJ"] };
+    expect(drafts.get("s1", drafts.keep("s1", "group.member_add", "G1", members) ?? "")?.input).toEqual(members);
     const approve = {
       access: "choose" as const,
       cells: [
@@ -79,6 +81,7 @@ describe("the draft store", () => {
     for (const bad of [
       { groups: "g1" },
       { groups: [1] },
+      { members: "h" },
       { admin: "on" },
       { access: "everything" },
       { cells: [{ selector: { kind: "org" }, action: "read", effect: "maybe" }] },

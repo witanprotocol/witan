@@ -104,6 +104,7 @@ export const FIELD_ERROR_KEYS = [
   "reset_tick_missing",
   "heads_invalid",
   "heads_too_many",
+  "people_none",
 ] as const;
 export type FieldErrorKey = (typeof FIELD_ERROR_KEYS)[number];
 
@@ -112,15 +113,17 @@ export const WARNING_KEYS = ["a3_a4_widening", "no_admin_factor"] as const;
 export type WarningKey = (typeof WARNING_KEYS)[number];
 
 /** The fields a field error can name. */
-export const FIELD_NAMES = ["name", "group_name", "description", "reason", "reset_tick", "window_hours", "heads"] as const;
+export const FIELD_NAMES = ["name", "group_name", "description", "reason", "reset_tick", "window_hours", "heads", "term", "people"] as const;
 export type FieldName = (typeof FIELD_NAMES)[number];
 
 /**
  * The choices of a form a step-up keeps with its text (REQ-ADM-005 item 1, Quinn Q1): the groups ticked at account creation, the roles, the access mode
- * of an approval, the grant cells (each deny and unset too) and the earlier grants to give again.
+ * of an approval, the grant cells (each deny and unset too), the earlier grants to give again and the people ticked to join a group.
  */
 export interface KeptChoices {
   readonly groups?: readonly string[];
+  /** The handles ticked in the add-people form of a group (with the search `term`, a text field). */
+  readonly members?: readonly string[];
   readonly admin?: boolean;
   readonly stewardOf?: readonly string[];
   readonly access?: AccessOption;
@@ -623,7 +626,7 @@ export interface AdminServices {
     create(actor: AdminActor, token: FormToken, input: { name: string }): Promise<AdminResult<{ id: GroupId }>>;
     rename(actor: AdminActor, token: FormToken, id: GroupId, input: { name: string }): Promise<AdminResult>;
     delete(actor: AdminActor, token: FormToken, id: GroupId): Promise<AdminResult>;
-    addMembers(actor: AdminActor, token: FormToken, id: GroupId, input: { handles: PersonHandle[] }): Promise<AdminResult>;
+    addMembers(actor: AdminActor, token: FormToken, id: GroupId, input: { handles: PersonHandle[]; term?: string }): Promise<AdminResult>;
     removeMember(actor: AdminActor, token: FormToken, id: GroupId, handle: PersonHandle): Promise<AdminResult>;
   };
   scopes: {

@@ -29,6 +29,7 @@ const isCells = (effects: readonly string[]) => (v: unknown): boolean =>
 /** The shape each kept choice must have (Quinn Q1); a value of any other shape keeps nothing. */
 const CHOICES: Readonly<Record<keyof KeptChoices, (v: unknown) => boolean>> = {
   groups: isStrings,
+  members: isStrings,
   admin: (v) => typeof v === "boolean",
   stewardOf: isStrings,
   access: (v) => (ACCESS_OPTIONS as readonly unknown[]).includes(v),

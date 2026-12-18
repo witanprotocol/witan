@@ -68,7 +68,9 @@ describe("groups (wireframes 08, 09)", () => {
     const r = await a.get("/admin/groups/GRPSALES1", "admin");
     const t = textOf(r.body);
     expect(t).toContain("Reference grps.");
-    expect(t).toContain("People (3)");
+    // The heading carries the count and the table is named by the group, so a screen reader announces "People (3)" once (#96).
+    expect(t.match(/People \(3\)/g)).toHaveLength(1);
+    expect(r.body).toContain("<caption>Members of Sales team</caption>");
     expect(r.body).toContain('aria-label="Remove carol from Sales team"');
     expect(hiddenOf(r.body, "/admin/groups/GRPSALES1/members/remove", "token")).toBe("tok-rm-carol");
     expect(r.body).toContain('action="/admin/groups/GRPSALES1/search"');
@@ -130,9 +132,43 @@ describe("groups (wireframes 08, 09)", () => {
     expect(r.body).not.toContain(`name="p__${H.carol}"`);
     expect(r.body).not.toContain(`name="p__${H.erin}"`);
     expect(hiddenOf(r.body, "/admin/groups/GRPSALES1/members", "token")).toBe("tok-add");
-    const add = await a.post("/admin/groups/GRPSALES1/members", { token: "tok-add", [`p__${H.ghost}`]: "1" }, "admin");
-    expect(addMembers).toHaveBeenCalledWith(ACTOR, "tok-add", "GRPSALES1", { handles: [H.ghost] });
+    expect(hiddenOf(r.body, "/admin/groups/GRPSALES1/members", "term")).toBe("a");
+    const add = await a.post("/admin/groups/GRPSALES1/members", { token: "tok-add", term: "a", [`p__${H.ghost}`]: "1" }, "admin");
+    expect(addMembers).toHaveBeenCalledWith(ACTOR, "tok-add", "GRPSALES1", { handles: [H.ghost], term: "a" });
     expect(add.headers["location"]).toBe("/admin/groups/GRPSALES1?done=members_added");
+  });
+
+  it("add people with nobody ticked says what to do, is not a change, and keeps the search and its results (#96)", async () => {
+    const search = vi.fn(async () => ({ matches: [summary(H.ghost, "frank")], more: false }));
+    const addMembers = vi.fn(async () => done("members_added"));
+    const a = await app({ groups: { detail: vi.fn(async () => gd()), addMembers } as never, accounts: { search } as never });
+    const r = await a.post("/admin/groups/GRPSALES1/members", { token: "tok-add", term: "fra" }, "admin");
+    expect(r.status).toBe(400);
+    expect(addMembers).not.toHaveBeenCalled();
+    expect(textOf(r.body)).toContain("Choose at least one person to add.");
+    expect(textOf(r.body)).not.toContain("changed while you were looking at it");
+    expect(search).toHaveBeenCalledWith(ACTOR, "fra");
+    expect(r.body).toContain(`name="p__${H.ghost}"`);
+    expect(r.body).toContain('name="term" value="fra"');
+    expect(r.body).toContain('href="#people"');
+  });
+
+  it("add people: back from a step-up the search is made again and the ticked people are ticked; a lost draft says so (#96)", async () => {
+    const search = vi.fn(async () => ({ matches: [summary(H.ghost, "frank"), summary(H.sam, "bob")], more: false }));
+    const addMembers = vi.fn(async () => ({ kind: "stepup", draftKey: "dkm" }) as AdminResult<never>);
+    const draft = vi.fn(async (_a: unknown, k: string) => (k === "dkm" ? { term: "b", members: [H.sam] } : null));
+    const a = await app({ groups: { detail: vi.fn(async () => gd()), addMembers } as never, accounts: { search } as never, draft: draft as never });
+    const r = await a.post("/admin/groups/GRPSALES1/members", { token: "tok-add", term: "b", [`p__${H.sam}`]: "1" }, "admin");
+    expect(r.headers["location"]).toBe(`/stepup?return_to=${encodeURIComponent("/admin/groups/GRPSALES1")}&draft=dkm`);
+    const back = await a.get("/admin/groups/GRPSALES1?draft=dkm&stepped=1", "admin");
+    expect(draft).toHaveBeenLastCalledWith(expect.anything(), "dkm", { kind: "group.member_add", objectRef: "GRPSALES1" });
+    expect(search).toHaveBeenLastCalledWith(ACTOR, "b");
+    expect(textOf(back.body)).toContain("You confirmed it is you. Check your entries and save again.");
+    expect(back.body).toMatch(new RegExp(`name="p__${H.sam}"[^>]* checked`));
+    expect(back.body).not.toMatch(new RegExp(`name="p__${H.ghost}"[^>]* checked`));
+    const gone = await a.get("/admin/groups/GRPSALES1?draft=nope&stepped=1", "admin");
+    expect(textOf(gone.body)).toContain("Your entries were not kept.");
+    expect(gone.body).not.toContain(`name="p__${H.ghost}"`);
   });
 
   it("add people with no match says so and offers no add button", async () => {
