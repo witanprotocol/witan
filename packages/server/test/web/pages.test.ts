@@ -130,7 +130,11 @@ describe("human pages", () => {
     expect(css.body).toContain('button[aria-disabled="true"] { cursor: progress; }');
     // DESIGN-B DB-2: the sign-in page is a panel beside a green block (the block is `order: 1` and the panel `order: 2`, so on a phone the block is above the form and the form stays first in the source);
     // the "or" has a rule each side and stays hidden with the passkey button until the script shows both (a display rule would otherwise beat `hidden`).
-    expect(css.body).toMatch(/body\.signin main \{[^}]*display: grid/);
+    expect(css.body).toMatch(/body\.signin main \{[^}]*display: grid[^}]*grid-template-rows: auto 1fr/);
+    // The block keeps its text's height on a phone; the two columns fill the height from 48rem.
+    expect(css.body).toMatch(/@media \(min-width: 48rem\) \{\s*body\.signin main \{[^}]*grid-template-rows: none/);
+    // A short form on a signed-in page is as wide as the bare pages' forms.
+    expect(css.body).toContain("body.app:not(.admin) main > form { max-width: 26rem; }");
     expect(css.body).toMatch(/\.panel \{[^}]*order: 2[^}]*max-width: 26rem/);
     expect(css.body).toMatch(/\.about \{[^}]*order: 1[^}]*background: var\(--band\)/);
     expect(css.body).toMatch(/@media \(min-width: 48rem\) \{\s*body\.signin main \{[^}]*grid-template-columns/);

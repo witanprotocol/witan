@@ -71,6 +71,11 @@ describe("sign-in page and sessions", () => {
     expect(res.body).not.toContain("<header");
     expect(res.body).not.toContain('class="skip"');
     expect(res.body.match(/<h1\b/g)).toHaveLength(1);
+    // The wordmark is not read out before the heading that names the product; the block's words are Mira's; a new colleague with a setup code is shown the way.
+    expect(res.body).toContain('<p class="brand" aria-hidden="true">Witan</p>');
+    expect(res.body).toContain("<p>One place your AI apps share what your company knows. Access rules set by your administrators decide who can find what.</p>");
+    expect(res.body).toContain('<p class="muted">New here and given a setup code? <a href="/setup-account">Set up your account</a></p>');
+    expect(res.body.indexOf("passkey-help")).toBeLessThan(res.body.indexOf("New here and given a setup code?"));
     // The wrong password's page is the same page (REQ-SEC-074 item 5): the panel, the labels and the block are there too.
     const { cookie, token } = await csrf();
     const wrong = await post({ csrf: token, username: "ana", password: "not the password", return_to: "/" }, cookie);

@@ -59,7 +59,8 @@ ${error ? html`<p class="error" id="code-error" role="alert">${error}</p>` : ""}
 ${hidden}<label>6-digit code <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required autofocus${error ? html` aria-invalid="true" aria-describedby="code-error"` : ""}></label>
 <button type="submit">Confirm</button>
 </form>
-` : hidden}${opts.passkey ? passkeyControl("stepup", !opts.app) : ""}`;
+` : hidden}${opts.passkey ? passkeyControl("stepup", !opts.app) : ""}
+<p><a href="${returnTo}">Cancel</a></p>`;
 }
 
 /**

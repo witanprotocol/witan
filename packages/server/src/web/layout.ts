@@ -24,7 +24,7 @@ export const BAND = {
 
 /** What the sign-in page says about Witan, in the green block beside (above, on a phone) the form: the server's own sentences, in the server's voice. */
 const SIGNIN_ABOUT = html`<p class="lead">The governed company brain.</p>
-<p>One place your AI tools share. Your access rules decide who can find what.</p>`;
+<p>One place your AI apps share what your company knows. Access rules set by your administrators decide who can find what.</p>`;
 
 export type ShellPlace = "approvals" | "admin" | "account";
 
@@ -67,7 +67,7 @@ ${opts.passkeyScript ? PASSKEY_SCRIPT : ""}${opts.registerScript ? REGISTER_SCRI
 <body${opts.shell ? html` class="app"` : opts.signin ? html` class="signin"` : ""}>${opts.before ?? ""}${opts.shell ? html`<a class="skip" href="#main">${BAND.skip}</a>
 ${topBand(opts.shell)}
 <main id="main" tabindex="-1">` : html`<main>`}
-${opts.signin ? html`<div class="panel"><p class="brand">${BAND.brand}</p>
+${opts.signin ? html`<div class="panel"><p class="brand" aria-hidden="true">${BAND.brand}</p>
 ${body}
 </div>
 <aside class="about">${SIGNIN_ABOUT}</aside>` : body}

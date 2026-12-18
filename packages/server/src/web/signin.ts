@@ -111,10 +111,11 @@ ${notice ? html`<p class="notice" role="note">${notice}</p>\n` : ""}${error ? ht
 <input id="password" type="password" name="password" autocomplete="current-password" required>
 <button type="submit">Sign in</button>
 </form>
-${passkeyControl("passkey")}`;
+${passkeyControl("passkey")}
+<p class="muted">New here and given a setup code? <a href="/setup-account">Set up your account</a></p>`;
 }
 
-const unavailablePage = (): string => page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`);
+const unavailablePage = (): string => page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`, { signin: true });
 
 /** What a new install shows while no account exists (#100): the one thing that fixes it, for the operator who opens the page. */
 const SETUP_PENDING = "Setup is pending: no account exists yet. The person who runs this server creates the first admin on the server with `witan setup --admin <name>` (README, step 3).";
@@ -284,7 +285,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       handle = username && password ? await directory.authenticate(username, password) : null;
     } else {
       // The key service is checked first, before any name is looked up: while it is not serving every request gets the one page (Cass PI3).
-      if (!throttle.keysServing()) return sendHtml(reply, 503, throttle.setupPending?.() ? page("Sign in", html`<h1>Setup is pending</h1><p>${SETUP_PENDING}</p>`) : unavailablePage());
+      if (!throttle.keysServing()) return sendHtml(reply, 503, throttle.setupPending?.() ? page("Sign in", html`<h1>Setup is pending</h1><p>${SETUP_PENDING}</p>`, { signin: true }) : unavailablePage());
       const source = throttle.guard.sourceKey(clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], throttle.isTrusted));
       // A source already over its limit is refused before it takes a place in the gate, and without the dummy hash: this tells it only about itself, and
       // a flood from one source then costs the server one read (fix round 3, item 3).
@@ -294,7 +295,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       // A place for the work that follows (the reservation and the hash), at most a share of the gate per source. A request turned away has counted
       // nothing against the account or the source: the place is taken before the reservation.
       const slot = await hashGate.acquire(source);
-      if (!slot) return sendHtml(reply.header("retry-after", "5"), 429, page("Sign in", html`<h1>Too many sign-in attempts</h1><p>Try again in a few seconds.</p>`));
+      if (!slot) return sendHtml(reply.header("retry-after", "5"), 429, page("Sign in", html`<h1>Too many sign-in attempts</h1><p>Try again in a few seconds.</p>`, { signin: true }));
       let reservation: Awaited<ReturnType<typeof throttle.guard.reservePassword>>;
       let verified: VerifyResult;
       try {

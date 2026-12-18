@@ -84,7 +84,7 @@ export function registerPassword(app: FastifyInstance, deps: PasswordPageDeps): 
         break;
       case "password_session":
         body = html`<p class="warning" role="note"><strong>Sign in again with your second factor to change your password.</strong> ${TEXT["password_session"] as string}</p>
-${shell ? "" : signOutForm(csrf)}`;
+${signOutForm(csrf)}`;
         break;
       case "password_held":
         body = blocked.until

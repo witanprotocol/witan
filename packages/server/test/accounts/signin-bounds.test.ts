@@ -139,6 +139,9 @@ describe("sign-in is bounded", () => {
       expect(r.statusCode).toBe(429);
       expect(r.headers["retry-after"]).toBeDefined();
       expect(r.body).not.toContain(name);
+      // The throttled answer is the sign-in layout too (panel and block), not the plain column, so the flow does not jump.
+      expect(r.body).toContain("Too many sign-in attempts");
+      expect(r.body).toContain('<body class="signin">');
     }
     release();
     expect([(await a).statusCode, (await b).statusCode]).toEqual([303, 303]);
@@ -237,6 +240,7 @@ describe("a factor without the attempts store fails closed", () => {
       payload: new URLSearchParams({ csrf: token, username: name, password: PASSWORD }).toString(),
     });
     expect(res.statusCode).toBe(503);
+    expect(res.body).toContain('<body class="signin">');
     expect(res.headers["set-cookie"]).toBeUndefined();
     expect(await w.liveSessions(h)).toBe(0);
     await app.close();
