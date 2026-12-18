@@ -55,13 +55,17 @@ export function topBand(s: ShellInfo): Html {
  * and gets the skip link and the band; sign-in, refusal and error pages pass none and stay bare. The sign-in page (`signin`) is bare too: its form sits in a panel
  * (first in the source) beside the block that says what Witan is.
  */
-export function page(title: string, body: Html, opts: { passkeyScript?: boolean; registerScript?: boolean; shell?: ShellInfo | undefined; before?: Html; signin?: true } = {}): string {
+export function page(
+  title: string,
+  body: Html,
+  opts: { passkeyScript?: boolean; registerScript?: boolean; shell?: ShellInfo | undefined; before?: Html; signin?: true; fullTitle?: string } = {},
+): string {
   return html`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} - Witan</title>
+<title>${opts.fullTitle ?? `${title} - Witan`}</title>
 <link rel="stylesheet" href="/assets/witan.css">
 ${opts.passkeyScript ? PASSKEY_SCRIPT : ""}${opts.registerScript ? REGISTER_SCRIPT : ""}</head>
 <body${opts.shell ? html` class="app"` : opts.signin ? html` class="signin"` : ""}>${opts.before ?? ""}${opts.shell ? html`<a class="skip" href="#main">${BAND.skip}</a>

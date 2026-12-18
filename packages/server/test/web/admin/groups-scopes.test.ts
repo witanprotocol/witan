@@ -220,6 +220,8 @@ describe("scopes (wireframes 10, 11)", () => {
     const r = await a.get("/admin/scopes/SCOPESALES", "admin");
     const t = textOf(r.body);
     expect(t).toContain("Description: Customer deals.");
+    // What a person typed is a written voice; the label before it is the server's (Kai, DESIGN-B).
+    expect(r.body).toContain('Description: <span class="written">Customer deals.</span>');
     expect(t).toContain("Groups that can read Sales");
     expect(r.body).toContain('aria-label="Remove Sales team from Sales"');
     expect(hiddenOf(r.body, "/admin/scopes/SCOPESALES/groups/remove", "token")).toBe("tok-um");

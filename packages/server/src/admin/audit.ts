@@ -58,14 +58,14 @@ async function render(d: AuditServiceDeps, entries: readonly ViewEntry[]): Promi
   const scopes = await scopeRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock }, [...scopeIds]);
   const groups: Map<GroupId, GroupRef> = entries.some((e) => e.refs.some((r) => r.type === "group")) ? await groupRefs(d.keys, d.pool, { pool: d.pool, clock: d.clock }) : new Map();
   const account = (h: string): AccountRef => people.get(h) ?? { handle: h as PersonHandle, unreadable: true };
-  // An agent is named as the agent pages name it: the name it gives now, and its client ID (Uma M1).
-  const agentNames = new Map<string, { name: string; given: boolean }>();
+  // An agent is named as the agent pages name it: the name it gives now, and its client ID (Uma M1); its reference links the entry to its page (Remy I-2).
+  const agentNames = new Map<string, { ref: string; name: string | null; given: boolean }>();
   if (agentIds.size > 0) {
-    const { rows } = await d.pool.query<{ client_id: string; name: string | null; registration: string }>(
-      "select a.client_id, coalesce(a.client_name, c.client_name) as name, a.registration from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = any($1::text[])",
+    const { rows } = await d.pool.query<{ client_id: string; ref: string; name: string | null; registration: string }>(
+      "select a.client_id, a.ref, coalesce(a.client_name, c.client_name) as name, a.registration from agents a left join oauth_clients c on c.client_id = a.client_id where a.client_id = any($1::text[])",
       [[...agentIds]],
     );
-    for (const r of rows) if (r.name !== null) agentNames.set(r.client_id, { name: r.name, given: r.registration === "pre_registered" });
+    for (const r of rows) agentNames.set(r.client_id, { ref: r.ref, name: r.name, given: r.registration === "pre_registered" });
   }
 
   return entries.map((e) => {
@@ -86,7 +86,8 @@ async function render(d: AuditServiceDeps, entries: readonly ViewEntry[]): Promi
       }
       if (r.type === "agent") {
         const named = agentNames.get(r.id);
-        return { type: "agent", role: r.role, address: r.id, ...(named !== undefined ? { name: named.name, ...(named.given ? { given: true as const } : {}) } : {}) };
+        if (named === undefined) return { type: "agent", role: r.role, address: r.id };
+        return { type: "agent", role: r.role, address: r.id, ...(named.name !== null ? { name: named.name, ...(named.given ? { given: true as const } : {}) } : {}), ref: named.ref };
       }
       return { type: "other", refType: r.type, role: r.role, id: r.id };
     });

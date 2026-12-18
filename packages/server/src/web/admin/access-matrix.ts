@@ -55,7 +55,7 @@ export function matrixTable(d: AgentDetail, posted: Record<string, string> | nul
     ...GRANT_ACTIONS.map((action): Column<MatrixRow> => ({
       header: AGENTS.actions[action],
       cell: (r) => {
-        if (!applies(r.selector, action)) return html`<span class="muted">${AGENTS.doesNotApply}</span>`;
+        if (!applies(r.selector, action)) return html`<span class="muted na">${AGENTS.doesNotApply}</span>`;
         const name = cellName(r.key, action);
         const value = posted?.[name] ?? startingEffect({ status: d.agent.status, grants: d.grants, earlierGrants: d.earlierGrants }, r.selector, action);
         const about = notes(r.selector, action);

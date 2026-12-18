@@ -28,7 +28,7 @@ import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import type { ToolDeps } from "../tools/shared.js";
-import { chosen, externalLink, html, markerNote, showText, written, type Html } from "./html.js";
+import { externalLink, html, markerNote, nameBlock, showText, written, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
 import { pageOpener } from "./page-open.js";
 import { shellFor } from "./shell.js";
@@ -129,7 +129,6 @@ function agentParts(clientId: string, name: string | null, redirectHosts: readon
  * boundary, with or without the stylesheet. The field keeps the host (REQ-PRIN-013 item 1). The queue passes no warning: it shows the warning as a block of
  * its own, at the head of the entry.
  */
-const nameBlock = (shown: Html): Html => html`<dl class="agent-name"><dt>Name chosen by the agent</dt><dd>${chosen(shown)}</dd></dl>`;
 function agentRowHtml(show: (s: string) => Html, clientId: string, name: string | null, redirectHosts: readonly string[], warning: string | null): Html {
   const parts = agentParts(clientId, name, redirectHosts, warning);
   return parts.chosen === null ? show(parts.known) : html`${show(parts.known)}${nameBlock(show(parts.chosen))}`;

@@ -8,7 +8,7 @@ import type { AdminResult, AuditEntryView, AuditPage, KeyList, SettingsView, Sig
 import type { VerifyResult } from "../../../src/audit/schema-types.js";
 import { registerAdmin } from "../../../src/web/admin/index.js";
 import { ACTOR, makeApp, textOf, type Harness, type Over } from "./harness.js";
-import { H, hiddenOf, ref, scope, tok, unreadable } from "./fixtures.js";
+import { H, group, hiddenOf, ref, scope, tok, unreadable } from "./fixtures.js";
 
 let h: Harness | undefined;
 afterEach(async () => void (await h?.close()));
@@ -95,12 +95,66 @@ describe("audit log (wireframe 19)", () => {
         entry({ actions: [{ action: "agent.status", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: ["approve"], status: ["approved"] } }], refs: [{ type: "agent", role: "subject", address: "desk-01", name: "Desk helper", given: true }] }),
       ]),
     );
-    const t = textOf((await a.get("/admin/audit", "admin")).body);
+    const body = (await a.get("/admin/audit", "admin")).body;
+    const t = textOf(body);
     // A name an administrator gave when registering the client is not the agent's own claim (Uma N1).
     expect(t).toContain("sam approved the agent desk-01 (Desk helper).");
-    // The agent is named as the agent pages name it (Uma M1).
-    expect(t).toContain("sam allowed the agent https://acme.example/a.json (calls itself Acme Notes) to propose and read in Finance.");
-    expect(t).toContain("sam approved the agent https://acme.example/b.json.");
+    // The agent is named as the agent pages name it: by its host for a metadata document, never by the name it chose (Uma M1, S4; decision #348).
+    // The name the agent chose is not mid-sentence: it follows in the labelled block (Kai #342).
+    expect(t).toContain("sam allowed the agent at acme.example to propose and read in Finance.");
+    expect(t).toContain("Name chosen by the agent Acme Notes");
+    expect(t).not.toContain("calls itself Acme Notes");
+    // An administrator's own name for a client stays a server value (no .chosen), and the chosen name is in the block only.
+    expect(body).toContain('<dl class="agent-name"><dt>Name chosen by the agent</dt><dd><bdi class="chosen">Acme Notes</bdi></dd></dl>');
+    expect(body).not.toContain('class="chosen">Desk helper');
+    // Only an agent named by its host gets the client ID line; the others' sentences hold it already.
+    expect(t).toContain("Client ID: https://acme.example/a.json");
+    expect(t).not.toContain("Client ID: desk-01");
+    expect(t).toContain("sam approved the agent at acme.example.");
+  });
+
+  // Remy I-2, Opus I-1, Uma R1-1: two metadata documents on one host, with the same chosen name, are told apart by their client IDs, a server fact.
+  it("two agents of one host differ by their client ID, shown before the name each chose, with the sentence linked to the agent's page when it has one", async () => {
+    const approve = (address: string, agentRef?: string) =>
+      entry({ actions: [{ action: "agent.status", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: ["approve"], status: ["approved"] } }], refs: [{ type: "agent", role: "subject", address, name: "Acme Notes", ...(agentRef ? { ref: agentRef } : {}) }] });
+    const a = await auditApp(pageOf([approve("https://shared.example/acme/client.json", "AGACME"), approve("https://shared.example/mallory/client.json")]));
+    const body = (await a.get("/admin/audit", "admin")).body;
+    // textOf turns the closing tag of the link into a space.
+    const t = textOf(body).replace(/ \./g, ".");
+    expect(t).toContain("sam approved the agent at shared.example. Client ID: https://shared.example/acme/client.json Name chosen by the agent Acme Notes");
+    expect(t).toContain("sam approved the agent at shared.example. Client ID: https://shared.example/mallory/client.json Name chosen by the agent Acme Notes");
+    expect(body).toContain('<p class="client-id">Client ID: <bdi>https://shared.example/acme/client.json</bdi></p>');
+    expect(body).toContain('approved <a href="/admin/agents/AGACME">the agent at <bdi>shared.example</bdi></a>.');
+    // An entry whose agent is no longer in the registry names it without a link.
+    expect(body).toContain("approved the agent at <bdi>shared.example</bdi>.");
+    expect(body.match(/<a href="\/admin\/agents\//g)).toHaveLength(1);
+  });
+
+  // Remy I-1: every name is its own element, escaped once, with an invisible code point marked, and the name an agent chose is in its block only (decision #348).
+  it("hostile names of an account, a group, a scope and an agent are escaped once, in their own element, with the marker shown", async () => {
+    const evil = "<img src=x onerror=alert(1)> &amp; \u202Eevil";
+    const a = await auditApp(
+      pageOf([
+        entry({ actions: [{ action: "group.member_add", actorKind: "person", actor: ref(H.sam, evil), attrs: {} }], refs: [{ type: "group", role: "subject", group: group("G1", evil) }, { type: "person", role: "member", account: ref(H.carol, evil) }] }),
+        entry({ actions: [{ action: "scope.map", actorKind: "person", actor: ref(H.sam, "sam"), attrs: {} }], refs: [{ type: "group", role: "subject", group: group("G1", evil) }, { type: "scope", role: "subject", scope: scope("S1", evil) }] }),
+        entry({
+          actions: [
+            { action: "agent.status", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: ["approve"], status: ["approved"] } },
+            { action: "agent.grant", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { effect: ["allow"], change: ["added"], selector: ["scope"], actions: ["read"] }, scope: scope("S1", evil) },
+          ],
+          refs: [{ type: "agent", role: "subject", address: "https://evil.example/a.json", name: evil }],
+        }),
+      ]),
+    );
+    const body = (await a.get("/admin/audit", "admin")).body;
+    expect(body).not.toContain("<img");
+    expect(body).not.toContain("&amp;amp;");
+    expect(body).toContain("&#60;img src=x onerror=alert(1)&#62; &#38;amp; ");
+    expect(body).toContain("[U+202E]");
+    expect(body.match(/<bdi>&#60;img/g)?.length).toBeGreaterThanOrEqual(6);
+    // The agent's own name is in its block, once for an entry of two actions, never in a sentence.
+    expect(body.match(/<bdi class="chosen">&#60;img/g)).toHaveLength(1);
+    expect(textOf(body)).toContain("sam approved the agent at evil.example.");
   });
 
   it("an approval lists every grant, each in its own place (Quinn Q2)", async () => {
@@ -123,9 +177,9 @@ describe("audit log (wireframe 19)", () => {
       ]),
     );
     const t = textOf((await a.get("/admin/audit", "admin")).body);
-    expect(t).toContain("allowed the agent https://acme.example/a.json to read and write personal notes in each person's private notes");
-    expect(t).toContain("allowed the agent https://acme.example/a.json to propose and read in Finance");
-    expect(t).toContain("banned the agent https://acme.example/a.json from being able to read in the organisation scope");
+    expect(t).toContain("allowed the agent at acme.example to read and write personal notes in each person's private notes");
+    expect(t).toContain("allowed the agent at acme.example to propose and read in Finance");
+    expect(t).toContain("banned the agent at acme.example from being able to read in the organisation scope");
   });
 
   it("the pager has Newer and Older by sealed cursor with the filters kept, and the last page says it is the oldest", async () => {

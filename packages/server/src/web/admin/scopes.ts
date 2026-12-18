@@ -6,7 +6,7 @@
 import type { FastifyInstance } from "fastify";
 import type { FormToken, GroupId, PersonHandle, ScopeDetail, ScopeId, StewardView } from "../../admin/api.js";
 import { NEW_SCOPE_REF } from "../../admin/scopes.js";
-import { html, type Html } from "../html.js";
+import { html, text, written, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
 import { actions, cancelLink, dataTable, errorSummary, field, focusBox, link, postForm, selectControl, statusChip, textControl, type Column } from "./components.js";
 import { ACCOUNTS, COMMON, SCOPES, fieldError } from "./copy.js";
@@ -63,7 +63,7 @@ async function scopeBody(ctx: AdminCtx, d: ScopeDetail, extra: PageExtra): Promi
   const stewardToken = d.forms["steward.add"];
   // A name that fails to open is fixed here by giving it its name again, as on the group page (Uma S2).
   const unreadable = s.name === null ? html`<p>${SCOPES.unknownBody}</p>` : "";
-  return html`${box}${unreadable}<p>${d.description ? SCOPES.descriptionIs(d.description) : SCOPES.noDescription} ${d.forms["scope.rename"] ? btn(P.scope(s.id, "/rename"), SCOPES.rename) : ""} ${d.forms["scope.describe"] ? btn(P.scope(s.id, "/describe"), SCOPES.changeDescription) : ""}</p>${
+  return html`${box}${unreadable}<p>${d.description ? html`${SCOPES.descriptionLabel} ${written(text(d.description))}` : SCOPES.noDescription} ${d.forms["scope.rename"] ? btn(P.scope(s.id, "/rename"), SCOPES.rename) : ""} ${d.forms["scope.describe"] ? btn(P.scope(s.id, "/describe"), SCOPES.changeDescription) : ""}</p>${
     d.broken ? html`<p class="notice" role="note">${SCOPES.broken(name)}</p>` : ""
   }<section class="block"><h2>${SCOPES.groupsH(name)}</h2>${d.groups.length === 0 ? html`<p class="notice">${SCOPES.noGroupsHere(name)}</p>` : html`<ul class="stack">${groupRows}</ul>`}${
     mapToken === undefined

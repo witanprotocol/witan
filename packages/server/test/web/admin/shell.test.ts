@@ -151,6 +151,15 @@ describe("the signed-in band", () => {
     expect(css).toMatch(/forced-colors: active\) \{ \.banner \{/);
     expect(adminCss).not.toMatch(/^\.banner(\.warning|\.info)? \{/m);
     expect(css).not.toContain("details-content");
+    // A long name an administrator or an agent supplied wraps inside its cell instead of widening the page (DB-1, Ivy); the notice count is capped with room under it (DB-3, Ivy P-1).
+    expect(adminCss).toMatch(/body\.admin th, body\.admin td \{ overflow-wrap: anywhere; \}/);
+    expect(css).toMatch(/\.marker-note \{ margin: 0 0 1\.5rem; \}/);
+    // The matrix select wears its value: Allow green, Deny red, Not set dashed and muted (the word stays in the select).
+    expect(adminCss).toMatch(/table\.data\.matrix select:has\(option\[value=allow\]:checked\) \{[^}]*var\(--ok\)/);
+    expect(adminCss).toMatch(/table\.data\.matrix select:has\(option\[value=deny\]:checked\) \{[^}]*var\(--err\)/);
+    // Dashed and muted only while Not set is selected: a browser without :has() shows every select plain (Opus N-1).
+    expect(adminCss).toMatch(/table\.data\.matrix select:has\(option\[value=unset\]:checked\) \{[^}]*border-style: dashed[^}]*var\(--muted\)/);
+    expect(adminCss).not.toMatch(/table\.data\.matrix select \{[^}]*(border-style: dashed|var\(--muted\))/);
   });
 });
 

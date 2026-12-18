@@ -8,7 +8,7 @@ import type { FastifyInstance } from "fastify";
 import type { AccountRef, AuditActionGroup, AuditEntryView, AuditFilters, AuditRefView } from "../../admin/api.js";
 import { AUDIT_ACTION_GROUPS } from "../../admin/api.js";
 import type { VerifyResult } from "../../audit/schema-types.js";
-import { html, text, type Html } from "../html.js";
+import { html, nameBlock, text, type Html } from "../html.js";
 import { notFoundPage } from "../layout.js";
 import { whenText } from "../time.js";
 import { actions, dataTable, errorSummary, field, pager, postForm, selectControl, time } from "./components.js";
@@ -23,48 +23,84 @@ const grouped = (ref: string): string => (ref.replace(/\s+/g, "").match(/.{1,4}/
 
 // ---- Entries -------------------------------------------------------------------------------------------------------------------------------------
 
-const personName = (a: AccountRef): string => (a.unreadable ? `the account ${grouped(a.handle)}` : a.name);
+/** A name of an account, a group or a scope is the server's (an administrator set it): in an element of its own, bidi isolated, never bare in a sentence (Kai, DESIGN-B). */
+const named = (name: string): Html => html`<bdi>${text(name)}</bdi>`;
+const personName = (a: AccountRef): Html => (a.unreadable ? html`the account ${grouped(a.handle)}` : named(a.name));
 
 /** Who did it: a name, or an unreadable account's reference, or the kind of actor. */
-function whoOf(a: AuditEntryView["actions"][number]): string {
-  if (a.actor) return a.actor.unreadable ? AUDIT.unknownPerson(grouped(a.actor.handle)) : a.actor.name;
+function whoOf(a: AuditEntryView["actions"][number]): Html {
+  if (a.actor) return a.actor.unreadable ? html`${AUDIT.unknownPerson(grouped(a.actor.handle))}` : named(a.actor.name);
   switch (a.actorKind) {
     case "system":
-      return AUDIT.server;
+      return html`${AUDIT.server}`;
     case "local_operator":
-      return AUDIT.localOperator;
+      return html`${AUDIT.localOperator}`;
     case "provider_staff":
-      return AUDIT.provider;
+      return html`${AUDIT.provider}`;
     case "agent":
-      return AUDIT.anAgent;
+      return html`${AUDIT.anAgent}`;
     default:
-      return AUDIT.somebody;
+      return html`${AUDIT.somebody}`;
   }
 }
 
 const refsOf = (e: AuditEntryView, type: AuditRefView["type"], role?: string): AuditRefView[] => e.refs.filter((r) => r.type === type && (role === undefined || r.role === role));
-const personOf = (e: AuditEntryView, role = "subject"): string => {
+const personOf = (e: AuditEntryView, role = "subject"): Html => {
   const r = refsOf(e, "person", role)[0];
-  return r && r.type === "person" ? personName(r.account) : "an account";
+  return r && r.type === "person" ? personName(r.account) : html`an account`;
 };
-const groupOf = (e: AuditEntryView): string => {
+const groupOf = (e: AuditEntryView): Html => {
   const r = refsOf(e, "group")[0];
-  return r && r.type === "group" ? (r.group.name !== null ? `the group ${r.group.name}` : `a group whose name cannot be read (${r.group.shortRef})`) : "a group";
+  return r && r.type === "group" ? (r.group.name !== null ? html`the group ${named(r.group.name)}` : html`a group whose name cannot be read (${r.group.shortRef})`) : html`a group`;
 };
 const scopeNameOf = (e: AuditEntryView): string | null => {
   const r = (refsOf(e, "scope")[0] ?? refsOf(e, "version")[0]) as Extract<AuditRefView, { scope: unknown }> | undefined;
   return r?.scope.name ? r.scope.name : null;
 };
-const scopeOf = (e: AuditEntryView): string => scopeNameOf(e) ?? "a scope";
-/** "the scope Sales", or "a scope" when the entry names none, never "the scope a scope" (Ivy). */
-const theScope = (e: AuditEntryView): string => {
+const scopeOf = (e: AuditEntryView): Html => {
   const name = scopeNameOf(e);
-  return name === null ? "a scope" : `the scope ${name}`;
+  return name === null ? html`a scope` : named(name);
 };
-/** The agent an entry is about, as the agent pages name it: its client ID and its name, marked when the agent chose it (Uma M1, N1). */
-const agentOf = (e: AuditEntryView): string => {
+/** "the scope Sales", or "a scope" when the entry names none, never "the scope a scope" (Ivy). */
+const theScope = (e: AuditEntryView): Html => {
+  const name = scopeNameOf(e);
+  return name === null ? html`a scope` : html`the scope ${named(name)}`;
+};
+/** The host of a metadata document client's address, or nothing for any other client ID. */
+const hostOf = (address: string): string | null => {
+  try {
+    return address.startsWith("https://") ? new URL(address).host : null;
+  } catch {
+    return null;
+  }
+};
+/**
+ * The agent an entry is about, as the agent pages name it: "the agent at HOST" for a metadata document client, else "the agent CLIENT-ID", and the name an
+ * administrator gave it when registering it, linked to its agent page while it is registered (Remy I-2). The name an agent chose is never inside a sentence: it
+ * follows the entry in a block of its own, behind the server's label (`chosenName`, Kai, DESIGN-B; Uma S4).
+ */
+const agentOf = (e: AuditEntryView): Html => {
   const r = refsOf(e, "agent")[0];
-  return r && r.type === "agent" ? AUDIT.agentRef(r.name, r.address, r.given === true) : "an agent";
+  if (!r || r.type !== "agent") return html`an agent`;
+  const host = hostOf(r.address);
+  const words = html`${AUDIT.theAgent} ${host === null ? named(r.address) : html`at ${named(host)}`}${r.name !== undefined && r.given === true ? html` (${named(r.name)})` : ""}`;
+  return r.ref === undefined ? words : html`<a href="${P.agent(r.ref)}">${words}</a>`;
+};
+const isAgentAction = (a: AuditEntryView["actions"][number]): boolean => a.action.startsWith("agent.") || a.action === "client.register";
+/**
+ * The full client ID of an agent the entry names by its host, once per entry, before the name it chose: two agents of one host differ only here, by a server
+ * fact (Remy I-2, Opus I-1, Uma R1-1). Any other client's sentence holds its client ID already.
+ */
+const clientIdLine = (e: AuditEntryView): Html => {
+  if (!e.actions.some(isAgentAction)) return html``;
+  const r = refsOf(e, "agent")[0];
+  return r && r.type === "agent" && hostOf(r.address) !== null ? html`<p class="client-id">${AUDIT.clientIdLead} ${named(r.address)}</p>` : html``;
+};
+/** The name the agent of an entry chose for itself, in the labelled block, once per entry, or nothing. */
+const chosenName = (e: AuditEntryView): Html => {
+  if (!e.actions.some(isAgentAction)) return html``;
+  const r = refsOf(e, "agent")[0];
+  return r && r.type === "agent" && r.name !== undefined && r.given !== true ? nameBlock(text(r.name)) : html``;
 };
 const attr = (a: AuditEntryView["actions"][number], k: string): string => a.attrs[k]?.[0] ?? "";
 const reasonOf = (a: AuditEntryView["actions"][number]): string => {
@@ -76,120 +112,125 @@ const plainActions = (v: string): string => {
   const list = v.split("+").map((x) => names[x] ?? x);
   return list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : (list[0] ?? "");
 };
+/** People named on an entry, each in an element of its own, joined as the sentence had them. */
+const peopleOf = (e: AuditEntryView): Html => {
+  const people = refsOf(e, "person", "member").flatMap((r) => (r.type === "person" ? [personName(r.account)] : []));
+  return people.length === 0 ? html`people` : html`${people.map((p, i) => html`${i > 0 ? ", " : ""}${p}`)}`;
+};
 
 /** REQ-WRT-014: the `self` mark of a confirmation, shown only on an entry that hides nothing (it would tell an admin that the actor wrote a version the admin cannot read, REQ-AUD-051). */
 const selfOf = (e: AuditEntryView, a: AuditEntryView["actions"][number], text: string): string => (!e.hasHidden && attr(a, "self") === "true" ? `, ${text}` : "");
 
 /** The sentence of one action, without its actor. A note-level entry that hides anything names no scope, no count and no status (REQ-AUD-051 item 3). */
-export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]): string {
-  const objects = e.hasHidden ? AUDIT.hidden : `a version in ${scopeOf(e)}`;
+export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]): Html {
+  const objects = e.hasHidden ? html`${AUDIT.hidden}` : html`a version in ${scopeOf(e)}`;
   switch (a.action) {
     case "account.create":
-      return `created the account of ${personOf(e)}`;
+      return html`created the account of ${personOf(e)}`;
     case "account.setup_code": {
       const c = attr(a, "change");
-      return c === "cancelled" ? `cancelled the setup code of ${personOf(e)}` : c === "replaced" ? `replaced the setup code of ${personOf(e)}` : c === "voided" ? `stopped the setup code of ${personOf(e)} after too many wrong tries` : `made a setup code for ${personOf(e)}`;
+      return c === "cancelled" ? html`cancelled the setup code of ${personOf(e)}` : c === "replaced" ? html`replaced the setup code of ${personOf(e)}` : c === "voided" ? html`stopped the setup code of ${personOf(e)} after too many wrong tries` : html`made a setup code for ${personOf(e)}`;
     }
     case "account.disable":
-      return `turned off the account of ${personOf(e)}`;
+      return html`turned off the account of ${personOf(e)}`;
     case "account.enable":
-      return `turned on the account of ${personOf(e)}`;
+      return html`turned on the account of ${personOf(e)}`;
     case "account.role":
-      return attr(a, "change") === "granted" ? `made ${personOf(e)} an administrator` : `removed ${personOf(e)} as an administrator`;
+      return attr(a, "change") === "granted" ? html`made ${personOf(e)} an administrator` : html`removed ${personOf(e)} as an administrator`;
     case "account.sessions_revoke":
-      return `signed ${personOf(e)} out everywhere`;
+      return html`signed ${personOf(e)} out everywhere`;
     case "account.password_reenable":
-      return `turned password sign-in back on for ${personOf(e)}`;
+      return html`turned password sign-in back on for ${personOf(e)}`;
     case "account.password_disable":
-      return `turned off password sign-in for ${personOf(e)} after too many wrong passwords`;
+      return html`turned off password sign-in for ${personOf(e)} after too many wrong passwords`;
     case "account.password_change":
-      return `changed the password of ${personOf(e)}`;
+      return html`changed the password of ${personOf(e)}`;
     case "account.recovery":
-      return "signed in with a recovery code";
+      return html`signed in with a recovery code`;
     case "factor.bind":
-      return `added a second factor to ${personOf(e)}`;
+      return html`added a second factor to ${personOf(e)}`;
     case "factor.remove":
-      return `removed a second factor of ${personOf(e)}`;
+      return html`removed a second factor of ${personOf(e)}`;
     case "factor.disable":
-      return `turned off an authenticator app of ${personOf(e)} after too many wrong codes`;
+      return html`turned off an authenticator app of ${personOf(e)} after too many wrong codes`;
     case "factor.reset":
-      return `reset the second factors of ${personOf(e)}${reasonOf(a)}`;
+      return html`reset the second factors of ${personOf(e)}${reasonOf(a)}`;
     case "recovery_codes.issue":
-      return `issued new recovery codes for ${personOf(e)}`;
+      return html`issued new recovery codes for ${personOf(e)}`;
     case "steward.add":
-      return `made ${personOf(e)} a steward of ${scopeOf(e)}`;
+      return html`made ${personOf(e)} a steward of ${scopeOf(e)}`;
     case "steward.remove":
-      return `removed ${personOf(e)} as a steward of ${scopeOf(e)}`;
+      return html`removed ${personOf(e)} as a steward of ${scopeOf(e)}`;
     case "group.create":
-      return `created ${groupOf(e)}`;
+      return html`created ${groupOf(e)}`;
     case "group.change":
-      return `changed ${groupOf(e)}`;
+      return html`changed ${groupOf(e)}`;
     case "group.delete":
-      return `deleted ${groupOf(e)}`;
+      return html`deleted ${groupOf(e)}`;
     case "group.member_add":
-      return `added ${refsOf(e, "person", "member").map((r) => (r.type === "person" ? personName(r.account) : "")).join(", ") || "people"} to ${groupOf(e)}`;
+      return html`added ${peopleOf(e)} to ${groupOf(e)}`;
     case "group.member_remove":
-      return `removed ${refsOf(e, "person", "member").map((r) => (r.type === "person" ? personName(r.account) : "")).join(", ") || "people"} from ${groupOf(e)}`;
+      return html`removed ${peopleOf(e)} from ${groupOf(e)}`;
     case "scope.create":
-      return `created ${theScope(e)}`;
+      return html`created ${theScope(e)}`;
     case "scope.change":
-      return `changed ${theScope(e)}`;
+      return html`changed ${theScope(e)}`;
     case "scope.map":
-      return `gave ${groupOf(e)} access to ${theScope(e)}`;
+      return html`gave ${groupOf(e)} access to ${theScope(e)}`;
     case "scope.unmap":
-      return `removed ${groupOf(e)} from ${theScope(e)}`;
+      return html`removed ${groupOf(e)} from ${theScope(e)}`;
     case "agent.status": {
       const c = attr(a, "change");
       const ag = agentOf(e);
-      return c === "approve" ? `approved ${ag}` : c === "block" ? `blocked ${ag}` : c === "unblock" ? `unblocked ${ag}` : `set ${ag} back to New because of a change in how it signs in`;
+      return c === "approve" ? html`approved ${ag}` : c === "block" ? html`blocked ${ag}` : c === "unblock" ? html`unblocked ${ag}` : html`set ${ag} back to New because of a change in how it signs in`;
     }
     case "agent.grant": {
       const sel = attr(a, "selector");
-      const where = sel === "scope" ? (a.scope ? (a.scope.name ?? "a scope") : scopeOf(e)) : sel === "private" ? "each person's private notes" : sel === "groups" ? "every group scope" : "the organisation scope";
+      const where = sel === "scope" ? (a.scope ? (a.scope.name ? named(a.scope.name) : html`a scope`) : scopeOf(e)) : html`${sel === "private" ? "each person's private notes" : sel === "groups" ? "every group scope" : "the organisation scope"}`;
       // Every action of the grant, however many records carried them (Quinn Q2).
       const what = plainActions([...new Set((a.attrs["actions"] ?? []).flatMap((v) => v.split("+")))].sort().join("+"));
       const removed = attr(a, "change") === "removed";
       const ag = agentOf(e);
-      return attr(a, "effect") === "deny" ? `${removed ? "removed the ban on" : "banned"} ${ag} from being able to ${what} in ${where}` : `${removed ? "removed the permission of" : "allowed"} ${ag} to ${what} in ${where}`;
+      return attr(a, "effect") === "deny" ? html`${removed ? "removed the ban on" : "banned"} ${ag} from being able to ${what} in ${where}` : html`${removed ? "removed the permission of" : "allowed"} ${ag} to ${what} in ${where}`;
     }
     case "client.register": {
       const words: Record<string, string> = { auth_method: "authentication method", name: "display name", redirect_uris: "redirect URIs" };
       const changed = attr(a, "fields").split("+").map((f) => words[f] ?? f).join(" and ");
-      return attr(a, "change") === "added" ? `registered ${agentOf(e)} as a client` : `changed the registration of ${agentOf(e)}: its ${changed} changed`;
+      return attr(a, "change") === "added" ? html`registered ${agentOf(e)} as a client` : html`changed the registration of ${agentOf(e)}: its ${changed} changed`;
     }
     case "setting.org_name":
-      return "changed the organisation name";
+      return html`changed the organisation name`;
     case "setting.observation_window":
-      return `changed the observation window from ${attr(a, "old")} to ${attr(a, "new")} hours`;
+      return html`changed the observation window from ${attr(a, "old")} to ${attr(a, "new")} hours`;
     case "signing_key.rotate":
-      return `replaced the signing key${reasonOf(a)}`;
+      return html`replaced the signing key${reasonOf(a)}`;
     case "signing_key.revoke":
-      return `revoked a signing key${reasonOf(a)}`;
+      return html`revoked a signing key${reasonOf(a)}`;
     case "version.approve":
-      return `published ${objects}${selfOf(e, a, "which they wrote themselves")}`;
+      return html`published ${objects}${selfOf(e, a, "which they wrote themselves")}`;
     case "version.reject":
     case "version.declassify_reject":
-      return `rejected ${objects}`;
+      return html`rejected ${objects}`;
     case "version.declassify":
-      return `declassified ${objects}${selfOf(e, a, "a proposal they wrote themselves")}`;
+      return html`declassified ${objects}${selfOf(e, a, "a proposal they wrote themselves")}`;
     case "version.delete":
-      return `deleted ${objects}`;
+      return html`deleted ${objects}`;
     case "version.restore":
-      return `restored ${objects}`;
+      return html`restored ${objects}`;
     case "version.rollback":
-      return `rolled back ${objects}`;
+      return html`rolled back ${objects}`;
     case "version.withhold":
-      return `withheld ${objects}`;
+      return html`withheld ${objects}`;
     default:
-      return `did: ${a.action.replace(/[._]/g, " ")}`;
+      return html`did: ${a.action.replace(/[._]/g, " ")}`;
   }
 }
 
-function entryRows(e: AuditEntryView): { time: string; who: string; what: Html }[] {
+function entryRows(e: AuditEntryView): { time: string; who: Html; what: Html }[] {
   const first = e.actions[0];
   if (!first) return [];
   const lines = e.actions.map((a) => html`<li>${whatOf(e, a)}.</li>`);
-  return [{ time: e.time, who: whoOf(first), what: e.actions.length === 1 ? html`${whatOf(e, first)}.` : html`<ul class="stack">${lines}</ul>` }];
+  return [{ time: e.time, who: whoOf(first), what: html`${e.actions.length === 1 ? html`${whatOf(e, first)}.` : html`<ul class="stack">${lines}</ul>`}${clientIdLine(e)}${chosenName(e)}` }];
 }
 
 // ---- Filters -------------------------------------------------------------------------------------------------------------------------------------
@@ -307,7 +348,7 @@ export function registerAudit(app: FastifyInstance, deps: AdminDeps): void {
         caption: AUDIT.tableCaption,
         columns: [
           { header: AUDIT.colTime, cell: (r) => time(r.time) },
-          { header: AUDIT.colWho, cell: (r) => text(r.who) },
+          { header: AUDIT.colWho, cell: (r) => r.who },
           { header: AUDIT.colWhat, cell: (r) => r.what },
         ],
         rows,

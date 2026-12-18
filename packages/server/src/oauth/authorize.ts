@@ -9,7 +9,7 @@ import { csrfOk, issueCsrf } from "../web/signin.js";
 import type { Notices } from "../accounts/notices.js";
 import { authorizeGate } from "../accounts/signin.js";
 import type { AccountRecordStore } from "../accounts/store.js";
-import { html, text, type Html } from "../web/html.js";
+import { html, nameBlock, text, type Html } from "../web/html.js";
 import { forbiddenPage, page, sendHtml } from "../web/layout.js";
 import { humanRoute } from "../web/pages.js";
 import { assuranceLevel } from "../agents/registry.js";
@@ -150,7 +150,7 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     const body = html`<h1>Allow this application?</h1>
 ${warning}<p>${who} asks to connect to your Witan brain. After approval it returns to <strong>${text(redirectHost)}</strong>.</p>
 <p>This application will act as you. It gets only the access an administrator has granted it in your organisation; approving does not widen that.</p>
-${chosen === null ? html`` : html`<dl class="agent-name"><dt>Name chosen by the agent</dt><dd><bdi class="chosen">${chosen}</bdi></dd></dl>\n`}<form method="post" action="/authorize">
+${chosen === null ? html`` : html`${nameBlock(chosen)}\n`}<form method="post" action="/authorize">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="consent" value="${nonce}">
 ${hidden("client_id", client.clientId)}${hidden("redirect_uri", redirectUri)}${hidden("code_challenge", r.v.challenge)}${hidden("code_challenge_method", "S256")}${hidden("state", r.v.state)}${hidden("resource", r.v.resource)}${hidden("response_type", "code")}<button type="submit" name="decision" value="approve">Approve</button>

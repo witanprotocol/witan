@@ -16,6 +16,7 @@ import type { AuditEntry } from "../../src/audit/vocabulary.js";
 import { runAuditCli } from "../../src/cli/audit.js";
 import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import type { PersonHandle } from "../../src/directory/types.js";
+import { addAgent } from "../helpers/authz.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
 const uniq = (p: string): string => `${p}${randomUUID().slice(0, 8)}`;
@@ -94,6 +95,27 @@ describe("the audit log section", () => {
     expect(await auditPage(d, member, { filters: {} })).toEqual({ kind: "page", entries: [] });
     expect(await checkLog(d, member, { heads: "" })).toEqual({ kind: "not_admin" });
     expect(await chainHead(d, member)).toBeNull();
+  });
+
+  // Remy I-2, Opus I-1, Uma R1-1: the page links an entry's agent to its own page, so it needs the entry's reference; an agent no longer registered has none.
+  it("an agent of an entry carries the reference of its agent page when it is still registered", async () => {
+    const kept = `https://${uniq("h")}.example/client.json`;
+    const gone = `https://${uniq("h")}.example/client.json`;
+    await addAgent(pool(), w.k.keys.currentOrgId, kept, "approved", { defaults: false });
+    const approved = (clientId: string): AuditEntry => ({
+      actionId: w.audit.audit.newActionId(),
+      action: "agent.status",
+      actor: pageActor({ handle: a.handle, kind: "full" }),
+      refs: [{ type: "agent", id: clientId, role: "subject" }],
+      attrs: { change: "approve", status: "approved" },
+    });
+    await append([approved(kept), approved(gone)]);
+    const p = await auditPage(d, a, { filters: {} });
+    if (p.kind !== "page") throw new Error("expected a page");
+    const agentOf = (clientId: string) => p.entries.flatMap((e) => e.refs).find((r) => r.type === "agent" && r.address === clientId);
+    const { rows } = await pool().query<{ ref: string }>("select ref from agents where client_id = $1", [kept]);
+    expect(agentOf(kept)).toEqual({ type: "agent", role: "subject", address: kept, ref: rows[0]?.ref });
+    expect(agentOf(gone)).toEqual({ type: "agent", role: "subject", address: gone });
   });
 
   it("the check returns the CLI's result field for field, with a kept head from the download; another running check gives check_running", async () => {

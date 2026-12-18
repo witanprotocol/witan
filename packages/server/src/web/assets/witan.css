@@ -54,6 +54,8 @@ button[aria-disabled="true"] { cursor: progress; }
 .notice, .warning, .marker-note, .success { padding: .5rem .75rem; border: 1px solid var(--line); border-left-width: 4px; border-radius: var(--radius); }
 .success { border-color: var(--ok); }
 .warning, .marker-note { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn); }
+/* A warning can quote a long client ID or address: it wraps inside the box instead of widening the page (WCAG 1.4.10; Ivy R2-1). */
+.warning { overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
 /* A name an agent chose for itself (REQ-PRIN-013): written by the agent, so in the written voice, italic, set apart in a box the server never uses for its own words. */
 .chosen { font-family: var(--serif); font-style: italic; background: var(--claim-bg); border: 1px solid var(--field); border-radius: var(--radius); padding: 0 .25em; unicode-bidi: isolate; overflow-wrap: anywhere; }
@@ -208,3 +210,6 @@ ul.sources pre.content.written { padding: 1rem 1.25rem; }
   pre.content.written { padding: 2rem 2.25rem; }
 }
 @media (forced-colors: active) { .level, .item > .warning, pre.content.written { border-color: CanvasText; } }
+
+/* The count of invisible characters has room under it before the fields (Ivy DB-3 P-1); its width is capped with the other prose of main. */
+.marker-note { margin: 0 0 1.5rem; }
