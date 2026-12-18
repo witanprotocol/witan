@@ -112,6 +112,11 @@ export interface RunOpts {
   target?: PersonHandle;
   /** The object's current state in the shape it was bound in, read under the locks; null when it no longer exists. Absent: the body compares. */
   current?: (tx: PoolClient) => Promise<Bound | null>;
+  /**
+   * Checks of the submission against what the form token itself is bound to, which end the action (as `stale`) before the freshness check, so that input a
+   * step-up would keep never holds what the form did not show (REQ-AUTHZ-044 item 6.7, Rex round 5).
+   */
+  check?: (tx: PoolClient, bound: Bound) => Promise<void>;
   /** For a `diff` row: whether the request widens, from the stored state at the bound generation (REQ-SEC-048, last paragraph). */
   widens?: (tx: PoolClient, bound: Bound) => Promise<boolean>;
   /** Keeps the request's input across the step-up (REQ-ADM-005, Task 3). */
@@ -128,8 +133,8 @@ const isOutage = (e: unknown): boolean => e instanceof AuditUnavailable || e ins
 
 /**
  * Runs one admin form's action. Inside one transaction, after the names and org locks: the form row is locked and checked (another session, kind or
- * object: `forbidden`; used: `stale` `used`); the actor's account status and admin role are read again (not an enabled admin: `not_admin`); freshness
- * comes from the table; the bound state is compared with the current one (`stale` `changed`); the form is marked used, `witan.admin_action` is set
+ * object: `forbidden`; used: `stale` `used`); the actor's account status and admin role are read again (not an enabled admin: `not_admin`); the checks
+ * against the token's own binding run (`check`); freshness comes from the table; the bound state is compared with the current one (`stale` `changed`); the form is marked used, `witan.admin_action` is set
  * (#277 item 7) and the body runs, its audit append last. A body result `confirm` uses the form and issues a new single-use one bound to the same state
  * (Kai M9). Every other ending rolls back, the form use included (REQ-AUD-023).
  */
@@ -165,6 +170,7 @@ export async function runAdminAction<T>(
         const t = await db.query<{ is_admin: boolean }>("select u.is_admin from persons p join users u on u.person_id = p.id where p.person_handle = $1", [opts.target]);
         targetIsAdmin = t.rows[0]?.is_admin === true;
       }
+      await opts.check?.(db, bound);
       const widens = opts.widens ? await opts.widens(db, bound) : undefined;
       if (needsFresh(kind, { isAdmin: targetIsAdmin, ...(widens !== undefined ? { widens } : {}) }) && !isFresh({ secondFactorAt: me.second_factor_at }, deps.clock.now())) {
         throw new AdminAbort({ kind: "not_fresh" });

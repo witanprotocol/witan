@@ -155,6 +155,7 @@ export const REFUSAL: Record<RefusalKey, (n: RefusalNames) => { h1: string; text
   blocked_widening: (n) => ({ h1: "The agent is blocked", text: `${nm(n.agent, "This agent")} is blocked. Unblock it before you give it more access. ${NOTHING}` }),
   blocked_new: (n) => ({ h1: "The agent is blocked", text: `${nm(n.agent, "This agent")} is blocked and has not been approved. Its access cannot be changed until you unblock it and approve it. ${NOTHING}` }),
   conflicting_choices: () => ({ h1: "The choices disagree", text: `Two of your choices give the same access different settings. Check the choices and send the form again. ${NOTHING}` }),
+  unknown_option: () => ({ h1: "That way of setting access is not offered", text: `The form named a way of setting access that this page does not offer. Open the approval page again and send the form from there. ${NOTHING}` }),
   check_running: () => ({ h1: "A check is already running", text: "A check is already running. Try again when it has finished." }),
   self_disable: () => ({ h1: "Your own account cannot be turned off", text: `You cannot turn off your own account. ${NOTHING}` }),
   not_readable: () => ({ h1: "The record cannot be opened", text: `This account's record cannot be opened, so this cannot be done. ${NOTHING}` }),
@@ -559,6 +560,10 @@ export const SCOPES = {
 
 // ---- Agents (Task 18; Uma F9, wireframes 12 to 15) ------------------------------------------------------------------------------------------------
 
+/** The legend of the earlier grants on the approval form, also named by the note on cells denied before. */
+const EARLIER_H = "Access it had before";
+const MODE_CHOOSE = "Choose scopes and actions";
+
 export const AGENTS = {
   h1: "Agents",
   intro: "An agent is an AI app that people use with Witan. An agent can never see more than the person using it. Here you decide how much of that it may use.",
@@ -639,14 +644,31 @@ export const AGENTS = {
   approveH1: (name: string): string => `Approve ${name} and set its access`,
   howMuch: (name: string): string => `How much may ${name} do?`,
   modePersonal: "Personal notes only",
-  modePersonalHelp: "It reads, writes and deletes each person's own private notes, and nothing shared. These are saved as access you can change later.",
+  // True whatever the table holds, since the table counts under every option (Uma U-3, Quinn Q-5), and with "Allow again" ticked (Rex round 5 issue 4).
+  modePersonalHelp: `It reads, writes and deletes each person's own private notes, unless you change those cells in the table below. Shared scopes stay closed unless you allow them there or tick "Allow again" for them under "${EARLIER_H}". These are saved as access you can change later.`,
   modePreset: "Read, propose and propose corrections in every shared scope the person belongs to",
   modePresetHelp: "Rejecting and deleting are not included; add them for a scope below if you need them.",
   modePresetOff: "Not available for this agent, because its identity is not checked well enough. Choose specific scopes below.",
-  modeChoose: "Choose scopes and actions",
+  modeChoose: MODE_CHOOSE,
   modeChooseHelp: "Set each cell of the table below.",
-  giveAgain: (cell: string): string => `Give again: ${cell}`,
-  earlierH: "Access it had before",
+  // Before the table and outside the choice of option, so it holds under every option (REQ-ADM-042, Uma U-1).
+  prefillNote:
+    "The cells for each person's private notes start at Allow for reading, writing and deleting, as a new agent has them, unless the agent already had a setting for one. What you set in the table is saved under whichever option you choose. Change a cell to Not set or Deny if the agent should not have it.",
+  /**
+   * The private cells that start at Not set because of an earlier deny, named in the table's words, what Not set gives under one by one, and that under any
+   * other option it gives Allow (REQ-ADM-042; Uma round 5: one sentence whatever options are offered).
+   */
+  deniedBeforeNote: (cells: readonly string[]): string => {
+    const one = cells.length === 1;
+    const all = [...cells];
+    const last = all.pop() ?? "";
+    const it = one ? "it" : "them";
+    return `${all.length === 0 ? last : `${all.join(", ")} and ${last}`} ${one ? "was" : "were"} denied before, so ${one ? "it starts" : "they start"} at Not set. Under "${MODE_CHOOSE}", Not set gives no access there. With any other option, a cell left at Not set is given Allow. To keep ${it} out, set ${it} to Deny, or tick "Deny again" for ${it} under "${EARLIER_H}".`;
+  },
+  /** The mark under the control of a cell denied before, which the note above the table names (Ivy round 5). */
+  deniedBeforeMark: "Denied before",
+  giveAgain: (effect: "allow" | "deny", cell: string): string => `${effect === "allow" ? "Allow again" : "Deny again"}: ${cell}`,
+  earlierH: EARLIER_H,
   approveButton: "Approve and save access",
   saveAccess: "Save access",
   changeH1: (name: string): string => `Change the access of ${name}`,

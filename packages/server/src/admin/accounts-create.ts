@@ -21,7 +21,7 @@ import { personKeyFor } from "../items/sealing.js";
 import type { KeyringStore } from "../keyring/store.js";
 import type { AdminActor, AdminResult, DraftKey, FieldErrorKey, FormKind, FormToken, GroupId, SetupCodeIssued } from "./api.js";
 import { AdminAbort, precheckAdminAction, runAdminAction, type AdminTx, type RunDeps, type RunOpts } from "./commit.js";
-import type { DraftInput } from "./drafts.js";
+import { LOST_DRAFT_KEY, type DraftInput } from "./drafts.js";
 import type { Bound } from "./forms.js";
 
 /** The object reference of the account list's create form: it is bound to nothing (a new account has no generation). */
@@ -39,7 +39,7 @@ export interface AccountAdminDeps extends RunDeps {
 
 const who = (actor: AdminActor) => pageActor({ handle: actor.handle, kind: "full" });
 const draftOf = (d: AccountAdminDeps, actor: AdminActor, kind: FormKind, ref: string, input: DraftInput) =>
-  d.drafts ? { draft: () => d.drafts?.keep(actor.pageSessionId, kind, ref, input) ?? ("" as DraftKey) } : {};
+  d.drafts ? { draft: () => d.drafts?.keep(actor.pageSessionId, kind, ref, input) ?? LOST_DRAFT_KEY } : {};
 
 /** Creates a member account with no password and a setup code (REQ-PRIN-029 items 1 and 2). */
 export async function createAccount(d: AccountAdminDeps, actor: AdminActor, token: FormToken, input: { name: string; groups: GroupId[] }): Promise<AdminResult<SetupCodeIssued>> {

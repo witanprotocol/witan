@@ -9,7 +9,7 @@ import { keyForm } from "../../src/accounts/name.js";
 import { setupCodeMatches, SETUP_CODE_LIFETIME_MS } from "../../src/accounts/setup-code.js";
 import { cancelAccountSetupCode, createAccount, CREATE_FORM_REF, reissueSetupCode, type AccountAdminDeps } from "../../src/admin/accounts-create.js";
 import type { AdminActor, FormKind, FormToken, GroupId } from "../../src/admin/api.js";
-import { DraftStore } from "../../src/admin/drafts.js";
+import { DraftStore, LOST_DRAFT_KEY } from "../../src/admin/drafts.js";
 import { formTokenHash, issueForm, type Bound } from "../../src/admin/forms.js";
 import type { PersonHandle } from "../../src/directory/types.js";
 import { insertGroup } from "../helpers/accounts.js";
@@ -115,6 +115,9 @@ describe("account creation with a setup code", () => {
     const up = await createAccount({ ...d, drafts }, stale, await form(stale, "account.create", CREATE_FORM_REF), { name, groups: ticked });
     expect(up.kind).toBe("stepup");
     expect(drafts.get(stale.pageSessionId, up.kind === "stepup" ? up.draftKey : "")?.input).toEqual({ name, groups: ticked });
+    // A draft the store cannot keep comes back as the key that names none, so the page says the entries were not kept (REQ-ADM-005 item 5).
+    const full = { keep: () => null };
+    expect(await createAccount({ ...d, drafts: full }, stale, await form(stale, "account.create", CREATE_FORM_REF), { name, groups: ticked })).toEqual({ kind: "stepup", draftKey: LOST_DRAFT_KEY });
     expect(await entryOf(name)).toBeNull();
     const actor = await newActor();
     const token = await form(actor, "account.create", CREATE_FORM_REF);

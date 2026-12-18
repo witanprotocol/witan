@@ -400,7 +400,7 @@ describe("slice 3 admin actions: the org row, the form, then accounts, groups, s
     await recordRedemption(w.k.db.app, w.k.keys.currentOrgId, { clientId, name: "c", redirectUris: [`https://${host}/cb`], host, source: "cimd", tokenEndpointAuthMethod: "none" });
     const ref = (await w.k.db.pool.query<{ ref: string }>("select ref from agents where client_id = $1", [clientId])).rows[0]?.ref as AgentRef;
     const agentForm = async (kind: "agent.approve" | "agent.grants" | "agent.block" | "agent.unblock"): Promise<FormToken> => need((await agentDetail(d, a, ref))?.forms[kind]);
-    done(await approveAgent(d, a, await agentForm("agent.approve"), ref, { cells: [], preset: true, giveAgain: [] }));
+    done(await approveAgent(d, a, await agentForm("agent.approve"), ref, { cells: [], access: "preset", giveAgain: [] }));
     done(await saveAgentGrants(d, a, await agentForm("agent.grants"), ref, { cells: [{ selector: { kind: "org" }, action: "read", effect: "unset" }, { selector: { kind: "scope", scopeId: sc }, action: "read", effect: "allow" }] }));
     done(await blockAgent(d, a, await agentForm("agent.block"), ref));
     done(await unblockAgent(d, a, await agentForm("agent.unblock"), ref));

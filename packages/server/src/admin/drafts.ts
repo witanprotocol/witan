@@ -4,7 +4,7 @@
 // page shows its `draft_expired` line. A draft belongs to one page session, by its ID, never to a handle: revoking another session of the same account
 // leaves it. It is never written to a URL, a log line or a store, and never submitted by itself: the admin posts the refilled form.
 import type { Clock } from "../clock.js";
-import { FIELD_NAMES, GRANT_ACTIONS, type DraftKey, type FieldName, type FormKind, type KeptChoices, type KeptInput } from "./api.js";
+import { ACCESS_OPTIONS, FIELD_NAMES, GRANT_ACTIONS, type DraftKey, type FieldName, type FormKind, type KeptChoices, type KeptInput } from "./api.js";
 import { randomToken } from "./forms.js";
 
 /** The fields a draft may hold. No field of the contract is a secret; the reset tick is the one that is never kept (REQ-ADM-015). */
@@ -31,11 +31,14 @@ const CHOICES: Readonly<Record<keyof KeptChoices, (v: unknown) => boolean>> = {
   groups: isStrings,
   admin: (v) => typeof v === "boolean",
   stewardOf: isStrings,
-  access: (v) => v === "personal" || v === "preset" || v === "choose",
+  access: (v) => (ACCESS_OPTIONS as readonly unknown[]).includes(v),
   cells: isCells(["allow", "deny", "unset"]),
   giveAgain: isCells(["allow", "deny"]),
+  basis: isStrings,
 };
 export const DRAFT_TTL_MS = 30 * 60_000;
+/** The key of a draft that could not be kept: it has the shape of a key and names no draft, so the form shown after the step-up says its entries were not kept. */
+export const LOST_DRAFT_KEY = "0".repeat(26) as DraftKey;
 export const MAX_DRAFTS_PER_SESSION = 20;
 export const MAX_DRAFT_BYTES = 16 * 1024;
 

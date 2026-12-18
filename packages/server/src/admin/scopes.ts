@@ -119,7 +119,7 @@ export async function scopeDetail(d: ScopeServiceDeps, actor: AdminActor, id: Sc
 }
 
 /** Runs `read` on one repeatable read, read-only transaction: every statement sees the same snapshot. */
-async function snapshotOf<T>(d: ScopeServiceDeps, read: (c: PoolClient) => Promise<T>): Promise<T> {
+export async function snapshotOf<T>(d: Pick<ScopeServiceDeps, "pool">, read: (c: PoolClient) => Promise<T>): Promise<T> {
   const c = await d.pool.connect();
   let done = false;
   try {

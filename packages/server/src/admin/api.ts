@@ -83,6 +83,7 @@ export const REFUSAL_KEYS = [
   "blocked_widening",
   "blocked_new",
   "conflicting_choices",
+  "unknown_option",
   "check_running",
   "self_disable",
   "not_readable",
@@ -122,9 +123,11 @@ export interface KeptChoices {
   readonly groups?: readonly string[];
   readonly admin?: boolean;
   readonly stewardOf?: readonly string[];
-  readonly access?: "personal" | "preset" | "choose";
+  readonly access?: AccessOption;
   readonly cells?: readonly GrantSetting[];
   readonly giveAgain?: readonly GrantCell[];
+  /** What the approval form's starting values came from when its draft was kept (`startBasis`); the draft is shown again only while it is unchanged. */
+  readonly basis?: readonly string[];
 }
 
 /** The admin's own entries, given back to the page after a field error or a step-up so it can show them again. Never a secret (REQ-ADM-005 item 2). */
@@ -456,6 +459,8 @@ export interface AgentSummary {
 
 export interface AgentDetail {
   agent: AgentSummary;
+  /** The entry's generation, which its forms are bound to (REQ-SEC-049): a step-up draft of the approval is shown again only at this generation (REQ-ADM-005 item 6). */
+  generation: number;
   method: AgentMethod;
   registration: AgentRegistration;
   /** The client ID metadata document URL, as text only. */
@@ -474,9 +479,15 @@ export interface AgentDetail {
   forms: Forms<"agent.approve" | "agent.grants" | "agent.give_again" | "agent.block" | "agent.unblock">;
 }
 
+/** How the approval form sets access (REQ-ADM-042): the new-agent defaults only, the preset, or every cell one by one. */
+export type AccessOption = "personal" | "preset" | "choose";
+export const ACCESS_OPTIONS: readonly AccessOption[] = ["personal", "preset", "choose"];
+
+/** What an approval form submits (REQ-AUTHZ-044 item 6.6): the option it names, every cell it shows, and the earlier grants ticked to give again. */
 export interface AgentApproveInput {
+  /** The option named; null for one the page does not offer, which the server refuses (`unknown_option`) only after the stale checks of item 6.7. */
+  access: AccessOption | null;
   cells: GrantSetting[];
-  preset: boolean;
   giveAgain: GrantCell[];
 }
 

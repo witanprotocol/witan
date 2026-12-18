@@ -58,6 +58,8 @@ export interface PageExtra {
   /** The line above the form after a step-up round trip. */
   line?: FormLine;
   status?: number;
+  /** The answer was stale: the page shows the current state, never the values of the stale submission (REQ-SEC-049, REQ-AUTHZ-044 item 6.3). */
+  stale?: boolean;
 }
 
 export type FormLine = "stepped" | "draft_expired";
@@ -277,7 +279,7 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
         case "invalid":
           return h.rerender({ errors: r.fields, kept: r.input, status: 400 });
         case "stale":
-          return h.rerender({ box: r.why === "used" ? STALE.used : STALE.changed(h.subject ?? "This page"), status: 409 });
+          return h.rerender({ box: r.why === "used" ? STALE.used : STALE.changed(h.subject ?? "This page"), status: 409, stale: true });
         case "forbidden":
           return forbiddenPage(reply);
         case "not_admin":

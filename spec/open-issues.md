@@ -1,6 +1,6 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, OI-26, OI-27 and OI-37 on 2026-12-06, and OI-38 on 2026-12-11. No issue is open.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, OI-26, OI-27 and OI-37 on 2026-12-06, OI-38 on 2026-12-11, and OI-39 and OI-40 on 2026-12-15. No issue is open.
 
 ## Open
 
@@ -9,6 +9,15 @@ No issue is open.
 The audit log mechanics that slice 2b relies on are specified in `spec/audit-log.md` (BP-27), on the three conditions set for them: an action and its audit record commit together or not at all (REQ-AUD-020); TC-CRYPT-013 verifies the chain through the setup CLI's verification command, or in a test build the inspection hook, until the admin page exists (REQ-AUD-041); and the audit log is built before any slice 2b task that writes an audit record.
 
 ## Resolved
+
+### Resolved on 2026-12-15
+
+OI-39 and OI-40 were raised in the specification of the approval form's prefill (decision #327, REQ-AUTHZ-044 item 6). Settled by Cora under the owner's standing delegation (decision #331, on the advice of the design adviser and the review of the security model owner; the owner may overrule).
+
+| Issue | Ruling | Rationale |
+|---|---|---|
+| OI-39. Which `private` cells the prefill sets | Option B: `read`, `write_private` and `delete` on `private`, the new-agent defaults of REQ-AUTHZ-012 (REQ-AUTHZ-044 item 6.1). No prefill on a cell for which an earlier grant offered again is a deny (item 6.2). Option A, `read` and `write_private` only, was not taken. | Decision #327 says the prefill matches what the agent had as `new`. With one table under every option, the table then agrees with what the defaults-only option stores. It grants nothing a `new` agent or the defaults-only option does not already hold. Whether REQ-AUTHZ-012 keeps `delete` is a separate question for the owner; the defaults and the prefill change together. |
+| OI-40. A prefilled cell under the form's other options | Option A: under the defaults-only and preset options, the server compares the value submitted for each cell with its starting value (the stored effect, else not set for a cell with an earlier deny offered again, else the prefill, else not set), computed again from the state the form token is bound to and never from a value the form showed again; an equal cell is no input, a changed cell is an input. The submission names its option; none named is one by one, an unknown option is refused (REQ-AUTHZ-044 item 6.6, REQ-ADM-042). Not set on a cell outside the defaults is still not an input (item 2); whether it should be is left to the later work on resets over a stored deny. | What the admin changes is stored under every option, with no script and no page redesign. Option B kept a hidden default and refused giving an earlier deny again; options C and D are page redesigns. Recomputing the baseline from the bound state keeps a re-render after a refusal or a step-up from hiding a change. |
 
 ### Resolved on 2026-12-11
 

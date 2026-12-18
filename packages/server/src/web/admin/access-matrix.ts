@@ -4,6 +4,7 @@
 // action. Each cell is a select named by its visible word and its row ("Read in Sales"); a cell that cannot apply says "Does not apply" in words. The rows are not
 // wrapped in a group role. The cell names are `c__<row>.<action>`, one value each, so the form never repeats a field (Kai I6).
 import { GRANT_ACTIONS, type AgentDetail, type GrantAction, type GrantCell, type GrantSelector, type GrantSetting } from "../../admin/api.js";
+import { sameSelector, startingEffect } from "../../admin/prefill.js";
 import { html, type Html } from "../html.js";
 import { dataTable, selectControl, type Column } from "./components.js";
 import { AGENTS, COMMON } from "./copy.js";
@@ -13,8 +14,6 @@ export interface MatrixRow {
   label: string;
   selector: GrantSelector;
 }
-
-const same = (a: GrantSelector, b: GrantSelector): boolean => a.kind === b.kind && (a.kind !== "scope" || (b.kind === "scope" && a.scopeId === b.scopeId));
 
 export function rowKey(s: GrantSelector): string {
   return s.kind === "scope" ? `s-${s.scopeId}` : s.kind;
@@ -36,12 +35,20 @@ export function applies(selector: GrantSelector, action: GrantAction): boolean {
 
 export const cellName = (row: string, action: GrantAction): string => `c__${row}.${action}`;
 
-export function effectOf(grants: readonly GrantCell[], selector: GrantSelector, action: GrantAction): "allow" | "deny" | "unset" {
-  return grants.find((g) => g.action === action && same(g.selector, selector))?.effect ?? "unset";
+/** The field of an "Allow again" or "Deny again" choice, named by the grant it gives (its row, action and effect), not by its place in a list that can change. */
+export const giveAgainField = (c: GrantCell): string => `ga__${rowKey(c.selector)}.${c.action}.${c.effect}`;
+
+/** The text about one cell: the id of the note above the table that its control points at, and a short mark shown under the control. */
+export interface CellNote {
+  id: string;
+  mark?: string;
 }
 
-/** The matrix. `posted` holds the values of a form that came back (kept as typed), else the grants as they are. */
-export function matrixTable(d: AgentDetail, posted: Record<string, string> | null): Html {
+/**
+ * The matrix. `posted` holds the values of a form that came back (kept as typed), else each cell starts at its starting value (REQ-AUTHZ-044 item 6).
+ * `notes` names, for a cell, the id of the text about it above the table and a short mark to show under its control (REQ-ADM-042: a cell denied before).
+ */
+export function matrixTable(d: AgentDetail, posted: Record<string, string> | null, notes: (selector: GrantSelector, action: GrantAction) => CellNote | undefined = () => undefined): Html {
   const rows = rowsOf(d);
   const cols: Column<MatrixRow>[] = [
     { header: "Where", rowHeader: true, cell: (r) => r.label },
@@ -50,14 +57,16 @@ export function matrixTable(d: AgentDetail, posted: Record<string, string> | nul
       cell: (r) => {
         if (!applies(r.selector, action)) return html`<span class="muted">${AGENTS.doesNotApply}</span>`;
         const name = cellName(r.key, action);
-        const value = posted?.[name] ?? effectOf(d.grants, r.selector, action);
-        return selectControl({
+        const value = posted?.[name] ?? startingEffect({ status: d.agent.status, grants: d.grants, earlierGrants: d.earlierGrants }, r.selector, action);
+        const about = notes(r.selector, action);
+        return html`${selectControl({
           id: `cell-${r.key}-${action}`,
           name,
           label: AGENTS.cellLabel(AGENTS.actions[action], r.label),
           options: [["unset", AGENTS.notSet], ["allow", AGENTS.allow], ["deny", AGENTS.deny]],
           selected: value,
-        });
+          ...(about !== undefined ? { describedBy: about.id } : {}),
+        })}${about?.mark !== undefined ? html`<p class="help">${about.mark}</p>` : ""}`;
       },
     })),
   ];
@@ -65,25 +74,28 @@ export function matrixTable(d: AgentDetail, posted: Record<string, string> | nul
   return dataTable({ caption: AGENTS.matrixCaption, columns: cols, rows, className: "matrix" });
 }
 
-/** The cells a posted form sets: only cells the page offered (a row of the agent's selectors, an action that applies), with a value of the three. */
-export function parseCells(d: AgentDetail, fields: Record<string, string>): GrantSetting[] {
+/**
+ * The cells a posted form sets, or null when it carries a cell the page did not show (a row that is not one of the agent's selectors now, an action that does
+ * not apply to the row or is never granted, a name that is no cell) or a value other than the three. The caller ends such a post as stale before any write:
+ * a crafted cell is never dropped while the rest is saved (REQ-AUTHZ-044 item 6.7). Both agent forms share it (decision #340).
+ */
+export function parseCells(d: AgentDetail, fields: Record<string, string>): GrantSetting[] | null {
   const rows = new Map(rowsOf(d).map((r) => [r.key, r.selector]));
   const out: GrantSetting[] = [];
   for (const [id, value] of Object.entries(fields)) {
     const dot = id.lastIndexOf(".");
-    if (dot < 0) continue;
-    const selector = rows.get(id.slice(0, dot));
+    const selector = dot < 0 ? undefined : rows.get(id.slice(0, dot));
     const action = id.slice(dot + 1) as GrantAction;
-    if (!selector || !(GRANT_ACTIONS as readonly string[]).includes(action) || !applies(selector, action)) continue;
-    if (value !== "allow" && value !== "deny" && value !== "unset") continue;
+    if (!selector || !(GRANT_ACTIONS as readonly string[]).includes(action) || !applies(selector, action)) return null;
+    if (value !== "allow" && value !== "deny" && value !== "unset") return null;
     out.push({ selector, action, effect: value });
   }
   return out;
 }
 
-/** "Read in Sales" for a cell, as used by the "Give again" choices and the access summary. */
+/** "Read in Sales" for a cell, as used by the "Allow again" and "Deny again" choices, the note on cells denied before, and the access summary. */
 export function cellText(d: AgentDetail, c: GrantCell): string {
-  const row = rowsOf(d).find((r) => same(r.selector, c.selector));
+  const row = rowsOf(d).find((r) => sameSelector(r.selector, c.selector));
   return AGENTS.cellLabel(AGENTS.actions[c.action], row?.label ?? COMMON.unknown);
 }
 

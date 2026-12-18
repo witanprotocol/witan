@@ -87,15 +87,19 @@ export function field(o: { id: string; label: string; help?: string | Html; erro
 export const textControl = (name: string, value: string | undefined, extra: Html = html``) => (attrs: Html): Html =>
   html`<input type="text" name="${name}"${value !== undefined ? html` value="${value}"` : ""} ${attrs}${extra}>`;
 
-/** A checkbox or radio in its own row; `disabled` is the explained-but-not-offered state: focusable, `aria-disabled`, the reason beside it (Uma section 9). */
-export function choice(o: { id: string; type: "checkbox" | "radio"; name: string; value: string; label: string | Html; help?: string | Html; checked?: boolean; disabled?: boolean }): Html {
-  return html`<div class="choice"><input type="${o.type}" id="${o.id}" name="${o.name}" value="${o.value}"${o.checked ? html` checked` : ""}${o.disabled ? html` aria-disabled="true"` : ""}${
+/**
+ * A checkbox or radio in its own row; `disabled` is the explained-but-not-offered state: focusable, `aria-disabled`, the reason beside it (Uma section 9).
+ * `unavailable` is an option that must not be picked at all: native `disabled`, so the arrow keys skip it and it is never sent, its reason beside it (Uma U-5).
+ */
+export function choice(o: { id: string; type: "checkbox" | "radio"; name: string; value: string; label: string | Html; help?: string | Html; checked?: boolean; disabled?: boolean; unavailable?: boolean }): Html {
+  return html`<div class="choice"><input type="${o.type}" id="${o.id}" name="${o.name}" value="${o.value}"${o.checked ? html` checked` : ""}${o.disabled ? html` aria-disabled="true"` : ""}${o.unavailable ? html` disabled` : ""}${
     o.help !== undefined ? html` aria-describedby="${o.id}-help"` : ""
   }><div><label for="${o.id}">${o.label}</label>${o.help !== undefined ? html`<p class="help" id="${o.id}-help">${o.help}</p>` : ""}</div></div>`;
 }
 
-export function selectControl(o: { id: string; name: string; label: string; options: readonly (readonly [string, string])[]; selected?: string }): Html {
-  return html`<select id="${o.id}" name="${o.name}" aria-label="${o.label}">${o.options.map(([v, l]) => html`<option value="${v}"${v === o.selected ? html` selected` : ""}>${l}</option>`)}</select>`;
+/** A select named by `label`; `describedBy` is the id of text about this control that sits elsewhere on the page. */
+export function selectControl(o: { id: string; name: string; label: string; options: readonly (readonly [string, string])[]; selected?: string; describedBy?: string }): Html {
+  return html`<select id="${o.id}" name="${o.name}" aria-label="${o.label}"${o.describedBy !== undefined ? html` aria-describedby="${o.describedBy}"` : ""}>${o.options.map(([v, l]) => html`<option value="${v}"${v === o.selected ? html` selected` : ""}>${l}</option>`)}</select>`;
 }
 
 export interface FieldProblem {

@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdminResult, AgentDetail, AgentSummary, FormToken } from "../../../src/admin/api.js";
+import { grantId, startBasis } from "../../../src/admin/prefill.js";
 import { registerAdmin } from "../../../src/web/admin/index.js";
 import { agent, agentDetail, hiddenOf, scope, tok } from "./fixtures.js";
 import { ACTOR, makeApp, textOf, type Harness, type Over } from "./harness.js";
@@ -171,6 +172,8 @@ describe("one agent (wireframe 13)", () => {
 
 describe("approve and the access matrix (wireframe 14)", () => {
   const approveDetail = (a = notes, over: Partial<AgentDetail> = {}) => detail(a, { forms: { "agent.approve": tok("ap"), "agent.grants": tok("gr") }, ...over });
+  /** The basis of a step-up draft kept from a form bound to this state (REQ-ADM-005 item 6). */
+  const basisOf = (x: AgentDetail): string[] => startBasis(x.generation, x.earlierGrants.map(grantId));
 
   it("is one table with a caption, a row per place, a select per cell named by its visible word and row, 'Does not apply' in words and no group role on rows", async () => {
     const a = await one(approveDetail());
@@ -205,7 +208,152 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(r.body).toMatch(/name="c__s-SCOPESALES\.delete"[^>]*>[\s\S]*?<option value="deny" selected>/);
   });
 
-  it("the three ways to approve: personal only, the preset, or the table; the preset is aria-disabled with its reason for an A3 or A4 agent", async () => {
+  /** The value a select of the page shows, by the cell's name. */
+  const shown = (body: string, name: string): string | undefined => new RegExp(`name="${name.replace(/[.]/g, "\\.")}"[^>]*>[\\s\\S]*?<option value="(\\w+)" selected>`).exec(body)?.[1];
+  const privateCells = ["c__private.read", "c__private.write_private", "c__private.delete"];
+
+  it("the approval form of a new entry starts read, write and delete on the private notes at Allow, as selects the admin can change, with a note naming them; no other cell is prefilled (REQ-AUTHZ-044 item 6)", async () => {
+    const a = await one(approveDetail(notes));
+    const r = await a.get("/admin/agents/NOTESREF/approve", "admin");
+    for (const name of privateCells) expect(shown(r.body, name), name).toBe("allow");
+    for (const name of ["c__groups.read", "c__org.read", "c__org.delete", "c__s-SCOPESALES.read"]) expect(shown(r.body, name), name).toBe("unset");
+    // Enabled, in the same kind of control, with all three values on offer.
+    expect(r.body).toMatch(/<select[^>]*name="c__private\.read"(?![^>]*disabled)[^>]*>\s*<option value="unset">Not set<\/option><option value="allow" selected>Allow<\/option><option value="deny">Deny<\/option>/);
+    // The note is one paragraph between the choice of option and the table, so it holds under every option (REQ-ADM-042, Uma U-1), and the table counts under every option (U-3).
+    const note = /<\/fieldset><p id="prefill-note">([^<]*)<\/p><table/.exec(r.body)?.[1]?.replace(/&#39;/g, "'");
+    expect(note).toBe(
+      "The cells for each person's private notes start at Allow for reading, writing and deleting, as a new agent has them, unless the agent already had a setting for one. What you set in the table is saved under whichever option you choose. Change a cell to Not set or Deny if the agent should not have it.",
+    );
+    expect(textOf(r.body)).toContain("Set each cell of the table below.");
+    expect(textOf(r.body)).toContain(
+      'It reads, writes and deletes each person\'s own private notes, unless you change those cells in the table below. Shared scopes stay closed unless you allow them there or tick "Allow again" for them under "Access it had before".',
+    );
+    expect(textOf(r.body)).not.toContain("and nothing shared");
+    // Each private control points at the note, so a screen reader hears why it starts at Allow (Uma round 5); no other control does.
+    for (const action of ["read", "write_private", "delete"]) expect(r.body, action).toMatch(new RegExp(`<select id="cell-private-${action}" name="c__private\\.${action}" aria-label="[^"]*" aria-describedby="prefill-note">`));
+    expect(r.body.match(/aria-describedby="prefill-note"/g)?.length).toBe(3);
+    // No earlier deny (TC-AUTH-054 (i9i)(4)): no cell is named as denied before, and the form opens on "Personal notes only".
+    expect(r.body).not.toContain("earlier-deny-note");
+    expect(textOf(r.body)).not.toContain("denied before");
+    expect(r.body).toMatch(/id="access"[^>]*checked/);
+  });
+
+  it("no prefill over a stored grant or an earlier deny, and none on the form of an approved or blocked entry", async () => {
+    const stored = [{ selector: { kind: "private" }, action: "read", effect: "deny" }] as AgentDetail["grants"];
+    const a = await one(approveDetail(notes, { grants: stored }));
+    const r = await a.get("/admin/agents/NOTESREF/approve", "admin");
+    expect(shown(r.body, "c__private.read")).toBe("deny");
+    expect(shown(r.body, "c__private.write_private")).toBe("allow");
+    await a.close();
+    const earlier = [{ selector: { kind: "private" }, action: "delete", effect: "deny" }, { selector: { kind: "private" }, action: "read", effect: "allow" }] as AgentDetail["earlierGrants"];
+    const b = await one(approveDetail(agent("TW", { displayName: "Team Writer", reset: true }), { earlierGrants: earlier }));
+    const rb = await b.get("/admin/agents/TW/approve", "admin");
+    expect(shown(rb.body, "c__private.delete"), "an earlier deny starts the cell at not set").toBe("unset");
+    expect(shown(rb.body, "c__private.read"), "an earlier allow does not change the prefill").toBe("allow");
+    expect(shown(rb.body, "c__private.write_private")).toBe("allow");
+    // An earlier deny on a private cell: the form opens on one by one (REQ-AUTHZ-044 item 6.8), and a note before the table, outside the choice of option, names
+    // the cell in the table's words, with the outcome under each option offered; the cell's control points at it (REQ-ADM-042, Uma U-1).
+    expect(rb.body).toMatch(/id="access-choose"[^>]*checked/);
+    expect(rb.body).not.toMatch(/id="access"[^>]*checked/);
+    // One sentence for the other options, whichever are offered, and what Not set gives under the option the form opens on (Uma round 5).
+    const deniedNote =
+      'Delete in Each person\'s private notes was denied before, so it starts at Not set. Under "Choose scopes and actions", Not set gives no access there. With any other option, a cell left at Not set is given Allow. To keep it out, set it to Deny, or tick "Deny again" for it under "Access it had before".';
+    expect(textOf(rb.body)).toContain(deniedNote);
+    expect(rb.body).toMatch(/<\/fieldset><p id="prefill-note">[^<]*<\/p><p id="earlier-deny-note">[^<]*<\/p><table/);
+    expect(rb.body).toMatch(/<select id="cell-private-delete" name="c__private\.delete" aria-label="[^"]*" aria-describedby="earlier-deny-note">/);
+    expect(rb.body.match(/aria-describedby="earlier-deny-note"/g)?.length, "only the denied cell points at the note").toBe(1);
+    expect(rb.body.match(/aria-describedby="prefill-note"/g)?.length, "the other private cells point at the prefill note").toBe(2);
+    // A short mark under the denied control ties it to the note where the table stacks as cards (Ivy round 5).
+    expect(rb.body).toMatch(/name="c__private\.delete"[^>]*>(?:<option[^>]*>[^<]*<\/option>)*<\/select><p class="help">Denied before<\/p>/);
+    expect(rb.body.match(/Denied before/g)?.length).toBe(1);
+    // The labels say what ticking gives: Allow again or Deny again (Uma U-2, Quinn Q-1).
+    expect(textOf(rb.body)).toContain("Deny again: Delete in Each person's private notes");
+    expect(textOf(rb.body)).toContain("Allow again: Read in Each person's private notes");
+    expect(textOf(rb.body)).not.toContain("Give again");
+    await b.close();
+    // An A3 agent, whose preset is not offered, and two cells denied before: the note names both, with the same sentence for the other options.
+    const both = [...earlier, { selector: { kind: "private" }, action: "read", effect: "deny" }] as AgentDetail["earlierGrants"];
+    const weak = await one(approveDetail(agent("D1", { displayName: "Desk Helper", level: "A3", levelReason: "loopback_only" }), { earlierGrants: both, presetAllowed: false }));
+    const rw = await weak.get("/admin/agents/D1/approve", "admin");
+    expect(textOf(rw.body)).toContain(
+      'Read in Each person\'s private notes and Delete in Each person\'s private notes were denied before, so they start at Not set. Under "Choose scopes and actions", Not set gives no access there. With any other option, a cell left at Not set is given Allow. To keep them out, set them to Deny, or tick "Deny again" for them under "Access it had before".',
+    );
+    expect(rw.body.match(/aria-describedby="earlier-deny-note"/g)?.length).toBe(2);
+    expect(rw.body).toMatch(/id="access-choose"[^>]*checked/);
+    await weak.close();
+    // A stored grant on the cell wins over the earlier deny (item 6.2): the cell does not start at Not set because of it, so it is not named and the form opens as usual.
+    const over = await one(approveDetail(agent("TW", { displayName: "Team Writer", reset: true }), { earlierGrants: earlier, grants: [{ selector: { kind: "private" }, action: "delete", effect: "allow" }] }));
+    const ro = await over.get("/admin/agents/TW/approve", "admin");
+    expect(ro.body).not.toContain("earlier-deny-note");
+    expect(ro.body).toMatch(/id="access"[^>]*checked/);
+    await over.close();
+    for (const status of ["approved", "blocked"] as const) {
+      const c = await one(approveDetail(agent("A1", { displayName: "Mail Sorter", status })));
+      const rc = await c.get("/admin/agents/A1/access", "admin");
+      for (const name of privateCells) expect(shown(rc.body, name), `${status} ${name}`).toBe("unset");
+      expect(textOf(rc.body)).not.toContain("start at Allow");
+      await c.close();
+    }
+  });
+
+  it("rows of both effects on one cell are shown as deny, whatever their order", async () => {
+    const both = [{ selector: { kind: "private" }, action: "read", effect: "allow" }, { selector: { kind: "private" }, action: "read", effect: "deny" }] as AgentDetail["grants"];
+    for (const grants of [both, [...both].reverse()]) {
+      const a = await one(approveDetail(notes, { grants }));
+      expect(shown((await a.get("/admin/agents/NOTESREF/approve", "admin")).body, "c__private.read")).toBe("deny");
+      await a.close();
+    }
+  });
+
+  it("a ticked earlier grant that is no longer offered ends as stale and the server is not asked; the choices are named by what they give", async () => {
+    const earlier = [{ selector: salesRow.selector, action: "read", effect: "deny" }] as AgentDetail["earlierGrants"];
+    const approve = vi.fn(async () => done("agent_approved"));
+    const a = await one(approveDetail(agent("TW", { displayName: "Team Writer", reset: true }), { earlierGrants: earlier }), { approve });
+    expect((await a.get("/admin/agents/TW/approve", "admin")).body).toContain('name="ga__s-SCOPESALES.read.deny"');
+    const r = await a.post("/admin/agents/TW/approve", { token: "t", access: "choose", "ga__s-SCOPESALES.read.allow": "1" }, "admin");
+    expect(r.status).toBe(409);
+    expect(textOf(r.body)).toContain("changed while you were looking at it. Nothing was changed.");
+    expect(approve).not.toHaveBeenCalled();
+    // The same with an option the page does not offer: the stale answer comes before the refusal of the option (Rex round 5 issue 2).
+    const both = await a.post("/admin/agents/TW/approve", { token: "t", access: "everything", "ga__s-SCOPESALES.read.allow": "1" }, "admin");
+    expect(both.status).toBe(409);
+    expect(textOf(both.body)).toContain("changed while you were looking at it. Nothing was changed.");
+    expect(approve).not.toHaveBeenCalled();
+    await a.post("/admin/agents/TW/approve", { token: "t", access: "choose", "ga__s-SCOPESALES.read.deny": "1" }, "admin");
+    expect(approve).toHaveBeenLastCalledWith(ACTOR, "t", "TW", { access: "choose", cells: [], giveAgain: earlier });
+  });
+
+  it("the page shown with a stale answer starts from the current state with the option item 6.8 selects, never the posted option, cells or ticks (REQ-AUTHZ-044 item 6.3, Kai I-1)", async () => {
+    // TC-AUTH-054 (i9i)(5): the first copy of the form was shown before the entry was approved with a deny and reset; the entry now holds that deny as an earlier grant.
+    const privateDeny = { selector: { kind: "private" }, action: "read", effect: "deny" } as AgentDetail["earlierGrants"][number];
+    const now = approveDetail(agent("TW", { displayName: "Team Writer", reset: true }), { earlierGrants: [privateDeny] });
+    const posted = { token: "t", access: "personal", "c__private.read": "allow", "c__private.write_private": "allow", "c__private.delete": "allow", "c__org.read": "allow" };
+    for (const answer of ["server", "page"] as const) {
+      const approve = vi.fn(async () => ({ kind: "stale", why: "changed" }) as AdminResult<never>);
+      const a = await one(now, { approve });
+      // "server": the token's state moved; "page": a ticked grant is no longer offered, which the page itself answers as stale.
+      const r = await a.post("/admin/agents/TW/approve", answer === "server" ? posted : { ...posted, "ga__s-SCOPESALES.read.allow": "1" }, "admin");
+      expect(r.status, answer).toBe(409);
+      expect(textOf(r.body), answer).toContain("Team Writer changed while you were looking at it.");
+      expect(r.body, answer).toMatch(/id="access-choose"[^>]*checked/);
+      expect(r.body, answer).not.toMatch(/id="access"[^>]*checked/);
+      expect(shown(r.body, "c__private.read"), answer).toBe("unset");
+      expect(shown(r.body, "c__org.read"), answer).toBe("unset");
+      expect(r.body, answer).not.toMatch(/name="ga__[^"]*"[^>]*checked/);
+      expect(r.body, answer).toContain('id="earlier-deny-note"');
+      expect(hiddenOf(r.body, "/admin/agents/TW/approve", "token"), answer).toBe("tok-ap");
+      await a.close();
+    }
+    // The access form of an approved entry: its stale page shows what is stored, not the posted values.
+    const saveGrants = vi.fn(async () => ({ kind: "stale", why: "changed" }) as AdminResult<never>);
+    const b = await one(approveDetail(agent("A1", { displayName: "Mail Sorter", status: "approved" }), { grants: [{ selector: { kind: "org" }, action: "read", effect: "deny" }] }), { saveGrants });
+    const rb = await b.post("/admin/agents/A1/access", { token: "t", "c__org.read": "allow", "c__private.read": "allow" }, "admin");
+    expect(rb.status).toBe(409);
+    expect(shown(rb.body, "c__org.read")).toBe("deny");
+    expect(shown(rb.body, "c__private.read")).toBe("unset");
+  });
+
+  it("the three ways to approve: personal only, the preset, or the table; the preset is natively disabled with its reason for an A3 or A4 agent", async () => {
     const a = await one(approveDetail());
     const r = await a.get("/admin/agents/NOTESREF/approve", "admin");
     const t = textOf(r.body);
@@ -213,11 +361,13 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(t).toContain("Personal notes only");
     expect(t).toContain("Read, propose and propose corrections in every shared scope the person belongs to");
     expect(t).toContain("Choose scopes and actions");
-    expect(r.body).not.toMatch(/value="preset"[^>]*aria-disabled/);
+    expect(r.body).not.toMatch(/value="preset"[^>]*disabled/);
     await a.close();
     const b = await one(approveDetail(agent("D1", { displayName: "Desk Helper", level: "A3", levelReason: "loopback_only" }), { presetAllowed: false }));
     const rb = await b.get("/admin/agents/D1/approve", "admin");
-    expect(rb.body).toMatch(/value="preset"[^>]*aria-disabled="true"/);
+    // Native disabled, so the arrow keys cannot select it and it is never sent (Uma U-5, WCAG 4.1.2); its reason stays visible beside it.
+    expect(rb.body).toMatch(/value="preset"[^>]* disabled[ >]/);
+    expect(rb.body).not.toMatch(/value="preset"[^>]*aria-disabled/);
     expect(textOf(rb.body)).toContain("Not available for this agent, because its identity is not checked well enough. Choose specific scopes below.");
     expect(textOf(rb.body)).toContain("Warning: this agent returns only to the person's own computer");
   });
@@ -227,32 +377,79 @@ describe("approve and the access matrix (wireframe 14)", () => {
     const approve = vi.fn(async () => done("agent_approved"));
     const a = await one(approveDetail(agent("TW", { displayName: "Team Writer", reset: true }), { earlierGrants: earlier }), { approve });
     const r = await a.get("/admin/agents/TW/approve", "admin");
-    expect(textOf(r.body)).toContain("Give again: Read in Sales");
-    expect(textOf(r.body)).toContain("Give again: Propose for sharing in Sales");
-    expect(r.body).not.toMatch(/name="ga__0"[^>]*checked/);
-    const p = await a.post("/admin/agents/TW/approve", { token: "tok-ap", access: "personal", ga__1: "1" }, "admin");
-    expect(approve).toHaveBeenCalledWith(ACTOR, "tok-ap", "TW", { cells: [], preset: false, giveAgain: [earlier[1]] });
+    expect(textOf(r.body)).toContain("Allow again: Read in Sales");
+    expect(textOf(r.body)).toContain("Allow again: Propose for sharing in Sales");
+    expect(r.body).not.toMatch(/name="ga__s-SCOPESALES.read.allow"[^>]*checked/);
+    const p = await a.post("/admin/agents/TW/approve", { token: "tok-ap", access: "personal", "ga__s-SCOPESALES.propose.allow": "1" }, "admin");
+    expect(approve).toHaveBeenCalledWith(ACTOR, "tok-ap", "TW", { access: "personal", cells: [], giveAgain: [earlier[1]] });
     expect(p.headers["location"]).toBe("/admin/agents/TW?done=agent_approved");
   });
 
-  it("the posted choice decides what is sent: the preset sends the flag, a preset or personal approval sends only the cells the admin changed, the table sends every cell that applies", async () => {
+  it("the posted choice decides what is sent: the option named and every cell that applies go along under every option; no option is one by one; an unknown option goes as none, and the server refuses it after its stale checks", async () => {
     const approve = vi.fn(async () => done("agent_approved"));
-    const grants = [{ selector: { kind: "org" }, action: "read", effect: "deny" }] as AgentDetail["grants"];
-    const a = await one(approveDetail(notes, { grants }), { approve });
-    // Untouched cells post what the page showed ("Not set", the stored deny) and are not sent: an untouched matrix must not void the defaults (Kai).
+    const a = await one(approveDetail(notes), { approve });
+    const lastInput = () => (approve.mock.calls.at(-1) as unknown as [unknown, unknown, unknown, { access: string; cells: unknown[]; giveAgain: unknown[] }])[3];
+    // The server compares each value with the cell's starting value (REQ-AUTHZ-044 item 6.6), so the page sends the cells as shown, unchanged ones too.
     await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "preset", "c__private.read": "unset", "c__groups.read": "unset", "c__org.read": "deny" }, "admin");
-    expect(approve).toHaveBeenLastCalledWith(ACTOR, "t", "NOTESREF", { cells: [], preset: true, giveAgain: [] });
-    // A cell the admin changed goes along with the preset, so the server sees a deny that disagrees with it (TC-AUTH-054 (i5), Remy I1).
-    await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "preset", "c__groups.read": "deny", "c__private.read": "unset" }, "admin");
-    expect(approve).toHaveBeenLastCalledWith(ACTOR, "t", "NOTESREF", { cells: [{ selector: { kind: "groups" }, action: "read", effect: "deny" }], preset: true, giveAgain: [] });
+    expect(lastInput()).toEqual({
+      access: "preset",
+      giveAgain: [],
+      cells: [
+        { selector: { kind: "private" }, action: "read", effect: "unset" },
+        { selector: { kind: "groups" }, action: "read", effect: "unset" },
+        { selector: { kind: "org" }, action: "read", effect: "deny" },
+      ],
+    });
     await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "personal", "c__private.delete": "deny" }, "admin");
-    expect(approve).toHaveBeenLastCalledWith(ACTOR, "t", "NOTESREF", { cells: [{ selector: { kind: "private" }, action: "delete", effect: "deny" }], preset: false, giveAgain: [] });
-    await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "choose", "c__s-SCOPESALES.read": "allow", "c__s-SCOPESALES.delete": "deny", "c__s-SCOPESALES.write_private": "allow", "c__s-OTHER.read": "allow", "c__private.propose": "allow", "c__private.read": "weird" }, "admin");
-    const sent = (approve.mock.calls.at(-1) as unknown as [unknown, unknown, unknown, { cells: unknown[] }])[3].cells;
-    expect(sent).toEqual([
+    expect(lastInput()).toEqual({ access: "personal", giveAgain: [], cells: [{ selector: { kind: "private" }, action: "delete", effect: "deny" }] });
+    await a.post("/admin/agents/NOTESREF/approve", { token: "t", access: "choose", "c__s-SCOPESALES.read": "allow", "c__s-SCOPESALES.delete": "deny" }, "admin");
+    expect(lastInput().access).toBe("choose");
+    expect(lastInput().cells).toEqual([
       { selector: salesRow.selector, action: "read", effect: "allow" },
       { selector: salesRow.selector, action: "delete", effect: "deny" },
     ]);
+    // A cell the form did not show, or a value it does not offer, ends the post as stale before the server is asked, so before the freshness check too;
+    // it is never dropped while the rest goes on (REQ-AUTHZ-044 item 6.7, Quinn Q-2, Kai N-2, TC-AUTH-054 (i9m)). The same under the defaults-only option.
+    const crafted: Record<string, string>[] = [
+      { "c__s-OTHER.read": "allow" },
+      { "c__s-SCOPEALICEPRIVATE.read": "allow" },
+      { "c__private.propose": "allow" },
+      { "c__org.approve": "allow" },
+      { "c__s-SCOPESALES.write_private": "allow" },
+      { "c__private.read": "weird" },
+      { "c__private.read": "" },
+      { c__nodot: "allow" },
+      { "c__.read": "allow" },
+    ];
+    const before = approve.mock.calls.length;
+    for (const access of ["choose", "personal"]) {
+      for (const c of crafted) {
+        const r = await a.post("/admin/agents/NOTESREF/approve", { token: "t", access, "c__private.write_private": "allow", ...c }, "admin");
+        expect(r.status, `${access} ${JSON.stringify(c)}`).toBe(409);
+        expect(textOf(r.body), JSON.stringify(c)).toContain("changed while you were looking at it. Nothing was changed.");
+      }
+    }
+    expect(approve.mock.calls.length, "the server is never asked").toBe(before);
+    // The form that changes the access of an approved entry shares the rule (decision #340).
+    const saveGrants = vi.fn(async () => done("access_saved"));
+    const b = await one(approveDetail(agent("A1", { displayName: "Mail Sorter", status: "approved" })), { saveGrants });
+    for (const c of crafted) expect((await b.post("/admin/agents/A1/access", { token: "t", ...c }, "admin")).status, JSON.stringify(c)).toBe(409);
+    expect(saveGrants).not.toHaveBeenCalled();
+    await b.close();
+    // A submission that names no option is one by one.
+    await a.post("/admin/agents/NOTESREF/approve", { token: "t", "c__private.read": "allow" }, "admin");
+    expect(lastInput().access).toBe("choose");
+    // An option the page does not offer goes as none: the server ends it as stale where the post is stale (a cell on a scope made since), else refuses it with
+    // nothing written, and the page says so (REQ-AUTHZ-044 items 6.6 and 6.7, Rex round 5 issue 2).
+    for (const access of ["everything", "", "Choose"]) {
+      await a.post("/admin/agents/NOTESREF/approve", { token: "t", access, "c__private.read": "allow" }, "admin");
+      expect(lastInput().access, access).toBeNull();
+    }
+    const refuse = await one(approveDetail(notes), { approve: vi.fn(async () => ({ kind: "refused", reason: "unknown_option" }) as AdminResult<never>) });
+    const r = await refuse.post("/admin/agents/NOTESREF/approve", { token: "t", access: "everything", "c__private.read": "allow" }, "admin");
+    expect(r.status).toBe(409);
+    expect(textOf(r.body)).toContain("That way of setting access is not offered");
+    await refuse.close();
   });
 
   it("the preset refused for an A3 or A4 agent is its page, and a blocked agent cannot be widened", async () => {
@@ -269,13 +466,16 @@ describe("approve and the access matrix (wireframe 14)", () => {
     const earlier = [{ selector: salesRow.selector, action: "read", effect: "allow" }] as AgentDetail["earlierGrants"];
     const approve = vi.fn(async () => ({ kind: "refused", reason: "conflicting_choices" }) as AdminResult<never>);
     const a = await one(approveDetail(agent("TW", { displayName: "Team Writer", reset: true }), { earlierGrants: earlier }), { approve });
-    const r = await a.post("/admin/agents/TW/approve", { token: "t", access: "choose", ga__0: "1", "c__s-SCOPESALES.read": "deny" }, "admin");
+    const r = await a.post("/admin/agents/TW/approve", { token: "t", access: "choose", "ga__s-SCOPESALES.read.allow": "1", "c__s-SCOPESALES.read": "deny", "c__private.read": "unset" }, "admin");
     expect(r.status).toBe(409);
+    // The chosen values come back as chosen, and a cell the admin did not touch starts at its starting value again (REQ-AUTHZ-044 item 6.3).
+    expect(shown(r.body, "c__private.read")).toBe("unset");
+    expect(shown(r.body, "c__private.write_private")).toBe("allow");
     expect(textOf(r.body)).toContain("Two of your choices give the same access different settings. Check the choices and send the form again. Nothing was changed.");
     expect(r.body).toContain("Approve");
     expect(hiddenOf(r.body, "/admin/agents/TW/approve", "token")).toBe("tok-ap");
     expect(r.body).toMatch(/name="c__s-SCOPESALES\.read"[^>]*>[\s\S]*?<option value="deny" selected>/);
-    expect(r.body).toMatch(/name="ga__0"[^>]*checked/);
+    expect(r.body).toMatch(/name="ga__s-SCOPESALES.read.allow"[^>]*checked/);
     expect(r.body).toMatch(/value="choose"[^>]*checked/);
   });
 
@@ -329,9 +529,9 @@ describe("approve and the access matrix (wireframe 14)", () => {
       { selector: { kind: "private" as const }, action: "read" as const, effect: "unset" as const },
     ];
     const earlier = [{ selector: salesRow.selector, action: "read", effect: "allow" }, { selector: salesRow.selector, action: "propose", effect: "allow" }] as AgentDetail["earlierGrants"];
-    const kept: Record<string, unknown> = { dkg: { cells }, dka: { access: "choose", cells, giveAgain: [earlier[1]] } };
-    const draft = vi.fn(async (_a: unknown, k: string) => kept[k] ?? null);
     const d = approveDetail(notes, { earlierGrants: earlier, grants: [{ selector: { kind: "private" }, action: "read", effect: "allow" }] });
+    const kept: Record<string, unknown> = { dkg: { cells }, dka: { access: "choose", cells, giveAgain: [earlier[1]], basis: basisOf(d) } };
+    const draft = vi.fn(async (_a: unknown, k: string) => kept[k] ?? null);
     const a = await app({ agents: { detail: vi.fn(async () => d) } as never, draft: draft as never });
     const g = await a.get("/admin/agents/NOTESREF/access?draft=dkg&stepped=1", "admin");
     expect(textOf(g.body)).toContain("You confirmed it is you");
@@ -340,9 +540,63 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(g.body).toMatch(/name="c__private\.read"[^>]*>[\s\S]*?<option value="unset" selected>/);
     const p = await a.get("/admin/agents/NOTESREF/approve?draft=dka&stepped=1", "admin");
     expect(p.body).toMatch(/id="access-choose"[^>]*checked/);
-    expect(p.body).toMatch(/name="ga__1"[^>]*checked/);
-    expect(p.body).not.toMatch(/name="ga__0"[^>]*checked/);
+    expect(p.body).toMatch(/name="ga__s-SCOPESALES.propose.allow"[^>]*checked/);
+    expect(p.body).not.toMatch(/name="ga__s-SCOPESALES.read.allow"[^>]*checked/);
     expect(p.body).toMatch(/name="c__org\.read"[^>]*>[\s\S]*?<option value="deny" selected>/);
+  });
+
+  it("back from a step-up, an approval draft is not refilled when what its starting values came from changed or a kept tick is no longer offered: the page says so and shows the current state (REQ-ADM-005 item 6)", async () => {
+    const payrollDeny = { selector: salesRow.selector, action: "read", effect: "deny" } as AgentDetail["earlierGrants"][number];
+    const privateDeny = { selector: { kind: "private" }, action: "read", effect: "deny" } as AgentDetail["earlierGrants"][number];
+    const groupsRead = { selector: { kind: "groups" as const }, action: "read" as const, effect: "allow" as const };
+    const now = approveDetail(notes, { earlierGrants: [] });
+    const kept: Record<string, unknown> = {
+      // A: a ticked earlier deny that expired during the step-up.
+      a: { access: "choose", cells: [groupsRead], giveAgain: [payrollDeny], basis: basisOf(approveDetail(notes, { earlierGrants: [payrollDeny] })) },
+      // B: personal notes left at Not set under an earlier deny that expired during the step-up; the draft holds no cell for it.
+      b: { access: "personal", cells: [], giveAgain: [], basis: basisOf(approveDetail(notes, { earlierGrants: [privateDeny] })) },
+      // A stored grant changed since the form was shown, or the agent was reset with no grant and no earlier grant to change (R2-A): the generation moved.
+      c: { access: "choose", cells: [groupsRead], giveAgain: [], basis: basisOf(approveDetail(notes, { generation: 6 })) },
+      // The state is the same, but a kept tick names a grant the page does not offer.
+      d: { access: "choose", cells: [groupsRead], giveAgain: [payrollDeny], basis: basisOf(now) },
+      // A draft with no binding, and one kept from a token with none (an older form): the basis names no generation.
+      e: { access: "choose", cells: [groupsRead], giveAgain: [] },
+      f: { access: "choose", cells: [groupsRead], giveAgain: [], basis: [] },
+    };
+    const a = await app({ agents: { detail: vi.fn(async () => now) } as never, draft: vi.fn(async (_a: unknown, k: string) => kept[k] ?? null) as never });
+    for (const k of ["a", "b", "c", "d", "e", "f"]) {
+      const r = await a.get(`/admin/agents/NOTESREF/approve?draft=${k}&stepped=1`, "admin");
+      const t = textOf(r.body);
+      expect(t, k).toContain("Notes Assistant changed while you were looking at it.");
+      expect(t, k).not.toContain("You confirmed it is you");
+      // Nothing of the draft is shown: the option and every cell are as the current state starts them.
+      expect(r.body, k).toMatch(/id="access"[^>]*checked/);
+      expect(r.body, k).toMatch(/name="c__groups\.read"[^>]*>[\s\S]*?<option value="unset" selected>/);
+      expect(r.body, k).toMatch(/name="c__private\.read"[^>]*>[\s\S]*?<option value="allow" selected>/);
+      expect(r.body, k).not.toContain("ga__");
+    }
+    await a.close();
+    // TC-AUTH-054 (i9l)(3): the draft was kept under the defaults-only option with the earlier private deny ticked; only an earlier allow went during the
+    // step-up. The current state still starts read on private at Not set, so the page opens on one by one with nothing ticked, and names the cell (item 6.8).
+    const orgAllow = { selector: { kind: "org" }, action: "read", effect: "allow" } as AgentDetail["earlierGrants"][number];
+    const now2 = approveDetail(notes, { earlierGrants: [privateDeny] });
+    const kept2 = { access: "personal", cells: [], giveAgain: [privateDeny], basis: basisOf(approveDetail(notes, { earlierGrants: [privateDeny, orgAllow] })) };
+    const b = await app({ agents: { detail: vi.fn(async () => now2) } as never, draft: vi.fn(async () => kept2) as never });
+    const rb = await b.get("/admin/agents/NOTESREF/approve?draft=g&stepped=1", "admin");
+    expect(textOf(rb.body)).toContain("Notes Assistant changed while you were looking at it.");
+    expect(textOf(rb.body)).not.toContain("You confirmed it is you");
+    expect(rb.body).toMatch(/id="access-choose"[^>]*checked/);
+    expect(rb.body).not.toMatch(/name="ga__[^"]*"[^>]*checked/);
+    expect(shown(rb.body, "c__private.read")).toBe("unset");
+    expect(rb.body).toContain('id="earlier-deny-note"');
+    await b.close();
+    // Shown again with the admin's own choices (the state unchanged), the option the admin chose wins over item 6.8 (item 6.3).
+    const kept3 = { ...kept2, basis: basisOf(now2) };
+    const c = await app({ agents: { detail: vi.fn(async () => now2) } as never, draft: vi.fn(async () => kept3) as never });
+    const rc = await c.get("/admin/agents/NOTESREF/approve?draft=g&stepped=1", "admin");
+    expect(textOf(rc.body)).toContain("You confirmed it is you");
+    expect(rc.body).toMatch(/id="access"[^>]*checked/);
+    expect(rc.body).toMatch(/name="ga__private.read.deny"[^>]*checked/);
   });
 
   it("a form that is not fresh goes to step-up with the draft key as its own parameter", async () => {
