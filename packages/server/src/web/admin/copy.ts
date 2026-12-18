@@ -8,15 +8,13 @@ import type { DoneKey, FieldErrorKey, FormLineKey, RefusalKey, WarningKey } from
 // ---- Shell (7.1) ---------------------------------------------------------------------------------------------------------------------------------
 
 export const SHELL = {
-  skip: "Skip to main content",
-  header: "Witan administration",
-  signedInAs: (name: string): string => `Signed in as ${name}`,
   navLabel: "Administration",
   menu: (current: string): string => `Menu: ${current}`,
   testBuildLead: "Test build.",
   testBuild: "Parts that exist only for testing are switched on. Do not keep real company knowledge here.",
   pauseLead: (time: string): string => `Agents cannot save notes until ${time}.`,
   pause: "Witan was restored from a backup. Reading, approving and the changes on this page work as normal. Nobody can end the pause early.",
+  /** The name the document title ends with: the band says Witan and the section row says where in it. */
   title: (h1: string): string => `${h1} - Witan administration`,
 } as const;
 

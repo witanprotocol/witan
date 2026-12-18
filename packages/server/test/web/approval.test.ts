@@ -7,6 +7,7 @@ import type { PersonHandle } from "../../src/directory/types.js";
 import type { Browser } from "../helpers/factors.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { createTestAccount } from "../helpers/accounts.js";
+import { CSRF_COOKIE } from "../../src/web/signin.js";
 
 const CSP = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
@@ -55,6 +56,47 @@ describe("the approval page", () => {
       expect(res.body).toContain("Forecast note");
       expect(res.body).toContain(`/approvals/${id}`);
       expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
+      // The band (DESIGN-B DB-1): skip link, Approvals current with the number waiting for this steward, and Sign out; a filter does not change the number.
+      expect(res.body).toContain('<a class="skip" href="#main">');
+      expect(res.body).toContain('<a href="/approvals" aria-current="page">Approvals <span class="count">1</span></a>');
+      expect(res.body).toContain('<main id="main" tabindex="-1">');
+      expect(res.body).not.toContain('<a href="/admin">');
+      expect(res.body.match(/action="\/signout"/g)).toHaveLength(1);
+      const version = await carol.req("GET", `/approvals/${id}`);
+      expect(version.body).toContain('<a href="/approvals" aria-current="page">Approvals</a>');
+      expect(version.body).not.toContain('class="count"');
+      // One anti-CSRF token on the page, whatever the browser held: a visit with no CSRF cookie must not mint a second token for the band, or Confirm and Reject
+      // (which carry the page's token) are refused (403) on the first load.
+      const fresh = await a.browserFor(a.e.w.carol);
+      const first = await fresh.req("GET", `/approvals/${id}`);
+      const tokens = [...first.body.matchAll(/name="csrf" value="([^"]+)"/g)].map((m) => m[1]);
+      expect(tokens.length).toBeGreaterThanOrEqual(3);
+      expect(new Set(tokens).size).toBe(1);
+      expect(tokens[0]).toBe(fresh.jar.get(CSRF_COOKIE));
+      // The band counts the person's whole queue, not the filtered list: a proposal in another stewarded scope is outside a Finance filter.
+      const other = a.e.w.scopes.other;
+      await pool().query("insert into group_members (group_id, person_id) select g.id, p.id from groups g, persons p where g.id = md5('G-hr')::uuid and p.person_handle = $1 on conflict do nothing", [a.e.w.carol]);
+      await pool().query("insert into scope_stewards (scope_id, person_id) select $1, id from persons where person_handle = $2 on conflict do nothing", [other, a.e.w.carol]);
+      try {
+        await a.proposal({ target: other, title: "People note" });
+        const filtered = await carol.req("GET", `/approvals?scope=${a.e.w.scopes.fin}`);
+        expect(filtered.body).toContain("<h1>Waiting for approval: 1</h1>");
+        expect(filtered.body).toContain('<a href="/approvals" aria-current="page">Approvals <span class="count">2</span></a>');
+      } finally {
+        await pool().query("delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)", [other, a.e.w.carol]);
+        await pool().query("delete from group_members where group_id = md5('G-hr')::uuid and person_id = (select id from persons where person_handle = $1)", [a.e.w.carol]);
+      }
+      // And the forms work: each action, posted with the token its own first-visit page rendered, does what it says (not only "the tokens are equal").
+      expect((await fresh.req("POST", `/approvals/${id}/confirm`, fields(first.body))).statusCode).toBe(303);
+      expect(await pending(id)).toBe(false);
+      const second = await a.proposal({ title: "Second note" });
+      const again = await a.browserFor(a.e.w.carol);
+      const page2 = await again.req("GET", `/approvals/${second}`);
+      expect(new Set([...page2.body.matchAll(/name="csrf" value="([^"]+)"/g)].map((m) => m[1])).size).toBe(1);
+      const rejected = await again.req("POST", `/approvals/${second}/reject`, fields(page2.body));
+      expect(rejected.statusCode).toBe(303);
+      expect(rejected.headers.location).toBe("/approvals?done=returned");
+      expect(await pending(second)).toBe(false);
     });
 
     it("lists nothing, and does not read, for a person who stewards no scope of it; a count appears nowhere else", async () => {
@@ -65,6 +107,8 @@ describe("the approval page", () => {
         expect(res.statusCode).toBe(200);
         expect(res.body).not.toContain("Forecast note");
         expect(res.body).not.toContain(id);
+        // A person who stewards nothing is offered no Approvals link in the band.
+        if (who !== a.hana) expect(res.body).not.toContain('href="/approvals"');
         expect(await logged(who, id)).toEqual([]);
       }
     });
@@ -271,6 +315,9 @@ describe("the approval page", () => {
         expect(await logged(who, id)).toEqual([]);
       }
       expect(bodies.size).toBe(1);
+      // The refusal is a bare page: no band, no skip link.
+      expect([...bodies][0]).not.toContain("<header");
+      expect([...bodies][0]).not.toContain('class="skip"');
     });
 
     it("another steward of the same target sees the same version through the same URL (REQ-WRT-024)", async () => {

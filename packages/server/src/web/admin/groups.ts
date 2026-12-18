@@ -216,7 +216,7 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
   const renamePage = async (ctx: AdminCtx, d: GroupDetail, extra: PageExtra = {}) => {
     const token = d.forms["group.rename"];
     const name = groupName(d.group.name);
-    if (token === undefined) return ctx.fixed(409, GROUPS.renameH1(name), ACCOUNTS.notOffered, back(d), SECTION);
+    if (token === undefined) return ctx.fixed(409, GROUPS.renameH1(name), ACCOUNTS.notOffered, back(d));
     const drafted: Drafted = extra.kept || ctx.form ? NONE : await ctx.draft({ kind: "group.rename", objectRef: d.group.id });
     const kept = extra.kept ?? drafted.kept;
     const line = extra.line ?? drafted.line;
@@ -260,9 +260,9 @@ export function registerGroups(app: FastifyInstance, deps: AdminDeps): void {
 
   const deletePage = async (ctx: AdminCtx, d: GroupDetail, extra: PageExtra = {}) => {
     const name = groupName(d.group.name);
-    if (d.mappedTo.length > 0) return ctx.fixed(409, GROUPS.deleteH1(name), GROUPS.deleteLead(scopeList(d.mappedTo)), back(d), SECTION);
+    if (d.mappedTo.length > 0) return ctx.fixed(409, GROUPS.deleteH1(name), GROUPS.deleteLead(scopeList(d.mappedTo)), back(d));
     const token = d.forms["group.delete"];
-    if (token === undefined) return ctx.fixed(409, GROUPS.deleteH1(name), ACCOUNTS.notOffered, back(d), SECTION);
+    if (token === undefined) return ctx.fixed(409, GROUPS.deleteH1(name), ACCOUNTS.notOffered, back(d));
     const drafted: Drafted = extra.line === undefined && ctx.form === null ? await ctx.draft({ kind: "group.delete", objectRef: d.group.id }) : NONE;
     const line = extra.line ?? drafted.line;
     return ctx.page({

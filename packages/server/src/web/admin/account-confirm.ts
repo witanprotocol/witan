@@ -126,12 +126,12 @@ async function confirmPage(ctx: AdminCtx, spec: ConfirmSpec, d: AccountDetail, e
   const back = { href: P.account(a.handle), label: ACCOUNTS.backTo(name) };
   if (!isReadable(d) && (spec.kind === "account.reset" || spec.kind === "account.password_reenable" || spec.kind === "account.enable")) {
     const f = REFUSAL.not_readable({});
-    return ctx.fixed(409, f.h1, f.text, back, SECTION);
+    return ctx.fixed(409, f.h1, f.text, back);
   }
   const shown = spec.notShown?.(name, d);
-  if (shown !== undefined) return ctx.fixed(409, spec.h1(name), shown, back, SECTION);
+  if (shown !== undefined) return ctx.fixed(409, spec.h1(name), shown, back);
   const token = d.forms[spec.kind];
-  if (token === undefined) return ctx.fixed(409, spec.h1(name), ACCOUNTS.notOffered, back, SECTION);
+  if (token === undefined) return ctx.fixed(409, spec.h1(name), ACCOUNTS.notOffered, back);
 
   const drafted: Awaited<ReturnType<AdminCtx["draft"]>> = extra.kept || ctx.form ? {} : await ctx.draft({ kind: spec.kind, objectRef: a.handle });
   const kept = extra.kept ?? drafted.kept;

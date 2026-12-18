@@ -33,6 +33,7 @@ import { externalLink, html, markerNote, showText, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { pageOpener } from "./page-open.js";
+import { shellFor } from "./shell.js";
 import { humanRoute } from "./pages.js";
 import { declassPath, isProposalRef, isRequirementRef, oneValue } from "./refs.js";
 import { csrfOk, issueCsrf } from "./signin.js";
@@ -100,9 +101,11 @@ export function registerDeclassifications(app: FastifyInstance, deps: Declassify
           from = openPageCursor(tools.keys, clock, binding, cursorText);
         } catch (e) {
           if (!(e instanceof InvalidCursor)) throw e;
+          // The band takes connections of its own: the page's connection goes back to the pool first.
+          await ctx.abort().catch(() => undefined);
           return sendHtml(reply, 200, page("Declassification requests", html`<h1>Requests to declassify</h1>
 <p role="status">This page of the list is out of date. Start again from the first page.</p>
-<p><a href="/declassifications">First page</a></p>`));
+<p><a href="/declassifications">First page</a></p>`, { shell: await shellFor(reply, session.handle, "approvals", issueCsrf(reply)) }));
         }
       }
       const all = (await offeredTo(ctx.client, session.handle)).sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
@@ -133,11 +136,13 @@ export function registerDeclassifications(app: FastifyInstance, deps: Declassify
         (r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(names.get(r.recordedScopeId) ?? "a scope")}, proposed for ${show(names.get(r.targetScopeId) ?? "another scope")}</a></li>`,
       );
       // Nothing of a version is read here, so nothing is recorded.
+      await ctx.abort().catch(() => undefined);
+      const shell = await shellFor(reply, session.handle, "approvals", issueCsrf(reply));
       sendHtml(reply, 200, page("Declassification requests", html`<h1>Requests to declassify: ${String(all.length)}</h1>
 ${doneLine(req.query)}${markerNote(markers)}${items.length === 0 ? html`<p>Nothing is waiting for you.</p>` : html`<ul>
 ${items}
 </ul>
-<p class="pager">${prev}${next}</p>`}`));
+<p class="pager">${prev}${next}</p>`}`, { shell }));
     } catch (e) {
       deps.log?.(`declassification list unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       unavailablePage(reply);
@@ -240,7 +245,8 @@ ${own ? html`<p role="note"><strong>You wrote this proposal. No other steward of
       // Recorded and committed before the first byte, each under its own scope: the proposal under its target scope, a source where it is (Task 9).
       await commitPageReads(ctx, [ref, ...sources.refs]);
       const csrf = issueCsrf(reply);
-      return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf, own)}`));
+      await ctx.abort().catch(() => undefined);
+      return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf, own)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
     } catch (e) {
       deps.log?.(`declassification page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);

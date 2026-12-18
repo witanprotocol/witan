@@ -4,7 +4,7 @@
 // the one `<h1>` and right after it the lines of the last action, so the skip link and a screen reader reach them (Uma S5; WCAG 2.4.3, 4.1.3). Everything comes through the `html` tag. The page loads only first-party files (REQ-ADM-002).
 import type { Banners, ChangeStatus } from "../../admin/api.js";
 import { html, type Html } from "../html.js";
-import { signOutForm } from "../layout.js";
+import { BAND, topBand } from "../layout.js";
 import { whenText } from "../time.js";
 import { banner, link } from "./components.js";
 import { NAV, SHELL, STATUS, type NavKey } from "./copy.js";
@@ -30,11 +30,14 @@ export interface ShellOptions {
   script?: string;
 }
 
+/**
+ * The sections, twice: a "Menu:" disclosure for a phone and a plain row from 48rem, one of them hidden by the stylesheet at each width. A single list would need
+ * `::details-content` to show the row on a desktop, which Safari and Firefox do not all have yet.
+ */
 export const navSections = (current: NavKey): Html => {
   const label = NAV.find(([k]) => k === current)?.[1] ?? "";
-  return html`<nav class="sections" aria-label="${SHELL.navLabel}"><details><summary>${SHELL.menu(label)}</summary><ul>${NAV.map(
-    ([k, l, href]) => html`<li${k === "home" ? html` class="home"` : ""}><a href="${href}"${k === current ? html` aria-current="page"` : ""}>${l}</a></li>`,
-  )}</ul></details></nav>`;
+  const items = NAV.map(([k, l, href]) => html`<li${k === "home" ? html` class="home"` : ""}><a href="${href}"${k === current ? html` aria-current="page"` : ""}>${l}</a></li>`);
+  return html`<nav class="sections" aria-label="${SHELL.navLabel}"><details class="menu"><summary>${SHELL.menu(label)}</summary><ul>${items}</ul></details><ul class="row">${items}</ul></nav>`;
 };
 
 /** The one-line state of the REQ-SEC-048 window (Uma 3.3). "Confirm it is you" is always a plain link, never a button. */
@@ -54,9 +57,13 @@ export function changeStatus(s: ChangeStatus, path: string): Html {
   }
 }
 
+/** The test-build and write-pause banners (REQ-ADM-006): on every admin screen, a bare refusal included. */
+export function adminBanners(b: Banners): Html {
+  return html`${b.testBuild ? banner("warning", SHELL.testBuildLead, SHELL.testBuild) : ""}${b.writePauseUntil ? banner("info", SHELL.pauseLead(whenText(new Date(b.writePauseUntil))), SHELL.pause) : ""}`;
+}
+
 /** The whole admin document. Its `<title>` is the heading and the shell name, so the two never differ (BP-26 N1). */
 export function adminPage(o: ShellOptions): string {
-  const b = o.banners;
   const hasLines = o.lines !== undefined && o.lines.value.trim() !== "";
   const focus = (here: boolean): Html | string => (o.focusH1 && here ? html` autofocus` : "");
   return html`<!doctype html>
@@ -70,9 +77,9 @@ export function adminPage(o: ShellOptions): string {
 <script src="/assets/admin-time.js" defer></script>
 ${o.script ? html`<script src="/assets/${o.script}" defer></script>
 ` : ""}</head>
-<body class="admin">
-<a class="skip" href="#main">${SHELL.skip}</a>
-${b.testBuild ? banner("warning", SHELL.testBuildLead, SHELL.testBuild) : ""}${b.writePauseUntil ? banner("info", SHELL.pauseLead(whenText(new Date(b.writePauseUntil))), SHELL.pause) : ""}<header class="bar"><a class="title" href="/admin">${SHELL.header}</a><div class="who"><span class="muted">${SHELL.signedInAs(o.signedInAs)}</span> ${signOutForm(o.csrf)}</div></header>
+<body class="admin app">
+<a class="skip" href="#main">${BAND.skip}</a>
+${adminBanners(o.banners)}${topBand({ signedInAs: o.signedInAs, csrf: o.csrf, current: "admin", steward: true, admin: true })}
 ${navSections(o.section)}
 ${changeStatus(o.status, o.path)}
 <main id="main" class="wide" tabindex="-1">${o.narrow ? html`<div class="narrow">` : ""}<h1 class="focus-target" tabindex="-1"${focus(!hasLines)}>${o.h1}</h1>

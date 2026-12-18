@@ -11,8 +11,46 @@ const PASSKEY_SCRIPT = html`<script src="/assets/webauthn.js" defer></script>\n`
 /** The registration step of the enrolment page (its own first-party file, loaded by that page only). */
 const REGISTER_SCRIPT = html`<script src="/assets/passkey-register.js" defer></script>\n`;
 
-/** A page shell. The body must be built with `html` (REQ-SEC-078); the stylesheet is a self-hosted file, never an inline style. */
-export function page(title: string, body: Html, opts: { passkeyScript?: boolean; registerScript?: boolean } = {}): string {
+/** The words of the band every signed-in page wears (also the admin shell's). */
+export const BAND = {
+  skip: "Skip to main content",
+  brand: "Witan",
+  navLabel: "Witan",
+  approvals: "Approvals",
+  administration: "Administration",
+  account: "Your account",
+  signedInAs: "Signed in as",
+} as const;
+
+export type ShellPlace = "approvals" | "admin" | "account";
+
+/** What the band needs: who is signed in, the anti-CSRF value of the sign-out form, which place is current, and which places this person may use. */
+export interface ShellInfo {
+  signedInAs: string;
+  csrf: string;
+  current?: ShellPlace | undefined;
+  /** Approvals is offered to an admin or a steward only, as Home offers it (final review U4). */
+  steward: boolean;
+  /** Administration is offered to an enabled admin only (Uma I2). */
+  admin: boolean;
+  /** The number waiting, where the page already knows it. Never looked up for the band alone. */
+  approvals?: number | undefined;
+}
+
+/** The green band: Witan, the places this person may go (with the current one marked), who is signed in, and Sign out. */
+export function topBand(s: ShellInfo): Html {
+  const place = (key: ShellPlace, href: string, label: string, count?: number): Html =>
+    html`<li><a href="${href}"${s.current === key ? html` aria-current="page"` : ""}>${label}${count === undefined ? "" : html` <span class="count">${count}</span>`}</a></li>`;
+  return html`<header class="top"><a class="brand" href="/">${BAND.brand}</a>
+<nav class="primary" aria-label="${BAND.navLabel}"><ul>${s.steward ? place("approvals", "/approvals", BAND.approvals, s.approvals) : ""}${s.admin ? place("admin", "/admin", BAND.administration) : ""}${place("account", "/account/factors", BAND.account)}</ul></nav>
+<div class="who"><span>${BAND.signedInAs} <bdi>${s.signedInAs}</bdi></span> ${signOutForm(s.csrf, "secondary quiet")}</div></header>`;
+}
+
+/**
+ * A page shell. The body must be built with `html` (REQ-SEC-078); the stylesheet is a self-hosted file, never an inline style. A signed-in page passes `shell`
+ * and gets the skip link and the band; sign-in, refusal and error pages pass none and stay bare.
+ */
+export function page(title: string, body: Html, opts: { passkeyScript?: boolean; registerScript?: boolean; shell?: ShellInfo | undefined; before?: Html } = {}): string {
   return html`<!doctype html>
 <html lang="en">
 <head>
@@ -21,7 +59,9 @@ export function page(title: string, body: Html, opts: { passkeyScript?: boolean;
 <title>${title} - Witan</title>
 <link rel="stylesheet" href="/assets/witan.css">
 ${opts.passkeyScript ? PASSKEY_SCRIPT : ""}${opts.registerScript ? REGISTER_SCRIPT : ""}</head>
-<body><main>
+<body${opts.shell ? html` class="app"` : ""}>${opts.before ?? ""}${opts.shell ? html`<a class="skip" href="#main">${BAND.skip}</a>
+${topBand(opts.shell)}
+<main id="main" tabindex="-1">` : html`<main>`}
 ${body}
 </main></body>
 </html>`.value;
@@ -66,7 +106,7 @@ export const notFoundPage = (reply: FastifyReply): FastifyReply =>
   sendHtml(reply, 404, page("Not found", html`<h1>Not found</h1><p>There is nothing at this address, or you may not see it.</p>${WAY_BACK}`));
 
 /** The sign-out form of a signed-in page (it needs the anti-CSRF token of the page). */
-export const signOutForm = (csrf: string): Html => html`<form method="post" action="/signout"><input type="hidden" name="csrf" value="${csrf}"><button type="submit" class="secondary">Sign out</button></form>`;
+export const signOutForm = (csrf: string, cls = "secondary"): Html => html`<form method="post" action="/signout"><input type="hidden" name="csrf" value="${csrf}"><button type="submit" class="${cls}">Sign out</button></form>`;
 
 /**
  * What happened, shown on the page a person lands on after an action (final review U3). The key travels in the query and only picks one of these fixed texts:
