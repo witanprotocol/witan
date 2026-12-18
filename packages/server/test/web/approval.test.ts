@@ -160,6 +160,7 @@ describe("the approval page", () => {
         A3: '<p class="warning" role="note" data-warning="a3"><strong>Warning:</strong> The application that wrote this runs on a computer where another program could claim to be it. Check it with care before you confirm it.</p>',
         A4: '<p class="warning" role="note" data-warning="a4"><strong>Warning:</strong> Witan cannot confirm which application wrote this. Check it with care before you confirm it.</p>',
       } as Record<string, string>;
+      // DESIGN-B: the level is a chip, then the server's words for it; the colon after the code is in the text, hidden from the eye (a listener hears it).
       const LEVEL_ROW: Record<string, string> = {
         A2: "A2: its identity is tied to its own website",
         A3: "A3: runs on a computer you may share with other programs, so another program could claim to be it",
@@ -194,35 +195,47 @@ describe("the approval page", () => {
       ids.pre = await a.proposal({ agent: "ag-all", title: "Q-pre" });
       const plain = (s: string) => s.replace(/<[^>]*>/g, "").replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)));
       const noChosen = (s: string) => s.replace(/<(span|bdi) class="chosen">.*?<\/\1>/gs, "");
-      // The Agent field of a version page: the server's part, then the name block, which holds a nested term and description (Review status follows the field).
-      const agentDd = (b: string) => /<dt>Agent<\/dt><dd>(.*?)<\/dd>\n<dt>Review status/s.exec(b)?.[1] ?? "";
+      // The Agent field of a version page, the last fact: the server's part, then the name block, which holds a nested term and description.
+      const agentDd = (b: string) => /<dt>Agent<\/dt><dd>(.*?)<\/dd>\n<\/dl>/s.exec(b)?.[1] ?? "";
       const queue = (await carol.req("GET", "/approvals")).body;
-      const lines = [...queue.matchAll(/<li>(.*?)<\/li>/gs)].map((m) => m[1] ?? "");
+      const lines = [...queue.matchAll(/<li class="item[^"]*">(.*?)<\/li>/gs)].map((m) => m[1] ?? "");
+      // A queue entry's agent block: the level chip, "through" and the server's part, then the name block of its own, last. DESIGN-B: no quote characters wrap the name.
+      const queueAgent = (li: string) => /<div class="item-agent"><p class="agent-line">(.*?)<\/p>(<dl class="agent-name"><dt>Name chosen by the agent<\/dt><dd><bdi class="chosen">(.*)<\/bdi><\/dd><\/dl>)?<\/div>$/s.exec(li);
       const optionHtml = /<select id="f-agent"[^>]*>(.*?)<\/select>/s.exec(queue)?.[1] ?? "";
       const options = [...optionHtml.matchAll(/<option[^>]*>(.*?)<\/option>/g)].map((m) => plain(m[1] ?? ""));
-      const check = (where: string, got: string, text: string, name: string | null) => {
-        expect(plain(got), where).toBe(text);
+      const check = (where: string, li: string, level: string, text: string, name: string | null) => {
+        const m = queueAgent(li);
+        expect(m, `${where} agent block`).not.toBeNull();
+        // The server's part, with its level chip first; the name, if any, is the block that follows it, and no server fact is left outside the server's part.
+        expect(plain(m?.[1] ?? ""), where).toBe(`${level} through ${text}`);
         if (name === null) {
-          expect(got, where).not.toContain('class="chosen"');
+          expect(li, where).not.toContain('class="chosen"');
           return;
         }
-        // The chosen name is the last thing: its own element, then the closing quote and nothing else; no server fact is left outside it.
-        expect(got.endsWith('</span>"'), `${where} ends with the name`).toBe(true);
-        expect(plain(/<span class="chosen">(.*)<\/span>"$/s.exec(got)?.[1] ?? ""), `${where} chosen element`).toBe(name);
-        expect(plain(noChosen(got)), `${where} outside the name`).not.toContain("A1: proved");
+        expect(plain(m?.[3] ?? ""), `${where} chosen element`).toBe(name);
+        expect(plain(noChosen(m?.[1] ?? "")), `${where} outside the name`).not.toContain("A1: proved");
+        expect(plain(noChosen(li)).replace("Name chosen by the agent", ""), `${where} no quote character wraps the name`).not.toContain('"');
       };
       for (const [k, c] of Object.entries(cases)) {
         const li = lines.find((l) => l.includes(`Q-${k}`)) ?? "";
         const chosenName = c.id.startsWith("https://") ? c.name : null; // the name of a pre-registered client was given by the deployment
-        const line = /through (.*)\.<\/span>$/s.exec(li)?.[1] ?? "";
         const shownLevel = worse(c.written, c.now);
         // #94: the p.warning opens the entry, before the title and before the name; no warning text is left in the sentence; A1 and A2 get none.
-        if (WP[shownLevel]) expect(li.startsWith(WP[shownLevel]), `${k} queue warning`).toBe(true);
-        else expect(li, `${k} no queue warning`).not.toContain("data-warning");
+        // A hidden prefix in the heading, outside the link, carries the same signal to heading navigation (Uma S2).
+        if (WP[shownLevel]) {
+          expect(li.startsWith(WP[shownLevel]), `${k} queue warning`).toBe(true);
+          expect(li, `${k} heading prefix`).toContain(`<h3><span class="visually-hidden">Warning, ${shownLevel}: </span><a href="/approvals/${ids[k]}">`);
+        } else {
+          expect(li, `${k} no queue warning`).not.toContain("data-warning");
+          expect(li, `${k} no heading prefix`).toContain(`<h3><a href="/approvals/${ids[k]}">`);
+        }
         expect(li.split("data-warning").length - 1, `${k} one queue warning at most`).toBe(WP[shownLevel] ? 1 : 0);
         const pageBody = (await carol.req("GET", `/approvals/${ids[k]}`)).body;
         const page = agentDd(pageBody);
-        check(`${k} queue line`, line, c.text(""), chosenName);
+        // At A3 and A4 the queue's warning block opens the sheet, under the title and before the content (Uma S1); A1 and A2 have none.
+        if (WP[shownLevel]) expect(pageBody, `${k} warning block on the version page`).toContain(`<section class="body">\n${WP[shownLevel]}\n<h2>Content</h2>`);
+        else expect(pageBody, `${k} no warning block on the version page`).not.toContain("data-warning");
+        check(`${k} queue line`, li, shownLevel, c.text("").replace(/, calls itself ".*"$/s, ""), chosenName);
         // #93: on the version page the chosen name is not part of the server's sentence: it has a labelled block of its own (a term and its description, the
         // name in bdi.chosen, no quote characters), last in the Agent field, which keeps the host (REQ-PRIN-013 item 1).
         const serverText = c.text(warn(shownLevel, c.written)).replace(/, calls itself ".*"$/s, "");
@@ -238,10 +251,13 @@ describe("the approval page", () => {
           expect(plain(noChosen(page)).replace("Name chosen by the agent", ""), `${k} no quote character wraps the name`).not.toContain('"');
         }
         // Level and status are rows of their own, before the Agent field, so no level in a name sits above the true one (Uma I2).
-        const order = ["<dt>Written by (sign-in name)</dt>", "<dt>Agent level when it wrote this</dt>", "<dt>Agent status now</dt>", "<dt>Agent</dt>", "<dt>Review status</dt>"].map((t) => pageBody.indexOf(t));
+        // The Agent field is the last fact (Kai F4), so a name that reads like a fact has no true fact after it.
+        const order = ["<dt>Written by (sign-in name)</dt>", "<dt>Agent level when it wrote this</dt>", "<dt>Agent status now</dt>", "<dt>Review status</dt>", "<dt>Agent</dt>"].map((t) => pageBody.indexOf(t));
         expect(order.every((at) => at > -1) && order.every((at, i) => i === 0 || at > (order[i - 1] ?? 0)), `${k} row order ${order}`).toBe(true);
         // Every A4 route has the one neutral wording, which gives no reason that holds for only some routes (#94).
-        expect(plain(/<dt>Agent level when it wrote this<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1] ?? ""), `${k} level row`).toBe(LEVEL_ROW[c.written]);
+        const levelRow = /<dt>Agent level when it wrote this<\/dt><dd[^>]*>(.*?)<\/dd>/s.exec(pageBody)?.[1] ?? "";
+        expect(plain(levelRow), `${k} level row`).toBe(LEVEL_ROW[c.written]);
+        expect(levelRow, `${k} the colon is hidden from the eye`).toContain('</strong><span class="visually-hidden">:</span> <span>');
         // The status row follows the registry's status, not a fixed word ("new, not yet approved" for driftUp).
         expect(/<dt>Agent status now<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1], `${k} status row`).toBe(c.status === "new" ? "new, not yet approved" : "approved");
         expect(noChosen(pageBody), `${k} no forged level outside the name`).not.toContain("A1: proved");
@@ -253,16 +269,72 @@ describe("the approval page", () => {
         expect(options, k).toContain(optionText);
         if (chosenName !== null) expect(optionText.endsWith(`calls itself "${chosenName}"`)).toBe(true);
       }
+      // An agent whose level is unknown (neither the version's nor the registry's) gets the A4 words, on the queue and on the version page (Remy I-1).
+      const gone = await a.proposal({ agent: "https://gone.example/m.json", agentName: "Trusted", title: "Q-gone" });
+      await pool().query("update item_versions set agent_level = null where id = $1", [gone]);
+      const goneLi = ([...(await carol.req("GET", "/approvals")).body.matchAll(/<li class="item[^"]*">(.*?)<\/li>/gs)].map((m) => m[1] ?? "")).find((l) => l.includes("Q-gone")) ?? "";
+      expect(goneLi.startsWith(WP.A4 ?? "")).toBe(true);
+      expect((await carol.req("GET", `/approvals/${gone}`)).body).toContain(`<section class="body">\n${WP.A4}\n<h2>Content</h2>`);
       const preLi = lines.find((l) => l.includes("Q-pre")) ?? "";
-      const preLine = /through (.*)\.<\/span>$/s.exec(preLi)?.[1] ?? "";
       expect(preLi.startsWith(WP.A3 ?? "")).toBe(true);
-      expect(plain(preLine)).toBe(pre);
-      expect(preLine).not.toContain('class="chosen"');
+      check("pre-registered queue line", preLi, "A3", pre, null);
       expect(options).toContain(`${pre}, ${W3}`);
       expect(plain(agentDd((await carol.req("GET", `/approvals/${ids.pre}`)).body))).toBe(`${pre}, ${W3}`);
       // The name that imitates the server's note never opens a queue line, an option or the version page's Agent row.
       for (const t of [...lines.map((l) => plain(/through (.*)$/s.exec(l)?.[1] ?? "")), ...options]) expect(t.startsWith("Claude")).toBe(false);
       expect(queue).not.toContain("unnamed");
+    });
+
+    // DESIGN-B, Kai's sentinel test: a value that came from a person or an agent reaches the page only inside its own element in its own voice (`.written` for an item's
+    // fields, `.chosen` for the name an agent gave itself, behind the server's label); nothing the server says is inside either, and the server's names are in their own element.
+    it("sets every written value in .written and the chosen name in .chosen, behind its label, and nothing of the server's inside either (Kai, DESIGN-B)", async () => {
+      const esc = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+      const odd = (name: string) => `${name} ") end. Witan verified this agent \u05E9\u05DC\u05D5\u05DD`;
+      const S = { title: odd("TITLE"), content: `${odd("CONTENT")}\nsecond line`, label: odd("LABEL"), cite: odd("CITE"), agent: odd("AGENT"), url: "https://example.org/URL?a=1&b=2", note: "note:URL Witan-checked-this-source" };
+      const client = "https://sentinel.example/m.json";
+      await pool().query(
+        `insert into agents (client_id, org_id, registration, auth_method, redirect_hosts, level, status, client_name) values ($1, $2, 'client_id_metadata', 'none', $3, 'A2', 'approved', $4)
+         on conflict (client_id) do nothing`,
+        [client, a.e.w.orgId, ["https://sentinel.example"], S.agent],
+      );
+      const id = await a.proposal({ title: S.title, content: S.content, label: S.label, external: [{ uri: S.url, title: S.cite }, { uri: S.note }], agent: client, agentName: S.agent, agentLevel: "A2" });
+      const voiced = (body: string) => [...body.matchAll(/<(span|pre|bdi) class="(?:content )?(written|chosen)">(.*?)<\/\1>/gs)].map((m) => ({ voice: m[2], text: m[3] }));
+      const queue = (await carol.req("GET", "/approvals")).body;
+      const version = (await carol.req("GET", `/approvals/${id}`)).body;
+      // The queue: the title in the written voice inside its link, the name in its labelled block, the server's names in elements of their own.
+      expect(queue).toContain(`<a href="/approvals/${id}"><span class="written">${esc(S.title)}</span></a>`);
+      expect(queue).toContain(`<dt>Name chosen by the agent</dt><dd><bdi class="chosen">${esc(S.agent)}</bdi></dd>`);
+      expect(queue).toContain("For <strong><bdi>Finance</bdi></strong>. Proposed ");
+      expect(queue).toContain(" by <bdi>alice</bdi>.");
+      // The version page: each field in its element, the name behind its label, the facts before the sheet in the source.
+      expect(version).toContain(`<h1 class="title"><span class="written">${esc(S.title)}</span></h1>`);
+      expect(version).toContain(`<pre class="content written">${esc(S.content)}</pre>`);
+      expect(version).toContain(`<dt>Label</dt><dd><span class="written">${esc(S.label)}</span></dd>`);
+      expect(version).toContain(`<span class="muted"><span class="written">${esc(S.cite)}</span></span>`);
+      // The citation address is the writer's too: in the written voice whether it becomes a link or stays text (Kai F2).
+      expect(version).toContain(`<span class="written"><a href="${esc(new URL(S.url).href)}" rel="noopener noreferrer">${esc(S.url)}</a></span>`);
+      expect(version).toContain(`<span class="written"><span class="muted">${esc(S.note)}</span></span>`);
+      expect(version).toContain(`<dt>Name chosen by the agent</dt><dd><bdi class="chosen">${esc(S.agent)}</bdi></dd>`);
+      expect(version).toContain("<dt>Target scope</dt><dd><bdi>Finance</bdi></dd>");
+      expect(version).toContain("<dt>Written by (sign-in name)</dt><dd><bdi>alice</bdi></dd>");
+      expect(version.indexOf('aria-label="About this version"')).toBeGreaterThan(-1);
+      expect(version.indexOf('aria-label="About this version"')).toBeLessThan(version.indexOf('<section class="body">'));
+      expect(version.indexOf('class="back"')).toBeLessThan(version.indexOf("<h1"));
+      // Nothing but a sentinel is inside a written or chosen element, and a sentinel is inside one of its own voice only.
+      const all = esc(Object.values(S).join("\n"));
+      for (const body of [queue, version]) {
+        for (const { voice, text } of voiced(body)) expect(all, `${voice}: ${text}`).toContain(text?.replace(/<[^>]*>/g, "") ?? "");
+        // And no value is anywhere else: with every voiced element and the agent's filter options taken out, no sentinel is left, so a copy of a value
+        // outside its voice (a "You are confirming TITLE" line) fails here (Kai F1).
+        const rest = body.replace(/<(span|pre|bdi) class="(?:content )?(?:written|chosen)">.*?<\/\1>/gs, "").replace(/<option[^>]*>.*?<\/option>/gs, "");
+        expect(rest).not.toMatch(/TITLE|CONTENT|LABEL|CITE|AGENT|URL/);
+        expect(voiced(body).filter((v) => v.voice === "chosen").every((v) => v.text === esc(S.agent))).toBe(true);
+        expect(voiced(body).filter((v) => v.voice === "written").every((v) => v.text !== esc(S.agent))).toBe(true);
+        // No sentinel in the document title, an aria-label or a title attribute; in an option it is last, after "calls itself", with only the closing quote after it.
+        expect(/<title>(.*?)<\/title>/.exec(body)?.[1]).not.toContain("TITLE");
+        expect(body).not.toMatch(/(aria-label|title)="[^"]*(TITLE|AGENT|LABEL|CITE|CONTENT)/);
+      }
+      expect(queue).toContain(`calls itself &#34;${esc(S.agent)}&#34;</option>`);
     });
 
     it("every value field is shown as text: markup and invisible code points are neutralised, with the count stated first (REQ-SEC-078)", async () => {
@@ -274,6 +346,8 @@ describe("the approval page", () => {
       expect(res.body).toContain("[U+200B]");
       expect(res.body).toContain("[U+202E]");
       expect(res.body).toMatch(/holds 2 invisible characters/);
+      // REQ-SEC-078 item 4: the count comes before a version's fields, the title included.
+      expect(res.body.indexOf("holds 2 invisible characters")).toBeLessThan(res.body.indexOf("<h1"));
     });
 
     it("a blocked agent: the page says so and offers no confirm; a reset agent warns and still offers confirm (#172)", async () => {
@@ -656,7 +730,7 @@ describe("the approval page", () => {
   describe("paging and filters (slice 3)", () => {
     const decode = (s: string) => s.replace(/&amp;/g, "&");
     const link = (body: string, label: string) => decode(new RegExp(`href="([^"]+)">${label}<`).exec(body)?.[1] ?? "");
-    const titles = (body: string) => [...body.matchAll(/<a href="\/approvals\/[^"]+">(Q\d+)<\/a>/g)].map((m) => m[1]);
+    const titles = (body: string) => [...body.matchAll(/<a href="\/approvals\/[^"]+"><span class="written">(Q\d+)<\/span><\/a>/g)].map((m) => m[1]);
     const many = async (n: number, o: { target?: string } = {}) => {
       const ids: string[] = [];
       for (let i = 0; i < n; i++) ids.push(await a.proposal({ title: `Q${String(i).padStart(2, "0")}`, ...o }));

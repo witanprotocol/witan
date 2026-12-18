@@ -15,7 +15,6 @@ a { color: var(--accent); text-decoration: underline; text-underline-offset: .15
 code.ref, .setup-key { font-family: ui-monospace, monospace; font-size: .9375rem; }
 code.ref .grp { white-space: nowrap; }
 .focus-target:focus { outline: 2px solid var(--fg); outline-offset: 2px; }
-.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Banners and the change status */
 .change-status { margin: .75rem 0; color: var(--muted); }
