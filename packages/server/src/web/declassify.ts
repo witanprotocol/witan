@@ -192,7 +192,7 @@ ${items}
     const content = written(show(body.content), "pre");
     const target = html`<bdi>${show(names.get(offered.targetScopeId) ?? "another scope")}</bdi>`;
     const recorded = html`<bdi>${show(names.get(offered.recordedScopeId) ?? "a scope")}</bdi>`;
-    const external = body.external.map((c) => html`<li>${externalLink(c.uri)}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
+    const external = body.external.map((c) => html`<li>${written(externalLink(c.uri))}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
     const sourceItems = sources.map((s) =>
       s.body
         ? html`<li><strong>${written(show(s.body.title))}</strong>${written(show(s.body.content), "pre")}</li>`

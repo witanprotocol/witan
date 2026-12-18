@@ -84,11 +84,12 @@ const worseLevel = (written: string | null, now: string | null | undefined): str
   const rank = (l: string | null | undefined): number => (l === null || l === undefined ? 0 : l === "A1" ? 1 : l === "A2" ? 2 : l === "A3" ? 3 : 4);
   return rank(now) > rank(written) ? (now ?? null) : written;
 };
+/** The level a block warning is for: A3, or A4 for A4 and for a level that is neither A1 nor A2; null for A1 and A2. */
+const warnKey = (level: string | null): "A3" | "A4" | null => (warningStem(level) === null ? null : level === "A3" ? "A3" : "A4");
 /** The warning as a block, marked up as the consent page marks its own (#94). Null for A1 and A2. */
 function warningBlock(level: string | null): Html | null {
-  if (warningStem(level) === null) return null;
-  const key = level === "A3" ? "A3" : "A4";
-  return html`<p class="warning" role="note" data-warning="${key.toLowerCase()}"><strong>Warning:</strong> ${QUEUE_WARNINGS[key]}</p>`;
+  const key = warnKey(level);
+  return key === null ? null : html`<p class="warning" role="note" data-warning="${key.toLowerCase()}"><strong>Warning:</strong> ${QUEUE_WARNINGS[key]}</p>`;
 }
 const TRUST: Record<string, string> = { unreviewed: "Not yet reviewed by a steward", reviewed: "Reviewed by a steward" };
 const AGENT_STATUS: Record<string, string> = { approved: "approved", new: "new, not yet approved", blocked: "blocked" };
@@ -307,15 +308,18 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const items = shown.map((r) => {
         const body = bodies.get(r.id) as ItemBody;
         // The warning is for the worse of the level written and the level now, and opens the entry, before the title and before any name (#94).
+        // An agent whose level is unknown gets the A4 words, as on the version page (`warningBlock(null)`).
         const level = r.agent_client_id !== null ? worseLevel(r.agent_level, r.current_level) : null;
-        const warning = level !== null ? warningBlock(level) : null;
+        const warning = r.agent_client_id !== null ? warningBlock(level) : null;
+        // Heading navigation skips the block above the heading, so the heading carries the signal too: a hidden prefix, outside the link, so the link name stays the title.
+        const key = r.agent_client_id !== null ? warnKey(level) : null;
         // The server's part (a level chip, "through", the host and where it returns to), then the name the agent chose in a block of its own, last.
         const parts = r.agent_client_id !== null ? agentParts(r.agent_client_id, r.agent_name, r.redirect_hosts ?? [], null) : null;
         const agent =
           parts === null
             ? ""
             : html`<div class="item-agent"><p class="agent-line">${level !== null ? html`${levelChip(show, level)} ` : ""}through ${show(parts.known)}</p>${parts.chosen === null ? "" : nameBlock(show(parts.chosen))}</div>`;
-        return html`<li class="item${warning === null ? "" : " warn"}">${warning ?? ""}<div class="item-main"><h2><a href="${versionPath(r.id)}">${written(show(body.title))}</a></h2><p class="item-meta">For <strong><bdi>${show(names.get(r.target_scope_id) ?? "a scope")}</bdi></strong>. Proposed ${dayText(r.created_at)} by <bdi>${show(writers.get(r.writer_handle) ?? "unknown")}</bdi>.</p>${r.writer_handle === session.handle ? html`<p class="self"><strong>${SELF_TEXT}</strong></p>` : ""}</div>${agent}</li>`;
+        return html`<li class="item${warning === null ? "" : " warn"}">${warning ?? ""}<div class="item-main"><h3>${key === null ? "" : html`<span class="visually-hidden">Warning, ${key}: </span>`}<a href="${versionPath(r.id)}">${written(show(body.title))}</a></h3><p class="item-meta">For <strong><bdi>${show(names.get(r.target_scope_id) ?? "a scope")}</bdi></strong>. Proposed ${dayText(r.created_at)} by <bdi>${show(writers.get(r.writer_handle) ?? "unknown")}</bdi>.</p>${r.writer_handle === session.handle ? html`<p class="self"><strong>${SELF_TEXT}</strong></p>` : ""}</div>${agent}</li>`;
       });
       const option = (value: string, label: Html | string, current: string | null) => html`<option value="${value}"${value === (current ?? "") ? html` selected` : ""}>${label}</option>`;
       const filterForm = html`<form method="get" action="/approvals" class="filters">
@@ -339,7 +343,8 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const shell = await shellFor(reply, session.handle, "approvals", issueCsrf(reply), { approvals: waiting });
       sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval: ${String(total)}</h1>
 ${doneLine(req.query)}${markerNote(markers)}${filterForm}
-${items.length === 0 ? empty : html`<ul class="queue">
+${items.length === 0 ? empty : html`<h2 class="visually-hidden">Proposals</h2>
+<ul class="queue">
 ${items}
 </ul>
 <p class="pager">${prev}${next}</p>`}${
@@ -429,13 +434,14 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
       meta.agentClientId === null
         ? html`<dd>None: written by a person.</dd>`
         : html`<dd>${agentRowHtml(show, meta.agentClientId, meta.agentName, entry?.redirect_hosts ?? [], warningFor(worseLevel(meta.agentLevel, entry?.level), meta.agentLevel))}</dd>`;
-    // The level and the status are rows of their own and come before the Agent field, so no level or status in a name the agent chose sits above the true ones (REQ-PRIN-013).
+    // The level and the status are rows of their own and come before the Agent field, and the Agent field is the last fact, so no level or status in a name the agent chose sits above or beside the true ones (REQ-PRIN-013).
     // The level is a chip, then the server's words for it; at A3 and A4 the row wears the warning colour.
     const levelText = (l: string | null): Html => {
       const words = LEVELS[l ?? ""];
       if (words === undefined) return html`${show(l ?? "unknown level")}`;
       const rest = words.slice(l === null ? 0 : l.length + 1).trim();
-      return html`${levelChip(show, l ?? "")} <span>${show(rest)}</span>`;
+      // The colon after the code stays for a listener, hidden from the eye: the chip already separates the code from the words.
+      return html`${levelChip(show, l ?? "")}<span class="visually-hidden">:</span> <span>${show(rest)}</span>`;
     };
     const agentFacts =
       meta.agentClientId === null
@@ -443,25 +449,27 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
         : html`<dt>Agent level when it wrote this</dt><dd class="level-row${meta.agentLevel === "A3" || meta.agentLevel === "A4" ? " warn" : ""}">${levelText(meta.agentLevel)}</dd>
 <dt>Agent status now</dt><dd>${show(AGENT_STATUS[agent ?? ""] ?? agent ?? "unknown")}</dd>
 `;
-    const external = body.external.map((c) => html`<li>${externalLink(c.uri)}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
+    const external = body.external.map((c) => html`<li>${written(externalLink(c.uri))}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
     const note = markerNote(markers);
     const blocked = agent === "blocked";
     const reset = agent === "new";
     const own = meta.writerHandle === ctx.person;
+    // At A3 and A4 the queue's warning block opens the sheet, so it is met before the content and the buttons (the facts margin keeps its own rows).
+    const warnTop = meta.agentClientId !== null ? warningBlock(worseLevel(meta.agentLevel, entry?.level)) : null;
     // In the source the facts come first and the written sheet second; from 60rem the sheet is on the left and the facts in a margin on the right.
     return (csrf, proposalRef) => html`<p class="back"><a href="/approvals">Back to the queue</a></p>
-<h1 class="title">${title}</h1>
-${note}<div class="version">
+${note}<h1 class="title">${title}</h1>
+<div class="version">
 <section class="about-version" aria-label="About this version">
 <dl class="facts">
 <dt>Target scope</dt><dd>${target}</dd>
 <dt>Written by (sign-in name)</dt><dd>${who}</dd>
-${agentFacts}<dt>Agent</dt>${agentLine}
-<dt>Review status</dt><dd>${show(TRUST[meta.trustLevel] ?? meta.trustLevel)}</dd>
-${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}</dl>
+${agentFacts}<dt>Review status</dt><dd>${show(TRUST[meta.trustLevel] ?? meta.trustLevel)}</dd>
+${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}<dt>Agent</dt>${agentLine}
+</dl>
 </section>
 <section class="body">
-<h2>Content</h2>
+${warnTop ? html`${warnTop}\n` : ""}<h2>Content</h2>
 ${content}
 ${external.length > 0 ? html`<h2>External citations</h2>\n<ul class="links">\n${external}\n</ul>\n` : ""}${sources.length > 0 ? html`<h2>Sources you can read</h2>\n<ul class="links">\n${sources.map((s) => html`<li>${show(SOURCE_KINDS[s.kind] ?? s.kind)}: <span class="muted ref">${s.id}</span></li>`)}\n</ul>\n` : ""}${own ? html`<p role="note" class="self"><strong>${SELF_TEXT}</strong></p>\n` : ""}${
       blocked

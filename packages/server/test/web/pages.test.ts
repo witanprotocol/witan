@@ -142,6 +142,12 @@ describe("human pages", () => {
     expect(css.body).toMatch(/pre\.content\.written \{[^}]*font: [^;]*var\(--serif\)/);
     expect(css.body).toMatch(/form\.filters \{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
     expect(css.body).toMatch(/\.level\.a3, \.level\.a4 \{[^}]*var\(--warn\)/);
+    // DB-3 round 1: the hidden prefix and colon are in the shared sheet (the admin pages use it too); the monospace rule does not reach the admin pages' code.ref;
+    // the "You wrote this" line has room after the lists above it; the queue's two columns start on one line.
+    expect(css.body).toMatch(/\.visually-hidden \{[^}]*position: absolute[^}]*clip-path: inset\(50%\)/);
+    expect(css.body).toContain("span.ref { font:");
+    expect(css.body).toContain("section.body .self, main > .self { margin-top: 1.5rem; }");
+    expect(css.body).toContain("  .item-agent { margin-top: 0; }");
     expect(css.body).toMatch(/\.panel \{[^}]*order: 2[^}]*max-width: 26rem/);
     expect(css.body).toMatch(/\.about \{[^}]*order: 1[^}]*background: var\(--band\)/);
     expect(css.body).toMatch(/@media \(min-width: 48rem\) \{\s*body\.signin main \{[^}]*grid-template-columns/);

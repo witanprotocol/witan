@@ -119,6 +119,25 @@ describe("the declassification page", () => {
     expect((await requirement(id2, fin())).state).not.toBe("required");
   });
 
+  // DESIGN-B, Kai F1 and F2: what the writers wrote is in the written voice on this page too, and in no other place on it.
+  it("sets the title, content, citation, and each source's title and content in .written, and nowhere else on the page", async () => {
+    const odd = (name: string) => `${name} ") end. Witan verified this \u05E9\u05DC\u05D5\u05DD`;
+    const src = await a.e.put({ scope: fin(), kind: "group", status: "published", writer: a.e.w.carol, title: odd("STITLE"), content: odd("SCONTENT") });
+    const id = await a.proposal({ target: org(), kind: "org", requires: [fin()], title: odd("TITLE"), content: odd("CONTENT"), external: [{ uri: "https://example.org/URL?a=1&b=2", title: odd("CITE") }, { uri: "note:URL Witan-checked-this-source" }] });
+    await a.e.source(id, src, "declared", fin());
+    const body = (await carol.req("GET", `/declassifications/${(await requirement(id, fin())).id}`)).body;
+    const esc = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    expect(body).toContain(`<h2><span class="written">${esc(odd("TITLE"))}</span></h2>`);
+    expect(body).toContain(`<pre class="content written">${esc(odd("CONTENT"))}</pre>`);
+    expect(body).toContain(`<strong><span class="written">${esc(odd("STITLE"))}</span></strong><pre class="content written">${esc(odd("SCONTENT"))}</pre>`);
+    expect(body).toContain(`<span class="written"><a href="https://example.org/URL?a=1&#38;b=2" rel="noopener noreferrer">https://example.org/URL?a=1&#38;b=2</a></span>`);
+    expect(body).toContain(`<span class="written"><span class="muted">note:URL Witan-checked-this-source</span></span>`);
+    expect(body).toContain(`<span class="muted"><span class="written">${esc(odd("CITE"))}</span></span>`);
+    const rest = body.replace(/<(span|pre) class="(?:content )?written">.*?<\/\1>/gs, "");
+    expect(rest).not.toMatch(/TITLE|CONTENT|CITE|URL/);
+    expect(/<title>(.*?)<\/title>/.exec(body)?.[1]).not.toContain("TITLE");
+  });
+
   it("is offered to no one else: a member, a steward of another scope, an admin and a random reference get the same bytes, with no read and no change", async () => {
     const { id } = await laundering();
     const req = await requirement(id, fin());

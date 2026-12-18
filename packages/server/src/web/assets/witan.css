@@ -30,7 +30,7 @@ body.app main { max-width: 70rem; padding: 1.5rem var(--pad) 4rem; }
 h1 { margin: 0 0 1.5rem; font-size: var(--step-2); line-height: 1.2; font-weight: 600; text-wrap: balance; }
 h2 { margin: 2.25rem 0 .75rem; font-size: var(--step-1); line-height: 1.3; font-weight: 600; }
 /* Titles and names are written by people and agents: a long word wraps instead of widening the page (WCAG 1.4.10). */
-h1, h2, li, dd, dt, code { overflow-wrap: anywhere; }
+h1, h2, h3, li, dd, dt, code { overflow-wrap: anywhere; }
 a { color: var(--accent); text-underline-offset: .15em; text-decoration-thickness: from-font; }
 :focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 /* The second voice: words that came from a person or an agent, never from Witan itself. */
@@ -153,8 +153,8 @@ form.filters button { align-self: end; margin-top: 0; }
 ul.queue { list-style: none; margin: 0; padding: 0; border-top: 2px solid var(--fg); }
 .item { padding: 1.25rem 0; border-bottom: 1px solid var(--line); }
 li.item + li.item { margin-top: 0; }
-.item h2 { margin: 0; font-size: var(--step-1); font-weight: 600; line-height: 1.25; }
-.item h2 a { color: var(--fg); text-decoration-color: var(--field); }
+.item h3 { margin: 0; font-size: var(--step-1); font-weight: 600; line-height: 1.25; }
+.item h3 a { color: var(--fg); text-decoration-color: var(--field); }
 .item > .warning { margin: 0 0 .75rem; }
 .item-meta, .self { margin: .375rem 0 0; font-size: var(--step--1); color: var(--muted); }
 .self { color: var(--fg); }
@@ -163,13 +163,14 @@ li.item + li.item { margin-top: 0; }
 @media (min-width: 56rem) {
   .item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 2.5rem; }
   .item > .warning { grid-column: 1 / -1; }
-  .item-agent { margin-top: .25rem; }
+  .item-agent { margin-top: 0; }
 }
 .pager { margin: 1rem 0 0; font-size: var(--step--1); }
 h2.section { margin-top: 2.5rem; }
 ul.links { margin: 0; padding-left: 1.25rem; }
 ul.links li + li { margin-top: .5rem; }
-.ref { font: .8125rem ui-monospace, monospace; }
+span.ref { font: .8125rem ui-monospace, monospace; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .back { margin: 0 0 1rem; font-size: var(--step--1); }
 .back a { display: inline-block; padding-block: .5rem; }
 
@@ -185,6 +186,9 @@ dl.facts > dt { font-size: .8125rem; color: var(--muted); }
 dl.facts > dd { margin: 0 0 1rem; }
 pre.content.written { margin: 0; padding: 1.5rem 1.25rem; font: 1.0625rem/1.65 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 .body > h2:first-child { margin-top: 2rem; }
+/* The warning block opens the sheet; the heading after it keeps its ordinary space. The "You wrote this" line has room after the lists above it (Ivy DB-3). */
+.body > .warning:first-child { margin: 2rem 0 0; }
+section.body .self, main > .self { margin-top: 1.5rem; }
 .body > p, .about-version { max-width: 46rem; }
 .decision { display: flex; flex-wrap: wrap; gap: .75rem 1rem; margin-top: 2rem; padding-top: 1.5rem; border-top: 2px solid var(--fg); }
 .decision form { margin: 0; }
@@ -199,7 +203,7 @@ ul.sources pre.content.written { padding: 1rem 1.25rem; }
 @media (min-width: 60rem) {
   .version { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; column-gap: 3rem; align-items: start; }
   .body { grid-column: 1; grid-row: 1; }
-  .body > h2:first-child { margin-top: 0; }
+  .body > h2:first-child, .body > .warning:first-child { margin-top: 0; }
   .about-version { grid-column: 2; grid-row: 1; max-width: none; padding: 0 0 0 1.5rem; border: 0; border-left: 1px solid var(--line); }
   pre.content.written { padding: 2rem 2.25rem; }
 }
