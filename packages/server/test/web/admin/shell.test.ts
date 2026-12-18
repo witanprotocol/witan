@@ -157,7 +157,9 @@ describe("the signed-in band", () => {
     // The matrix select wears its value: Allow green, Deny red, Not set dashed and muted (the word stays in the select).
     expect(adminCss).toMatch(/table\.data\.matrix select:has\(option\[value=allow\]:checked\) \{[^}]*var\(--ok\)/);
     expect(adminCss).toMatch(/table\.data\.matrix select:has\(option\[value=deny\]:checked\) \{[^}]*var\(--err\)/);
-    expect(adminCss).toMatch(/table\.data\.matrix select \{[^}]*border-style: dashed/);
+    // Dashed and muted only while Not set is selected: a browser without :has() shows every select plain (Opus N-1).
+    expect(adminCss).toMatch(/table\.data\.matrix select:has\(option\[value=unset\]:checked\) \{[^}]*border-style: dashed[^}]*var\(--muted\)/);
+    expect(adminCss).not.toMatch(/table\.data\.matrix select \{[^}]*(border-style: dashed|var\(--muted\))/);
   });
 });
 

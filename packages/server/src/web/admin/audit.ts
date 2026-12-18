@@ -66,18 +66,29 @@ const theScope = (e: AuditEntryView): Html => {
   const name = scopeNameOf(e);
   return name === null ? html`a scope` : html`the scope ${named(name)}`;
 };
+/** The host of a metadata document client's address, or nothing for any other client ID. */
+const hostOf = (address: string): string | null => {
+  try {
+    return address.startsWith("https://") ? new URL(address).host : null;
+  } catch {
+    return null;
+  }
+};
 /**
- * The agent an entry is about, as the agent pages name it: its client ID in the sentence, and the name an administrator gave it when registering it. The name an
- * agent chose is never inside a sentence: it follows the sentence in a block of its own, behind the server's label (`chosenName`, Kai, DESIGN-B).
+ * The agent an entry is about, as the agent pages name it: "the agent at HOST" for a metadata document client, else "the agent CLIENT-ID", and the name an
+ * administrator gave it when registering it. The name an agent chose is never inside a sentence: it follows the entry in a block of its own, behind the server's
+ * label (`chosenName`, Kai, DESIGN-B; Uma S4).
  */
 const agentOf = (e: AuditEntryView): Html => {
   const r = refsOf(e, "agent")[0];
   if (!r || r.type !== "agent") return html`an agent`;
-  return html`${AUDIT.theAgent} ${named(r.address)}${r.name !== undefined && r.given === true ? html` (${named(r.name)})` : ""}`;
+  const host = hostOf(r.address);
+  return html`${AUDIT.theAgent} ${host === null ? named(r.address) : html`at ${named(host)}`}${r.name !== undefined && r.given === true ? html` (${named(r.name)})` : ""}`;
 };
-/** The name the agent of an entry chose for itself, in the labelled block, or nothing. */
-const chosenName = (e: AuditEntryView, action: AuditEntryView["actions"][number]): Html => {
-  if (!action.action.startsWith("agent.") && action.action !== "client.register") return html``;
+const isAgentAction = (a: AuditEntryView["actions"][number]): boolean => a.action.startsWith("agent.") || a.action === "client.register";
+/** The name the agent of an entry chose for itself, in the labelled block, once per entry, or nothing. */
+const chosenName = (e: AuditEntryView): Html => {
+  if (!e.actions.some(isAgentAction)) return html``;
   const r = refsOf(e, "agent")[0];
   return r && r.type === "agent" && r.name !== undefined && r.given !== true ? nameBlock(text(r.name)) : html``;
 };
@@ -208,8 +219,8 @@ export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]):
 function entryRows(e: AuditEntryView): { time: string; who: Html; what: Html }[] {
   const first = e.actions[0];
   if (!first) return [];
-  const lines = e.actions.map((a) => html`<li>${whatOf(e, a)}.${chosenName(e, a)}</li>`);
-  return [{ time: e.time, who: whoOf(first), what: e.actions.length === 1 ? html`${whatOf(e, first)}.${chosenName(e, first)}` : html`<ul class="stack">${lines}</ul>` }];
+  const lines = e.actions.map((a) => html`<li>${whatOf(e, a)}.</li>`);
+  return [{ time: e.time, who: whoOf(first), what: e.actions.length === 1 ? html`${whatOf(e, first)}.${chosenName(e)}` : html`<ul class="stack">${lines}</ul>${chosenName(e)}` }];
 }
 
 // ---- Filters -------------------------------------------------------------------------------------------------------------------------------------

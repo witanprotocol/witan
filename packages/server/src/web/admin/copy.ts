@@ -571,9 +571,6 @@ export const AGENTS = {
   intro: "An agent is an AI app that people use with Witan. An agent can never see more than the person using it. Here you decide how much of that it may use.",
   empty: "No agent has signed in yet. Agents appear here after someone connects an AI app to Witan and signs in. Until you approve one, it can use only that person's private notes.",
   sections: { new: "New", approved: "Approved", blocked: "Blocked" } as const,
-  /** A pre-registered client: its name was given by an administrator, so it is not marked as the agent's own claim (Uma N1). */
-  nameGiven: "Name:",
-  noName: "It gave no name",
   website: "Website",
   clientId: "Client ID",
   description: "Its own description",
@@ -645,10 +642,13 @@ export const AGENTS = {
   cellLabel: (action: string, row: string): string => `${action} in ${row}`,
   // Approve
   approveH1: (name: string): string => `Approve ${name} and set its access`,
-  howMuch: (name: string): string => `How much may ${name} do?`,
+  /** Never names the agent: the page heading above it does, by what the server knows (decision #348). */
+  howMuch: "How much may this agent do?",
   modePersonal: "Personal notes only",
-  // True whatever the table holds, since the table counts under every option (Uma U-3, Quinn Q-5), and with "Allow again" ticked (Rex round 5 issue 4).
-  modePersonalHelp: `It reads, writes and deletes each person's own private notes, unless you change those cells in the table below. Shared scopes stay closed unless you allow them there or tick "Allow again" for them under "${EARLIER_H}". These are saved as access you can change later.`,
+  // True whatever the table holds, since the table counts under every option (Uma U-3, Quinn Q-5), and with "Allow again" ticked (Rex round 5 issue 4). It names
+  // "Allow again" only where the form has such a box (Uma DB-4 S1).
+  modePersonalHelp: (allowAgain: boolean): string =>
+    `It reads, writes and deletes each person's own private notes, unless you change those cells in the table below. Shared scopes stay closed unless you allow them there${allowAgain ? ` or tick "Allow again" for them under "${EARLIER_H}"` : ""}. These are saved as access you can change later.`,
   modePreset: "Read, propose and propose corrections in every shared scope the person belongs to",
   modePresetHelp: "Rejecting and deleting are not included; add them for a scope below if you need them.",
   modePresetOff: "Not available for this agent, because its identity is not checked well enough. Choose specific scopes below.",

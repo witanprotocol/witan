@@ -59,6 +59,8 @@ button.small, .row-actions button { margin: 0; padding: .35rem .75rem; min-heigh
 body.admin button + button, body.admin form + form { margin-left: 0; }
 form.inline { display: inline; margin: 0; }
 .row-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+/* A line of plain links (the overview shortcuts) keeps them apart like the buttons of .actions (Ivy 7). */
+p.row-actions { gap: .5rem 1.5rem; margin: 1.5rem 0; }
 .row-actions form { margin: 0; }
 @media (hover: hover) { a:hover { text-decoration-thickness: 2px; } }
 
@@ -99,6 +101,10 @@ nav.pager { display: flex; justify-content: space-between; align-items: center; 
 
 /* Tables: one markup; ruled blocks below 40rem (Ivy 8.1), ruled rows from there (DESIGN-B) */
 table.data { width: 100%; border-collapse: collapse; }
+/* The table that follows a search form is set apart from it, so the caption never reads as the button's label (Ivy 2). */
+.filters ~ table.data { margin-top: 2rem; }
+/* The note that an administrator gave the name stays with the heading above it (Ivy 3). */
+h1 + p.name-note { margin: -1.25rem 0 1.5rem; }
 table.data caption { caption-side: top; text-align: left; font-weight: 700; font-size: .875rem; padding-bottom: .5rem; }
 table.data thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 table.data tbody { display: block; border-top: 2px solid var(--fg); }
@@ -136,8 +142,11 @@ table.data td select { width: auto; min-width: max-content; }
 }
 
 /* The access matrix: a select wears its value, so a row reads at a glance and never by colour alone (the word is in the select). Allow is green, Deny is red,
-   Not set is plain and dashed. A browser without :has() shows every select plain. Below 54rem each cell is its label and its select on one line. */
-table.data.matrix select { min-height: 2.5rem; padding: .25rem .5rem; background: transparent; border-style: dashed; color: var(--muted); }
+   Not set is dashed and muted, and only while Not set is the selected option. A browser without :has() shows every select plain, neutral and solid, never one
+   that looks unset. Below 54rem each cell is its label and its select on one line. */
+table.data.matrix { margin-top: 1.5rem; }
+table.data.matrix select { min-height: 2.5rem; padding: .25rem .5rem; background: transparent; }
+table.data.matrix select:has(option[value=unset]:checked) { border-style: dashed; color: var(--muted); }
 table.data.matrix select:has(option[value=allow]:checked) { color: var(--ok); border: 2px solid var(--ok); background: var(--ok-bg); font-weight: 600; }
 table.data.matrix select:has(option[value=deny]:checked) { color: var(--err); border: 2px solid var(--err); background: var(--err-bg); font-weight: 600; }
 table.data.matrix option { color: var(--fg); background: var(--surface); font-weight: 400; }
@@ -145,6 +154,7 @@ table.data.matrix option { color: var(--fg); background: var(--surface); font-we
 @media (max-width: 53.99rem) {
   table.data.matrix th.rowhead { font-size: 1.0625rem; }
   table.data.matrix td { display: grid; grid-template-columns: minmax(0, 1fr) 7.5rem; align-items: center; gap: .25rem .75rem; padding: .25rem 0; }
-  table.data.matrix td > .help { grid-column: 1 / -1; }
+  /* The mark of a cell denied before sits under its select, in the select's column, not under the label (Uma P1). */
+  table.data.matrix td > .help { grid-column: 2; }
 }
 @media (forced-colors: active) { table.data.matrix select { border: 1px solid CanvasText; } }
