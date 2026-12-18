@@ -28,7 +28,7 @@ import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import type { ToolDeps } from "../tools/shared.js";
-import { externalLink, html, markerNote, showText, type Html } from "./html.js";
+import { chosen, externalLink, html, markerNote, showText, written, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
 import { pageOpener } from "./page-open.js";
 import { shellFor } from "./shell.js";
@@ -122,21 +122,20 @@ function agentParts(clientId: string, name: string | null, redirectHosts: readon
   return name === null ? { known: `${known}, gave no name; client ID ${clientId}`, chosen: null } : { known, chosen: name };
 }
 
-/** The agent on a queue line, without its warning (a block above the entry): the chosen name quoted in its own element. */
-function agentHtml(show: (s: string) => Html, clientId: string, name: string | null, redirectHosts: readonly string[]): Html {
-  const { known, chosen } = agentParts(clientId, name, redirectHosts, null);
-  return chosen === null ? show(known) : html`${show(known)}, calls itself "<span class="chosen">${show(chosen)}</span>"`;
+/**
+ * The agent in the version page's Agent field and in a queue entry: the server's part, then the name the agent chose in a block of its own, last (#93). The
+ * server's label and the name are separate elements (a term and its description) and no quote characters wrap the name, so nothing it holds can close a
+ * boundary, with or without the stylesheet. The field keeps the host (REQ-PRIN-013 item 1). The queue passes no warning: it shows the warning as a block of
+ * its own, at the head of the entry.
+ */
+const nameBlock = (shown: Html): Html => html`<dl class="agent-name"><dt>Name chosen by the agent</dt><dd>${chosen(shown)}</dd></dl>`;
+function agentRowHtml(show: (s: string) => Html, clientId: string, name: string | null, redirectHosts: readonly string[], warning: string | null): Html {
+  const parts = agentParts(clientId, name, redirectHosts, warning);
+  return parts.chosen === null ? show(parts.known) : html`${show(parts.known)}${nameBlock(show(parts.chosen))}`;
 }
 
-/**
- * The agent in the version page's Agent field: the server's part, then the name the agent chose in a block of its own, last in the field (#93). The server's
- * label and the name are separate elements (a term and its description) and no quote characters wrap the name, so nothing it holds can close a boundary,
- * with or without the stylesheet. The field keeps the host (REQ-PRIN-013 item 1).
- */
-function agentRowHtml(show: (s: string) => Html, clientId: string, name: string | null, redirectHosts: readonly string[], level: string | null, written: string | null): Html {
-  const { known, chosen } = agentParts(clientId, name, redirectHosts, warningFor(level, written));
-  return chosen === null ? show(known) : html`${show(known)}<dl class="agent-name"><dt>Name chosen by the agent</dt><dd><bdi class="chosen">${show(chosen)}</bdi></dd></dl>`;
-}
+/** A level as a chip (REQ-PRIN-013). A level that is not one of the four is shown as it is, with no colour of its own. */
+const levelChip = (show: (s: string) => Html, level: string): Html => html`<strong class="level${/^A[1-4]$/.test(level) ? ` ${level.toLowerCase()}` : ""}">${show(level)}</strong>`;
 
 /** The agent in a filter option, which holds text only: the chosen name quoted. */
 function agentOption(clientId: string, name: string | null, redirectHosts: readonly string[], level: string | null): string {
@@ -307,17 +306,23 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       };
       const items = shown.map((r) => {
         const body = bodies.get(r.id) as ItemBody;
-        const through = r.agent_client_id !== null ? html` through ${agentHtml(show, r.agent_client_id, r.agent_name, r.redirect_hosts ?? [])}` : "";
         // The warning is for the worse of the level written and the level now, and opens the entry, before the title and before any name (#94).
-        const warning = r.agent_client_id !== null ? warningBlock(worseLevel(r.agent_level, r.current_level)) : null;
-        return html`<li>${warning ?? ""}<a href="${versionPath(r.id)}">${show(body.title)}</a><br><span class="muted">For ${show(names.get(r.target_scope_id) ?? "a scope")}. Proposed ${dayText(r.created_at)} by ${show(writers.get(r.writer_handle) ?? "unknown")}${through}.</span>${r.writer_handle === session.handle ? html`<br><strong>${SELF_TEXT}</strong>` : ""}</li>`;
+        const level = r.agent_client_id !== null ? worseLevel(r.agent_level, r.current_level) : null;
+        const warning = level !== null ? warningBlock(level) : null;
+        // The server's part (a level chip, "through", the host and where it returns to), then the name the agent chose in a block of its own, last.
+        const parts = r.agent_client_id !== null ? agentParts(r.agent_client_id, r.agent_name, r.redirect_hosts ?? [], null) : null;
+        const agent =
+          parts === null
+            ? ""
+            : html`<div class="item-agent"><p class="agent-line">${level !== null ? html`${levelChip(show, level)} ` : ""}through ${show(parts.known)}</p>${parts.chosen === null ? "" : nameBlock(show(parts.chosen))}</div>`;
+        return html`<li class="item${warning === null ? "" : " warn"}">${warning ?? ""}<div class="item-main"><h2><a href="${versionPath(r.id)}">${written(show(body.title))}</a></h2><p class="item-meta">For <strong><bdi>${show(names.get(r.target_scope_id) ?? "a scope")}</bdi></strong>. Proposed ${dayText(r.created_at)} by <bdi>${show(writers.get(r.writer_handle) ?? "unknown")}</bdi>.</p>${r.writer_handle === session.handle ? html`<p class="self"><strong>${SELF_TEXT}</strong></p>` : ""}</div>${agent}</li>`;
       });
       const option = (value: string, label: Html | string, current: string | null) => html`<option value="${value}"${value === (current ?? "") ? html` selected` : ""}>${label}</option>`;
       const filterForm = html`<form method="get" action="/approvals" class="filters">
-<label for="f-scope">Scope</label> <select id="f-scope" name="scope">${option("", "All my scopes", f.scope)}${ctx.stewardScopes.map((s) => option(s, show(names.get(s) ?? "a scope"), f.scope))}</select>
-<label for="f-agent">Agent</label> <select id="f-agent" name="agent">${option("", "All agents", f.agent)}${agents.map((x) => option(x.ref, show(agentOption(x.client_id, x.name, x.redirect_hosts, x.level)), f.agent))}</select>
-<label for="f-order">Order</label> <select id="f-order" name="order">${option("oldest", "Oldest first", f.order)}${option("newest", "Newest first", f.order)}</select>
-<button type="submit">Show</button>
+<div class="field"><label for="f-scope">Scope</label> <select id="f-scope" name="scope">${option("", "All my scopes", f.scope)}${ctx.stewardScopes.map((s) => option(s, show(names.get(s) ?? "a scope"), f.scope))}</select></div>
+<div class="field"><label for="f-agent">Agent</label> <select id="f-agent" name="agent">${option("", "All agents", f.agent)}${agents.map((x) => option(x.ref, show(agentOption(x.client_id, x.name, x.redirect_hosts, x.level)), f.agent))}</select></div>
+<div class="field"><label for="f-order">Order</label> <select id="f-order" name="order">${option("oldest", "Oldest first", f.order)}${option("newest", "Newest first", f.order)}</select></div>
+<button type="submit" class="secondary">Show</button>
 </form>`;
       const first = shown[0];
       const last = shown[shown.length - 1];
@@ -334,15 +339,15 @@ export function registerApprovals(app: FastifyInstance, deps: ApprovalDeps): voi
       const shell = await shellFor(reply, session.handle, "approvals", issueCsrf(reply), { approvals: waiting });
       sendHtml(reply, 200, page("Approvals", html`<h1>Waiting for approval: ${String(total)}</h1>
 ${doneLine(req.query)}${markerNote(markers)}${filterForm}
-${items.length === 0 ? empty : html`<ul>
+${items.length === 0 ? empty : html`<ul class="queue">
 ${items}
 </ul>
 <p class="pager">${prev}${next}</p>`}${
         requests.length === 0
           ? ""
-          : html`<h2>Requests to declassify</h2>
-<ul>
-${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(names.get(r.recordedScopeId) ?? "a scope")}, proposed for ${show(names.get(r.targetScopeId) ?? "another scope")}</a></li>`)}
+          : html`<h2 class="section">Requests to declassify</h2>
+<ul class="links">
+${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${show(names.get(r.recordedScopeId) ?? "a scope")}</bdi>, proposed for <bdi>${show(names.get(r.targetScopeId) ?? "another scope")}</bdi></a></li>`)}
 </ul>${offered.length > requests.length ? html`\n<p><a href="/declassifications">All requests to declassify</a></p>` : ""}`
       }`, { shell }));
     } catch (e) {
@@ -415,53 +420,75 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(
       markers += r.markers;
       return r.html;
     };
-    const title = show(body.title);
-    const content = show(body.content);
-    const label = body.label !== null ? show(body.label) : null;
-    const target = show(names.get(meta.targetScopeId ?? "") ?? "a scope");
-    const who = show(writer ?? "unknown");
+    const title = written(show(body.title));
+    const content = written(show(body.content), "pre");
+    const label = body.label !== null ? written(show(body.label)) : null;
+    const target = html`<bdi>${show(names.get(meta.targetScopeId ?? "") ?? "a scope")}</bdi>`;
+    const who = html`<bdi>${show(writer ?? "unknown")}</bdi>`;
     const agentLine =
       meta.agentClientId === null
         ? html`<dd>None: written by a person.</dd>`
-        : html`<dd>${agentRowHtml(show, meta.agentClientId, meta.agentName, entry?.redirect_hosts ?? [], worseLevel(meta.agentLevel, entry?.level), meta.agentLevel)}</dd>`;
+        : html`<dd>${agentRowHtml(show, meta.agentClientId, meta.agentName, entry?.redirect_hosts ?? [], warningFor(worseLevel(meta.agentLevel, entry?.level), meta.agentLevel))}</dd>`;
     // The level and the status are rows of their own and come before the Agent field, so no level or status in a name the agent chose sits above the true ones (REQ-PRIN-013).
+    // The level is a chip, then the server's words for it; at A3 and A4 the row wears the warning colour.
+    const levelText = (l: string | null): Html => {
+      const words = LEVELS[l ?? ""];
+      if (words === undefined) return html`${show(l ?? "unknown level")}`;
+      const rest = words.slice(l === null ? 0 : l.length + 1).trim();
+      return html`${levelChip(show, l ?? "")} <span>${show(rest)}</span>`;
+    };
     const agentFacts =
       meta.agentClientId === null
         ? ""
-        : html`<dt>Agent level when it wrote this</dt><dd>${show(LEVELS[meta.agentLevel ?? ""] ?? meta.agentLevel ?? "unknown level")}</dd>
+        : html`<dt>Agent level when it wrote this</dt><dd class="level-row${meta.agentLevel === "A3" || meta.agentLevel === "A4" ? " warn" : ""}">${levelText(meta.agentLevel)}</dd>
 <dt>Agent status now</dt><dd>${show(AGENT_STATUS[agent ?? ""] ?? agent ?? "unknown")}</dd>
 `;
-    const external = body.external.map((c) => html`<li>${externalLink(c.uri)}${c.title ? html` <span class="muted">${show(c.title)}</span>` : ""}</li>`);
+    const external = body.external.map((c) => html`<li>${externalLink(c.uri)}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
     const note = markerNote(markers);
     const blocked = agent === "blocked";
     const reset = agent === "new";
     const own = meta.writerHandle === ctx.person;
-    return (csrf, proposalRef) => html`<h1>${title}</h1>
-${note}<dl>
+    // In the source the facts come first and the written sheet second; from 60rem the sheet is on the left and the facts in a margin on the right.
+    return (csrf, proposalRef) => html`<p class="back"><a href="/approvals">Back to the queue</a></p>
+<h1 class="title">${title}</h1>
+${note}<div class="version">
+<section class="about-version" aria-label="About this version">
+<dl class="facts">
 <dt>Target scope</dt><dd>${target}</dd>
 <dt>Written by (sign-in name)</dt><dd>${who}</dd>
 ${agentFacts}<dt>Agent</dt>${agentLine}
 <dt>Review status</dt><dd>${show(TRUST[meta.trustLevel] ?? meta.trustLevel)}</dd>
 ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}</dl>
+</section>
+<section class="body">
 <h2>Content</h2>
-<pre class="content">${content}</pre>
-${external.length > 0 ? html`<h2>External citations</h2>\n<ul>\n${external}\n</ul>\n` : ""}${sources.length > 0 ? html`<h2>Sources you can read</h2>\n<ul>\n${sources.map((s) => html`<li>${show(SOURCE_KINDS[s.kind] ?? s.kind)}: <span class="muted">${s.id}</span></li>`)}\n</ul>\n` : ""}${own ? html`<p role="note"><strong>${SELF_TEXT}</strong></p>\n` : ""}${
+${content}
+${external.length > 0 ? html`<h2>External citations</h2>\n<ul class="links">\n${external}\n</ul>\n` : ""}${sources.length > 0 ? html`<h2>Sources you can read</h2>\n<ul class="links">\n${sources.map((s) => html`<li>${show(SOURCE_KINDS[s.kind] ?? s.kind)}: <span class="muted ref">${s.id}</span></li>`)}\n</ul>\n` : ""}${own ? html`<p role="note" class="self"><strong>${SELF_TEXT}</strong></p>\n` : ""}${
       blocked
         ? html`<p class="error" role="alert">The agent that wrote this is blocked, so it cannot be confirmed now. It can be confirmed again once the agent is unblocked.</p>`
-        : html`${reset ? html`<p class="warning" role="note"><strong>Warning.</strong> The agent that wrote this has not been approved since it was reset.</p>\n` : ""}<form method="post" action="${versionPath(meta.id)}/confirm">
+        : reset
+          ? html`<p class="warning" role="note"><strong>Warning.</strong> The agent that wrote this has not been approved since it was reset.</p>\n`
+          : ""
+    }<div class="decision">
+${
+  blocked
+    ? ""
+    : html`<form method="post" action="${versionPath(meta.id)}/confirm">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="version" value="${meta.id}">
 <input type="hidden" name="proposal" value="${proposalRef}">
 <button type="submit">Confirm and publish</button>
-</form>`
-    }
-<form method="post" action="${versionPath(meta.id)}/reject">
+</form>
+`
+}<form method="post" action="${versionPath(meta.id)}/reject">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="version" value="${meta.id}">
 <input type="hidden" name="proposal" value="${proposalRef}">
 <button type="submit" class="danger">Reject and return to the writer</button>
 </form>
-<p><a href="/approvals">Back to the queue</a></p>`;
+</div>
+</section>
+</div>`;
   }
 
   // ---- Reject ----------------------------------------------------------------------------------------------------------------------------------

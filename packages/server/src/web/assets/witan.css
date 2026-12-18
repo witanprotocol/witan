@@ -136,11 +136,71 @@ body.signin main { display: grid; grid-template-rows: auto 1fr; max-width: none;
   .panel { align-self: center; padding: 3rem 2rem; }
 }
 
-/* A queue entry's warning opens the entry: no margin of its own above (the gap to the entry above is li + li's 12px), a small one below to its title (Ivy W-1). */
-li > .warning { margin: 0 0 .25rem; }
 /* A long chosen agent name must not widen the filter select past the page (Ivy Q-1). */
 select { max-width: 100%; min-height: 2.75rem; padding: .5rem .6rem; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--field); border-radius: var(--radius); }
-/* Until the pages are laid out in columns, a line of text in the wide page stays readable. */
-body.app:not(.admin) main > :is(p, ul, ol, dl) { max-width: 45rem; }
-/* A short form is as wide as the bare pages' forms, not the whole page. */
-body.app:not(.admin) main > form { max-width: 26rem; }
+/* Until a page is laid out in columns, a line of text in the wide page stays readable. The queue and the version page set their own measure. */
+body.app:not(.admin) main > :is(p, ol, dl, ul:not(.queue)) { max-width: 45rem; }
+/* A short form is as wide as the bare pages' forms, not the whole page; the queue's filters lay themselves out. */
+body.app:not(.admin) main form:not(.filters) { max-width: 26rem; }
+/* The Sign out under a warning sits as far from it as the other blocks do (Ivy DB-2). */
+.warning + form > button { margin-top: 0; }
+
+/* The queue: a ruled list on the page, no boxes. Each title is in the writer's voice; the server's account of the agent sits beside it from 56rem. */
+form.filters { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem 1rem; margin: 0 0 1.5rem; }
+form.filters .field label { margin: 0 0 .25rem; font-size: var(--step--1); font-weight: 600; }
+form.filters button { align-self: end; margin-top: 0; }
+@media (min-width: 40rem) { form.filters { grid-template-columns: repeat(3, minmax(0, 13rem)) auto; justify-content: start; } }
+ul.queue { list-style: none; margin: 0; padding: 0; border-top: 2px solid var(--fg); }
+.item { padding: 1.25rem 0; border-bottom: 1px solid var(--line); }
+li.item + li.item { margin-top: 0; }
+.item h2 { margin: 0; font-size: var(--step-1); font-weight: 600; line-height: 1.25; }
+.item h2 a { color: var(--fg); text-decoration-color: var(--field); }
+.item > .warning { margin: 0 0 .75rem; }
+.item-meta, .self { margin: .375rem 0 0; font-size: var(--step--1); color: var(--muted); }
+.self { color: var(--fg); }
+.item-agent { margin-top: .75rem; font-size: var(--step--1); }
+.agent-line { margin: 0; }
+@media (min-width: 56rem) {
+  .item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 2.5rem; }
+  .item > .warning { grid-column: 1 / -1; }
+  .item-agent { margin-top: .25rem; }
+}
+.pager { margin: 1rem 0 0; font-size: var(--step--1); }
+h2.section { margin-top: 2.5rem; }
+ul.links { margin: 0; padding-left: 1.25rem; }
+ul.links li + li { margin-top: .5rem; }
+.ref { font: .8125rem ui-monospace, monospace; }
+.back { margin: 0 0 1rem; font-size: var(--step--1); }
+.back a { display: inline-block; padding-block: .5rem; }
+
+/* A level is a chip: its code, then the server's words. A3 and A4 wear the warning colours (REQ-PRIN-013). */
+.level { display: inline-block; padding: 0 .45rem; font-size: .8125rem; line-height: 1.5rem; font-weight: 700; border: 1px solid var(--field); border-radius: var(--radius); background: var(--surface); white-space: nowrap; }
+.level.a3, .level.a4 { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
+.level-row.warn > span { color: var(--warn); }
+
+/* A version: the written sheet on the left, what Witan knows about it in a margin on the right. In the source the facts come first. */
+h1.title { font-size: var(--step-3); line-height: 1.15; }
+dl.facts { margin: 0; padding: 0; }
+dl.facts > dt { font-size: .8125rem; color: var(--muted); }
+dl.facts > dd { margin: 0 0 1rem; }
+pre.content.written { margin: 0; padding: 1.5rem 1.25rem; font: 1.0625rem/1.65 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.body > h2:first-child { margin-top: 2rem; }
+.body > p, .about-version { max-width: 46rem; }
+.decision { display: flex; flex-wrap: wrap; gap: .75rem 1rem; margin-top: 2rem; padding-top: 1.5rem; border-top: 2px solid var(--fg); }
+.decision form { margin: 0; }
+.decision button { margin-top: 0; }
+.about-version { padding: 1rem 0 0; border-block: 1px solid var(--line); }
+/* The citations and the sources are lists of what the writer cited, not the server's own sentences. */
+/* The declassification page has no margin column: its sheet keeps the measure the version page's has. */
+main > pre.content.written { max-width: 46rem; }
+ul.sources > li > strong { display: block; margin-bottom: .25rem; }
+ul.sources { list-style: none; padding-left: 0; }
+ul.sources pre.content.written { padding: 1rem 1.25rem; }
+@media (min-width: 60rem) {
+  .version { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; column-gap: 3rem; align-items: start; }
+  .body { grid-column: 1; grid-row: 1; }
+  .body > h2:first-child { margin-top: 0; }
+  .about-version { grid-column: 2; grid-row: 1; max-width: none; padding: 0 0 0 1.5rem; border: 0; border-left: 1px solid var(--line); }
+  pre.content.written { padding: 2rem 2.25rem; }
+}
+@media (forced-colors: active) { .level, .item > .warning, pre.content.written { border-color: CanvasText; } }

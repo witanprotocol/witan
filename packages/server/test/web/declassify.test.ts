@@ -77,6 +77,12 @@ describe("the declassification page", () => {
     const res = await carol.req("GET", `/declassifications/${req.id}`);
     expect(res.statusCode).toBe(200);
     for (const text of ["Company note", "Derived from the salary bands", "Acme", "Finance source", "Salary bands"]) expect(res.body, text).toContain(text);
+    // DESIGN-B: what the writers wrote is in the written voice, in its own element; the scope names are the server's, each in its own element; the two forms share one wrapper.
+    expect(res.body).toContain('<h2><span class="written">Company note</span></h2>');
+    expect(res.body).toContain('<pre class="content written">Derived from the salary bands</pre>');
+    expect(res.body).toContain('<strong><span class="written">Finance source</span></strong><pre class="content written">Salary bands</pre>');
+    expect(res.body).toContain("<bdi>Finance</bdi>");
+    expect(res.body).toMatch(/<div class="decision">\s*<form [^>]*\/confirm">[\s\S]*<\/form>\s*<form [^>]*\/reject">[\s\S]*<\/form>\s*<\/div>/);
     expect(res.headers["referrer-policy"]).toBe("no-referrer");
     // The band, on the list and on the page, with one anti-CSRF token on the page even for a browser that holds no CSRF cookie (the confirm and reject forms
     // carry the page's token; a second token for the band would replace the cookie and they would be refused).
@@ -141,7 +147,7 @@ describe("the declassification page", () => {
     const own = await laundering(false, a.e.w.carol);
     const ownReq = await requirement(own.id, fin());
     const pg = await carol.req("GET", `/declassifications/${ownReq.id}`);
-    const page = pg.body;
+    const page = pg.body.replace(/<\/?bdi>/g, "");
     expect(page.indexOf(SELF)).toBeGreaterThan(-1);
     expect(page.indexOf(SELF)).toBeLessThan(page.indexOf(`action="/declassifications/${ownReq.id}/confirm"`));
     expect((await confirm(carol, ownReq.id)).statusCode).toBe(303);

@@ -29,7 +29,7 @@ import { rejectDeclassification } from "../items/reject.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
 import { openScopeNames, type ItemBody } from "../items/sealing.js";
 import type { ToolDeps } from "../tools/shared.js";
-import { externalLink, html, markerNote, showText, type Html } from "./html.js";
+import { externalLink, html, markerNote, showText, written, type Html } from "./html.js";
 import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } from "./layout.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { pageOpener } from "./page-open.js";
@@ -133,13 +133,13 @@ export function registerDeclassifications(app: FastifyInstance, deps: Declassify
         return r.html;
       };
       const items = offered.map(
-        (r) => html`<li><a href="${declassPath(r.id)}">Content of ${show(names.get(r.recordedScopeId) ?? "a scope")}, proposed for ${show(names.get(r.targetScopeId) ?? "another scope")}</a></li>`,
+        (r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${show(names.get(r.recordedScopeId) ?? "a scope")}</bdi>, proposed for <bdi>${show(names.get(r.targetScopeId) ?? "another scope")}</bdi></a></li>`,
       );
       // Nothing of a version is read here, so nothing is recorded.
       await ctx.abort().catch(() => undefined);
       const shell = await shellFor(reply, session.handle, "approvals", issueCsrf(reply));
       sendHtml(reply, 200, page("Declassification requests", html`<h1>Requests to declassify: ${String(all.length)}</h1>
-${doneLine(req.query)}${markerNote(markers)}${items.length === 0 ? html`<p>Nothing is waiting for you.</p>` : html`<ul>
+${doneLine(req.query)}${markerNote(markers)}${items.length === 0 ? html`<p>Nothing is waiting for you.</p>` : html`<ul class="links">
 ${items}
 </ul>
 <p class="pager">${prev}${next}</p>`}`, { shell }));
@@ -188,24 +188,25 @@ ${items}
       markers += r.markers;
       return r.html;
     };
-    const title = show(body.title);
-    const content = show(body.content);
-    const target = show(names.get(offered.targetScopeId) ?? "another scope");
-    const recorded = show(names.get(offered.recordedScopeId) ?? "a scope");
-    const external = body.external.map((c) => html`<li>${externalLink(c.uri)}${c.title ? html` <span class="muted">${show(c.title)}</span>` : ""}</li>`);
+    const title = written(show(body.title));
+    const content = written(show(body.content), "pre");
+    const target = html`<bdi>${show(names.get(offered.targetScopeId) ?? "another scope")}</bdi>`;
+    const recorded = html`<bdi>${show(names.get(offered.recordedScopeId) ?? "a scope")}</bdi>`;
+    const external = body.external.map((c) => html`<li>${externalLink(c.uri)}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
     const sourceItems = sources.map((s) =>
       s.body
-        ? html`<li><strong>${show(s.body.title)}</strong><pre class="content">${show(s.body.content)}</pre></li>`
+        ? html`<li><strong>${written(show(s.body.title))}</strong>${written(show(s.body.content), "pre")}</li>`
         : html`<li>A source recorded in ${recorded} that is removed or that you cannot read. Its content is not shown.</li>`,
     );
     const note = markerNote(markers);
     return html`<h1>Allow content of ${recorded} into ${target}?</h1>
 ${note}<p>The proposal below was written with content from ${recorded}. If you confirm, it may go on to be reviewed for <strong>${target}</strong>, where people who cannot read ${recorded} can read it.</p>
 <h2>${title}</h2>
-<pre class="content">${content}</pre>
-${external.length > 0 ? html`<h3>External citations</h3>\n<ul>\n${external}\n</ul>\n` : ""}<h2>Sources recorded in ${recorded}</h2>
-${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul>\n${sourceItems}\n</ul>`}
-${own ? html`<p role="note"><strong>You wrote this proposal. No other steward of ${recorded} will review this declassification.</strong></p>\n` : ""}<form method="post" action="${declassPath(offered.id)}/confirm">
+${content}
+${external.length > 0 ? html`<h3>External citations</h3>\n<ul class="links">\n${external}\n</ul>\n` : ""}<h2>Sources recorded in ${recorded}</h2>
+${sourceItems.length === 0 ? html`<p>None are shown.</p>` : html`<ul class="links sources">\n${sourceItems}\n</ul>`}
+${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No other steward of ${recorded} will review this declassification.</strong></p>\n` : ""}<div class="decision">
+<form method="post" action="${declassPath(offered.id)}/confirm">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="requirement" value="${offered.id}">
 <input type="hidden" name="proposal" value="${offered.proposalRef}">
@@ -217,6 +218,7 @@ ${own ? html`<p role="note"><strong>You wrote this proposal. No other steward of
 <input type="hidden" name="proposal" value="${offered.proposalRef}">
 <button type="submit" class="danger">Reject and return to the writer</button>
 </form>
+</div>
 <p><a href="/declassifications">Back to the requests</a></p>`;
   }
 

@@ -134,7 +134,14 @@ describe("human pages", () => {
     // The block keeps its text's height on a phone; the two columns fill the height from 48rem.
     expect(css.body).toMatch(/@media \(min-width: 48rem\) \{\s*body\.signin main \{[^}]*grid-template-rows: none/);
     // A short form on a signed-in page is as wide as the bare pages' forms.
-    expect(css.body).toContain("body.app:not(.admin) main > form { max-width: 26rem; }");
+    // It also covers a form nested in a block (the passkey Name on the factors page), and not the queue's filter row, which lays itself out (Ivy DB-2).
+    expect(css.body).toContain("body.app:not(.admin) main form:not(.filters) { max-width: 26rem; }");
+    expect(css.body).toContain(".warning + form > button { margin-top: 0; }");
+    // DESIGN-B DB-3: the version page is the facts first in the source and, from 60rem, the sheet on the left with the facts in a margin on the right; the sheet is in the written voice.
+    expect(css.body).toMatch(/@media \(min-width: 60rem\) \{\s*\.version \{[^}]*grid-template-columns: minmax\(0, 1fr\) 21rem/);
+    expect(css.body).toMatch(/pre\.content\.written \{[^}]*font: [^;]*var\(--serif\)/);
+    expect(css.body).toMatch(/form\.filters \{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+    expect(css.body).toMatch(/\.level\.a3, \.level\.a4 \{[^}]*var\(--warn\)/);
     expect(css.body).toMatch(/\.panel \{[^}]*order: 2[^}]*max-width: 26rem/);
     expect(css.body).toMatch(/\.about \{[^}]*order: 1[^}]*background: var\(--band\)/);
     expect(css.body).toMatch(/@media \(min-width: 48rem\) \{\s*body\.signin main \{[^}]*grid-template-columns/);

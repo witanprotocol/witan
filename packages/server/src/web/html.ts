@@ -111,6 +111,15 @@ export function markerNote(count: number): Html {
   return html`<p class="marker-note" role="note">The content below holds ${count} invisible ${count === 1 ? "character" : "characters"}, shown as markers like [U+200B]. An agent that reads this version receives them.</p>`;
 }
 
+// --- The voices (DESIGN-B, Kai) ---------------------------------------------------------------------------------------------------------------
+// A value a person or an agent wrote reaches a page only through one of these two, so it always carries its voice. Decided per field, never per value.
+
+/** A field a person or an agent wrote (an item's title, content, label, a citation's title; the content is the `pre`), in the written voice: serif, inside its own element. */
+export const written = (shown: Html, tag: "span" | "pre" = "span"): Html => (tag === "pre" ? html`<pre class="content written">${shown}</pre>` : html`<span class="written">${shown}</span>`);
+
+/** A name an agent chose for itself (REQ-PRIN-013): italic serif, bidi isolated, inside its own element. It is shown only after the server's own label. */
+export const chosen = (shown: Html): Html => html`<bdi class="chosen">${shown}</bdi>`;
+
 // --- Links an agent supplied -----------------------------------------------------------------------------------------------------------------
 
 /**
