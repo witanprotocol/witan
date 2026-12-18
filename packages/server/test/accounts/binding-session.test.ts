@@ -189,14 +189,19 @@ describe("the binding session (REQ-SEC-063)", () => {
     expect(await recipients(m, "first_factor_privileged")).toEqual([]);
   });
 
-  it("an admin's first binding reaches every admin", async () => {
+  it("an admin's first binding reaches every admin once: the holder reads the plain notice, the other admins the privileged one (#99)", async () => {
     const name = uniq("adm");
     const a = await w.mkUser(name, { admin: true });
+    await w.mkUser(uniq("boss"), { admin: true });
     const ab = w.browser();
     expect((await ab.signin(name, "a long enough passphrase")).statusCode).toBe(303);
     await bindTotpIn(ab, a);
     expect(await recipients(a, "factor_bound")).toEqual([a]);
-    expect(await recipients(a, "first_factor_privileged")).toEqual(await admins());
+    expect(await recipients(a, "first_factor_privileged")).toEqual((await admins()).filter((h) => h !== a));
+    // One notice per person for the one factor added, whoever they are.
+    const perPerson = (await pool().query<{ p: string; n: number }>("select person_handle as p, count(*)::int as n from notices where subject_handle = $1 group by 1", [a])).rows;
+    expect(perPerson.map((r) => r.n)).toEqual(perPerson.map(() => 1));
+    expect(perPerson.map((r) => r.p).sort()).toEqual(await admins());
   });
 
   it("Home shows Administration first to an enabled admin, and never to a member or a disabled admin", async () => {
