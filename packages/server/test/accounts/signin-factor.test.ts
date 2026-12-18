@@ -59,6 +59,11 @@ describe("sign-in with a TOTP factor", () => {
     expect(first.statusCode).toBe(200);
     expect(first.body).toContain('name="code"');
     expect(first.body).toContain('action="/signin/code"');
+    // DESIGN-B DB-2: the code page is the sign-in page's layout (panel first in the source, the block after it), with its label tied to its field.
+    expect(first.body).toContain('<body class="signin">');
+    expect(first.body).toContain('<label for="code">6-digit code from your authenticator app, or a recovery code</label>\n<input id="code" type="text" name="code"');
+    expect(first.body.indexOf('<div class="panel">')).toBeLessThan(first.body.indexOf('<aside class="about">'));
+    expect(first.body).not.toContain("<header");
     // Browsers compile `pattern` with the v flag, where a bare hyphen in a class is invalid (Q-13).
     const pattern = /name="code"[^>]* pattern="([^"]*)"/.exec(first.body)?.[1] ?? "";
     expect(() => new RegExp(`^(?:${pattern})$`, "v")).not.toThrow();

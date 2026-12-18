@@ -440,6 +440,7 @@ export const ACCOUNTS = {
   setupDoneH1: "Your password is set",
   setupDone: "Sign in with your account name and your new password.",
   setupSignin: "Sign in",
+  setupHaveAccount: "Already set up?",
   setupUnavailable: "Setup is unavailable. Try again in a few minutes.",
   // Added while building the pages
   signinWaiting: (name: string): string => `Nothing to show until ${name} has set up the account.`,

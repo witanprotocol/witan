@@ -30,6 +30,12 @@ describe("the setup page", () => {
     expect(r.body).toContain('name="password"');
     expect(r.body).toContain('name="repeat"');
     expect(r.body).toContain('autocomplete="new-password"');
+    // The first page a new colleague sees: the sign-in layout (panel, wordmark, the block that says what Witan is), no band, and a way to sign in.
+    expect(r.body).toContain('<body class="signin">');
+    expect(r.body).toContain('<aside class="about">');
+    expect(r.body).not.toContain("<header");
+    expect(t).toContain("Already set up? Sign in");
+    expect(r.body).toContain('<a href="/signin">Sign in</a>');
     expect(r.headers["cache-control"]).toBe("no-store");
     expect(r.headers["referrer-policy"]).toBe("no-referrer");
     expect(r.headers["set-cookie"]).toBeDefined();

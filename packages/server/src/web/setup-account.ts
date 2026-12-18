@@ -37,19 +37,20 @@ ${problem ? html`<p class="error" role="alert" id="setup-problem" tabindex="-1" 
 <p class="muted">${ACCOUNTS.setupPasswordHelp}</p>
 <label>${ACCOUNTS.setupRepeat} <input type="password" name="repeat" autocomplete="new-password" required></label>
 <button type="submit">${ACCOUNTS.setupButton}</button>
-</form>`;
+</form>
+<p class="muted">${ACCOUNTS.setupHaveAccount} <a href="/signin">${ACCOUNTS.setupSignin}</a></p>`;
 }
 
 export function registerSetupAccount(app: FastifyInstance, deps: AdminDeps): void {
   humanRoute(app, { method: "GET", path: SETUP_PATH, session: "none" }, async (_req, reply) => {
     const csrf = issueCsrf(reply);
-    return sendHtml(reply, 200, page(ACCOUNTS.setupH1, formPage(csrf, "")));
+    return sendHtml(reply, 200, page(ACCOUNTS.setupH1, formPage(csrf, ""), { signin: true }));
   });
 
   humanRoute(app, { method: "POST", path: SETUP_PATH, session: "none", formOnly: true }, async (req, reply) => {
     if (!csrfOk(req)) return forbiddenPage(reply);
     const service = deps.setup;
-    const unavailable = (): ReturnType<typeof sendHtml> => sendHtml(reply, 503, page(ACCOUNTS.setupH1, html`<h1>${ACCOUNTS.setupH1}</h1><p>${ACCOUNTS.setupUnavailable}</p>`));
+    const unavailable = (): ReturnType<typeof sendHtml> => sendHtml(reply, 503, page(ACCOUNTS.setupH1, html`<h1>${ACCOUNTS.setupH1}</h1><p>${ACCOUNTS.setupUnavailable}</p>`, { signin: true }));
     if (!service) return unavailable();
 
     const form = parseForm(req.body, { fields: ["name", "code", "password", "repeat"] });
@@ -64,13 +65,13 @@ export function registerSetupAccount(app: FastifyInstance, deps: AdminDeps): voi
     const name = form?.get("name") ?? "";
     switch (outcome.kind) {
       case "done":
-        return sendHtml(reply, 200, page(ACCOUNTS.setupDoneH1, html`<h1>${ACCOUNTS.setupDoneH1}</h1><p>${ACCOUNTS.setupDone}</p><p><a href="/signin">${ACCOUNTS.setupSignin}</a></p>`));
+        return sendHtml(reply, 200, page(ACCOUNTS.setupDoneH1, html`<h1>${ACCOUNTS.setupDoneH1}</h1><p>${ACCOUNTS.setupDone}</p><p><a href="/signin">${ACCOUNTS.setupSignin}</a></p>`, { signin: true }));
       case "unavailable":
         return unavailable();
       case "failed":
-        return sendHtml(reply, 400, page(ACCOUNTS.setupH1, formPage(issueCsrf(reply), name, "failed")));
+        return sendHtml(reply, 400, page(ACCOUNTS.setupH1, formPage(issueCsrf(reply), name, "failed"), { signin: true }));
       default:
-        return sendHtml(reply, 400, page(ACCOUNTS.setupH1, formPage(issueCsrf(reply), name, outcome.kind)));
+        return sendHtml(reply, 400, page(ACCOUNTS.setupH1, formPage(issueCsrf(reply), name, outcome.kind), { signin: true }));
     }
   });
 }

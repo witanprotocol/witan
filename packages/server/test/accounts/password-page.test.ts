@@ -53,7 +53,14 @@ describe("changing your own password (REQ-SEC-081)", () => {
     w.clock.advance(30);
     const b = w.browser(address);
     expect((await b.signin(a.name, a.password, { code: w.code(a.secret) })).statusCode).toBe(303);
-    expect((await b.req("GET", PAGE)).statusCode).toBe(200);
+    const first = await b.req("GET", PAGE);
+    expect(first.statusCode).toBe(200);
+    // One anti-forgery token per reply, on the first visit after sign-in (which clears the cookie): the band's Sign out and the page's own form (or the
+    // blocked state's Sign out) carry the value the response set, so a form on this page is never refused for a token the band replaced.
+    const tokens = [...first.body.matchAll(/name="csrf" value="([^"]+)"/g)].map((m) => m[1]);
+    expect(tokens.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(tokens).size).toBe(1);
+    expect(tokens[0]).toBe(b.jar.get("__Host-witan_csrf"));
     await b.req("GET", "/account/factors"); // a page with a form, for the anti-forgery token when the password page shows a state instead of its form
     return b;
   }
@@ -160,7 +167,10 @@ describe("changing your own password (REQ-SEC-081)", () => {
       expect(res.statusCode).toBe(200);
       expect(res.body).toContain("Add a second factor first");
       expect(res.body).toContain('href="/account/factors"');
-      expect(res.body).not.toContain("<form");
+      // No form of its own: the one form is the Sign out of the band, which this page wears (Your account current).
+      expect(res.body.match(/<form/g)).toHaveLength(1);
+      expect(res.body).toContain('action="/signout"');
+      expect(res.body).toContain('<a href="/account/factors" aria-current="page">Your account</a>');
     });
 
     it("a session whose factor was held shows an amber warning with the end time first, the way on, and no form", async () => {
@@ -203,7 +213,11 @@ describe("changing your own password (REQ-SEC-081)", () => {
       const res = await b.req("GET", PAGE);
       expect(res.body).toContain('class="warning"');
       expect(res.body).toContain("Sign in again with your second factor");
-      expect(res.body).toContain('action="/signout"');
+      // The warning asks for a sign-out, so the button sits right under it; the band has its own. Both carry the one token of this reply.
+      expect(res.body.match(/action="\/signout"/g)).toHaveLength(2);
+      expect(new Set([...res.body.matchAll(/name="csrf" value="([^"]+)"/g)].map((m) => m[1])).size).toBe(1);
+      expect(res.body.indexOf("Sign in again with your second factor")).toBeLessThan(res.body.lastIndexOf('action="/signout"'));
+      expect(res.body).toContain('<header class="top">');
       expect(res.body).not.toContain('name="current_password"');
     });
 
@@ -216,6 +230,12 @@ describe("changing your own password (REQ-SEC-081)", () => {
       expect(res.body).toContain("Wrong current passwords count");
       expect(res.body).toContain("until an administrator turns it back on.");
       expect(res.body).toContain('name="new_password_again"');
+      // The account pages wear the band, Your account current; a refusal of the same form (here the 400 for new entries that differ) is bare.
+      expect(res.body).toContain('<a href="/account/factors" aria-current="page">Your account</a>');
+      const mismatch = await b.req("POST", PAGE, { current_password: a.password, new_password: NEW, new_password_again: `${NEW} x` });
+      expect(mismatch.statusCode).toBe(400);
+      expect(mismatch.body).not.toContain('<header class="top">');
+      expect(mismatch.body).not.toContain('class="skip"');
     });
 
     it("during a wait the page says to wait, not that the password is wrong, and is the same for a right and a wrong password (Quinn N1)", async () => {
@@ -247,7 +267,9 @@ describe("changing your own password (REQ-SEC-081)", () => {
       const res = await b.req("GET", String(done.headers["location"]));
       expect(res.body).toContain("Your password was changed");
       expect(res.body).toContain("connect them again");
-      expect(res.body).not.toContain("<form");
+      expect(res.body.match(/<form/g)).toHaveLength(1);
+      expect(res.body).toContain('action="/signout"');
+      expect(res.body.match(/name="csrf" value="([^"]+)"/)?.[1]).toBe(b.jar.get("__Host-witan_csrf"));
     });
 
     it("the step-up page says what it is for, and the line after it follows the page the person came from", async () => {
@@ -342,7 +364,11 @@ describe("changing your own password (REQ-SEC-081)", () => {
       const b = w.browser();
       b.jar.set("__Host-witan_session", s.cookie);
       await b.req("GET", PAGE);
-      expect((await change(b, a.password, NEW)).statusCode).toBe(400);
+      const refused = await change(b, a.password, NEW);
+      expect(refused.statusCode).toBe(400);
+      // The refusal is bare, so the page keeps its own Sign out: it is the only way to do what the warning asks.
+      expect(refused.body).not.toContain('<header class="top">');
+      expect(refused.body.match(/action="\/signout"/g)).toHaveLength(1);
       expect((await rec(a.h)).passwordHash).toBe(`h:${a.password}`);
     });
 

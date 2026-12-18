@@ -141,3 +141,14 @@ export async function startApprovalEnv(): Promise<ApprovalEnv> {
   };
   return env;
 }
+
+/**
+ * The hidden fields of the one form of a page whose action is `action`, with that form's own anti-CSRF value (not the first one on the page, which is the band's
+ * Sign out): a test posts exactly what a click on that form would send.
+ */
+export function formFields(body: string, action: string): Record<string, string> {
+  const escaped = action.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  const form = new RegExp(`<form[^>]*action="${escaped}"[^>]*>([\\s\\S]*?)</form>`).exec(body)?.[1];
+  if (form === undefined) throw new Error(`no form with action ${action}`);
+  return Object.fromEntries([...form.matchAll(/<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g)].map((m) => [m[1] as string, m[2] as string]));
+}

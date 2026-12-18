@@ -18,6 +18,7 @@ import { html } from "./html.js";
 import { forbiddenPage, page, sendHtml, signOutForm } from "./layout.js";
 import { humanRoute } from "./pages.js";
 import { oneValue } from "./refs.js";
+import { shellFor } from "./shell.js";
 import { csrfOk, issueCsrf, MAX_PASSWORD_LENGTH } from "./signin.js";
 import { whenText } from "./time.js";
 import type { Html } from "./html.js";
@@ -49,6 +50,9 @@ export function registerPassword(app: FastifyInstance, deps: PasswordPageDeps): 
 
   const unavailable = (reply: FastifyReply): FastifyReply => sendHtml(reply, 503, page("Unavailable", html`<h1>Unavailable</h1><p>Try again in a few minutes.</p>`));
 
+  /** The band of the account pages, for a fully signed-in session and a page that is not a refusal: an error status is bare, like every other refusal. */
+  const bandFor = (reply: FastifyReply, session: PageSession, csrf: string, status: number) => (status >= 400 ? undefined : shellFor(reply, session.handle, "account", csrf));
+
   /** The states in which no form can succeed. Shown when the page opens, and again when a request ran into one (Uma I2, I3; Ivy I1). */
   type Blocked = { why: "no_factor" | "password_session" | "password_held" | "password_disabled"; until?: Date };
 
@@ -67,8 +71,9 @@ export function registerPassword(app: FastifyInstance, deps: PasswordPageDeps): 
     return null;
   }
 
-  function blockedPage(reply: FastifyReply, blocked: Blocked, status = 200): FastifyReply {
+  async function blockedPage(reply: FastifyReply, session: PageSession, blocked: Blocked, status = 200): Promise<FastifyReply> {
     const csrf = issueCsrf(reply);
+    const shell = await bandFor(reply, session, csrf, status);
     const stepup = html`<a href="/stepup?return_to=${encodeURIComponent(PASSWORD_PATH)}">Confirm it is you</a>`;
     const stepupLower = html`<a href="/stepup?return_to=${encodeURIComponent(PASSWORD_PATH)}">confirm it is you</a>`;
     let body: Html;
@@ -89,11 +94,12 @@ ${signOutForm(csrf)}`;
       default:
         body = html`<p class="warning" role="note"><strong>Password sign-in is turned off for your account.</strong> Password sign-in is turned off for your account after too many wrong passwords, so you cannot change your password here. Ask an administrator to turn it back on. Nothing was changed.</p>`;
     }
-    return sendHtml(reply, status, page("Change your password", html`<h1>Change your password</h1>\n${body}\n<p><a href="/account/factors">Back to your second factors</a></p>`));
+    return sendHtml(reply, status, page("Change your password", html`<h1>Change your password</h1>\n${body}\n<p><a href="/account/factors">Back to your second factors</a></p>`, { shell }));
   }
 
-  function formPage(reply: FastifyReply, opts: { status?: number; message?: string; stepped?: boolean } = {}): FastifyReply {
+  async function formPage(reply: FastifyReply, session: PageSession, opts: { status?: number; message?: string; stepped?: boolean } = {}): Promise<FastifyReply> {
     const csrf = issueCsrf(reply);
+    const shell = await bandFor(reply, session, csrf, opts.status ?? 200);
     return sendHtml(
       reply,
       opts.status ?? 200,
@@ -110,6 +116,7 @@ ${opts.stepped ? html`<p class="success" role="status">You confirmed it is you. 
 <button type="submit">Change password</button>
 </form>
 <p><a href="/account/factors">Back to your second factors</a></p>`,
+        { shell },
       ),
     );
   }
@@ -123,12 +130,12 @@ ${opts.stepped ? html`<p class="success" role="status">You confirmed it is you. 
     if (q["done"] === "password_changed") {
       return sendHtml(reply, 200, page("Password changed", html`<h1>Password changed</h1>
 <p class="success" role="status">Your password was changed. Every other session of yours has ended, and the AI apps connected to your account are disconnected: connect them again.</p>
-<p><a href="/account/factors">Back to your second factors</a></p>`));
+<p><a href="/account/factors">Back to your second factors</a></p>`, { shell: await bandFor(reply, session, issueCsrf(reply), 200) }));
     }
     const blocked = await blockedState(session);
     if (blocked === "unavailable") return unavailable(reply);
-    if (blocked) return blockedPage(reply, blocked);
-    return formPage(reply, { stepped: q["stepped"] === "1" });
+    if (blocked) return blockedPage(reply, session, blocked);
+    return formPage(reply, session, { stepped: q["stepped"] === "1" });
   });
 
   humanRoute(app, { method: "POST", path: PASSWORD_PATH, session: "page", formOnly: true }, async (req, reply) => {
@@ -139,8 +146,8 @@ ${opts.stepped ? html`<p class="success" role="status">You confirmed it is you. 
     const current = oneValue(req.body, "current_password");
     const next = oneValue(req.body, "new_password");
     // The second entry is compared before anything is read, hashed or counted.
-    if (next && next !== (oneValue(req.body, "new_password_again") ?? "")) return formPage(reply, { status: 400, message: TEXT["password_mismatch"] as string });
-    if (!current || !next || current.length > MAX_PASSWORD_LENGTH || next.length > MAX_PASSWORD_LENGTH) return formPage(reply, { status: 400, message: TEXT["password_wrong"] as string });
+    if (next && next !== (oneValue(req.body, "new_password_again") ?? "")) return formPage(reply, session, { status: 400, message: TEXT["password_mismatch"] as string });
+    if (!current || !next || current.length > MAX_PASSWORD_LENGTH || next.length > MAX_PASSWORD_LENGTH) return formPage(reply, session, { status: 400, message: TEXT["password_wrong"] as string });
     const out = await changePassword(deps.password, session, { current, next, source: sourceOf(req) });
     if (out.kind === "unavailable") return unavailable(reply);
     if (out.kind === "ok") return reply.code(303).header("location", `${PASSWORD_PATH}?done=password_changed`).send();
@@ -148,8 +155,8 @@ ${opts.stepped ? html`<p class="success" role="status">You confirmed it is you. 
     if (out.why === "session_gone") return forbiddenPage(reply);
     // A state in which no form can succeed is shown as such, with its next step, not as an error over the form.
     if (out.why === "password_session" || out.why === "password_held" || out.why === "password_disabled") {
-      return blockedPage(reply, { why: out.why, ...(out.until ? { until: out.until } : {}) }, 400);
+      return blockedPage(reply, session, { why: out.why, ...(out.until ? { until: out.until } : {}) }, 400);
     }
-    return formPage(reply, { status: out.why === "password_wrong" || out.why === "password_wait" ? 401 : 400, message: TEXT[out.why] ?? "Nothing was changed." });
+    return formPage(reply, session, { status: out.why === "password_wrong" || out.why === "password_wait" ? 401 : 400, message: TEXT[out.why] ?? "Nothing was changed." });
   });
 }

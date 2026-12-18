@@ -22,6 +22,10 @@ export const BAND = {
   signedInAs: "Signed in as",
 } as const;
 
+/** What the sign-in page says about Witan, in the green block beside (above, on a phone) the form: the server's own sentences, in the server's voice. */
+const SIGNIN_ABOUT = html`<p class="lead">The governed company brain.</p>
+<p>One place your AI apps share what your company knows. Access rules set by your administrators decide who can find what.</p>`;
+
 export type ShellPlace = "approvals" | "admin" | "account";
 
 /** What the band needs: who is signed in, the anti-CSRF value of the sign-out form, which place is current, and which places this person may use. */
@@ -48,9 +52,10 @@ export function topBand(s: ShellInfo): Html {
 
 /**
  * A page shell. The body must be built with `html` (REQ-SEC-078); the stylesheet is a self-hosted file, never an inline style. A signed-in page passes `shell`
- * and gets the skip link and the band; sign-in, refusal and error pages pass none and stay bare.
+ * and gets the skip link and the band; sign-in, refusal and error pages pass none and stay bare. The sign-in page (`signin`) is bare too: its form sits in a panel
+ * (first in the source) beside the block that says what Witan is.
  */
-export function page(title: string, body: Html, opts: { passkeyScript?: boolean; registerScript?: boolean; shell?: ShellInfo | undefined; before?: Html } = {}): string {
+export function page(title: string, body: Html, opts: { passkeyScript?: boolean; registerScript?: boolean; shell?: ShellInfo | undefined; before?: Html; signin?: true } = {}): string {
   return html`<!doctype html>
 <html lang="en">
 <head>
@@ -59,10 +64,13 @@ export function page(title: string, body: Html, opts: { passkeyScript?: boolean;
 <title>${title} - Witan</title>
 <link rel="stylesheet" href="/assets/witan.css">
 ${opts.passkeyScript ? PASSKEY_SCRIPT : ""}${opts.registerScript ? REGISTER_SCRIPT : ""}</head>
-<body${opts.shell ? html` class="app"` : ""}>${opts.before ?? ""}${opts.shell ? html`<a class="skip" href="#main">${BAND.skip}</a>
+<body${opts.shell ? html` class="app"` : opts.signin ? html` class="signin"` : ""}>${opts.before ?? ""}${opts.shell ? html`<a class="skip" href="#main">${BAND.skip}</a>
 ${topBand(opts.shell)}
 <main id="main" tabindex="-1">` : html`<main>`}
+${opts.signin ? html`<div class="panel"><p class="brand" aria-hidden="true">${BAND.brand}</p>
 ${body}
+</div>
+<aside class="about">${SIGNIN_ABOUT}</aside>` : body}
 </main></body>
 </html>`.value;
 }

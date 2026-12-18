@@ -50,6 +50,7 @@ describe("createServer startup", () => {
     expect(lines.filter((l) => l.includes("witan setup --admin"))).toHaveLength(1);
     const signin = await srv.app.inject({ method: "GET", url: "/signin" });
     expect(signin.body).toContain("Setup is pending");
+    expect(signin.body).toContain('<body class="signin">');
     expect(signin.body).toContain("witan setup --admin");
     const res = await srv.app.inject({ method: "GET", url: "/healthz" });
     expect(res.statusCode).toBe(200);

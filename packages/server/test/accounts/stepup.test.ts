@@ -84,6 +84,9 @@ describe("step-up and freshness", () => {
     const page = await b.req("GET", `/stepup?return_to=${encodeURIComponent(returnTo)}${draft ? `&draft=${encodeURIComponent(draft)}` : ""}`);
     expect(page.body).not.toContain("evil.example");
     expect(page.body).not.toContain("<img");
+    // A way back that is not a step-up: Cancel goes to the page the person came from, when that is a page this flow may return to, else to Home (no band here).
+    expect(page.body).toContain(`<p><a href="${location.replace(/[?&]stepped=1(&draft=\w+)?$/, "")}">Cancel</a></p>`);
+    expect(page.body).not.toContain("<header");
     const res = await b.req("POST", "/stepup", { code: w.code(secret), return_to: returnTo, ...(draft ? { draft } : {}) });
     expect(res.statusCode).toBe(303);
     expect(res.headers["location"]).toBe(location);

@@ -97,7 +97,7 @@ const PASSKEY_FAILED =
   "Sign-in with that passkey failed. Try again, or choose another passkey. If you removed this passkey from your Witan account, it no longer works: delete it from your device too. You can always sign in with your username and password. If you are sure everything is right, ask the person who runs your Witan server.";
 
 /** Every page built from the sign-in form loads the passkey script, so the refused page and the wrong password's page stay the same page (REQ-SEC-074 item 5). */
-const signinPage = (body: Html): string => page("Sign in", body, { passkeyScript: true });
+const signinPage = (body: Html): string => page("Sign in", body, { passkeyScript: true, signin: true });
 
 function form(csrf: string, returnTo: string, error?: string, notice?: string): Html {
   return html`<h1>Sign in to Witan</h1>
@@ -105,14 +105,17 @@ ${notice ? html`<p class="notice" role="note">${notice}</p>\n` : ""}${error ? ht
 <form method="post" action="/signin" autocomplete="on">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="return_to" value="${returnTo}">
-<label>Username <input type="text" name="username" autocomplete="username" required autofocus></label>
-<label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+<label for="username">Username</label>
+<input id="username" type="text" name="username" autocomplete="username" required autofocus>
+<label for="password">Password</label>
+<input id="password" type="password" name="password" autocomplete="current-password" required>
 <button type="submit">Sign in</button>
 </form>
-${passkeyControl("passkey")}`;
+${passkeyControl("passkey")}
+<p class="muted">New here and given a setup code? <a href="/setup-account">Set up your account</a></p>`;
 }
 
-const unavailablePage = (): string => page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`);
+const unavailablePage = (): string => page("Sign in", html`<h1>Sign-in is unavailable</h1><p>Try again in a few minutes.</p>`, { signin: true });
 
 /** What a new install shows while no account exists (#100): the one thing that fixes it, for the operator who opens the page. */
 const SETUP_PENDING = "Setup is pending: no account exists yet. The person who runs this server creates the first admin on the server with `witan setup --admin <name>` (README, step 3).";
@@ -122,7 +125,8 @@ function codeForm(csrf: string): Html {
   return html`<h1>Enter your code</h1>
 <form method="post" action="/signin/code" autocomplete="off">
 <input type="hidden" name="csrf" value="${csrf}">
-<label>6-digit code from your authenticator app, or a recovery code <input type="text" name="code" autocomplete="one-time-code" pattern="[0-9A-Za-z\\- ]*" required autofocus></label>
+<label for="code">6-digit code from your authenticator app, or a recovery code</label>
+<input id="code" type="text" name="code" autocomplete="one-time-code" pattern="[0-9A-Za-z\\- ]*" required autofocus>
 <button type="submit">Continue</button>
 </form>
 ${passkeyControl("signin")}`;
@@ -281,7 +285,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       handle = username && password ? await directory.authenticate(username, password) : null;
     } else {
       // The key service is checked first, before any name is looked up: while it is not serving every request gets the one page (Cass PI3).
-      if (!throttle.keysServing()) return sendHtml(reply, 503, throttle.setupPending?.() ? page("Sign in", html`<h1>Setup is pending</h1><p>${SETUP_PENDING}</p>`) : unavailablePage());
+      if (!throttle.keysServing()) return sendHtml(reply, 503, throttle.setupPending?.() ? page("Sign in", html`<h1>Setup is pending</h1><p>${SETUP_PENDING}</p>`, { signin: true }) : unavailablePage());
       const source = throttle.guard.sourceKey(clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], throttle.isTrusted));
       // A source already over its limit is refused before it takes a place in the gate, and without the dummy hash: this tells it only about itself, and
       // a flood from one source then costs the server one read (fix round 3, item 3).
@@ -291,7 +295,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
       // A place for the work that follows (the reservation and the hash), at most a share of the gate per source. A request turned away has counted
       // nothing against the account or the source: the place is taken before the reservation.
       const slot = await hashGate.acquire(source);
-      if (!slot) return sendHtml(reply.header("retry-after", "5"), 429, page("Sign in", html`<h1>Too many sign-in attempts</h1><p>Try again in a few seconds.</p>`));
+      if (!slot) return sendHtml(reply.header("retry-after", "5"), 429, page("Sign in", html`<h1>Too many sign-in attempts</h1><p>Try again in a few seconds.</p>`, { signin: true }));
       let reservation: Awaited<ReturnType<typeof throttle.guard.reservePassword>>;
       let verified: VerifyResult;
       try {
@@ -345,7 +349,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
           );
           if (!token) return failed();
           reply.setCookie(ATTEMPT_COOKIE, token, { ...COOKIE_OPTS, maxAge: ATTEMPT_LIFETIME_MS / 1000 });
-          return sendHtml(reply, 200, page("Enter your code", codeForm(issueCsrf(reply)), { passkeyScript: true }));
+          return sendHtml(reply, 200, page("Enter your code", codeForm(issueCsrf(reply)), { passkeyScript: true, signin: true }));
         }
         // A recovery code (16 Crockford characters, never a 6-digit code) goes the changeRecord way, never the `for share` path of a TOTP check (Cass R3).
         if (deps.recover && normaliseRecoveryCode(code) !== null) {
