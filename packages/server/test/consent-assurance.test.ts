@@ -7,7 +7,8 @@ import { openConsent, pkce, setupOAuth, signIn, type OAuthEnv } from "./helpers/
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
 
 const DOC_URL = "https://client.example/metadata.json";
-const A4_WORDING = "This application's address and its sign-in return address are on different sites. Approve only if you trust it.";
+// #119: the sentence gives no cause, because A4 has several routes (REQ-PRIN-012) and the same words are true for each.
+const A4_WORDING = "This application's identity cannot be confirmed. Approve only if you started this sign-in yourself and trust it.";
 
 describe("the consent page warns for A3 and A4 (Kai I-F1)", () => {
   let db: TestDb;
@@ -30,12 +31,13 @@ describe("the consent page warns for A3 and A4 (Kai I-F1)", () => {
   };
   const plain = (body: string): string => body.replace(/<[^>]*>/g, "").replace(/&#39;/g, "'");
 
-  it("a document whose redirect URI is on another port of its own host is A4: the warning names the different sites", async () => {
+  it("a document whose redirect URI is on another port of its own host is A4: the warning gives no cause, and says nothing about sites", async () => {
     doc = { client_id: DOC_URL, client_name: "Other port", redirect_uris: ["https://client.example:8443/cb"] };
     const consent = await consentFor("https://client.example:8443/cb");
     expect(consent.res.statusCode).toBe(200);
     expect(consent.res.body).toContain('data-warning="a4"');
     expect(plain(consent.res.body)).toContain(A4_WORDING);
+    expect(plain(consent.res.body)).not.toContain("different sites");
     expect(consent.res.body).not.toContain('data-warning="a3"');
   });
 

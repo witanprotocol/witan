@@ -135,7 +135,7 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
       level === "A3"
         ? html`<p class="warning" role="note" data-warning="a3"><strong>This application runs on your own computer.</strong> Another program on this computer could pretend to be it and receive the access you approve. Approve only if you just started this sign-in yourself. It begins with the least access, your private notes only, until an administrator grants more.</p>\n`
         : level === "A4"
-          ? html`<p class="warning" role="note" data-warning="a4"><strong>This application's address and its sign-in return address are on different sites.</strong> Approve only if you trust it.</p>\n`
+          ? html`<p class="warning" role="note" data-warning="a4"><strong>This application's identity cannot be confirmed.</strong> Approve only if you started this sign-in yourself and trust it.</p>\n`
           : html``;
     // The document host, the return host and a name are values a client supplied: shown as text with every invisible code point marked (REQ-SEC-078).
     // REQ-PRIN-013 item 4: every server fact (warning, host, registration note, return host) comes before a name the client chose, and the name ends the
