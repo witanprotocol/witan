@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PersonHandle } from "../../src/directory/types.js";
 import type { Browser } from "../helpers/factors.js";
-import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { createTestAccount } from "../helpers/accounts.js";
 import { CSRF_COOKIE } from "../../src/web/signin.js";
 
@@ -86,14 +86,17 @@ describe("the approval page", () => {
         await pool().query("delete from scope_stewards where scope_id = $1 and person_id = (select id from persons where person_handle = $2)", [other, a.e.w.carol]);
         await pool().query("delete from group_members where group_id = md5('G-hr')::uuid and person_id = (select id from persons where person_handle = $1)", [a.e.w.carol]);
       }
-      // And the forms work: each action, posted with the token its own first-visit page rendered, does what it says (not only "the tokens are equal").
-      expect((await fresh.req("POST", `/approvals/${id}/confirm`, fields(first.body))).statusCode).toBe(303);
+      // And the forms work: each decision form, picked by its action and posted with its own anti-CSRF value, does what it says (not only "the tokens are equal").
+      const confirmForm = formFields(first.body, `/approvals/${id}/confirm`);
+      expect(confirmForm["csrf"]).toBe(fresh.jar.get(CSRF_COOKIE));
+      expect((await fresh.req("POST", `/approvals/${id}/confirm`, confirmForm)).statusCode).toBe(303);
       expect(await pending(id)).toBe(false);
       const second = await a.proposal({ title: "Second note" });
       const again = await a.browserFor(a.e.w.carol);
       const page2 = await again.req("GET", `/approvals/${second}`);
-      expect(new Set([...page2.body.matchAll(/name="csrf" value="([^"]+)"/g)].map((m) => m[1])).size).toBe(1);
-      const rejected = await again.req("POST", `/approvals/${second}/reject`, fields(page2.body));
+      const rejectForm = formFields(page2.body, `/approvals/${second}/reject`);
+      expect(rejectForm["csrf"]).toBe(again.jar.get(CSRF_COOKIE));
+      const rejected = await again.req("POST", `/approvals/${second}/reject`, rejectForm);
       expect(rejected.statusCode).toBe(303);
       expect(rejected.headers.location).toBe("/approvals?done=returned");
       expect(await pending(second)).toBe(false);

@@ -60,6 +60,24 @@ describe("sign-in page and sessions", () => {
     // Slice 2d: the page offers passkey sign-in, so it loads the one first-party script and nothing else.
     expect(res.body.match(/<script[^>]*>/g)).toEqual(['<script src="/assets/webauthn.js" defer>']);
     expect(res.headers["cache-control"]).toBe("no-store");
+    // DESIGN-B DB-2: the form sits in a panel, first in the source, and the block that says what Witan is follows it (the stylesheet puts it first on screen).
+    // Each label is its own element tied to its field, and the page is bare: no band, no skip link.
+    expect(res.body).toContain('<body class="signin">');
+    expect(res.body.indexOf('<div class="panel">')).toBeLessThan(res.body.indexOf("<form"));
+    expect(res.body.indexOf("</form>")).toBeLessThan(res.body.indexOf('<aside class="about">'));
+    expect(res.body).toContain('<aside class="about"><p class="lead">The governed company brain.</p>');
+    expect(res.body).toContain('<label for="username">Username</label>\n<input id="username" type="text" name="username"');
+    expect(res.body).toContain('<label for="password">Password</label>\n<input id="password" type="password" name="password"');
+    expect(res.body).not.toContain("<header");
+    expect(res.body).not.toContain('class="skip"');
+    expect(res.body.match(/<h1\b/g)).toHaveLength(1);
+    // The wrong password's page is the same page (REQ-SEC-074 item 5): the panel, the labels and the block are there too.
+    const { cookie, token } = await csrf();
+    const wrong = await post({ csrf: token, username: "ana", password: "not the password", return_to: "/" }, cookie);
+    expect(wrong.statusCode).toBe(401);
+    expect(wrong.body).toContain('<body class="signin">');
+    expect(wrong.body).toContain('<label for="username">Username</label>');
+    expect(wrong.body).toContain('<aside class="about">');
   });
 
   it("shows no notice on a normal build, and the notice it is given on the page and again after a failed sign-in (test build, REQ-SEC-068 item 2)", async () => {

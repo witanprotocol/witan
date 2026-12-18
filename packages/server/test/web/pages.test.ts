@@ -128,6 +128,17 @@ describe("human pages", () => {
     // Slice 2d: the "or" sits as far from "Sign in" as from the passkey button below it (Ivy I-1), and a busy passkey button shows it is working (Ivy P-1).
     expect(css.body).toContain("#passkey-or + p > button { margin-top: 0; }");
     expect(css.body).toContain('button[aria-disabled="true"] { cursor: progress; }');
+    // DESIGN-B DB-2: the sign-in page is a panel beside a green block (the block is `order: 1` and the panel `order: 2`, so on a phone the block is above the form and the form stays first in the source);
+    // the "or" has a rule each side and stays hidden with the passkey button until the script shows both (a display rule would otherwise beat `hidden`).
+    expect(css.body).toMatch(/body\.signin main \{[^}]*display: grid/);
+    expect(css.body).toMatch(/\.panel \{[^}]*order: 2[^}]*max-width: 26rem/);
+    expect(css.body).toMatch(/\.about \{[^}]*order: 1[^}]*background: var\(--band\)/);
+    expect(css.body).toMatch(/@media \(min-width: 48rem\) \{\s*body\.signin main \{[^}]*grid-template-columns/);
+    expect(css.body).toMatch(/#passkey-or \{[^}]*display: flex/);
+    expect(css.body).toContain("#passkey-or[hidden] { display: none; }");
+    // A label above its field, small and bold; the field itself is regular. The admin pages keep theirs.
+    expect(css.body).toMatch(/\.panel label, label:has\(> input\[type=text\], > input\[type=password\]\) \{[^}]*font-weight: 600/);
+    expect(css.body).toMatch(/label > input\[type=text\], label > input\[type=password\] \{[^}]*display: block[^}]*font-weight: 400/);
     // BP-62: a name an agent chose for itself is set apart, in a visible style (REQ-PRIN-013).
     expect(css.body).toMatch(/\.chosen \{[^}]*font-style: italic[^}]*border:/);
     // #93: a name of any length wraps inside the column, and right-to-left letters in it cannot reorder the server's words around it.

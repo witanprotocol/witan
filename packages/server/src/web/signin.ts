@@ -97,7 +97,7 @@ const PASSKEY_FAILED =
   "Sign-in with that passkey failed. Try again, or choose another passkey. If you removed this passkey from your Witan account, it no longer works: delete it from your device too. You can always sign in with your username and password. If you are sure everything is right, ask the person who runs your Witan server.";
 
 /** Every page built from the sign-in form loads the passkey script, so the refused page and the wrong password's page stay the same page (REQ-SEC-074 item 5). */
-const signinPage = (body: Html): string => page("Sign in", body, { passkeyScript: true });
+const signinPage = (body: Html): string => page("Sign in", body, { passkeyScript: true, signin: true });
 
 function form(csrf: string, returnTo: string, error?: string, notice?: string): Html {
   return html`<h1>Sign in to Witan</h1>
@@ -105,8 +105,10 @@ ${notice ? html`<p class="notice" role="note">${notice}</p>\n` : ""}${error ? ht
 <form method="post" action="/signin" autocomplete="on">
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="return_to" value="${returnTo}">
-<label>Username <input type="text" name="username" autocomplete="username" required autofocus></label>
-<label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+<label for="username">Username</label>
+<input id="username" type="text" name="username" autocomplete="username" required autofocus>
+<label for="password">Password</label>
+<input id="password" type="password" name="password" autocomplete="current-password" required>
 <button type="submit">Sign in</button>
 </form>
 ${passkeyControl("passkey")}`;
@@ -122,7 +124,8 @@ function codeForm(csrf: string): Html {
   return html`<h1>Enter your code</h1>
 <form method="post" action="/signin/code" autocomplete="off">
 <input type="hidden" name="csrf" value="${csrf}">
-<label>6-digit code from your authenticator app, or a recovery code <input type="text" name="code" autocomplete="one-time-code" pattern="[0-9A-Za-z\\- ]*" required autofocus></label>
+<label for="code">6-digit code from your authenticator app, or a recovery code</label>
+<input id="code" type="text" name="code" autocomplete="one-time-code" pattern="[0-9A-Za-z\\- ]*" required autofocus>
 <button type="submit">Continue</button>
 </form>
 ${passkeyControl("signin")}`;
@@ -345,7 +348,7 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
           );
           if (!token) return failed();
           reply.setCookie(ATTEMPT_COOKIE, token, { ...COOKIE_OPTS, maxAge: ATTEMPT_LIFETIME_MS / 1000 });
-          return sendHtml(reply, 200, page("Enter your code", codeForm(issueCsrf(reply)), { passkeyScript: true }));
+          return sendHtml(reply, 200, page("Enter your code", codeForm(issueCsrf(reply)), { passkeyScript: true, signin: true }));
         }
         // A recovery code (16 Crockford characters, never a 6-digit code) goes the changeRecord way, never the `for share` path of a TOTP check (Cass R3).
         if (deps.recover && normaliseRecoveryCode(code) !== null) {

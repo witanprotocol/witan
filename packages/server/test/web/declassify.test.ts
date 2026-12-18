@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Browser } from "../helpers/factors.js";
-import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
+import { formFields, startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import { CSRF_COOKIE } from "../../src/web/signin.js";
 
 // The declassification page and its confirm (BP-26 Task 11; REQ-SEC-037, 030, 027 item 4, REQ-AUTHZ-002, 022, REQ-WRT-024, 037, REQ-CRYPT-025;
@@ -96,16 +96,20 @@ describe("the declassification page", () => {
     expect(tokens.length).toBeGreaterThanOrEqual(3);
     expect(new Set(tokens).size).toBe(1);
     expect(tokens[0]).toBe(fresh.jar.get(CSRF_COOKIE));
-    // And the forms work: the decision, posted with the token the first-visit page rendered, is taken (a request is declined the same way on another first visit).
+    // And the forms work: each decision form, picked by its action and posted with its own anti-CSRF value, is taken (a request is declined the same way on another first visit).
     const firstPage = await a.browserFor(a.e.w.carol);
     const loaded = await firstPage.req("GET", `/declassifications/${req.id}`);
-    expect((await firstPage.req("POST", `/declassifications/${req.id}/confirm`, fields(loaded.body))).statusCode).toBe(303);
+    const confirmForm = formFields(loaded.body, `/declassifications/${req.id}/confirm`);
+    expect(confirmForm["csrf"]).toBe(firstPage.jar.get(CSRF_COOKIE));
+    expect((await firstPage.req("POST", `/declassifications/${req.id}/confirm`, confirmForm)).statusCode).toBe(303);
     expect((await requirement(id, fin())).state).not.toBe("required");
     const { id: id2 } = await laundering();
     const req2 = await requirement(id2, fin());
     const declined = await a.browserFor(a.e.w.carol);
     const loaded2 = await declined.req("GET", `/declassifications/${req2.id}`);
-    expect((await declined.req("POST", `/declassifications/${req2.id}/reject`, fields(loaded2.body))).statusCode).toBe(303);
+    const rejectForm = formFields(loaded2.body, `/declassifications/${req2.id}/reject`);
+    expect(rejectForm["csrf"]).toBe(declined.jar.get(CSRF_COOKIE));
+    expect((await declined.req("POST", `/declassifications/${req2.id}/reject`, rejectForm)).statusCode).toBe(303);
     expect((await requirement(id2, fin())).state).not.toBe("required");
   });
 

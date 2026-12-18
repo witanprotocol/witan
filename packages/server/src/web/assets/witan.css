@@ -36,6 +36,9 @@ a { color: var(--accent); text-underline-offset: .15em; text-decoration-thicknes
 /* The second voice: words that came from a person or an agent, never from Witan itself. */
 .written { font-family: var(--serif); }
 label { display: block; margin-top: 1rem; }
+/* A field's label: the server's words above the field, small and bold. A label that wraps its field (the account and setup pages) takes the same look; the field itself stays regular. The admin pages and the queue filters keep their own. */
+.panel label, label:has(> input[type=text], > input[type=password]) { font-size: var(--step--1); font-weight: 600; }
+label > input[type=text], label > input[type=password] { display: block; margin-top: .25rem; font-size: var(--step-0); font-weight: 400; }
 /* The edge of a field is the only cue that it is one: 3:1 against the page in both themes (WCAG 1.4.11). */
 input[type=text], input[type=password] { width: 100%; padding: .6rem; font: inherit; border: 1px solid var(--field); border-radius: var(--radius); background: var(--surface); color: inherit; }
 button { margin-top: 1.25rem; min-height: 2.75rem; padding: .5rem 1.25rem; font: inherit; font-weight: 600; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--accent); color: var(--accent-fg); cursor: pointer; }
@@ -111,6 +114,27 @@ nav.sections a[aria-current=page] { font-weight: 650; box-shadow: inset 3px 0 0 
 /* On a page without the band the banner sits above main: it lines up with main's text column (26rem less its 1rem padding each side; 1rem from each edge of a phone). */
 body:not(.app) > .banner { width: min(24rem, calc(100% - 2rem)); margin: 1rem auto 0; }
 @media (forced-colors: active) { .banner { border: 2px solid CanvasText; } }
+
+/* The sign-in page: the form in a panel, beside a green block that says what Witan is (above it on a phone). In the source the form comes first. */
+body.signin main { display: grid; max-width: none; min-height: 100vh; margin: 0; padding: 0; }
+.panel { order: 2; width: 100%; max-width: 26rem; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
+.panel .brand { margin: 0 0 2rem; font: 600 1.375rem/1 var(--serif); color: var(--accent); }
+.panel h1 { margin-bottom: 1.25rem; }
+.panel label { margin-bottom: .25rem; }
+.panel button { width: 100%; }
+/* The "or" between the password form and the passkey button, with a rule each side. The script shows it with the button, so it stays hidden until then. */
+#passkey-or { display: flex; align-items: center; gap: .75rem; margin: 1rem 0; font-size: var(--step--1); }
+#passkey-or[hidden] { display: none; }
+#passkey-or::before, #passkey-or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.about { order: 1; padding: 1.5rem 1.25rem; color: var(--band-fg); background: var(--band); }
+.about p { margin: 0; max-width: 24rem; }
+.about .lead { margin-bottom: .5rem; font-size: var(--step-2); font-weight: 600; line-height: 1.15; text-wrap: balance; }
+@media (min-width: 48rem) {
+  body.signin main { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+  .about { display: flex; flex-direction: column; justify-content: flex-end; padding: 4rem 3rem; }
+  .about .lead { margin-bottom: 1rem; font-size: 2.75rem; }
+  .panel { align-self: center; padding: 3rem 2rem; }
+}
 
 /* A queue entry's warning opens the entry: no margin of its own above (the gap to the entry above is li + li's 12px), a small one below to its title (Ivy W-1). */
 li > .warning { margin: 0 0 .25rem; }

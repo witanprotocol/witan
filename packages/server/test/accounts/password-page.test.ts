@@ -160,7 +160,10 @@ describe("changing your own password (REQ-SEC-081)", () => {
       expect(res.statusCode).toBe(200);
       expect(res.body).toContain("Add a second factor first");
       expect(res.body).toContain('href="/account/factors"');
-      expect(res.body).not.toContain("<form");
+      // No form of its own: the one form is the Sign out of the band, which this page wears (Your account current).
+      expect(res.body.match(/<form/g)).toHaveLength(1);
+      expect(res.body).toContain('action="/signout"');
+      expect(res.body).toContain('<a href="/account/factors" aria-current="page">Your account</a>');
     });
 
     it("a session whose factor was held shows an amber warning with the end time first, the way on, and no form", async () => {
@@ -203,7 +206,9 @@ describe("changing your own password (REQ-SEC-081)", () => {
       const res = await b.req("GET", PAGE);
       expect(res.body).toContain('class="warning"');
       expect(res.body).toContain("Sign in again with your second factor");
-      expect(res.body).toContain('action="/signout"');
+      // The band carries the one Sign out; the page does not add a second.
+      expect(res.body.match(/action="\/signout"/g)).toHaveLength(1);
+      expect(res.body).toContain('<header class="top">');
       expect(res.body).not.toContain('name="current_password"');
     });
 
@@ -216,6 +221,12 @@ describe("changing your own password (REQ-SEC-081)", () => {
       expect(res.body).toContain("Wrong current passwords count");
       expect(res.body).toContain("until an administrator turns it back on.");
       expect(res.body).toContain('name="new_password_again"');
+      // The account pages wear the band, Your account current; a refusal of the same form (here the 400 for new entries that differ) is bare.
+      expect(res.body).toContain('<a href="/account/factors" aria-current="page">Your account</a>');
+      const mismatch = await b.req("POST", PAGE, { current_password: a.password, new_password: NEW, new_password_again: `${NEW} x` });
+      expect(mismatch.statusCode).toBe(400);
+      expect(mismatch.body).not.toContain('<header class="top">');
+      expect(mismatch.body).not.toContain('class="skip"');
     });
 
     it("during a wait the page says to wait, not that the password is wrong, and is the same for a right and a wrong password (Quinn N1)", async () => {
@@ -247,7 +258,8 @@ describe("changing your own password (REQ-SEC-081)", () => {
       const res = await b.req("GET", String(done.headers["location"]));
       expect(res.body).toContain("Your password was changed");
       expect(res.body).toContain("connect them again");
-      expect(res.body).not.toContain("<form");
+      expect(res.body.match(/<form/g)).toHaveLength(1);
+      expect(res.body).toContain('action="/signout"');
     });
 
     it("the step-up page says what it is for, and the line after it follows the page the person came from", async () => {
