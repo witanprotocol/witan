@@ -1687,19 +1687,20 @@ export function adminAuthCases(w: World): void {
         const stale = await S.notFresh("dave");
         const m = await S.mark();
         const form = await stale.get(ADMIN_PATH.agentAction(claude, "access"));
-        // A field of the form changed to hold the probe: the access form has no hidden field but its tokens, and a field the form does not have makes the
-        // whole form unreadable (REQ-ADM-005), so another cell of the form carries it.
+        // Only values the form offers: the access form has no hidden field but its tokens, a field the form does not have makes the whole form unreadable
+        // (REQ-ADM-005), and a cell holding a value its control does not offer is crafted input, stale before any step-up, so nothing would be kept (REQ-AUTHZ-044
+        // item 6.7 on the approval form; the reference server reads both agent forms alike). The kept value must come back as the form's own choice.
         const grant = form.form({ action: /access/ });
         const cells = cellOverrides(grant, { "org:read": "allow" });
-        const carrier = grant.fields.map(([n]) => n).find((n) => n.startsWith("c__") && !(n in cells));
-        expect(carrier, "the form has another cell to carry the probe").toBeDefined();
-        const out = await stale.submit(form, { action: /access/ }, { ...cells, [carrier as string]: "<img src=x>" });
+        expect(Object.keys(cells), "the form has the cell for read on org").toHaveLength(1);
+        const out = await stale.submit(form, { action: /access/ }, cells);
         expect(outcomeOf(out), "the post is sent to step up").toBe("stepup");
         expect(await S.actionsSince(m), "nothing changed").toEqual([]);
         const back = await stale.submit(out, { field: "code" }, { code: await acc.code("dave") });
         const page = back.url.pathname.startsWith(`/admin`) ? back : await stale.get(ADMIN_PATH.agentAction(claude, "access"));
-        expect(page.html, "no element is made from the entered value").not.toMatch(/<img[^>]*src=x/i);
-        expect(stale.requested.some((u) => /img|src=x/.test(decodeURIComponent(u))), "no request URL holds a value dave entered").toBe(false);
+        const shown = page.form({ action: /access/ }).fields.filter(([n]) => n in cells);
+        expect(shown, "after the step-up the page shows the value he entered").toEqual(Object.entries(cells));
+        expect(stale.requested.some((u) => Object.keys(cells).some((n) => decodeURIComponent(u).includes(n))), "no request URL holds a field dave entered").toBe(false);
         expect(await S.records(m, "agent.grant"), "the grant is absent until he clicks save").toEqual([]);
       } finally {
         await restoreClaude();
