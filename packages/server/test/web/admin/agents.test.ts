@@ -726,6 +726,8 @@ describe("the name an agent chose", () => {
     await visit("blocked refusal", mk("blocked"), { saveGrants: vi.fn(async () => ({ kind: "refused", reason: "blocked_widening" }) as AdminResult<never>) }, "/admin/agents/AG/access", { token: "t" });
     await visit("widening warning", mk("approved"), { saveGrants: vi.fn(async () => ({ kind: "confirm", warning: "a3_a4_widening", token: "tok-new" as FormToken }) as AdminResult<never>) }, "/admin/agents/AG/access", { token: "t" });
     await visit("done line", mk("blocked"), {}, "/admin/agents/AG?done=agent_blocked");
+    // The 409 "not offered" page (a block page of a blocked agent, an unblock page of an approved one): its heading and back link name the agent by what the server knows.
+    for (const page of ["approve", "access", "block", "unblock"]) await visit(`not offered ${page}`, { ...mk("approved"), forms: {} }, {}, `/admin/agents/AG/${page}`);
     // The audit log: the sentence names the agent by its host or client ID; the name follows once, after the whole entry.
     const sam = ref(H.sam, "sam");
     const entry = { time: "2026-12-06T11:20:00Z", actionId: "a1", hasHidden: false, refs: [{ type: "agent", role: "subject", address, name: MARK }], actions: [{ action: "agent.status", actorKind: "person", actor: sam, attrs: { change: ["approve"], status: ["approved"] } }, { action: "agent.grant", actorKind: "person", actor: sam, attrs: { effect: ["allow"], change: ["added"], selector: ["private"], actions: ["read"] } }] };
@@ -746,5 +748,9 @@ describe("the name an agent chose", () => {
     expect(textOf(pages.get("approve") ?? "")).toContain(`Approve ${ref0} and set its access`);
     expect(textOf(pages.get("approve") ?? "")).toContain("How much may this agent do?");
     expect(textOf(pages.get("audit") ?? "")).toContain(`sam approved ${ref0}.`);
+    const notOffered = textOf(pages.get("not offered block") ?? "");
+    expect(notOffered).toContain(`Block ${ref0}?`);
+    expect(notOffered).toContain(`Back to ${ref0}`);
+    expect(notOffered).toContain("This action is not offered for this agent.");
   });
 });
