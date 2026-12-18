@@ -208,3 +208,6 @@ ul.sources pre.content.written { padding: 1rem 1.25rem; }
   pre.content.written { padding: 2rem 2.25rem; }
 }
 @media (forced-colors: active) { .level, .item > .warning, pre.content.written { border-color: CanvasText; } }
+
+/* The count of invisible characters has room under it before the fields (Ivy DB-3 P-1); its width is capped with the other prose of main. */
+.marker-note { margin: 0 0 1.5rem; }

@@ -8,7 +8,7 @@
 import type { FastifyInstance } from "fastify";
 import { grantId, isDefaultCell, sameSelector, startBasis, startingEffect } from "../../admin/prefill.js";
 import { ACCESS_OPTIONS, GRANT_ACTIONS, type AccessOption, type AgentDetail, type AgentRef, type AgentSummary, type FormToken, type GrantCell } from "../../admin/api.js";
-import { html, type Html } from "../html.js";
+import { html, nameBlock, text, type Html } from "../html.js";
 import { forbiddenPage, notFoundPage } from "../layout.js";
 import { accessSummary, cellName, cellText, giveAgainField, matrixTable, parseCells, rowKey, type CellNote } from "./access-matrix.js";
 import { actions, cancelLink, choice, confirmBody, factsList, focusBox, hidden, postForm } from "./components.js";
@@ -28,9 +28,19 @@ export const agentName = (a: AgentSummary): string => a.displayName ?? a.address
 const nameGiven = (a: AgentSummary): boolean => a.registration === "preregistered";
 /** The accessible name of a button about the agent: its name with the qualifier and its client ID (Uma M1). */
 const agentLabel = (a: AgentSummary): string => AGENTS.labelOf(a.displayName, a.address, nameGiven(a));
-/** The agent's name as a heading line: "Calls itself" for a name the agent chose, "Name" for one an administrator gave. */
-const nameLine = (a: AgentSummary, name: string): Html =>
-  nameGiven(a) ? html`${AGENTS.nameGiven(name)} <span class="muted">${AGENTS.nameGivenNote}</span>` : html`${AGENTS.callsItself(name)} <span class="muted">${AGENTS.nameChosen}</span>`;
+/**
+ * The agent's heading line on a card. A name an administrator gave when registering the client is the server's own, so it is the heading ("Name: ...").
+ * A name the agent chose is never in a heading: the heading is where the agent comes from (its website, else its client ID) and the name follows in its own
+ * labelled block (`chosenBlock`), set in the written voice (Kai, DESIGN-B).
+ */
+const headingOf = (a: AgentSummary): Html =>
+  a.displayName === undefined
+    ? html`${AGENTS.noName}`
+    : nameGiven(a)
+      ? html`${AGENTS.nameGiven} <bdi>${text(a.displayName)}</bdi> <span class="muted">${AGENTS.nameGivenNote}</span>`
+      : html`<bdi>${text(a.registration === "cimd" ? a.clientHost : a.address)}</bdi>`;
+/** The name the agent chose, behind its label, or nothing when it gave none or an administrator gave the name. */
+const chosenBlock = (a: AgentSummary): Html => (a.displayName === undefined || nameGiven(a) ? html`` : nameBlock(text(a.displayName)));
 /** Where the agent comes from: its website and description for a metadata document client, its client ID otherwise (never labelled a website). */
 const origin = (a: AgentSummary): [string, string][] =>
   a.registration === "cimd"
@@ -39,6 +49,13 @@ const origin = (a: AgentSummary): [string, string][] =>
         [AGENTS.description, a.address],
       ]
     : [[AGENTS.clientId, a.address]];
+/** The identity check as a chip, then the server's words; the colon after the code stays in the text for a listener (as on the version page of an approval). */
+function levelValue(level: AgentSummary["level"]): Html {
+  const words = AGENTS.level[level];
+  const rest = words.slice(level.length + 1).trim();
+  const chip = html`<strong class="level ${level.toLowerCase()}">${level}</strong>`;
+  return rest === "" ? chip : html`${chip}<span class="visually-hidden">:</span> <span>${rest}</span>`;
+}
 const btn = (href: string, label: string, aria: string, danger = false): Html => html`<a class="button${danger ? " danger" : " secondary"}" href="${href}" aria-label="${aria}">${label}</a>`;
 
 function levelWarning(a: AgentSummary): Html {
@@ -62,10 +79,10 @@ function actionsOf(a: AgentSummary, details = true): Html {
 }
 
 function agentCard(a: AgentSummary): Html {
-  return html`<div class="block"><h3>${a.displayName !== undefined ? nameLine(a, a.displayName) : AGENTS.noName}</h3>${factsList([
+  return html`<div class="block"><h3>${headingOf(a)}</h3>${chosenBlock(a)}${factsList([
     ...origin(a),
     [AGENTS.returnsTo, a.redirectHosts.join(", ")],
-    [AGENTS.identityCheck, AGENTS.level[a.level]],
+    [AGENTS.identityCheck, levelValue(a.level)],
   ])}${levelWarning(a)}${a.reset ? html`<p>${AGENTS.resetNote} <a href="${P.agent(a.ref)}">${AGENTS.seeChanged}</a></p>` : ""}${actionsOf(a)}</div>`;
 }
 
@@ -87,7 +104,7 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
     ...hostFacts(a),
     [AGENTS.signInMethod, methodOf(d.method)],
     [AGENTS.registration, reg],
-    [AGENTS.identityCheck, AGENTS.level[a.level]],
+    [AGENTS.identityCheck, levelValue(a.level)],
   ])}${levelWarning(a)}</section>`;
   const changed =
     d.before && d.now
@@ -103,8 +120,8 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
         : html`<p>${AGENTS.statusBlocked}</p><p class="muted">${d.returnsTo === "new" ? AGENTS.blockedNewNote : AGENTS.blockedNarrow(n)}</p>`;
   const access = accessSummary(d).map((s) => html`<p>${s}</p>`);
   // The heading is the agent's name; right below it, whether the agent chose it or an administrator gave it (wireframe 13, REQ-PRIN-013, Uma N1).
-  const chosen = a.displayName !== undefined ? html`<p class="muted">${nameGiven(a) ? AGENTS.nameGivenNote : AGENTS.nameChosen}</p>` : "";
-  return html`${chosen}${extra.box ? focusBox(extra.box) : ""}${identity}${changed}<section class="block"><h2>${AGENTS.statusH}</h2>${status}${actionsOf(a, false)}</section><section class="block"><h2>${AGENTS.accessH}</h2>${access}${
+  const named = a.displayName !== undefined && nameGiven(a) ? html`<p class="muted">${AGENTS.nameGivenNote}</p>` : chosenBlock(a);
+  return html`${named}${extra.box ? focusBox(extra.box) : ""}${identity}${changed}<section class="block"><h2>${AGENTS.statusH}</h2>${status}${actionsOf(a, false)}</section><section class="block"><h2>${AGENTS.accessH}</h2>${access}${
     a.status === "blocked" && d.forms["agent.grants"] ? actions(btn(P.agent(a.ref, "/access"), AGENTS.changeAccess, AGENTS.changeAccessLabel(agentLabel(a)))) : ""
   }</section>`;
 }

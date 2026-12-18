@@ -532,7 +532,8 @@ export const SCOPES = {
   renameButton: "Save name",
   describeH1: (scope: string): string => `Change the description of ${scope}`,
   describeButton: "Save description",
-  descriptionIs: (d: string): string => `Description: ${d}`,
+  /** The label before a scope's description, which is the writer's own words and so is set in its own element after it (Kai, DESIGN-B). */
+  descriptionLabel: "Description:",
   noDescription: "No description.",
   changeDescription: "Change description",
   groupsH: (scope: string): string => `Groups that can read ${scope}`,
@@ -570,16 +571,18 @@ export const AGENTS = {
   intro: "An agent is an AI app that people use with Witan. An agent can never see more than the person using it. Here you decide how much of that it may use.",
   empty: "No agent has signed in yet. Agents appear here after someone connects an AI app to Witan and signs in. Until you approve one, it can use only that person's private notes.",
   sections: { new: "New", approved: "Approved", blocked: "Blocked" } as const,
-  callsItself: (name: string): string => `Calls itself: ${name}`,
   /** A pre-registered client: its name was given by an administrator, so it is not marked as the agent's own claim (Uma N1). */
-  nameGiven: (name: string): string => `Name: ${name}`,
+  nameGiven: "Name:",
   noName: "It gave no name",
   website: "Website",
   clientId: "Client ID",
   description: "Its own description",
-  /** An accessible name: the self-asserted name read with its qualifier, then the address that tells two agents apart (Uma M1). */
+  /**
+   * An accessible name: the address that tells two agents apart (Uma M1), then the name the agent chose, last, after "calls itself" in quotes, so it cannot read as
+   * part of the label (Kai, DESIGN-B). A name an administrator gave when registering the client is the server's own and stays first, with its qualifier.
+   */
   labelOf: (name: string | undefined, address: string, given = false): string =>
-    name === undefined ? address : `${name}, ${given ? "name given when it was registered" : "name chosen by the agent"}, ${address}`,
+    name === undefined ? address : given ? `${name}, name given when it was registered, ${address}` : `${address}, calls itself "${name}"`,
   returnsTo: "Returns to",
   identityCheck: "Identity check",
   level: { A1: "A1: it proves its identity with a key", A2: "A2: its identity is tied to its own website", A3: "A3", A4: "A4" } as const,
@@ -604,7 +607,6 @@ export const AGENTS = {
   detailsLabel: (name: string): string => `Details: ${name}`,
   // One agent
   identityH: "Identity",
-  nameChosen: "(name chosen by the agent)",
   nameGivenNote: "(given when it was registered)",
   method: { private_key_jwt: "Proves its identity with a key", none: "Public app, no secret", secret: "Uses a shared secret" } as const,
   signInMethod: "Sign-in method",
@@ -860,9 +862,8 @@ export const AUDIT = {
   server: "Witan",
   provider: "The hosting provider's staff",
   anAgent: "An agent",
-  /** An agent named on an entry: its client ID, and its name, marked as the agent's own choice unless an administrator gave it (Uma N1). */
-  agentRef: (name: string | undefined, address: string, given = false): string =>
-    name === undefined ? `the agent ${address}` : given ? `the agent ${address} (${name})` : `the agent ${address} (calls itself ${name})`,
+  /** An agent named on an entry: its client ID in the sentence, and the name an administrator gave when registering it. A name the agent chose is not in the sentence: it follows in a block of its own (Kai, DESIGN-B). */
+  theAgent: "the agent",
   somebody: "Someone",
   reasonWords: { factors_lost: "lost every factor", factors_compromised: "a factor may have been taken", other: "other", key_exposed: "the key may have been exposed", host_compromised: "the server may have been broken into", staff_change: "someone left or changed role", precaution: "a precaution" } as const,
 } as const;

@@ -30,22 +30,26 @@ describe("agents list (wireframe 12)", () => {
     expect(t).toContain("New (1)");
     expect(t).toContain("Approved (1)");
     expect(t).toContain("Blocked (1)");
-    expect(t).toContain("Calls itself: Notes Assistant (name chosen by the agent)");
+    // The host heads the entry; the name it chose follows in the labelled block (Kai #342).
+    expect(t).toContain("notes.example.com Name chosen by the agent Notes Assistant Website notes.example.com");
+    expect(r.body).toContain('<bdi class="chosen">Notes Assistant</bdi>');
     expect(t).toContain("Website notes.example.com");
     // The document address tells two agents of one host apart (Uma M1).
     expect(t).toContain("Its own description https://notes.example.com/client.json");
     expect(t).toContain("Returns to notes.example.com");
-    expect(t).toContain("A2: its identity is tied to its own website");
+    // The level is a chip; the colon after it stays in the text for a listener (hidden visually).
+    expect(t).toMatch(/A2 ?: its identity is tied to its own website/);
+    expect(r.body).toContain('<strong class="level a2">A2</strong><span class="visually-hidden">:</span>');
     expect(r.body.indexOf("New (1)")).toBeLessThan(r.body.indexOf("Approved (1)"));
   });
 
   it("buttons are named per agent, and each agent page is reached by the entry reference only", async () => {
     const a = await list([notes, agent("MAILREF", { displayName: "Mail Sorter", status: "approved" }), agent("OLDREF", { displayName: "Old Sync", status: "blocked" })]);
     const r = await a.get("/admin/agents", "admin");
-    expect(r.body).toContain('aria-label="Approve and set access: Notes Assistant, name chosen by the agent, https://notes.example.com/client.json"');
-    expect(r.body).toContain('aria-label="Block Notes Assistant, name chosen by the agent, https://notes.example.com/client.json"');
-    expect(r.body).toContain('aria-label="Change access: Mail Sorter, name chosen by the agent, https://notes.example.com/client.json"');
-    expect(r.body).toContain('aria-label="Unblock Old Sync, name chosen by the agent, https://notes.example.com/client.json"');
+    expect(r.body).toContain('aria-label="Approve and set access: https://notes.example.com/client.json, calls itself &#34;Notes Assistant&#34;"');
+    expect(r.body).toContain('aria-label="Block https://notes.example.com/client.json, calls itself &#34;Notes Assistant&#34;"');
+    expect(r.body).toContain('aria-label="Change access: https://notes.example.com/client.json, calls itself &#34;Mail Sorter&#34;"');
+    expect(r.body).toContain('aria-label="Unblock https://notes.example.com/client.json, calls itself &#34;Old Sync&#34;"');
     expect(r.body).toContain('href="/admin/agents/NOTESREF/approve"');
     expect(r.body).toContain('href="/admin/agents/OLDREF/unblock"');
   });
@@ -105,7 +109,7 @@ describe("one agent (wireframe 13)", () => {
     expect(r.body).not.toMatch(/href="https:\/\/writer/);
     // Never in an href, src or action attribute (REQ-ADM-002 item 4); the accessible names carry it as text (Uma M1).
     expect(r.body.match(/\s(?:href|src|action)="[^"]*client\.json[^"]*"/)?.[0]).toBeUndefined();
-    expect(t).toContain("Team Writer (name chosen by the agent) Identity");
+    expect(t).toContain("Name chosen by the agent Team Writer Identity");
     expect(t).toContain("Warning: this agent sends people back to writer.example.com:8443");
     // The page does not link to itself (Ivy).
     expect(r.body).not.toContain('href="/admin/agents/TW"');
@@ -122,6 +126,9 @@ describe("one agent (wireframe 13)", () => {
     expect(textOf(list.body)).toContain("Name: Desk helper (given when it was registered)");
     expect(list.body).not.toContain("chosen by the agent");
     expect(list.body).not.toContain("Calls itself");
+    // An administrator's own name is a server value, never the italic claim (Kai, DESIGN-B).
+    expect(list.body).not.toContain('class="chosen"');
+    expect(page.body).not.toContain('class="chosen"');
   });
 
   it("a reset entry shows the Before and Now table with hosts as text, the earlier access as words, and approve and block", async () => {

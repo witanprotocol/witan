@@ -95,11 +95,18 @@ describe("audit log (wireframe 19)", () => {
         entry({ actions: [{ action: "agent.status", actorKind: "person", actor: ref(H.sam, "sam"), attrs: { change: ["approve"], status: ["approved"] } }], refs: [{ type: "agent", role: "subject", address: "desk-01", name: "Desk helper", given: true }] }),
       ]),
     );
-    const t = textOf((await a.get("/admin/audit", "admin")).body);
+    const body = (await a.get("/admin/audit", "admin")).body;
+    const t = textOf(body);
     // A name an administrator gave when registering the client is not the agent's own claim (Uma N1).
     expect(t).toContain("sam approved the agent desk-01 (Desk helper).");
     // The agent is named as the agent pages name it (Uma M1).
-    expect(t).toContain("sam allowed the agent https://acme.example/a.json (calls itself Acme Notes) to propose and read in Finance.");
+    // The name the agent chose is not mid-sentence: it follows in the labelled block (Kai #342).
+    expect(t).toContain("sam allowed the agent https://acme.example/a.json to propose and read in Finance.");
+    expect(t).toContain("Name chosen by the agent Acme Notes");
+    expect(t).not.toContain("calls itself Acme Notes");
+    // An administrator's own name for a client stays a server value (no .chosen), and the chosen name is in the block only.
+    expect(body).toContain('<dl class="agent-name"><dt>Name chosen by the agent</dt><dd><bdi class="chosen">Acme Notes</bdi></dd></dl>');
+    expect(body).not.toContain('class="chosen">Desk helper');
     expect(t).toContain("sam approved the agent https://acme.example/b.json.");
   });
 
