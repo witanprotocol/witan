@@ -98,7 +98,7 @@ function groupBody(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra, kept?: Kept
     : d.forms["group.delete"]
       ? html`<p class="separated">${btn(P.group(g.id, "/delete"), GROUPS.delete)}</p>`
       : "";
-  return html`${extra.box ? focusBox(extra.box) : ""}${peopleError ? errorSummary([{ id: "people", text: peopleError }]) : ""}${unreadable}${lead}<section class="block"><h2>${GROUPS.people(g.members)}</h2>${d.members.length === 0 ? html`<p class="muted">${GROUPS.noPeople}</p>` : dataTable({ caption: GROUPS.peopleCaption(name), columns: memberCols, rows: d.members })}</section>${addSection}${del}`;
+  return html`${extra.box ? focusBox(extra.box) : ""}${peopleError ? errorSummary([{ id: found.length > 0 ? "people" : "term", text: peopleError }]) : ""}${unreadable}${lead}<section class="block"><h2>${GROUPS.people(g.members)}</h2>${d.members.length === 0 ? html`<p class="muted">${GROUPS.noPeople}</p>` : dataTable({ caption: GROUPS.peopleCaption(name), columns: memberCols, rows: d.members })}</section>${addSection}${del}`;
 }
 
 async function groupPage(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra = {}) {
@@ -107,7 +107,10 @@ async function groupPage(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra = {}) 
   // The search and the ticks come back after a step-up, or after a submit with nobody ticked: the term is searched again, not kept as results (REQ-ADM-005).
   const kept = extra.kept ?? drafted.kept;
   const search = extra.search ?? (kept?.term ? await findPeople(ctx, d, kept.term) : undefined);
-  return ctx.page({ h1: groupName(d.group.name), section: SECTION, line, ...(extra.status ? { status: extra.status } : {}), body: groupBody(ctx, d, { ...extra, ...(search ? { search } : {}) }, kept) });
+  // A step-up that cannot show what was kept (no search term, or a ticked person who is not in the search any more) must not say "check your entries".
+  const shown = new Set<string>((search?.found ?? []).map((a) => a.handle));
+  const lost = line === "stepped" && kept !== undefined && (!kept.term || (kept.members ?? []).some((h) => !shown.has(h)));
+  return ctx.page({ h1: groupName(d.group.name), section: SECTION, line: lost ? "draft_expired" : line, ...(extra.status ? { status: extra.status } : {}), body: groupBody(ctx, d, { ...extra, ...(search ? { search } : {}) }, kept) });
 }
 
 // ---- Registration --------------------------------------------------------------------------------------------------------------------------------

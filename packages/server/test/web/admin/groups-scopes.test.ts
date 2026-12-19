@@ -151,6 +151,24 @@ describe("groups (wireframes 08, 09)", () => {
     expect(r.body).toContain(`name="p__${H.ghost}"`);
     expect(r.body).toContain('name="term" value="fra"');
     expect(r.body).toContain('href="#people"');
+    // Nobody left to tick (the search finds no one any more): the summary links to the search box, not to a list that is not there.
+    const none = await app({ groups: { detail: vi.fn(async () => gd()), addMembers } as never, accounts: { search: vi.fn(async () => ({ matches: [], more: false })) } as never });
+    const empty = await none.post("/admin/groups/GRPSALES1/members", { token: "tok-add", term: "fra" }, "admin");
+    expect(textOf(empty.body)).toContain("Choose at least one person to add.");
+    expect(empty.body).toContain('href="#term"');
+    expect(empty.body).not.toContain('href="#people"');
+  });
+
+  it("add people: a stale answer shows the search again and never the ticks of the stale submission (REQ-SEC-049, #96)", async () => {
+    const search = vi.fn(async () => ({ matches: [summary(H.ghost, "frank"), summary(H.sam, "bob")], more: false }));
+    const addMembers = vi.fn(async () => ({ kind: "stale", why: "changed" }) as AdminResult<never>);
+    const a = await app({ groups: { detail: vi.fn(async () => gd()), addMembers } as never, accounts: { search } as never });
+    const r = await a.post("/admin/groups/GRPSALES1/members", { token: "tok-add", term: "b", [`p__${H.sam}`]: "1" }, "admin");
+    expect(r.status).toBe(409);
+    expect(textOf(r.body)).toContain("changed while you were looking at it");
+    expect(search).toHaveBeenLastCalledWith(ACTOR, "b");
+    expect(r.body).toContain(`name="p__${H.sam}"`);
+    expect(r.body).not.toMatch(new RegExp(`name="p__${H.sam}"[^>]* checked`));
   });
 
   it("add people: back from a step-up the search is made again and the ticked people are ticked; a lost draft says so (#96)", async () => {
@@ -166,6 +184,14 @@ describe("groups (wireframes 08, 09)", () => {
     expect(textOf(back.body)).toContain("You confirmed it is you. Check your entries and save again.");
     expect(back.body).toMatch(new RegExp(`name="p__${H.sam}"[^>]* checked`));
     expect(back.body).not.toMatch(new RegExp(`name="p__${H.ghost}"[^>]* checked`));
+    // A ticked person who is not in the search any more, or a draft with no term, cannot be checked: say so instead of "check your entries".
+    const lost = vi.fn(async (_a: unknown, k: string) => (k === "away" ? { term: "b", members: [H.erin] } : k === "bare" ? { term: "", members: [H.sam] } : null));
+    const b = await app({ groups: { detail: vi.fn(async () => gd()), addMembers } as never, accounts: { search } as never, draft: lost as never });
+    for (const key of ["away", "bare"]) {
+      const page = await b.get(`/admin/groups/GRPSALES1?draft=${key}&stepped=1`, "admin");
+      expect(textOf(page.body)).toContain("Your entries were not kept.");
+      expect(textOf(page.body)).not.toContain("Check your entries and save again.");
+    }
     const gone = await a.get("/admin/groups/GRPSALES1?draft=nope&stepped=1", "admin");
     expect(textOf(gone.body)).toContain("Your entries were not kept.");
     expect(gone.body).not.toContain(`name="p__${H.ghost}"`);

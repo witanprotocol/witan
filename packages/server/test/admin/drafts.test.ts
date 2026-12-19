@@ -163,5 +163,11 @@ describe("drafts go with their page session, by its ID", () => {
     const again = drafts.keep(here.id, "group.rename", g1 as string, { group_name: "Sales EU" }) as DraftKey;
     await quiet(s.groups.rename(actor, await issueForm(db.app, here.id, "group.rename", g1 as string, {}), g1, { name: "Sales EU" }));
     expect(await s.draft(actor, again, { kind: "group.rename", objectRef: g1 as string })).toBeNull();
+    // The group add form keeps a draft too (#96): its own submit drops it, so Back to ?draft=K&stepped=1 afterwards brings no ticks back.
+    const added = drafts.keep(here.id, "group.member_add", g1 as string, { term: "fra", members: ["x"] }) as DraftKey;
+    await quiet(s.groups.addMembers(actor, await issueForm(db.app, here.id, "group.member_add", g1 as string, {}), g2, { handles: [], term: "fra" }));
+    expect(await s.draft(actor, added, { kind: "group.member_add", objectRef: g1 as string })).not.toBeNull();
+    await quiet(s.groups.addMembers(actor, await issueForm(db.app, here.id, "group.member_add", g1 as string, {}), g1, { handles: ["x" as PersonHandle], term: "fra" }));
+    expect(await s.draft(actor, added, { kind: "group.member_add", objectRef: g1 as string })).toBeNull();
   });
 });
