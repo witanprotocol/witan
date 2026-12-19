@@ -221,6 +221,10 @@ describe("item 11: loopback clients through /authorize and /token", () => {
     expect(consent.res.statusCode).toBe(200);
     expect(consent.res.body).not.toContain('data-warning="a3"');
     expect(consent.res.body).toContain('data-warning="a4"');
+    // #119: the address and the return address are on the same site here, so the warning must not say they differ.
+    const text = consent.res.body.replace(/<[^>]*>/g, "").replace(/&#39;/g, "'");
+    expect(text).toContain("This application's identity cannot be confirmed. Approve only if you started this sign-in yourself and trust it.");
+    expect(text).not.toContain("different sites");
   });
 
   it("a pre-registered localhost client is A3 too", async () => {
