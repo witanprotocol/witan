@@ -566,6 +566,13 @@ export const SCOPES = {
 const EARLIER_H = "Access it had before";
 const MODE_CHOOSE = "Choose scopes and actions";
 
+/** The words of a warning that hold no host: the declared texts of conformance section 1 (`src/test-seam/agent-texts.ts`) are these, so a case can find the warning whatever hosts it shows. */
+const LOOPBACK_TAIL = "Any other program on that computer could claim to be it.";
+const OTHER_ORIGIN_TAIL = "Witan cannot tell whether that address belongs to the same app.";
+const LOOPBACK_AND_OTHER = "this agent returns both to the person's own computer and to a website. Any other program on that computer could claim to be it, and Witan cannot tie it to one website.";
+const DYNAMIC_REGISTRATION = "this agent registered itself with Witan. Nobody has checked its name or website.";
+export const AGENT_WARNING_TEXTS = { A3: [LOOPBACK_TAIL], A4: [OTHER_ORIGIN_TAIL, LOOPBACK_AND_OTHER, DYNAMIC_REGISTRATION] } as const;
+
 export const AGENTS = {
   h1: "Agents",
   intro: "An agent is an AI app that people use with Witan. An agent can never see more than the person using it. Here you decide how much of that it may use.",
@@ -586,10 +593,10 @@ export const AGENTS = {
   level: { A1: "A1: it proves its identity with a key", A2: "A2: its identity is tied to its own website", A3: "A3", A4: "A4" } as const,
   warningLead: "Warning:",
   reason: {
-    loopback_only: (hosts: string): string => `this agent returns only to the person's own computer (${hosts}). Any other program on that computer could claim to be it.`,
-    redirect_other_origin: (returns: string, site: string): string => `this agent sends people back to ${returns}, which is not where it published its description (${site}). Witan cannot tell whether that address belongs to the same app.`,
-    loopback_and_other: "this agent returns both to the person's own computer and to a website. Any other program on that computer could claim to be it, and Witan cannot tie it to one website.",
-    dynamic_registration: "this agent registered itself with Witan. Nobody has checked its name or website.",
+    loopback_only: (hosts: string): string => `this agent returns only to the person's own computer (${hosts}). ${LOOPBACK_TAIL}`,
+    redirect_other_origin: (returns: string, site: string): string => `this agent sends people back to ${returns}, which is not where it published its description (${site}). ${OTHER_ORIGIN_TAIL}`,
+    loopback_and_other: LOOPBACK_AND_OTHER,
+    dynamic_registration: DYNAMIC_REGISTRATION,
   } as const,
   resetNote: "It changed how it signs in, so it was set back to New and its access was removed.",
   seeChanged: "See what changed",

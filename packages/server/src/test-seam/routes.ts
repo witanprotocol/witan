@@ -25,6 +25,7 @@ export const SEAM_ROUTES: ReadonlyArray<readonly [method: string, path: string]>
   ["POST", "/__test/faults/release"],
   ["POST", "/__test/sweep"],
   ["GET", "/__test/limits"],
+  ["GET", "/__test/agent-texts"],
   ["POST", "/__test/scopes"],
   ["POST", "/__test/stewards"],
   ["DELETE", "/__test/scopes/:id/groups/:group"],

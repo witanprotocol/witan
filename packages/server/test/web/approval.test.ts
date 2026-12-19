@@ -258,8 +258,8 @@ describe("the approval page", () => {
         const levelRow = /<dt>Agent level when it wrote this<\/dt><dd[^>]*>(.*?)<\/dd>/s.exec(pageBody)?.[1] ?? "";
         expect(plain(levelRow), `${k} level row`).toBe(LEVEL_ROW[c.written]);
         expect(levelRow, `${k} the colon is hidden from the eye`).toContain('</strong><span class="visually-hidden">:</span> <span>');
-        // The status row follows the registry's status, not a fixed word ("new, not yet approved" for driftUp).
-        expect(/<dt>Agent status now<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1], `${k} status row`).toBe(c.status === "new" ? "new, not yet approved" : "approved");
+        // The status row follows the registry's status, not a fixed word ("new, awaiting approval" for driftUp).
+        expect(/<dt>Agent status now<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1], `${k} status row`).toBe(c.status === "new" ? "new, awaiting approval" : "approved");
         expect(noChosen(pageBody), `${k} no forged level outside the name`).not.toContain("A1: proved");
         // The words for the levels say a true reason, not that the agent registered itself (REQ-PRIN-012).
         expect(pageBody).not.toContain("registered by itself");

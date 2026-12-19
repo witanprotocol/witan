@@ -116,6 +116,9 @@ describe("one agent (wireframe 13)", () => {
     // Its full client ID right under the heading, as the cards show it, so two agents of one host differ; not in the title (Uma R1-2).
     expect(r.body).toMatch(/<h1[^>]*>Agent at writer\.example\.com<\/h1>\s*<p class="muted name-note">Client ID: <bdi>https:\/\/notes\.example\.com\/client\.json<\/bdi><\/p>/);
     expect(t).toMatch(/Warning: this agent sends people back to writer\.example\.com:8443[^]*Witan cannot tell whether that address belongs to the same app\. Name chosen by the agent Team Writer Status/);
+    // The registry status is a fact of the Identity section, so its first occurrence comes before the name the agent chose (REQ-PRIN-013 item 4 (a), decision #350).
+    expect(t.indexOf("Status")).toBeLessThan(t.indexOf("Name chosen by the agent"));
+    expect(t).toMatch(/Identity check A4[^]*Status [A-Z][^]*Warning:[^]*Name chosen by the agent Team Writer/);
     // The page does not link to itself (Ivy).
     expect(r.body).not.toContain('href="/admin/agents/TW"');
   });

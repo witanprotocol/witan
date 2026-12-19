@@ -121,6 +121,8 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
     [AGENTS.signInMethod, methodOf(d.method)],
     [AGENTS.registration, reg],
     [AGENTS.identityCheck, levelValue(a.level)],
+    // The status is a fact the server knows, so it comes before the name the agent chose (REQ-PRIN-013 item 4 (a), decision #350); the Status section below keeps the buttons.
+    [AGENTS.statusH, statusLine(a)],
   ])}${levelWarning(a)}${chosenBlock(a)}</section>`;
   const changed =
     d.before && d.now
