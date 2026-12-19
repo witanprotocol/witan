@@ -207,6 +207,8 @@ export function fieldError(key: FieldErrorKey, kind: NameKind | "other" = "other
       return "This is not a chain head downloaded from Witan. Paste or choose another.";
     case "heads_too_many":
       return "Choose at most 10 chain heads.";
+    case "people_none":
+      return "Choose at least one person to add.";
   }
 }
 
@@ -483,6 +485,8 @@ export const GROUPS = {
   renameUsed: (scopes: string): string => `The scope ${scopes} uses this group. Renaming does not change who has access.`,
   unknownBody: "This group's name cannot be read. Its members and access are not affected. An integrity alert was raised. You can give it a name again.",
   people: (n: number): string => `People (${n})`,
+  /** The name of the member table: it does not repeat the count of the heading above it, so a screen reader announces "People (n)" once. */
+  peopleCaption: (group: string): string => `Members of ${group}`,
   noPeople: "Nobody is in this group yet.",
   personCols: { name: "Name", role: "Role", action: "Action" },
   remove: "Remove",

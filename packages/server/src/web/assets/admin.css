@@ -45,6 +45,7 @@ body.admin input[type=file] { max-width: 100%; }
 [aria-disabled=true] { border-style: dashed; color: var(--muted); cursor: not-allowed; opacity: 1; }
 fieldset { border: 1px solid var(--line); border-radius: var(--radius); margin: 1rem 0 0; padding: .5rem 1rem 1rem; }
 legend { padding: 0 .5rem; }
+fieldset.invalid { border: 2px solid var(--err); }
 .error-summary { padding: .75rem 1rem; border: 1px solid var(--err); border-left-width: 4px; border-radius: var(--radius); background: var(--err-bg); }
 .error-summary h2 { margin: 0 0 .5rem; }
 .error-summary a { color: var(--fg); }

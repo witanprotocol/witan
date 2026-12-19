@@ -135,10 +135,11 @@ export async function deleteGroup(d: GroupServiceDeps, actor: AdminActor, token:
 }
 
 /** Adds accounts to a group (REQ-PRIN-033 item 1): an account whose record does not open is refused, and nothing is added. */
-export async function addMembers(d: GroupServiceDeps, actor: AdminActor, token: FormToken, id: GroupId, input: { handles: PersonHandle[] }): Promise<AdminResult> {
+export async function addMembers(d: GroupServiceDeps, actor: AdminActor, token: FormToken, id: GroupId, input: { handles: PersonHandle[]; term?: string }): Promise<AdminResult> {
   const handles = [...new Set(input.handles)].sort();
   if (handles.length === 0) return { kind: "stale", why: "changed" };
-  return act(d, actor, token, "group.member_add", id, { org: "share" }, async (tx, bound) => {
+  // The search and the ticks come back after a step-up (REQ-ADM-005); a search term is the admin's own entry and is kept in memory only.
+  return act(d, actor, token, "group.member_add", id, { org: "share", draft: { term: input.term ?? "", members: handles } }, async (tx, bound) => {
     // The records first: they come before the group row in the lock order.
     const ids: Array<{ handle: PersonHandle; personId: string }> = [];
     for (const h of handles) {
