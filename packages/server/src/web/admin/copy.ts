@@ -821,7 +821,7 @@ export const AUDIT = {
   personHelp: "Person: paste the whole reference. Spaces and capital letters do not matter.",
   from: "From",
   to: "To",
-  datesUtc: "Dates are in UTC.",
+  datesUtc: "Dates and times are in UTC.",
   show: "Show",
   everything: "Everything",
   groups: { accounts: "Accounts", factors: "Second factors", groups_scopes: "Groups and scopes", agents: "Agents", versions: "Shared notes", settings_keys: "Settings and keys", server: "The server" } as const,
