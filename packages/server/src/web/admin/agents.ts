@@ -56,12 +56,15 @@ const headingOf = (a: AgentSummary): Html =>
 const chosenBlock = (a: AgentSummary): Html => (a.displayName === undefined || nameGiven(a) ? html`` : nameBlock(text(a.displayName)));
 /** The agent's state in the server's words. */
 const statusLine = (a: AgentSummary): string => (a.status === "new" ? AGENTS.statusNew : a.status === "approved" ? AGENTS.statusApproved : AGENTS.statusBlocked);
-/** Where the agent comes from: its website and description for a metadata document client, its client ID otherwise (never labelled a website). */
+/**
+ * Where the agent comes from: its website and description for a metadata document client, its client ID otherwise (never labelled a website). A field that shows
+ * the whole client ID URL has its host on its own before it, in the same field (REQ-PRIN-013 item 5; TC-AUTH-016 reads each field as one place).
+ */
 const origin = (a: AgentSummary): [string, string][] =>
   a.registration === "cimd"
     ? [
         [AGENTS.website, a.clientHost],
-        [AGENTS.description, a.address],
+        [AGENTS.description, `${a.clientHost} (${a.address})`],
       ]
     : [[AGENTS.clientId, a.address]];
 /** The identity check as a chip, then the server's words; the colon after the code stays in the text for a listener (as on the version page of an approval). */
@@ -143,7 +146,7 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
   const named = nameGiven(a)
     ? html`<p class="muted name-note">${AGENTS.nameGivenNote}</p>`
     : a.registration === "cimd"
-      ? html`<p class="muted name-note">${AGENTS.clientId}: <bdi>${text(a.address)}</bdi></p>`
+      ? html`<p class="muted name-note">${AGENTS.clientId}: <bdi>${text(a.clientHost)}</bdi> (<bdi>${text(a.address)}</bdi>)</p>`
       : "";
   return html`${named}${extra.box ? focusBox(extra.box) : ""}${identity}${changed}<section class="block"><h2>${AGENTS.statusH}</h2>${status}${actionsOf(a, false)}</section><section class="block"><h2>${AGENTS.accessH}</h2>${access}${
     a.status === "blocked" && d.forms["agent.grants"] ? actions(btn(P.agent(a.ref, "/access"), AGENTS.changeAccess, AGENTS.changeAccessLabel(agentLabel(a)))) : ""

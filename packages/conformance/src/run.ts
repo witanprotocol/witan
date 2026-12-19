@@ -20,6 +20,7 @@ import { holdCases } from "./cases/hold.js";
 import { passkeyButtonCases } from "./cases/passkey-buttons.js";
 import { adminAuthCases } from "./cases/admin-auth.js";
 import { adminClauseCases } from "./cases/admin-clauses.js";
+import { agentIdentityCases } from "./cases/agent-identity.js";
 import { adminCryptCases } from "./cases/admin-crypt.js";
 import { adminLeakCases } from "./cases/admin-leak.js";
 import { passkeySignInCases } from "./cases/passkey-signin.js";
@@ -108,6 +109,7 @@ account2cCases(world);
 dirLeakCases(world);
 adminAuthCases(world);
 adminClauseCases(world);
+agentIdentityCases(world, getHarness);
 adminLeakCases(world);
 adminCryptCases(world);
 

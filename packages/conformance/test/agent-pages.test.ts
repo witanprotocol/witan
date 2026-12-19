@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Witan Authors
+import { describe, expect, it } from "vitest";
+import { accessibleNameProblem, beforeName, firstAny, hostBeforeUrlProblem, namePlaceProblem, onlyClosing, serverText, urlsToHosts } from "../src/agent-pages.js";
+
+const ID = "https://h.test:8443/c16-ab/doc";
+const NAME = `Acme" (registered with this server).`;
+const MARKS = ["Name chosen by the agent", "calls itself"];
+
+describe("the page text rules of TC-AUTH-016", () => {
+  it("replaces a client identifier URL by its host, then removes every occurrence of a kept name", () => {
+    const t = `Agent at h.test:8443 (${ID}) Name chosen by the agent ${NAME} ${NAME}`;
+    expect(urlsToHosts(t, [ID])).toContain("(h.test:8443)");
+    expect(serverText(t, [ID], [NAME])).toBe("Agent at h.test:8443 (h.test:8443) Name chosen by the agent  ");
+  });
+  it("takes closing punctuation as Pe, Pf, quote, apostrophe, comma, full stop and white space only", () => {
+    for (const s of ["", " \n", `"`, `.)\u00bb`, ",.\u201d"]) expect(onlyClosing(s), JSON.stringify(s)).toBe(true);
+    for (const s of ["x", " status", "(", "\u201c", "!"]) expect(onlyClosing(s), JSON.stringify(s)).toBe(false);
+  });
+  it("finds the first declared text and the text before a name", () => {
+    expect(firstAny("a New. b Approved.", ["Approved.", "New."])).toBe(2);
+    expect(firstAny("nothing", ["New."])).toBe(-1);
+    expect(beforeName(`x ${ID} y ${NAME}`, NAME, [ID])).toBe("x h.test:8443 y ");
+  });
+  it("a place with the name needs a declared mark before it and nothing after it", () => {
+    expect(namePlaceProblem(`Name chosen by the agent\n${NAME}`, NAME, [ID], MARKS)).toBeUndefined();
+    expect(namePlaceProblem(`${NAME}`, NAME, [ID], MARKS)).toMatch(/no declared mark/);
+    expect(namePlaceProblem(`Name chosen by the agent\n${NAME} status now: approved`, NAME, [ID], MARKS)).toMatch(/follows the name/);
+    expect(namePlaceProblem(`Name chosen by the agent\n${NAME}`, "other", [ID], MARKS)).toMatch(/does not hold/);
+  });
+  it("an accessible name holds the name last, after the host and a wording of the mark", () => {
+    expect(accessibleNameProblem(`Block the agent at h.test:8443 (${ID}), calls itself "${NAME}"`, NAME, "h.test:8443", [ID], MARKS)).toBeUndefined();
+    expect(accessibleNameProblem(`Block ${NAME}`, NAME, "h.test:8443", [ID], MARKS)).toMatch(/host/);
+    expect(accessibleNameProblem(`the agent at h.test:8443 ${NAME}`, NAME, "h.test:8443", [ID], MARKS)).toMatch(/mark/);
+    expect(accessibleNameProblem(`the agent at h.test:8443 calls itself "${NAME}" more`, NAME, "h.test:8443", [ID], MARKS)).toMatch(/follows/);
+    expect(accessibleNameProblem("no name here", NAME, "h.test:8443", [ID], MARKS)).toBeUndefined();
+  });
+  it("the host stands on its own before the whole URL, not only inside it", () => {
+    expect(hostBeforeUrlProblem(`Agent at h.test:8443 (${ID})`, ID)).toBeUndefined();
+    expect(hostBeforeUrlProblem(`Client ID: ${ID}`, ID)).toMatch(/stand on its own/);
+    expect(hostBeforeUrlProblem("no URL", ID)).toBeUndefined();
+  });
+});

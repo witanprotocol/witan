@@ -36,7 +36,7 @@ describe("agents list (wireframe 12)", () => {
     expect(r.body).toContain('<bdi class="chosen">Notes Assistant</bdi>');
     expect(t).toContain("Website notes.example.com");
     // The document address tells two agents of one host apart (Uma M1).
-    expect(t).toContain("Its own description https://notes.example.com/client.json");
+    expect(t).toContain("Its own description notes.example.com (https://notes.example.com/client.json)");
     expect(t).toContain("Returns to notes.example.com");
     // The level is a chip; the colon after it stays in the text for a listener (hidden visually).
     expect(t).toMatch(/A2 ?: its identity is tied to its own website/);
@@ -113,8 +113,8 @@ describe("one agent (wireframe 13)", () => {
     expect(r.body.match(/\s(?:href|src|action)="[^"]*client\.json[^"]*"/)?.[0]).toBeUndefined();
     // The page is headed by what the server knows (decision #348); the name it chose is the last thing in the Identity section, after the warning.
     expect(t).toMatch(/^Agent at writer\.example\.com - Witan administration /);
-    // Its full client ID right under the heading, as the cards show it, so two agents of one host differ; not in the title (Uma R1-2).
-    expect(r.body).toMatch(/<h1[^>]*>Agent at writer\.example\.com<\/h1>\s*<p class="muted name-note">Client ID: <bdi>https:\/\/notes\.example\.com\/client\.json<\/bdi><\/p>/);
+    // Its full client ID right under the heading (the host on its own before the URL, REQ-PRIN-013 item 5), as the cards show it, so two agents of one host differ; not in the title (Uma R1-2).
+    expect(r.body).toMatch(/<h1[^>]*>Agent at writer\.example\.com<\/h1>\s*<p class="muted name-note">Client ID: <bdi>writer\.example\.com<\/bdi> \(<bdi>https:\/\/notes\.example\.com\/client\.json<\/bdi>\)<\/p>/);
     expect(t).toMatch(/Warning: this agent sends people back to writer\.example\.com:8443[^]*Witan cannot tell whether that address belongs to the same app\. Name chosen by the agent Team Writer Status/);
     // The registry status is a fact of the Identity section, so its first occurrence comes before the name the agent chose (REQ-PRIN-013 item 4 (a), decision #350).
     expect(t.indexOf("Status")).toBeLessThan(t.indexOf("Name chosen by the agent"));
@@ -540,7 +540,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     expect(t).toContain("Removing access and adding a Deny save straight away. Giving more access asks you to confirm it is you.");
     // The note comes before the buttons (Ivy 5), and the facts the server knows come before the matrix (Ivy 4): website, identity check, status, then the name the agent chose.
     expect(r.body.indexOf("Removing access and adding a Deny")).toBeLessThan(r.body.indexOf(">Save access<"));
-    expect(t).toMatch(/Website notes\.example\.com Its own description https:\/\/notes\.example\.com\/client\.json Returns to notes\.example\.com Identity check A2 ?: its identity is tied to its own website Status Approved\. Name chosen by the agent Mail Sorter Access by scope/);
+    expect(t).toMatch(/Website notes\.example\.com Its own description notes\.example\.com \(https:\/\/notes\.example\.com\/client\.json\) Returns to notes\.example\.com Identity check A2 ?: its identity is tied to its own website Status Approved\. Name chosen by the agent Mail Sorter Access by scope/);
     expect(r.body).toContain(">Save access<");
     expect(r.body).not.toContain("How much may");
   });
@@ -660,7 +660,7 @@ describe("block and unblock (wireframe 15)", () => {
     const status = kind === "block" ? "approved" : "blocked";
     const forms = { [`agent.${kind}`]: tok("x") };
     const cimd = await one(detail(agent("ACME", { displayName: "Acme Notes", status, address: "https://acme.example/a.json" }), { returnsTo: "new", forms }));
-    expect((await cimd.get(`/admin/agents/ACME/${kind}`, "admin")).body).toMatch(/<dt>Its own description<\/dt>\s*<dd>https:\/\/acme\.example\/a\.json<\/dd>/);
+    expect((await cimd.get(`/admin/agents/ACME/${kind}`, "admin")).body).toMatch(/<dt>Its own description<\/dt>\s*<dd>notes\.example\.com \(https:\/\/acme\.example\/a\.json\)<\/dd>/);
     await cimd.close();
     const pre = await one(detail(agent("PRE", { displayName: "Sync", status, registration: "preregistered", address: "sync-client" }), { returnsTo: "new", forms }));
     expect((await pre.get(`/admin/agents/PRE/${kind}`, "admin")).body).toMatch(/<dt>Client ID<\/dt>\s*<dd>sync-client<\/dd>/);

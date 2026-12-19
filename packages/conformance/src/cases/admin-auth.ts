@@ -17,6 +17,7 @@ import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { adminSupport, UNREADABLE_WORDS } from "./admin-support.js";
 import type { AuditRec } from "./audit-read.js";
+import { PageReader } from "../page-inspect.js";
 import { fixtureSanity, getItem, randomId } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { expectNxEq, type World } from "./world.js";
@@ -1675,15 +1676,93 @@ export function adminAuthCases(w: World): void {
 
   // ============================================================================================================================================================
   describe("TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path", () => {
-    beforeAll(sanity("TC-AUTH-057 start"), 240_000);
-    afterAll(clean("TC-AUTH-057 end"), 120_000);
+    beforeAll(async () => {
+      await sanity("TC-AUTH-057 start")();
+      reader = await PageReader.start();
+    }, 240_000);
+    afterAll(async () => {
+      await reader?.close();
+      await clean("TC-AUTH-057 end")();
+    }, 120_000);
 
-    it("TC-AUTH-057 (a) a draft comes back as text after the step-up, with no value in any URL, and is not applied until the form is saved", async () => {
+    // Two forms hold input across a step-up: the grant form of an agent (a1: values the form offers) and the form that changes a scope's description (a2 and b: free text,
+    // REQ-ADM-031). REQ-ADM-005 lets a server keep no input across a step-up, so each form decides its own applicability: where the page after the step-up says that the
+    // entries were not kept, the runs on that form are not applicable (logged, never passed); where it neither shows the input nor says so, the run fails (REQ-ADM-005 item 5).
+    let reader: PageReader;
+    const NOT_KEPT = /\bnot kept\b/i;
+    const probeOf = (marker: string): string => `"'></textarea><img src=x> k57-${marker}`;
+    const descPath = (): string => `${ADMIN_PATH.scope(w.scope("S-fin"))}/describe`;
+    const fieldOf = async (p: Pg): Promise<string | undefined> => (await reader.read(p.html)).fields["description"];
+    /** S-fin's description as the form shows it to a fresh dave, to be put back by `restoreDescription`. */
+    const descriptionNow = async (): Promise<string> => (await fieldOf(await (await S.fresh("dave")).get(descPath()))) ?? "";
+    const restoreDescription = async (to: string): Promise<void> => {
+      const d = await S.fresh("dave");
+      expect(outcomeOf(await d.submit(await d.get(descPath()), { field: "description" }, { description: to })), "the harness puts S-fin's description back").toBe("ok");
+    };
+    /** Completes the step-up on a page that asks for a code, as many times as the server asks (an attempt that aged is started again). */
+    const stepUpThrough = async (b: Browser, page: Pg): Promise<Pg> => {
+      let p = page;
+      for (let i = 0; i < 4 && p.hasForm({ field: CONTRACT.codeField }); i++) p = await b.submit(p, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: await acc.code("dave") });
+      expect(p.hasForm({ field: CONTRACT.codeField }), "the step-up completes").toBe(false);
+      expect(p.hasForm({ field: "password" }), "the step-up completes without a new sign-in").toBe(false);
+      return p;
+    };
+    interface SteppedUp {
+      b: Browser;
+      /** Every page the run has had, for the URL and Location checks. */
+      seen: Pg[];
+      probe: string;
+      marker: string;
+      /** The form page after the step-up, in the same browser. */
+      back: Pg;
+      mark: number;
+      /** The address the step-up returned to. */
+      address: string;
+    }
+    /** The address a step-up page returns to, with the key of the draft it kept (`/stepup?return_to=...&draft=...`). */
+    const returnAddress = (stepUp: Pg): string => {
+      const to = stepUp.url.searchParams.get("return_to") ?? descPath();
+      const draft = stepUp.url.searchParams.get("draft");
+      return draft === null ? to : `${to}${to.includes("?") ? "&" : "?"}draft=${encodeURIComponent(draft)}`;
+    };
+    /** From a page session past its freshness window, dave posts a new probe as S-fin's description and is sent to step up with nothing changed; he steps up. */
+    const descriptionStepUp = async (): Promise<SteppedUp> => {
+      const marker = uniq("");
+      const probe = probeOf(marker);
+      const b = await S.notFresh("dave");
+      const m = await S.mark();
+      const form = await b.get(descPath());
+      const out = await b.submit(form, { field: "description" }, { description: probe });
+      expect(outcomeOf(out), "the post is sent to step up").toBe("stepup");
+      expect(await S.actionsSince(m), "nothing changed").toEqual([]);
+      const done = await b.submit(out, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: await acc.code("dave") });
+      const back = done.url.pathname === descPath() ? done : await b.get(returnAddress(out));
+      return { b, seen: [form, out, done, back], probe, marker, back, mark: m, address: returnAddress(out) };
+    };
+    type Keeps = "kept" | "notKept" | "neither";
+    const keepsOf = async (s: SteppedUp): Promise<Keeps> => ((await fieldOf(s.back)) === s.probe ? "kept" : NOT_KEPT.test(s.back.text) ? "notKept" : "neither");
+    /** The applicability of the description form, decided once, by the control run (b0). */
+    let descriptionKeeps: Promise<Keeps> | undefined;
+    const keepsDescription = (): Promise<Keeps> => (descriptionKeeps ??= descriptionStepUp().then(keepsOf));
+    /** (b1) to (b3) apply where (b0) shows the input; they are not applicable where the page says it was not kept, and fail where (b0) fails. */
+    const applies = async (name: string): Promise<boolean> => {
+      const k = await keepsDescription();
+      if (k === "notKept") {
+        console.log(`[not applicable] TC-AUTH-057 ${name}: the page after the step-up says that the entries were not kept (REQ-ADM-005), so no input is kept to discard`);
+        return false;
+      }
+      expect(k, "control (b0): after the step-up the description field holds the probe exactly, or the page says that the entries were not kept").toBe("kept");
+      return true;
+    };
+
+    it("TC-AUTH-057 (a1) the grant form: a value the form offers comes back as the form's own choice after the step-up, with no value in any URL, and is not applied until the form is saved", async () => {
       const claude = await entryOf(await S.fresh("dave"), "claude");
       // The fixture's claude already holds allow read on org; dave first removes it (a narrowing, applied outside the window), so that the grant the
       // case fills in is a widening that needs the step-up. claude gets the fixture's grants back at the end.
       expect(outcomeOf((await adm.setAccess(await S.notFresh("dave"), claude, { "org:read": "unset" })).out), "setup: read on org removed").toBe("ok");
       try {
+        w.forget();
+        expectNxEq(await getItem(w, "alice", "claude", w.id("ORG1")), await getItem(w, "alice", "claude", randomId()), "control: ctx(alice, claude) cannot read ORG1 once read on org is removed");
         const stale = await S.notFresh("dave");
         const m = await S.mark();
         const form = await stale.get(ADMIN_PATH.agentAction(claude, "access"));
@@ -1696,38 +1775,121 @@ export function adminAuthCases(w: World): void {
         const out = await stale.submit(form, { action: /access/ }, cells);
         expect(outcomeOf(out), "the post is sent to step up").toBe("stepup");
         expect(await S.actionsSince(m), "nothing changed").toEqual([]);
-        const back = await stale.submit(out, { field: "code" }, { code: await acc.code("dave") });
+        const back = await stale.submit(out, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: await acc.code("dave") });
         const page = back.url.pathname.startsWith(`/admin`) ? back : await stale.get(ADMIN_PATH.agentAction(claude, "access"));
         const shown = page.form({ action: /access/ }).fields.filter(([n]) => n in cells);
-        expect(shown, "after the step-up the page shows the value he entered").toEqual(Object.entries(cells));
-        expect(stale.requested.some((u) => Object.keys(cells).some((n) => decodeURIComponent(u).includes(n))), "no request URL holds a field dave entered").toBe(false);
+        if (JSON.stringify(shown) !== JSON.stringify(Object.entries(cells)) && NOT_KEPT.test(page.text)) {
+          console.log("[not applicable] TC-AUTH-057 (a1): the page after the step-up says that the entries were not kept (REQ-ADM-005), so the grant form keeps no input");
+          return;
+        }
+        expect(shown, "after the step-up the form shows the value he entered").toEqual(Object.entries(cells));
+        expect(stale.requested.some((u) => Object.keys(cells).some((n) => decodeURIComponent(u).includes(n))), "no request URL holds the name of a cell's field").toBe(false);
         expect(await S.records(m, "agent.grant"), "the grant is absent until he clicks save").toEqual([]);
+        w.forget();
+        expectNxEq(await getItem(w, "alice", "claude", w.id("ORG1")), await getItem(w, "alice", "claude", randomId()), "ctx(alice, claude) cannot read ORG1 until he saves");
+        expect(outcomeOf(await stale.submit(page, { action: /access/ })), "he saves").toBe("ok");
+        expect((await S.records(m, "agent.grant")).length, "after he saves, export holds one agent.grant record for the cell").toBe(1);
+        w.forget();
+        expect((await getItem(w, "alice", "claude", w.id("ORG1"))).isError, "after he saves, ctx(alice, claude) reads ORG1").toBe(false);
       } finally {
         await restoreClaude();
       }
     }, 600_000);
 
-    it("TC-AUTH-057 (b) a kept draft is gone after 30 minutes, after sign-out, and after one submit", async () => {
-      const claude = await entryOf(await S.fresh("dave"), "claude");
-      const probe = `kept-${uniq("")}`;
-      const kept = async (): Promise<{ b: Browser; stepped: Pg }> => {
-        const b = await S.notFresh("dave");
-        const out = await b.submit(await b.get(ADMIN_PATH.agentAction(claude, "access")), { action: /access/ }, {}, [["probe", probe]]);
-        return { b, stepped: out };
-      };
-      // 30 minutes
-      const one = await kept();
+    it("TC-AUTH-057 (a2) free text: a probe comes back exactly as text after the step-up, with no marker in any URL, and is not applied until the form is saved", async () => {
+      const before = await descriptionNow();
+      try {
+        const s = await descriptionStepUp();
+        const keeps = await keepsOf(s);
+        if (keeps === "notKept") {
+          console.log("[not applicable] TC-AUTH-057 (a2): the page after the step-up says that the entries were not kept (REQ-ADM-005), so the description form keeps no input");
+          return;
+        }
+        expect(keeps, "after the step-up the description field holds the probe exactly, as a browser parses the page, or the page says that the entries were not kept (REQ-ADM-005 item 5)").toBe("kept");
+        expect((await reader.read(s.back.html)).imgs, "the page holds no img element whose src is x").not.toContain("x");
+        const urls = [...s.b.requested, ...s.seen.flatMap((p) => p.trail.map((t) => t.location ?? ""))];
+        expect(urls.some((u) => u.includes(s.marker) || decodeURIComponent(u).includes(s.marker) || u.includes(encodeURIComponent(s.marker))), "no request URL and no Location header holds the marker").toBe(false);
+        expect(await S.records(s.mark, "scope.change"), "export holds no scope.change record for S-fin until he saves").toEqual([]);
+        const scopePage = await s.b.get(ADMIN_PATH.scope(w.scope("S-fin")));
+        expect(scopePage.html, "the scope's page shows its earlier description").not.toContain(s.marker);
+        const saved = await s.b.submit(s.back, { field: "description" });
+        expect(outcomeOf(saved), "he saves").toBe("ok");
+        const after = await reader.read((await s.b.get(ADMIN_PATH.scope(w.scope("S-fin")))).html);
+        expect(after.text, "after he saves, the scope's page shows the probe as text").toContain(s.probe);
+        expect(after.imgs, "and holds no img element whose src is x").not.toContain("x");
+      } finally {
+        await restoreDescription(before);
+      }
+    }, 600_000);
+
+    it("TC-AUTH-057 (b0) control: after the step-up the description field holds the probe exactly", async () => {
+      const k = await keepsDescription();
+      if (k === "notKept") {
+        console.log("[not applicable] TC-AUTH-057 (b0): the page after the step-up says that the entries were not kept (REQ-ADM-005)");
+        return;
+      }
+      expect(k, "the description field holds the probe exactly, or the page says that the entries were not kept").toBe("kept");
+    }, 600_000);
+
+    it("TC-AUTH-057 (b1) a kept draft is gone after 30 minutes: the step-up, started again where asked, returns to an empty form that says the entries were not kept", async () => {
+      if (!(await applies("(b1)"))) return;
+      const marker = uniq("");
+      const probe = probeOf(marker);
+      const b = await S.notFresh("dave");
+      const m = await S.mark();
+      const out = await b.submit(await b.get(descPath()), { field: "description" }, { description: probe });
+      expect(outcomeOf(out), "the post is sent to step up").toBe("stepup");
+      expect(await S.actionsSince(m), "nothing changed").toEqual([]);
       await D.jump(31 * 60 * 1000);
-      expect((await one.b.get(ADMIN_PATH.agentAction(claude, "access"))).html, "30 minutes later the form comes back empty").not.toContain(probe);
-      // after sign-out
-      const two = await kept();
-      await two.b.submit(await two.b.get("/"), { action: /signout/ });
-      expect((await (await S.fresh("dave")).get(ADMIN_PATH.agentAction(claude, "access"))).html, "after sign-out the form comes back empty").not.toContain(probe);
-      // after the form is submitted once
-      const three = await kept();
-      const f = await three.b.get(ADMIN_PATH.agentAction(claude, "access"));
-      await three.b.submit(f, { action: /access/ });
-      expect((await three.b.get(ADMIN_PATH.agentAction(claude, "access"))).html, "after one submit the form comes back empty").not.toContain(probe);
+      const done = await stepUpThrough(b, out);
+      const back = done.url.pathname === descPath() ? done : await b.get(returnAddress(out));
+      expect(back.status, "the step-up returns to the form").toBe(200);
+      expect(await fieldOf(back), "the description field does not hold the probe").not.toBe(probe);
+      expect(back.html, "no text of the page holds the marker").not.toContain(marker);
+      expect(back.text, "the page says that the entries were not kept").toMatch(NOT_KEPT);
+    }, 900_000);
+
+    it("TC-AUTH-057 (b2) a kept draft is gone after sign-out: signed in again in the same browser, the form is empty and no page holds the marker", async () => {
+      if (!(await applies("(b2)"))) return;
+      const marker = uniq("");
+      const probe = probeOf(marker);
+      const b = await S.notFresh("dave");
+      const out = await b.submit(await b.get(descPath()), { field: "description" }, { description: probe });
+      expect(outcomeOf(out), "the post is sent to step up").toBe("stepup");
+      const address = returnAddress(out);
+      await b.submit(await b.get("/"), { action: /signout/ });
+      const s = await acc.signIn("dave", { browser: b, factor: "totp" });
+      expect(await acc.signedIn(s.browser), "dave signs in again in the same browser").toBe(true);
+      let page = await b.get(address);
+      const seen = [page];
+      if (page.hasForm({ field: CONTRACT.codeField })) {
+        seen.push(await stepUpThrough(b, page));
+        page = await b.get(address);
+        seen.push(page);
+      }
+      expect(page.status, "the address the step-up would have returned to is served").toBe(200);
+      expect(await fieldOf(page), "the description field does not hold the probe").not.toBe(probe);
+      for (const p of seen) expect(p.html, "no page he opens holds the marker").not.toContain(marker);
+      expect((await b.get(ADMIN_PATH.scope(w.scope("S-fin")))).html, "the scope's page does not hold the marker").not.toContain(marker);
+    }, 900_000);
+
+    it("TC-AUTH-057 (b3) a kept draft is gone after one submit: after he saves D2 and opens the form again, the field does not hold the probe and no page holds its marker", async () => {
+      if (!(await applies("(b3)"))) return;
+      const before = await descriptionNow();
+      try {
+        const s = await descriptionStepUp();
+        expect(await fieldOf(s.back), "after the step-up the description field holds the probe").toBe(s.probe);
+        const d2 = `k57-d2-${uniq("")}`;
+        const saved = await s.b.submit(s.back, { field: "description" }, { description: d2 });
+        expect(outcomeOf(saved), "he saves D2").toBe("ok");
+        const scopePage = await s.b.get(ADMIN_PATH.scope(w.scope("S-fin")));
+        expect(scopePage.text, "S-fin's description is D2").toContain(d2);
+        const again = await s.b.get(s.address);
+        expect(await fieldOf(again), "the description field does not hold the probe").not.toBe(s.probe);
+        for (const p of [saved, scopePage, again]) expect(p.html, "no page he opens holds the marker").not.toContain(s.marker);
+      } finally {
+        await restoreDescription(before);
+      }
     }, 900_000);
 
     it("TC-AUTH-057 (c) a secret field of an admin form that needs the window is empty after the step-up; with no such form the run is not applicable", async () => {
