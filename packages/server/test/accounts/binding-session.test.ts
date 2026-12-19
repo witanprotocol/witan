@@ -26,9 +26,9 @@ describe("the binding session (REQ-SEC-063)", () => {
     await w.stop();
   });
 
-  async function binding() {
+  async function binding(opts: { admin?: boolean } = {}) {
     const name = uniq("bind");
-    const h = await w.mkUser(name);
+    const h = await w.mkUser(name, opts);
     await setTestPassword(w.store, h, SHORT);
     const b = w.browser();
     const res = await b.signin(name, SHORT);
@@ -189,14 +189,32 @@ describe("the binding session (REQ-SEC-063)", () => {
     expect(await recipients(m, "first_factor_privileged")).toEqual([]);
   });
 
-  it("an admin's first binding reaches every admin", async () => {
+  it("an admin's first binding reaches every admin once: the holder reads the plain notice, the other admins the privileged one (#99)", async () => {
     const name = uniq("adm");
     const a = await w.mkUser(name, { admin: true });
+    await w.mkUser(uniq("boss"), { admin: true });
     const ab = w.browser();
     expect((await ab.signin(name, "a long enough passphrase")).statusCode).toBe(303);
     await bindTotpIn(ab, a);
     expect(await recipients(a, "factor_bound")).toEqual([a]);
-    expect(await recipients(a, "first_factor_privileged")).toEqual(await admins());
+    expect(await recipients(a, "first_factor_privileged")).toEqual((await admins()).filter((h) => h !== a));
+    // One notice per person for the one factor added, whoever they are.
+    const perPerson = (await pool().query<{ p: string; n: number }>("select person_handle as p, count(*)::int as n from notices where subject_handle = $1 group by 1", [a])).rows;
+    expect(perPerson.map((r) => r.n)).toEqual(perPerson.map(() => 1));
+    expect(perPerson.map((r) => r.p).sort()).toEqual(await admins());
+  });
+
+  it("an admin's first binding in a binding session reaches every other admin once, with the privileged notice only, and the holder with the plain one (#99)", async () => {
+    await w.mkUser(uniq("boss"), { admin: true });
+    await w.mkUser(uniq("boss"), { admin: true });
+    const { b, h } = await binding({ admin: true });
+    await bindTotpIn(b, h);
+    const others = (await admins()).filter((a) => a !== h);
+    expect(others.length).toBeGreaterThanOrEqual(2);
+    expect(await recipients(h, "factor_bound")).toEqual([h]);
+    expect(await recipients(h, "first_factor_privileged")).toEqual(others);
+    const perPerson = (await pool().query<{ p: string; n: number }>("select person_handle as p, count(*)::int as n from notices where subject_handle = $1 group by 1 order by 1", [h])).rows;
+    expect(perPerson).toEqual([...new Set([h, ...others])].sort().map((p) => ({ p, n: 1 })));
   });
 
   it("Home shows Administration first to an enabled admin, and never to a member or a disabled admin", async () => {
