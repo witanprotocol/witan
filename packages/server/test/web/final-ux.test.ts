@@ -204,9 +204,9 @@ describe("the pages after the final review", () => {
 
   it("U7 and U8: a notice reads as 'you', with the day and the time, says what to do, names no account; the time is for people", () => {
     const at = new Date("2026-12-06T07:13:00Z");
-    expect(whenText(at)).toBe("6 December 2026 at 07:13 UTC");
+    expect(whenText(at)).toBe("6 December 2026 at 07:13\u00a0UTC");
     const own: Notice = { id: "x", kind: "recovery_used", actorRole: "holder", aboutSelf: true, createdAt: at };
-    expect(describeNotice(own)).toBe("A recovery code was used to sign in to your account, by you, on 6 December 2026 at 07:13 UTC. If this was not you, tell an administrator now.");
+    expect(describeNotice(own)).toBe("A recovery code was used to sign in to your account, by you, on 6 December 2026 at 07:13\u00a0UTC. If this was not you, tell an administrator now.");
     const cap = describeNotice({ ...own, kind: "factor_disabled", actorRole: "system" });
     expect(cap).toContain("Your authenticator app was turned off");
     expect(cap).toContain("Someone may know your password");

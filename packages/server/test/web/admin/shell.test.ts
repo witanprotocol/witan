@@ -47,7 +47,7 @@ describe("admin shell", () => {
   it("shows the test build banner and the write pause banner with its resume time, bold lead first", () => {
     const out = adminPage({ ...base, banners: { testBuild: true, writePauseUntil: "2026-12-07T17:00:00.000Z" } });
     expect(out).toContain("<strong>Test build.</strong> Parts that exist only for testing are switched on.");
-    expect(out).toContain("<strong>Agents cannot save notes until 7 December 2026 at 17:00 UTC.</strong> Witan was restored from a backup.");
+    expect(out).toContain("<strong>Agents cannot save notes until 7 December 2026 at 17:00\u00a0UTC.</strong> Witan was restored from a backup.");
     expect(out.indexOf("Test build.")).toBeLessThan(out.indexOf("Agents cannot save notes"));
     expect(out.indexOf("Agents cannot save notes")).toBeLessThan(out.indexOf('<header class="top">'));
     expect(adminPage(base)).not.toContain("Test build.");

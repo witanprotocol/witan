@@ -72,11 +72,11 @@ describe("components", () => {
 
   it("time keeps the datetime and the UTC text; setupCode wraps between groups; reference groups by four", () => {
     expect(time("2026-12-07T07:13:00Z").value).toContain('datetime="2026-12-07T07:13:00.000Z"');
-    expect(time("2026-12-07T07:13:00Z").value).toContain("7 December 2026 at 07:13 UTC");
+    expect(time("2026-12-07T07:13:00Z").value).toContain("7 December 2026 at 07:13\u00a0UTC"); // no-break: "UTC" never sits alone on a line (Ivy, #98)
     expect(time("nonsense").value).toContain("Unknown");
     // #98: the server's own zone never leaks in. In UTC+3 a quarter to midnight UTC is the next day, and the text still says UTC.
     vi.stubEnv("TZ", "Africa/Nairobi");
-    expect(time("2026-12-07T23:45:00Z").value).toContain("7 December 2026 at 23:45 UTC");
+    expect(time("2026-12-07T23:45:00Z").value).toContain("7 December 2026 at 23:45\u00a0UTC");
     vi.unstubAllEnvs();
     expect(setupCode("H7QK2M9DXW4RP3TN").value.match(/class="grp"/g)).toHaveLength(4);
     expect(reference("7K3M9QXA2BHD").value.match(/class="grp"/g)).toHaveLength(3);

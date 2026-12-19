@@ -26,7 +26,7 @@ export interface ShellOptions {
   lines?: Html;
   /** The page's opening takes focus on load (after a step-up, Uma 3.4): the lines when there are any, so the one that says the change was not saved yet is read first (Uma S5), else the heading. */
   focusH1?: boolean;
-  /** A page script of the assets folder (the audit page loads `admin-heads.js`), after the one every page has. */
+  /** A page script of the assets folder (the audit page loads `admin-heads.js`); no other admin page loads a script. */
   script?: string;
 }
 

@@ -101,10 +101,10 @@ describe("named notices for an administrator (wireframe 16)", () => {
   const at = new Date("2026-12-06T09:10:00Z");
   it("names the account, once, in the third person with no pronoun, and links with the name", () => {
     const carol = { handle: H.carol, name: "carol" };
-    expect(adminNoticeText("recovery_used", carol, at)).toBe("A recovery code was used to sign in to carol's account on 6 December 2026 at 09:10 UTC. If the person did not expect this, reset the second factors of the account.");
-    expect(adminNoticeText("setup_completed", carol, at)).toBe("carol set up the account on 6 December 2026 at 09:10 UTC.");
-    expect(adminNoticeText("admin_granted", carol, at)).toBe("carol was made an administrator on 6 December 2026 at 09:10 UTC.");
-    expect(adminNoticeText("password_reenabled", carol, at)).toBe("Password sign-in was turned back on for carol on 6 December 2026 at 09:10 UTC.");
+    expect(adminNoticeText("recovery_used", carol, at)).toBe("A recovery code was used to sign in to carol's account on 6 December 2026 at 09:10\u00a0UTC. If the person did not expect this, reset the second factors of the account.");
+    expect(adminNoticeText("setup_completed", carol, at)).toBe("carol set up the account on 6 December 2026 at 09:10\u00a0UTC.");
+    expect(adminNoticeText("admin_granted", carol, at)).toBe("carol was made an administrator on 6 December 2026 at 09:10\u00a0UTC.");
+    expect(adminNoticeText("password_reenabled", carol, at)).toBe("Password sign-in was turned back on for carol on 6 December 2026 at 09:10\u00a0UTC.");
     expect(String(adminNoticeLink(carol))).toContain(`href="/admin/accounts/${H.carol}"`);
     expect(String(adminNoticeLink(carol))).toContain("Open carol&#39;s account");
     for (const k of ["recovery_used", "factors_reset", "setup_completed", "account_disabled"]) expect(adminNoticeText(k, carol, at)).not.toMatch(/\b(her|his|their|she|he|they)\b/i);
@@ -117,9 +117,9 @@ describe("named notices for an administrator (wireframe 16)", () => {
   });
 
   it("the holder's own notices of slice 3 and the kinds with wording", () => {
-    expect(holderNoticeText("signed_out_everywhere", at)).toBe("You were signed out everywhere by an administrator on 6 December 2026 at 09:10 UTC.");
-    expect(holderNoticeText("account_enabled", at)).toBe("Your account was turned back on by an administrator on 6 December 2026 at 09:10 UTC.");
-    expect(holderNoticeText("account_disabled", at)).toBe("Your account was turned off by an administrator on 6 December 2026 at 09:10 UTC.");
+    expect(holderNoticeText("signed_out_everywhere", at)).toBe("You were signed out everywhere by an administrator on 6 December 2026 at 09:10\u00a0UTC.");
+    expect(holderNoticeText("account_enabled", at)).toBe("Your account was turned back on by an administrator on 6 December 2026 at 09:10\u00a0UTC.");
+    expect(holderNoticeText("account_disabled", at)).toBe("Your account was turned off by an administrator on 6 December 2026 at 09:10\u00a0UTC.");
     expect(holderNoticeText("unknown_kind", at)).toBe("");
     expect(hasAdminWording("recovery_used")).toBe(true);
     expect(hasAdminWording("nope")).toBe(false);
