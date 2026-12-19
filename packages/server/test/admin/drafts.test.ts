@@ -62,6 +62,8 @@ describe("the draft store", () => {
     expect(drafts.get("s1", drafts.keep("s1", "account.create", "new", created) ?? "")?.input).toEqual(created);
     const roles = { admin: true, stewardOf: ["SC1", "SC2"] };
     expect(drafts.get("s1", drafts.keep("s1", "account.roles", "h", roles) ?? "")?.input).toEqual(roles);
+    const members = { term: "fra", members: ["GHOST9QXA2BHD4TRW6YJ"] };
+    expect(drafts.get("s1", drafts.keep("s1", "group.member_add", "G1", members) ?? "")?.input).toEqual(members);
     const approve = {
       access: "choose" as const,
       cells: [
@@ -79,6 +81,7 @@ describe("the draft store", () => {
     for (const bad of [
       { groups: "g1" },
       { groups: [1] },
+      { members: "h" },
       { admin: "on" },
       { access: "everything" },
       { cells: [{ selector: { kind: "org" }, action: "read", effect: "maybe" }] },
@@ -160,5 +163,11 @@ describe("drafts go with their page session, by its ID", () => {
     const again = drafts.keep(here.id, "group.rename", g1 as string, { group_name: "Sales EU" }) as DraftKey;
     await quiet(s.groups.rename(actor, await issueForm(db.app, here.id, "group.rename", g1 as string, {}), g1, { name: "Sales EU" }));
     expect(await s.draft(actor, again, { kind: "group.rename", objectRef: g1 as string })).toBeNull();
+    // The group add form keeps a draft too (#96): its own submit drops it, so Back to ?draft=K&stepped=1 afterwards brings no ticks back.
+    const added = drafts.keep(here.id, "group.member_add", g1 as string, { term: "fra", members: ["x"] }) as DraftKey;
+    await quiet(s.groups.addMembers(actor, await issueForm(db.app, here.id, "group.member_add", g1 as string, {}), g2, { handles: [], term: "fra" }));
+    expect(await s.draft(actor, added, { kind: "group.member_add", objectRef: g1 as string })).not.toBeNull();
+    await quiet(s.groups.addMembers(actor, await issueForm(db.app, here.id, "group.member_add", g1 as string, {}), g1, { handles: ["x" as PersonHandle], term: "fra" }));
+    expect(await s.draft(actor, added, { kind: "group.member_add", objectRef: g1 as string })).toBeNull();
   });
 });

@@ -100,7 +100,7 @@ export function buildAdminServices(d: AdminServiceDeps): AdminServices {
   s.groups.create = submitted("group.create", fixed(NEW_GROUP_REF), (actor, token, input: { name: string }) => createGroup(d, actor, token, input));
   s.groups.rename = submitted("group.rename", first, (actor, token, id: GroupId, input: { name: string }) => renameGroup(d, actor, token, id, input));
   s.groups.delete = (actor, token, id) => deleteGroup(d, actor, token, id);
-  s.groups.addMembers = (actor, token, id, input) => addMembers(d, actor, token, id, input);
+  s.groups.addMembers = submitted("group.member_add", first, (actor, token, id: GroupId, input: { handles: PersonHandle[]; term?: string }) => addMembers(d, actor, token, id, input));
   s.groups.removeMember = (actor, token, id, handle) => removeMember(d, actor, token, id, handle);
   s.scopes.list = (actor) => listScopes(d, actor);
   s.scopes.detail = (actor, id) => scopeDetail(d, actor, id);
