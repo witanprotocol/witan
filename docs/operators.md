@@ -6,7 +6,7 @@ What an operator sets, what the server does with it, and the limits to know abou
 
 **Your compose files.** The commands in this document name the base file, `deploy/compose/compose.yaml`, which is the plain stack. A deployment that uses the Caddy file or the tunnel profile runs every command that starts, recreates, runs, stops or removes its containers (`up`, `run`, `stop`, `down`) with the same files and profiles it was started with: put `-f deploy/compose/compose.caddy.yaml` after the first file if you use Caddy, and `--profile tunnel` if you use the tunnel. Leaving them out is not harmless. An `up` with the base file alone recreates the server without Caddy's address in `WITAN_TRUSTED_PROXIES`, so every client behind Caddy shares one source rate limit (see "Behind a proxy"), and a `stop` or `down` with it leaves Caddy or the tunnel running. `exec` and `logs` work on running containers and need no files beyond the first. Where a command below says "with your compose files", this is what it means.
 
-**Your project name.** Compose names the stack's containers, network, images and database volume after its project: `compose` when you start from `deploy/compose` and set none, otherwise the name you gave with `-p` or `COMPOSE_PROJECT_NAME`. Every command in this document must run under the project the stack already runs under. A command that does not starts, stops or reads a second project beside it. Set the name once, in every shell you use for this document: `export COMPOSE_PROJECT_NAME=<name>`, with `compose` as the name if you set none. `docker compose` reads it, so no command below needs `-p`. The database volume is called `<project>_witan-db`; "Upgrading from one alpha to the next" shows how to look it up and never to type it.
+**Your project name.** Compose names the stack's containers, network, images and database volume after its project: `compose` when you start from `deploy/compose` and set none, otherwise the name you gave with `-p` or `COMPOSE_PROJECT_NAME`. Every command in this document must run under the project the stack already runs under. A command run under any other project starts, stops or reads a second project beside the stack. Set the name once, in every shell you use for this document: `export COMPOSE_PROJECT_NAME=<name>`, with `compose` as the name if you set none. `docker compose` reads it, so no command below needs `-p`. The database volume is called `<project>_witan-db`; "Upgrading from one alpha to the next" shows how to look it up and never to type it.
 
 ## First start: setup is pending
 
@@ -284,15 +284,28 @@ Without Caddy, drop the second file. With your project name set as above, this s
 - A start can refuse. The message names the failed check and nothing is served. Typical causes are a missing or different key file, and a database password that no longer matches `.env`.
 - Whether sessions, passkeys, agent approvals and settings carry over is not promised. After it starts, sign in as two people, check the agents under `/admin/agents`, and run `witan audit verify` in the server container (see `docs/audit-log.md`).
 
-**If it fails and you want the old release back.** Stop the new stack with the new release's compose files (the first command below names the Caddy file; leave it out if you did not use Caddy), put the volume copy back, put the old tag back and rebuild the old images. After the checkout use the compose files of the old release: for alpha.2 and earlier that is the base file only, which defines Caddy itself (the Caddy file does not exist there). alpha.2 does not read `WITAN_PROXY_SUBNET` or `WITAN_PROXY_ADDRESS`; if you had changed its subnet, make the same edit in its `compose.yaml` again after the checkout. Without the rebuild Compose reuses the images it built for the new release (`<project>-witan`, `<project>-kek-init`), and every later command runs the new release on the restored copy, which then migrates it forward again.
+**If it fails and you want the old release back.** Stop the new stack with the new release's compose files (the `down` below names the Caddy file; leave it out if you did not use Caddy), put the volume copy back, put the old tag back and rebuild the old images. After the checkout use the compose files of the old release: for alpha.2 and earlier that is the base file only, which defines Caddy itself (the Caddy file does not exist there). alpha.2 does not read `WITAN_PROXY_SUBNET` or `WITAN_PROXY_ADDRESS`; if you had changed its subnet, make the same edit in its `compose.yaml` again after the checkout. Without the rebuild Compose reuses the images it built for the new release (`<project>-witan`, `<project>-kek-init`), and every later command runs the new release on the restored copy, which then migrates it forward again.
+
+First look the volume up, in the shell where you set your project name:
 
 ```sh
 DB_VOLUME=$(docker volume ls -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:?set it first, see Your project name}" --filter label=com.docker.compose.volume=witan-db)
-echo "$DB_VOLUME"   # exactly one name; if not, stop here: the next lines remove a volume
-docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml --profile '*' down
-docker volume rm "$DB_VOLUME"
-docker volume create --label com.docker.compose.project="$COMPOSE_PROJECT_NAME" --label com.docker.compose.volume=witan-db "$DB_VOLUME"
+echo "$DB_VOLUME"
+```
+
+It must print exactly one name. If it prints nothing, or more than one, stop and fix the project name: the next block removes that volume. The block has its guard in it and every line runs only if the line before it succeeded, so a failed lookup, a `down` that failed or a volume that is still in use (a one-off container may still mount it) stops it before anything is removed or unpacked. Do not run a later line by hand after a failure; fix the cause and start the block again. The copy `witan-db.tgz` is not touched by a failure.
+
+```sh
+[ -n "$DB_VOLUME" ] && [ "$(printf '%s\n' "$DB_VOLUME" | wc -l)" -eq 1 ] &&
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml --profile '*' down &&
+docker volume rm "$DB_VOLUME" &&
+docker volume create --label com.docker.compose.project="$COMPOSE_PROJECT_NAME" --label com.docker.compose.volume=witan-db "$DB_VOLUME" &&
 docker run --rm -v "$DB_VOLUME":/data -v "$PWD":/backup alpine tar xzf /backup/witan-db.tgz -C /data
+```
+
+When that block has ended without an error, put the old tag back and rebuild:
+
+```sh
 git checkout v0.1.0-alpha.M
 docker compose -f deploy/compose/compose.yaml build
 ```
