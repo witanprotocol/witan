@@ -85,7 +85,7 @@ function groupBody(ctx: AdminCtx, d: GroupDetail, extra: GroupExtra, kept?: Kept
             action: P.group(g.id, "/members"),
             csrf: ctx.csrf,
             ...(add !== undefined ? { token: add } : {}),
-            children: html`<input type="hidden" name="term" value="${extra.search.term}"><fieldset id="people"${peopleError ? html` aria-describedby="people-error"` : ""}><legend>${GROUPS.membersLabel}</legend>${
+            children: html`<input type="hidden" name="term" value="${extra.search.term}"><fieldset id="people"${peopleError ? html` class="invalid focus-target" tabindex="-1" aria-describedby="people-error"` : ""}><legend>${GROUPS.membersLabel}</legend>${
               peopleError ? html`<p class="field-error" id="people-error"><span>${COMMON.errorLead}</span> ${peopleError}</p>` : ""
             }${found.map((a) => (a.readable ? choice({ id: `p-${a.handle}`, type: "checkbox", name: `p__${a.handle}`, value: "1", label: a.name, checked: ticked.has(a.handle) }) : ""))}</fieldset>${actions(html`<button type="submit">${GROUPS.addButton}</button>`)}`,
           })

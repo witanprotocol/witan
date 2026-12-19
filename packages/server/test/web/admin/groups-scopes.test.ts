@@ -151,6 +151,12 @@ describe("groups (wireframes 08, 09)", () => {
     expect(r.body).toContain(`name="p__${H.ghost}"`);
     expect(r.body).toContain('name="term" value="fra"');
     expect(r.body).toContain('href="#people"');
+    // The summary link must land somewhere that takes focus, and the fieldset shows the error state like every other field (Ivy).
+    const fieldset = /<fieldset id="people"[^>]*>/.exec(r.body)?.[0] ?? "";
+    expect(fieldset).toContain('tabindex="-1"');
+    expect(fieldset).toMatch(/class="[^"]*\bfocus-target\b/);
+    expect(fieldset).toMatch(/class="[^"]*\binvalid\b/);
+    expect(fieldset).toContain('aria-describedby="people-error"');
     // Nobody left to tick (the search finds no one any more): the summary links to the search box, not to a list that is not there.
     const none = await app({ groups: { detail: vi.fn(async () => gd()), addMembers } as never, accounts: { search: vi.fn(async () => ({ matches: [], more: false })) } as never });
     const empty = await none.post("/admin/groups/GRPSALES1/members", { token: "tok-add", term: "fra" }, "admin");
