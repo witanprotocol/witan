@@ -107,7 +107,7 @@ describe("one agent (wireframe 13)", () => {
     const r = await a.get("/admin/agents/TW", "admin");
     const t = textOf(r.body);
     expect(t).toContain("Sign-in method Public app, no secret");
-    expect(t).toContain("Published its own description at https://writer.example.com/client.json");
+    expect(t).toContain("Published its own description at writer.example.com (https://writer.example.com/client.json)");
     expect(r.body).not.toMatch(/href="https:\/\/writer/);
     // Never in an href, src or action attribute (REQ-ADM-002 item 4); the accessible names carry it as text (Uma M1).
     expect(r.body.match(/\s(?:href|src|action)="[^"]*client\.json[^"]*"/)?.[0]).toBeUndefined();

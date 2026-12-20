@@ -620,7 +620,7 @@ export const AGENTS = {
   method: { private_key_jwt: "Proves its identity with a key", none: "Public app, no secret", secret: "Uses a shared secret" } as const,
   signInMethod: "Sign-in method",
   registration: "Registration",
-  published: (url: string): string => `Published its own description at ${url}`,
+  published: (host: string, url: string): string => `Published its own description at ${host} (${url})`,
   preregistered: "Registered by an administrator",
   dcr: "Registered itself with Witan",
   changedH: "What changed",

@@ -118,7 +118,7 @@ const hostFacts = (a: AgentSummary): [string, string][] => [
 function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
   const a = d.agent;
   const n = agentRef(a);
-  const reg = d.registration === "cimd" ? AGENTS.published(d.metadataUrl ?? "") : d.registration === "dcr" ? AGENTS.dcr : AGENTS.preregistered;
+  const reg = d.registration === "cimd" ? AGENTS.published(a.clientHost, d.metadataUrl ?? "") : d.registration === "dcr" ? AGENTS.dcr : AGENTS.preregistered;
   const identity = html`<section class="block"><h2>${AGENTS.identityH}</h2>${factsList([
     ...hostFacts(a),
     [AGENTS.signInMethod, methodOf(d.method)],
