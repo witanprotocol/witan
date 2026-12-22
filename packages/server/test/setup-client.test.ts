@@ -132,7 +132,9 @@ describe("witan setup client (fix round 2, item 14; alpha.2 T21, REQ-PRIN-035)",
     expect(told.every((n) => n.kind === "client_registered" && n.actor_role === "local_operator" && n.client_id === id && n.client_fields === null)).toBe(true);
     for (const n of told) expect(noticeText(n)).toMatch(DETAILS);
     const written = await everythingWritten(id);
-    for (const leak of ["K9 Tool", "127.0.0.1", "8765", "localhost", "callback"]) expect(written, leak).not.toContain(leak);
+    for (const leak of ["K9 Tool", "127.0.0.1", "localhost", "callback"]) expect(written, leak).not.toContain(leak);
+    // The port counts only where no hex digit or hyphen touches it: a random ID can read 8765 (#140).
+    expect(written, "8765").not.toMatch(/(?<![0-9a-f-])8765(?![0-9a-f-])/);
   });
 
   // TC-AUD-009 (c)
