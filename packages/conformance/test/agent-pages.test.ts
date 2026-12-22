@@ -27,6 +27,7 @@ describe("the page text rules of TC-AUTH-016", () => {
     expect(namePlaceProblem(`${NAME}`, NAME, [ID], MARKS)).toMatch(/no declared mark/);
     expect(namePlaceProblem(`Name chosen by the agent\n${NAME} status now: approved`, NAME, [ID], MARKS)).toMatch(/follows the name/);
     expect(namePlaceProblem(`Name chosen by the agent\n${NAME}`, "other", [ID], MARKS)).toMatch(/does not hold/);
+    expect(namePlaceProblem(`Name chosen by the agent ${NAME} and again ${NAME}`, NAME, [ID], MARKS)).toMatch(/more than once/);
   });
   it("an accessible name holds the name last, after the host and a wording of the mark", () => {
     expect(accessibleNameProblem(`Block the agent at h.test:8443 (${ID}), calls itself "${NAME}"`, NAME, "h.test:8443", [ID], MARKS)).toBeUndefined();
@@ -39,5 +40,9 @@ describe("the page text rules of TC-AUTH-016", () => {
     expect(hostBeforeUrlProblem(`Agent at h.test:8443 (${ID})`, ID)).toBeUndefined();
     expect(hostBeforeUrlProblem(`Client ID: ${ID}`, ID)).toMatch(/stand on its own/);
     expect(hostBeforeUrlProblem("no URL", ID)).toBeUndefined();
+    // A host inside a longer host, or in a URL written without its scheme, is not the host on its own.
+    expect(hostBeforeUrlProblem(`Agent at xh.test:8443 (${ID})`, ID)).toMatch(/stand on its own/);
+    expect(hostBeforeUrlProblem(`Agent h.test:8443/c16-ab/doc (${ID})`, ID)).toMatch(/stand on its own/);
+    expect(hostBeforeUrlProblem(`Agent at h.test:8443, (${ID})`, ID)).toBeUndefined();
   });
 });

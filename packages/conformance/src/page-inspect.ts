@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
-// Reads a page the way a browser holds it (TC-AUTH-016, TC-AUTH-057): headless Chromium is given the HTML a harness driver fetched, with script switched off and
-// every network request refused after it is recorded, so the case reads the page's `innerText`, its title, the accessible names and descriptions it sets, the
-// places that hold a text, the elements that refer to a URL, and the requests the browser would have made. Nothing leaves the machine. Where Playwright's Chromium
-// is not installed the case fails, never skips: the run script installs it (scripts/conformance-run.sh).
+// Reads a page the way a browser holds it (TC-AUTH-016, TC-AUTH-057): headless Chromium is given the HTML a harness driver fetched, with script switched off, the
+// network off and every request recorded and refused, so the case reads the page's `innerText`, its title, the accessible names and descriptions it sets, the
+// places that hold a text, the elements that refer to a URL, and the requests the browser would have made. Nothing leaves the machine (the context is offline: a
+// `<link rel="prefetch">` is not seen by `route`, but it cannot be fetched either). The server's own stylesheet is read by the harness and put into the page as a
+// `<style>`, so `innerText` is the text a person sees and not the text of an unstyled page. Where Playwright's Chromium is not installed the case fails, never
+// skips: the run script installs it (scripts/conformance-run.sh).
 import { chromium, type Browser as PwBrowser, type BrowserContext } from "playwright";
 
 /** An accessible name or description that the page sets, and where it comes from. */
@@ -31,21 +33,59 @@ export interface Inspected {
   fields: Record<string, string>;
   /** Every attribute value of every element, joined (a URL an element refers to, in an attribute or a style, is in here). */
   attributes: string;
+  /** Every attribute value, one by one. */
+  attrValues: string[];
+  /** Every attribute name of every element (text that broke out of a quoted attribute becomes names). */
+  attrNames: string[];
+  /** What the page loads or shows as an image or a frame: `img`, `picture`, `object`, `embed`, `iframe`, `svg image`, a poster, an image input, a style that holds `url(`. Each as `tag:value`. */
+  imageRefs: string[];
+  /** The buttons and links, each with its accessible name (the `aria-label` where set, else its text). */
+  controls: { tag: string; label: string }[];
 }
 
 export const ELEMENT_TEXT_MAX = 6000;
 
+/** Reads a stylesheet of the server under test by its `href` as the page wrote it (the harness fetches it), or nothing. */
+export type StylesheetReader = (href: string) => Promise<string | undefined>;
+
+const LINK_STYLESHEET = /<link\b[^>]*\brel\s*=\s*["']?stylesheet["']?[^>]*>/gi;
+const HREF = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+
 export class PageReader {
+  private readonly css = new Map<string, string | undefined>();
   private constructor(
     private readonly pw: PwBrowser,
     private readonly ctx: BrowserContext,
+    private readonly stylesheet: StylesheetReader | undefined,
   ) {}
 
-  static async start(): Promise<PageReader> {
+  static async start(stylesheet?: StylesheetReader): Promise<PageReader> {
     const pw = await chromium.launch();
-    // Script off: what a page's own script would do is not the question here, and a page given to the reader is never to run anything.
-    const ctx = await pw.newContext({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
-    return new PageReader(pw, ctx);
+    // Script off: what a page's own script would do is not the question here, and a page given to the reader is never to run anything. Offline: nothing can leave
+    // the machine, not even a request that bypasses `route` (a prefetch); the requests the page makes are still recorded.
+    const ctx = await pw.newContext({ ignoreHTTPSErrors: true, javaScriptEnabled: false, offline: true });
+    return new PageReader(pw, ctx, stylesheet);
+  }
+
+  /** The page with each `<link rel="stylesheet">` of the server replaced by its content as a `<style>`. */
+  private async styled(html: string): Promise<string> {
+    if (this.stylesheet === undefined) return html;
+    let out = "";
+    let at = 0;
+    for (const m of html.matchAll(LINK_STYLESHEET)) {
+      const href = HREF.exec(m[0]);
+      const ref = href?.[1] ?? href?.[2] ?? href?.[3];
+      out += html.slice(at, m.index);
+      at = (m.index ?? 0) + m[0].length;
+      if (ref === undefined) {
+        out += m[0];
+        continue;
+      }
+      if (!this.css.has(ref)) this.css.set(ref, await this.stylesheet(ref));
+      const css = this.css.get(ref);
+      out += css === undefined ? m[0] : `<style>${css.replace(/<\/style/gi, "<\\/style")}</style>`;
+    }
+    return out + html.slice(at);
   }
   async close(): Promise<void> {
     await this.ctx.close();
@@ -61,7 +101,7 @@ export class PageReader {
       return route.abort();
     });
     try {
-      await page.setContent(html, { waitUntil: "load" });
+      await page.setContent(await this.styled(html), { waitUntil: "load" });
       const text = await page.locator("body").innerText();
       const title = await page.title();
       const names = await page.$$eval("*", (els): SetName[] => {
@@ -84,22 +124,49 @@ export class PageReader {
         for (const e of els) o[(e as HTMLInputElement).name] = (e as HTMLInputElement).value;
         return o;
       });
-      const attributes = await page.$$eval("*", (els) => els.flatMap((e) => [...e.attributes].map((a) => a.value)).join("\n"));
-      return { text, title, names, elements, headings, requests, imgs, fields, attributes };
+      const attrs = await page.$$eval("*", (els) => els.flatMap((e) => [...e.attributes].map((a) => [a.name, a.value] as [string, string])));
+      const attrValues = attrs.map(([, v]) => v);
+      const attrNames = attrs.map(([n]) => n);
+      const imageRefs = await page.$$eval("*", (els) => {
+        const out: string[] = [];
+        const take = (e: Element, ...names: string[]): void => {
+          for (const n of names) {
+            const v = e.getAttribute(n);
+            if (v !== null && v !== "") out.push(`${e.tagName.toLowerCase()}:${v}`);
+          }
+        };
+        for (const e of els) {
+          const t = e.tagName.toLowerCase();
+          if (t === "img" || t === "source") take(e, "src", "srcset");
+          else if (t === "object") take(e, "data");
+          else if (t === "embed" || t === "iframe") take(e, "src");
+          else if (t === "image") take(e, "href", "xlink:href");
+          else if (t === "video") take(e, "poster");
+          else if (t === "input" && e.getAttribute("type") === "image") take(e, "src");
+          const st = e.getAttribute("style");
+          if (st !== null && /url\(/i.test(st)) out.push(`${t}:${st}`);
+        }
+        return out;
+      });
+      const controls = await page.$$eval("a,button,[role=button],input[type=submit],input[type=button]", (els) =>
+        els.map((e) => ({ tag: e.tagName.toLowerCase(), label: e.getAttribute("aria-label") ?? (e instanceof HTMLInputElement ? e.value : (e as HTMLElement).innerText) })),
+      );
+      return { text, title, names, elements, headings, requests, imgs, fields, attributes: attrValues.join("\n"), attrValues, attrNames, imageRefs, controls };
     } finally {
       await page.close();
     }
   }
 
   /**
-   * The places of a page that hold the text (the smallest unit read as one, REQ-PRIN-013): the innerText of the nearest heading, paragraph, list entry, table row,
-   * option, legend, caption or block that holds an occurrence in a text node of its own, and for a term or its description (a field) the term and the description together.
+   * The places of a page that hold the text (the smallest unit read as one, REQ-PRIN-013): the nearest heading, paragraph, list entry, table row, option, legend,
+   * caption or block around each deepest element whose visible text holds it (so a text set off in markup, such as a host inside a URL, is found too), and for a
+   * term or its description (a field) the term and the description together.
    */
   async places(html: string, needle: string): Promise<{ tag: string; text: string }[]> {
     const page = await this.ctx.newPage();
     await page.route("**/*", (route) => route.abort());
     try {
-      await page.setContent(html, { waitUntil: "load" });
+      await page.setContent(await this.styled(html), { waitUntil: "load" });
       return await page.$$eval(
         "body *",
         (els, n) => {
@@ -118,11 +185,12 @@ export class PageReader {
             }
             return (u as HTMLElement).innerText;
           };
+          const holds = (e: Element): boolean => (e.tagName === "OPTION" ? (e as HTMLOptionElement).label : (e as HTMLElement).innerText ?? "").includes(n);
           const seen = new Set<Element>();
           const out: { tag: string; text: string }[] = [];
           for (const e of els) {
-            // Only an element that holds the text in a text node of its own (not through a child) starts a place.
-            if (![...e.childNodes].some((c) => c.nodeType === 3 && (c.textContent ?? "").includes(n))) continue;
+            // Only a deepest element whose visible text holds the needle starts a place (no child holds it whole).
+            if (!holds(e) || [...e.children].some(holds)) continue;
             const u = unitOf(e);
             if (seen.has(u)) continue;
             seen.add(u);

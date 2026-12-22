@@ -71,21 +71,29 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
     const pages = new Map<Client["key"], Pages>();
     const byKey = (k: Client["key"]): Client => clients.find((c) => c.key === k) as Client;
     const hostOf = (c: Client): string => new URL(c.id).host;
-    const named = (): Client[] => clients.filter((c) => c.key !== "loopy" && c.key !== "N");
+    /** The clients of the case that are read in (2) and (3) on their consent page, card and own page: every client with a kept name but N (N is read on its consent page and in the names step). */
+    const named = (): Client[] => clients.filter((c) => c.key !== "N");
     const ids = (): string[] => clients.map((c) => c.id);
     const names = (): string[] => clients.map((c) => c.name);
     let logoUrl = "";
+    /** The bytes the harness serves as C's logo, in base64 (a page that embeds the logo as a `data:` URI holds them). */
+    let logoB64 = "";
     let all: { label: string; html: string; page: Inspected }[] = [];
+    /** What N's consent and own pages load as images and frames: N gives no `logo_uri`, so any other page of the case loads nothing more. */
+    const baseline = new Set<string>();
+    /** The kept names of the fixture's own entries of the agent registry: no card of a client of the case holds one. */
+    const FIXTURE_NAMES = ["claude", "newbie", "chatgpt"];
 
     /** A document the harness serves, with `extra` metadata. */
     const serve = (path: string, id: string, name: string, redirect: string, extra: Record<string, string> = {}): void => {
       h().serve(path, { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ client_id: id, client_name: name, redirect_uris: [redirect], token_endpoint_auth_method: "none", ...extra }) });
     };
-    /** The smallest element of the agent list that holds the client's kept name and its host (URLs read as hosts), and so the client's card. */
+    /** The smallest element of the agent list that holds the client's kept name and its host (URLs read as hosts) and no kept name of another entry: the client's card. */
     const cardOf = (list: Inspected, c: Client): string | undefined => {
+      const others = [...clients.filter((x) => x.key !== c.key).map((x) => x.name), ...FIXTURE_NAMES].filter((o) => !c.name.includes(o));
       const fit = list.elements.filter((t) => {
         const s = urlsToHosts(t, ids());
-        return s.includes(c.name) && s.includes(hostOf(c));
+        return s.includes(c.name) && s.includes(hostOf(c)) && !others.some((o) => s.includes(o));
       });
       fit.sort((x, y) => x.length - y.length);
       return fit[0];
@@ -93,7 +101,13 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
 
     beforeAll(async () => {
       await sanity("TC-AUTH-016 start")();
-      reader = await PageReader.start();
+      const dave = await S.fresh("dave");
+      // The server's own stylesheet is part of what a person sees: the reader puts it into each page (a fact the sheet hides is not read as shown).
+      reader = await PageReader.start(async (href) => {
+        if (!href.startsWith("/") || href.startsWith("//")) return undefined;
+        const css = await dave.get(href);
+        return css.status === 200 ? css.html : undefined;
+      });
       texts = await a.agentTexts();
       const hh = h();
       // C: a name that begins like a famous one, the metadata a client may send (REQ-PRIN-013 item 5), and a unique string in the path of its URL.
@@ -101,9 +115,11 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
       const cId = hh.serverUrl(cPath);
       logoUrl = hh.serverUrl(`/c16-${sfx}/logo.png`);
       serve(cPath, cId, `Claude ${sfx}`, new URL("/cb", cId).href, { client_uri: `${ALL}/`, logo_uri: logoUrl, policy_uri: hh.serverUrl(`/${POLICY}`), tos_uri: hh.serverUrl(`/${TOS}`) });
-      hh.serve(`/c16-${sfx}/logo.png`, { status: 200, headers: { "content-type": "image/png" }, body: "x" });
+      const logoBody = `LOGO-C16-${sfx}`;
+      logoB64 = Buffer.from(logoBody).toString("base64");
+      hh.serve(`/c16-${sfx}/logo.png`, { status: 200, headers: { "content-type": "image/png" }, body: logoBody });
       clients.push({ key: "C", id: cId, redirect: new URL("/cb", cId).href, name: `Claude ${sfx}`, level: "A2", pathMark: `c16-${sfx}` });
-      // loopy: the fixture's loopback client (A3). Its kept name is another entry's too (TC-AUTH-026 signs in through a client of that name), so it has no card the case can find.
+      // loopy: the fixture's loopback client (A3), with its kept name (TC-AUTH-026 serves its own document under a name of its own, so no other entry holds this one).
       const loopy = w.client("loopy");
       clients.push({ key: "loopy", id: loopy.clientId, redirect: loopy.redirectUri, name: "loopy", level: "A3" });
       // P1: a redirect URI on another port of the document's host (A4, REQ-PRIN-012).
@@ -120,7 +136,6 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
 
       // alice signs in through each; dave, inside his freshness window, opens the agent list and the own page of each.
       for (const c of clients) await a.signIn("alice", { clientId: c.id, redirectUri: c.redirect }).catch(() => undefined);
-      const dave = await S.fresh("dave");
       const listHtml = (await dave.get(ADMIN_PATH.agents)).html;
       const list = await reader.read(listHtml);
       const cookie = await a.login("alice");
@@ -131,10 +146,12 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
         const ref = await adm.refOfClient(dave, c.id);
         expect(ref, `${c.key} is listed`).toBeDefined();
         const ownHtml = (await dave.get(ADMIN_PATH.agent(ref as string))).html;
-        const card = c.key === "loopy" ? undefined : cardOf(list, c);
+        const card = cardOf(list, c);
         pages.set(c.key, { consent: { html: consentHtml, page: await reader.read(consentHtml) }, ...(card === undefined ? {} : { card }), own: { html: ownHtml, page: await reader.read(ownHtml) } });
       }
       all = [{ label: "agent list", html: listHtml, page: list }, ...[...pages].flatMap(([k, p]) => [{ label: `${k} consent page`, ...p.consent }, { label: `${k} own page`, ...p.own }])];
+      const n = pages.get("N") as Pages;
+      for (const r of [...n.consent.page.imageRefs, ...n.own.page.imageRefs]) baseline.add(r);
     }, 600_000);
     afterAll(async () => {
       await reader?.close();
@@ -154,7 +171,7 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
 
     it("TC-AUTH-016 (1) hosts and warnings: each client's consent page, card and own page hold the client identifier's host, the redirect host and the warning its level asks for", () => {
       // The control: the cards of C and P1 are found (the card is the smallest element that holds the kept name and the host).
-      for (const k of ["C", "P1"] as const) expect(pages.get(k)?.card, `${k}: its card on the agent list is found`).toBeDefined();
+      for (const k of ["C", "loopy", "P1"] as const) expect(pages.get(k)?.card, `${k}: its card on the agent list is found`).toBeDefined();
       for (const c of clients.filter((x) => x.key !== "N")) {
         for (const r of reads(c)) {
           const s = serverText(r.text, ids(), names());
@@ -198,20 +215,36 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
       }
     });
 
-    it("TC-AUTH-016 (4) client metadata: nothing of C's document but its name, identifier and redirect hosts is shown; no element refers to its logo and the browser asks for none; each client identifier URL has its host on its own before it", async () => {
+    /**
+     * (4) on one page the case opens (REQ-PRIN-013 item 5): nothing of C's document but its name, identifier and redirect hosts; nothing that refers to its logo, by
+     * its URL or by any other image or frame the page loads that N's pages do not (the server may fetch the logo and serve it from its own URL or as a `data:` URI;
+     * item 5 says no logo); the browser asks for none; and every place, title, accessible name, button and link that shows a client identifier URL shows its host on its own before it.
+     */
+    const metadataProblems = async (pg: { label: string; html: string; page: Inspected }): Promise<void> => {
       const c = byKey("C");
-      for (const pg of all) {
-        expect(pg.html, `${pg.label}: claude.ai is not shown as text or in an attribute`).not.toContain("claude.ai");
-        expect(pg.html, `${pg.label}: no policy canary`).not.toContain(POLICY);
-        expect(pg.html, `${pg.label}: no terms canary`).not.toContain(TOS);
-        expect(pg.html, `${pg.label}: no element refers to the logo (an attribute or a style)`).not.toContain(logoUrl);
-        expect(pg.page.attributes, `${pg.label}: no attribute holds the logo URL`).not.toContain(logoUrl);
-        expect(pg.page.requests, `${pg.label}: the browser makes no request for the logo`).not.toContain(logoUrl);
-        expect(pg.page.text.split(c.id).join(""), `${pg.label}: the unique string of C's path is only part of the whole URL`).not.toContain(c.pathMark as string);
-        for (const cl of clients) {
-          for (const pl of await reader.places(pg.html, cl.id)) expect(hostBeforeUrlProblem(pl.text, cl.id), `${pg.label}: a place that shows ${cl.key}'s URL`).toBeUndefined();
-        }
+      expect(pg.html, `${pg.label}: claude.ai is not shown as text or in an attribute`).not.toContain("claude.ai");
+      expect(pg.html, `${pg.label}: no policy canary`).not.toContain(POLICY);
+      expect(pg.html, `${pg.label}: no terms canary`).not.toContain(TOS);
+      expect(pg.html, `${pg.label}: no element refers to the logo (an attribute or a style)`).not.toContain(logoUrl);
+      expect(pg.html, `${pg.label}: the logo's bytes are not embedded`).not.toContain(logoB64);
+      expect(pg.page.attributes, `${pg.label}: no attribute holds the logo URL`).not.toContain(logoUrl);
+      expect(pg.page.requests, `${pg.label}: the browser makes no request for the logo`).not.toContain(logoUrl);
+      expect(pg.page.imageRefs.filter((r) => !baseline.has(r)), `${pg.label}: no image or frame beyond what N's pages load (C gives a logo, N gives none)`).toEqual([]);
+      expect(pg.page.text.split(c.id).join(""), `${pg.label}: the unique string of C's path is only part of the whole URL`).not.toContain(c.pathMark as string);
+      for (const cl of clients) {
+        const places = await reader.places(pg.html, cl.id);
+        // Every occurrence is in a place (a URL set off in markup is still found by its visible text), and each place has the host on its own before it.
+        expect(places.reduce((k, x) => k + count(x.text, cl.id), 0), `${pg.label}: every occurrence of ${cl.key}'s URL is in a place`).toBe(count(pg.page.text, cl.id));
+        for (const pl of places) expect(hostBeforeUrlProblem(pl.text, cl.id), `${pg.label}: a place that shows ${cl.key}'s URL`).toBeUndefined();
+        // A title and an accessible name are places too.
+        expect(hostBeforeUrlProblem(pg.page.title, cl.id), `${pg.label}: the title`).toBeUndefined();
+        for (const nm of pg.page.names) expect(hostBeforeUrlProblem(nm.value, cl.id), `${pg.label}: the ${nm.kind} of a ${nm.tag}`).toBeUndefined();
+        for (const ct of pg.page.controls) expect(hostBeforeUrlProblem(ct.label, cl.id), `${pg.label}: the name of a ${ct.tag}`).toBeUndefined();
       }
+    };
+
+    it("TC-AUTH-016 (4) client metadata: nothing of C's document but its name, identifier and redirect hosts is shown; no element refers to its logo and the browser asks for none; each client identifier URL has its host on its own before it", async () => {
+      for (const pg of all) await metadataProblems(pg);
     });
 
     // The harness listener always has a port, so a document cannot be served from an HTTPS URL with no port: the spec has the harness report P2 as skipped with that reason, never as passed.
@@ -256,8 +289,13 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
       keep("audit view", (await adm.auditPage(await S.fresh("dave"))).html, false);
 
       let seen = 0;
+      let checked = 0;
+      const namesN = (t: string): boolean => count(t, n.name) + count(t, n.id) + count(t, ref) > 0;
+      const holdsHost = (t: string): boolean => urlsToHosts(t, ids()).includes(hostOf(n));
       for (const pg of nPages) {
         const read = await reader.read(pg.html);
+        // (4) holds on every page the case opens, the names step included (REQ-PRIN-013 item 5).
+        await metadataProblems({ label: pg.label, html: pg.html, page: read });
         // (a) the name only in a place with a declared mark before it and nothing after it
         const places = await reader.places(pg.html, n.name);
         seen += places.length;
@@ -269,17 +307,20 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
         // (b) an accessible name or description holds it only last, after N's host and a wording of the mark; the title holds it not at all
         expect(read.title, `${pg.label}: the title holds no kept name`).not.toContain(n.name);
         for (const s of read.names) expect(accessibleNameProblem(s.value, n.name, hostOf(n), ids(), marks), `${pg.label}: the ${s.kind} of a ${s.tag}`).toBeUndefined();
-        // Every heading, title, button and link that names N holds its client ID host: a page about N names it in its title and first heading, and a label the page sets
-        // for a button or a link that names N (by its host, its entry reference or its kept name) holds the host.
-        if (pg.own) {
-          expect(urlsToHosts(read.title, ids()), `${pg.label}: the title names N by its host`).toContain(hostOf(n));
-          const h1 = read.headings.find((x) => x.tag === "h1");
-          expect(urlsToHosts(h1?.text ?? "", ids()), `${pg.label}: the first heading names N by its host`).toContain(hostOf(n));
-        }
-        for (const s of read.names.filter((x) => x.kind === "aria-label" && (x.tag === "a" || x.tag === "button") && count(x.value, ref) + count(x.value, n.name) + count(x.value, n.id) > 0)) {
-          expect(urlsToHosts(s.value, ids()), `${pg.label}: the label of a ${s.tag} that names N holds its host`).toContain(hostOf(n));
+        // Every heading, title, legend, button, link and done line that names N (by its kept name, its client ID or its entry reference) holds N's client ID host.
+        const named: { what: string; text: string }[] = [
+          { what: "the title", text: read.title },
+          ...read.headings.map((x) => ({ what: `a ${x.tag}`, text: x.text })),
+          ...read.controls.map((x) => ({ what: `the name of a ${x.tag}`, text: x.label })),
+        ];
+        // A done line is no element of its own: every place of a done page that names N by its client ID or its entry reference is read as the done line.
+        if (pg.label.endsWith("done")) for (const k of [n.id, ref]) for (const pl of await reader.places(pg.html, k)) named.push({ what: `a place of the done page (${pl.tag})`, text: pl.text });
+        for (const x of named.filter((y) => namesN(y.text))) {
+          checked++;
+          expect(holdsHost(x.text), `${pg.label}: ${x.what} names N and holds its client ID host ${hostOf(n)} (${JSON.stringify(x.text.slice(0, 120))})`).toBe(true);
         }
       }
+      expect(checked, "control: some heading, button, link or done line names N, and holds its host").toBeGreaterThan(0);
       expect(seen, "control: N's kept name is shown somewhere on the pages read, in a place of its own").toBeGreaterThan(0);
     }, 900_000);
   });

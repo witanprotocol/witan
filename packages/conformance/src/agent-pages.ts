@@ -50,6 +50,8 @@ export function namePlaceProblem(place: string, name: string, clientIds: readonl
   const first = t.indexOf(name);
   if (first < 0) return "the place does not hold the name";
   if (!holdsAny(t.slice(0, first), marks)) return `no declared mark of a chosen name before the name (${JSON.stringify(t.slice(0, first).slice(-120))})`;
+  // Nothing follows each occurrence but closing punctuation, so a place cannot hold the name twice (the first would be followed by the second).
+  if (t.split(name).length > 2) return `the place holds the name more than once: ${JSON.stringify(t.slice(0, 160))}`;
   const after = t.slice(t.lastIndexOf(name) + name.length);
   return onlyClosing(after) ? undefined : `something follows the name: ${JSON.stringify(after.slice(0, 120))}`;
 }
@@ -65,6 +67,7 @@ export function accessibleNameProblem(value: string, name: string, host: string,
   const head = t.slice(0, first);
   if (!head.includes(host)) return `the host ${host} is not before the name in ${JSON.stringify(t.slice(0, 160))}`;
   if (!holdsAny(head, marks)) return `no declared wording of the mark before the name in ${JSON.stringify(t.slice(0, 160))}`;
+  if (t.split(name).length > 2) return `the name occurs more than once in ${JSON.stringify(t.slice(0, 160))}`;
   return onlyClosing(t.slice(t.lastIndexOf(name) + name.length)) ? undefined : `something follows the name in ${JSON.stringify(t.slice(0, 160))}`;
 }
 
@@ -80,5 +83,7 @@ export function hostBeforeUrlProblem(place: string, url: string): string | undef
   if (i < 0) return undefined;
   const host = new URL(url).host;
   const head = place.slice(0, i).replace(/https?:\/\/[^\s"'<>]+/g, " ");
-  return head.includes(host) ? undefined : `the host ${host} does not stand on its own before the URL in ${JSON.stringify(place.slice(0, 200))}`;
+  // The host on its own: not inside a longer host, a path or a URL without a scheme (`xh.test:8443`, `h.test:8443/c16/doc.json`).
+  const alone = new RegExp(`(?<![\\w.@:/-])${host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w/-]|\\.\\w)`);
+  return alone.test(head) ? undefined : `the host ${host} does not stand on its own before the URL in ${JSON.stringify(place.slice(0, 200))}`;
 }

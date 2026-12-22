@@ -244,7 +244,8 @@ export function cimdCases(env: CaseEnv): void {
       const h = env.harness();
       h.serve("/loopy.json", json({
         client_id: h.serverUrl("/loopy.json"),
-        client_name: "loopy",
+        // A name of its own: the fixture's loopy entry keeps the name "loopy", and TC-AUTH-016 needs no other entry of the registry to hold it.
+        client_name: "Loopback 026",
         redirect_uris: ["http://127.0.0.1/cb", "http://localhost/cb"],
         token_endpoint_auth_method: "none",
       }));

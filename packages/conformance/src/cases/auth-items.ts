@@ -150,8 +150,8 @@ export function authItemCases(w: World): void {
       it.skip("TC-AUTH-058 (c) external directory display name", () => undefined);
     });
     describe("TC-AUTH-059 the approval page shows where an agent comes from beside its name", () => {
-      notBuilt("TC-AUTH-059", "the harness serves client documents from one origin, and the case needs a second origin O other than that of claude's document (BP-62 follow-up)");
-      notBuilt("TC-AUTH-059 app", "Va and K7 need the pre-registered confidential client app (no confidential clients exist, decision #62)");
+      notBuilt("TC-AUTH-059", "the harness serves client documents from one origin, and the case needs a second origin O other than that of claude's document (#105)");
+      notBuilt("TC-AUTH-059 app", "Va and K7 need the pre-registered confidential client app (no confidential clients exist, decision #62; #105)");
     });
 
     it("TC-AUTH-020 identity fields in requests are ignored", async () => {

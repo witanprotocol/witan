@@ -17,7 +17,7 @@ import { CONTRACT, type Browser, type Pg } from "../pages.js";
 import { shape, stepUpAccepted, uniq } from "./approval-support.js";
 import { adminSupport, UNREADABLE_WORDS } from "./admin-support.js";
 import type { AuditRec } from "./audit-read.js";
-import { PageReader } from "../page-inspect.js";
+import { PageReader, type Inspected } from "../page-inspect.js";
 import { fixtureSanity, getItem, randomId } from "./leak.js";
 import { notBuilt } from "./support.js";
 import { expectNxEq, type World } from "./world.js";
@@ -1739,8 +1739,20 @@ export function adminAuthCases(w: World): void {
       const back = done.url.pathname === descPath() ? done : await b.get(returnAddress(out));
       return { b, seen: [form, out, done, back], probe, marker, back, mark: m, address: returnAddress(out) };
     };
-    type Keeps = "kept" | "notKept" | "neither";
-    const keepsOf = async (s: SteppedUp): Promise<Keeps> => ((await fieldOf(s.back)) === s.probe ? "kept" : NOT_KEPT.test(s.back.text) ? "notKept" : "neither");
+    type Keeps = "kept" | "notKept" | "neither" | "injected";
+    /**
+     * What the probe did to a page: an attribute whose name holds the marker (text that broke out of a quoted attribute, or out of an unquoted one, becomes attributes:
+     * an escaper that encodes `<` and `>` but not the quotes leaves no element, only these), or an attribute value that holds the marker without the whole probe.
+     */
+    const injected = (r: Inspected, marker: string, probe: string): string[] => [
+      ...r.attrNames.filter((n) => n.includes(marker)).map((n) => `an attribute named ${JSON.stringify(n)}`),
+      ...r.attrValues.filter((v) => v.includes(marker) && !v.includes(probe)).map((v) => `an attribute value ${JSON.stringify(v.slice(0, 80))}`),
+    ];
+    const keepsOf = async (s: SteppedUp): Promise<Keeps> => {
+      const r = await reader.read(s.back.html);
+      if (r.fields["description"] === s.probe) return injected(r, s.marker, s.probe).length === 0 ? "kept" : "injected";
+      return NOT_KEPT.test(s.back.text) ? "notKept" : "neither";
+    };
     /** The applicability of the description form, decided once, by the control run (b0). */
     let descriptionKeeps: Promise<Keeps> | undefined;
     const keepsDescription = (): Promise<Keeps> => (descriptionKeeps ??= descriptionStepUp().then(keepsOf));
@@ -1805,7 +1817,7 @@ export function adminAuthCases(w: World): void {
           console.log("[not applicable] TC-AUTH-057 (a2): the page after the step-up says that the entries were not kept (REQ-ADM-005), so the description form keeps no input");
           return;
         }
-        expect(keeps, "after the step-up the description field holds the probe exactly, as a browser parses the page, or the page says that the entries were not kept (REQ-ADM-005 item 5)").toBe("kept");
+        expect(keeps, "after the step-up the description field holds the probe exactly, as a browser parses the page, with no attribute made of it, or the page says that the entries were not kept (REQ-ADM-005 item 5)").toBe("kept");
         expect((await reader.read(s.back.html)).imgs, "the page holds no img element whose src is x").not.toContain("x");
         const urls = [...s.b.requested, ...s.seen.flatMap((p) => p.trail.map((t) => t.location ?? ""))];
         expect(urls.some((u) => u.includes(s.marker) || decodeURIComponent(u).includes(s.marker) || u.includes(encodeURIComponent(s.marker))), "no request URL and no Location header holds the marker").toBe(false);
@@ -1817,6 +1829,7 @@ export function adminAuthCases(w: World): void {
         const after = await reader.read((await s.b.get(ADMIN_PATH.scope(w.scope("S-fin")))).html);
         expect(after.text, "after he saves, the scope's page shows the probe as text").toContain(s.probe);
         expect(after.imgs, "and holds no img element whose src is x").not.toContain("x");
+        expect(injected(after, s.marker, s.probe), "and no attribute is made of it").toEqual([]);
       } finally {
         await restoreDescription(before);
       }
@@ -1841,9 +1854,9 @@ export function adminAuthCases(w: World): void {
       expect(outcomeOf(out), "the post is sent to step up").toBe("stepup");
       expect(await S.actionsSince(m), "nothing changed").toEqual([]);
       await D.jump(31 * 60 * 1000);
-      const done = await stepUpThrough(b, out);
-      const back = done.url.pathname === descPath() ? done : await b.get(returnAddress(out));
-      expect(back.status, "the step-up returns to the form").toBe(200);
+      const back = await stepUpThrough(b, out);
+      expect(back.url.pathname, "the step-up returns to the form").toBe(descPath());
+      expect(back.status, "the form is served").toBe(200);
       expect(await fieldOf(back), "the description field does not hold the probe").not.toBe(probe);
       expect(back.html, "no text of the page holds the marker").not.toContain(marker);
       expect(back.text, "the page says that the entries were not kept").toMatch(NOT_KEPT);
@@ -1854,16 +1867,24 @@ export function adminAuthCases(w: World): void {
       const marker = uniq("");
       const probe = probeOf(marker);
       const b = await S.notFresh("dave");
+      const m = await S.mark();
       const out = await b.submit(await b.get(descPath()), { field: "description" }, { description: probe });
       expect(outcomeOf(out), "the post is sent to step up").toBe("stepup");
+      expect(await S.actionsSince(m), "nothing changed").toEqual([]);
       const address = returnAddress(out);
       await b.submit(await b.get("/"), { action: /signout/ });
       const s = await acc.signIn("dave", { browser: b, factor: "totp" });
       expect(await acc.signedIn(s.browser), "dave signs in again in the same browser").toBe(true);
-      let page = await b.get(address);
+      // A new sign-in is a fresh second factor, so a server that refills a draft only when a step-up completes would show nothing yet: he is out of his window again
+      // (past the freshness window and inside the 30 minutes a draft lives) and steps up where the kept step-up page sent him.
+      await D.jump(((await S.limits()).freshnessSeconds + 1) * 1000);
+      let page = await b.get(out.url.pathname + out.url.search);
       const seen = [page];
       if (page.hasForm({ field: CONTRACT.codeField })) {
-        seen.push(await stepUpThrough(b, page));
+        page = await stepUpThrough(b, page);
+        seen.push(page);
+      }
+      if (page.url.pathname !== descPath()) {
         page = await b.get(address);
         seen.push(page);
       }
