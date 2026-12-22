@@ -570,7 +570,7 @@ export const SCOPES = {
 const EARLIER_H = "Access it had before";
 const MODE_CHOOSE = "Choose scopes and actions";
 
-/** The words of a warning that hold no host: the declared texts of conformance section 1 (`src/test-seam/agent-texts.ts`) are these, so a case can find the warning whatever hosts it shows. */
+/** The words of a warning that hold no host: the declared texts of conformance section 1 (served by the test build) are these, so a case can find the warning whatever hosts it shows. */
 const LOOPBACK_TAIL = "Any other program on that computer could claim to be it.";
 const OTHER_ORIGIN_TAIL = "Witan cannot tell whether that address belongs to the same app.";
 const LOOPBACK_AND_OTHER = "this agent returns both to the person's own computer and to a website. Any other program on that computer could claim to be it, and Witan cannot tie it to one website.";

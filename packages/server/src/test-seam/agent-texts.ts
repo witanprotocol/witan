@@ -50,7 +50,7 @@ export function agentTexts(): AgentTexts {
       level: { A1: [AGENTS.level.A1], A2: [AGENTS.level.A2], A3: [AGENTS.level.A3], A4: [AGENTS.level.A4] },
       status: { new: [AGENTS.statusNew], approved: [AGENTS.statusApproved], blocked: [AGENTS.statusBlocked] },
       mark: [CHOSEN_MARK, CALLS_ITSELF],
-      registered: [AGENTS.nameGivenNote],
+      registered: [AGENTS.nameGivenNote, AGENTS.preregistered],
     },
   };
 }

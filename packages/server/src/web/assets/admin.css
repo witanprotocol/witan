@@ -4,6 +4,8 @@
 body.admin .narrow { max-width: 26rem; }
 body.admin h3 { font-size: 1rem; line-height: 1.4; }
 body.admin h1, body.admin h2, body.admin h3, body.admin li, body.admin dd, body.admin dt, body.admin code, body.admin summary, body.admin .banner, body.admin .help, body.admin .field-error { overflow-wrap: anywhere; }
+/* A long host in the agent page heading breaks only where a word does not fit, not in the middle of its port (Ivy). */
+body.admin h1 { overflow-wrap: break-word; }
 /* A name an administrator or an agent supplied can be long and unbroken: a cell wraps it inside its column instead of widening the table and the page (WCAG 1.4.10; Ivy DB-1).
    The first column keeps room for a few words, so wrapping anywhere never shrinks it to one character (Ivy M4). */
 body.admin th, body.admin td { overflow-wrap: anywhere; }

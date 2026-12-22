@@ -133,12 +133,8 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
           d.earlierGrants.length > 0 ? html`<p>${AGENTS.earlierAccess}</p><ul class="stack">${d.earlierGrants.map((g) => html`<li>${cellText(d, g)}</li>`)}</ul><p class="muted">${AGENTS.giveBackHint}</p>` : ""
         }</section>`
       : "";
-  const status =
-    a.status === "new"
-      ? html`<p>${AGENTS.statusNew}</p>`
-      : a.status === "approved"
-        ? html`<p>${AGENTS.statusApproved}</p>`
-        : html`<p>${AGENTS.statusBlocked}</p><p class="muted">${d.returnsTo === "new" ? AGENTS.blockedNewNote : AGENTS.blockedNarrow(n)}</p>`;
+  // The status sentence is read once, in the Identity row; this section keeps the buttons, and for a blocked agent the note on what unblocking does.
+  const status = a.status === "blocked" ? html`<p class="muted">${d.returnsTo === "new" ? AGENTS.blockedNewNote : AGENTS.blockedNarrow(n)}</p>` : "";
   const access = accessSummary(d).map((s) => html`<p>${s}</p>`);
   // The heading is what the server knows of the agent; an administrator's name carries its note right below, and a metadata document client its full client ID,
   // as its card does, so two agents of one host differ (Uma R1-2). The name the agent chose is last in the Identity section, after the facts and the warning

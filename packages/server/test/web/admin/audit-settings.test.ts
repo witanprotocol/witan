@@ -118,7 +118,7 @@ describe("audit log (wireframe 19)", () => {
     expect(body).toContain('<dl class="agent-name"><dt>Name chosen by the agent</dt><dd><bdi class="chosen">Acme Notes</bdi></dd></dl>');
     expect(body).not.toContain('class="chosen">Desk helper');
     // Only an agent named by its host gets the client ID line; the others' sentences hold it already.
-    expect(t).toContain("Client ID: https://acme.example/a.json");
+    expect(t).toContain("Client ID: acme.example (https://acme.example/a.json)");
     expect(t).not.toContain("Client ID: desk-01");
     expect(t).toContain("sam approved the agent at acme.example.");
   });
@@ -131,9 +131,9 @@ describe("audit log (wireframe 19)", () => {
     const body = (await a.get("/admin/audit", "admin")).body;
     // textOf turns the closing tag of the link into a space.
     const t = textOf(body).replace(/ \./g, ".");
-    expect(t).toContain("sam approved the agent at shared.example. Client ID: https://shared.example/acme/client.json Name chosen by the agent Acme Notes");
-    expect(t).toContain("sam approved the agent at shared.example. Client ID: https://shared.example/mallory/client.json Name chosen by the agent Acme Notes");
-    expect(body).toContain('<p class="client-id">Client ID: <bdi>https://shared.example/acme/client.json</bdi></p>');
+    expect(t).toContain("sam approved the agent at shared.example. Client ID: shared.example (https://shared.example/acme/client.json) Name chosen by the agent Acme Notes");
+    expect(t).toContain("sam approved the agent at shared.example. Client ID: shared.example (https://shared.example/mallory/client.json) Name chosen by the agent Acme Notes");
+    expect(body).toContain('<p class="client-id">Client ID: <bdi>shared.example</bdi> (<bdi>https://shared.example/acme/client.json</bdi>)</p>');
     expect(body).toContain('approved <a href="/admin/agents/AGACME">the agent at <bdi>shared.example</bdi></a>.');
     // An entry whose agent is no longer in the registry names it without a link.
     expect(body).toContain("approved the agent at <bdi>shared.example</bdi>.");

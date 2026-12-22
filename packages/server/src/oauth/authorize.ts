@@ -34,7 +34,7 @@ export interface AuthorizeDeps {
 const CODE_LIFETIME_MS = 60_000;
 const CONSENT_LIFETIME_MS = 10 * 60_000;
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
-/** The server's own words on the consent page that a case looks for: its declared agent texts (`src/test-seam/agent-texts.ts`, conformance section 1). */
+/** The server's own words on the consent page that a case looks for: its declared agent texts of the test build (conformance section 1). */
 export const CONSENT_TEXT = {
   a3Warning: "This application runs on your own computer.",
   a4Warning: "This application's identity cannot be confirmed.",
