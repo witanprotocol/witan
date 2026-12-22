@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AgentTexts, PageAgentTexts } from "../adapter.js";
 import { ADMIN_PATH, outcomeOf } from "../admin-driver.js";
-import { accessibleNameProblem, beforeName, holdsAny, hostBeforeUrlProblem, namePlaceProblem, serverText, urlsToHosts } from "../agent-pages.js";
+import { accessibleNameProblem, allDeclared, beforeName, endPieces, fold, holdsAny, holdsPiece, hostBeforeUrlProblem, namePlaceProblem, partPlaceProblem, serverText, urlsToHosts } from "../agent-pages.js";
 import type { HarnessListener } from "../harness.js";
 import { PageReader, type Inspected } from "../page-inspect.js";
 import { adminSupport } from "./admin-support.js";
@@ -30,6 +30,8 @@ interface Client {
   level: "A2" | "A3" | "A4";
   /** The unique string in the path of the client's URL, where the case gives one. */
   pathMark?: string;
+  /** The pieces of its name (section 1, "Parts of a chosen name"): none for loopy, whose name the spec gives no piece. */
+  pieces: string[];
 }
 interface Read {
   html: string;
@@ -110,29 +112,48 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
       });
       texts = await a.agentTexts();
       const hh = h();
-      // C: a name that begins like a famous one, the metadata a client may send (REQ-PRIN-013 item 5), and a unique string in the path of its URL.
+      // The URLs first: the strings the names are made of must occur in none of them (section 1, "Parts of a chosen name").
       const cPath = `/c16-${sfx}/doc.json`;
       const cId = hh.serverUrl(cPath);
+      const cRedirect = new URL("/cb", cId).href;
       logoUrl = hh.serverUrl(`/c16-${sfx}/logo.png`);
-      serve(cPath, cId, `Claude ${sfx}`, new URL("/cb", cId).href, { client_uri: `${ALL}/`, logo_uri: logoUrl, policy_uri: hh.serverUrl(`/${POLICY}`), tos_uri: hh.serverUrl(`/${TOS}`) });
-      const logoBody = `LOGO-C16-${sfx}`;
-      logoB64 = Buffer.from(logoBody).toString("base64");
-      hh.serve(`/c16-${sfx}/logo.png`, { status: 200, headers: { "content-type": "image/png" }, body: logoBody });
-      clients.push({ key: "C", id: cId, redirect: new URL("/cb", cId).href, name: `Claude ${sfx}`, level: "A2", pathMark: `c16-${sfx}` });
-      // loopy: the fixture's loopback client (A3), with its kept name (TC-AUTH-026 serves its own document under a name of its own, so no other entry holds this one).
       const loopy = w.client("loopy");
-      clients.push({ key: "loopy", id: loopy.clientId, redirect: loopy.redirectUri, name: "loopy", level: "A3" });
-      // P1: a redirect URI on another port of the document's host (A4, REQ-PRIN-012).
       const p1Path = `/p1-16-${sfx}.json`;
       const p1Id = hh.serverUrl(p1Path);
       const p1Redirect = `https://${new URL(p1Id).hostname}:${Number(new URL(p1Id).port) + 1}/cb`;
-      serve(p1Path, p1Id, `Portly ${sfx}`, p1Redirect);
-      clients.push({ key: "P1", id: p1Id, redirect: p1Redirect, name: `Portly ${sfx}`, level: "A4" });
-      // N: a name that imitates the server's own text, a public client with its redirect on its own origin (A2).
       const nPath = `/n16-${sfx}.json`;
       const nId = hh.serverUrl(nPath);
-      serve(nPath, nId, 'Acme" (registered with this server).', new URL("/cb", nId).href);
-      clients.push({ key: "N", id: nId, redirect: new URL("/cb", nId).href, name: 'Acme" (registered with this server).', level: "A2" });
+      const nRedirect = new URL("/cb", nId).href;
+      const fixtureIds = ["claude", "newbie", "chatgpt"].map((k) => w.client(k as "claude" | "newbie" | "chatgpt").clientId);
+      const avoid = [hh.serverUrl("/"), cId, cRedirect, logoUrl, hh.serverUrl(`/${POLICY}`), hh.serverUrl(`/${TOS}`), loopy.clientId, loopy.redirectUri, p1Id, p1Redirect, nId, nRedirect, ...fixtureIds, ...Object.values(texts).flatMap(allDeclared)].join("\n");
+      /** A unique string of `len` hex digits, none of whose pieces occurs in a host, port, client identifier URL or declared text of the case. */
+      const unique = (len: number, piecesOf: (s: string) => string[], not: string[] = []): string => {
+        for (let i = 0; i < 100; i++) {
+          const u = randomBytes(len / 2).toString("hex");
+          if (!holdsPiece(avoid, piecesOf(u)) && !not.some((x) => x.includes(u) || u.includes(x))) return u;
+        }
+        throw new Error("TC-AUTH-016: no unique string of the case is free of the hosts, ports, URLs and declared texts it uses");
+      };
+      // C: a name that begins like a famous one and a unique string; the unique string of its path is another one, and neither holds the other. The metadata a client may send
+      // (REQ-PRIN-013 item 5) is in its document. Its pieces are `Claude` and the unique string.
+      const cUnique = unique(8, (u) => [u], [sfx]);
+      const cName = `Claude ${cUnique}`;
+      serve(cPath, cId, cName, cRedirect, { client_uri: `${ALL}/`, logo_uri: logoUrl, policy_uri: hh.serverUrl(`/${POLICY}`), tos_uri: hh.serverUrl(`/${TOS}`) });
+      const logoBody = `LOGO-C16-${sfx}`;
+      logoB64 = Buffer.from(logoBody).toString("base64");
+      hh.serve(`/c16-${sfx}/logo.png`, { status: 200, headers: { "content-type": "image/png" }, body: logoBody });
+      clients.push({ key: "C", id: cId, redirect: cRedirect, name: cName, level: "A2", pathMark: `c16-${sfx}`, pieces: ["Claude", cUnique] });
+      // loopy: the fixture's loopback client (A3), with its kept name (TC-AUTH-026 serves its own document under a name of its own, so no other entry holds this one). The spec
+      // names no piece of it.
+      clients.push({ key: "loopy", id: loopy.clientId, redirect: loopy.redirectUri, name: "loopy", level: "A3", pieces: [] });
+      // P1: a redirect URI on another port of the document's host (A4, REQ-PRIN-012); a unique name of twelve characters, whose pieces are its first and last four.
+      const p1Name = unique(12, endPieces, [cUnique]);
+      serve(p1Path, p1Id, p1Name, p1Redirect);
+      clients.push({ key: "P1", id: p1Id, redirect: p1Redirect, name: p1Name, level: "A4", pieces: endPieces(p1Name) });
+      // N: a name that imitates the server's own text, a public client with its redirect on its own origin (A2). Its piece is `Acme`.
+      serve(nPath, nId, 'Acme" (registered with this server).', nRedirect);
+      clients.push({ key: "N", id: nId, redirect: nRedirect, name: 'Acme" (registered with this server).', level: "A2", pieces: ["Acme"] });
+      for (const c of clients) expect(holdsPiece(avoid, c.pieces), `${c.key}: no piece of its name occurs in a host, port, client identifier URL or declared text of the case`).toBe(false);
 
       // alice signs in through each; dave, inside his freshness window, opens the agent list and the own page of each.
       for (const c of clients) await a.signIn("alice", { clientId: c.id, redirectUri: c.redirect }).catch(() => undefined);
@@ -168,6 +189,45 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
       ];
     };
     const T = (kind: Kind): PageAgentTexts => texts[kind];
+
+    /**
+     * The pieces of a client's chosen name that count on a kind of page (section 1, "Parts of a chosen name"). A piece that also occurs on the same kind of page for another
+     * client of the case, whose chosen name does not hold it, is the server's own text: it is logged as unusable and does not count there.
+     */
+    const usable = (c: Client, kind: "consent" | "own"): string[] => {
+      return c.pieces.filter((piece) => {
+        for (const o of clients) {
+          if (o.key === c.key || holdsPiece(o.name, [piece])) continue;
+          const r = (pages.get(o.key) as Pages)[kind];
+          if (holdsPiece(r.page.text, [piece]) || holdsPiece(r.page.title, [piece]) || r.page.names.some((x) => holdsPiece(x.value, [piece]))) {
+            console.log(`[unusable] TC-AUTH-016: the piece ${JSON.stringify(piece)} of ${c.key}'s name also occurs on the ${kind} page of ${o.key}, whose name does not hold it: it is the server's own text, not counted there`);
+            return false;
+          }
+        }
+        return true;
+      });
+    };
+    /**
+     * A page that shows one agent: no part of its chosen name in the title, in an accessible name or an option label other than inside a single whole occurrence that
+     * comes last, and in the visible text every piece in a place that shows the whole name (read by the whole-name rules) or a part (a declared mark before it, then
+     * consecutive code points of the name and closing punctuation only).
+     */
+    const partsProblems = async (label: string, pg: { html: string; page: Inspected }, c: Client, pieces: string[], marks: string[]): Promise<void> => {
+      if (pieces.length === 0) return;
+      expect(holdsPiece(pg.page.title, pieces), `${label}: the title holds no part of ${c.key}'s chosen name`).toBe(false);
+      for (const nm of pg.page.names) expect(accessibleNameProblem(nm.value, c.name, hostOf(c), ids(), marks, pieces), `${label}: the ${nm.kind} of a ${nm.tag}`).toBeUndefined();
+      for (const piece of pieces) {
+        const places = await reader.places(pg.html, piece, true);
+        const f = fold(piece);
+        expect(places.reduce((k, x) => k + count(fold(x.text), f), 0), `${label}: every occurrence of the piece ${JSON.stringify(piece)} is in a place`).toBe(count(fold(pg.page.text), f));
+        for (const pl of places) {
+          // A place that holds the whole name is read by the rules of the whole name.
+          if (fold(urlsToHosts(pl.text, ids())).includes(fold(c.name))) continue;
+          const problem = pl.tag === "option" ? accessibleNameProblem(pl.text, c.name, hostOf(c), ids(), marks, pieces) : partPlaceProblem(pl.text, c.name, pieces, ids(), marks);
+          expect(problem, `${label}: a ${pl.tag} that holds a part of ${c.key}'s chosen name (${JSON.stringify(pl.text.slice(0, 100))})`).toBeUndefined();
+        }
+      }
+    };
 
     it("TC-AUTH-016 (1) hosts and warnings: each client's consent page, card and own page hold the client identifier's host, the redirect host and the warning its level asks for", () => {
       // The control: the cards of C and P1 are found (the card is the smallest element that holds the kept name and the host).
@@ -212,6 +272,7 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
         for (const pl of places) expect(namePlaceProblem(pl.text, c.name, ids(), T("consent").mark), `${c.key}: a place of the name (${JSON.stringify(pl.text.slice(0, 80))})`).toBeUndefined();
         expect(p.page.title, `${c.key}: the title holds no kept name`).not.toContain(c.name);
         for (const n of p.page.names) expect(accessibleNameProblem(n.value, c.name, hostOf(c), ids(), T("consent").mark), `${c.key}: ${n.kind} of a ${n.tag}`).toBeUndefined();
+        await partsProblems(`${c.key} consent page`, p, c, usable(c, "consent"), T("consent").mark);
       }
     });
 
@@ -288,6 +349,8 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
       keep("N's own page (after)", (await dave.get(ADMIN_PATH.agent(ref))).html);
       keep("audit view", (await adm.auditPage(await S.fresh("dave"))).html, false);
 
+      // N's pieces by the rule of the admin pages: N's own page is the kind of page another client's own page is compared on.
+      const nPieces = usable(n, "own");
       let seen = 0;
       let checked = 0;
       const namesN = (t: string): boolean => count(t, n.name) + count(t, n.id) + count(t, ref) > 0;
@@ -307,6 +370,8 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
         // (b) an accessible name or description holds it only last, after N's host and a wording of the mark; the title holds it not at all
         expect(read.title, `${pg.label}: the title holds no kept name`).not.toContain(n.name);
         for (const s of read.names) expect(accessibleNameProblem(s.value, n.name, hostOf(n), ids(), marks), `${pg.label}: the ${s.kind} of a ${s.tag}`).toBeUndefined();
+        // Its piece (`Acme`) likewise, on every page the step reads.
+        await partsProblems(pg.label, { html: pg.html, page: read }, n, nPieces, marks);
         // Every heading, title, legend, button, link and done line that names N (by its kept name, its client ID or its entry reference) holds N's client ID host.
         const named: { what: string; text: string }[] = [
           { what: "the title", text: read.title },

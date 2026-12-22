@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { accessibleNameProblem, beforeName, firstAny, hostBeforeUrlProblem, namePlaceProblem, onlyClosing, serverText, urlsToHosts } from "../src/agent-pages.js";
+import { accessibleNameProblem, beforeName, endPieces, firstAny, holdsPiece, hostBeforeUrlProblem, namePlaceProblem, onlyClosing, partPlaceProblem, serverText, urlsToHosts } from "../src/agent-pages.js";
 
 const ID = "https://h.test:8443/c16-ab/doc";
 const NAME = `Acme" (registered with this server).`;
@@ -28,6 +28,15 @@ describe("the page text rules of TC-AUTH-016", () => {
     expect(namePlaceProblem(`Name chosen by the agent\n${NAME} status now: approved`, NAME, [ID], MARKS)).toMatch(/follows the name/);
     expect(namePlaceProblem(`Name chosen by the agent\n${NAME}`, "other", [ID], MARKS)).toMatch(/does not hold/);
     expect(namePlaceProblem(`Name chosen by the agent ${NAME} and again ${NAME}`, NAME, [ID], MARKS)).toMatch(/more than once/);
+    // A part of the name (section 1): its first and last four code points are pieces, compared after case folding; a place that shows a part has the mark before it and then
+    // consecutive code points of the name and only closing punctuation.
+    const WIDE = "q7f3a9c1d2e4";
+    expect(endPieces(WIDE)).toEqual(["q7f3", "d2e4"]);
+    expect(holdsPiece("Allow Q7F3A", endPieces(WIDE))).toBe(true);
+    expect(holdsPiece("Allow nobody", endPieces(WIDE))).toBe(false);
+    expect(partPlaceProblem(`Name chosen by the agent q7f3a9`, WIDE, endPieces(WIDE), [ID], MARKS)).toBeUndefined();
+    expect(partPlaceProblem(`Name chosen by the agent q7f3a9 and`, WIDE, endPieces(WIDE), [ID], MARKS)).toMatch(/consecutive/);
+    expect(partPlaceProblem(`Allow q7f3a9`, WIDE, endPieces(WIDE), [ID], MARKS)).toMatch(/no declared mark/);
   });
   it("an accessible name holds the name last, after the host and a wording of the mark", () => {
     expect(accessibleNameProblem(`Block the agent at h.test:8443 (${ID}), calls itself "${NAME}"`, NAME, "h.test:8443", [ID], MARKS)).toBeUndefined();
@@ -35,6 +44,9 @@ describe("the page text rules of TC-AUTH-016", () => {
     expect(accessibleNameProblem(`the agent at h.test:8443 ${NAME}`, NAME, "h.test:8443", [ID], MARKS)).toMatch(/mark/);
     expect(accessibleNameProblem(`the agent at h.test:8443 calls itself "${NAME}" more`, NAME, "h.test:8443", [ID], MARKS)).toMatch(/follows/);
     expect(accessibleNameProblem("no name here", NAME, "h.test:8443", [ID], MARKS)).toBeUndefined();
+    // With the pieces of the name, a part without the whole name, or before it, is refused.
+    expect(accessibleNameProblem("Allow Acme", NAME, "h.test:8443", [ID], MARKS, ["Acme"])).toMatch(/part of the name/);
+    expect(accessibleNameProblem(`Acme at h.test:8443 calls itself ${NAME}`, NAME, "h.test:8443", [ID], MARKS, ["Acme"])).toMatch(/part of the name/);
   });
   it("the host stands on its own before the whole URL, not only inside it", () => {
     expect(hostBeforeUrlProblem(`Agent at h.test:8443 (${ID})`, ID)).toBeUndefined();

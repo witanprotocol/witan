@@ -33,6 +33,42 @@ export function beforeName(text: string, name: string, clientIds: readonly strin
   return i < 0 ? t : t.slice(0, i);
 }
 
+/**
+ * Unicode default case folding, as far as the code points of the case need it (the names are ASCII or the case's own strings): the fold keeps the length and the
+ * position of every code point, so an index in the folded text is an index in the text.
+ */
+export const fold = (s: string): string => s.toLowerCase();
+
+/** The pieces of a name of a client whose name is a unique string (section 1, "Parts of a chosen name"): its first four and its last four code points. */
+export const endPieces = (name: string): string[] => {
+  const cps = [...name];
+  return [cps.slice(0, 4).join(""), cps.slice(-4).join("")];
+};
+/** Whether the text holds a piece, compared after case folding. */
+export const holdsPiece = (text: string, pieces: readonly string[]): boolean => {
+  const t = fold(text);
+  return pieces.some((p) => p !== "" && t.includes(fold(p)));
+};
+/** The index of the first piece in the text (folded), or -1. */
+export const firstPiece = (text: string, pieces: readonly string[]): number => firstAny(fold(text), pieces.map(fold));
+
+/**
+ * A place that shows a part of a chosen name without the whole name (section 1): its server text holds a declared mark before the first piece, and its text from
+ * that piece onward is consecutive code points of the kept name's shown form (compared folded), followed only by white space and closing punctuation.
+ */
+export function partPlaceProblem(place: string, name: string, pieces: readonly string[], clientIds: readonly string[], marks: readonly string[]): string | undefined {
+  const t = urlsToHosts(place, clientIds);
+  const at = firstPiece(t, pieces);
+  if (at < 0) return undefined;
+  if (!holdsAny(t.slice(0, at), marks)) return `no declared mark of a chosen name before the part (${JSON.stringify(t.slice(0, at).slice(-120))})`;
+  const tail = fold(t.slice(at));
+  const n = fold(name);
+  for (let len = tail.length; len > 0; len--) {
+    if (n.includes(tail.slice(0, len)) && onlyClosing(tail.slice(len))) return undefined;
+  }
+  return `the text from the part onward is not consecutive code points of the name, with only closing punctuation after: ${JSON.stringify(t.slice(at, at + 120))}`;
+}
+
 /** Whether the text holds one of the declared texts. */
 export const holdsAny = (text: string, declared: readonly string[]): boolean => declared.some((d) => d !== "" && text.includes(d));
 /** The index of the first occurrence of any declared text, or -1. */
@@ -60,11 +96,12 @@ export function namePlaceProblem(place: string, name: string, clientIds: readonl
  * An accessible name or description that holds a chosen name (REQ-PRIN-013 item 6): the name comes last, after the client identifier's host and a declared
  * wording of the mark. Returns what is wrong, or `undefined` (also where the value holds no name).
  */
-export function accessibleNameProblem(value: string, name: string, host: string, clientIds: readonly string[], marks: readonly string[]): string | undefined {
+export function accessibleNameProblem(value: string, name: string, host: string, clientIds: readonly string[], marks: readonly string[], pieces: readonly string[] = []): string | undefined {
   const t = urlsToHosts(value, clientIds);
   const first = t.indexOf(name);
-  if (first < 0) return undefined;
+  if (first < 0) return holdsPiece(t, pieces) ? `a part of the name without the whole name, once and last, in ${JSON.stringify(t.slice(0, 160))}` : undefined;
   const head = t.slice(0, first);
+  if (holdsPiece(head, pieces)) return `a part of the name before the name in ${JSON.stringify(t.slice(0, 160))}`;
   if (!head.includes(host)) return `the host ${host} is not before the name in ${JSON.stringify(t.slice(0, 160))}`;
   if (!holdsAny(head, marks)) return `no declared wording of the mark before the name in ${JSON.stringify(t.slice(0, 160))}`;
   if (t.split(name).length > 2) return `the name occurs more than once in ${JSON.stringify(t.slice(0, 160))}`;

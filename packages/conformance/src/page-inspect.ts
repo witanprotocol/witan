@@ -160,16 +160,17 @@ export class PageReader {
   /**
    * The places of a page that hold the text (the smallest unit read as one, REQ-PRIN-013): the nearest heading, paragraph, list entry, table row, option, legend,
    * caption or block around each deepest element whose visible text holds it (so a text set off in markup, such as a host inside a URL, is found too), and for a
-   * term or its description (a field) the term and the description together.
+   * term or its description (a field) the term and the description together. `foldCase` compares the text after case folding (a part of a name, section 1).
    */
-  async places(html: string, needle: string): Promise<{ tag: string; text: string }[]> {
+  async places(html: string, needle: string, foldCase = false): Promise<{ tag: string; text: string }[]> {
     const page = await this.ctx.newPage();
     await page.route("**/*", (route) => route.abort());
     try {
       await page.setContent(await this.styled(html), { waitUntil: "load" });
       return await page.$$eval(
         "body *",
-        (els, n) => {
+        (els, [needleIn, foldIn]) => {
+          const n = foldIn ? needleIn.toLowerCase() : needleIn;
           const UNITS = new Set(["H1", "H2", "H3", "H4", "H5", "H6", "P", "LI", "TR", "OPTION", "LEGEND", "CAPTION", "DD", "DT", "DIV", "SECTION", "MAIN", "HEADER", "FOOTER", "NAV", "FORM", "FIELDSET"]);
           const unitOf = (e: Element): Element => {
             let cur: Element | null = e;
@@ -185,7 +186,10 @@ export class PageReader {
             }
             return (u as HTMLElement).innerText;
           };
-          const holds = (e: Element): boolean => (e.tagName === "OPTION" ? (e as HTMLOptionElement).label : (e as HTMLElement).innerText ?? "").includes(n);
+          const holds = (e: Element): boolean => {
+            const t = e.tagName === "OPTION" ? (e as HTMLOptionElement).label : (e as HTMLElement).innerText ?? "";
+            return (foldIn ? t.toLowerCase() : t).includes(n);
+          };
           const seen = new Set<Element>();
           const out: { tag: string; text: string }[] = [];
           for (const e of els) {
@@ -198,7 +202,7 @@ export class PageReader {
           }
           return out;
         },
-        needle,
+        [needle, foldCase] as [string, boolean],
       );
     } finally {
       await page.close();
