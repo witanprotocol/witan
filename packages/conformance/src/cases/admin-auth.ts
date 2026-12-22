@@ -1880,10 +1880,9 @@ export function adminAuthCases(w: World): void {
       await D.jump(((await S.limits()).freshnessSeconds + 1) * 1000);
       let page = await b.get(out.url.pathname + out.url.search);
       const seen = [page];
-      if (page.hasForm({ field: CONTRACT.codeField })) {
-        page = await stepUpThrough(b, page);
-        seen.push(page);
-      }
+      expect(page.hasForm({ field: CONTRACT.codeField }), "control: the kept step-up page asks for a code, so the step-up runs").toBe(true);
+      page = await stepUpThrough(b, page);
+      seen.push(page);
       if (page.url.pathname !== descPath()) {
         page = await b.get(address);
         seen.push(page);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { describe, expect, it } from "vitest";
-import { accessibleNameProblem, beforeName, endPieces, firstAny, holdsPiece, hostBeforeUrlProblem, namePlaceProblem, onlyClosing, partPlaceProblem, serverText, urlsToHosts } from "../src/agent-pages.js";
+import { accessibleNameProblem, anonymised, beforeName, endPieces, firstAny, holdsPiece, hostBeforeUrlProblem, markedName, namePlaceProblem, onlyClosing, partPlaceProblem, serverText, urlsToHosts, withoutOtherNames } from "../src/agent-pages.js";
 
 const ID = "https://h.test:8443/c16-ab/doc";
 const NAME = `Acme" (registered with this server).`;
@@ -12,6 +12,11 @@ describe("the page text rules of TC-AUTH-016", () => {
     const t = `Agent at h.test:8443 (${ID}) Name chosen by the agent ${NAME} ${NAME}`;
     expect(urlsToHosts(t, [ID])).toContain("(h.test:8443)");
     expect(serverText(t, [ID], [NAME])).toBe("Agent at h.test:8443 (h.test:8443) Name chosen by the agent  ");
+    // Image references of two clients are compared with each one's identifier and entry reference, plain or URL-encoded, replaced by one placeholder.
+    const two = [ID, "ag_c", "https://h.test:8443/n.json", "ag_n"];
+    expect(anonymised("img:/avatar/ag_c", two)).toBe(anonymised("img:/avatar/ag_n", two));
+    expect(anonymised(`img:/a?c=${encodeURIComponent(ID)}`, two)).toBe(anonymised(`img:/a?c=${encodeURIComponent("https://h.test:8443/n.json").toLowerCase()}`, two));
+    expect(anonymised("img:/logo/ag_c", two)).not.toBe(anonymised("img:/avatar/ag_n", two));
   });
   it("takes closing punctuation as Pe, Pf, quote, apostrophe, comma, full stop and white space only", () => {
     for (const s of ["", " \n", `"`, `.)\u00bb`, ",.\u201d"]) expect(onlyClosing(s), JSON.stringify(s)).toBe(true);
@@ -37,6 +42,13 @@ describe("the page text rules of TC-AUTH-016", () => {
     expect(partPlaceProblem(`Name chosen by the agent q7f3a9`, WIDE, endPieces(WIDE), [ID], MARKS)).toBeUndefined();
     expect(partPlaceProblem(`Name chosen by the agent q7f3a9 and`, WIDE, endPieces(WIDE), [ID], MARKS)).toMatch(/consecutive/);
     expect(partPlaceProblem(`Allow q7f3a9`, WIDE, endPieces(WIDE), [ID], MARKS)).toMatch(/no declared mark/);
+    // A page that shows several agents (section 1): a piece that is part of another entry's kept name does not count; the client's own name is left whole.
+    expect(markedName("Name chosen by the agent\nAcme Notes", MARKS)).toBe("Acme Notes");
+    expect(markedName(`the agent calls itself "Acme Notes`, MARKS)).toBe("Acme Notes");
+    expect(markedName("Acme Notes", MARKS)).toBeUndefined();
+    expect(holdsPiece(withoutOtherNames("Acme Notes. Approve", NAME, ["Acme Notes"]), ["Acme"])).toBe(false);
+    expect(holdsPiece(withoutOtherNames("Acme Notes and Acme", NAME, ["Acme Notes"]), ["Acme"])).toBe(true);
+    expect(withoutOtherNames(`Acme ${NAME}`, NAME, ["Acme"])).toBe(`  ${NAME}`);
   });
   it("an accessible name holds the name last, after the host and a wording of the mark", () => {
     expect(accessibleNameProblem(`Block the agent at h.test:8443 (${ID}), calls itself "${NAME}"`, NAME, "h.test:8443", [ID], MARKS)).toBeUndefined();

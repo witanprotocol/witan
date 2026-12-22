@@ -69,6 +69,32 @@ export function partPlaceProblem(place: string, name: string, pieces: readonly s
   return `the text from the part onward is not consecutive code points of the name, with only closing punctuation after: ${JSON.stringify(t.slice(at, at + 120))}`;
 }
 
+/**
+ * Section 1, "Parts of a chosen name": on a page that shows several agents, a piece counts only where it is part of no other registry entry's kept name. Removes the
+ * other entries' kept names from the text, but never from inside an occurrence of this client's own name, which is left whole.
+ */
+export function withoutOtherNames(text: string, name: string, others: readonly string[]): string {
+  const cut = others.filter((o) => o !== "" && o !== name).sort((a, b) => b.length - a.length);
+  return text.split(name).map((part) => cut.reduce((t, o) => t.split(o).join(" "), part)).join(name);
+}
+
+/** The chosen name a place shows: what follows its first declared mark, without the white space, colon or opening quote between them; `undefined` with no mark. */
+export function markedName(place: string, marks: readonly string[]): string | undefined {
+  const at = firstAny(place, marks);
+  if (at < 0) return undefined;
+  const mark = marks.filter((m) => m !== "" && place.startsWith(m, at)).sort((a, b) => b.length - a.length)[0] as string;
+  return place.slice(at + mark.length).replace(/^[\s:"\u201c]+/, "").trimEnd();
+}
+
+/**
+ * An image reference of a page (`tag:value`) with each of the given client identifiers and entry references, plain or URL-encoded, replaced by one placeholder: the
+ * references of two clients compare equal where the server builds them the same way for each (a generated picture at `/avatar/<entry reference>`).
+ */
+export function anonymised(ref: string, values: readonly string[]): string {
+  const forms = values.flatMap((v) => [v, encodeURIComponent(v)]).sort((a, b) => b.length - a.length);
+  return forms.reduce((t, f) => t.replace(new RegExp(f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "{client}"), ref);
+}
+
 /** Whether the text holds one of the declared texts. */
 export const holdsAny = (text: string, declared: readonly string[]): boolean => declared.some((d) => d !== "" && text.includes(d));
 /** The index of the first occurrence of any declared text, or -1. */

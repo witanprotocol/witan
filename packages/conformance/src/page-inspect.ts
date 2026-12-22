@@ -21,8 +21,8 @@ export interface Inspected {
   text: string;
   title: string;
   names: SetName[];
-  /** The innerText of every element of the body whose text is at most `ELEMENT_TEXT_MAX` characters, in document order. */
-  elements: string[];
+  /** Every element of the body whose text is at most `ELEMENT_TEXT_MAX` characters, in document order: its innerText, and what it and its descendants load as images (as in `imageRefs`). */
+  elements: { text: string; images: string[] }[];
   /** Headings (h1 to h6) and legends, as text. */
   headings: { tag: string; text: string }[];
   /** The URLs the browser asked for while it held the page (refused, never sent). */
@@ -116,7 +116,6 @@ export class PageReader {
         }
         return out;
       });
-      const elements = await page.$$eval("body *", (els, max) => els.map((e) => (e as HTMLElement).innerText ?? "").filter((t) => t !== "" && t.length <= max), ELEMENT_TEXT_MAX);
       const headings = await page.$$eval("h1,h2,h3,h4,h5,h6,legend", (els) => els.map((e) => ({ tag: e.tagName.toLowerCase(), text: (e as HTMLElement).innerText })));
       const imgs = await page.$$eval("img", (els) => els.map((e) => e.getAttribute("src") ?? ""));
       const fields = await page.$$eval("input[name],textarea[name],select[name]", (els) => {
@@ -127,27 +126,33 @@ export class PageReader {
       const attrs = await page.$$eval("*", (els) => els.flatMap((e) => [...e.attributes].map((a) => [a.name, a.value] as [string, string])));
       const attrValues = attrs.map(([, v]) => v);
       const attrNames = attrs.map(([n]) => n);
-      const imageRefs = await page.$$eval("*", (els) => {
-        const out: string[] = [];
-        const take = (e: Element, ...names: string[]): void => {
-          for (const n of names) {
-            const v = e.getAttribute(n);
-            if (v !== null && v !== "") out.push(`${e.tagName.toLowerCase()}:${v}`);
-          }
-        };
-        for (const e of els) {
-          const t = e.tagName.toLowerCase();
-          if (t === "img" || t === "source") take(e, "src", "srcset");
-          else if (t === "object") take(e, "data");
-          else if (t === "embed" || t === "iframe") take(e, "src");
-          else if (t === "image") take(e, "href", "xlink:href");
-          else if (t === "video") take(e, "poster");
-          else if (t === "input" && e.getAttribute("type") === "image") take(e, "src");
-          const st = e.getAttribute("style");
-          if (st !== null && /url\(/i.test(st)) out.push(`${t}:${st}`);
-        }
-        return out;
-      });
+      const { imageRefs, elements } = await page.$$eval(
+        "*",
+        (els, max) => {
+          const refs = (e: Element): string[] => {
+            const t = e.tagName.toLowerCase();
+            const attrs =
+              t === "img" || t === "source" ? ["src", "srcset"]
+              : t === "object" ? ["data"]
+              : t === "embed" || t === "iframe" || (t === "input" && e.getAttribute("type") === "image") ? ["src"]
+              : t === "image" ? ["href", "xlink:href"]
+              : t === "video" ? ["poster"]
+              : [];
+            const out = attrs.map((n) => e.getAttribute(n)).filter((v): v is string => v !== null && v !== "").map((v) => `${t}:${v}`);
+            const st = e.getAttribute("style");
+            if (st !== null && /url\(/i.test(st)) out.push(`${t}:${st}`);
+            return out;
+          };
+          return {
+            imageRefs: els.flatMap(refs),
+            elements: els
+              .filter((e) => e !== document.body && document.body.contains(e))
+              .map((e) => ({ text: (e as HTMLElement).innerText ?? "", images: [e, ...e.querySelectorAll("*")].flatMap(refs) }))
+              .filter((x) => x.text !== "" && x.text.length <= max),
+          };
+        },
+        ELEMENT_TEXT_MAX,
+      );
       const controls = await page.$$eval("a,button,[role=button],input[type=submit],input[type=button]", (els) =>
         els.map((e) => ({ tag: e.tagName.toLowerCase(), label: e.getAttribute("aria-label") ?? (e instanceof HTMLInputElement ? e.value : (e as HTMLElement).innerText) })),
       );
