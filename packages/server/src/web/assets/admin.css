@@ -120,7 +120,7 @@ table.data td::before { content: attr(data-label) ": "; content: attr(data-label
 table.data td[data-label=""]::before { content: none; }
 /* A select in a cell shows its whole value, so "Not set" never reads "No" (Ivy M1). */
 table.data td select { width: auto; min-width: max-content; }
-/* A time in the browser's zone may be long; on a phone it wraps rather than scroll sideways (Ivy M5). */
+/* A time with its zone may be long; on a phone it wraps rather than scroll sideways (Ivy M5). */
 @media (max-width: 39.99rem) { table.data time.nowrap { white-space: normal; } }
 @media (min-width: 40rem) {
   table.data:not(.matrix) thead { position: static; width: auto; height: auto; overflow: visible; clip-path: none; display: table-header-group; }

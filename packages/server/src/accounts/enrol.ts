@@ -159,13 +159,14 @@ async function resetTotpGuard(tx: Pick<PoolClient, "query">, handle: PersonHandl
 /**
  * Who is told of a binding: the holder; every admin when the binding is made in a binding session (REQ-SEC-063), and every admin when the account is an
  * admin or a steward and the binding is its first (REQ-SEC-076 item 5). A member's binding in an ordinary session tells the holder only (AB60, AB61).
+ * One notice per person for one binding (#99): an admin who would read both kinds reads the privileged one, and the holder reads the plain one.
  */
 async function announceBinding(tx: PoolClient, handle: PersonHandle, first: boolean, session: Pick<PageSession, "binding">, now: Date): Promise<void> {
-  const admins = isBinding(session) ? (await adminHandles(tx)).filter((a) => a !== handle) : [];
-  await notify(tx, { recipients: [handle, ...admins], subject: handle, kind: "factor_bound", actorRole: "holder", at: now });
-  if (first && (await isPrivilegedAccount(tx, handle))) {
-    await notify(tx, { recipients: await adminHandles(tx), subject: handle, kind: "first_factor_privileged", actorRole: "holder", at: now });
-  }
+  const others = (await adminHandles(tx)).filter((a) => a !== handle);
+  const privileged = first && (await isPrivilegedAccount(tx, handle)) ? others : [];
+  const plain = [handle, ...(isBinding(session) ? others : [])].filter((r) => !privileged.includes(r));
+  await notify(tx, { recipients: plain, subject: handle, kind: "factor_bound", actorRole: "holder", at: now });
+  if (privileged.length > 0) await notify(tx, { recipients: privileged, subject: handle, kind: "first_factor_privileged", actorRole: "holder", at: now });
 }
 
 export async function run<T>(

@@ -7,7 +7,7 @@ import { html, text, type Html } from "../html.js";
 import { whenText } from "../time.js";
 import { COMMON, PAGER } from "./copy.js";
 
-/** A time as text in UTC, in a `<time>` element the optional script of REQ-ADM-002 may rewrite to the browser's zone. */
+/** A time as text in UTC with the zone written, in a `<time>` element. No script rewrites it: every time of the admin page is in one zone (#98). */
 export function time(iso: string): Html {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return html`<span class="muted">${COMMON.unknown}</span>`;
