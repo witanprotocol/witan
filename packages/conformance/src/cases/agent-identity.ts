@@ -252,7 +252,7 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
           expect(urlsToHosts(r.text, ids()), `${r.label}: the page shows the name`).toContain(c.name);
           expect(before, `${r.label}: the client identifier's host before the name`).toContain(hostOf(c));
           expect(before, `${r.label}: the redirect host before the name`).toContain(new URL(c.redirect).host);
-          if (c.level === "A4") expect(holdsAny(before, T(r.kind).warning.A4), `${r.label}: the declared A4 warning before the name`).toBe(true);
+          if (c.level === "A3" || c.level === "A4") expect(holdsAny(before, T(r.kind).warning[c.level]), `${r.label}: the declared ${c.level} warning before the name`).toBe(true);
           expect(holdsAny(before, T(r.kind).mark), `${r.label}: a declared mark of a chosen name before the name`).toBe(true);
           const s = serverText(r.text, ids(), names());
           const levelTexts = T(r.kind).level[c.level];
