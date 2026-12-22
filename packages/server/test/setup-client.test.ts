@@ -16,6 +16,17 @@ import { startTestDb } from "./helpers/testdb.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 
+// The port counts only where no hex digit or hyphen touches it: a random ID can read 8765 (#140).
+const PORT_LEAK = /(?<![0-9a-f-])8765(?![0-9a-f-])/;
+
+it("the port check passes random IDs and catches a leaked port (#140)", () => {
+  // The notice ID that failed CI, 8765 as a UUID group and in a client ID, and a base32 person handle.
+  for (const id of ["8765f34b-d62c-43b1-b977-6c192232ec4f", "0a1b2c3d-8765-4000-8000-000000000000", "k9-8765abcd", "k9-abcd8765", "mfrggzdfmztwq2lknnwg23tpoa"]) {
+    expect(JSON.stringify({ id }), id).not.toMatch(PORT_LEAK);
+  }
+  for (const leak of [":8765", "127.0.0.1:8765", "8765/", 8765]) expect(JSON.stringify({ leak }), String(leak)).toMatch(PORT_LEAK);
+});
+
 describe("witan setup client (fix round 2, item 14; alpha.2 T21, REQ-PRIN-035)", () => {
   let k: Keyed;
   let h: AuditHarness;
@@ -133,8 +144,7 @@ describe("witan setup client (fix round 2, item 14; alpha.2 T21, REQ-PRIN-035)",
     for (const n of told) expect(noticeText(n)).toMatch(DETAILS);
     const written = await everythingWritten(id);
     for (const leak of ["K9 Tool", "127.0.0.1", "localhost", "callback"]) expect(written, leak).not.toContain(leak);
-    // The port counts only where no hex digit or hyphen touches it: a random ID can read 8765 (#140).
-    expect(written, "8765").not.toMatch(/(?<![0-9a-f-])8765(?![0-9a-f-])/);
+    expect(written, "8765").not.toMatch(PORT_LEAK);
   });
 
   // TC-AUD-009 (c)
