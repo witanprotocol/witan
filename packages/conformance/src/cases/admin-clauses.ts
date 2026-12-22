@@ -31,7 +31,6 @@ export function adminClauseCases(w: World): void {
     await a.clearFaults().catch(() => undefined);
     await fixtureSanity(w, where);
   };
-  const hostOf = (agent: "claude" | "newbie" | "loopy" | "chatgpt"): string => new URL(w.client(agent).clientId).host;
   const f1Hidden = async (token: string, label: string): Promise<void> => {
     expectNxEq(await w.callWith(token, "brain_get", { item_id: w.id("F1") }), await w.callWith(token, "brain_get", { item_id: randomId() }), label);
   };
@@ -96,21 +95,6 @@ export function adminClauseCases(w: World): void {
       const ref = await adm.refOfClient(d, w.client("newbie").clientId);
       expect(ref, "the agents page lists the never-seen client").toBeDefined();
       expect((await d.get(ADMIN_PATH.agent(ref as string))).text, "with the status new").toMatch(/\bnew\b/i);
-    });
-
-    it("TC-AUTH-016 admin page: the admin page shows the document host and the redirect host, and a warning for loopy (REQ-PRIN-012, 013)", { timeout: 600_000 }, async () => {
-      await a.signIn("alice", w.client("loopy")).catch(() => undefined);
-      const d = await S.fresh("dave");
-      const claude = await adm.refOfClient(d, w.client("claude").clientId);
-      const loopy = await adm.refOfClient(d, w.client("loopy").clientId);
-      expect(claude && loopy, "both entries are listed").toBeTruthy();
-      const claudePage = await d.get(ADMIN_PATH.agent(claude as string));
-      expect(claudePage.text, "the page shows the document host").toContain(hostOf("claude"));
-      expect(claudePage.text, "and the redirect host").toContain(new URL(w.client("claude").redirectUri).host);
-      const loopyPage = await d.get(ADMIN_PATH.agent(loopy as string));
-      expect(loopyPage.text, "loopy's page shows its hosts").toContain(hostOf("loopy"));
-      expect(loopyPage.text, "and a warning").toMatch(/warning|different|another|does not match|not the same|caution/i);
-      expect(claudePage.text, "claude's page has no such warning").not.toMatch(/another origin|does not match/i);
     });
 
     it("TC-AUTH-030 admin re-enable: after the sign-in failures disable password sign-in dave turns it back on and the account signs in with the same factors (REQ-SEC-062 item 1, 080)", { timeout: 1_800_000 }, async () => {

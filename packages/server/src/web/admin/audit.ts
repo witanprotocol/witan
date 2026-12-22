@@ -94,7 +94,9 @@ const isAgentAction = (a: AuditEntryView["actions"][number]): boolean => a.actio
 const clientIdLine = (e: AuditEntryView): Html => {
   if (!e.actions.some(isAgentAction)) return html``;
   const r = refsOf(e, "agent")[0];
-  return r && r.type === "agent" && hostOf(r.address) !== null ? html`<p class="client-id">${AUDIT.clientIdLead} ${named(r.address)}</p>` : html``;
+  const host = r && r.type === "agent" ? hostOf(r.address) : null;
+  // The host stands on its own before the URL in this place too (REQ-PRIN-013 item 5), as on the agent page.
+  return r && r.type === "agent" && host !== null ? html`<p class="client-id">${AUDIT.clientIdLead} ${named(host)} (${named(r.address)})</p>` : html``;
 };
 /** The name the agent of an entry chose for itself, in the labelled block, once per entry, or nothing. */
 const chosenName = (e: AuditEntryView): Html => {

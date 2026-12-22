@@ -56,12 +56,15 @@ const headingOf = (a: AgentSummary): Html =>
 const chosenBlock = (a: AgentSummary): Html => (a.displayName === undefined || nameGiven(a) ? html`` : nameBlock(text(a.displayName)));
 /** The agent's state in the server's words. */
 const statusLine = (a: AgentSummary): string => (a.status === "new" ? AGENTS.statusNew : a.status === "approved" ? AGENTS.statusApproved : AGENTS.statusBlocked);
-/** Where the agent comes from: its website and description for a metadata document client, its client ID otherwise (never labelled a website). */
+/**
+ * Where the agent comes from: its website and description for a metadata document client, its client ID otherwise (never labelled a website). A field that shows
+ * the whole client ID URL has its host on its own before it, in the same field (REQ-PRIN-013 item 5; TC-AUTH-016 reads each field as one place).
+ */
 const origin = (a: AgentSummary): [string, string][] =>
   a.registration === "cimd"
     ? [
         [AGENTS.website, a.clientHost],
-        [AGENTS.description, a.address],
+        [AGENTS.description, `${a.clientHost} (${a.address})`],
       ]
     : [[AGENTS.clientId, a.address]];
 /** The identity check as a chip, then the server's words; the colon after the code stays in the text for a listener (as on the version page of an approval). */
@@ -115,12 +118,14 @@ const hostFacts = (a: AgentSummary): [string, string][] => [
 function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
   const a = d.agent;
   const n = agentRef(a);
-  const reg = d.registration === "cimd" ? AGENTS.published(d.metadataUrl ?? "") : d.registration === "dcr" ? AGENTS.dcr : AGENTS.preregistered;
+  const reg = d.registration === "cimd" ? AGENTS.published(a.clientHost, d.metadataUrl ?? "") : d.registration === "dcr" ? AGENTS.dcr : AGENTS.preregistered;
   const identity = html`<section class="block"><h2>${AGENTS.identityH}</h2>${factsList([
     ...hostFacts(a),
     [AGENTS.signInMethod, methodOf(d.method)],
     [AGENTS.registration, reg],
     [AGENTS.identityCheck, levelValue(a.level)],
+    // The status is a fact the server knows, so it comes before the name the agent chose (REQ-PRIN-013 item 4 (a), decision #350); the Status section below keeps the buttons.
+    [AGENTS.statusH, statusLine(a)],
   ])}${levelWarning(a)}${chosenBlock(a)}</section>`;
   const changed =
     d.before && d.now
@@ -128,12 +133,8 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
           d.earlierGrants.length > 0 ? html`<p>${AGENTS.earlierAccess}</p><ul class="stack">${d.earlierGrants.map((g) => html`<li>${cellText(d, g)}</li>`)}</ul><p class="muted">${AGENTS.giveBackHint}</p>` : ""
         }</section>`
       : "";
-  const status =
-    a.status === "new"
-      ? html`<p>${AGENTS.statusNew}</p>`
-      : a.status === "approved"
-        ? html`<p>${AGENTS.statusApproved}</p>`
-        : html`<p>${AGENTS.statusBlocked}</p><p class="muted">${d.returnsTo === "new" ? AGENTS.blockedNewNote : AGENTS.blockedNarrow(n)}</p>`;
+  // The status sentence is read once, in the Identity row; this section keeps the buttons, and for a blocked agent the note on what unblocking does.
+  const status = a.status === "blocked" ? html`<p class="muted">${d.returnsTo === "new" ? AGENTS.blockedNewNote : AGENTS.blockedNarrow(n)}</p>` : "";
   const access = accessSummary(d).map((s) => html`<p>${s}</p>`);
   // The heading is what the server knows of the agent; an administrator's name carries its note right below, and a metadata document client its full client ID,
   // as its card does, so two agents of one host differ (Uma R1-2). The name the agent chose is last in the Identity section, after the facts and the warning
@@ -141,7 +142,7 @@ function detailBody(ctx: AdminCtx, d: AgentDetail, extra: PageExtra): Html {
   const named = nameGiven(a)
     ? html`<p class="muted name-note">${AGENTS.nameGivenNote}</p>`
     : a.registration === "cimd"
-      ? html`<p class="muted name-note">${AGENTS.clientId}: <bdi>${text(a.address)}</bdi></p>`
+      ? html`<p class="muted name-note">${AGENTS.clientId}: <bdi>${text(a.clientHost)}</bdi> (<bdi>${text(a.address)}</bdi>)</p>`
       : "";
   return html`${named}${extra.box ? focusBox(extra.box) : ""}${identity}${changed}<section class="block"><h2>${AGENTS.statusH}</h2>${status}${actionsOf(a, false)}</section><section class="block"><h2>${AGENTS.accessH}</h2>${access}${
     a.status === "blocked" && d.forms["agent.grants"] ? actions(btn(P.agent(a.ref, "/access"), AGENTS.changeAccess, AGENTS.changeAccessLabel(agentLabel(a)))) : ""
