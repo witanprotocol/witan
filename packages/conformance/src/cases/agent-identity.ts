@@ -366,7 +366,7 @@ export function agentIdentityCases(w: World, harness: () => HarnessListener | un
         ["own page", c.own.page.imageRefs, n.own.page.imageRefs],
         ["card on the agent list", (c.card as Card).images, (n.card as Card).images],
       ] as const) {
-        expect(imagesBeyondN(onC, onN), `C's ${where} loads no image or frame that N's does not (C gives a logo, N gives none)`).toEqual([]);
+        expect.soft(imagesBeyondN(onC, onN), `C's ${where} loads no image or frame that N's does not (C gives a logo, N gives none)`).toEqual([]);
       }
     });
 
