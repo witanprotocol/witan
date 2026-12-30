@@ -190,15 +190,29 @@ describe("one agent (wireframe 13)", () => {
     expect(table).not.toContain(same);
   });
 
-  it("an allow that a wider deny overrode is not listed as access it had, and giving back without the denies is said to give more (#165)", async () => {
+  it("an allow that a wider deny overrode or a narrower one limited is marked so in the reset summary and beside its Allow again box (#165)", async () => {
     const cell = (kind: "groups" | "sales", action: string, effect: string) => ({ selector: kind === "sales" ? salesRow.selector : { kind }, action, effect });
+    const MORE = "Giving access back without its denies can give more than it had before.";
     // Read: allowed in Sales, denied in every group scope, so never had. Propose: the reverse, had everywhere but Sales.
     const earlierGrants = [cell("sales", "read", "allow"), cell("groups", "read", "deny"), cell("groups", "propose", "allow"), cell("sales", "propose", "deny")] as AgentDetail["earlierGrants"];
     const a = await one(detail(agent("TW", { reset: true }), { before: { method: "none", redirectHosts: ["a.example"] }, now: { method: "none", redirectHosts: ["b.example"] }, earlierGrants }));
     const t = textOf((await a.get("/admin/agents/TW", "admin")).body);
-    expect(t).toContain("Access it had before (not given back): Propose for sharing in Every group scope You can give these back one by one");
+    expect(t).toContain("Access it had before (not given back): Propose for sharing in Every group scope (limited by a Deny, so it did not have all of it) You can give these back one by one");
     expect(t).toContain("Allowed before, but a Deny overrode it, so it did not have it: Read in Sales Denied to it before (no longer in force): Read in Every group scope Propose for sharing in Sales");
-    expect(t).toContain("Giving access back without its denies can give more than it had before.");
+    expect(t).toContain(MORE);
+    await a.close();
+    // The approval form says the same beside each box, and a box's note is read with it.
+    const f = await one(detail(agent("TW", { reset: true }), { forms: { "agent.approve": tok("ap") }, earlierGrants }));
+    const r = await f.get("/admin/agents/TW/approve", "admin");
+    const form = textOf(r.body);
+    expect(form).toContain(`Access it had before ${MORE} Allow again: Read in Sales Overridden by a Deny, so it did not have it. Deny again: Read in Every group scope Allow again: Propose for sharing in Every group scope Limited by a Deny, so it did not have all of it. Deny again: Propose for sharing in Sales`);
+    expect(r.body).toMatch(/name="ga__groups\.propose\.allow"[^>]* aria-describedby="ga-2-help"/);
+    await f.close();
+    // A deny on another action limits nothing, but giving the allow back without it is still warned about.
+    const other = await one(detail(agent("TW", { reset: true }), { forms: { "agent.approve": tok("ap") }, earlierGrants: [earlierGrants[2]!, cell("sales", "read", "deny")] as AgentDetail["earlierGrants"] }));
+    const o = textOf((await other.get("/admin/agents/TW/approve", "admin")).body);
+    expect(o).toContain(MORE);
+    expect(o).not.toContain("by a Deny, so it did not have");
   });
 
   it("an approved agent shows its access in words; a blocked one says it is blocked, narrows what can be changed, and offers Unblock and Change access", async () => {
@@ -224,7 +238,7 @@ describe("one agent (wireframe 13)", () => {
   const PRIVATE_ONLY = "It can use private notes only.";
   const NO_NOTES = "It cannot use any notes.";
   const CAN = "It can propose to a shared scope when the person belongs to it.";
-  const NEW_ONLY = "It can propose a new note as it writes it. It cannot propose a saved note, because it cannot read private notes.";
+  const NEW_ONLY = "It can propose a new note to a shared scope as it writes it, when the person belongs to it. It cannot propose a saved note, because it cannot read private notes.";
   const rw = [priv("read"), priv("write_private")];
 
   /** The decision point's own answer for these grants, so the sentence and the check cannot drift apart. */
@@ -518,6 +532,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     const r = await a.get("/admin/agents/TW/approve", "admin");
     expect(textOf(r.body)).toContain("Allow again: Read in Sales");
     expect(textOf(r.body)).toContain("Allow again: Propose for sharing in Sales");
+    expect(textOf(r.body), "no deny among them").not.toContain("Giving access back without its denies");
     // The help of "Personal notes only" names "Allow again" only where such a box is on the page (Uma S1).
     expect(textOf(r.body)).toContain('unless you allow them there or tick "Allow again" for them under "Access it had before".');
     expect(r.body).not.toMatch(/name="ga__s-SCOPESALES.read.allow"[^>]*checked/);

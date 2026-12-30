@@ -112,8 +112,16 @@ export function accessSummary(d: AgentDetail): string[] {
 /** Whether a grant's selector matches a cell's, as the decision point matches them: `groups` is every group scope, never the organisation or private notes. */
 const covers = (g: GrantSelector, s: GrantSelector): boolean => sameSelector(g, s) || (g.kind === "groups" && s.kind === "scope");
 
-/** Whether an earlier deny of the same action overrode this earlier allow, so the agent did not have it (REQ-AUTHZ-016). */
-export const overridden = (allow: GrantCell, earlier: readonly GrantCell[]): boolean => earlier.some((g) => g.effect === "deny" && g.action === allow.action && covers(g.selector, allow.selector));
+/**
+ * What the earlier denies of the same action did to an earlier allow (REQ-AUTHZ-016): one on the same or a wider place overrode it, so the agent did not have
+ * it; one on a narrower place limited it. Undefined for an allow no deny touched, and for a deny. The reset summary and the approval form both use it (#165).
+ */
+export function deniedPart(cell: GrantCell, earlier: readonly GrantCell[]): "overridden" | "limited" | undefined {
+  if (cell.effect === "deny") return undefined;
+  const denies = earlier.filter((g) => g.effect === "deny" && g.action === cell.action);
+  if (denies.some((g) => covers(g.selector, cell.selector))) return "overridden";
+  return denies.some((g) => covers(cell.selector, g.selector)) ? "limited" : undefined;
+}
 
 /**
  * What an approved agent can do with its stored grants, as the decision point reads them (a matching deny wins). A shared scope is the organisation or a group

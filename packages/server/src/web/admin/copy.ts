@@ -640,6 +640,10 @@ export const AGENTS = {
   earlierDenied: "Denied to it before (no longer in force):",
   denyBackHint: "You can deny these again when you approve it.",
   earlierOverridden: "Allowed before, but a Deny overrode it, so it did not have it:",
+  /** After an allow that a deny on a narrower place limited, in the list of access it had. */
+  limitedMark: "(limited by a Deny, so it did not have all of it)",
+  /** Beside an "Allow again" box on the approval form, for an allow that an earlier deny overrode or limited. */
+  deniedPartHelp: { overridden: "Overridden by a Deny, so it did not have it.", limited: "Limited by a Deny, so it did not have all of it." } as const,
   withoutDenies: "Giving access back without its denies can give more than it had before.",
   statusH: "Status",
   statusNew: "New. It can use only each person's private notes.",
@@ -658,7 +662,7 @@ export const AGENTS = {
     if (r.propose && r.write) {
       return r.read
         ? "It can propose to a shared scope when the person belongs to it."
-        : "It can propose a new note as it writes it. It cannot propose a saved note, because it cannot read private notes.";
+        : "It can propose a new note to a shared scope as it writes it, when the person belongs to it. It cannot propose a saved note, because it cannot read private notes.";
     }
     const uses = r.shared ? "" : r.read || r.write ? "It can use private notes only. " : "It cannot use any notes. ";
     return `${uses}It cannot propose to any shared scope yet${r.propose ? ", because it may not write personal notes" : ""}.`;
