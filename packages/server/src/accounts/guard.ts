@@ -394,9 +394,9 @@ export class Guard {
 
   /**
    * Counts one failure on the typed name's own counter (the `guardMac` row), and nothing else: no `source_guard` increment, no reservation, no disable.
-   * Used when a lookup entry led to a record whose name is not the typed one (decision 2): the pointed-at account already took the reservation, and the
-   * typed name's row takes this one, so the name is throttled as an unknown name is. `setup`: the typed name's setup counter instead (its own row, under the
-   * setup label), for the setup page. Never throws past the caller's answer: a failure is logged and ignored.
+   * Used when a lookup entry led to a record whose name is not the typed one (REQ-CRYPT-111 item 3): the typed name leads to no account, so its own row
+   * takes the failure and the reservation on the pointed-at account is given back (`passwordGiveBack`, `setupGiveBack`). `setup`: the typed name's setup
+   * counter instead (its own row, under the setup label), for the setup page. Never throws past the caller's answer: a failure is logged and ignored.
    */
   async countNameFailure(name: string, opts: { setup?: boolean } = {}): Promise<void> {
     const setup = opts.setup === true;
@@ -437,6 +437,27 @@ export class Guard {
         [r.subject.key, r.id, this.d.clock.now()],
       );
       await c.query("update source_guard set failures = greatest(failures - 1, 0) where source = $1", [r.source]);
+    });
+  }
+
+  /**
+   * Gives back a password reservation on an account whose password was never checked against it (REQ-CRYPT-111 item 3, #108), for the reasons of
+   * `setupGiveBack`: the lookup entry led to a record of another name, or the key service stopped before the record could be read. One failure less, also
+   * when a later attempt has counted since; the wait and the cap reservation go only where they are still this reservation's own (a reservation is made only
+   * when no wait is in force, so there is no earlier wait to put back). At the cap the count was not raised, and without its cap reservation the disable
+   * never runs. A disable that has committed stays. The source keeps its count.
+   */
+  async passwordGiveBack(r: Extract<Reservation, { ok: true }>): Promise<void> {
+    if (r.subject.kind !== "person") return;
+    await this.tx(async (c) => {
+      await c.query(
+        `update account_guard set pw_failures = greatest(pw_failures - $3, 0),
+                pw_wait_until = case when pw_reservation = $2 then null else pw_wait_until end,
+                pw_cap_at = case when pw_cap_reservation = $2 then null else pw_cap_at end,
+                pw_cap_reservation = case when pw_cap_reservation = $2 then null else pw_cap_reservation end, updated_at = $4
+          where subject = $1 and not pw_disabled`,
+        [r.subject.key, r.id, r.cap ? 0 : 1, this.d.clock.now()],
+      );
     });
   }
 

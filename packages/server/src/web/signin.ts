@@ -318,9 +318,13 @@ export function registerSignin(app: FastifyInstance, deps: SigninDeps): void {
           return failed();
         }
         // The record is opened and the password checked inside the gate slot, as the hash is (REQ-CRYPT-111 item 5): a name that leads nowhere does the same
-        // reads and the same hash on a dummy. An entry that leads to a record of another name is counted on the typed name too.
+        // reads and the same hash on a dummy.
         verified = directory.verifyAccount ? await directory.verifyAccount(account?.handle ?? null, username, password) : { kind: "wrong" };
-        if (verified.kind === "wrong" && verified.mismatch) await throttle.guard.countNameFailure(username);
+        // An entry that leads to a record of another name is an attempt on a name that leads to no account (REQ-CRYPT-111 item 3, #108): the account it
+        // points at gets its count back and the typed name takes the failure. An outage is no failed attempt, and no record showed whose name it was.
+        const mismatch = verified.kind === "wrong" && verified.mismatch === true;
+        if (mismatch || verified.kind === "unavailable") await throttle.guard.passwordGiveBack(reservation);
+        if (mismatch) await throttle.guard.countNameFailure(username);
       } finally {
         slot();
       }
