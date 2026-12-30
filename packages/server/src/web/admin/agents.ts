@@ -81,7 +81,7 @@ function levelWarning(a: AgentSummary): Html {
   if (r === undefined) return html``;
   const returns = a.redirectHosts.join(", ");
   const text =
-    r === "loopback_only" ? AGENTS.reason.loopback_only(returns) : r === "redirect_other_origin" ? AGENTS.reason.redirect_other_origin(returns, a.clientHost) : r === "loopback_and_other" ? AGENTS.reason.loopback_and_other : AGENTS.reason.dynamic_registration;
+    r === "loopback_only" ? AGENTS.reason.loopback_only(returns) : r === "redirect_other_origin" ? (a.registration === "cimd" ? AGENTS.reason.redirect_other_origin(returns, a.clientHost) : AGENTS.reason.redirect_other_registered(returns)) : r === "loopback_and_other" ? AGENTS.reason.loopback_and_other : AGENTS.reason.dynamic_registration;
   return html`<div class="warning"><strong>${AGENTS.warningLead}</strong> ${text}</div>`;
 }
 

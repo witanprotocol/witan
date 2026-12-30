@@ -61,12 +61,16 @@ describe("agents list (wireframe 12)", () => {
       agent("R2", { displayName: "Team Writer", level: "A4", levelReason: "redirect_other_origin", clientHost: "writer.example.com", redirectHosts: ["writer.example.com:8443"] }),
       agent("R3", { displayName: "Both", level: "A4", levelReason: "loopback_and_other", redirectHosts: ["127.0.0.1", "app.example.com"] }),
       agent("R4", { displayName: "Self", level: "A4", levelReason: "dynamic_registration" }),
+      // A pre-registered client published no description, and its client ID names no site (#150).
+      agent("R5", { displayName: "Desk", registration: "preregistered", level: "A4", levelReason: "redirect_other_origin", address: "desk-01", clientHost: "desk-01", redirectHosts: ["desk.example.com"] }),
     ]);
     const t = textOf((await a.get("/admin/agents", "admin")).body);
     expect(t).toContain("Warning: this agent returns only to the person's own computer (127.0.0.1). Any other program on that computer could claim to be it.");
     expect(t).toContain("Warning: this agent sends people back to writer.example.com:8443, which is not where it published its description (writer.example.com). Witan cannot tell whether that address belongs to the same app.");
     expect(t).toContain("Warning: this agent returns both to the person's own computer and to a website.");
     expect(t).toContain("Warning: this agent registered itself with Witan. Nobody has checked its name or website.");
+    expect(t).toContain("Warning: this agent sends people back to desk.example.com and does not prove its identity with a key. Witan cannot tell which app answers at that address.");
+    expect(t).not.toContain("published its description (desk-01)");
   });
 
   it("a reset agent says it changed how it signs in and links to what changed; an agent with no name has no name block and is labelled by its document address", async () => {

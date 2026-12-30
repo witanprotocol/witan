@@ -599,6 +599,8 @@ export const AGENTS = {
   warningLead: "Warning:",
   reason: {
     loopback_only: (hosts: string): string => `this agent returns only to the person's own computer (${hosts}). ${LOOPBACK_TAIL}`,
+    /** A pre-registered client published no description, and its client ID is no site (#150). */
+    redirect_other_registered: (returns: string): string => `this agent sends people back to ${returns} and does not prove its identity with a key. Witan cannot tell which app answers at that address.`,
     redirect_other_origin: (returns: string, site: string): string => `this agent sends people back to ${returns}, which is not where it published its description (${site}). ${OTHER_ORIGIN_TAIL}`,
     loopback_and_other: LOOPBACK_AND_OTHER,
     dynamic_registration: DYNAMIC_REGISTRATION,
