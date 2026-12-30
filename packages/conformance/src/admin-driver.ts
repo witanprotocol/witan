@@ -17,7 +17,7 @@ export const ADMIN_PATH = {
   accounts: "/admin/accounts",
   accountNew: "/admin/accounts/new",
   account: (handle: string): string => `/admin/accounts/${handle}`,
-  accountAction: (handle: string, what: "setup-code" | "reset" | "reenable" | "signout" | "turn-off" | "turn-on" | "roles"): string => `/admin/accounts/${handle}/${what}`,
+  accountAction: (handle: string, what: "setup-code" | "reset" | "reenable" | "signout" | "turn-off" | "turn-on" | "roles" | "display-name"): string => `/admin/accounts/${handle}/${what}`,
   groups: "/admin/groups",
   groupNew: "/admin/groups/new",
   group: (id: string): string => `/admin/groups/${id}`,
@@ -40,6 +40,8 @@ export const ADMIN_PATH = {
 /** The field names this file chooses itself (see the header). */
 export const ADMIN_FORM = {
   name: "name",
+  /** The name shown to colleagues, on the creation form and on the account's own form (REQ-PRIN-026). */
+  displayName: "display_name",
   groupName: "name",
   description: "description",
   reason: "reason",
@@ -192,6 +194,14 @@ export class AdminDriver {
   }
   reenablePassword(b: Browser, handle: string): Promise<{ from: Pg; out: Pg }> {
     return this.accountAction(b, handle, "reenable");
+  }
+
+  /** Sets or changes the name shown to colleagues (REQ-PRIN-026), or removes it, each through its own form of the account's name page. */
+  setDisplayName(b: Browser, handle: string, name: string): Promise<{ from: Pg; out: Pg }> {
+    return this.accountAction(b, handle, "display-name", { [ADMIN_FORM.displayName]: name });
+  }
+  removeDisplayName(b: Browser, handle: string): Promise<{ from: Pg; out: Pg }> {
+    return this.act(b, ADMIN_PATH.accountAction(handle, "display-name"), new RegExp(`^${ADMIN_PATH.accountAction(handle, "display-name")}/remove$`));
   }
 
   /** Finds an account by its full handle (REQ-ADM-011): the accounts page's find form, a POST. */

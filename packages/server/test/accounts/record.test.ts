@@ -495,16 +495,17 @@ describe("the sealed person record", () => {
     }
   });
 
-  it("no table of the item store or the keyring holds a canary secret or credential ID in any form", async () => {
+  it("no table of the item store or the keyring holds a canary secret, credential ID or display name in any form", async () => {
     const h = await newPerson();
     await entry(h, "pz");
     await store.changeRecord(h, (r) => {
       r.totp = { secret: CANARY };
       r.passkeys.push(passkey("pz"));
       r.webauthnUserId = "CANARY-USER-ID-abc";
+      r.displayName = "CANARY-SHOWN-NAME-abc";
     });
     const forms = (s: string) => [s, Buffer.from(s).toString("hex"), Buffer.from(s).toString("base64"), Buffer.from(s).toString("base64url")];
-    const needles = [CANARY, `${CANARY_ID}-pz`, "CANARY-USER-ID-abc"].flatMap(forms);
+    const needles = [CANARY, `${CANARY_ID}-pz`, "CANARY-USER-ID-abc", "CANARY-SHOWN-NAME-abc"].flatMap(forms);
     for (const [pool, label] of [[k.db.pool, "item store"], [kr, "keyring"]] as const) {
       const tables = (await pool.query<{ t: string }>("select quote_ident(schemaname) || '.' || quote_ident(tablename) as t from pg_tables where schemaname not in ('pg_catalog', 'information_schema')")).rows;
       for (const { t } of tables) {
