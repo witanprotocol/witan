@@ -32,8 +32,8 @@ const asRecord = (v: unknown): Record<string, unknown> | null => (typeof v === "
 
 /**
  * The readability of references for one viewing human, as that human (REQ-AUD-051, REQ-AUTHZ-021, 030): the user half of the decision point only, no
- * agent. A version is readable if the viewer may read it now: published in a scope the viewer reads, or the viewer's own private or pending version.
- * A withheld, erased, superseded or deleted version is never readable, and a version that does not exist reads the same as one that is hidden. The
+ * agent. A version is readable if the viewer may read it now: published or superseded in a scope the viewer reads, or the viewer's own private, pending or superseded version.
+ * A withheld, erased or deleted version is never readable, and a version that does not exist reads the same as one that is hidden. The
  * database session carries the viewer's row-level security settings, so a row the viewer may not read is not even returned, and the decision point's
  * own answer is then required on top of it. Built for one page request and thrown away: nothing is cached across requests (stale permission).
  */

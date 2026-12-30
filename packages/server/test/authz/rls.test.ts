@@ -248,6 +248,10 @@ describe("row-level security", () => {
       for (const id of [ids.bobPrivate, ids.alicePending, ids.aliceOld, ids.finPub, "iv_none"]) expect(await replace(aliceSettings(), id), id).toBe(false);
       expect(await replace(aliceSettings(false), ids.alicePrivate)).toBe(false);
       expect(await replace(aliceSettings(), ids.alicePrivate)).toBe(true);
+      // The same version as a correction of a shared one that came back to its writer: it is proposed again, never replaced (REQ-WRT-033).
+      await db.pool.query("update item_versions set supersedes = $2 where id = $1", [ids.alicePrivate, ids.finPub]);
+      expect(await replace(aliceSettings(), ids.alicePrivate)).toBe(false);
+      await db.pool.query("update item_versions set supersedes = null where id = $1", [ids.alicePrivate]);
     });
 
     it("refuses to publish: a published row is never an insert of the app role", async () => {
