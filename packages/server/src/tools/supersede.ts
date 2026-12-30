@@ -5,7 +5,7 @@
 // (T1) and replaces it at once (T6). It is the write of `brain_remember` with the predecessor named: the same order, one path to the store.
 import type { TokenContext } from "../oauth/tokens.js";
 import { writeNote, type NoteArgs } from "./remember.js";
-import { INVALID_INPUT, success, type ToolOutcome } from "./result.js";
+import { INVALID_INPUT, INVALID_STATE, NOT_CORRECTABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
 import type { ToolDeps } from "./shared.js";
 
@@ -13,5 +13,6 @@ export async function brainSupersede(d: ToolDeps, token: TokenContext, args: unk
   if (!validInput("brain_supersede", args)) return INVALID_INPUT;
   const { item_id: predecessorId, ...note } = args as Omit<NoteArgs, "target_scope_id"> & { item_id: string };
   const r = await writeNote(d, token, note, predecessorId);
-  return "item" in r ? success({ item: r.item, predecessor_id: predecessorId }) : r;
+  if ("item" in r) return success({ item: r.item, predecessor_id: predecessorId });
+  return r === INVALID_STATE ? NOT_CORRECTABLE : r;
 }

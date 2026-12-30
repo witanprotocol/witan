@@ -2,9 +2,10 @@
 // Copyright 2026 The Witan Authors
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, UNAVAILABLE, type ToolOutcome } from "../../src/tools/result.js";
+import { INVALID_INPUT, NOT_CORRECTABLE, NOT_FOUND, UNAVAILABLE, type ToolOutcome } from "../../src/tools/result.js";
 import { validOutput } from "../../src/tools/schemas.js";
 import type { WireItem } from "../../src/tools/wire.js";
+import type { Pdp } from "../../src/authz/pdp.js";
 import { addAgent, addGrant } from "../helpers/authz.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 
@@ -97,11 +98,37 @@ describe("brain_supersede", () => {
     const before = await stored();
     const res = await Promise.all([supersede(old, { title: "A" }, a.e.w.alice, "ag-all"), supersede(old, { title: "B" }, a.e.w.alice, "ag-all")]);
     expect(res.filter((r) => !r.isError)).toHaveLength(1);
-    expect(res.find((r) => r.isError)).toEqual(INVALID_STATE);
+    expect(res.find((r) => r.isError)).toEqual(NOT_CORRECTABLE);
     const after = await stored();
     expect(after.versions).toHaveLength(before.versions.length + 1);
     expect(after.keys).toBe(before.keys + 1);
     expect((await events(old)).map((x) => x.event)).toEqual(["supersede"]);
+  });
+
+  it.each([
+    ["once, is tried again on what is there now", 1],
+    ["each time, is unavailable and stores nothing, and never says that the draft cannot be corrected", Infinity],
+  ])("a correction of a draft whose search row is changed while it runs, %s", async (_name, times) => {
+    const old = await draft();
+    const before = await stored();
+    let left = times;
+    const wrapPdp = (p: Pdp): Pdp => ({
+      ...p,
+      evaluations: async (r) => {
+        const out = await p.evaluations(r);
+        if (left-- > 0) await pool().query("update search.entries set version_id = version_id");
+        return out;
+      },
+    });
+    const r = await a.e.call("brain_supersede", { item_id: old, ...text }, { person: a.e.w.alice, agent: "ag-all", wrapPdp });
+    if (times === 1) {
+      itemOf(r);
+      expect((await row(old)).status).toBe("superseded");
+      expect((await stored()).versions).toHaveLength(before.versions.length + 1);
+    } else {
+      expect(r).toEqual(UNAVAILABLE);
+      expect(await stored()).toEqual(before);
+    }
   });
 
   describe("a version that cannot be corrected (REQ-WRT-033)", () => {
@@ -115,7 +142,7 @@ describe("brain_supersede", () => {
     ])("%s is invalid_state, with nothing stored", async (_name, make) => {
       const id = await make();
       const before = await stored();
-      expect(await supersede(id, {}, a.e.w.alice, "ag-all")).toEqual(INVALID_STATE);
+      expect(await supersede(id, {}, a.e.w.alice, "ag-all")).toEqual(NOT_CORRECTABLE);
       expect(await stored()).toEqual(before);
     });
 

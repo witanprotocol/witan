@@ -27,8 +27,11 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
   return "item" in r ? success({ item: r.item }) : r;
 }
 
-/** Writes one version from arguments that passed their schema: for `brain_remember`, and with `supersedes` for `brain_supersede`. */
-export async function writeNote(d: ToolDeps, token: TokenContext, a: NoteArgs, supersedes?: string): Promise<{ item: WireItem } | ToolOutcome> {
+/**
+ * Writes one version from arguments that passed their schema: for `brain_remember`, and with `supersedes` for `brain_supersede`. A write that another call
+ * overtook stored nothing and is tried once more, on a new context: everything is checked again, on what is there now.
+ */
+export async function writeNote(d: ToolDeps, token: TokenContext, a: NoteArgs, supersedes?: string, again = false): Promise<{ item: WireItem } | ToolOutcome> {
   if (!hasVisibleChar(a.title)) return INVALID_INPUT;
   // A label the deployment has not configured is a rule that depends only on the arguments and the configuration (REQ-ITEM-031).
   if (a.label !== undefined && !d.labels.some((l) => l.name === a.label)) return INVALID_INPUT;
@@ -88,6 +91,7 @@ export async function writeNote(d: ToolDeps, token: TokenContext, a: NoteArgs, s
     return r.kind === "invalid_state" ? INVALID_STATE : NOT_FOUND;
   } catch (e) {
     if (e instanceof WriteUnavailable) {
+      if (e.raced && !again) return writeNote(d, token, a, supersedes, true);
       d.log?.(`write unavailable: ${e.reason}`);
       return UNAVAILABLE;
     }

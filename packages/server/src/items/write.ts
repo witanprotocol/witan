@@ -68,8 +68,11 @@ export type WriteResult<R = undefined> = { kind: "not_found" } | { kind: "invali
 
 /** The version, its source chain or its read log entry could not be stored, or the key service failed: nothing is stored, the tool answers `unavailable`. */
 export class WriteUnavailable extends Error {
-  /** Why, as a class only (see `failureClass`): for the operator's log, never for the caller. */
-  constructor(readonly reason: string = "error") {
+  /**
+   * `reason`: why, as a class only (see `failureClass`): for the operator's log, never for the caller. `raced`: a row this write read or locks was changed by
+   * another call that ended since the write began to read (40001). A new write sees that change, so the caller may try once more.
+   */
+  constructor(readonly reason: string = "error", readonly raced = false) {
     super("");
   }
 }
@@ -203,7 +206,7 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     // An answer from the server (an error with a SQLSTATE) means the transaction did not commit. Anything else after COMMIT was sent is unknown.
     const outcomeUnknown = committing && !(e instanceof pg.DatabaseError);
     if (sealed && !outcomeUnknown) await sealed.discardNeverStoredKey().catch(() => undefined);
-    throw new WriteUnavailable(failureClass(e));
+    throw new WriteUnavailable(failureClass(e), e instanceof pg.DatabaseError && e.code === "40001");
   }
 }
 
@@ -222,16 +225,12 @@ async function correctable(ctx: RequestCtx, v: VersionRef): Promise<boolean> {
   return pred === null || (pred !== "unknown" && pred.kind === "private");
 }
 
-/** T6. False when the version is not private any more: it was corrected, proposed or removed by a call that ended since this one began to read. */
-async function supersedePrivate(ctx: RequestCtx, versionId: string, at: Date): Promise<boolean> {
-  try {
-    return (await ctx.client.query<{ ok: boolean }>("select witan_supersede_private($1, $2, $3) as ok", [versionId, at, ctx.agent])).rows[0]?.ok === true;
-  } catch (e) {
-    // The request reads at one point in time (repeatable read), so a row that changed after it is a serialization failure and not a row to look at again.
-    if (e instanceof pg.DatabaseError && e.code === "40001") return false;
-    throw e;
-  }
-}
+/**
+ * T6. A version, or its search row, that another call changed since this one began to read is a serialization failure (the request reads at one point in time),
+ * and the write is tried again on a new transaction, which looks at the state again.
+ */
+const supersedePrivate = async (ctx: RequestCtx, versionId: string, at: Date): Promise<boolean> =>
+  (await ctx.client.query<{ ok: boolean }>("select witan_supersede_private($1, $2, $3) as ok", [versionId, at, ctx.agent])).rows[0]?.ok === true;
 
 /** Every version of one note has the same item ID. */
 async function itemIdOf(ctx: RequestCtx, versionId: string): Promise<string> {

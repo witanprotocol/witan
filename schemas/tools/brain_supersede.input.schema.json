@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://witanprotocol.dev/schemas/0.1/tools/brain_supersede.input.schema.json",
   "title": "brain_supersede input",
-  "description": "Write a corrected version of an item. A correction of a published item is proposed to the same scope and goes through the same approval flow; the old version stays until the new one is published. A correction of one of the caller's private items stays private. A correction that was rejected or withdrawn cannot be corrected itself (invalid_state): propose it again with brain_propose, or call this tool on the published item. The label is not carried over: send it again to keep it.",
+  "description": "Write a corrected version of an item. A correction of a published item is proposed to the same scope and goes through the same approval flow; the old version stays until the new one is published. A correction of one of the caller's private items stays private. A correction that was rejected or withdrawn cannot be corrected itself (invalid_state): propose it again with brain_propose, unless the item it corrects has been replaced since: then correct the newest version. The label is not carried over: send it again to keep it.",
   "type": "object",
   "properties": {
     "item_id": {
