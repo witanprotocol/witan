@@ -11,7 +11,7 @@ import { qualifyingStewards } from "../items/declass.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
 
-export type ActionName = "read" | "write_private" | "propose" | "reject";
+export type ActionName = "read" | "write_private" | "propose" | "supersede" | "reject";
 /** Actions of the human pages: evaluated for the user only, so a tool can never obtain them (REQ-AUTHZ-002 table). */
 export type PageActionName = "approve_read" | "declassify_read";
 
@@ -180,6 +180,7 @@ export function createPdp(deps: { db: Db; directory: Directory; orgId: string; o
       case "write_private":
         return scope.kind === "private" && scope.ownerHandle === handle;
       case "propose":
+      case "supersede": // a shared version; the caller's own draft is `write_private` (REQ-AUTHZ-042)
         return scope.kind !== "private" && (await memberOf(scope, f));
       case "reject":
         // A steward of the target, for a proposal they may read as its steward (REQ-AUTHZ-022, 042), whoever wrote it; or a steward of the scope the version

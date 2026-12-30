@@ -5,7 +5,8 @@
 // seam (ruling #124), which seeds published versions through `sealVersion` on its own owner connection.
 import pg from "pg";
 import { failureClass, type RequestCtx } from "../authz/context.js";
-import { checkCitations, checkPrivateWrite, checkTargetScope } from "../authz/pep.js";
+import type { VersionRef } from "../authz/permit.js";
+import { checkCitations, checkPrivateWrite, checkSupersede, checkTargetScope, checkVersion } from "../authz/pep.js";
 import type { Clock } from "../clock.js";
 import type { KeyService } from "../crypto/key-service.js";
 import { ID_PREFIXES, mintId } from "../ids.js";
@@ -16,7 +17,7 @@ import { record, recordedScope } from "./read-log.js";
 import type { Embedder } from "../search/embedder.js";
 import { index } from "../search/projection.js";
 import { indexTextOf, sealVersion, type ExternalCitation, type ItemBody, type SealedVersion } from "./sealing.js";
-import { agentSnapshot, insertCitations, insertEvents, insertProposal, insertSourceRows, insertVersion } from "./store.js";
+import { agentSnapshot, insertCitations, insertEvents, insertProposal, insertSourceRows, insertVersion, predecessorScope } from "./store.js";
 
 /** The wire's `item_id` of an item citation names a version (an item's `id` on the wire is its version ID, REQ-ITEM-001). */
 export type WriteSource = { type: "item"; itemId: string } | { type: "external"; uri: string; title?: string; accessedAt?: string };
@@ -30,6 +31,8 @@ export interface WriteInput {
   sources: readonly WriteSource[];
   /** A group or org scope to propose into. Omitted for a private (T1) write. */
   targetScopeId?: string;
+  /** The version this write corrects (`brain_supersede`). It decides where the new version goes, so `targetScopeId` is not given with it. */
+  supersedes?: string;
   /** The vector of `indexTextOf` of the title and content, when the caller embedded it before taking a connection. */
   vector?: number[];
 }
@@ -60,7 +63,8 @@ export interface Written {
   observed: string[];
 }
 
-export type WriteResult<R = undefined> = { kind: "not_found" } | ({ kind: "written"; rendered: R } & Written);
+/** `invalid_state`: only for a correction, of a version the caller may correct but that is in no state for it (REQ-WRT-033). */
+export type WriteResult<R = undefined> = { kind: "not_found" } | { kind: "invalid_state" } | ({ kind: "written"; rendered: R } & Written);
 
 /** The version, its source chain or its read log entry could not be stored, or the key service failed: nothing is stored, the tool answers `unavailable`. */
 export class WriteUnavailable extends Error {
@@ -73,7 +77,8 @@ export class WriteUnavailable extends Error {
 /**
  * Checks, seals, stores, records the read, commits. The request's transaction ends here on every outcome (commit, or rollback), and the result
  * is returned only after the commit. Order (REQ-AUTHZ-034, TOOL-102 to 104): the agent's `write_private`, the target scope, then the citations; any
- * refusal is the one `not_found` and stores nothing, in either database.
+ * refusal is the one `not_found` and stores nothing, in either database. For a correction (REQ-TOOL-801) the permit to read and to correct the predecessor
+ * takes the place of the first two, and its state is looked at last: that refusal is `invalid_state`.
  *
  * Across the two databases the data key is written to the keyring first. After a definite rollback it is removed again; after a commit whose
  * outcome is unknown (the connection dropped once COMMIT was sent) it is left, because the version may exist and would then be unreadable
@@ -89,12 +94,18 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
   let sealed: SealedVersion | undefined;
   let committing = false;
   try {
-    if (!(await checkPrivateWrite(ctx))) return await refuse(ctx);
+    let predecessor: VersionRef | undefined;
+    if (input.supersedes !== undefined) {
+      predecessor = (await ctx.versionRefs([input.supersedes]))[0];
+      if (!predecessor || !(await checkVersion(ctx, predecessor)) || !(await checkSupersede(ctx, predecessor))) return await refuse(ctx);
+    } else if (!(await checkPrivateWrite(ctx))) return await refuse(ctx);
 
+    // A correction of a published version is proposed to the scope that version is in (REQ-WRT-030). The `propose` grant is not asked for it (REQ-WRT-033).
+    const targetScopeId = predecessor?.status === "published" ? predecessor.scopeId : input.targetScopeId;
     let targetKind: "group" | "org" | null = null;
-    if (input.targetScopeId !== undefined) {
-      if (!(await checkTargetScope(ctx, input.targetScopeId))) return await refuse(ctx);
-      const kind = (await ctx.scopeInfo([input.targetScopeId])).get(input.targetScopeId)?.kind;
+    if (targetScopeId !== undefined) {
+      if (!predecessor && !(await checkTargetScope(ctx, targetScopeId))) return await refuse(ctx);
+      const kind = (await ctx.scopeInfo([targetScopeId])).get(targetScopeId)?.kind;
       if (kind !== "group" && kind !== "org") return await refuse(ctx);
       targetKind = kind;
     }
@@ -105,10 +116,13 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     if (refs.some((r) => r.status === "pending" && r.writerHandle !== ctx.person)) return await refuse(ctx);
     if (!(await checkCitations(ctx, cited))) return await refuse(ctx);
 
+    if (predecessor && !(await correctable(ctx, predecessor))) return await refuse(ctx, "invalid_state");
+
     const snapshot = await snapshotForWrite(ctx.client, {
       person: ctx.person,
       privateScopeId: ctx.privateScopeId,
-      declared: refs.map((r) => ({ versionId: r.id, recordedScopeId: recordedScope(r, ctx.person) })),
+      // The predecessor counts as a declared source, listed or not (REQ-SEC-034, REQ-PROV-005). It is no citation: `sources` holds what the caller gave.
+      declared: [...refs, ...(predecessor ? [predecessor] : [])].map((r) => ({ versionId: r.id, recordedScopeId: recordedScope(r, ctx.person) })),
     });
     const agent = await agentSnapshot(ctx.client, ctx.agent);
     if (!agent) throw new Error("agent entry missing");
@@ -126,10 +140,12 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     if (!vector) throw new Error("the embedder returned no vector");
 
     const versionId = mintId(ID_PREFIXES.version);
-    const itemId = mintId(ID_PREFIXES.item);
-    const status = input.targetScopeId === undefined ? "private" : "pending";
+    const status = targetScopeId === undefined ? "private" : "pending";
     const createdAt = deps.clock.now();
-    sealed = await sealVersion(deps.keys, deps.ring, { versionId, orgId: ctx.org, scopeId: ctx.privateScopeId, scopeKind: "private", targetScopeId: input.targetScopeId ?? null, writerHandle: ctx.person, status, body });
+    // A private predecessor is replaced at once (T6). Before the data key is made, so that the later of two corrections leaves none.
+    if (predecessor?.status === "private" && !(await supersedePrivate(ctx, predecessor.id, createdAt))) return await refuse(ctx, "invalid_state");
+    const itemId = predecessor ? await itemIdOf(ctx, predecessor.id) : mintId(ID_PREFIXES.item);
+    sealed = await sealVersion(deps.keys, deps.ring, { versionId, orgId: ctx.org, scopeId: ctx.privateScopeId, scopeKind: "private", targetScopeId: targetScopeId ?? null, writerHandle: ctx.person, status, body });
 
     await insertVersion(ctx.client, {
       id: versionId,
@@ -138,8 +154,9 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
       scopeId: ctx.privateScopeId,
       scopeKind: "private",
       status,
-      targetScopeId: input.targetScopeId ?? null,
+      targetScopeId: targetScopeId ?? null,
       targetScopeKind: targetKind,
+      supersedes: predecessor?.id ?? null,
       writerHandle: ctx.person,
       agentClientId: ctx.agent,
       agentLevel: agent.level,
@@ -152,12 +169,12 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
     await insertCitations(ctx.client, versionId, itemCites);
     await insertSourceRows(ctx.client, versionId, snapshot);
     await insertEvents(ctx.client, versionId, status === "pending" ? ["write", "propose"] : ["write"], ctx.person, createdAt);
-    if (input.targetScopeId !== undefined) {
+    if (targetScopeId !== undefined) {
       // The declassification requirement of the proposal, from the snapshot just stored and the removed-source walk (REQ-WRT-037), in the same transaction.
       // Serialised with the reject of a source (migration 0056, final review S5): see `brain_propose`.
       await ctx.client.query("select witan_lock_proposal_sources($1)", [versionId]);
-      const scopes = await requirementScopes(ctx.client, { rows: snapshot, targetScopeId: input.targetScopeId, ownPrivateScopeId: ctx.privateScopeId });
-      await insertProposal(ctx.client, versionId, ctx.person, input.targetScopeId, createdAt);
+      const scopes = await requirementScopes(ctx.client, { rows: snapshot, targetScopeId: targetScopeId, ownPrivateScopeId: ctx.privateScopeId });
+      await insertProposal(ctx.client, versionId, ctx.person, targetScopeId, createdAt);
       await recordRequirements(ctx.client, versionId, scopes, createdAt);
     }
     // The new version is a version the result carries as an item: it is recorded in this transaction, before anything is sent (REQ-SEC-070 item 1).
@@ -168,7 +185,7 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
       itemId,
       scopeId: ctx.privateScopeId,
       status,
-      targetScopeId: input.targetScopeId ?? null,
+      targetScopeId: targetScopeId ?? null,
       targetScopeKind: targetKind,
       createdAt,
       body,
@@ -190,7 +207,35 @@ export async function writeVersion<R>(ctx: RequestCtx, deps: WriteDeps, input: W
   }
 }
 
-async function refuse(ctx: RequestCtx): Promise<{ kind: "not_found" }> {
+async function refuse<K extends "not_found" | "invalid_state" = "not_found">(ctx: RequestCtx, kind: K = "not_found" as K): Promise<{ kind: K }> {
   await ctx.abort();
-  return { kind: "not_found" };
+  return { kind };
+}
+
+/**
+ * May this version, which the caller may correct, be corrected in the state it is in (REQ-WRT-033)? A published one, or a private one that is not itself a
+ * correction of a version in a group or org scope: that one was returned, and it is proposed again or the shared version is corrected anew.
+ */
+async function correctable(ctx: RequestCtx, v: VersionRef): Promise<boolean> {
+  if (v.status !== "private") return v.status === "published";
+  const pred = await predecessorScope(ctx.client, v.id);
+  return pred === null || (pred !== "unknown" && pred.kind === "private");
+}
+
+/** T6. False when the version is not private any more: it was corrected, proposed or removed by a call that ended since this one began to read. */
+async function supersedePrivate(ctx: RequestCtx, versionId: string, at: Date): Promise<boolean> {
+  try {
+    return (await ctx.client.query<{ ok: boolean }>("select witan_supersede_private($1, $2, $3) as ok", [versionId, at, ctx.agent])).rows[0]?.ok === true;
+  } catch (e) {
+    // The request reads at one point in time (repeatable read), so a row that changed after it is a serialization failure and not a row to look at again.
+    if (e instanceof pg.DatabaseError && e.code === "40001") return false;
+    throw e;
+  }
+}
+
+/** Every version of one note has the same item ID. */
+async function itemIdOf(ctx: RequestCtx, versionId: string): Promise<string> {
+  const id = (await ctx.client.query<{ item_id: string }>("select item_id from item_versions where id = $1", [versionId])).rows[0]?.item_id;
+  if (!id) throw new Error("the predecessor is gone");
+  return id;
 }

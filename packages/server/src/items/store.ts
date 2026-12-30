@@ -202,6 +202,21 @@ export async function loadVersionLinks(db: Db, ids: readonly string[]): Promise<
 }
 
 /**
+ * The scope of the version that this version of the caller's own corrects, as it is now (through the owner's function: the predecessor may be hidden).
+ * Null when it corrects none; `unknown` when it names one that cannot be found.
+ */
+export async function predecessorScope(db: Db, versionId: string): Promise<{ id: string; kind: string } | null | "unknown"> {
+  const { rows } = await db.query<{ supersedes: string | null; scope_id: string | null; scope_kind: string | null }>(
+    "select v.supersedes, p.scope_id, p.scope_kind from item_versions v left join witan_predecessor_scope(v.id) p on true where v.id = $1",
+    [versionId],
+  );
+  const r = rows[0];
+  if (!r) return "unknown";
+  if (r.supersedes === null) return null;
+  return r.scope_id === null || r.scope_kind === null ? "unknown" : { id: r.scope_id, kind: r.scope_kind };
+}
+
+/**
  * The next page of versions eligible for search (REQ-CRYPT-126), after `afterId` in ID order, as the rebuild's `witan_indexer` connection sees them.
  * Same eligibility as `search.indexable_count()`; there is no request here, so no access decision.
  */
@@ -234,6 +249,8 @@ export interface NewVersionRow {
   status: "private" | "pending";
   targetScopeId: string | null;
   targetScopeKind: "group" | "org" | null;
+  /** The version this one corrects, or null. */
+  supersedes: string | null;
   writerHandle: string;
   agentClientId: string;
   agentLevel: string;
@@ -247,9 +264,9 @@ export interface NewVersionRow {
 export async function insertVersion(db: Db, r: NewVersionRow): Promise<void> {
   await db.query(
     `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, target_scope_id, target_scope_kind, writer_handle,
-                                agent_client_id, agent_level, agent_name, agent_written, trust_level, created_at, dek_id, body)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true, 'unreviewed', $13, $14, $15)`,
-    [r.id, r.itemId, r.orgId, r.scopeId, r.scopeKind, r.status, r.targetScopeId, r.targetScopeKind, r.writerHandle, r.agentClientId, r.agentLevel, r.agentName, r.createdAt, r.dekId, r.body],
+                                agent_client_id, agent_level, agent_name, agent_written, trust_level, created_at, dek_id, body, supersedes)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true, 'unreviewed', $13, $14, $15, $16)`,
+    [r.id, r.itemId, r.orgId, r.scopeId, r.scopeKind, r.status, r.targetScopeId, r.targetScopeKind, r.writerHandle, r.agentClientId, r.agentLevel, r.agentName, r.createdAt, r.dekId, r.body, r.supersedes],
   );
 }
 

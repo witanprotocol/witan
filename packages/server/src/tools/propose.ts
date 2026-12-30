@@ -9,12 +9,13 @@
 // The state change runs through `transitionVersion` on its own connection (REQ-CRYPT-032): the version row is locked, the version is checked again against
 // the locked row, the data key gets its `pending` wrap, the version moves and the requirement is computed, all in one transaction. The request's own
 // transaction has ended by then, so a request never holds two connections. The result is built from the version as it will be, before that.
+import type { PoolClient } from "pg";
 import { failureClass } from "../authz/context.js";
 import { checkPrivateWrite, checkTargetScope, checkVersion } from "../authz/pep.js";
 import { KeyServiceUnavailable } from "../crypto/key-service.js";
 import { openVersions } from "../items/sealing.js";
 import { openProposal, requirementScopes, storedSnapshot } from "../items/declass.js";
-import { loadSealedRows, loadVersionLinks, loadVersionMeta, insertEvents } from "../items/store.js";
+import { loadSealedRows, loadVersionLinks, loadVersionMeta, insertEvents, predecessorScope } from "../items/store.js";
 import { record } from "../items/read-log.js";
 import { transitionVersion, type TransitionSpec } from "../items/transition.js";
 import type { TokenContext } from "../oauth/tokens.js";
@@ -23,6 +24,15 @@ import { validInput } from "./schemas.js";
 import { establish, renderItems, reporterOf, unchangedOf, type ToolDeps } from "./shared.js";
 
 type Refusal = "invalid_state" | "invalid_input" | "hidden";
+
+/**
+ * REQ-WRT-030: a correction of a version in a group or org scope goes to that scope only, whatever has become of the version. One whose predecessor cannot be
+ * found fits no target, because nobody can say where it belongs.
+ */
+async function targetFitsPredecessor(db: Pick<PoolClient, "query">, itemId: string, targetId: string): Promise<boolean> {
+  const pred = await predecessorScope(db, itemId);
+  return pred === null || (pred !== "unknown" && (pred.kind === "private" || pred.id === targetId));
+}
 
 export async function brainPropose(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
   if (!validInput("brain_propose", args)) return INVALID_INPUT;
@@ -48,8 +58,8 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
     if (!permit) return NOT_FOUND;
 
     // REQ-WRT-030: a correction whose predecessor is in a group or org scope is proposed to that scope only.
-    const pred = (await ctx.client.query<{ scope_id: string; scope_kind: string }>("select scope_id, scope_kind from witan_predecessor_scope($1)", [itemId])).rows[0];
-    if (pred && (pred.scope_kind === "group" || pred.scope_kind === "org") && pred.scope_id !== targetId) return INVALID_INPUT;
+    // A version that has left the private scope goes nowhere: its state decides below.
+    if (ref.scopeId === ctx.privateScopeId && !(await targetFitsPredecessor(ctx.client, itemId, targetId))) return INVALID_INPUT;
     if (ref.status !== "private") return INVALID_STATE;
 
     const report = reporterOf(d, ctx);
@@ -91,8 +101,7 @@ export async function brainPropose(d: ToolDeps, token: TokenContext, args: unkno
         return null;
       }
       // The predecessor's scope through the definer function, as the request's own check reads it: the predecessor may be a version the policy hides.
-      const pred = (await tx.query<{ scope_id: string; scope_kind: string }>("select scope_id, scope_kind from witan_predecessor_scope($1)", [itemId])).rows[0];
-      if (pred && (pred.scope_kind === "group" || pred.scope_kind === "org") && pred.scope_id !== targetId) {
+      if (!(await targetFitsPredecessor(tx, itemId, targetId))) {
         why.refusal = "invalid_input";
         return null;
       }

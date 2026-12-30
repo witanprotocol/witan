@@ -183,6 +183,10 @@ describe("decision point", () => {
       expect((await decide(w.alice, "ag-groups", "propose", S().other, "pending", S().priv.alice))[0]).toBe(false);
       expect((await decide(w.bob, "ag-org", "propose", S().org, "pending", S().priv.bob))[0]).toBe(true);
       expect((await decide(w.alice, "ag-groups", "propose", S().priv.alice, "pending", S().priv.alice))[0]).toBe(false);
+      // The same people may correct a shared version; an agent needs its own grant for it (REQ-WRT-033), and `propose` is not that grant.
+      expect(await decide(w.alice, "ag-groups", "supersede", S().fin, "published", S().priv.alice)).toEqual([true, false]);
+      expect((await decide(w.bob, "ag-groups", "supersede", S().fin, "published", S().priv.bob))[0]).toBe(false);
+      expect((await decide(w.alice, "ag-groups", "supersede", S().priv.alice, "private", S().priv.alice))[0]).toBe(false);
     });
   });
 

@@ -8,11 +8,12 @@ import type { VersionMeta } from "../items/store.js";
 import { indexTextOf } from "../items/sealing.js";
 import { writeVersion, WriteUnavailable, type WriteSource } from "../items/write.js";
 import { hasVisibleChar } from "../items/title.js";
-import { INVALID_INPUT, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
+import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, UNAVAILABLE, success, type ToolOutcome } from "./result.js";
 import { validInput } from "./schemas.js";
 import { establish, renderItems, type ToolDeps } from "./shared.js";
+import type { WireItem } from "./wire.js";
 
-interface RememberArgs {
+export interface NoteArgs {
   title: string;
   content: string;
   target_scope_id?: string;
@@ -22,7 +23,12 @@ interface RememberArgs {
 
 export async function brainRemember(d: ToolDeps, token: TokenContext, args: unknown): Promise<ToolOutcome> {
   if (!validInput("brain_remember", args)) return INVALID_INPUT;
-  const a = args as RememberArgs;
+  const r = await writeNote(d, token, args as NoteArgs);
+  return "item" in r ? success({ item: r.item }) : r;
+}
+
+/** Writes one version from arguments that passed their schema: for `brain_remember`, and with `supersedes` for `brain_supersede`. */
+export async function writeNote(d: ToolDeps, token: TokenContext, a: NoteArgs, supersedes?: string): Promise<{ item: WireItem } | ToolOutcome> {
   if (!hasVisibleChar(a.title)) return INVALID_INPUT;
   // A label the deployment has not configured is a rule that depends only on the arguments and the configuration (REQ-ITEM-031).
   if (a.label !== undefined && !d.labels.some((l) => l.name === a.label)) return INVALID_INPUT;
@@ -48,7 +54,7 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
     const r = await writeVersion(
       ctx,
       { keys: d.keys, ring: d.ring, clock: d.clock, embedder: d.embedder },
-      { title: a.title, content: a.content, label: a.label ?? null, sources, ...(vector ? { vector } : {}), ...(a.target_scope_id !== undefined ? { targetScopeId: a.target_scope_id } : {}) },
+      { title: a.title, content: a.content, label: a.label ?? null, sources, ...(vector ? { vector } : {}), ...(a.target_scope_id !== undefined ? { targetScopeId: a.target_scope_id } : {}), ...(supersedes !== undefined ? { supersedes } : {}) },
       // Built before the commit, on the write's own transaction: the new version is returned even when the agent may not read `private`, with every
       // citation filtered as for any read (REQ-TOOL-104, REQ-RET-007), and a failure here stores nothing.
       async (w) => {
@@ -67,7 +73,7 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
           agentWritten: true,
           trustLevel: "unreviewed",
           versionNumber: null,
-          supersedes: null,
+          supersedes: supersedes ?? null,
           approverHandle: null,
           supersededAt: null,
           approvedAt: null,
@@ -78,7 +84,8 @@ export async function brainRemember(d: ToolDeps, token: TokenContext, args: unkn
         return item;
       },
     );
-    return r.kind !== "written" ? NOT_FOUND : success({ item: r.rendered });
+    if (r.kind === "written") return { item: r.rendered };
+    return r.kind === "invalid_state" ? INVALID_STATE : NOT_FOUND;
   } catch (e) {
     if (e instanceof WriteUnavailable) {
       d.log?.(`write unavailable: ${e.reason}`);

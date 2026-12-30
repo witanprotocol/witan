@@ -242,6 +242,14 @@ describe("row-level security", () => {
       });
     });
 
+    it("replaces only the caller's own private version, and only when the agent may read the private scope", async () => {
+      const replace = (settings: ReturnType<typeof aliceSettings>, id: string) =>
+        asApp(settings, async (c) => (await c.query<{ ok: boolean }>("select witan_supersede_private($1, now(), 'ag') as ok", [id])).rows[0]?.ok);
+      for (const id of [ids.bobPrivate, ids.alicePending, ids.aliceOld, ids.finPub, "iv_none"]) expect(await replace(aliceSettings(), id), id).toBe(false);
+      expect(await replace(aliceSettings(false), ids.alicePrivate)).toBe(false);
+      expect(await replace(aliceSettings(), ids.alicePrivate)).toBe(true);
+    });
+
     it("refuses to publish: a published row is never an insert of the app role", async () => {
       await asApp(aliceSettings(), async (c) => {
         await expect(

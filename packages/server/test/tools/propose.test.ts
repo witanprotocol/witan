@@ -208,6 +208,26 @@ describe("brain_propose", () => {
       expect((await propose({ item_id: fix, target_scope_id: e.w.scopes.other })).structured).toEqual(NOT_FOUND.structured);
       itemOf(await propose({ item_id: fix, target_scope_id: e.w.scopes.fin }));
       expect((await row(fix)).status).toBe("pending");
+      // A correction that was published is in no state to be proposed, wherever it is sent.
+      const done = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.alice, title: "Published correction", content: "new", supersedes: pred });
+      for (const target of [e.w.scopes.fin, e.w.scopes.org]) expect((await propose({ item_id: done, target_scope_id: target })).structured).toEqual(INVALID_STATE.structured);
+    });
+
+    it("a correction whose predecessor cannot be found goes nowhere (REQ-WRT-030)", async () => {
+      const gone = await e.put({ scope: e.w.scopes.fin, kind: "group", writer: e.w.carol, title: "Gone", content: "old" });
+      const fix = await e.put({ scope: e.w.scopes.priv.alice, kind: "private", writer: e.w.alice, title: "Correction", content: "new", supersedes: gone });
+      const c = await e.k.db.pool.connect();
+      try {
+        // The foreign key keeps the row today; an erased version must keep its scope for this rule.
+        await c.query("begin");
+        await c.query("set local session_replication_role = replica");
+        await c.query("delete from item_versions where id = $1", [gone]);
+        await c.query("commit");
+      } finally {
+        c.release();
+      }
+      for (const target of [e.w.scopes.fin, e.w.scopes.org]) expect((await propose({ item_id: fix, target_scope_id: target })).structured).toMatchObject({ error: { code: "invalid_input" } });
+      expect((await row(fix)).status).toBe("private");
     });
   });
 
