@@ -277,6 +277,7 @@ pre.content.written { margin: 0; padding: var(--s3) var(--s4); font: 1.0625rem/1
 /* The warning block opens the sheet; the heading after it keeps its ordinary space. The "You wrote this" line has room after the lists above it (Ivy DB-3). */
 .body > .warning:first-child { margin: var(--s4) 0 0; }
 section.body .self, main > .self { margin-top: 1.5rem; }
+.body > pre.content + p { margin-top: var(--s3); }
 .body > p, .about-version { max-width: 46rem; }
 /* The answer is one card. */
 .decision { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s4); padding: var(--s3) var(--s4); background: var(--surface); border: 1px solid var(--card-line); border-radius: var(--panel-r); box-shadow: var(--lift); }
