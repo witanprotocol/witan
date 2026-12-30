@@ -56,10 +56,30 @@ export interface SearchPage {
   next: Position | null;
 }
 
+const wordsOf = (query: string): string[] => [...new Set((query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map((w) => w.slice(0, 64)))].slice(0, 32);
+
 /** The words of the query as quoted `tsquery` lexemes joined by OR. Letters and digits only, so nothing in the text reaches the query syntax. */
 function tsqueryOf(query: string): string | null {
-  const words = [...new Set((query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map((w) => w.slice(0, 64)))].slice(0, 32);
+  const words = wordsOf(query);
   return words.length === 0 ? null : words.map((w) => `'${w}'`).join(" | ");
+}
+
+/**
+ * The words of a search on the Brain pages, for a person who types the word they remember (decision #381): `loose` also finds words that begin like one of the
+ * search, `exact` the words themselves. A longer word loses its last letters, so that "deliveries" finds "delivery"; a short one or one with a digit has to be
+ * the word itself. A word of one or two letters counts only when the search has no longer one. No word of the corpus takes part (REQ-RET-012).
+ */
+function pageQueryOf(query: string): { loose: string | null; exact: string | null } {
+  const all = wordsOf(query);
+  const long = all.some((w) => [...w].length > 2);
+  const words = all.filter((w) => !long || [...w].length > 2 || /\p{N}/u.test(w));
+  const loose = (w: string): string => {
+    const letters = [...w];
+    const n = letters.length;
+    if (n < 4 || /\p{N}/u.test(w)) return `'${w}'`;
+    return `'${letters.slice(0, n - (n < 5 ? 0 : n < 7 ? 1 : n < 8 ? 2 : 3)).join("")}':*`;
+  };
+  return words.length === 0 ? { loose: null, exact: null } : { loose: words.map(loose).join(" | "), exact: words.map((w) => `'${w}'`).join(" | ") };
 }
 
 const SQL = `
@@ -73,17 +93,18 @@ with candidates as (
 ), vec as (
   select version_id, row_number() over (order by embedding <=> $5::vector, version_id collate "C") as r from candidates
 ), kw as (
-  select c.version_id, row_number() over (order by ts_rank_cd(c.tsv, q.tsq) desc, c.version_id collate "C") as r
+  select c.version_id, row_number() over (order by ts_rank_cd(c.tsv, q.tsq) desc, c.version_id collate "C") as r,
+         case when $11::text is not null and c.tsv @@ to_tsquery('simple', $11::text) then 1 else 0 end as exact
     from candidates c, (select to_tsquery('simple', $6::text) as tsq) q
    where $6::text is not null and c.tsv @@ q.tsq
 ), fused as (
-  select vec.version_id, (1000000000 / (60 + vec.r)) + coalesce(1000000000 / (60 + kw.r), 0) as score
+  select vec.version_id, (1000000000 / (60 + vec.r)) + coalesce(1000000000 / (60 + kw.r), 0) as score, coalesce(kw.exact, 0) as exact
     from vec left join kw using (version_id)
 )
-select version_id, score::text as score from fused
+select version_id, score::text as score, exact from fused
  where (not $10::boolean or version_id in (select version_id from kw))
-   and ($7::bigint is null or score < $7::bigint or (score = $7::bigint and version_id collate "C" > $8::text))
- order by fused.score desc, version_id collate "C"
+   and ($7::bigint is null or exact < $12::int or (exact = $12::int and (score < $7::bigint or (score = $7::bigint and version_id collate "C" > $8::text))))
+ order by fused.exact desc, fused.score desc, version_id collate "C"
  limit $9`;
 
 /** pgvector's error for two vectors of different sizes: SQLSTATE 22000 (data_exception) with the message `different vector dimensions`. */
@@ -100,17 +121,21 @@ export interface SearchCover {
   own: string;
 }
 
+/** A place in the ranking: for a search of the Brain pages also whether the version holds a word of the search itself (1) or one that begins like it (0). */
+export type RankPosition = Position & { exact?: number };
+
 /**
- * The ranked versions of one page, and one row more when there is one. With `wordsOnly` (the Brain page's search, for a person who reads titles) a version that
- * holds no word of the query is not a match; whether one does depends on the query and that version alone (REQ-RET-012), and the ranks do not change.
+ * The ranked versions of one page, and one row more when there is one. With `forPage` (the Brain pages' search, for a person who reads titles) a version with no
+ * word of the query and none that begins like one is not a match, and those with a word itself come first. Both depend on the query and that version alone
+ * (REQ-RET-012).
  */
 export async function ranked(
   client: RequestCtx["client"],
   deps: Pick<SearchDeps, "embedder" | "stale">,
   cover: SearchCover,
-  req: Omit<SearchRequest, "scopeIds">,
-  wordsOnly = false,
-): Promise<Array<{ version_id: string; score: string }>> {
+  req: Omit<SearchRequest, "scopeIds" | "after"> & { after: RankPosition | null },
+  forPage = false,
+): Promise<Array<{ version_id: string; score: string; exact: number }>> {
   let queryVector: number[];
   try {
     const state = await readiness(client, deps.embedder.modelId);
@@ -126,17 +151,20 @@ export async function ranked(
   }
 
   try {
-    const { rows } = await client.query<{ version_id: string; score: string }>(SQL, [
+    const words = forPage ? pageQueryOf(req.query) : { loose: tsqueryOf(req.query), exact: null };
+    const { rows } = await client.query<{ version_id: string; score: string; exact: number }>(SQL, [
       cover.org,
       [...cover.shared],
       cover.own,
       cover.person,
       vectorLiteral(queryVector),
-      tsqueryOf(req.query),
+      words.loose,
       req.after?.score ?? null,
       req.after?.versionId ?? null,
       req.limit + 1,
-      wordsOnly,
+      forPage,
+      words.exact,
+      req.after?.exact ?? 0,
     ]);
     return rows;
   } catch (e) {
