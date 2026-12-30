@@ -2,7 +2,7 @@
 
 Requirement prefix: `REQ-BRAIN-`. Test cases: `TC-LEAK-` and `TC-POIS-` in `spec/security/conformance-cases.md`. Schemas: `schemas/provenance.schema.json` (the events the page records), `schemas/audit-log.schema.json` (the record of setting titles aside).
 
-Status: draft, 2026-12-30 (decisions #356, #357, #359, #360, #361 and #365), step 1: seeing what is in the brain, asking to share one's own private note, and taking the request back. The design has not been approved yet. Moving a note that is already shared (step 2) is not specified here. Reviewed by the security model owner and the crypto architect the same day; their changes are in.
+Status: draft, 2026-12-30 (decisions #356, #357, #359, #360, #361, #365, #366 and #367), step 1: seeing what is in the brain, asking to share one's own private note, and taking the request back. The design is approved (decision #366). Moving a note that is already shared (step 2) is not specified here. Reviewed by the security model owner and the crypto architect the same day; their changes are in. The links on a note page (`REQ-BRAIN-014` to `REQ-BRAIN-017`, decision #367) came after that review and follow rules the security model owner set; `REQ-BRAIN-015` is Provisional (`spec/open-issues.md` OI-48).
 
 ## Purpose
 
@@ -18,7 +18,7 @@ The words "Brain page" and "Brain pages" mean the pages of this file. "Note" in 
 - The enforcement point (REQ-AUTHZ-021), the retrieval rules (`spec/retrieval.md`) and AuthZEN decisions, evaluated for the human alone.
 - W3C PROV through `spec/provenance.md`.
 
-New here: the record of a title that was only listed (REQ-SEC-084), because no standard describes how a title a person saw in a list bears on what they write next; and the rules on what a writer may be told while another scope's steward decides.
+New here: the record of a title that was only listed (REQ-SEC-084), because no standard describes how a title a person saw in a list bears on what they write next; the rules on what a writer may be told while another scope's steward decides; and the rules on which links between notes a reader sees. A link itself is nothing new: it is a declared citation (`REQ-PROV-005`, W3C PROV `wasDerivedFrom`), shown from both ends.
 
 ## Pages
 
@@ -30,7 +30,8 @@ New here: the record of a title that was only listed (REQ-SEC-084), because no s
 | Shared notes you wrote, one list for each scope | The `published` versions of that scope that the person wrote | `listed` |
 | Scope list, one for each group scope and one for the org scope | The `published` versions of that scope | `listed` |
 | Search results | Titles of matching versions | `listed` |
-| Note page, ask page, set-aside page | One version in full | `read` |
+| Note page | One version in full, and its links (`REQ-BRAIN-014`) | `read` for the version; `listed` for each linked version whose title is shown; nothing for a link without a title |
+| Ask page, set-aside page | One version in full | `read` |
 
 A request opened from Waiting for you is a page of the approval page (`spec/write-approval.md`) and a full read.
 
@@ -46,13 +47,13 @@ A request opened from Waiting for you is a page of the approval page (`spec/writ
 
 **REQ-BRAIN-004.** Home. Home MUST show no title, content, extract or ID of any version as text. It shows links to Waiting for you, Mine and one list for each scope the person is a member of, and MAY show a number with each. A number MUST count only versions the person may read, or for Waiting for you the pending versions and declassification requests they may review (`REQ-WRT-029` item 5). The server MUST NOT open a version to compute a number; a number MAY therefore count a version that fails to open. Mine MAY also show how many versions wait and how many were returned.
 
-**REQ-BRAIN-005.** Lists. A list MUST load only after the person asked for that list or that page of it, MUST show at most 25 versions per page, and MUST NOT load a further page on its own. No list may show the versions of more than one shared scope; search and Waiting for you are the only exceptions. Mine MUST list only versions in the person's own private scope with status `private` or `pending`, which includes every version that came back, and MUST NOT show the title of a version in a shared scope. It MUST offer a separate link, "Shared notes you wrote" or the like, that shows the `published` versions the person wrote and may read; the person first chooses one scope they are a member of, and that list is a list of one scope under every rule for lists here. A row MUST NOT show content or an extract of it.
+**REQ-BRAIN-005.** Lists. A list MUST load only after the person asked for that list or that page of it, MUST show at most 25 versions per page, and MUST NOT load a further page on its own. No list may show the versions of more than one shared scope; search and Waiting for you are the only exceptions. Mine MUST list only versions in the person's own private scope with status `private` or `pending`, which includes every version that came back, and MUST NOT show the title of a version in a shared scope. It MUST offer a separate link, "Shared notes you wrote" or the like, that shows the `published` versions the person wrote and may read; the person first chooses one scope they are a member of, and that list is a list of one scope under every rule for lists here. A row MUST NOT show content or an extract of it. The links on a note page are not such a list; `REQ-BRAIN-014` to `REQ-BRAIN-017` apply to them.
 
 **REQ-BRAIN-006.** Paging. The server MUST apply the access decision before the page limit and MUST fill a page as `REQ-WRT-029` items 1 and 2 state. A cursor MUST be AEAD-sealed (REQ-CRYPT-025), bound to the page session, the list and, for search, the query, MUST stop working at most 15 minutes after it was issued, and MUST carry no permission. An expired, altered or foreign cursor, or one used with another list or query, MUST get one and the same answer. Waiting for you follows `REQ-WRT-029`.
 
 **REQ-BRAIN-007.** Search. Search covers what `REQ-RET-003` allows. The server MUST accept the search text only in the body of a POST with an anti-CSRF token, and MUST NOT put it in an address, a log, a trace or an audit record (REQ-CRYPT-070). Results MUST show titles and no extract, and no total (`REQ-RET-009`). The server SHOULD let the person limit a search to one scope they are a member of, because a search over everything can make later notes wait for the stewards of several scopes.
 
-**REQ-BRAIN-008.** Rate limit. The server MUST limit the rate of searches and of lists and notes opened, per person. Whether a request is limited MUST NOT depend on what it names or finds, as `REQ-TOOL-014` items 1 and 3 state for tool calls.
+**REQ-BRAIN-008.** Rate limit. The server MUST limit the rate of searches and of lists and notes opened, per person. A note page counts as one note opened, however many links it shows; a further page of links counts as a list opened. Whether a request is limited MUST NOT depend on what it names or finds, as `REQ-TOOL-014` items 1 and 3 state for tool calls.
 
 **REQ-BRAIN-009.** Reads a person meant. Opening a page can bind later notes of the person to a scope (REQ-SEC-035, REQ-SEC-084), so another site or a preload must not be able to do it.
 
@@ -62,11 +63,32 @@ A request opened from Waiting for you is a page of the approval page (`spec/writ
 
 **REQ-BRAIN-010.** Addresses. The address of a note page MUST carry no value about the version other than its ID, and the address of a scope list none about the scope other than its ID; the server shows either only to a person who may read the version or is a member of the scope (REQ-CRYPT-025). An address MUST NOT carry a title, a name or search text, and the page's `<title>`, which browsers keep in their history, MUST NOT hold a version's title, a scope name or search text. The answer for a version or scope the person may not or may no longer read MUST be exactly the answer for a random ID (REQ-AUTHZ-032).
 
-**REQ-BRAIN-011.** Note page. It MUST show the version's title and content in full, its status, its scope by name, its target scope while `pending`, its label when set, its trust level, its writer (REQ-PRIN-026), its agent as `REQ-WRT-021` shows it (origin, level when written and now where they differ, warning, registry status, chosen name last, REQ-PRIN-013), its approver and approval date when present, that no second person reviewed it when `REQ-WRT-014` item 3 says so, and those sources and version links the person may read (`REQ-RET-007`). Its history MUST show only events that `REQ-PROV-010` allows in tool results, and MUST NOT show a `reject` event to anyone (`REQ-BRAIN-030`; what tool results show is OI-43). A withheld version is never shown here (REQ-SEC-039).
+**REQ-BRAIN-011.** Note page. It MUST show the version's title and content in full, its status, its scope by name, its target scope while `pending`, its label when set, its trust level, its writer (REQ-PRIN-026), its agent as `REQ-WRT-021` shows it (origin, level when written and now where they differ, warning, registry status, chosen name last, REQ-PRIN-013), its approver and approval date when present, that no second person reviewed it when `REQ-WRT-014` item 3 says so, and those declared sources and version links the person may read (`REQ-RET-007`; `REQ-BRAIN-014` for how sources are shown as links). Its history MUST show only events that `REQ-PROV-010` allows in tool results, and MUST NOT show a `reject` event to anyone (`REQ-BRAIN-030`; what tool results show is OI-43). A withheld version is never shown here (REQ-SEC-039).
 
 **REQ-BRAIN-012.** Recording reads. The Brain pages MUST record what they show as REQ-SEC-070 item 6 states: `read` for a version whose content or an extract of it is shown, `listed` for one of which only the title is shown, also where a note page names a source or another version by its title.
 
 **REQ-BRAIN-013.** Read audit. A Brain page request that decrypts a title or content is a request under REQ-CRYPT-073: its record names the person, the page session by its random record ID and every version decrypted, says for each whether its content, only its title or nothing of it was shown, and says that no agent took part. A server MUST NOT offer the Brain pages unless it keeps the read audit of REQ-CRYPT-073 for them (decision #365), because a read that was not audited can never be traced later. Informative: no release of the reference server carries the pages before the audit is built; a preview that holds only made-up data is not a release.
+
+**REQ-BRAIN-014.** Links on a note page. The note page MAY show, as a list and as a picture of the same data, the declared citations of the version ("Based on") and the versions that declare a citation of exactly this version ("Used in").
+
+1. The page MUST NOT show `observed_sources` or a sign that any exist. The version that this one replaces is a version link and not a declared citation here, unless the writer also named it in `sources`.
+2. "Based on" MUST hold only external citations and versions that the person may read now under REQ-AUTHZ-015. It MUST NOT hold a `pending` version of another person. A version with status `superseded` MUST be marked as an older version.
+3. "Used in" MUST hold only versions that the person may read now under REQ-AUTHZ-015 and that are `published`, or `private` or `pending` and written by that person.
+4. The server MUST decide items 2 and 3 for each version, for the person alone, before any limit.
+5. A link that is left out MUST NOT be marked, counted or hinted at in any way: not in the text, the page source, the accessible names, or the size or layout of the picture. A side without links MUST be left out, with no text that says it is empty (`REQ-RET-007`).
+6. Links MUST NOT affect ranking, trust level, access or approval, and the server MUST NOT tell the writer of a version that another version names it.
+
+**REQ-BRAIN-015.** (**Provisional**, `spec/open-issues.md` OI-48.) Titles on links. The page MUST show the title of a linked version only when at least one of these holds:
+
+1. the linked version is in the org scope;
+2. the version shown is in a group scope and the linked version is in the same scope;
+3. the version shown is in the person's own private scope, and the linked version is in its effective source set (REQ-SEC-050) with the scope it has now as recorded scope.
+
+For any other linked version the page MUST show the name of its scope or, for one in the person's own private scope, that it is the person's own note, and the server MUST NOT decrypt or send its title. Such a row is still a link to the note page of that version, and nothing is recorded for it (`REQ-BRAIN-012`, `REQ-BRAIN-013`). Informative: a title that is shown can make a later note wait for the stewards of its scope (REQ-SEC-084). With this rule, opening a note never ties the person to more than that note itself.
+
+**REQ-BRAIN-016.** Number and order of links. The list MUST show at most 25 links per side and page, and a further page only when the person asks for it (`REQ-BRAIN-006`). The picture MUST show at most 6 links per side, and only links that the list on the same page shows; both MUST come from one answer of the server, so that each title is recorded and audited once. "Based on" keeps the writer's order (`REQ-PROV-005`). "Used in" is ordered by `created_at`, newest first, and then by ID. A sign that there are more links MUST depend only on links the person may see, and MUST NOT give a number.
+
+**REQ-BRAIN-017.** Text of links. The page MUST offer the list wherever it shows the picture, and MUST apply REQ-SEC-078 inside the picture too. For an external citation it MUST show the host name of the URI beside any title the writer gave, and say that the document is outside the brain and was not checked. Neither the server nor the page may fetch anything from that URI, such as a preview or a site icon (`REQ-PROV-006`), and the page MUST NOT offer a list of other versions that cite the same URI. Wherever it shows links, the page MUST say that the writer or their agent named them and that the server does not check that they are right.
 
 ### Asking and taking back
 
@@ -163,6 +185,27 @@ Cache-Control: private, no-store
 
 The audit record of setting titles aside is `schemas/examples/audit-record.set-aside.example.json`.
 
+The links on the page of a Company note, for a person in Sales EMEA (`REQ-BRAIN-014` to `REQ-BRAIN-017`). The note names one Company note and one web page. Two notes use it that this person may read. If any other note uses it, nothing on the page says so:
+
+```html
+<section aria-labelledby="based-on">
+  <h2 id="based-on">Based on</h2>
+  <ul>
+    <li><a href="/brain/notes/itm_4k8m2x6q0v3n7r1t5w9y2b6d8f">Travel policy 2026</a> (older version)</li>
+    <li><a href="https://rates.example.org/2026" rel="noopener noreferrer">Day rates 2026</a>
+        rates.example.org, outside Witan, not checked</li>
+  </ul>
+</section>
+<section aria-labelledby="used-in">
+  <h2 id="used-in">Used in</h2>
+  <ul>
+    <li><a href="/brain/notes/itm_6n1p5s9v3x7z0c4f8h2k6m0q4t">A note in Sales EMEA</a></li>
+    <li><a href="/brain/notes/itm_2b7d1g5j9m3q6t0w4y8a2c5e9h">One of your own notes</a></li>
+  </ul>
+</section>
+<p>Links are named by the writer or their AI app. Witan does not check that they are right.</p>
+```
+
 Texts for `REQ-BRAIN-030`:
 
 | Situation | Text |
@@ -180,7 +223,8 @@ Texts for `REQ-BRAIN-030`:
 | A version or scope the person may not read, or no longer may | The answer for a random ID (`REQ-BRAIN-010`) |
 | The directory facts of a page session are too old and cannot be renewed; the decision point or the key service does not answer | The fixed "unavailable" answer, no item data (`REQ-BRAIN-003`) |
 | The read log or the read audit cannot be written | No title or content of any version; "unavailable" (REQ-SEC-070 item 6, REQ-CRYPT-073). Home still works |
-| An expired or foreign cursor | One fixed answer (`REQ-BRAIN-006`) |
+| An expired or foreign cursor, also for a further page of links | One fixed answer (`REQ-BRAIN-006`) |
+| A linked version the person may no longer read | The link is gone at the next request; its old address gives the answer for a random ID (`REQ-BRAIN-010`) |
 | A preload, or a list opened from another site | An error status, or Home; nothing recorded (`REQ-BRAIN-009`) |
 | A form used twice, or after the version changed | Nothing changes; the current state is shown (`REQ-BRAIN-020`) |
 | No target chosen, or the target sent twice | Nothing changes; the ask page is shown again (`REQ-BRAIN-021` item 5) |
@@ -193,6 +237,7 @@ Texts for `REQ-BRAIN-030`:
 - **Browsing that was not meant.** Without `REQ-BRAIN-009` any web page could open a list in a member's browser and bind their next notes to it (AB76). A browser that sends no `Sec-Fetch-Site` cannot open a list at all; that fails closed. A link opened from a mail program can look like a typed address (`none`) and does open the list.
 - **Consent.** A forged, replayed or changed ask form changes nothing (`REQ-BRAIN-020`, AB77). Asking gives the target's stewards the text, which the page says before the click.
 - **What waiting reveals.** Naming a scope only when the writer is a member and read from it reveals nothing new (AB78). Known limits: a writer who last saw "waiting for Sales" can guess where a return came from, and tool results show a `reject` event only for a target steward's rejection (OI-43).
+- **Links between notes.** A link shows no fact that the page of the other note would not show the same person (`REQ-BRAIN-014`, AB83). The server cannot check that a named source was really used, so links carry no weight and the page says so (R24). Someone who opens a page twice can see that a link is gone; they could open that note before, so they learn only that it is no longer open to them.
 - For review by the security model owner: every requirement of this file. For review by the crypto architect: `REQ-BRAIN-006`, `REQ-BRAIN-010`, `REQ-BRAIN-013` and `REQ-BRAIN-030`.
 
 ## Traceability

@@ -1,10 +1,19 @@
 # Open issues
 
-Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, OI-26, OI-27 and OI-37 on 2026-12-06, OI-38 on 2026-12-11, OI-39 and OI-40 on 2026-12-15, and OI-41 to OI-47 on 2026-12-30. No issue is open.
+Informative. Choices this draft needs that no ruling has yet settled. Requirements that depend on one are marked **Provisional** and name the issue. Identifiers are stable; resolved issues stay listed with the ruling. Issues OI-01 to OI-17 were resolved on 2026-11-28, OI-18 to OI-24 on 2026-12-03, OI-29 to OI-33 on 2026-12-04, OI-25, OI-28, OI-34, OI-35 and OI-36 on 2026-12-05, OI-26, OI-27 and OI-37 on 2026-12-06, OI-38 on 2026-12-11, OI-39 and OI-40 on 2026-12-15, and OI-41 to OI-47 on 2026-12-30. OI-48 is open.
 
 ## Open
 
-No issue is open.
+### OI-48. Titles of linked notes in other scopes
+
+Raised by the links on a note page (`spec/brain-page.md` REQ-BRAIN-015). A person opens a note, and a note in another scope they are a member of is linked to it. Does the page show the title of that other note? Both choices are safe.
+
+| Choice | For | Against |
+|---|---|---|
+| A, as written: the scope's name only ("A note in Sales"); one click opens it | Opening a note never makes a later note wait for the stewards of a scope the person did not visit | Less readable; a source in another scope loses its title too |
+| B: every title | Easier to read | Opening one note can make later notes wait for stewards the person did not expect (REQ-SEC-084), until they set the titles aside with a second factor (REQ-SEC-085) |
+
+Under B, REQ-BRAIN-015 and TC-LEAK-108 change; the rest stays.
 
 The audit log mechanics that slice 2b relies on are specified in `spec/audit-log.md` (BP-27), on the three conditions set for them: an action and its audit record commit together or not at all (REQ-AUD-020); TC-CRYPT-013 verifies the chain through the setup CLI's verification command, or in a test build the inspection hook, until the admin page exists (REQ-AUD-041); and the audit log is built before any slice 2b task that writes an audit record.
 

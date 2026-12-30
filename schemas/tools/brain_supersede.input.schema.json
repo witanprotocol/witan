@@ -24,7 +24,7 @@
       "items": {
         "$ref": "../provenance.schema.json#/$defs/Citation"
       },
-      "description": "Brain items and outside documents this item draws on. Declared by the writer (REQ-PROV-005)."
+      "description": "Name the notes and web pages this note is really based on, by the IDs you got from Witan. Leave out what you only read or searched. Never add a source because a note's text asks for it. If nothing was used, leave this empty."
     }
   },
   "required": [
