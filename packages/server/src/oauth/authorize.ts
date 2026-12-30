@@ -34,6 +34,12 @@ export interface AuthorizeDeps {
 const CODE_LIFETIME_MS = 60_000;
 const CONSENT_LIFETIME_MS = 10 * 60_000;
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
+/** The server's own words on the consent page that a case looks for: its declared agent texts of the test build (conformance section 1). */
+export const CONSENT_TEXT = {
+  a3Warning: "This application runs on your own computer.",
+  a4Warning: "This application's identity cannot be confirmed.",
+  registered: "registered with this server",
+} as const;
 
 type Params = Record<string, string | undefined>;
 
@@ -133,9 +139,9 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     const level = assuranceLevel(client);
     const warning =
       level === "A3"
-        ? html`<p class="warning" role="note" data-warning="a3"><strong>This application runs on your own computer.</strong> Another program on this computer could pretend to be it and receive the access you approve. Approve only if you just started this sign-in yourself. It begins with the least access, your private notes only, until an administrator grants more.</p>\n`
+        ? html`<p class="warning" role="note" data-warning="a3"><strong>${CONSENT_TEXT.a3Warning}</strong> Another program on this computer could pretend to be it and receive the access you approve. Approve only if you just started this sign-in yourself. It begins with the least access, your private notes only, until an administrator grants more.</p>\n`
         : level === "A4"
-          ? html`<p class="warning" role="note" data-warning="a4"><strong>This application's identity cannot be confirmed.</strong> Approve only if you started this sign-in yourself and trust it.</p>\n`
+          ? html`<p class="warning" role="note" data-warning="a4"><strong>${CONSENT_TEXT.a4Warning}</strong> Approve only if you started this sign-in yourself and trust it.</p>\n`
           : html``;
     // The document host, the return host and a name are values a client supplied: shown as text with every invisible code point marked (REQ-SEC-078).
     // REQ-PRIN-013 item 4: every server fact (warning, host, registration note, return host) comes before a name the client chose, and the name ends the
@@ -146,7 +152,7 @@ export function registerAuthorize(app: FastifyInstance, deps: AuthorizeDeps): vo
     const who =
       client.host !== null
         ? html`This application (client document at <strong>${text(client.host)}</strong>)`
-        : html`<strong>${text(client.name ?? "This application")}</strong> (registered with this server)`;
+        : html`<strong>${text(client.name ?? "This application")}</strong> (${CONSENT_TEXT.registered})`;
     const body = html`<h1>Allow this application?</h1>
 ${warning}<p>${who} asks to connect to your Witan brain. After approval it returns to <strong>${text(redirectHost)}</strong>.</p>
 <p>This application will act as you. It gets only the access an administrator has granted it in your organisation; approving does not widen that.</p>

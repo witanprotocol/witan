@@ -139,6 +139,15 @@ export interface TransitionFault {
   /** `error`: throw once at the step; `exit`: kill the process at the step; `hold`: wait at the step until `releaseHold(step)`. Each fires once. */
   mode: "error" | "exit" | "hold";
 }
+/** What one kind of page shows for each fact about an agent (conformance section 1, "Declared agent texts"). Read from `GET /__test/agent-texts`. */
+export interface PageAgentTexts {
+  warning: { A3: string[]; A4: string[] };
+  level: { A1: string[]; A2: string[]; A3: string[]; A4: string[] };
+  status: { new: string[]; approved: string[]; blocked: string[] };
+  mark: string[];
+  registered: string[];
+}
+export type AgentTexts = Record<"consent" | "approval" | "admin", PageAgentTexts>;
 /** The values the test build declares for the throttle (TC-AUTH-030, 039): waits in seconds. Read from `GET /__test/limits`. */
 export interface Limits {
   /** Consecutive failures on one account after which its per-account wait applies. */
@@ -452,6 +461,8 @@ export interface ServerAdapter {
   serverNow(): Date;
   /** `GET /__test/limits`: N, M, L, the waits and the lifetimes the throttle was configured with for this run. */
   limits(): Promise<Limits>;
+  /** `GET /__test/agent-texts`: the declared text of each fact about an agent, for each kind of page (TC-AUTH-016, 059). */
+  agentTexts(): Promise<AgentTexts>;
   /** `POST /__test/sweep` (204): runs one `guardedSweep` pass with its three guards. */
   sweepOnce(): Promise<void>;
   /** `POST /__test/faults` `{target: "transition_step", step, mode}` (204): one failure or hold at a named step of a transition. */
@@ -1145,6 +1156,9 @@ export class HttpAdapter implements ServerAdapter {
 
   limits(): Promise<Limits> {
     return this.json<Limits>("/__test/limits", "GET");
+  }
+  agentTexts(): Promise<AgentTexts> {
+    return this.json<AgentTexts>("/__test/agent-texts", "GET");
   }
   sweepOnce(): Promise<void> {
     return this.json("/__test/sweep", "POST", undefined, 204);

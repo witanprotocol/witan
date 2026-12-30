@@ -124,9 +124,6 @@ TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (e) control: a client_id on the 
 TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 (f) a same-origin 302 is refused and never followed
 TC-AUTH TC-AUTH-014 CIMD validation TC-AUTH-014 control: a valid document on the harness host proceeds to sign-in, then to consent
 TC-AUTH TC-AUTH-015 dynamic registration is off by default
-TC-AUTH TC-AUTH-016 humans see the real client host TC-AUTH-016 P1 a redirect on another port of the document's host is A4
-TC-AUTH TC-AUTH-016 humans see the real client host TC-AUTH-016 P2 the default port written out is A2
-TC-AUTH TC-AUTH-016 humans see the real client host TC-AUTH-016 consent page: the document host and redirect host next to the name, a warning for loopy
 TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 /authorize refuses a request with no PKCE, plain, or no method
 TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 /token refuses a wrong, mis-sized or missing code_verifier
 TC-AUTH TC-AUTH-017 metadata and PKCE TC-AUTH-017 every authorization response carries iss, including an error response
@@ -174,7 +171,6 @@ TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity pro
 TC-AUTH TC-AUTH-036 the harness trust anchor is not trusted for the identity provider or the key provider TC-AUTH-036 (b) a remote key provider on the harness host
 TC-AUTH admin page clauses of earlier cases TC-AUTH-011 admin revoke: after dave revokes alice's sessions on the admin page the next request in ctx(alice, claude) is refused (REQ-SEC-013, 016)
 TC-AUTH admin page clauses of earlier cases TC-AUTH-013 admin page: dave sees the new agent on the admin page, with the status new (REQ-AUTHZ-012)
-TC-AUTH admin page clauses of earlier cases TC-AUTH-016 admin page: the admin page shows the document host and the redirect host, and a warning for loopy (REQ-PRIN-012, 013)
 TC-AUTH admin page clauses of earlier cases TC-AUTH-030 (c), (g) account comparison and audit: dave's re-enable leaves erin's factors, roles and groups as they were and creates no account, and is in the audit log; the re-enable with no session or with erin's own session is refused (REQ-SEC-062 items 1 and 4)
 TC-AUTH admin page clauses of earlier cases TC-AUTH-030 admin re-enable: after the sign-in failures disable password sign-in dave turns it back on and the account signs in with the same factors (REQ-SEC-062 item 1, 080)
 TC-AUTH admin page clauses of earlier cases TC-AUTH-032 fifth run: only the port of claude's redirect URI changes: the same reset, and the admin page shows both hosts with the port (REQ-PRIN-012, 022)
@@ -199,8 +195,8 @@ TC-AUTH items and tools TC-AUTH-058 over-long names TC-AUTH-058 (a) display name
 TC-AUTH items and tools TC-AUTH-058 over-long names TC-AUTH-058 (b) a client_name keeps its first 200 code points, and a blank one is absent (N1 to N3, (b2), (b4), (b5))
 TC-AUTH items and tools TC-AUTH-058 over-long names TC-AUTH-058 (b3) over-long host
 TC-AUTH items and tools TC-AUTH-058 over-long names TC-AUTH-058 (c) external directory display name
-TC-AUTH items and tools TC-AUTH-059 the approval page shows where an agent comes from beside its name TC-AUTH-059 [not built yet: the harness serves client documents from one origin, and the case needs a second origin O other than that of claude's document (BP-62 follow-up)]
-TC-AUTH items and tools TC-AUTH-059 the approval page shows where an agent comes from beside its name TC-AUTH-059 app [not built yet: Va and K7 need the pre-registered confidential client app (no confidential clients exist, decision #62)]
+TC-AUTH items and tools TC-AUTH-059 the approval page shows where an agent comes from beside its name TC-AUTH-059 [not built yet: the harness serves client documents from one origin, and the case needs a second origin O other than that of claude's document (#105)]
+TC-AUTH items and tools TC-AUTH-059 the approval page shows where an agent comes from beside its name TC-AUTH-059 app [not built yet: Va and K7 need the pre-registered confidential client app (no confidential clients exist, decision #62; #105)]
 TC-AUTH passkey sign-in without an account name TC-AUTH-030 (d) a passkey sign-in neither resets the password count nor ends it: after L - 1 wrong passwords, a passkey sign-in and one more, password sign-in is disabled
 TC-AUTH passkey sign-in without an account name TC-AUTH-030 (g) the notice of an operator re-enable is shown at the account's passkey sign-in, stays until she dismisses it, and another admin cannot dismiss it
 TC-AUTH passkey sign-in without an account name TC-AUTH-030 (j) a passkey sign-in after a re-enable does not end the longest waits
@@ -268,6 +264,12 @@ TC-AUTH second-factor account security TC-AUTH-044 (c) refusals: hana's fresh se
 TC-AUTH second-factor account security TC-AUTH-044 (d) no binding for another: an admin cannot bind a factor for carol through the admin pages
 TC-AUTH second-factor account security TC-AUTH-045 factor secrets never leak: no page the harness collected carries a secret, code, URI or credential
 TC-AUTH second-factor account security TC-AUTH-045 notices [not built yet: the notices of the collection are not read here; the audit records of the factor actions are built in factor-audit.ts]
+TC-AUTH-016 humans see the real client host TC-AUTH-016 (1) hosts and warnings: each client's consent page, card and own page hold the client identifier's host, the redirect host and the warning its level asks for
+TC-AUTH-016 humans see the real client host TC-AUTH-016 (2) facts before the name: on each consent page, card and own page the hosts, the warning, the mark, the level and (on the own page) the status come before the kept name
+TC-AUTH-016 humans see the real client host TC-AUTH-016 (3) mark, and nothing after the name: on each consent page every occurrence of the kept name is in a place with a declared mark before it and nothing after it; the title holds no name, an accessible name holds it last
+TC-AUTH-016 humans see the real client host TC-AUTH-016 (4) client metadata: nothing of C's document but its name, identifier and redirect hosts is shown; no element refers to its logo and the browser asks for none; each client identifier URL has its host on its own before it
+TC-AUTH-016 humans see the real client host TC-AUTH-016 P2 the default port written out is A2
+TC-AUTH-016 humans see the real client host TC-AUTH-016 admin page names: N's kept name is only in a marked place or last in an accessible name or an option label, and every page that names N holds its host
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (a) per account: N wrong passwords from S1 refuse the correct one from S2 until the wait passes
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (b) per source: M failures from S1 refuse S1 and not S3
 TC-AUTH-030 sign-in throttling TC-AUTH-030 (c) cap: L consecutive wrong passwords disable password sign-in; the operator command re-enables it
@@ -357,8 +359,12 @@ TC-AUTH-055 a notice to an admin names the account only on the brain's page TC-A
 TC-AUTH-055 a notice to an admin names the account only on the brain's page TC-AUTH-055 third run: one byte of erin's record changed before dave opens his notice page: the account is shown as unreadable and the alert is raised
 TC-AUTH-056 signing out of a binding or recovery session ends only that session TC-AUTH-056 (a) two binding sessions of an account reset by an admin: signing out of the first leaves the second able to bind
 TC-AUTH-056 signing out of a binding or recovery session ends only that session TC-AUTH-056 (b) and (c) a recovery session's sign-out ends only that session; the full session's sign-out ends the rest
-TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (a) a draft comes back as text after the step-up, with no value in any URL, and is not applied until the form is saved
-TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (b) a kept draft is gone after 30 minutes, after sign-out, and after one submit
+TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (a1) the grant form: a value the form offers comes back as the form's own choice after the step-up, with no value in any URL, and is not applied until the form is saved
+TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (a2) free text: a probe comes back exactly as text after the step-up, with no marker in any URL, and is not applied until the form is saved
+TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (b0) control: after the step-up the description field holds the probe exactly
+TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (b1) a kept draft is gone after 30 minutes: the step-up, started again where asked, returns to an empty form that says the entries were not kept
+TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (b2) a kept draft is gone after sign-out: signed in again in the same browser, the form is empty and no page holds the marker
+TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (b3) a kept draft is gone after one submit: after he saves D2 and opens the form again, the field does not hold the probe and no page holds its marker
 TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (c) a secret field of an admin form that needs the window is empty after the step-up; with no such form the run is not applicable
 TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (d) the TOTP step-up returns only to an allowed path
 TC-AUTH-057 input kept across a step-up comes back as text, and the step-up returns only to an allowed path TC-AUTH-057 (d) the passkey step-up returns to the start page for a hostile return_to, and to an allowed page as asked

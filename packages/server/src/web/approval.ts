@@ -53,7 +53,7 @@ export interface ApprovalDeps {
 const QUEUE_PAGE = 25;
 
 /** Plain words for the codes of the registry and the item (final review U11). A value not listed is shown as it is, as text. */
-const LEVELS: Record<string, string> = {
+export const LEVELS: Record<string, string> = {
   A1: "A1: proved its identity with a key or secret",
   A2: "A2: its identity is tied to its own website",
   A3: "A3: runs on a computer you may share with other programs, so another program could claim to be it",
@@ -64,18 +64,18 @@ const LEVELS: Record<string, string> = {
  * level that is neither A1 nor A2 gets the A4 words. The A4 words give no cause. A4 has several routes (dynamic registration, another origin or port, mixed
  * return addresses, a pre-registered public client), so they state only the outcome, which is true for all of them (#94).
  */
-const WARNINGS: Record<string, string> = {
+export const WARNINGS: Record<string, string> = {
   A3: "another program on the computer it runs on could claim to be it",
   A4: "Witan cannot confirm which application this is",
 };
 /** The queue entry's warning opens the entry, above a title and a name the agent supplied, so it names its subject and says what to do (#94). */
-const QUEUE_WARNINGS: Record<string, string> = {
+export const QUEUE_WARNINGS: Record<string, string> = {
   A3: "The application that wrote this runs on a computer where another program could claim to be it. Check it with care before you confirm it.",
   A4: "Witan cannot confirm which application wrote this. Check it with care before you confirm it.",
 };
 const warningStem = (level: string | null): string | null => (level === "A1" || level === "A2" ? null : (WARNINGS[level ?? ""] ?? WARNINGS.A4 ?? null));
 /** The warning in running text. With the level written, a level that is now worse says so, so the level row and the warning do not seem to disagree (#94). */
-const warningFor = (level: string | null, written: string | null = level): string | null => {
+export const warningFor = (level: string | null, written: string | null = level): string | null => {
   const stem = warningStem(level);
   return stem === null ? null : `warning${level === written || written === null ? "" : ` (level now ${level})`}: ${stem}`;
 };
@@ -92,7 +92,8 @@ function warningBlock(level: string | null): Html | null {
   return key === null ? null : html`<p class="warning" role="note" data-warning="${key.toLowerCase()}"><strong>Warning:</strong> ${QUEUE_WARNINGS[key]}</p>`;
 }
 const TRUST: Record<string, string> = { unreviewed: "Not yet reviewed by a steward", reviewed: "Reviewed by a steward" };
-const AGENT_STATUS: Record<string, string> = { approved: "approved", new: "new, not yet approved", blocked: "blocked" };
+/** The status words of the version page. No one contains another or the words of a level or warning (the declared texts of conformance section 1). */
+export const AGENT_STATUS: Record<string, string> = { approved: "approved", new: "new, awaiting approval", blocked: "blocked" };
 /** REQ-WRT-014 item 1: server text, in the queue entry and on the version page before the confirm control, when the signed-in steward wrote the version. */
 const SELF_TEXT = "You wrote this. No one else will review it.";
 const SOURCE_KINDS: Record<string, string> = { observed: "Read by the agent before writing", cited: "Cited by the writer" };
