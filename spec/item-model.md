@@ -58,7 +58,7 @@ The fields a client supplies are exactly `title`, `content`, `label`, `sources` 
 
 **REQ-ITEM-012.** A version with status `pending` MUST have its `scope` set to the writer's private scope and MUST have a `target_scope` of type `group` or `org`. Once a version leaves `pending`, the server MUST omit `target_scope`.
 
-**REQ-ITEM-013.** Scope names are confidential (REQ-AUTHZ-035). A scope reference (`id`, `type`, `name`) MUST be returned only for a scope the caller may see under `spec/security/access-model.md`: the version's own `scope` when the version is visible, the `target_scope` of a pending version to its writer and to the stewards who may read it (REQ-AUTHZ-022), the scopes listed by `brain_list_scopes`, and the `scope` of the version a write call has just created, in the result of that call (`REQ-TOOL-104`).
+**REQ-ITEM-013.** Scope names are confidential (REQ-AUTHZ-035). A scope reference (`id`, `type`, `name`) MUST be returned only for a scope the caller may see under `spec/security/access-model.md`: the version's own `scope` when the version is visible, the `target_scope` of a pending version to its writer (on a Brain page only while the writer is a member of that scope, `spec/brain-page.md` REQ-BRAIN-011) and to the stewards who may read it (REQ-AUTHZ-022), the scopes listed by `brain_list_scopes`, and the `scope` of the version a write call has just created, in the result of that call (`REQ-TOOL-104`).
 
 **REQ-ITEM-014.** Scope names. The `name` in a scope reference is set as follows:
 
