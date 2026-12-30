@@ -11,7 +11,8 @@ import type { PoolClient } from "pg";
 import { raiseAlert } from "../alerts/raise.js";
 import { getOrgId } from "../directory/org.js";
 import { stewardScopesOf } from "../directory/stewards.js";
-import { record, recordedScope } from "../items/read-log.js";
+import { removedAmong, removedSourceWalk, storedSnapshot } from "../items/declass.js";
+import { record, recordedScope, type ReadEntry } from "../items/read-log.js";
 import type { PersonHandle } from "../directory/types.js";
 import { privateScopeOf, applyRlsSettings, ContextRejected, ContextUnavailable, failureClass, type ContextDeps } from "./context.js";
 import { createPdp, type PageActionName, type Pdp } from "./pdp.js";
@@ -172,12 +173,43 @@ export async function checkSourceForPage(c: PageCtx, v: VersionRef): Promise<Pag
 /**
  * Records every version a page response carries (each under the scope where its content is or will be visible: a proposal under its target scope)
  * and commits, all before the page is sent. A failure throws: the page then carries no title or content of any version (Kai PI12).
+ *
+ * A proposal of another writer whose declassification is still open may carry any of its sources (REQ-SEC-070 item 5), so it is recorded together with all
+ * of them, with the kind `request`, whatever the page is and whichever sources it shows. A source the page shows is recorded as read too when the scope it
+ * has now is another one than the snapshot of the proposal holds.
  */
 export async function commitPageReads(c: PageCtx, versions: readonly VersionRef[]): Promise<void> {
-  await record(
-    c.client,
-    c.person,
-    versions.map((v) => ({ versionId: v.id, recordedScopeId: recordedScope(v, c.person) })),
-  );
+  const requests: ReadEntry[] = [];
+  for (const v of await notReady(c, versions.filter((x) => x.status === "pending" && x.writerHandle !== c.person))) {
+    requests.push({ versionId: v.id, recordedScopeId: recordedScope(v, c.person), kind: "request" }, ...(await requestSources(c, v.id)));
+  }
+  const pair = (e: ReadEntry): string => `${e.versionId} ${e.recordedScopeId}`;
+  const requested = new Set(requests.map(pair));
+  const reads = versions.map((v): ReadEntry => ({ versionId: v.id, recordedScopeId: recordedScope(v, c.person) })).filter((e) => !requested.has(pair(e)));
+  await record(c.client, c.person, [...reads, ...requests]);
   await c.commit();
+}
+
+/** The proposals among these that are not ready for the stewards of their target: a declassification is still open. One definition (migration 0041). */
+async function notReady(c: PageCtx, proposals: readonly VersionRef[]): Promise<VersionRef[]> {
+  if (proposals.length === 0) return [];
+  const { rows } = await c.client.query<{ id: string }>("select id from unnest($1::text[], $2::text[]) as t(id, target) where witan_proposal_ready(id, target)", [
+    proposals.map((v) => v.id),
+    proposals.map((v) => v.targetScopeId),
+  ]);
+  const ready = new Set(rows.map((r) => r.id));
+  return proposals.filter((v) => !ready.has(v.id));
+}
+
+/**
+ * Every version of a proposal's effective source set and every version the removed-source walk reaches from it (REQ-SEC-050, 059), each under the scope the
+ * proposal's snapshot recorded; none recorded with a private scope. A proposal that waits for a declassification has sources: none at all is a failure, and
+ * the page is not sent. It runs before the commit, while the page's connection can still read the proposal.
+ */
+async function requestSources(c: PageCtx, versionId: string): Promise<ReadEntry[]> {
+  const rows = await storedSnapshot(c.client, versionId);
+  if (rows.length === 0) throw new Error("a proposal with an open declassification has no recorded source");
+  const reached = removedSourceWalk(rows, await removedAmong(c.client, rows.map((r) => r.versionId)));
+  const scopes = await c.scopeInfo([...new Set(reached.map((r) => r.recordedScopeId))]);
+  return reached.filter((r) => scopes.get(r.recordedScopeId)?.kind !== "private").map((r) => ({ ...r, kind: "request" }));
 }

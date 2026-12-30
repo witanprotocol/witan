@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { KeyService } from "../crypto/key-service.js";
 import { ID_PREFIXES, mintId } from "../ids.js";
+import type { SourceKind } from "./provenance.js";
 import { assertScopeNameAllowed } from "./scope-names.js";
 import { sealGroupName, sealScopeDescription, sealScopeName } from "./sealing.js";
 
@@ -165,7 +166,7 @@ export async function loadVersionMeta(db: Db, ids: readonly string[]): Promise<V
 /** What a result's provenance and links are built from, per version: declared item citations in order, observed sources, and successors. */
 export interface VersionLinks {
   declared: Array<{ position: number; citedVersionId: string }>;
-  /** Direct `observed` rows only: never a `chain` row, never `declared` (those are `sources`), and never read through the write-time source-rows function (I-T5-1). */
+  /** Direct `observed` rows only: never a `chain` or `request` row (REQ-PROV-007), never `declared` (those are `sources`), and never read through the write-time source-rows function (I-T5-1). */
   observed: string[];
   successors: string[];
 }
@@ -256,7 +257,7 @@ export async function insertCitations(db: Db, versionId: string, cites: Readonly
 export async function insertSourceRows(
   db: Db,
   versionId: string,
-  rows: ReadonlyArray<{ versionId: string; recordedScopeId: string; viaVersionId: string | null; kind: "declared" | "observed" | "chain" }>,
+  rows: ReadonlyArray<{ versionId: string; recordedScopeId: string; viaVersionId: string | null; kind: SourceKind }>,
 ): Promise<void> {
   if (rows.length === 0) return;
   await db.query(

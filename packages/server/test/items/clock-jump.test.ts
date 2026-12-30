@@ -25,7 +25,7 @@ describe("test seam clock jump and the read log", () => {
 
   const q = (text: string, values: unknown[] = []) => db.pool.query(text, values);
   const setClock = (at: Date) => app.inject({ method: "POST", url: "/__test/clock", remoteAddress: "127.0.0.1", payload: { at: at.toISOString() } });
-  const entries = async () => (await q("select person_handle, version_id, read_at from readlog.entries order by read_at")).rows as { person_handle: string; version_id: string; read_at: Date }[];
+  const entries = async () => (await q("select person_handle, version_id, read_at, kind from readlog.entries order by read_at")).rows as { person_handle: string; version_id: string; read_at: Date; kind: string }[];
   const newHandle = () => `ph_${randomBytes(12).toString("hex")}`;
   /** `pg_basebackup` without WAL (REQ-CRYPT-118 item 2), searched for the text; resolves true when found. */
   async function physicalCopyHolds(needle: string): Promise<boolean> {
@@ -80,6 +80,7 @@ describe("test seam clock jump and the read log", () => {
     await setClock(new Date()); // back to the present: moves nothing
     const handle = newHandle();
     await q("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ($1, 'iv_y', 'sc_x')", [handle]);
+    await q("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, 'iv_y', 'sc_x', 'request')", [`${handle}_r`]);
     const before = (await entries()).find((e) => e.person_handle === handle)?.read_at.getTime() ?? 0;
     const jump = 20 * 60_000;
     await setClock(new Date(Date.now() + jump));
@@ -87,6 +88,7 @@ describe("test seam clock jump and the read log", () => {
     expect(after).toBeDefined();
     expect(before - (after?.read_at.getTime() ?? 0)).toBeGreaterThanOrEqual(jump - 2000);
     expect(before - (after?.read_at.getTime() ?? 0)).toBeLessThanOrEqual(jump + 2000);
+    expect([after?.kind, (await entries()).find((e) => e.person_handle === `${handle}_r`)?.kind]).toEqual(["read", "request"]);
   });
 
   it("two jumps in a row both work (the temporary copy is dropped at commit each time)", async () => {

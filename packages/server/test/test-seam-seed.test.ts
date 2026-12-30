@@ -260,7 +260,7 @@ describe("test seam: seeding", () => {
       const a = await seed();
       const b = await seed({ scope_id: orgScope, approver: "dave", sources: [a.version_id] });
       const c = await seed({ scope_id: orgScope, approver: "dave", sources: [b.version_id] });
-      expect((await get(b.version_id)).sources).toEqual({ declared: [{ versionId: a.version_id, recordedScopeId: fin }], observed: [], chain: [] });
+      expect((await get(b.version_id)).sources).toEqual({ declared: [{ versionId: a.version_id, recordedScopeId: fin }], observed: [], chain: [], request: [] });
       const sc = (await get(c.version_id)).sources;
       expect(sc.declared).toEqual([{ versionId: b.version_id, recordedScopeId: orgScope }]);
       expect(sc.chain).toEqual([{ versionId: a.version_id, recordedScopeId: fin, viaVersionId: b.version_id }]);
@@ -288,7 +288,7 @@ describe("test seam: seeding", () => {
       expect(none).toEqual({
         found: false, fields: {},
         stores: { item_row: false, ciphertext: false, data_key: false, projection_row: false, embedding: false, keyword_index: false, read_log_entries: 0, wraps: 0, old_wraps: 0 },
-        sources: { declared: [], observed: [], chain: [] }, sealed: null,
+        sources: { declared: [], observed: [], chain: [], request: [] }, sealed: null,
       });
       const v = await seed();
       const text = JSON.stringify(await get(v.version_id));

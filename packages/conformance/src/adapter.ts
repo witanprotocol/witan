@@ -64,7 +64,7 @@ export interface InspectResult {
     read_log_entries: number;
   };
   /** The source snapshot written with the version (TC-LEAK-037, 078). */
-  sources: { declared: SourceRef[]; observed: SourceRef[]; chain: SourceRef[] };
+  sources: { declared: SourceRef[]; observed: SourceRef[]; chain: SourceRef[]; request: SourceRef[] };
   sealed: { format: number; algorithm: number; dekId: string; wrapKind: "person" | "shared"; epochOrKeyVersion: number; keyPresent: boolean } | null;
 }
 

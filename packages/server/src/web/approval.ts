@@ -413,8 +413,8 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     const names = await openScopeNames(tools.keys, ctx.client, meta.targetScopeId ? [meta.targetScopeId] : []);
     const sources = (
       await q<{ id: string; kind: string }>(
-        `select s.source_version_id as id, s.kind from version_sources s
-          where s.version_id = $1 and s.kind <> 'chain' and exists (select 1 from item_versions v where v.id = s.source_version_id)
+        `select distinct s.source_version_id as id, s.kind from version_sources s
+          where s.version_id = $1 and s.kind not in ('chain', 'request') and exists (select 1 from item_versions v where v.id = s.source_version_id)
           order by s.kind, s.source_version_id`,
         [meta.id],
       )

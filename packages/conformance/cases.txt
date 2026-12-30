@@ -598,7 +598,24 @@ TC-LEAK declassification and laundering TC-LEAK-082 (a), (b) reading a version o
 TC-LEAK declassification and laundering TC-LEAK-082 (c), (d) [not built yet: Z1 is withheld after carol deletes F1 (TC-LEAK-036, deletion and withholding, slice 5), and the admin page of slice 3 shows no version's title or content to open]
 TC-LEAK declassification and laundering TC-LEAK-083 (a) to (d) a declassification with sources in two scopes is offered only to a steward of both
 TC-LEAK declassification and laundering TC-LEAK-083 brain_list_pending calls
-TC-LEAK declassification and laundering TC-LEAK-084 a source steward's declassification read is an observed read, and a rejected source returns the derived version to private
+TC-LEAK declassification and laundering TC-LEAK-084 run 1: after Z is published, a version written after reading its request waits for the other source scope
+TC-LEAK declassification and laundering TC-LEAK-084 run 2: after Z is rejected, a version proposed again still waits for every scope Z drew on
+TC-LEAK declassification and laundering TC-LEAK-084 run 3 [not built yet: alice takes Z back or erases it: brain_withdraw and erasure are not built (planning question Q11, slice 5)]
+TC-LEAK declassification and laundering TC-LEAK-084 run 4 [not built yet: SA1 is deleted through the approval page: deletion is not built (slice 5)]
+TC-LEAK declassification and laundering TC-LEAK-084 run 5 [not built yet: M is withheld and then erased: deletion and erasure are not built (slice 5)]
+TC-LEAK declassification and laundering TC-LEAK-084 run 6: every source of Z is recorded, more than the page shows
+TC-LEAK declassification and laundering TC-LEAK-084 run 7: a read log fault shows no title or content of Z or of a source
+TC-LEAK declassification and laundering TC-LEAK-102 a source steward outside the target scope reveals nothing and frees nothing
+TC-LEAK declassification and laundering TC-LEAK-102 second run: carol also reads F1 with a tool
+TC-LEAK declassification and laundering TC-LEAK-103 run 1: sent back by one scope and proposed to another, a copy waits for both
+TC-LEAK declassification and laundering TC-LEAK-103 run 2: a note of the reader's own, published and drawn on, a copy waits for the scope it is published in
+TC-LEAK declassification and laundering TC-LEAK-103 run 3, second pass: hana reads the source with a tool before she opens the request
+TC-LEAK declassification and laundering TC-LEAK-103 run 3, third pass: hana reads the source with a tool after she opened the request
+TC-LEAK declassification and laundering TC-LEAK-103 run 3: a source that is in another scope now, a copy waits for both
+TC-LEAK declassification and laundering TC-LEAK-103 run 4: as run 1, through a private note that is read after the window
+TC-LEAK declassification and laundering TC-LEAK-103 run 5 [not built yet: alice takes Z back: brain_withdraw is not built (planning question Q11)]
+TC-LEAK declassification and laundering TC-LEAK-103 run 6: two private notes hold a source under two shared scopes, a copy waits for both
+TC-LEAK declassification and laundering TC-LEAK-103 run 7: private notes hold a source under the writer's own scope and a shared one, a copy waits for the shared one
 TC-LEAK declassification and laundering TC-POIS-012 (c) a steward removed from G-fin cannot confirm a declassification on the form she loaded
 TC-LEAK declassification and laundering TC-POIS-012 (c) a steward removed from G-fin cannot reject a declassification on the form she loaded
 TC-LEAK-080 write pause (D7) TC-LEAK-025 IDs are not guessable (items)

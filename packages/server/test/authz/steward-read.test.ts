@@ -308,6 +308,7 @@ describe("a steward reads a ready pending version", () => {
 
     it("the declassification page reads a proposal only through the setting its own path sets, for a qualifying steward, while the requirement is open", async () => {
       const id = await proposal(e.w.scopes.org, "org", [e.w.scopes.fin]);
+      await e.source(id, "iv_source", "observed", e.w.scopes.fin);
       const plain = await establishPageContext(pageDeps(), handle(e.w.carol));
       const scoped = await establishPageContext(pageDeps(), handle(e.w.carol), { declassScope: e.w.scopes.fin });
       try {
