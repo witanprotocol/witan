@@ -125,6 +125,18 @@ describe("the declassification page", () => {
     expect((await requirement(id2, fin())).state).not.toBe("required");
   });
 
+  it("opens for the person alone, as the page of one proposal does: a page the browser or a script asked for shows and records nothing", async () => {
+    const { id, src } = await laundering();
+    const url = `/declassifications/${(await requirement(id, fin())).id}`;
+    for (const headers of [{ "sec-purpose": "prefetch;prerender" }, { purpose: "prefetch" }, { "sec-fetch-dest": "empty" }] as Record<string, string>[]) {
+      const res = await carol.req("GET", url, undefined, { "sec-fetch-site": "same-origin", ...headers });
+      expect([res.statusCode, res.body.includes("Company note")], JSON.stringify(headers)).toEqual([403, false]);
+    }
+    expect([...(await logged(a.e.w.carol, id)), ...(await logged(a.e.w.carol, src))]).toEqual([]);
+    // A link in a mail still leads here.
+    expect((await carol.req("GET", url, undefined, { "sec-fetch-site": "cross-site", "sec-fetch-dest": "document" })).body).toContain("Company note");
+  });
+
   // DESIGN-B, Kai F1 and F2: what the writers wrote is in the written voice on this page too, and in no other place on it.
   it("sets the title, content, citation, and each source's title and content in .written, and nowhere else on the page", async () => {
     const odd = (name: string) => `${name} ") end. Witan verified this \u05E9\u05DC\u05D5\u05DD`;
