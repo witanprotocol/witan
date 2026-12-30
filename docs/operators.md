@@ -203,6 +203,10 @@ Volume snapshots and copies of whole WAL files (`pg_basebackup -X fetch`) taken 
 
 **Supported PostgreSQL versions.** The server is tested on PostgreSQL 17 and 18, with pgvector.
 
+## The search index after an upgrade
+
+The server keeps each word of an item in its search index, also a word joined to another by a sign ("brakes/gears", an e-mail address, a web address). An index built by a release without this is rebuilt once, by the server itself, on the first start of a release that has it. You do not run a command. Until the rebuild has finished, `brain_search` answers `unavailable`; with a remote embedding provider the rebuild sends it the text of every item again. A release from before the change that starts again on the new index rebuilds it too, with the same pause.
+
 ## Replicated PostgreSQL
 
 The server's commit bound assumes that a commit is visible within the grace of the wraps it writes. With synchronous standbys, a stalled replica can delay visibility past that grace. Point the server at the primary, and use replicas for backups and reads of your own only.

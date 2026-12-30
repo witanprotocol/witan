@@ -82,6 +82,32 @@ describe("search: filtering before ranking", () => {
     expect((await run(e.w.bob, { query: "???" })).ids.sort()).toEqual([withWord, near, far].sort());
   });
 
+  // #190: the database's parser keeps some signs inside a word ("brakes/gears" is one file name to it), and the query is cut at every sign.
+  it.each([
+    ["Check brakes/gears", ["brakes", "gears"]],
+    ["Invoice INV-2026/0042", ["inv", "2026", "0042"]],
+    ["Release v1.2.3 on 2026-12-31", ["v1", "2", "3", "2026", "12", "31"]],
+    ["Ask anna.smith@example.co.uk", ["anna", "smith", "example", "co", "uk"]],
+    ["See https://shop.example.com/bikes/disc-brakes?size=29#top", ["shop", "example", "com", "bikes", "disc", "brakes", "size", "29", "top"]],
+    ["Order AB-1234 at 19.95 from <parts> by 9/11", ["ab", "1234", "19", "95", "parts", "9", "11"]],
+  ])("holds every word of %j on its own, and still the whole form", async (title, words) => {
+    const id = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title, content: "x" });
+    const holds = async (fn: "to_tsquery" | "plainto_tsquery", q: string) =>
+      (await e.k.db.pool.query<{ hit: boolean }>(`select tsv @@ ${fn}('simple', $2) as hit from search.entries where version_id = $1`, [id, q])).rows[0]?.hit;
+    for (const w of words) expect(await holds("to_tsquery", `'${w}'`), w).toBe(true);
+    expect(await holds("plainto_tsquery", title)).toBe(true); // the database's own forms of the text
+  });
+
+  it("counts a word once for each time it is written, joined by a sign or not, so joining words does not change the rank", async () => {
+    const rank = async (title: string) => {
+      const id = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title, content: "x" });
+      return (await e.k.db.pool.query<{ r: number }>("select ts_rank_cd(tsv, to_tsquery('simple', 'brakes | gears')) as r from search.entries where version_id = $1", [id])).rows[0]?.r;
+    };
+    const apart = await rank("brakes gears gears");
+    expect(await rank("brakes/gears gears")).toBe(apart);
+    expect(await rank("brakes-gears gears")).toBe(apart);
+  });
+
   it("a projection row cannot widen the result: a withheld version, a missing version and another person's private note stay out", async () => {
     const visible = await e.put({ scope: org(), kind: "org", writer: e.w.carol, title: "car policy", content: "visible to all" });
     await e.put({ scope: org(), kind: "org", status: "withheld", writer: e.w.carol, title: "car car car car", content: "withheld" });

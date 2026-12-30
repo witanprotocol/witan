@@ -37,9 +37,29 @@ export const keywordText = (text: string): string => {
   return capped.replaceAll("\u0000", " ");
 };
 
+/** The one cut into words, for the text of a note and for a search: every run of letters and digits. */
+export const wordsIn = (text: string): string[] => text.match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/**
+ * The keyword index of one version, from the parameters of `tsvParams` (#190). PostgreSQL's parser keeps some signs inside a word ("brakes/gears" is one file
+ * name to it), so the words are cut first, and each one counts as often as it is written. The parser's own forms of the whole text are added without positions:
+ * they can be matched and take no part in the rank.
+ */
+const tsvSql = (words: string, text: string): string => `to_tsvector('simple', ${words}) || strip(to_tsvector('simple', ${text}))`;
+const tsvParams = (text: string): [words: string, text: string] => {
+  const kept = keywordText(text);
+  return [wordsIn(kept).join(" "), kept];
+};
+
+/**
+ * What the readiness row names: the model, and the form of the keyword index. A change of that form gets a new suffix, so an index built in another form is not
+ * ready and is rebuilt. An earlier release looks for the model ID alone, so it rebuilds too when it starts on this index.
+ */
+export const projectionId = (modelId: string): string => `${modelId}#words-2`;
+
 /** Adds the projection row of one version: on the request's transaction at write time, so the item and its row commit or roll back together. */
 export async function index(db: Db, versionId: string, text: string, vector: readonly number[]): Promise<void> {
-  await db.query("insert into search.entries (version_id, tsv, embedding) values ($1, to_tsvector('simple', $2), $3::vector)", [versionId, keywordText(text), vectorLiteral(vector)]);
+  await db.query(`insert into search.entries (version_id, tsv, embedding) values ($1, ${tsvSql("$2", "$3")}, $4::vector)`, [versionId, ...tsvParams(text), vectorLiteral(vector)]);
 }
 
 /** Removes the projection row of one version (the indexer role or the owner; the app role cannot). */
@@ -47,14 +67,14 @@ export async function remove(db: Db, versionId: string): Promise<void> {
   await db.query("delete from search.entries where version_id = $1", [versionId]);
 }
 
-/** Whether a finished rebuild by this model is on record. `search.state` is unlogged: a crash empties it, which is what makes search unavailable. */
+/** Whether a finished rebuild by this model, in this form of the keyword index, is on record. `search.state` is unlogged: a crash empties it, which is what makes search unavailable. */
 export async function ready(db: Db, modelId: string): Promise<boolean> {
   return (await readiness(db, modelId)) !== null;
 }
 
 /** The readiness row for this model ID: the size of the vectors the projection holds (null while it holds none), or null when it is not ready. */
 export async function readiness(db: Db, modelId: string): Promise<{ dimension: number | null } | null> {
-  const { rows } = await db.query<{ dimension: number | null }>("select dimension from search.state where model_id = $1", [modelId]);
+  const { rows } = await db.query<{ dimension: number | null }>("select dimension from search.state where model_id = $1", [projectionId(modelId)]);
   return rows.length === 1 ? { dimension: (rows[0] as { dimension: number | null }).dimension } : null;
 }
 
@@ -137,9 +157,9 @@ export function createProjection(d: ProjectionDeps): Projection {
           if (vectors.length !== ok.length) throw new Error("the embedder returned a different number of vectors");
           await d.indexer.query(
             `insert into search.entries (version_id, tsv, embedding)
-             select id, to_tsvector('simple', t), v::vector from unnest($1::text[], $2::text[], $3::text[]) as x(id, t, v)
+             select id, ${tsvSql("w", "t")}, v::vector from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as x(id, w, t, v)
              on conflict (version_id) do nothing`,
-            [ok.map((o) => o.id), ok.map((o) => keywordText(o.text)), vectors.map(vectorLiteral)],
+            [ok.map((o) => o.id), ok.map((o) => tsvParams(o.text)[0]), ok.map((o) => keywordText(o.text)), vectors.map(vectorLiteral)],
           );
         }
       }
@@ -155,7 +175,7 @@ export function createProjection(d: ProjectionDeps): Projection {
       if (reason === undefined) {
         // Every stored vector has one size (checked just above), and the dimension is read back from the table.
         const dimension = indexed === 0 ? null : await count(d.indexer, "select vector_dims(embedding) as n from search.entries limit 1");
-        await d.indexer.query("insert into search.state (built_at, model_id, row_count, dimension) values (now(), $1, $2, $3)", [d.embedder.modelId, indexed, dimension]);
+        await d.indexer.query("insert into search.state (built_at, model_id, row_count, dimension) values (now(), $1, $2, $3)", [projectionId(d.embedder.modelId), indexed, dimension]);
       }
       await d.ring.log({
         event: "rebuild_end",

@@ -18,7 +18,7 @@ import type { Permit } from "../authz/permit.js";
 import type { Position } from "./cursor.js";
 import { canonicalScopeIds } from "./cursor.js";
 import type { Embedder } from "./embedder.js";
-import { readiness, vectorLiteral } from "./projection.js";
+import { readiness, vectorLiteral, wordsIn } from "./projection.js";
 
 /** The search cannot answer for reasons that depend on the request context only: the projection, the embedder or the database (REQ-RET-004). */
 export class SearchUnavailable extends Error {
@@ -58,7 +58,7 @@ export interface SearchPage {
 
 /** The words of the query as quoted `tsquery` lexemes joined by OR. Letters and digits only, so nothing in the text reaches the query syntax. */
 function tsqueryOf(query: string): string | null {
-  const words = [...new Set((query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map((w) => w.slice(0, 64)))].slice(0, 32);
+  const words = [...new Set(wordsIn(query.toLowerCase()).map((w) => w.slice(0, 64)))].slice(0, 32);
   return words.length === 0 ? null : words.map((w) => `'${w}'`).join(" | ");
 }
 

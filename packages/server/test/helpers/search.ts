@@ -13,7 +13,7 @@ import { indexTextOf } from "../../src/items/sealing.js";
 import { createKeyringStore, type KeyringStore } from "../../src/keyring/store.js";
 import type { TokenContext } from "../../src/oauth/tokens.js";
 import type { Embedder } from "../../src/search/embedder.js";
-import { createProjection, index, vectorLiteral, type Projection } from "../../src/search/projection.js";
+import { createProjection, index, projectionId, vectorLiteral, type Projection } from "../../src/search/projection.js";
 import type { SearchAlarm, SearchDeps } from "../../src/search/query.js";
 import { addAgent, addGrant, makeWorld, type World } from "./authz.js";
 import type { ExternalCitation } from "../../src/items/sealing.js";
@@ -159,7 +159,7 @@ export async function startSearchEnv(dbOpts: { hostPort?: number } = {}): Promis
     },
     async markReady() {
       await k.db.pool.query("delete from search.state");
-      await k.db.pool.query("insert into search.state (built_at, model_id, row_count) values (now(), $1, 0)", [embedder.modelId]);
+      await k.db.pool.query("insert into search.state (built_at, model_id, row_count) values (now(), $1, 0)", [projectionId(embedder.modelId)]);
     },
     async stop() {
       await kr.end().catch(() => undefined);
