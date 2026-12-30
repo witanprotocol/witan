@@ -82,7 +82,7 @@ async function attemptWithdraw(deps: WithdrawDeps, input: WithdrawInput): Promis
         const at = deps.clock.now();
         const done = (await tx.query<{ ok: boolean }>("select witan_withdraw_version($1, $2, $3, $4) as ok", [versionId, at, by.channel, by.agent])).rows[0]?.ok;
         if (!done) throw new WithdrawRefused();
-        const cascade = await systemRejectCascade(tx, ctx, { root: versionId, actionId: deps.audit.newActionId(), cause: "source_removed", at });
+        const cascade = await systemRejectCascade(tx, ctx, { root: versionId, actionId: deps.audit.newActionId(), cause: "source_withdrawn", at });
         if ("caller" in input && input.returned) await record(tx, by.person, [{ versionId, recordedScopeId: row.scopeId }]);
         // The last statement on the client (the interface refuses any other after it, but the commit).
         if (cascade.length > 0) head = await deps.audit.append(tx, floorRead, cascade);

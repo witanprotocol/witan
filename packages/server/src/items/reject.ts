@@ -83,7 +83,7 @@ const REWRAP_CONCURRENCY = 8;
 export async function systemRejectCascade(
   tx: PoolClient,
   ctx: TransitionApplyCtx,
-  input: { root: string; actionId: ActionId; cause: "source_removed" | "rollback"; at: Date },
+  input: { root: string; actionId: ActionId; cause: "source_removed" | "source_withdrawn" | "rollback"; at: Date },
 ): Promise<AuditEntry[]> {
   const plan = (await tx.query<PlanRow>("select id, org_id, scope_id, scope_kind, status, writer_handle, target_scope_id, dek_id from witan_system_reject_plan($1)", [input.root])).rows;
   if (plan.length === 0) return [];
