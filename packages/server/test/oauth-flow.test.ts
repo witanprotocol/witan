@@ -16,6 +16,7 @@ import {
   tokenRequest,
   type OAuthEnv,
 } from "./helpers/oauth.js";
+import { setAgentStatus } from "../src/agents/registry.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
 
 describe("authorization code flow", () => {
@@ -126,6 +127,60 @@ describe("authorization code flow", () => {
       payload: new URLSearchParams({ ...consent.fields, decision: "approve" }).toString(),
     });
     expect(res.statusCode).toBe(403);
+  });
+
+  it("says at the consent step that a blocked agent is blocked, and issues it no code or token (REQ-SEC-086)", async () => {
+    const first = await fullFlow(env);
+    const cookie = await signIn(env.app);
+    const { p, params } = good();
+    const openedBefore = await openConsent(env.app, cookie, params);
+    const codeBefore = await getCode(env.app, cookie, params);
+    await setAgentStatus(db.pool, CLIENT_ID, "blocked", env.clock.now()); // leaves the unused code, as an admin's block does not
+    const codes = async () => Number((await db.pool.query<{ n: string }>("select count(*) as n from oauth_codes")).rows[0]?.n);
+    const issued = await codes();
+
+    // Someone not signed in is sent to sign in, as for any agent.
+    const anonymous = await env.app.inject({ method: "GET", url: authorizeUrl(params) });
+    expect(anonymous.statusCode).toBe(302);
+    expect(anonymous.body).not.toContain("blocked");
+
+    const consent = await openConsent(env.app, cookie, params);
+    expect(consent.res.statusCode).toBe(403);
+    expect(consent.res.body).toContain("An administrator has blocked this application");
+    expect(consent.res.body).toContain("Ask an administrator");
+    expect(consent.res.body).not.toContain('value="approve"');
+    const back = new URL(String((await decide(env.app, cookie, consent, "deny")).headers["location"]));
+    expect(back.searchParams.get("error")).toBe("access_denied");
+    expect(back.searchParams.get("code")).toBeNull();
+
+    // An approval posted anyway, from the page opened before the block too, ends on the same words and no code.
+    for (const page of [openedBefore, await openConsent(env.app, cookie, params)]) {
+      const res = await decide(env.app, cookie, page, "approve");
+      expect(res.statusCode).toBe(403);
+      expect(res.headers["location"]).toBeUndefined();
+      expect(res.body).toContain("An administrator has blocked this application");
+    }
+    expect(await codes()).toBe(issued);
+
+    const forms: Record<string, string>[] = [
+      { grant_type: "authorization_code", code: codeBefore, redirect_uri: REDIRECT_URI, client_id: CLIENT_ID, code_verifier: p.verifier },
+      { grant_type: "refresh_token", refresh_token: first.refresh_token, client_id: CLIENT_ID },
+    ];
+    for (const form of forms) {
+      const res = await tokenRequest(env.app, form);
+      expect(res.statusCode, form.grant_type).toBe(400);
+      expect(res.json<{ error: string }>().error, form.grant_type).toBe("invalid_grant");
+    }
+    expect((await db.pool.query("select 1 from oauth_sessions where revoked_at is null")).rowCount).toBe(0);
+    await setAgentStatus(db.pool, CLIENT_ID, "new", env.clock.now()); // the registry outlives the reset between tests
+
+    // A family that is live while the entry is blocked (started before this rule) refreshes nothing: the status is set without ending the sessions.
+    const live = await fullFlow(env);
+    await db.pool.query("update agents set status = 'blocked', return_status = 'new' where client_id = $1", [CLIENT_ID]);
+    const stale = await tokenRequest(env.app, { grant_type: "refresh_token", refresh_token: live.refresh_token, client_id: CLIENT_ID });
+    expect(stale.json<{ error: string }>().error).toBe("invalid_grant");
+    expect((await db.pool.query("select 1 from oauth_sessions where revoked_at is null")).rowCount).toBe(0);
+    await setAgentStatus(db.pool, CLIENT_ID, "new", env.clock.now());
   });
 
   it("answers access_denied when the user declines", async () => {
