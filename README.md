@@ -77,7 +77,7 @@ You need Docker with Compose, and Git. The first build downloads images and the 
    claude mcp login witan
    ```
 
-   The first only adds the server: until you log in, Claude Code shows it as needing authentication. The second opens the sign-in page in your browser; sign in there and choose "Approve". Over SSH or without a browser, use `claude mcp login --no-browser witan`: it prints the address to open, and you paste the redirect URL back.
+   The first only adds the server: until you log in, Claude Code shows it as needing authentication. It adds it for this folder only; put `--scope user` after `add` to use Witan in every folder. The second opens the sign-in page in your browser; sign in there and choose "Approve". Without a browser on this machine, use `claude mcp login --no-browser witan`: it prints the address to open, and you paste the redirect URL back. Over SSH, first forward the port from your own computer (`ssh -L 3000:localhost:3000 <server>`), because the address is on `localhost`.
 
    The server has no open client registration. At alpha.1 the OAuth flow that Claude Code uses, with its published client metadata document, was tested end to end and needs no `witan setup client`, as long as the server container can reach claude.ai over HTTPS (the interactive step of the `claude` command itself was not tested). A client that publishes no such document needs `witan setup client` first (see [`docs/audit-log.md`](docs/audit-log.md)).
 
