@@ -112,7 +112,7 @@ When a version is a successor of a version in its target scope, and only when th
 
 **REQ-WRT-022.** The page MUST offer reject as well as confirm, and both MUST be recorded as provenance events with `channel: "approval_page"` and `agent: null`.
 
-**REQ-WRT-023.** At the moment of confirmation the server MUST perform the checks of REQ-SEC-030 and, for a successor, check that `REQ-WRT-031` holds. If any check fails the server MUST NOT publish, and the page MUST say that the item is no longer available for confirmation without revealing why.
+**REQ-WRT-023.** At the moment of confirmation the server MUST perform the checks of REQ-SEC-030 and, for a successor, check that `REQ-WRT-031` holds. If any check fails the server MUST NOT publish, and the page MUST say that the item is no longer available for confirmation without revealing why. One exception: when the only check that fails is that of `REQ-WRT-031`, and the page of `REQ-WRT-021` says to this steward that the correction cannot be published now, the answer MAY say so too.
 
 **REQ-WRT-024.** The page MUST list the `pending` versions the signed-in human may review under REQ-AUTHZ-022: those whose target scope they steward and which need no source-scope declassification, or whose declassifications are complete (REQ-SEC-037). It MUST also list the declassification requests offered to the human under REQ-SEC-037. A steward can then confirm or reject without a link. The list MUST mark a version as a correction when the page of that version says under `REQ-WRT-021` that it replaces a note, and MUST add that it cannot be published now when that page says so. It MUST NOT show the title or ID of the predecessor, and MUST NOT mark a version whose page gives no sign of a predecessor.
 

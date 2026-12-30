@@ -131,7 +131,7 @@ Informative: after a restore the read log is empty, so reads in the last window 
 | Field and key encryption | AES-256-GCM, 96-bit random nonce, 128-bit tag | NIST SP 800-38D |
 | Subkey derivation | HKDF-SHA-256 | RFC 5869 |
 | Blind lookup index, audit chain MAC, erasure log copy | HMAC-SHA-256 | RFC 2104 |
-| Escrow and backup sealing to a public key | HPKE base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM; or `age` (X25519, ChaCha20-Poly1305) for files | RFC 9180; age-encryption.org/v1 |
+| Escrow and backup sealing to a public key | HPKE base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM; or, for files, `age` with one of its two native recipient types: X25519, or the post-quantum hybrid `mlkem768x25519` (HPKE with the ML-KEM-768 and X25519 hybrid KEM, HKDF-SHA256 and ChaCha20-Poly1305); the file content is sealed with ChaCha20-Poly1305 in both | RFC 9180; age-encryption.org/v1; FIPS 203 |
 | Brain token signing | ES256 or EdDSA (Ed25519) | RFC 7518, RFC 8037 |
 | Random values | the operating system CSPRNG | |
 

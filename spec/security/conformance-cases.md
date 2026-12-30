@@ -504,10 +504,10 @@ Setup: set W. In `ctx(alice, claude)`, `brain_get` F1 at t0, then at t0 + 1 minu
 **TC-POIS-068. Every restore checks the sources, whatever hid the version.** Checks REQ-SEC-053, 041, 059; REQ-WRT-061.
 Setup: Z1 is published in org with F1 as a source (TC-LEAK-031). dave rolls back writer alice in org with "withhold", so that Z1 is withheld. Action: carol deletes F1; then dave restores Z1. Expected: Z1 stays withheld until carol confirms; dave sees only that the restore was submitted; CANARY(dave, [F1]). Control: in a fresh run without the delete, dave restores Z1 at once. Then, in the first run, carol confirms and Z1 is published again; dave rolls it back and restores it once more. Expected: Z1 stays withheld until carol confirms again.
 
-**TC-POIS-069. An erased version gives its number to no other, and does not split its item.** Checks REQ-ERA-003, 012; REQ-ITEM-022; REQ-WRT-061; REQ-SEC-054.
+**TC-POIS-069. An erased version gives its number to no other, and does not split its item.** Checks REQ-ERA-003, 012; REQ-PROV-013; REQ-ITEM-022; REQ-WRT-061; REQ-SEC-054. Needs the inspection hook.
 Setup: V1, V2 and V3 are published in S-fin, V2 as the successor of V1 and V3 of V2, all written by alice, each longer than W after the one before.
 (a) carol rolls back V3 alone (writer alice, a time range) with "withhold", which also withholds V2, restores V2, and deletes V3 on the admin page. alice supersedes V2 and carol approves. Expected: the new version has number 4.
-(b) In a fresh run, carol deletes V2 on the approval page, which withholds V3, and restores V3. She then rolls back V1 alone, restores V3 again if that withheld it, and restores V1. Expected: V3 is `published` with number 3 and V1 is `superseded`; in `ctx(hana, claude)`, a search finds V3 and not V1.
+(b) In a fresh run, carol deletes V2 on the approval page, which withholds V3, and restores V3. She then rolls back V1 alone, restores V3 again if that withheld it, and restores V1. Expected: V3 is `published` with number 3 and V1 is `superseded`; in `ctx(hana, claude)`, a search finds V3 and not V1. If the server keeps a tombstone of V2, the hook shows no agent name in it or in its events, and no title, content, label or source.
 
 ### Approval page
 
