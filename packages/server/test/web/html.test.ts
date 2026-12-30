@@ -120,8 +120,8 @@ describe("externalLink", () => {
   });
 
   it("shows an address on this server as text, and says so", () => {
-    for (const uri of ["https://brain.example/brain/mine", "http://brain.example/", "https://BRAIN.example:443/x"]) expect(externalLink(uri, OWN).value, uri).toBe(`<span class="muted">${uri}</span> (an address on this server)`);
-    expect(externalLink("https://brain.example:8443/", OWN).value).toContain("<a href=");
+    for (const uri of ["https://brain.example/brain/mine", "http://brain.example/", "https://BRAIN.example:443/x", "https://brain.example./", "https://brain.example:8443/"]) expect(externalLink(uri, OWN).value, uri).toBe(`<span class="muted">${uri}</span> (an address on this server)`);
+    expect(externalLink("https://other.brain.example/", OWN).value).toContain("<a href=");
   });
 
   it("shows every other scheme and every malformed value as text only", () => {

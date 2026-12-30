@@ -61,7 +61,12 @@ export function safeReturnTo(raw: unknown, base: URL): string {
 /** The way back that the address of a sign-in page names. A list opens only from this server's own pages (REQ-BRAIN-009 item 2), so a link of another site cannot name one. */
 function returnToOf(req: FastifyRequest, base: URL): string {
   const to = safeReturnTo((req.query as Record<string, unknown>)["return_to"], base);
-  return isListAddress(to) && !isOwnNavigation(req) ? HOME : to;
+  return !isOwnNavigation(req) && leadsToList(to, base) ? HOME : to;
+}
+
+/** Whether a way back is a list, or a page with a way back of its own that leads to one (`/notices` sends a person without notices on). */
+function leadsToList(to: string, base: URL): boolean {
+  return isListAddress(to) || new URL(to, base).searchParams.getAll("return_to").some((next) => leadsToList(safeReturnTo(next, base), base));
 }
 
 function sameToken(a: unknown, b: unknown): boolean {

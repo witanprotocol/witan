@@ -146,7 +146,9 @@ export function externalLink(uri: string, own: URL): Html {
 }
 
 /** Whether a parsed address leads to this server. A link to it would be followed as one of the server's own (REQ-BRAIN-009 item 2), whatever the page says of it. */
-export const isOwnAddress = (href: string, own: URL): boolean => new URL(href).host === own.host;
+export const isOwnAddress = (href: string, own: URL): boolean => hostOf(new URL(href)) === hostOf(own);
+/** The host alone: another port or a dot after the name still leads to the same machine. */
+const hostOf = (u: URL): string => u.hostname.replace(/\.$/, "");
 export const OWN_ADDRESS = "an address on this server";
 
 /** The parsed, normalised address when it may be a link by the rule of `externalLink`, else null. */

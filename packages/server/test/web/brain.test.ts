@@ -218,12 +218,15 @@ describe("the Brain pages", () => {
       const back = async (to: string, headers: Record<string, string>, path = "/signin") =>
         /name="return_to" value="([^"]*)"/.exec((await a.app.inject({ url: `${path}?return_to=${encodeURIComponent(to)}`, headers })).body)?.[1];
       const lists = ["/brain/mine", "/%62rain/mine", place("x"), "/brain/notes/x/used?cursor=y", "/brain/search?s=x", "/approvals", "/approvals?order=newest"];
+      // The way back can name a page that has a way back itself.
+      const nested = (to: string) => `/notices?return_to=${encodeURIComponent(to)}`;
+      lists.push(nested("/brain/mine"), nested(nested("/approvals")), `/notices?return_to=/brain/mine`);
       for (const to of lists) {
         for (const path of ["/signin", "/signin/refused"]) expect(await back(to, { "sec-fetch-site": "cross-site" }, path), to).toBe("/brain");
         expect(await back(to, {}), to).toBe("/brain");
         for (const site of ["same-origin", "none"]) expect(await back(to, { "sec-fetch-site": site }), to).toBe(to);
       }
-      for (const to of ["/", "/brain", "/brain/notes/x", "/approvals/x", "/admin"]) expect(await back(to, { "sec-fetch-site": "cross-site" }), to).toBe(to);
+      for (const to of ["/", "/brain", "/brain/notes/x", "/approvals/x", "/admin", nested("/brain/notes/x")]) expect(await back(to, { "sec-fetch-site": "cross-site" }), to).toBe(to);
     });
 
     it("a page that cannot record what it shows says unavailable and shows no title (TC-LEAK-095)", async () => {
