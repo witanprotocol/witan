@@ -2,6 +2,7 @@
 // Copyright 2026 The Witan Authors
 import { assertProductionWaits, DEFAULT_WAITS_SECONDS, MAX_FAILURES_LIMIT, type ThrottleConfig } from "./accounts/waits.js";
 import { trustedMatcher } from "./accounts/source.js";
+import { parseErasureBound } from "./backup/retain.js";
 import { normaliseBaseUrl } from "./search/openai-embedder.js";
 
 export interface Config {
@@ -40,6 +41,8 @@ export interface Config {
    */
   embedder: { provider: "local"; modelDir: string } | { provider: "openai-compatible"; baseUrl: string; model: string; apiKeyFile: string };
   port: number;
+  /** The erasure bound in days (REQ-CRYPT-061, WITAN_ERASURE_BOUND_DAYS): how long `witan backup` keeps a keyring backup, and what the admin page shows. */
+  erasureBoundDays: number;
   accessTokenTtlSeconds: number;
   /** Browser origins other than the server's own that may call /mcp (WITAN_ALLOWED_ORIGINS, comma separated). */
   allowedOrigins: string[];
@@ -199,5 +202,5 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const trustedProxies = (env["WITAN_TRUSTED_PROXIES"] ?? "").split(",").map((p) => p.trim()).filter((p) => p !== "");
   trustedMatcher(trustedProxies); // throws on an entry that is not an address or a range
   const signin: ThrottleConfig = { waitsSeconds, maxFailures, sourceFailureLimit, counterWindowSeconds: 86_400, trustedProxies };
-  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, accessTokenTtlSeconds, allowedOrigins, transition, signin, passwordBlocklistFile: env["WITAN_PASSWORD_BLOCKLIST_FILE"] || undefined };
+  return { publicBaseUrl, databaseUrl, keyringDatabaseUrl, kekFile, keyProvider, readLogWindowSeconds, appDbPassword, indexerDbPassword, labels: parseLabels(env["WITAN_LABELS"]), embedder: parseEmbedder(env), port, erasureBoundDays: parseErasureBound(env), accessTokenTtlSeconds, allowedOrigins, transition, signin, passwordBlocklistFile: env["WITAN_PASSWORD_BLOCKLIST_FILE"] || undefined };
 }
