@@ -149,6 +149,7 @@ create or replace function witan_declass_qualifying(vid text, recorded text) ret
          )
    order by p.person_handle
 $$;
+set local check_function_bodies = off;
 create or replace function witan_source_rows(ids text[]) returns setof version_sources language sql stable security definer set search_path = pg_catalog, pg_temp as $$
   select s.*
     from public.version_sources s
@@ -165,6 +166,7 @@ create or replace function witan_source_rows(ids text[]) returns setof version_s
        )
      )
 $$;
+set local check_function_bodies = on;
 drop function witan_own_listed_scopes(text[]);
 drop table version_listed_scopes;
 do $$ begin

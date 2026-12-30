@@ -25,14 +25,14 @@ interface AppEntry {
 }
 
 /** How the server knows an app, by its level (REQ-WRT-021 allows plain words): now, then, and as a sentence of its own for a level that needs no warning. */
-export const APP_LEVEL = {
+const APP_LEVEL = {
   A1: { now: "it proves its identity with a key or secret", then: "it proved its identity with a key or secret", alone: "It proves its identity with a key or secret." },
   A2: { now: "its identity is tied to its own website", then: "its identity was tied to its own website", alone: "Its identity is tied to its own website." },
   A3: { now: "it runs on a computer where another program could pretend to be it", then: "it ran on a computer where another program could pretend to be it", alone: null },
   A4: { now: "Witan cannot confirm which app it is", then: "Witan could not confirm which app it was", alone: null },
 } as const;
 /** The warning of REQ-PRIN-013 item 2, whose computer it is said of included: the reader's own or the writer's. */
-export const APP_WARNING = {
+const APP_WARNING = {
   A3: { own: "another program on your computer could pretend to be this app.", other: "another program on the writer's computer could pretend to be this app." },
   A4: "Witan cannot confirm which app this is.",
 } as const;
