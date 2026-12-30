@@ -848,6 +848,9 @@ describe("block and unblock (wireframe 15)", () => {
     await a.close();
     const b = await one(detail(blocked, { returnsTo: "new", forms: { "agent.unblock": tok("u") } }));
     expect(textOf((await b.get("/admin/agents/OLD/unblock", "admin")).body)).toContain("The agent at notes.example.com goes back to New. It can use only each person's private notes until you approve it.");
+    // The deny on `private` a reset kept applies again too (REQ-ADM-043, #109).
+    const c = await one(detail(blocked, { returnsTo: "new", grants: [{ selector: { kind: "private" }, action: "read", effect: "deny" }], forms: { "agent.unblock": tok("u") } }));
+    expect(textOf((await c.get("/admin/agents/OLD/unblock", "admin")).body)).toContain("private notes until you approve it. Denied: Read in Each person's private notes.");
   });
 
   it("unblock shows the agent's hosts and, at A3 or A4, the warning (REQ-ADM-043, Quinn Q4)", async () => {

@@ -11,7 +11,11 @@ import { issueForm } from "../../src/admin/forms.js";
 import { createScope, NEW_SCOPE_REF } from "../../src/admin/scopes.js";
 import { buildAdminServices, type AdminServiceDeps } from "../../src/admin/services.js";
 import { recordRedemption } from "../../src/agents/registry.js";
+import { createPdp } from "../../src/authz/pdp.js";
+import { BuiltinDirectory } from "../../src/directory/builtin.js";
+import { ensurePrivateScope } from "../../src/items/store.js";
 import { resolveClient, type Client } from "../../src/oauth/clients.js";
+import { pairRequest } from "../helpers/authz.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
 
 const uniq = (p: string): string => `${p}${randomUUID().slice(0, 8)}`;
@@ -99,6 +103,9 @@ describe("the agents section", () => {
   };
   const store = (c: Client, selector: "private" | "groups" | "org", action: GrantCell["action"], effect: "allow" | "deny") =>
     pool().query("insert into agent_grants (client_id, selector, actions, effect) values ($1, $2, $3, $4)", [c.clientId, selector, [action], effect]);
+  /** An earlier grant put in the snapshot by storage: no reset leaves a deny on `private` there any more (#109), and the rules for one stay as a guard. */
+  const storeEarlier = (c: Client, g: GrantCell) =>
+    pool().query("insert into agent_grants_before_reset (client_id, selector, actions, effect) values ($1, $2, $3, $4)", [c.clientId, g.selector.kind, [g.action], g.effect]);
   const allow = (kind: "private" | "groups" | "org", action: GrantCell["action"]): GrantCell => ({ selector: { kind }, action, effect: "allow" });
   const unset = (kind: "private" | "groups" | "org", action: GrantCell["action"]) => ({ selector: { kind }, action, effect: "unset" as const });
   /** The service deps with a pool that runs `between` once, just before the first read of the entry's stored grants, on the pool or on a connection. */
@@ -397,34 +404,70 @@ describe("the agents section", () => {
     }
   });
 
+  it.each(["approved", "blocked"] as const)("TC-AUTH-032: a deny on `private` survives the reset of an entry that was %s, in force while the entry is new and after its approval, with no record of it (REQ-PRIN-022, #109)", async (was) => {
+    const { c, ref } = await approved();
+    const alice = await w.mkUser(uniq("alice"));
+    const orgId = w.k.keys.currentOrgId;
+    const scope = await ensurePrivateScope(pool(), orgId, alice);
+    const pdp = createPdp({ db: pool(), directory: new BuiltinDirectory(pool()), orgId });
+    const context = { org: orgId, session: "sess-1", freshness: new Date().toISOString(), private_scope: scope };
+    /** What the agent may do in alice's private scope. */
+    const access = async () => {
+      const may = async (action: string): Promise<boolean> =>
+        ((await pdp.evaluations(pairRequest(alice, c.clientId, action, { scope, status: "private", writer: alice }, context))) as { evaluations: { decision: boolean }[] }).evaluations.every((e) => e.decision);
+      return { read: await may("read"), write: await may("write_private") };
+    };
+    expect(await access()).toEqual({ read: true, write: true });
+    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read"), deny("org", "read"), allow("groups", "read")] });
+    expect(await access()).toEqual({ read: false, write: true });
+    if (was === "blocked") await blockAgent(d, a, await form(ref, "agent.block"), ref);
+    await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8091/cb`] });
+    // Removed: the two allows left on `private`, the deny on `org` and the allow on `groups`; the kept deny is not counted and not offered again.
+    expect((await records(c)).at(-1)).toMatchObject({ attrs: { change: "reset", status: was === "blocked" ? "blocked" : "new" }, counts: { grants_removed: 4 } });
+    if (was === "blocked") await unblockAgent(d, a, await form(ref, "agent.unblock"), ref);
+    expect(await statusOf(c)).toBe("new");
+    expect(await grants(c)).toEqual(["private:read:deny"]);
+    expect(await access()).toEqual({ read: false, write: true });
+    const detail = (await agentDetail(d, a, ref)) as AgentDetail;
+    expect(detail.grants).toEqual([deny("private", "read")]);
+    expect(detail.earlierGrants).toEqual([allow("groups", "read"), deny("org", "read")]);
+    // Posted as shown: the form starts the cell at Deny, whatever the option.
+    const before = (await records(c)).length;
+    expect(await approve({ ref }, { access: "personal", cells: [deny("private", "read"), allow("private", "write_private"), allow("private", "delete")] })).toEqual({ kind: "done", line: "agent_approved" });
+    expect(await grants(c)).toEqual(["private:delete:allow", "private:read:deny", "private:write_private:allow"]);
+    expect((await records(c)).slice(before).filter((r) => r.action === "agent.grant").map((r) => `${r.attrs["change"]}:${r.attrs["actions"]}`).sort()).toEqual(["added:delete", "added:write_private"]);
+    expect(await access()).toEqual({ read: false, write: true });
+  });
+
   it("TC-AUTH-054 (i9i): no prefill over an earlier deny: not set is no input, so giving the deny again stores it with no conflict, and not giving it stores no grant under one by one", async () => {
     const { c, ref } = await approved();
-    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read")] });
     await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8083/cb`] });
+    await storeEarlier(c, deny("private", "read"));
     expect((await agentDetail(d, a, ref))?.earlierGrants).toEqual([deny("private", "read")]);
     const view = [unset("private", "read"), allow("private", "write_private"), allow("private", "delete")];
     // Not giving it again: no read grant and no record of one.
     expect(await approve({ ref }, { access: "choose", cells: view })).toEqual({ kind: "done", line: "agent_approved" });
     expect(await privateGrants(c)).toEqual(["private:delete:allow", "private:write_private:allow"]);
     // After a second reset, giving the deny again: stored, no conflict.
-    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read")] });
     await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8084/cb`] });
+    await storeEarlier(c, deny("private", "read"));
     expect(await approve({ ref }, { access: "choose", cells: view, giveAgain: [deny("private", "read")] })).toEqual({ kind: "done", line: "agent_approved" });
     expect(await privateGrants(c)).toEqual(["private:delete:allow", "private:read:deny", "private:write_private:allow"]);
   });
 
   it("under a defaults-only option an earlier deny starts the cell at not set and the default still fills it, the known limit of REQ-AUTHZ-044 item 6", async () => {
     const { c, ref } = await approved();
-    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read")] });
     await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8085/cb`] });
+    await storeEarlier(c, deny("private", "read"));
     expect(await approve({ ref }, { access: "personal", cells: [unset("private", "read"), allow("private", "write_private"), allow("private", "delete")] })).toEqual({ kind: "done", line: "agent_approved" });
     expect(await privateGrants(c)).toEqual(["private:delete:allow", "private:read:allow", "private:write_private:allow"]);
   });
 
   it("the approval form is bound to the earlier grants it offered: one that expired or changed since ends the action as stale, with nothing written, and a form without the binding is stale", async () => {
     const { c, ref } = await approved();
-    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read"), allow("groups", "read")] });
+    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [allow("groups", "read")] });
     await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8086/cb`] });
+    await storeEarlier(c, deny("private", "read"));
     const token = await form(ref, "agent.approve");
     const before = (await records(c)).length;
     // The earlier deny leaves the list (as it does 90 days after the reset) while the form is open: the untouched cell would now start at Allow.
@@ -524,8 +567,8 @@ describe("the agents section", () => {
 
   it("a step-up draft of the approval is bound to the state its form token is bound to: after a change before or during the step-up the page gets none of it (REQ-ADM-005 item 6)", async () => {
     const { c, ref } = await approved();
-    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read")] });
     await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8087/cb`] });
+    await storeEarlier(c, deny("private", "read"));
     const drafts = new DraftStore(w.clock);
     const slow = await admin({ fresh: false });
     const submit = async (r: AgentRef, token: FormToken, cells: Parameters<typeof approveAgent>[4]["cells"]) => {
@@ -544,8 +587,8 @@ describe("the agents section", () => {
     // Rex: the deny expired between the page load and the submit. The draft is bound to what the token was bound to (with the deny), not to the state at submit, so the
     // page after the step-up says the agent changed instead of showing Not set as the admin's choice over a cell that now starts at Allow.
     const { c: c2, ref: ref2 } = await approved();
-    await saveAgentGrants(d, a, await form(ref2, "agent.grants"), ref2, { cells: [deny("private", "read")] });
     await redeem({ ...c2, redirectUris: [`https://${hostOf(c2)}:8089/cb`] });
+    await storeEarlier(c2, deny("private", "read"));
     const loaded = await form(ref2, "agent.approve", slow);
     await pool().query("delete from agent_grants_before_reset where client_id = $1 and effect = 'deny'", [c2.clientId]);
     const late = await submit(ref2, loaded, [unset("private", "read"), allow("private", "write_private"), allow("private", "delete")]);
@@ -584,8 +627,8 @@ describe("the agents section", () => {
 
   it("an earlier grant held by more than one row is offered once and given again once, not stale on every save (R2-3)", async () => {
     const { c, ref } = await approved();
-    await saveAgentGrants(d, a, await form(ref, "agent.grants"), ref, { cells: [deny("private", "read")] });
     await redeem({ ...c, redirectUris: [`https://${hostOf(c)}:8088/cb`] });
+    await storeEarlier(c, deny("private", "read"));
     await pool().query(
       `insert into agent_grants_before_reset (client_id, selector, scope_id, actions, effect, removed_at)
          select client_id, selector, scope_id, actions, effect, removed_at from agent_grants_before_reset where client_id = $1`,

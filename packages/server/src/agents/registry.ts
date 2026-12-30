@@ -68,9 +68,12 @@ export function assuranceLevel(c: Pick<Client, "source" | "tokenEndpointAuthMeth
 
 const hostsOf = (uris: string[]): string[] => [...new Set(uris.map(redirectHost))].sort();
 
+/** The grants a reset removes: all but a deny on `private`, which stays in force, so a client cannot shed it by changing its own document (REQ-PRIN-022, #109). */
+const REMOVED_BY_RESET = "not (selector = 'private' and effect = 'deny')";
+
 /**
  * The redemption's change of the registry on the caller's transaction; returns the audit record of a reset, if there was one. A reset (REQ-PRIN-022)
- * keeps the earlier method and hosts and the time on the entry, snapshots then removes its grants (the snapshot replaces the last one, Q3), sets the
+ * keeps the earlier method and hosts and the time on the entry, snapshots then removes its grants but a deny on `private` (the snapshot replaces the last one, Q3), sets the
  * status to `new`, or keeps `blocked` with `new` as the status it returns to (REQ-AUTHZ-044 item 5); the generation rises through the triggers.
  */
 async function redeemWithin(db: PoolClient, orgId: string, client: Client, now: Date): Promise<AuditEntry[]> {
@@ -94,13 +97,13 @@ async function redeemWithin(db: PoolClient, orgId: string, client: Client, now: 
   const same = !cur || (cur.auth_method === client.tokenEndpointAuthMethod && JSON.stringify([...cur.redirect_hosts].sort()) === JSON.stringify(hosts));
   if (same) return [];
   const grants = await db.query<{ selector: string; scope_id: string | null; actions: string[]; effect: string }>(
-    "select selector, scope_id, actions, effect from agent_grants where client_id = $1",
+    `select selector, scope_id, actions, effect from agent_grants where client_id = $1 and ${REMOVED_BY_RESET}`,
     [client.clientId],
   );
   // The grants and their snapshot are written only in an admin action or here: the reset marks its own transaction for the guard triggers (migration
   // 0074, decision #290(1)) and clears the mark once its two writes are done. The lock order (src/db/lock-order.ts): the grants, then their snapshot.
   await db.query("select set_config('witan.agent_reset', '1', true)");
-  await db.query("delete from agent_grants where client_id = $1", [client.clientId]);
+  await db.query(`delete from agent_grants where client_id = $1 and ${REMOVED_BY_RESET}`, [client.clientId]);
   await db.query("delete from agent_grants_before_reset where client_id = $1", [client.clientId]);
   for (const g of grants.rows) {
     await db.query("insert into agent_grants_before_reset (client_id, selector, scope_id, actions, effect, removed_at) values ($1, $2, $3, $4, $5, $6)", [
@@ -137,7 +140,7 @@ async function redeemWithin(db: PoolClient, orgId: string, client: Client, now: 
 export async function recordRedemption(pool: Pool, orgId: string, client: Client, o: { audit?: Pick<Audit, "beginFloor" | "append" | "afterCommit" | "newActionId">; now?: Date } = {}): Promise<void> {
   const now = o.now ?? new Date();
   // One transaction (Rex-5): the grants go first and the entry's update follows, so a failure part-way leaves the entry, its status and its grants
-  // as they were, and never an entry reset to `new` that still holds the grants it earned before. The row lock serialises two redemptions.
+  // as they were, and never an entry reset to `new` that still holds an allow it earned before. The row lock serialises two redemptions.
   const db = await pool.connect();
   let unsound = false;
   let toRecord: boolean;
