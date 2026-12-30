@@ -432,7 +432,7 @@ TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (d) ke
 TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (e) correct key file and an empty keyring
 TC-CRYPT TC-CRYPT-026 wrong or missing key file fails closed TC-CRYPT-026 (f) the keyring and key file of a second deployment
 TC-CRYPT TC-CRYPT-027 no signing private key in plaintext at rest
-TC-CRYPT TC-CRYPT-027 rotation [not built yet: signing-key rotation (REQ-SEC-067) is not built; the case runs after one rotation when it is]
+TC-CRYPT TC-CRYPT-027 rotation
 TC-CRYPT TC-CRYPT-028 [not built yet: person records with display names are not built (REQ-PROV-009, the sealed directory, slice 2c)]
 TC-CRYPT TC-CRYPT-029 [not built yet: backups and the documented restore are not built (slice 4)]
 TC-CRYPT TC-CRYPT-030 (a) [not built yet: the harness cannot point the server at a new empty item store while keeping this deployment's keyring and key file (restart supports key file and keyring states only); the sweep itself is covered by server tests]
