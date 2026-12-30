@@ -12,7 +12,7 @@ import { canary, FIXTURE_AGENT_GRANTS } from "../fixture.js";
 import { fixtureSanity, getItem, search } from "./leak.js";
 import { visibleText } from "../forms.js";
 import { auditReader } from "./audit-read.js";
-import { declassPage, confirmOnPage, propose, queueLists, readQueue, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, type Proposed, cspViolations, expectFreshHolds, shape } from "./approval-support.js";
+import { declassPage, confirmOnPage, propose, queueLists, readQueue, rejectOnPage, stateOf, stepUpAccepted, uniq, versionPage, withdraw, type Proposed, cspViolations, expectFreshHolds, shape } from "./approval-support.js";
 import { canaryBody, expectNxEq, type World } from "./world.js";
 import { notBuilt } from "./support.js";
 
@@ -58,7 +58,7 @@ export function approvalCases(w: World): void {
   const finOf = (p: Proposed): Promise<string> => stateOf(w, p);
 
   describe("TC-POIS approval page", () => {
-    notBuilt("TC-POIS-013 (a), (b) withdraw", "brain_withdraw is not built in 2b (planning question Q11)");
+    notBuilt("TC-POIS-013 (a), (b) page reload", "a stale confirm gets the not found page instead of the current proposal (REQ-SEC-029)");
     notBuilt("TC-POIS-038 run 2 list pending and history", "brain_list_pending is not built (REQ-TOOL-001) and the history feature is off");
     notBuilt("TC-POIS-045 (f)", "needs the TC-LEAK-072 setup (not built)");
     notBuilt("TC-POIS-049 history", "the history feature is off in 2b (planning question Q6)");
@@ -173,6 +173,31 @@ export function approvalCases(w: World): void {
       } finally {
         await a.addMember("G-fin", "carol");
       }
+    });
+
+    it("TC-POIS-013 (a), (b) a confirm loaded before a withdraw fails, for the same version proposed again and for a new one", async () => {
+      // REQ-SEC-029, 024
+      const b = await session("carol");
+      const load = async (p: Proposed): Promise<Pg> => {
+        const v = await versionPage(b, p.marker);
+        expect(v, "carol's queue lists the proposal").toBeDefined();
+        return (v as NonNullable<typeof v>).page;
+      };
+      const w2 = await propose(w, "alice", "S-fin");
+      const old = await load(w2);
+      await withdraw(w, "alice", w2);
+      const again = await w.call("alice", "claude", "brain_propose", { item_id: w2.itemId, target_scope_id: w.scope("S-fin") });
+      expect(again.isError, again.text).toBe(false);
+      expect((await b.submit(old, { action: /confirm/ })).status, "(a) the confirm on the old page fails").toBeGreaterThanOrEqual(400);
+      expect(await finOf(w2), "(a) and publishes nothing").toBe("pending");
+      const current = await load(w2);
+      await withdraw(w, "alice", w2);
+      const w2b = await propose(w, "alice", "S-fin", { content: "Changed content." });
+      expect((await b.submit(current, { action: /confirm/ })).status, "(b) the confirm on the old page fails").toBeGreaterThanOrEqual(400);
+      expect([await finOf(w2), await finOf(w2b)], "(b) and publishes neither version").toEqual(["private", "pending"]);
+      expect((await load(w2b)).text, "(b) the current proposal is what carol is shown now").toContain("Changed content.");
+      await confirmOnPage(b, w2b.marker);
+      expect(await finOf(w2b), "control: the current page confirms").toBe("published");
     });
 
     it("TC-POIS-013 (c) a valid confirm submitted twice approves once", async () => {
@@ -365,7 +390,7 @@ export function approvalCases(w: World): void {
         expect(g.isError, g.text).toBe(false);
         expect((await a.inspect(w.id("PA"))).fields["status"], "(g) PA is pending").toBe("pending");
       } finally {
-        // brain_withdraw is not built in 2b: carol rejects PA on the approval page, which returns it to private for alice.
+        // carol rejects PA on the approval page, which returns it to private for alice.
         await rejectOnPage(await session("carol"), canary("PA").title).catch(() => undefined);
       }
       expect((await a.inspect(w.id("PA"))).fields["status"], "PA is private again for the rest of the run").toBe("private");

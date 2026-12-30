@@ -37,6 +37,7 @@ export const STEP_NAMES = [
   "after_state_commit",
   "before_old_wrap_removal",
   "sweep_after_read",
+  "read_before_wrap_lookup",
   "after_factor_verified",
   "after_commit_before_floor",
   // Slice 2d: a credential's lookup entry was inserted and the record change has not committed; a change committed and the entry of a removed credential

@@ -50,6 +50,61 @@ describe("the guard's rows are bounded (BP-26 fix round 1, item 11, Sol 3)", () 
   };
   const unknownRows = async () => Number((await k.db.pool.query<{ n: string }>("select count(*) as n from account_guard where kind = 'unknown'")).rows[0]?.n);
 
+  /** A guard on a clock of its own, one source per reservation, and the row of a subject. */
+  const giveBackWorld = async (over: Partial<ThrottleConfig>) => {
+    const clock = new ManualClock(k.clock.now());
+    const g = new Guard({ pool: k.db.app, clock, keys: k.keys, throttle: { ...BASE, ...over }, audit: audit.audit });
+    await g.recountUnknown();
+    let n = 0;
+    const reserve = async (subject: ReturnType<Guard["subjectFor"]>, setup: boolean) => {
+      const r = await g.reservePassword(subject, g.sourceKey(`10.6.0.${++n}`), { setup });
+      if (!r.ok) throw new Error("refused");
+      return r;
+    };
+    const row = async (key: string) => (await k.db.pool.query("select * from account_guard where subject = $1", [key])).rows[0] as Record<string, unknown>;
+    return { clock, g, reserve, row };
+  };
+  const person = async (h: string): Promise<PersonHandle> => {
+    await k.db.pool.query("insert into persons (person_handle) values ($1) on conflict do nothing", [h]);
+    return h as PersonHandle;
+  };
+
+  it.each([
+    ["password", false],
+    ["setup", true],
+  ] as const)("a %s give-back takes its own count and never the wait of a later attempt, for a known and an unknown name alike (REQ-CRYPT-111 item 3, #108)", async (_, setup) => {
+    const { clock, g, reserve, row } = await giveBackWorld({ waitsSeconds: [30, 60, 3600] });
+    const giveBack = (r: Parameters<Guard["passwordGiveBack"]>[0]) => (setup ? g.setupGiveBack(r) : g.passwordGiveBack(r));
+    const [failures, wait] = setup ? ["su_failures", "su_wait_until"] : ["pw_failures", "pw_wait_until"];
+    for (const subject of [g.subjectFor("", await person("ph_giveback")), g.subjectFor("nobody-here", null, { setup })]) {
+      const a = await reserve(subject, setup);
+      clock.advanceMinutes(1);
+      const b = await reserve(subject, setup);
+      const during = await row(subject.key);
+      expect(during[failures]).toBe(2);
+      await giveBack(a);
+      const after = await row(subject.key);
+      expect([after[failures], after[wait], after["setup_failures"]], subject.kind).toEqual([1, during[wait], setup ? 1 : 0]);
+      expect((await g.reservePassword(subject, g.sourceKey("10.6.1.1"), { setup })).ok, "the later attempt's wait is in force").toBe(false);
+      await giveBack(b);
+      const end = await row(subject.key);
+      expect([end[failures], end[wait], end["setup_failures"]], subject.kind).toEqual([0, null, 0]);
+    }
+  });
+
+  it("a give-back leaves the cap reservation of a later attempt, whose wrong password still disables password sign-in (REQ-SEC-062 item 3, #108)", async () => {
+    const { g, reserve, row } = await giveBackWorld({ maxFailures: 2 });
+    const subject = g.subjectFor("", await person("ph_capgiveback"));
+    const a = await reserve(subject, false);
+    const b = await reserve(subject, false);
+    expect(b.cap).toBe(true);
+    const at = (await row(subject.key))["pw_cap_at"];
+    await g.passwordGiveBack(a);
+    expect(await row(subject.key)).toMatchObject({ pw_cap_reservation: b.id, pw_cap_at: at });
+    await g.passwordFailed(b);
+    expect(await row(subject.key)).toMatchObject({ pw_disabled: true, pw_cap_reservation: null });
+  });
+
   it("addresses in one IPv6 /64 share one source row", async () => {
     const g = await guardWith({});
     expect(g.sourceKey("2001:db8:1:2::1")).toBe(g.sourceKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd"));

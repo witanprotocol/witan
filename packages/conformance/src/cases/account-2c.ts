@@ -984,6 +984,41 @@ export function account2cCases(w: World): void {
       expect(await signsIn("frank", D.pwOf("frank")), "frank still signs in as frank").toBe(true);
       expect(await signsIn("carol", D.pwOf("carol")), "carol signs in again once the entry is back").toBe(true);
     });
+    it("TC-AUTH-049 (c) whose counter moves: sign-ins as carol, whose entry points at frank, neither disable his password at the cap, nor make him wait, nor end his own wait", { timeout: 1_200_000 }, async () => {
+      const carol = await w.handle("carol");
+      const frank = await w.handle("frank");
+      const entry = await D.entryOf(carol);
+      const unknown = await D.unknownName("carol");
+      /** A wrong password of frank's own; `waitsOut` waits out the wait before it, never the one it starts. */
+      const frankFails = (): Promise<unknown> => acc.signIn("frank", { password: `wrong-${uniq("c")}`, factor: "none", headers: via(nextSource()) });
+      const asCarol = async (label: string): Promise<void> => {
+        D.expectSameResponse((await acc.signIn("carol", { password: D.pwOf("carol"), factor: "none", headers: via(nextSource()) })).page, unknown, label);
+      };
+      expect(await signsIn("frank", D.pwOf("frank")), "control: frank signs in, so his count starts at zero").toBe(true);
+      await D.stopped();
+      await D.pointEntry(entry, frank);
+      await D.started();
+      try {
+        for (let i = 0; i < lim.L - 1; i++) await frankFails();
+        await wait();
+        const m = await mark();
+        for (let i = 1; i <= 3; i++) await asCarol(`(1) sign-in ${i} as carol answers like an unknown name`);
+        expect(await signsInAtOnce("frank", D.pwOf("frank")), `(1) frank signs in at once (${await a.guardState(frank)})`).toBe(true);
+        const disables = (await since(m)).filter((r) => r.action === "account.password_disable" && r.refs.some(([t, id]) => t === "person" && id === frank));
+        expect(disables, "(1) no account.password_disable record for frank").toHaveLength(0);
+
+        for (let i = 0; i < lim.N; i++) await frankFails();
+        await asCarol("(2) the sign-in as carol answers like an unknown name");
+        expect(await signsInAtOnce("frank", D.pwOf("frank")), `(2) frank's own wait still holds (${await a.guardState(frank)})`).toBe(false);
+        await wait();
+        expect(await signsIn("frank", D.pwOf("frank")), "(2) and he signs in after it").toBe(true);
+      } finally {
+        await D.stopped();
+        await D.pointEntry(entry, carol);
+        await D.started();
+      }
+      expect(await signsIn("carol", D.pwOf("carol")), "carol signs in again once the entry is back").toBe(true);
+    });
     notBuilt("TC-AUTH-049 (c) timing", "the informative median response times are reported by the harness's run log, not asserted by a case");
     notBuilt("TC-AUTH-049 (d)", "personal-data erasure is not built (slice 5); the case applies to a server that offers it");
 

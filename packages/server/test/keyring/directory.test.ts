@@ -3,6 +3,8 @@
 // The keyring half of the sealed directory (BP-33 Task 2): lookup entries, record floors, the sealed directory marker (REQ-CRYPT-111 item 2,
 // REQ-CRYPT-128 items 2, 3, 5, 7, REQ-CRYPT-129 item 7).
 import { randomBytes } from "node:crypto";
+import { readdirSync } from "node:fs";
+import { runner } from "node-pg-migrate";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { credentialMac } from "../../src/accounts/credential-mac.js";
@@ -76,6 +78,52 @@ describe("lookup entries, floors and the marker", () => {
       await app.insertLookupEntry(m, "per_x");
       expect(await app.removeLookupEntry(m, "per_x")).toBe(true);
       expect(await app.findLookupEntry(m)).toBeNull();
+    });
+
+    it("the revision is a random UUID column: every insert makes one, a rolled back insert's is not used again, and nothing rests on the row version (#63)", async () => {
+      const m = mac();
+      const insert = "insert into builtin_lookup (mac, person_handle) values ($1, 'per_rev') returning revision";
+      await ownerSql.query("begin");
+      const rolledBack = (await ownerSql.query(insert, [m])).rows[0]?.revision as string;
+      await ownerSql.query("rollback");
+      const seen = [rolledBack];
+      for (let i = 0; i < 2; i++) {
+        expect(await app.insertLookupEntry(m, "per_rev")).toBe("inserted");
+        seen.push((await app.lookupEntryRevision(m, "per_rev")) as string);
+        expect(await app.removeLookupEntry(m, "per_rev", seen.at(-2) as string)).toBe(false);
+        expect(await app.removeLookupEntry(m, "per_rev", seen.at(-1) as string)).toBe(true);
+      }
+      expect(new Set(seen).size).toBe(3);
+      for (const r of seen) expect(r).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      // The row version changes and the revision does not: the removal at that revision still finds the entry, so it compares the column alone.
+      await app.insertLookupEntry(m, "per_rev");
+      const rev = (await app.lookupEntryRevision(m, "per_rev")) as string;
+      await ownerSql.query("update builtin_lookup set created_at = created_at where mac = $1", [m]);
+      expect(await app.lookupEntryRevision(m, "per_rev")).toBe(rev);
+      expect(await app.removeLookupEntry(m, "per_rev", rev)).toBe(true);
+    });
+
+    it("the migration gives every entry that exists a revision of its own and keeps its mapping and age (#63)", async () => {
+      const dir = new URL("../../migrations-keyring", import.meta.url).pathname;
+      const migrate = (direction: "up" | "down", count: number) =>
+        runner({ databaseUrl: k.db.cfg.keyringDatabaseUrl, dir, direction, count, migrationsTable: "pgmigrations_keyring", log: () => undefined });
+      const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+      const undone = files.length - files.findIndex((f) => f.endsWith("_lookup_revision.sql"));
+      const macs = [mac(), mac()];
+      const rows = async () => (await ownerSql.query("select mac, person_handle, created_at from builtin_lookup where mac = any($1) order by mac", [macs])).rows;
+      await migrate("down", undone);
+      let before: unknown;
+      try {
+        for (const m of macs) await ownerSql.query("insert into builtin_lookup (mac, person_handle, created_at) values ($1, 'per_mig', now() - interval '1 hour')", [m]);
+        before = await rows();
+      } finally {
+        await migrate("up", undone);
+      }
+      expect(await rows()).toEqual(before);
+      const all = (await ownerSql.query("select revision from builtin_lookup")).rows.map((x) => x.revision as string);
+      expect(all).not.toContain(null);
+      expect(new Set(all).size).toBe(all.length);
+      expect(all.length).toBeGreaterThanOrEqual(2);
     });
 
     it("asserts the value in code before any statement: a short, long or missing MAC never reaches the database", async () => {
