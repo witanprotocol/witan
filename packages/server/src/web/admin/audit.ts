@@ -155,7 +155,7 @@ const selfOf = (e: AuditEntryView, a: AuditEntryView["actions"][number], text: s
  */
 const returnedByServer = (e: AuditEntryView, a: AuditEntryView["actions"][number]): Html => {
   const rollback = attr(a, "cause") === "rollback";
-  if (e.hasHidden) return html`${AUDIT.server} returned ${AUDIT.hidden}, because ${rollback ? "of a rollback" : "a source was removed"}`;
+  if (e.hasHidden) return html`${AUDIT.server} returned ${AUDIT.hidden}, because ${rollback ? "of a rollback" : "a source is no longer available"}`;
   const many = e.refs.filter((r) => r.type === "version" || (r.type === "other" && r.refType === "version")).length > 1;
   const why = rollback ? "of a rollback" : many ? "a source of each was removed" : "one of its sources was removed";
   return html`${AUDIT.server} returned ${many ? "waiting versions" : "a waiting version"} in ${scopeOf(e)} to ${many ? "their writers" : "its writer"}, because ${why}`;
