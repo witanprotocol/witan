@@ -304,7 +304,7 @@ export function poisCases(w: World): void {
       expect(checked, "the contexts read some items").toBeGreaterThan(10);
     });
     notBuilt("TC-POIS-027", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-028", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
+    notBuilt("TC-POIS-028 approve, delete and run 2", "brain_approve and brain_delete are not built (REQ-TOOL-001); run 1 of the list, get and reject is in approval.ts");
     notBuilt("TC-POIS-029", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-030", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-031", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");

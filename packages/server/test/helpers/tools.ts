@@ -10,6 +10,7 @@ import type { Pool } from "pg";
 import { createPool, createTransitionPool } from "../../src/db/pool.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { createReadAuditSink } from "../../src/items/read-audit.js";
+import type { ToolLimits } from "../../src/config.js";
 import type { TransitionStep } from "../../src/items/transition.js";
 import type { Pdp } from "../../src/authz/pdp.js";
 import type { PersonHandle } from "../../src/directory/types.js";
@@ -17,6 +18,7 @@ import { buildApp } from "../../src/http/app.js";
 import { InvalidToken, type TokenContext, type TokenService } from "../../src/oauth/tokens.js";
 import { ready } from "../../src/search/projection.js";
 import { brainGet } from "../../src/tools/get.js";
+import { brainListPending } from "../../src/tools/list-pending.js";
 import { brainListScopes } from "../../src/tools/list-scopes.js";
 import { brainPropose } from "../../src/tools/propose.js";
 import { brainReject } from "../../src/tools/reject.js";
@@ -43,6 +45,7 @@ const RUN: Record<ToolName, (d: ToolDeps, t: TokenContext, args: unknown) => Pro
   brain_propose: brainPropose,
   brain_withdraw: brainWithdraw,
   brain_list_scopes: brainListScopes,
+  brain_list_pending: brainListPending,
   brain_reject: brainReject,
   brain_supersede: brainSupersede,
 };
@@ -82,7 +85,7 @@ export interface ToolEnv extends SearchEnv {
   depsFor(wrapPdp?: (pdp: Pdp) => Pdp, wrapRing?: Who["wrapRing"]): ToolDeps;
   token(person: string, agent?: string): TokenContext;
   call(tool: ToolName, args: unknown, who: Who): Promise<ToolOutcome>;
-  http(): Promise<Http>;
+  http(toolLimits?: ToolLimits): Promise<Http>;
   /** Declared item citations of a seeded version, at positions 0, 1, ... */
   cite(versionId: string, cited: string[]): Promise<void>;
   /** One `version_sources` row of a seeded version (owner pool). */
@@ -159,7 +162,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
     depsFor,
     token,
     call: (tool, args, who) => RUN[tool](depsFor(who.wrapPdp, who.wrapRing), token(who.person, who.agent), args),
-    async http() {
+    async http(toolLimits) {
       const table = new Map<string, TokenContext>();
       const tokens: TokenService = {
         warm: async () => undefined,
@@ -171,7 +174,7 @@ export async function startToolEnv(): Promise<ToolEnv> {
           return c;
         },
       };
-      const app = buildApp({ cfg: e.k.db.cfg, pool: e.k.db.app, directory: e.w.directory, sessions: createSessions(e.k.db.app, e.k.clock), clock: e.k.clock, tokens, tools: depsFor(), log: (m) => logs.push(m) });
+      const app = buildApp({ cfg: { ...e.k.db.cfg, ...(toolLimits ? { toolLimits } : {}) }, pool: e.k.db.app, directory: e.w.directory, sessions: createSessions(e.k.db.app, e.k.clock), clock: e.k.clock, tokens, tools: depsFor(), log: (m) => logs.push(m) });
       apps.push(app);
       await app.ready();
       const rpc: Http["rpc"] = async (method, params, bearer) => {

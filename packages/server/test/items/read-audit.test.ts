@@ -116,6 +116,26 @@ describe("the read audit", () => {
       expect(await rows()).toHaveLength(1);
     });
 
+    it("brain_list_pending: the versions of the page as content, one it opened and could not show as not shown, and nothing past the page", async () => {
+      const list = (limit: number) => a.e.call("brain_list_pending", { limit }, { person: a.e.w.alice });
+      const made = [await a.proposal({ target: a.e.w.scopes.org, kind: "org" }), await a.proposal()];
+      for (const [i, id] of made.entries()) await pool().query("update item_versions set created_at = timestamptz '2026-12-01T10:00:00Z' + make_interval(mins => $2) where id = $1", [id, i]);
+      expect((await list(1)).isError).toBe(false);
+      expect(await records()).toMatchObject([{ person: a.e.w.alice, agent: agRef, session: "sess-1", versions: [{ id: made[0], shown: "content" }] }]);
+      await pool().query("delete from read_audit");
+      const name = (await pool().query<{ sealed_name: Buffer }>("select sealed_name from scopes where id = $1", [fin()])).rows[0]?.sealed_name;
+      await pool().query("update scopes set sealed_name = set_byte(sealed_name, 30, get_byte(sealed_name, 30) # 255) where id = $1", [fin()]);
+      try {
+        expect((await list(2)).structured["items"]).toHaveLength(1);
+      } finally {
+        await pool().query("update scopes set sealed_name = $2 where id = $1", [fin(), name]);
+      }
+      const [r, ...rest] = await records();
+      expect(rest).toEqual([]);
+      expect(r?.["versions"]).toHaveLength(2);
+      for (const v of [{ id: made[0], shown: "content" }, { id: made[1], shown: "none" }]) expect(r?.["versions"]).toContainEqual(v);
+    });
+
     it("brain_reject: the version it returns; one it refuses to open is not recorded", async () => {
       const id = await a.proposal();
       expect((await reject(id)).isError).toBe(false);
@@ -230,6 +250,7 @@ describe("the read audit", () => {
       await breakWrites();
       expect(await get(id)).toBe(UNAVAILABLE);
       expect(await a.e.call("brain_search", { query: "policy" }, { person: a.e.w.bob })).toBe(UNAVAILABLE);
+      expect(await a.e.call("brain_list_pending", {}, { person: a.e.w.carol })).toBe(UNAVAILABLE);
       expect(await a.e.call("brain_propose", { item_id: draft, target_scope_id: fin() }, { person: a.e.w.alice })).toBe(UNAVAILABLE);
       expect((await a.stateOf(draft)).status).toBe("private");
       expect(await withdraw(proposal)).toBe(UNAVAILABLE);
