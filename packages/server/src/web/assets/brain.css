@@ -10,7 +10,7 @@ h1.title { margin-bottom: var(--s3); }
 .lede { margin: 0 0 var(--s3); color: var(--muted); }
 
 /* Search is one bar: the button sits inside the field's end. */
-body.app main form.search { display: grid; gap: var(--s2); max-width: 38rem; margin: 0 0 var(--s3); }
+body.app:not(.admin) main form.search { display: grid; gap: var(--s2); max-width: 38rem; margin: 0 0 var(--s3); }
 form.search .field:not(.in) { grid-area: 1 / 1; }
 form.search label { margin: 0 0 var(--s1); font-size: var(--step--1); font-weight: 600; }
 form.search input[type=search] { min-height: 3rem; padding-inline: 1.125rem 8.25rem; box-shadow: var(--lift); }
@@ -24,7 +24,7 @@ form.search .in select { width: 100%; max-width: 20rem; }
 
 /* The parts of the brain with their numbers. What waits stands apart, the rest is one card; two across where they fit. The whole row is the link. */
 ul.parts { list-style: none; margin: 0; padding: 0; }
-body.app main ul.parts { max-width: none; }
+body.app:not(.admin) main > ul.parts { max-width: none; }
 ul.parts li, main ul.parts > li:has(> a) { margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--card-line); border-bottom-color: var(--line); }
 ul.parts li + li { border-top: 0; }
 ul.parts li:first-child, ul.parts li:has(.strong) + li { border-start-start-radius: var(--panel-r); border-start-end-radius: var(--panel-r); }
@@ -112,6 +112,7 @@ ul.history time { color: var(--muted); white-space: nowrap; }
 .net li, main .net ul > li:has(> a) { margin: 0; padding: 0; }
 .net a, main .net li > a:not(.button) { display: block; min-height: 2.75rem; padding: var(--s2) var(--s4); color: var(--fg); text-decoration: none; background: var(--surface); }
 .net .what { display: block; font-weight: 600; line-height: 1.3; text-decoration: underline; text-decoration-color: var(--field); text-underline-offset: .15em; overflow-wrap: anywhere; text-wrap: pretty; }
+.net a:not([href]) .what { text-decoration: none; }
 .net .wh { display: flex; gap: .25rem; margin-top: .125rem; font-size: .8125rem; line-height: 1.35; color: var(--muted); overflow-wrap: anywhere; }
 .net .wh .i { width: .875rem; height: .875rem; margin-top: .125rem; }
 @media (hover: hover) { main .net li > a:not(.button):hover { background: var(--row-hover); } .net a:hover .what { text-decoration-color: currentColor; } }
@@ -137,6 +138,8 @@ main .net .rest > a:only-child { display: inline-flex; align-items: center; min-
   .net.has-used { grid-template-columns: [this] auto [u] 3rem [used] minmax(0, 21rem); }
   .net.has-based.has-used { grid-template-columns: [based] minmax(0, 1fr) [b] 2.5rem [this] auto [u] 2.5rem [used] minmax(0, 1fr); }
   .side, .draw { display: contents; }
+  .net.list { grid-template-columns: minmax(0, 45rem); }
+  .net.list ul { display: grid; gap: var(--s2); }
   .based > * { grid-column: based; }
   .used > * { grid-column: used; }
   .net h2 { grid-row: 1; }

@@ -175,7 +175,7 @@ export function placesNav(places: readonly Place[], current: string | null): Htm
   return html`<nav class="places" aria-label="Parts of the brain"><ul>${entry("/brain/mine", html`Mine`)}${places.map((p) => entry(placePath(p.id), nameOf(p.name)))}</ul></nav>`;
 }
 
-export const backTo = (href: string, name: Html | string): Html => html`<p class="back"><a href="${href}">Back to ${name}</a></p>`;
+export const backTo = (href: string, name: Html | string): Html => html`<p class="back"><a href="${href}"><span>Back to ${name}</span></a></p>`;
 
 /** The search text travels in the body of a form only (REQ-BRAIN-007). With `places`, one of them can be chosen to look in. */
 export function searchForm(csrf: string, o: { q?: string; scope?: string; places?: readonly Place[] } = {}): Html {

@@ -5,7 +5,7 @@ import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { startApprovalEnv, type ApprovalEnv } from "../helpers/approval.js";
 import type { Browser } from "../helpers/factors.js";
 
-// The Brain pages, read only (spec/brain-page.md REQ-BRAIN-001 to 017; TC-LEAK-088 to 093, 095 to 097, 101, 104 to 109, TC-POIS-056, 063). The world of
+// The Brain pages, read only (spec/brain-page.md REQ-BRAIN-001 to 017; TC-LEAK-088, 089, 091 to 093, 095 to 097, 101, 104 to 109, TC-POIS-063). The world of
 // `helpers/authz.ts`: alice, carol and erin in Finance, bob and hana in People, carol the steward of Finance, everyone in the org.
 describe("the Brain pages", () => {
   let a: ApprovalEnv;
@@ -99,7 +99,7 @@ describe("the Brain pages", () => {
   const place = (scope: string) => `/brain/scopes/${scope}`;
 
   describe("a place (REQ-BRAIN-005, 006)", () => {
-    it("lists the published notes of that place alone, newest first, by title, and records each title as listed (TC-LEAK-088, 092)", async () => {
+    it("lists the published notes of that place alone, newest first, by title, and records each title as listed (TC-LEAK-088, 093)", async () => {
       const one = await shared(w().scopes.fin, "Fin one", w().carol, "Only in the note");
       const two = await shared(w().scopes.fin, "Fin two", w().alice);
       await shared(w().scopes.org, "Org one");
@@ -117,7 +117,7 @@ describe("the Brain pages", () => {
       expect((await get(await a.browserFor(a.admin), place(w().scopes.other))).statusCode).toBe((await get(alice, place(w().scopes.other))).statusCode);
     });
 
-    it("gives 25 at a time and both ways; a cursor that is altered, foreign, late or of another list gets one answer (TC-LEAK-090)", async () => {
+    it("gives 25 at a time and both ways; a cursor that is altered, foreign, late or of another list gets one answer (TC-LEAK-097)", async () => {
       for (let i = 0; i < 27; i++) await shared(w().scopes.fin, `Fin ${i}.`);
       const first = await get(alice, place(w().scopes.fin));
       expect(first.body.match(/<li><h2>/g)).toHaveLength(25);
@@ -144,7 +144,7 @@ describe("the Brain pages", () => {
       expect([...bodies]).toEqual(["200 This page of the list is out of date Start again from the first page. Back to Brain"]);
     });
 
-    it("a place the person is not in, a private one and a random one give the same answer, and nothing is recorded; a membership that ends counts at once (TC-LEAK-089)", async () => {
+    it("a place the person is not in, a private one and a random one give the same answer, and nothing is recorded; a membership that ends counts at once (TC-LEAK-089, 091)", async () => {
       await shared(w().scopes.other, "People one");
       const random = await get(alice, place("sc_00000000000000000000000000"));
       expect(random.statusCode).toBe(404);
@@ -211,7 +211,7 @@ describe("the Brain pages", () => {
   });
 
   describe("Mine and the shared notes a person wrote (REQ-BRAIN-005, 030)", () => {
-    it("Mine shows the person's own waiting, returned and private notes and no shared one; what came back says when and nothing else (TC-LEAK-088)", async () => {
+    it("Mine shows the person's own waiting, returned and private notes and no shared one; what came back says when and nothing else (TC-LEAK-101)", async () => {
       const kept = await mine("Alice keeps");
       const back = await mine("Alice got back");
       await returned(back);
@@ -250,7 +250,7 @@ describe("the Brain pages", () => {
       return b.req("POST", "/brain/search", { csrf, ...form }, own);
     };
 
-    it("finds what the person may read, by its words, and shows titles alone, no total, and nothing of what they may not read (TC-LEAK-091, 101)", async () => {
+    it("finds what the person may read, by its words, and shows titles alone, no total, and nothing of what they may not read (TC-LEAK-088, 089)", async () => {
       const fin = await shared(w().scopes.fin, "Price list", w().carol, "Discounts for zebra");
       const own1 = await mine("Prices I keep");
       await shared(w().scopes.other, "Zebra salaries");
@@ -286,7 +286,7 @@ describe("the Brain pages", () => {
       expect((down.body.match(/href="[^"]*"/g) ?? []).join()).not.toContain("zebra");
     });
 
-    it("gives 25 at a time; the next page belongs to this text and this place (TC-LEAK-090)", async () => {
+    it("gives 25 at a time; the next page belongs to this text and this place (TC-LEAK-097)", async () => {
       for (let i = 0; i < 27; i++) await shared(w().scopes.fin, `Zebra ${i}.`);
       const first = await search(alice, { q: "zebra" });
       expect(first.body.match(/<li><h2>/g)).toHaveLength(25);
@@ -302,7 +302,7 @@ describe("the Brain pages", () => {
   const note = (id: string) => `/brain/notes/${id}`;
 
   describe("a note (REQ-BRAIN-011)", () => {
-    it("shows the note in full with where it is, who wrote and approved it, and the app with its chosen name last; one read is recorded", async () => {
+    it("shows the note in full with where it is, who wrote and approved it, and the app with its chosen name last; one read is recorded (TC-LEAK-092)", async () => {
       const id = await a.e.put({ scope: w().scopes.fin, kind: "group", status: "published", writer: w().bob, title: "Plan <b>x</b>", content: "All of the text\u200b", label: "handbook", agent: { clientId: "https://app.example/client", level: "A3", name: "Allowed by your admin" } });
       await pool().query("insert into version_events (version_id, event, actor_handle) values ($1, 'write', $2), ($1, 'propose', $2), ($1, 'reject', $3), ($1, 'approve', $3)", [id, w().bob, w().carol]);
       const res = await get(alice, note(id));
@@ -321,7 +321,7 @@ describe("the Brain pages", () => {
       expect(await audited()).toBe(1);
     });
 
-    it("the person's own notes: waiting says the fixed line, returned says when and gives no cause, and nobody else opens them (TC-LEAK-093, 104)", async () => {
+    it("the person's own notes: waiting says the fixed line, returned says when and gives no cause, and nobody else opens them (TC-LEAK-088)", async () => {
       const asked = await a.proposal({ title: "Alice asks" });
       const blocked = await a.proposal({ title: "Alice asks too", requires: [w().scopes.other] });
       const back = await mine("Alice got back");
@@ -356,12 +356,12 @@ describe("the Brain pages", () => {
     /** Spoils the sealed text: a version that is opened after this is left out, one that is not opened is still a row. */
     const spoil = (id: string) => pool().query("update item_versions set body = '\\x00' where id = $1", [id]);
 
-    it("from a note of a group: titles of the same place and of the whole company, places for the rest, and none of those is opened or recorded (TC-LEAK-105, 106)", async () => {
+    it("from a note of a group: titles of the same place and of the whole company, places for the rest, and none of those is opened or recorded (TC-LEAK-108)", async () => {
       await member(w().alice, "G-hr");
+      let [org, fin, other1, other2, id] = ["", "", "", "", ""];
       try {
-        const [org, fin, other1, other2] = [await shared(w().scopes.org, "Org one"), await shared(w().scopes.fin, "Fin one"), await shared(w().scopes.other, "People one"), await shared(w().scopes.other, "People two")];
+        [org, fin, other1, other2, id] = [await shared(w().scopes.org, "Org one"), await shared(w().scopes.fin, "Fin one"), await shared(w().scopes.other, "People one"), await shared(w().scopes.other, "People two"), await shared(w().scopes.fin, "The note")] as const;
         const own1 = await mine("Alice keeps");
-        const id = await shared(w().scopes.fin, "The note");
         await a.e.cite(id, [other1, org, other2, fin]);
         await a.e.cite(own1, [id]);
         for (const x of [other1, other2, own1]) await spoil(x);
@@ -374,9 +374,12 @@ describe("the Brain pages", () => {
       } finally {
         await unmember(w().alice, "G-hr");
       }
+      // A link ends with the membership, and nothing takes its place (TC-LEAK-106).
+      expect(side((await get(alice, note(id))).body, "based")).toEqual(["Org one In Acme", "Fin one In Finance"]);
+      expect((await get(alice, note(other1))).statusCode).toBe(404);
     });
 
-    it("from a private note: a title only when the place it has now is the place it was read from (TC-LEAK-107)", async () => {
+    it("from a private note: a title only when the place it has now is the place it was read from (TC-LEAK-108)", async () => {
       const [read, moved, unread] = [await shared(w().scopes.fin, "Fin read"), await shared(w().scopes.fin, "Fin moved"), await shared(w().scopes.fin, "Fin unread")];
       const id = await mine("My summary");
       await a.e.cite(id, [read, moved, unread]);
@@ -386,7 +389,7 @@ describe("the Brain pages", () => {
       expect(side((await get(alice, note(id))).body, "based")).toEqual(["Fin read In Finance", "A note in Finance (1) Open it to see its title", "A note in Finance (2) Open it to see its title"]);
     });
 
-    it("a link the person may not follow leaves no sign: the page is the page without it (TC-LEAK-104, 108)", async () => {
+    it("a link the person may not follow leaves no sign: the page is the page without it (TC-LEAK-104, 105, 109)", async () => {
       const org = await shared(w().scopes.org, "Org one");
       const make = async () => shared(w().scopes.fin, "The note");
       const [plain, full, alone] = [await make(), await make(), await make()];
@@ -406,7 +409,7 @@ describe("the Brain pages", () => {
       expect((await get(alice, `${note(hidden[0] as string)}/used`)).statusCode).toBe(404);
     });
 
-    it("draws six of a side and lists 25; Show more gives the rest, newest first, with no number and no title of the note (TC-LEAK-109)", async () => {
+    it("draws six of a side and lists 25; Show more gives the rest, newest first, with no number and no title of the note (TC-LEAK-107)", async () => {
       const id = await shared(w().scopes.fin, "The note");
       for (let i = 0; i < 27; i++) await a.e.cite(await shared(w().scopes.fin, `User ${i}.`), [id]);
       const body = (await get(alice, note(id))).body;
