@@ -469,56 +469,116 @@ describe("the approval page", () => {
       const id = await old({ title: "Old <b>forecast</b>" });
       const fix = await correct(id);
       const body = await pageOf(fix);
-      expect(body).toContain('<p class="replaces">Replaces: <strong><span class="written">Old &#60;b&#62;forecast&#60;/b&#62;</span></strong></p>');
-      expect(words(body)).toContain(REPLACES);
+      // The box opens the page, directly under the title, at every width; the old title keeps the look of written text in it.
+      expect(body).toContain('<strong>This is a correction.</strong> It replaces: <strong><span class="written">Old &#60;b&#62;forecast&#60;/b&#62;</span></strong>');
+      expect(body).toMatch(/<\/h1>\n<div class="notice correction"/);
+      // For whom it is replaced: in the box, and again above the button that does it, which says so itself.
+      expect(words(body).split(REPLACES)).toHaveLength(3);
       expect(words(body)).not.toContain("older version");
-      expect(body.indexOf("Confirming replaces")).toBeLessThan(body.indexOf(`action="/approvals/${fix}/confirm"`));
+      expect(body.lastIndexOf("Confirming replaces")).toBeLessThan(body.indexOf(`action="/approvals/${fix}/confirm"`));
+      expect(body).toContain('<button type="submit">Confirm and replace the old note</button>');
+      const plain = await pageOf(await a.proposal());
+      expect(plain).toContain('<button type="submit">Confirm and publish</button>');
+      expect(plain).not.toContain("correction");
       // The title and nothing else of it: no content, no ID, and it is not among the sources, which the writer did not say.
       for (const absent of ["OLDCANARY", id, "Sources you can read", "The note it replaces has"]) expect(body, absent).not.toContain(absent);
       expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
       expect(await logged(a.e.w.carol, fix)).toEqual([a.e.w.scopes.fin]);
+      expect((await carol.req("GET", `/approvals/${fix}?stepped=1`)).body).toContain("Now choose Confirm and replace the old note, or Reject.");
       // A writer who cites it sees it listed, like any source.
       expect(await pageOf(await correct(id, { sources: [{ type: "item", item_id: id }] }))).toContain(id);
     });
 
-    it("shows both labels when they differ, also when one has none, and says nothing when they are the same", async () => {
+    it("shows both labels when they differ, warns when the label is lost, and says nothing when they are the same", async () => {
       const labelled = await old({ label: "Confidential" });
-      expect(words(await pageOf(await correct(labelled)))).toContain("The note it replaces has the label Confidential. This correction has no label.");
+      const lost = await pageOf(await correct(labelled));
+      expect(words(lost)).toContain("Warning: the note it replaces has the label Confidential. This correction has no label, so the label is gone once you confirm.");
+      expect(lost).toContain('<p class="warning" role="note"><strong>Warning:</strong> the note it replaces');
       expect(words(await pageOf(await correct(labelled, { label: "Public" })))).toContain("The note it replaces has the label Confidential. This correction has the label Public.");
       expect(words(await pageOf(await correct(await old(), { label: "Public" })))).toContain("The note it replaces has no label. This correction has the label Public.");
       expect(words(await pageOf(await correct(labelled, { label: "Confidential" })))).not.toContain("The note it replaces has");
     });
 
-    it("marks a version that was replaced since as an older one and says that the correction cannot be published; reject returns it", async () => {
+    it("one whose note was replaced since is marked, offers no confirm and is refused when a confirm is sent; reject returns it", async () => {
       const id = await old();
       const [first, second] = [await correct(id), await correct(id, { title: "Another forecast" })];
-      expect((await confirm(carol, first)).statusCode).toBe(303);
-      expect((await carol.req("GET", "/approvals")).body).toContain("Another forecast");
-      const body = await pageOf(second);
-      expect(words(body)).toContain("Replaces: Old forecast (an older version)");
-      expect(words(body)).toContain("This correction cannot be published now.");
-      expect(words(body)).not.toContain("Confirming replaces");
-      expect((await confirm(carol, second)).statusCode).toBe(409);
+      const open = await pageOf(second);
+      const done = await confirm(carol, first);
+      expect(done.headers["location"]).toBe("/approvals?done=replaced");
+      expect((await carol.req("GET", "/approvals?done=replaced")).body).toContain("Published. It has replaced the old note.");
+      // The page that was open while the other one was published.
+      const sent = await carol.req("POST", `/approvals/${second}/confirm`, formFields(open, `/approvals/${second}/confirm`));
+      expect(sent.statusCode).toBe(409);
+      expect(sent.body).toContain("<h1>Another correction was published first</h1>");
+      expect(sent.body).toContain("Nothing was changed. This correction can no longer be published. You can reject it, which returns it to its writer.");
+      expect(sent.body).toContain(`<a href="/approvals/${second}">Open this request again</a>`);
       expect(await pending(second)).toBe(true);
+      // Someone who may not see the request gets the answer they get for any.
+      expect((await (await a.browserFor(a.hana)).req("GET", `/approvals/${second}`)).statusCode).toBe(404);
+      await pool().query("update agents set status = 'blocked', return_status = 'approved' where client_id = 'ag-all'");
+      const body = await pageOf(second);
+      await pool().query("update agents set status = 'approved', return_status = null where client_id = 'ag-all'");
+      expect(body).toMatch(/<\/h1>\n<div class="warning correction"/);
+      expect(words(body)).toContain("This is a correction of an older version: Old forecast. That note has been replaced since.");
+      expect(words(body)).toContain("This correction cannot be published now. You can reject it, which returns it to its writer.");
+      for (const absent of ["Confirming replaces", `/approvals/${second}/confirm`, "once the agent is unblocked"]) expect(body, absent).not.toContain(absent);
+      expect((await carol.req("GET", `/approvals/${second}?stepped=1`)).body).toContain("Now choose Reject.");
       expect((await carol.req("POST", `/approvals/${second}/reject`, formFields(body, `/approvals/${second}/reject`))).statusCode).toBe(303);
       expect((await a.stateOf(second)).status).toBe("private");
     });
 
-    it("gives no sign of a version the steward may not read, or that does not open: withheld, a private draft, damaged", async () => {
+    it("the list marks a correction, and one that cannot be published now, without the old title or a read of it", async () => {
+      const rowOf = async (title: string) => words((await carol.req("GET", "/approvals")).body.split("<li").find((x) => x.includes(title)) ?? "");
+      const id = await old();
+      const fix = await correct(id);
+      await a.proposal({ title: "Plain note" });
+      expect(await rowOf("New forecast")).toContain("Correction For Finance");
+      expect(await rowOf("Plain note")).toContain("For Finance");
+      expect(await rowOf("Plain note")).not.toContain("Correction");
+      await pool().query("update item_versions set status = 'superseded' where id = $1", [id]);
+      expect(await rowOf("New forecast")).toContain("Correction Cannot be published now. For Finance");
+      // The same as its page: no sign of a version that is withheld.
+      await pool().query("update item_versions set status = 'withheld' where id = $1", [id]);
+      expect(await rowOf("New forecast")).not.toMatch(/Correction|Cannot be published/);
+      expect((await carol.req("GET", "/approvals")).body).not.toContain("Old forecast");
+      expect(await logged(a.e.w.carol, id)).toEqual([]);
+      expect(await pending(fix)).toBe(true);
+    });
+
+    it("gives no sign of a version that is withheld or was a private draft", async () => {
       const draft = await a.e.put({ scope: a.e.w.scopes.priv.alice, kind: "private", writer: a.e.w.alice, title: "Old draft", content: "OLDCANARY" });
       const fromDraft = await correct(draft);
       expect((await a.e.call("brain_propose", { item_id: fromDraft, target_scope_id: a.e.w.scopes.fin }, { person: a.e.w.alice })).isError).toBe(false);
       const withheld = await old();
       const ofWithheld = await correct(withheld);
       await pool().query("update item_versions set status = 'withheld' where id = $1", [withheld]);
-      const damaged = await old();
-      const ofDamaged = await correct(damaged);
-      await pool().query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [damaged]);
-      for (const [id, pred] of [[fromDraft, draft], [ofWithheld, withheld], [ofDamaged, damaged]] as const) {
+      for (const [id, pred] of [[fromDraft, draft], [ofWithheld, withheld]] as const) {
         const body = await pageOf(id);
-        for (const sign of [pred, "Old ", "OLDCANARY", "eplaces", "older version"]) expect(body, sign).not.toContain(sign);
+        for (const sign of [pred, "Old ", "OLDCANARY", "eplace", "older version", "orrection"]) expect(body, sign).not.toContain(sign);
         expect(await logged(a.e.w.carol, pred)).toEqual([]);
       }
+    });
+
+    it("one that cannot be shown is still said to be replaced, with nothing else of it, no read recorded, and an alert", async () => {
+      const damaged = await old({ label: "Confidential" });
+      const fix = await correct(damaged);
+      await pool().query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [damaged]);
+      const alerts = async () => Number((await settleAllAlerts(), await pool().query<{ n: string }>("select coalesce(sum(occurrences), 0) as n from integrity_alerts")).rows[0]?.n);
+      const before = await alerts();
+      const nothingOfIt = (body: string) => {
+        for (const sign of [damaged, "Old forecast", "OLDCANARY", "Confidential"]) expect(body, sign).not.toContain(sign);
+      };
+      const body = await pageOf(fix);
+      expect(words(body)).toContain(`This is a correction. It replaces a note in Finance that cannot be shown now.${REPLACES} Ask the writer what changes before you confirm.`);
+      expect(body).toContain(`action="/approvals/${fix}/confirm"`);
+      nothingOfIt(body);
+      expect(await alerts()).toBeGreaterThan(before);
+      await pool().query("update item_versions set status = 'superseded' where id = $1", [damaged]);
+      const late = await pageOf(fix);
+      expect(words(late)).toContain("This is a correction of a note in Finance that has been replaced since and cannot be shown now.This correction cannot be published now. You can reject it, which returns it to its writer.");
+      expect(late).not.toContain(`/approvals/${fix}/confirm`);
+      nothingOfIt(late);
+      expect(await logged(a.e.w.carol, damaged)).toEqual([]);
       await settleAllAlerts();
     });
 

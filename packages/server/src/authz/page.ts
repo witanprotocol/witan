@@ -155,7 +155,7 @@ export async function checkSourceForPage(c: PageCtx, v: VersionRef): Promise<Pag
 
 /**
  * May this steward read the version that a proposal of their scope corrects (REQ-WRT-021)? The user evaluation alone, as for any member who opens the version.
- * One that is withheld or erased, that is a draft of the writer, or that this person cannot read gets no permit, and the page gives no sign of it.
+ * A version that is neither `published` nor `superseded` gets no permit.
  */
 export async function checkPredecessorForPage(c: PageCtx, v: VersionRef): Promise<PagePermit | null> {
   return isShown(v) ? userMayRead(c, v, "approve") : null;

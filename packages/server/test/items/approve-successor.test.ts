@@ -37,12 +37,12 @@ describe("publishing a correction (T5)", () => {
   }
   const propose = async (id: string) => expect((await a.e.call("brain_propose", { item_id: id, target_scope_id: fin() }, { person: a.e.w.alice })).isError).toBe(false);
   const get = async (id: string, person = a.erin) => (await a.e.call("brain_get", { item_id: id }, { person })).structured as { item: WireItem };
-  /** carol presses Confirm on the page of this version: 303 when it is published, 409 when it is not. */
+  /** carol sends the confirm of the page of this version, also from a page that offers none: 303 when it is published, 409 when it is not. */
   async function confirm(id: string): Promise<number> {
     const b = await a.browserFor(a.e.w.carol);
     const page = await b.req("GET", `/approvals/${id}`);
     expect(page.statusCode).toBe(200);
-    return (await b.req("POST", `/approvals/${id}/confirm`, formFields(page.body, `/approvals/${id}/confirm`))).statusCode;
+    return (await b.req("POST", `/approvals/${id}/confirm`, formFields(page.body, `/approvals/${id}/${page.body.includes(`/approvals/${id}/confirm`) ? "confirm" : "reject"}`))).statusCode;
   }
   /** The change itself, for the cases that hold or fail it: the route adds only the answer. */
   async function approve(id: string, over: Partial<ApproveDeps> = {}) {

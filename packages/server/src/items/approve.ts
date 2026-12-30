@@ -48,9 +48,13 @@ export interface ApproveInput {
 }
 
 export type ApproveResult =
-  | { kind: "published" }
-  /** Nothing changed. `why` is for the route (a closed window goes to step-up); the page text is the same for every other reason. */
-  | { kind: "refused"; why: "not_fresh" | "stale" };
+  /** `replaced`: it was a correction, and the version it corrects was replaced with it. */
+  | { kind: "published"; replaced: boolean }
+  /**
+   * Nothing changed. `why` is for the route: a closed window goes to step-up, and `replaced_before` is a correction of a version of the target scope that is
+   * replaced already, which the page says too. The page text is the same for every other reason.
+   */
+  | { kind: "refused"; why: "not_fresh" | "stale" | "replaced_before" };
 
 export const approveVersion = (deps: ApproveDeps, input: ApproveInput): Promise<ApproveResult> => retryOnDeadlock(() => withAuditRetries(() => attemptApprove(deps, input)));
 
@@ -60,7 +64,7 @@ async function attemptApprove(deps: ApproveDeps, input: ApproveInput): Promise<A
   const actor: AuditActor = pageActor(session);
   // Read before the transaction takes any snapshot of its own (the interface's rule); `AuditUnavailable` here means the action failed with no effect.
   const floorRead = await deps.audit.beginFloor();
-  const why: { value: "not_fresh" | "stale" } = { value: "stale" };
+  const why: { value: "not_fresh" | "stale" | "replaced_before" } = { value: "stale" };
   let head: AppendedHead | undefined;
   /** The version in the target scope that this one replaces. */
   let replaces: string | undefined;
@@ -110,7 +114,11 @@ async function attemptApprove(deps: ApproveDeps, input: ApproveInput): Promise<A
           const pred = (await tx.query<{ id: string; scope_id: string; scope_kind: string; status: string }>("select * from witan_lock_predecessor($1)", [row.id])).rows[0];
           if (!pred) return null;
           if (pred.scope_kind !== "private") {
-            if (pred.status !== "published" || pred.scope_id !== target.id) return null;
+            if (pred.scope_id !== target.id) return null;
+            if (pred.status !== "published") {
+              if (pred.status === "superseded") why.value = "replaced_before";
+              return null;
+            }
             replaces = pred.id;
           }
         }
@@ -144,7 +152,7 @@ async function attemptApprove(deps: ApproveDeps, input: ApproveInput): Promise<A
   });
   if (result.kind === "stale") return { kind: "refused", why: why.value };
   if (head) await deps.audit.afterCommit(head);
-  return { kind: "published" };
+  return { kind: "published", replaced: replaces !== undefined };
 }
 
 /** A statement of `apply` changed no row: a policy of migration 0050 held it back. The transaction is rolled back and the version stays pending. */

@@ -282,6 +282,10 @@ section.body .self, main > .self { margin-top: 1.5rem; }
 .decision { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s4); padding: var(--s3) var(--s4); background: var(--surface); border: 1px solid var(--card-line); border-radius: var(--panel-r); box-shadow: var(--lift); }
 .decision form { margin: 0; }
 .decision button { margin-top: 0; }
+/* What a correction replaces, directly under the title at every width. */
+.correction { max-width: 46rem; margin: var(--s3) 0; }
+.correction > p { margin: 0; }
+.correction > p + p { margin-top: var(--s1); }
 .about-version { margin-top: var(--s2); padding: var(--s3) var(--s4); font-size: var(--step--1); line-height: 1.45; background: var(--soft); border-radius: var(--panel-r); }
 /* The citations and the sources are lists of what the writer cited, not the server's own sentences. */
 /* The declassification page has no margin column: its sheet keeps the measure the version page's has. */
