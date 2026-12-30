@@ -2,6 +2,8 @@
 // Copyright 2026 The Witan Authors
 // `witan restore` and the sealed directory (BP-33 Task 13): REQ-CRYPT-062, REQ-CRYPT-128 item 7.1, REQ-CRYPT-111 item 4, TC-CRYPT-036 (restore of floors and entries).
 import { randomBytes } from "node:crypto";
+import { readdirSync } from "node:fs";
+import { runner } from "node-pg-migrate";
 import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { hash } from "@node-rs/argon2";
 import { afterEach, describe, expect, it } from "vitest";
@@ -147,6 +149,23 @@ describe("witan restore and the sealed directory", () => {
     const dir = new BuiltinDirectory(x.owner, { keys, ring, accounts });
     expect(await dir.authenticate("ben", "a long passphrase for ben")).toBe(ben);
     await ring.close();
+  });
+
+  it("restores a keyring from a backup taken before the entries had a revision, and the next start's migration gives them one (#63)", async () => {
+    const { x, ben } = await upgraded();
+    const dir = new URL("../../migrations-keyring", import.meta.url).pathname;
+    const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+    const count = files.length - files.findIndex((f) => f.endsWith("_lookup_revision.sql"));
+    await runner({ databaseUrl: x.cfg.keyringDatabaseUrl, dir, direction: "down", count, migrationsTable: "pgmigrations_keyring", log: () => undefined });
+    await x.ringPool.query("update record_floors set floor = 99 where person_handle = $1", [ben]);
+    const before = await entries(x);
+    const r = await restore(x);
+    expect(r.code, r.err.join("\n")).not.toBe(1);
+    expect(await floors(x)).toEqual(await generations(x));
+    expect(await entries(x)).toEqual(before);
+    await runMigrations(x.cfg);
+    const revisions = (await x.ringPool.query("select revision from builtin_lookup")).rows.map((row) => row.revision as string);
+    expect(new Set(revisions).size).toBe(before.size);
   });
 
   it("a record that fails to authenticate keeps its floor and its entry and stays fail closed; the others are restored (REQ-CRYPT-111 item 4)", async () => {

@@ -804,7 +804,9 @@ export class KeyringOwner extends KeyringStore {
             and b.person_handle <> all($3::text[])`,
         [macs, handles, [...keep]],
       );
-      await client.query("update builtin_lookup set revision = gen_random_uuid()");
+      // The restore runs no migration: a keyring from before the column gets its revisions from the migration at the next start.
+      const column = await client.query("select 1 from pg_attribute where attrelid = 'public.builtin_lookup'::regclass and attname = 'revision' and not attisdropped");
+      if (column.rowCount === 1) await client.query("update builtin_lookup set revision = gen_random_uuid()");
       const added = await client.query("insert into builtin_lookup (mac, person_handle) select mac, h from unnest($1::bytea[], $2::text[]) w(mac, h) on conflict do nothing", [macs, handles]);
       await client.query("commit");
       return { removed: removed.rowCount ?? 0, added: added.rowCount ?? 0 };
