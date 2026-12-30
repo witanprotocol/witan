@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { checkSignoff } from "./check-signoff.mjs";
+
+// GIT_DIR wins over -C, so an inherited one would put these commits on a real branch.
+for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete process.env[key];
 
 const repo = mkdtempSync(join(tmpdir(), "signoff-"));
 after(() => rmSync(repo, { recursive: true, force: true }));
@@ -45,6 +49,7 @@ const cases = [
   ["the author's address with another name", OUTSIDE, `fix: y\n\n${by(["J. Doe", "Jane@Example.com"])}`, true],
   ["a bot commit certified by the owner", BOT, `chore: bump\n\n${by(OWNER)}`, true],
   ["a bot commit without a sign-off", BOT, "chore: bump", false],
+  ["a person with bot in the address is not a bot", ["Abby Abbott", "abbott@example.com"], `fix: y\n\n${by(OWNER)}`, false],
 ];
 
 for (const [title, author, message, passes] of cases) {
@@ -54,3 +59,20 @@ for (const [title, author, message, passes] of cases) {
     assert.equal(reason === null, passes, reason ?? "passed");
   });
 }
+
+// The workflow reads only the exit status, so the script itself is run, on a commit that is not HEAD.
+test("run as the workflow does, the script exits by the commit it is given", () => {
+  const commit = (message) => {
+    git(["commit", "-q", "--allow-empty", "-m", message]);
+    return execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  };
+  const unsigned = commit("feat: unsigned");
+  const signed = commit(`feat: signed\n\n${by(OWNER)}`);
+  commit("feat: unsigned head");
+  const script = join(dirname(fileURLToPath(import.meta.url)), "check-signoff.mjs");
+  const run = (sha) => spawnSync(process.execPath, [script, sha], { cwd: repo, encoding: "utf8" });
+  assert.equal(run(unsigned).status, 1);
+  const ok = run(signed);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /is signed off/);
+});

@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const SIGNER = /^(.+?) <([^<>\s]+@[^<>\s]+)>$/;
-// A bot cannot certify anything, so a person's sign-off is enough for its commit.
+// A bot's commit needs only one Signed-off-by trailer: there is no author to match.
 const BOT = /^\d+\+[^@]+\[bot\]@users\.noreply\.github\.com$/;
 
 /** Returns null when the commit is signed off as it should be, otherwise the reason it is not. */
