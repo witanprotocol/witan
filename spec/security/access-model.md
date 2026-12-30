@@ -626,7 +626,7 @@ Informative: the preset leaves out `reject` and `delete`, which an admin adds pe
 | `brain_approve` | steward of `T`, `read` under REQ-AUTHZ-022; returns a link only | `read` on `T` |
 | `brain_reject` | steward of `T`, `read` under REQ-AUTHZ-022 | `read` and `reject` on `T` |
 | `brain_supersede` of a published version in `S` | `supersede` (member of `S`) | `read` and `supersede` on `S` |
-| `brain_supersede` of an own private version, where allowed | `supersede` own private version | `read` and `write_private` on `private`; `propose` on `T` if a target is given |
+| `brain_supersede` of an own private version, where allowed (REQ-WRT-033) | `supersede` own private version | `read` and `write_private` on `private` |
 | `brain_delete` of an own private-scope version | `delete` (REQ-SEC-056) | `read` and `delete` on `private` |
 | `brain_delete` of a published or superseded version in `S`; returns a link only | steward of `S` | `read` and `delete` on `S` |
 

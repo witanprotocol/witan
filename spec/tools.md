@@ -1076,13 +1076,13 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 ### brain_supersede
 
-Writes a corrected version of an existing one. A correction of a `published` version is `pending`, proposed to the predecessor's scope (T2), and the predecessor stays as it is until the correction is published. A correction of one of the caller's `private` versions is `private` (T1), and the private predecessor becomes `superseded` (T6). See `REQ-WRT-030` to `REQ-WRT-033`.
+Writes a corrected version of an existing one. A correction of a `published` version is `pending`, proposed to the predecessor's scope (T2), and the predecessor stays as it is until the correction is published. A correction of one of the caller's `private` versions is `private` (T1), and the private predecessor becomes `superseded` (T6). A correction that was rejected or withdrawn cannot be corrected itself: its writer proposes it again or supersedes the shared version anew. See `REQ-WRT-030` to `REQ-WRT-033`.
 
 Input: `item_id`, `title`, `content` (required); `label`, `sources` (optional). There is no target scope argument (`REQ-WRT-030`). Output: `{ "item": WireItem, "predecessor_id" }`.
 
-**REQ-TOOL-801.** The caller MUST be allowed to supersede the version under `REQ-WRT-033` and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `published` or `private` (else `invalid_state`).
+**REQ-TOOL-801.** The caller MUST be allowed to supersede the version under `REQ-WRT-033` and the call MUST pass `REQ-TOOL-012` (else `not_found`), and the version MUST be `published`, or `private` with no predecessor in a group or org scope (else `invalid_state`).
 
-**REQ-TOOL-802.** The new version MUST set `supersedes` to `item_id`. `REQ-TOOL-101` to `REQ-TOOL-103` apply to it as to `brain_remember`.
+**REQ-TOOL-802.** The new version MUST set `supersedes` to `item_id`. A successor does not inherit its predecessor's `label`: it MUST carry the label the call gives, or none. `REQ-TOOL-101` to `REQ-TOOL-103` apply to it as to `brain_remember`.
 
 Request:
 
