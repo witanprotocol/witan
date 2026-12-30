@@ -17,7 +17,7 @@ import {
   type FormKind,
   type FormToken,
   type KeptInput,
-  type WarningKey,
+  type Warned,
   DONE_KEYS,
 } from "../../admin/api.js";
 import { AdminAbort } from "../../admin/commit.js";
@@ -54,12 +54,10 @@ export interface PageExtra {
   box?: string;
   errors?: Partial<Record<FieldName, FieldErrorKey>>;
   kept?: KeptInput;
-  confirm?: { warning: WarningKey; token: FormToken };
+  confirm?: Warned & { token: FormToken; draftKey: DraftKey };
   /** The line above the form after a step-up round trip. */
   line?: FormLine;
   status?: number;
-  /** The answer was stale: the page shows the current state, never the values of the stale submission (REQ-SEC-049, REQ-AUTHZ-044 item 6.3). */
-  stale?: boolean;
 }
 
 export type FormLine = "stepped" | "draft_expired";
@@ -90,7 +88,7 @@ export interface AdminCtx {
   /** The request path without its query. */
   path: string;
   query: Record<string, unknown>;
-  /** The parsed body of a POST (null for a GET). */
+  /** The parsed body of a POST (null for a GET, and for the page a stale answer shows, which never holds the values of the stale submission). */
   form: ParsedForm | null;
   /** The anti-CSRF value for the forms of this response. */
   csrf: string;
@@ -102,9 +100,16 @@ export interface AdminCtx {
   redirect(to: string, done?: DoneKey): FastifyReply;
   /**
    * The draft a step-up kept for this form, its kind and object: the kept values, and the line to show (`stepped`, or `draft_expired` when `?draft=`
-   * names none for this form). No form: the page takes no draft.
+   * names none for this form). When the object changed since the draft was submitted, by what `token` (the one the page shows) is bound to, there are no
+   * values and no line, only the box that says `subject` changed: every page shows it as its own (REQ-ADM-005 item 6). No form: the page takes no draft.
+   * On a POST there is no draft, but the same check on the submitted form: when the object changed since, this throws, and `again` answers as stale.
    */
-  draft(form?: { kind: FormKind; objectRef: string }): Promise<{ kept?: KeptInput; line?: FormLine }>;
+  draft(form?: { kind: FormKind; objectRef: string; token: FormToken | undefined; subject: string }): Promise<{ kept?: KeptInput; line?: FormLine; box?: string }>;
+  /**
+   * Shows a submitted form again with the admin's own entries, for them to correct; answers as stale at once when the object changed since the form was
+   * shown, so that no page asks for a correction to a form that can no longer be saved (REQ-SEC-049).
+   */
+  again<T>(extra: PageExtra, h: ResultHandlers<T>): Promise<FastifyReply>;
   /** Maps an `AdminResult` to its page (Uma 7.3). */
   result<T>(r: AdminResult<T>, h: ResultHandlers<T>): Promise<FastifyReply>;
 }
@@ -140,6 +145,9 @@ const isUnavailable = (e: unknown): boolean =>
   (e instanceof Error && e.name === "Unavailable");
 
 const pathOf = (req: FastifyRequest): string => req.url.split("?")[0] ?? "/admin";
+
+/** Thrown by `ctx.draft` on a POST when the object of the submitted form changed; only `ctx.again` catches it. */
+class FormMoved extends Error {}
 
 /** Where to sign in and come back to: only the path, never a query (it could carry a draft key). */
 const signinFor = (path: string): string => `/signin?return_to=${encodeURIComponent(path)}`;
@@ -254,13 +262,30 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
       return reply.code(303).header("location", done ? `${to}?done=${done}` : to).header("cache-control", "no-store").send();
     },
     async draft(target) {
+      // A POST answers with its own page: a draft is only ever refilled by the GET after a step-up.
+      if (req.method === "POST") {
+        const posted = ctx.form?.token as FormToken | undefined;
+        if (!target?.token || !posted) return {};
+        const { subject: _subject, ...shown } = target;
+        if (await services.moved(actor, { ...shown, token: target.token, posted })) throw new FormMoved();
+        return {};
+      }
       const key = query["draft"];
       const stepped = query["stepped"] === "1";
       if (typeof key !== "string" || key === "") return stepped ? { line: "stepped" } : {};
       // A page with no form of its own takes no draft: a key on it is another form's.
-      const kept = target ? await services.draft(actor, key as DraftKey, target) : null;
+      const kept = target ? await services.draft(actor, key as DraftKey, { kind: target.kind, objectRef: target.objectRef, token: target.token }) : null;
       if (kept === null) return { line: "draft_expired" };
+      if (kept === "changed") return target ? { box: STALE.changed(target.subject) } : {};
       return stepped ? { kept, line: "stepped" } : { kept };
+    },
+    async again(extra, h) {
+      try {
+        return await h.rerender(extra);
+      } catch (e) {
+        if (!(e instanceof FormMoved)) throw e;
+        return ctx.result({ kind: "stale", why: "changed" }, h);
+      }
     },
     async result(r, h) {
       const back = h.back ?? { href: "/admin", label: COMMON.backToOverview };
@@ -280,11 +305,13 @@ function makeCtx(req: FastifyRequest, reply: FastifyReply, deps: AdminDeps, acto
         case "no_factor":
           return ctx.fixed(403, FIXED.noFactor.h1, FIXED.noFactor.text, { href: "/account/factors", label: "Add a second factor" });
         case "confirm":
-          return h.rerender({ confirm: { warning: r.warning, token: r.token } });
+          return h.rerender({ confirm: r });
         case "invalid":
-          return h.rerender({ errors: r.fields, kept: r.input, status: 400 });
+          return ctx.again({ errors: r.fields, kept: r.input, status: 400 }, h);
         case "stale":
-          return h.rerender({ box: r.why === "used" ? STALE.used : STALE.changed(h.subject ?? "This page"), status: 409, stale: true });
+          // The page shows the current state, never the values of the stale submission (REQ-SEC-049, REQ-AUTHZ-044 item 6.3).
+          ctx.form = null;
+          return h.rerender({ box: r.why === "used" ? STALE.used : STALE.changed(h.subject ?? "This page"), status: 409 });
         case "forbidden":
           return forbiddenPage(reply);
         case "not_admin":
