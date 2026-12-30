@@ -257,7 +257,6 @@ export function poisCases(w: World): void {
     notBuilt("TC-POIS-029", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-030", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-031", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
-    notBuilt("TC-POIS-032", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-033", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-034", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");
     notBuilt("TC-POIS-035", "the approval page, rollback, restore or the other 2b tools it needs are not built (slices 2b to 5)");

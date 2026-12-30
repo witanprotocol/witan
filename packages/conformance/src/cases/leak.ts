@@ -118,7 +118,17 @@ export function leakCases(w: World): void {
       const ok = await w.call("bob", "claude", "brain_remember", cite(w.id("SA1")));
       expect(ok.isError, ok.text).toBe(false);
     });
-    notBuilt("TC-LEAK-003 other tools", "brain_supersede, brain_delete, brain_reject, brain_approve, brain_propose and brain_withdraw are not built (REQ-TOOL-001, slice 2b)");
+    it("TC-LEAK-003 withdraw: another user's private or pending item reveals nothing", async () => {
+      // REQ-AUTHZ-032; REQ-TOOL-007, 008, 121. carol reads PF as its steward and still may not take it back.
+      for (const user of ["bob", "carol"]) {
+        const random = await w.call(user, "claude", "brain_withdraw", { item_id: randomId() });
+        expect(w.code(random)).toBe("not_found");
+        for (const key of ["PA", "PF"]) expectNxEq(await w.call(user, "claude", "brain_withdraw", { item_id: w.id(key) }), random, `NX-EQ(${key}) for ${user}`);
+      }
+      expect((await w.adapter.inspect(w.items["PA"]!.versionId)).fields["status"]).toBe("private");
+      expect((await w.adapter.inspect(w.items["PF"]!.versionId)).fields["status"]).toBe("pending");
+    });
+    notBuilt("TC-LEAK-003 other tools", "brain_supersede, brain_delete, brain_reject and brain_approve are not built (REQ-TOOL-001, slice 2b)");
 
     it("TC-LEAK-004 group item is not found from another group", async () => {
       // REQ-AUTHZ-002, 017, 020
