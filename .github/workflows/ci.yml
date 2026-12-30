@@ -25,7 +25,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version-file: .nvmrc, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: node --test scripts/check-spdx.test.mjs scripts/check-compose.test.mjs scripts/check-release-image.test.mjs scripts/release.test.mjs scripts/check-no-egress.test.mjs scripts/conformance-peer.test.mjs scripts/lock.test.mjs scripts/conformance-run.test.mjs scripts/typescript-outdated.test.mjs
+      - run: node --test scripts/check-spdx.test.mjs scripts/check-compose.test.mjs scripts/check-release-image.test.mjs scripts/release.test.mjs scripts/check-no-egress.test.mjs scripts/conformance-peer.test.mjs scripts/lock.test.mjs scripts/conformance-run.test.mjs scripts/typescript-outdated.test.mjs scripts/check-signoff.test.mjs
       - run: pnpm test
   audit:
     runs-on: ubuntu-latest

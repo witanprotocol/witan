@@ -89,9 +89,9 @@ If the DCO check fails on your pull request:
 - Last commit only: `git commit --amend -s --no-edit`, then `git push --force-with-lease`.
 - Several commits: `git rebase --signoff main`, then `git push --force-with-lease`.
 
-Only you can sign off your own work. Nobody else may add your `Signed-off-by` line for you.
+Only you can sign off your own work. Nobody else may write a `Signed-off-by` line for you. Please also put your line at the end of the pull request description, because the description becomes the commit message on `main`. If you do not, a maintainer copies the line from your commits, unchanged.
 
-The check applies to every commit from an outside contributor. Maintainer and agent work is certified by the owner's `Signed-off-by` line on the squash commit that lands it on `main`. Commits from bots such as Dependabot are skipped by the check, and a person reviews them before they merge.
+The check applies to every commit from an outside contributor. Maintainer and agent work is certified by the owner's `Signed-off-by` line on the squash commit that lands it on `main`. Commits from bots such as Dependabot are skipped by the DCO app, and a person reviews them before they merge. After each merge, a second check confirms that the new commit on `main` carries the sign-off it needs (see [`docs/licensing.md`](docs/licensing.md)).
 
 ### AI-assisted contributions
 
