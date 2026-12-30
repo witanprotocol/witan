@@ -6,6 +6,7 @@ import { checkVersionsForBrain, commitBrainReads } from "../authz/page.js";
 import { openScopeNames } from "../items/sealing.js";
 import { loadVersionMeta, type VersionMeta } from "../items/store.js";
 import { LEVELS, WARNINGS, worseLevel } from "./approval.js";
+import { linksHtml, loadLinks, titlesOf } from "./brain-links.js";
 import { MAY_WAIT_LONGER, openTitles } from "./brain-lists.js";
 import { backTo, ICONS, nameOf, placePath, type BrainPages } from "./brain-page.js";
 import { html, markerNote, nameBlock, showText, written, type Html } from "./html.js";
@@ -64,7 +65,8 @@ export function registerNote(app: FastifyInstance, b: BrainPages): void {
     const back = own ? (await ctx.client.query<{ decided_at: Date | null }>("select decided_at from proposals where version_id = $1 and state = 'rejected'", [id])).rows[0]?.decided_at : null;
     const entry =
       meta.agentClientId === null ? undefined : (await ctx.client.query<AppEntry>("select status, level, redirect_hosts from agents where client_id = $1", [meta.agentClientId])).rows[0];
-    await commitBrainReads(ctx, { content: [ref] });
+    const sides = [await loadLinks(b, r, ref, "based", body, null), await loadLinks(b, r, ref, "used", null, null)];
+    await commitBrainReads(ctx, { content: [ref], titles: titlesOf(sides) });
     const people = await b.peopleNames([meta.writerHandle, ...(meta.approverHandle !== null ? [meta.approverHandle] : [])]);
 
     let markers = 0;
@@ -115,7 +117,8 @@ ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}${history.length === 0 ? 
 ${appRows}
 </dl>
 </section>
-</div>`,
+</div>
+${linksHtml(b, r, id, sides)}`,
     };
   });
 }

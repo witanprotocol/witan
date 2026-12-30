@@ -345,4 +345,106 @@ describe("the Brain pages", () => {
       for (const id of [hidden, "x"]) expect((await get(alice, note(id))).body).toBe(random.body);
     });
   });
+
+  describe("the links of a note (REQ-BRAIN-014 to 017)", () => {
+    /** The rows of a side: its text, and whether it is a link inside the brain. */
+    const side = (body: string, name: "based" | "used") => {
+      const part = new RegExp(`<div class="side ${name}">([^]*?)</div>`).exec(body)?.[1];
+      return part === undefined ? null : [...part.matchAll(/<li>([^]*?)<\/li>/g)].map((m) => text(m[1] ?? "").replace(/ ,/g, ","));
+    };
+    const drawn = (body: string, name: "based" | "used") => (new RegExp(`<span class="lines ${name}">([^]*?)</span>`).exec(body)?.[1]?.match(/<path/g) ?? []).length;
+    /** Spoils the sealed text: a version that is opened after this is left out, one that is not opened is still a row. */
+    const spoil = (id: string) => pool().query("update item_versions set body = '\\x00' where id = $1", [id]);
+
+    it("from a note of a group: titles of the same place and of the whole company, places for the rest, and none of those is opened or recorded (TC-LEAK-105, 106)", async () => {
+      await member(w().alice, "G-hr");
+      try {
+        const [org, fin, other1, other2] = [await shared(w().scopes.org, "Org one"), await shared(w().scopes.fin, "Fin one"), await shared(w().scopes.other, "People one"), await shared(w().scopes.other, "People two")];
+        const own1 = await mine("Alice keeps");
+        const id = await shared(w().scopes.fin, "The note");
+        await a.e.cite(id, [other1, org, other2, fin]);
+        await a.e.cite(own1, [id]);
+        for (const x of [other1, other2, own1]) await spoil(x);
+        const body = (await get(alice, note(id))).body;
+        expect(side(body, "based")).toEqual(["A note in People (1) Open it to see its title", "Org one In Acme", "A note in People (2) Open it to see its title", "Fin one In Finance"]);
+        expect(side(body, "used")).toEqual(["One of your own notes Not shared"]);
+        expect([drawn(body, "based"), drawn(body, "used")]).toEqual([4, 1]);
+        expect(text(body)).toContain("Links are named by the writer or their AI app. Witan does not check that they are right.");
+        expect(await logged()).toEqual([`${id} ${w().scopes.fin} read`, `${org} ${w().scopes.org} listed`, `${fin} ${w().scopes.fin} listed`].sort());
+      } finally {
+        await unmember(w().alice, "G-hr");
+      }
+    });
+
+    it("from a private note: a title only when the place it has now is the place it was read from (TC-LEAK-107)", async () => {
+      const [read, moved, unread] = [await shared(w().scopes.fin, "Fin read"), await shared(w().scopes.fin, "Fin moved"), await shared(w().scopes.fin, "Fin unread")];
+      const id = await mine("My summary");
+      await a.e.cite(id, [read, moved, unread]);
+      await a.e.source(id, read, "declared", w().scopes.fin);
+      await a.e.source(id, moved, "declared", w().scopes.other);
+      await a.e.source(id, unread, "chain", w().scopes.fin, read);
+      expect(side((await get(alice, note(id))).body, "based")).toEqual(["Fin read In Finance", "A note in Finance (1) Open it to see its title", "A note in Finance (2) Open it to see its title"]);
+    });
+
+    it("a link the person may not follow leaves no sign: the page is the page without it (TC-LEAK-104, 108)", async () => {
+      const org = await shared(w().scopes.org, "Org one");
+      const make = async () => shared(w().scopes.fin, "The note");
+      const [plain, full, alone] = [await make(), await make(), await make()];
+      await a.e.cite(plain, [org]);
+      const hidden = [await shared(w().scopes.other, "People one"), await mine("Bob keeps", "bob"), await a.proposal({ title: "Bob asks", writer: w().bob, target: w().scopes.fin })];
+      const withheld = await a.e.put({ scope: w().scopes.fin, kind: "group", status: "withheld", writer: w().carol, title: "Withheld", content: "x" });
+      await a.e.cite(full, [...hidden, withheld, org]);
+      await a.e.cite(alone, [...hidden, withheld]);
+      for (const h of [...hidden, withheld]) await a.e.cite(h, [full, alone].filter((x) => x !== h));
+      await a.e.source(full, hidden[0] as string, "observed", w().scopes.other);
+      // The time of a note differs with its hour: only the note's own ID and dates are taken out.
+      const norm = (body: string, id: string) => body.replaceAll(id, "ID").replace(/name="csrf" value="[^"]+"/g, "").replace(/<time[^>]*>[^<]*<\/time>/g, "").replace(/\d+ December/g, "DAY");
+      expect(norm((await get(alice, note(full))).body, full)).toBe(norm((await get(alice, note(plain))).body, plain));
+      const none = (await get(alice, note(alone))).body;
+      for (const sign of ["Based on", "Used in", "This note", "class=\"links\""]) expect(none).not.toContain(sign);
+      for (const s of ["based", "used"]) expect(text((await get(alice, `${note(alone)}/${s}`)).body)).toContain("There are no more links.");
+      expect((await get(alice, `${note(hidden[0] as string)}/used`)).statusCode).toBe(404);
+    });
+
+    it("draws six of a side and lists 25; Show more gives the rest, newest first, with no number and no title of the note (TC-LEAK-109)", async () => {
+      const id = await shared(w().scopes.fin, "The note");
+      for (let i = 0; i < 27; i++) await a.e.cite(await shared(w().scopes.fin, `User ${i}.`), [id]);
+      const body = (await get(alice, note(id))).body;
+      const used = side(body, "used") ?? [];
+      expect([used.length, used[0], drawn(body, "used"), side(body, "based")]).toEqual([25, "User 26. In Finance", 6, null]);
+      const href = /href="([^"]+)">Show more/.exec(body)?.[1] ?? "";
+      expect(text(body)).toContain("Show more links under Used in");
+      expect(text(body)).not.toMatch(/\b27\b(?! December)/);
+      const rest = await get(alice, href);
+      expect(text(rest.body)).toMatch(/^Back to the note Used in User 1\. In Finance User 0\. In Finance Previous page This is the last page\./);
+      expect(rest.body).not.toContain("The note");
+      expect(await logged()).toHaveLength(28);
+      const cursor = href.split("cursor=")[1] ?? "";
+      expect(text((await get(alice, `${note(id)}/based?cursor=${cursor}`)).body)).toContain("out of date");
+    });
+
+    it("an address outside the brain shows its host, is opened by nobody but the person, and is a link only when it is a web address (TC-POIS-063)", async () => {
+      const id = await a.e.put({
+        scope: w().scopes.fin,
+        kind: "group",
+        status: "published",
+        writer: w().bob,
+        title: "The note",
+        content: "x",
+        external: [
+          { position: 0, uri: "https://evil.example/a", title: "bank.example <b>" },
+          { position: 1, uri: "javascript:alert(1)", title: "Click" },
+          { position: 2, uri: "https://docs.example/b" },
+        ],
+      });
+      const res = await get(alice, note(id));
+      expect(side(res.body, "based")).toEqual(["bank.example &#60;b&#62; evil.example, outside Witan, not checked", "Click javascript:alert(1), outside Witan, not checked", "https://docs.example/b docs.example, outside Witan, not checked"]);
+      expect(res.body).toContain('href="https://evil.example/a" rel="noopener noreferrer"');
+      expect(res.body).not.toContain('href="javascript');
+      // The further page shows a part of the note: it is a read of it.
+      await pool().query("delete from readlog.entries");
+      expect((await get(alice, `${note(id)}/based`)).body).toContain("docs.example");
+      expect(await logged()).toEqual([`${id} ${w().scopes.fin} read`]);
+    });
+  });
 });
