@@ -143,7 +143,7 @@ describe("the MCP surface (REQ-TOOL-001 to 005, 013; REQ-EXT-002, 003)", () => {
   });
 
   it("an unknown tool is the SDK's own protocol error, not a tool result", async () => {
-    const r = await h.rpc("tools/call", { name: "brain_delete", arguments: {} }, h.bearer(e.w.alice));
+    const r = await h.rpc("tools/call", { name: "brain_approve", arguments: {} }, h.bearer(e.w.alice));
     expect(JSON.stringify(r.json())).toMatch(/error/);
     expect(r.json().result?.structuredContent).toBeUndefined();
   });

@@ -41,7 +41,7 @@ export async function brainDelete(d: ToolDeps, token: TokenContext, args: unknow
     // Published or deleted since the checks above.
     return r.kind === "erased" ? success({ item_id: id, outcome: "erased" }) : NOT_FOUND;
   } catch (e) {
-    // Nothing changed, or the version is gone and its data key is not yet destroyed: then the resumer does it, and a second call answers `not_found`.
+    // Nothing changed, or the version is gone and its data key is not yet destroyed: then the resumer does it, and a second call answers `NOT_FOUND`.
     d.log?.(`brain_delete unavailable: ${failureClass(e)}`);
     return UNAVAILABLE;
   }
