@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 // `witan backup` and `witan load` against real databases (STAGE5 S5-5; REQ-CRYPT-012, 060 to 063, 118; TC-CRYPT-002, 016, 017).
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, type KeyObject } from "node:crypto";
+import { createHash, createHmac, hkdfSync, type KeyObject } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { createConnection, createServer as createTcpServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -673,6 +673,11 @@ describe("witan backup and witan load", () => {
         expect(all.subarray(0, -32).equals(opened), "header line, line feed, dump, then the 32-byte tag").toBe(true);
         return all.subarray(-32);
       })();
+      // The construction, written out here on its own: HKDF of the file secret, then an HMAC over the label, the header line and the dump.
+      const len = (n: number): Buffer => Buffer.from([0, 0, n >> 8, n & 255]);
+      const line = Buffer.from(JSON.stringify(header));
+      const key = Buffer.from(hkdfSync("sha256", k.kf.secret, "", Buffer.concat([len(19), Buffer.from("witan/v1/backup-mac")]), 32));
+      expect(tag.equals(createHmac("sha256", key).update(Buffer.concat([len(15), Buffer.from("witan/v1/backup"), len(line.length), line, dump])).digest())).toBe(true);
       const notOurs = "not made by this deployment, or the wrong key file";
       await refused(["--items", await forge("i1.age", { ...header, items_started_at: "2026-12-03T10:00:01.000Z" }, dump, tag), "--keyring", r], notOurs);
       await refused(["--items", await forge("i2.age", header, dump), "--keyring", r], notOurs);
@@ -693,7 +698,8 @@ describe("witan backup and witan load", () => {
     it("the last piece of a dump is held back until the whole file is checked again, so the load tool cannot commit on a file changed at its very end", async () => {
       await backup();
       const { header } = await content(file("items"));
-      const dump = Buffer.alloc(200_000, 7);
+      // Exactly three full blocks, so that the changed last block holds the tag alone and no byte of the dump.
+      const dump = Buffer.alloc(3 * 65_536 - Buffer.byteLength(`${JSON.stringify(header)}\n`), 7);
       const at = join(dir, "long.age");
       await sealToFile(at, { recipient, macKey }, header, (async function* () { yield dump; })());
       const read = async (b: Awaited<ReturnType<typeof verifyBackup>>): Promise<number> => {
