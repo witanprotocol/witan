@@ -119,7 +119,7 @@ describe("the search projection writes no planner statistics of item content (BP
    * An owner role as a managed PostgreSQL gives one: BYPASSRLS (what refuseOrdinaryOwner accepts), not a superuser, owning the projection and its schema,
    * and owning every table and function of the public schema (not an extension's), as the role that ran the earlier migrations does: the migrations
    * after 0061 alter or reference some of them (0062 alters webauthn_challenges, 0063 references page_sessions, 0064 adds triggers to users, 0069 replaces
-   * scopes_app_insert_guard). `dbOwner` makes it the database's owner; `checkpoint` grants pg_checkpoint, with or without INHERIT.
+   * scopes_app_insert_guard, 0082 alters readlog.entries, so it owns that schema and its tables too). `dbOwner` makes it the database's owner; `checkpoint` grants pg_checkpoint, with or without INHERIT.
    */
   async function managedOwner(owner: pg.Client, cfg: Config, rights: { dbOwner: boolean; checkpoint: "none" | "inherit" | "no inherit" }): Promise<Config> {
     await owner.query("create role bp41_owner login bypassrls password 'bp41-owner-pw'");
@@ -127,6 +127,8 @@ describe("the search projection writes no planner statistics of item content (BP
     await owner.query("alter table search.entries owner to bp41_owner");
     await owner.query("grant usage, create on schema public to bp41_owner");
     await owner.query("do $$ declare t text; begin for t in select tablename from pg_tables where schemaname = 'public' loop execute format('alter table public.%I owner to bp41_owner', t); end loop; end $$");
+    await owner.query("alter schema readlog owner to bp41_owner");
+    await owner.query("do $$ declare t text; begin for t in select tablename from pg_tables where schemaname = 'readlog' loop execute format('alter table readlog.%I owner to bp41_owner', t); end loop; end $$");
     await owner.query(
       "do $$ declare f regprocedure; begin for f in select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e') loop execute format('alter function %s owner to bp41_owner', f); end loop; end $$",
     );

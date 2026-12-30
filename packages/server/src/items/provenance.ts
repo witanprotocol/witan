@@ -7,7 +7,8 @@ import { recentReads } from "./read-log.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
 
-export type SourceKind = "declared" | "observed" | "chain";
+/** `request` is a source that is recorded like an observed one and never returned (REQ-PROV-007, REQ-SEC-070 item 5). */
+export type SourceKind = "declared" | "observed" | "request" | "chain";
 
 /** One row of `version_sources`: a version ID, the scope it was in when recorded, and the version it was reached through (null when direct). */
 export interface SnapshotRow {
@@ -47,7 +48,7 @@ async function directRows(db: Db, ids: readonly string[]): Promise<SourceRow[]> 
     [list],
   );
   const byKey = new Map<string, SourceRow>();
-  for (const r of [...seen.rows, ...more.rows]) byKey.set(`${r.version_id}\u0000${r.source_version_id}\u0000${r.via_version_id ?? ""}`, r);
+  for (const r of [...seen.rows, ...more.rows]) byKey.set(`${r.version_id}\u0000${r.source_version_id}\u0000${r.via_version_id ?? ""}\u0000${r.recorded_scope_id}`, r);
   return [...byKey.values()];
 }
 
@@ -91,19 +92,34 @@ async function newestFirst(db: Db, ids: readonly string[]): Promise<string[]> {
  *  2. the effective source set: those, plus recursively the declared and observed sources of every source that is a version in the writer's own
  *     private scope (REQ-SEC-050), each with the scope it was recorded in;
  *  3. the source chain: for every member of the effective set, its own recorded sources, with the version each was reached through (REQ-SEC-059).
- * An edge appears once: a direct member is one row (declared before observed), a chain row is one per (version, via) however many paths lead to it.
+ * An edge appears once for each recorded scope (REQ-SEC-070 item 5). From the declared sources and the read log a version has at most one ordinary row (declared
+ * before observed) and, besides it, one `request` row for every other scope it was recorded under with that kind. The writer's own private notes add every direct
+ * row they have, each under its own scope. A chain row is one per (version, via, scope) however many paths lead to it.
  * Nothing is truncated; a failure to read throws, and the write fails (REQ-PROV-012).
  */
 export async function snapshotForWrite(db: Db, a: { person: string; privateScopeId: string; declared: readonly DeclaredSource[] }): Promise<SnapshotRow[]> {
-  const direct = new Map<string, SnapshotRow>();
-  for (const d of a.declared) direct.set(d.versionId, { versionId: d.versionId, recordedScopeId: d.recordedScopeId, viaVersionId: null, kind: "declared" });
-  for (const [versionId, recordedScopeId] of await recentReads(db, a.person)) {
-    if (!direct.has(versionId)) direct.set(versionId, { versionId, recordedScopeId, viaVersionId: null, kind: "observed" });
-  }
+  const direct = new Map<string, SnapshotRow>(); // by version and recorded scope
+  const ordinary = new Set<string>(); // the versions that have their one row of another kind than `request` from the declared sources and the read log
+  const pair = (versionId: string, scope: string): string => `${versionId}\u0000${scope}`;
+  const put = (versionId: string, recordedScopeId: string, kind: "declared" | "observed"): void => {
+    if (ordinary.has(versionId)) return;
+    ordinary.add(versionId);
+    direct.set(pair(versionId, recordedScopeId), { versionId, recordedScopeId, viaVersionId: null, kind });
+  };
+  for (const d of a.declared) put(d.versionId, d.recordedScopeId, "declared");
+  const observe = (versionId: string, recordedScopeId: string, kind: "observed" | "request"): void => {
+    if (kind === "observed") return put(versionId, recordedScopeId, kind);
+    const key = pair(versionId, recordedScopeId);
+    if (!direct.has(key)) direct.set(key, { versionId, recordedScopeId, viaVersionId: null, kind });
+  };
+  for (const r of await recentReads(db, a.person)) observe(r.versionId, r.recordedScopeId, r.kind === "request" ? "request" : "observed");
 
-  // The closure through the writer's own private versions: their own declared and observed sources are observed sources of this version too.
+  // The closure through the writer's own private versions: every direct row of theirs is one of this version too, under its own recorded scope, whatever other
+  // rows the version has and whichever note is newer. The same version and scope is one row, a `request` only when nothing else has it; an ordinary row is
+  // `declared` when this version declares the source itself, and `observed` otherwise.
   // Newest first, and a note that an expanded newer note already holds is not expanded: the stored direct rows of a private note are its whole
   // effective set, closure included, so a member of it brings nothing the newer note did not. A burst of k notes reads one note's rows, not k.
+  const declared = new Set(a.declared.map((d) => d.versionId));
   const own = [...direct.values()].filter((r) => r.recordedScopeId === a.privateScopeId).map((r) => r.versionId);
   const expanded = new Set<string>();
   const covered = new Set<string>();
@@ -111,24 +127,26 @@ export async function snapshotForWrite(db: Db, a: { person: string; privateScope
     if (covered.has(id)) continue;
     expanded.add(id);
     for (const r of await directRows(db, [id])) {
-      if (!direct.has(r.source_version_id)) {
-        direct.set(r.source_version_id, { versionId: r.source_version_id, recordedScopeId: r.recorded_scope_id, viaVersionId: null, kind: "observed" });
-      }
+      const key = pair(r.source_version_id, r.recorded_scope_id);
+      const kind = r.kind === "request" ? "request" : declared.has(r.source_version_id) ? "declared" : "observed";
+      const known = direct.get(key);
+      if (!known || (known.kind === "request" && kind !== "request")) direct.set(key, { versionId: r.source_version_id, recordedScopeId: r.recorded_scope_id, viaVersionId: null, kind });
       if (r.recorded_scope_id === a.privateScopeId) covered.add(r.source_version_id);
     }
   }
 
   // The chain (REQ-SEC-059, ruling of 2026-12-03): the recorded sources of every member, reached through the member (or through the version its own
-  // snapshot recorded), one row per edge (version, via), so an ancestor reached through two members keeps both edges. It records shared ancestry
+  // snapshot recorded), one row per edge (version, via) and recorded scope, so an ancestor reached through two members keeps both edges. It records shared ancestry
   // only: an entry already in the effective set with the same recorded scope is not repeated, and an entry recorded in a private scope is left out.
   // An own private note that a newer expanded note holds adds no edge the newer note's rows do not already give, so its rows are not read.
-  const members = [...direct.keys()].filter((id) => !covered.has(id) || expanded.has(id));
+  const members = [...new Set([...direct.values()].map((r) => r.versionId))].filter((id) => !covered.has(id) || expanded.has(id));
   const set = [...direct.values()];
   const chain = new Map<string, SnapshotRow>();
   for (const r of await edgesOf(db, members, { versions: set.map((x) => x.versionId), scopes: set.map((x) => x.recordedScopeId) })) {
-    const key = `${r.source_version_id}\u0000${r.via}`;
+    const key = `${r.source_version_id}\u0000${r.via}\u0000${r.recorded_scope_id}`;
     if (!chain.has(key)) chain.set(key, { versionId: r.source_version_id, recordedScopeId: r.recorded_scope_id, viaVersionId: r.via, kind: "chain" });
   }
-  const order = (x: SnapshotRow, y: SnapshotRow) => (x.versionId !== y.versionId ? (x.versionId < y.versionId ? -1 : 1) : (x.viaVersionId ?? "") < (y.viaVersionId ?? "") ? -1 : 1);
+  const sortKey = (r: SnapshotRow): string => `${r.versionId}\u0000${r.viaVersionId ?? ""}\u0000${r.recordedScopeId}`;
+  const order = (x: SnapshotRow, y: SnapshotRow) => (sortKey(x) < sortKey(y) ? -1 : 1);
   return [...direct.values(), ...chain.values()].sort(order);
 }

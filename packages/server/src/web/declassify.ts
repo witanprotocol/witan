@@ -9,7 +9,7 @@
 // `:ref` is the request's own random ID. The version ID and the proposal reference are on no URL; the proposal reference travels in the form only, to bind the
 // confirm to the proposal as it was shown (REQ-SEC-029). A person to whom the request is not offered (not a qualifying steward, or no such request) gets the
 // response of a random reference, byte for byte, on the page and on the confirm (REQ-SEC-028 item 5). The read of a proposal is recorded under its target
-// scope and committed before the first byte (Kai PI12); no tool returns it to the source steward (REQ-AUTHZ-002). The target's name is shown here, also to a
+// scope, with all its sources, and committed before the first byte (Kai PI12, REQ-SEC-070 item 5); no tool returns it to the source steward (REQ-AUTHZ-002). The target's name is shown here, also to a
 // steward who is not its member, because the decision means nothing without it (REQ-SEC-037; it is shown to no tool).
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Audit } from "../audit/index.js";
@@ -23,7 +23,7 @@ import type { PagePermit, VersionRef } from "../authz/permit.js";
 import type { Clock } from "../clock.js";
 import type { Config } from "../config.js";
 import type { PersonHandle } from "../directory/types.js";
-import { isOwnProposal, offeredTo, type OfferedRequest } from "../items/declass.js";
+import { isOwnProposal, offeredTo, removedAmong, removedSourceWalk, storedSnapshot, type OfferedRequest } from "../items/declass.js";
 import { confirmDeclassification } from "../items/declassify.js";
 import { rejectDeclassification } from "../items/reject.js";
 import { makeIntegrityReporter } from "../items/integrity.js";
@@ -163,25 +163,25 @@ ${items}
     return found;
   }
 
-  /** The sources of the proposal that were recorded in this steward's scope: the ones the human may read in full, the others as removed. */
+  /**
+   * The sources this confirmation covers (REQ-SEC-037, 059), recorded in this steward's scope: the effective source set and what the removed-source walk reaches,
+   * and no other entry of the chain. The ones the human may read are shown in full, the others as removed.
+   */
   async function sourcesOf(ctx: PageCtx, offered: OfferedRequest): Promise<{ items: SourceLine[]; refs: VersionRef[]; later: () => Promise<void> }> {
-    const rows = (
-      await ctx.client.query<{ id: string }>(
-        "select distinct source_version_id as id from version_sources where version_id = $1 and recorded_scope_id = $2 order by 1 limit $3",
-        [offered.versionId, offered.recordedScopeId, SOURCE_LIMIT],
-      )
-    ).rows;
-    const refs = await ctx.versionRefs(rows.map((r) => r.id));
+    const rows = await storedSnapshot(ctx.client, offered.versionId);
+    const reached = removedSourceWalk(rows, await removedAmong(ctx.client, rows.map((r) => r.versionId)));
+    const ids = reached.filter((r) => r.recordedScopeId === offered.recordedScopeId).map((r) => r.versionId).sort().slice(0, SOURCE_LIMIT);
+    const refs = await ctx.versionRefs(ids);
     const permits = (await Promise.all(refs.map((r) => checkSourceForPage(ctx, r)))).filter((p): p is PagePermit => p !== null);
     const opened = await open(ctx, permits);
     return {
-      items: rows.map((r) => ({ body: opened.bodies.get(r.id) ?? null })),
+      items: ids.map((id) => ({ body: opened.bodies.get(id) ?? null })),
       refs: refs.filter((r) => opened.bodies.has(r.id)),
       later: opened.later,
     };
   }
 
-  function view(body: ItemBody, names: Map<string, string | undefined>, offered: OfferedRequest, sources: SourceLine[], csrf: string, own: boolean): Html {
+  function view(body: ItemBody, names: Map<string, string | undefined>, offered: OfferedRequest, sources: SourceLine[], csrf: string, own: boolean, toOrg: boolean): Html {
     let markers = 0;
     const show = (s: string): Html => {
       const r = showText(s);
@@ -199,8 +199,12 @@ ${items}
         : html`<li>A source recorded in ${recorded} that is removed or that you cannot read. Its content is not shown.</li>`,
     );
     const note = markerNote(markers);
+    // What the confirm leads to, and who decides about the text from then on (REQ-SEC-037, REQ-SEC-070 item 5).
+    const next = toOrg
+      ? html`If you confirm, the admins must still approve it. After that, everyone in <strong>${target}</strong> can read it.`
+      : html`If you confirm, the stewards of <strong>${target}</strong> must still approve it. After that, people who cannot read ${recorded} can read it. Once you confirm, ${target} decides about this text: it can go further, even to everyone, without ${recorded} being asked again.`;
     return html`<h1>Allow content of ${recorded} into ${target}?</h1>
-${note}<p>The proposal below was written with content from ${recorded}. If you confirm, it may go on to be reviewed for <strong>${target}</strong>, where people who cannot read ${recorded} can read it.</p>
+${note}<p>This note was written with content from <strong>${recorded}</strong>. ${next}</p>
 <h2>${title}</h2>
 ${content}
 ${external.length > 0 ? html`<h3>External citations</h3>\n<ul class="links">\n${external}\n</ul>\n` : ""}<h2>Sources recorded in ${recorded}</h2>
@@ -244,11 +248,12 @@ ${own ? html`<p role="note" class="self"><strong>You wrote this proposal. No oth
       const sources = await sourcesOf(ctx, offered);
       laters.push(sources.later);
       const names = await openScopeNames(tools.keys, ctx.client, [offered.targetScopeId, offered.recordedScopeId]);
-      // Recorded and committed before the first byte, each under its own scope: the proposal under its target scope, a source where it is (Task 9).
+      const toOrg = (await ctx.scopeInfo([offered.targetScopeId])).get(offered.targetScopeId)?.kind === "org";
+      // Recorded and committed before the first byte: the proposal under its target scope with every source it draws on, shown here or not (REQ-SEC-070 item 5).
       await commitPageReads(ctx, [ref, ...sources.refs]);
       const csrf = issueCsrf(reply);
       await ctx.abort().catch(() => undefined);
-      return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf, own)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
+      return sendHtml(reply, 200, page("Declassification", html`${steppedLine(req.query, "Now choose Confirm declassification, or Reject.")}${view(body, names, offered, sources.items, csrf, own, toOrg)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
     } catch (e) {
       deps.log?.(`declassification page unavailable: ${e instanceof Error ? e.constructor.name : "unexpected"}`);
       return unavailablePage(reply);

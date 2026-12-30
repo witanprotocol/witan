@@ -197,13 +197,15 @@ export const declassQueueOf = async (b: Browser): Promise<Pg> => {
 
 /**
  * The declassification page of the version whose title carries `marker`; undefined when no page of the steward's queue offers it. The list shows 25 requests a page in the
- * order of the request IDs, which says nothing of when a request was made, so every page is read.
+ * order of the request IDs, which says nothing of when a request was made, so every page is read. Opening a request records what it can carry as read by the
+ * steward (REQ-SEC-070 item 5): a case that then looks at what she writes passes the IDs of the version's own `requests`, and no other request is opened.
  */
-export async function declassPage(b: Browser, marker: string): Promise<{ queue: Pg; page: Pg } | undefined> {
+export async function declassPage(b: Browser, marker: string, requests?: readonly string[]): Promise<{ queue: Pg; page: Pg } | undefined> {
   let queue = await declassQueueOf(b);
   for (let i = 0; i < QUEUE_PAGE_LIMIT; i++) {
     // The list names no title and no source (REQ-SEC-037): the request is found by opening each one and looking for the marker in the proposal it shows.
     for (const link of queue.links().filter((l) => /\/declassifications\/[^/]+$/.test(l.href))) {
+      if (requests && !requests.some((id) => link.href.endsWith(`/declassifications/${id}`))) continue;
       const page = await b.get(new URL(link.href, queue.url));
       if (page.text.includes(marker)) return { queue, page };
     }

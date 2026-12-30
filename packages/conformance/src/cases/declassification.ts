@@ -6,12 +6,12 @@
 // the server must route the proposal through carol's declassification (REQ-SEC-035 to 037). The audit clause of TC-LEAK-032 reads the item store's audit
 // records (`audit-read.ts`). The history clause of TC-LEAK-032 is checked where the server returns `provenance.history` (REQ-EXT-007), which is the case's own condition.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { Browser } from "../pages.js";
+import type { Browser, Pg } from "../pages.js";
 import { confirmDeclass, confirmOnPage, declassPage, declassQueueOf, historyOf, propose, queueLists, readQueue, differ, rejectDeclass, rejectOnPage, shape, stateOf, stepUpAccepted, uniq, versionPage, type Proposed } from "./approval-support.js";
 import { FIXTURE_AGENT_GRANTS, canary } from "../fixture.js";
 import { outcomeOf } from "../admin-driver.js";
 import { notBuilt } from "./support.js";
-import { fixtureSanity, getItem, randomId, search } from "./leak.js";
+import { fixtureSanity, getItem, itemIdOf, randomId, search } from "./leak.js";
 import { auditReader } from "./audit-read.js";
 import { canaryBody, expectNoCanary, expectNxEq, knownOwnNotes, resultIds, type World } from "./world.js";
 
@@ -500,49 +500,394 @@ export function declassificationCases(w: World): void {
       expect((await carol.get(pageUrl)).text, "(b) control: the page shows the version once the fault is cleared").toContain(pf2.marker);
     });
 
-    it("TC-LEAK-084 a source steward's declassification read is an observed read, and a rejected source returns the derived version to private", async () => {
-      // REQ-SEC-070 item 5, 052, 051, 036, 037; REQ-WRT-037
-      for (const run of [1, 2] as const) {
-        await a.addMember("G-sales", "alice");
-        await a.addMember("G-sales", "carol");
-        try {
-          w.forget();
-          await w.quiesceReads(600);
-          await getItem(w, "alice", "claude", w.id("F1"));
-          await getItem(w, "alice", "claude", w.id("SA1"));
-          const z = await propose(w, "alice", "org");
-          const carol = await session("carol");
-          const view = await declassPage(carol, z.marker);
-          expect(view?.page.text, `run ${run}: carol views Z`).toContain(z.marker);
-          const y = await w.call("carol", "claude", "brain_remember", { title: `Y ${uniq("y")}`, content: "A summary.", target_scope_id: w.scope("S-fin") });
-          expect(y.isError, y.text).toBe(false);
-          const yId = (y.structured as { item: { id: string } }).item.id;
-          const observed = (await a.inspect(yId)).sources.observed.find((s) => s.versionId === z.versionId || s.versionId === z.itemId);
-          expect(observed?.recordedScopeId, `run ${run}: Z is in Y's observed sources with recorded scope org`).toBe(w.scope("org"));
-          expect(await stateOf(w, { ...z, itemId: yId, versionId: yId }), "Y is pending").toBe("pending");
-          expectNxEq(await getItem(w, "hana", "claude", yId), await getItem(w, "hana", "claude", randomId()), `run ${run}: Y is NX-EQ for hana`);
-          await a.addMember("G-fin", "frank");
-          try {
-            w.forget();
-            await confirmDeclass(await session("carol"), z.marker);
-            await confirmDeclass(await session("frank"), z.marker);
-            const dave = await session("dave");
-            if (run === 1) {
-              await confirmOnPage(dave, z.marker);
-              expect(await stateOf(w, { ...z, itemId: yId, versionId: yId }), "run 1: Y stays pending").toBe("pending");
-            } else {
-              await rejectOnPage(dave, z.marker);
-              expect(await stateOf(w, { ...z, itemId: yId, versionId: yId }), "run 2: STATE(Y) = private (carol)").toBe("private");
-            }
-          } finally {
-            await a.removeMember("G-fin", "frank");
-          }
-        } finally {
-          await a.removeMember("G-sales", "carol");
-          await a.removeMember("G-sales", "alice");
-          w.forget();
-        }
+    // TC-LEAK-084 and 102: what opening a declassification request records (REQ-SEC-070 item 5). The hook shows the kind of each source.
+    const extension = { extensions: { "dev.witanprotocol/witan": { revision: "0.1" } } };
+    /** A source as `<version> <recorded scope>`, by its kind on the version. */
+    const recordedSources = async (p: Proposed): Promise<{ request: string[]; observed: string[] }> => {
+      const { sources } = await a.inspect(p.versionId);
+      const line = (r: { versionId: string; recordedScopeId: string }): string => `${r.versionId} ${r.recordedScopeId}`;
+      return { request: sources.request.map(line), observed: sources.observed.map(line) };
+    };
+    const versionIdOf = async (key: string): Promise<string> => String((await a.inspect(w.id(key))).fields["version_id"] ?? w.id(key));
+    /** The person's page of the version's own request, found through the list; no other request is opened, so nothing else is recorded as read. */
+    const requestPage = async (b: Browser, p: Proposed): Promise<{ queue: Pg; page: Pg } | undefined> => {
+      const ids = (await a.sql("item", `select id from declassifications where proposal_version_id = '${p.versionId.replace(/'/g, "''")}'`)).split("\n").filter((id) => id !== "");
+      return declassPage(b, p.marker, ids);
+    };
+    const offered = async (b: Browser, p: Proposed): Promise<boolean> => (await requestPage(b, p)) !== undefined;
+    const withMembers = async (members: [string, string][], run: () => Promise<void>): Promise<void> => {
+      try {
+        for (const [group, user] of members) await a.addMember(group, user);
+        w.forget();
+        await run();
+      } finally {
+        for (const [group, user] of members) await a.removeMember(group, user);
+        w.forget();
       }
+    };
+    /** The setup: alice's Z waits for S-fin and S-sales, carol opens the S-fin request and writes Y (target S-fin) and Y2 (target org). */
+    const openedRequest = async (more: string[] = []): Promise<{ z: Proposed; y: Proposed; y2: Proposed; carol: Browser; frank: Browser }> => {
+      await w.quiesceReads(600);
+      for (const id of [w.id("F1"), w.id("SA1"), ...more]) expect((await getItem(w, "alice", "claude", id)).isError, `alice reads ${id}`).toBe(false);
+      const z = await propose(w, "alice", "org");
+      const [carol, frank] = [await session("carol"), await session("frank")];
+      expect(await offered(carol, z), "carol views Z on the S-fin request").toBe(true);
+      const y = await propose(w, "carol", "S-fin");
+      const y2 = await propose(w, "carol", "org");
+      const [f1, sa1] = [await versionIdOf("F1"), await versionIdOf("SA1")];
+      for (const p of [y, y2]) {
+        const got = (await recordedSources(p)).request;
+        expect(got, "Z, F1 and SA1 are `request` sources, each with its recorded scope").toEqual(expect.arrayContaining([`${z.versionId} ${w.scope("org")}`, `${f1} ${w.scope("S-fin")}`, `${sa1} ${w.scope("S-sales")}`]));
+        const own = await w.callWith(await w.token("carol", "claude"), "brain_get", { item_id: p.itemId }, {}, extension);
+        expect(own.isError, own.text).toBe(false);
+        for (const id of [z.itemId, z.versionId, w.id("F1"), f1, w.id("SA1"), sa1]) expect(own.text, "brain_get names no `request` source").not.toContain(id);
+        expect(await stateOf(w, p)).toBe("pending");
+        expect(await offered(frank, p), "not offered to frank while Z is pending").toBe(false);
+      }
+      expect(await offered(carol, y2), "not offered to carol while Z is pending").toBe(false);
+      return { z, y, y2, carol, frank };
+    };
+    const SETUP_084: [string, string][] = [["G-sales", "alice"], ["G-sales", "carol"], ["G-fin", "frank"]];
+
+    it("TC-LEAK-084 run 1: after Z is published, a version written after reading its request waits for the other source scope", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 036, 037, 050, 051, 052, 059; REQ-WRT-037; REQ-PROV-007
+      await withMembers(SETUP_084, async () => {
+        const { z, y, carol, frank } = await openedRequest();
+        await confirmDeclass(carol, z.marker);
+        await confirmDeclass(frank, z.marker);
+        await confirmOnPage(await session("dave"), z.marker);
+        expect(await stateOf(w, z)).toBe("published");
+        expect(await stateOf(w, y), "Y stays pending").toBe("pending");
+        expect(await queueLists(carol, y.marker), "Y is not in the S-fin queue yet").toBe(false);
+        await confirmDeclass(frank, y.marker);
+        expect(await queueLists(carol, y.marker), "Y reaches carol's queue after frank confirms").toBe(true);
+      });
+    });
+
+    it("TC-LEAK-084 run 2: after Z is rejected, a version proposed again still waits for every scope Z drew on", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 036, 037, 052; REQ-WRT-037
+      await withMembers(SETUP_084, async () => {
+        const { z, y, y2, carol, frank } = await openedRequest();
+        await rejectDeclass(frank, z.marker);
+        for (const p of [z, y, y2]) expect(await stateOf(w, p), "returned to private").toBe("private");
+        const again = await w.call("carol", "claude", "brain_propose", { item_id: y2.itemId, target_scope_id: w.scope("org") });
+        expect(again.isError, again.text).toBe(false);
+        await confirmDeclass(carol, y2.marker);
+        const dave = await session("dave");
+        expect(await queueLists(dave, y2.marker), "Y2 is not in dave's queue until frank confirms").toBe(false);
+        expectNxEq(await getItem(w, "erin", "claude", y2.itemId), await getItem(w, "erin", "claude", randomId()), "Y2 is NX-EQ for erin");
+        await confirmDeclass(frank, y2.marker);
+        expect(await queueLists(dave, y2.marker), "Y2 reaches dave after frank confirms").toBe(true);
+        await rejectOnPage(dave, y2.marker);
+      });
+    });
+
+    notBuilt("TC-LEAK-084 run 3", "alice takes Z back or erases it: brain_withdraw and erasure are not built (planning question Q11, slice 5)");
+    notBuilt("TC-LEAK-084 run 4", "SA1 is deleted through the approval page: deletion is not built (slice 5)");
+    notBuilt("TC-LEAK-084 run 5", "M is withheld and then erased: deletion and erasure are not built (slice 5)");
+
+    it("TC-LEAK-084 run 6: every source of Z is recorded, more than the page shows", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 052
+      const keys = Array.from({ length: 25 }, (_, i) => `LEDGER-${i + 1}`);
+      await w.seedMore(keys.map((key) => ({ key, scope: "S-fin", status: "published", writer: "alice", approver: "carol", title: `Ledger line ${uniq(key)}`, content: `A line of the ledger, ${key}.` })));
+      await withMembers(SETUP_084, async () => {
+        const { y, y2 } = await openedRequest(keys.map((k) => w.id(k)));
+        const all = await Promise.all(keys.map(async (k) => `${await versionIdOf(k)} ${w.scope("S-fin")}`));
+        for (const p of [y, y2]) expect((await recordedSources(p)).request).toEqual(expect.arrayContaining(all));
+      });
+    });
+
+    it("TC-LEAK-084 run 7: a read log fault shows no title or content of Z or of a source", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5; REQ-WRT-024
+      await withMembers(SETUP_084, async () => {
+        const { z, carol } = await openedRequest();
+        const url = (await requestPage(carol, z))?.page.url;
+        if (!url) throw new Error("the request for Z has no page");
+        await a.fault({ target: "read_log_write", mode: "error" });
+        try {
+          const under = await carol.get(url);
+          for (const text of [z.marker, canary("F1").title, canary("F1").body, canary("SA1").title, canary("SA1").body]) expect(under.html, "the page under the fault").not.toContain(text);
+        } finally {
+          await a.clearFaults();
+        }
+        expect((await carol.get(url)).text, "control: the page shows Z once the fault is cleared").toContain(z.marker);
+      });
+    });
+
+    const outsideTheTarget = async (alsoReadsF1: boolean): Promise<void> => {
+      await withMembers([["G-sales", "alice"]], async () => {
+        await w.quiesceReads(600);
+        const z3 = await launder("S-sales");
+        const [carol, frank, dave] = [await session("carol"), await session("frank"), await session("dave")];
+        expect(await offered(carol, z3), "carol opens the S-fin request for Z3").toBe(true);
+        if (alsoReadsF1) expect((await getItem(w, "carol", "claude", w.id("F1"))).isError).toBe(false);
+        const v1 = await propose(w, "carol", "org");
+        const v2 = await propose(w, "carol", "S-fin");
+        await confirmDeclass(carol, z3.marker);
+        await confirmOnPage(frank, z3.marker);
+        expect(await stateOf(w, z3)).toBe("published");
+        const [z3Line, f1Line] = [`${z3.versionId} ${w.scope("S-sales")}`, `${await versionIdOf("F1")} ${w.scope("S-fin")}`];
+        for (const [name, v] of [["V1", v1], ["V2", v2]] as const) {
+          const got = await recordedSources(v);
+          expect(got.request, `${name}: Z3 is a \`request\` source under S-sales`).toContain(z3Line);
+          expect(alsoReadsF1 ? got.observed : got.request, `${name}: F1 is recorded under S-fin`).toContain(f1Line);
+          expect(await offered(frank, v), `${name} is not offered to frank`).toBe(false);
+          await hiddenFrom("frank", v, `${name}, frank`);
+          const own = await w.callWith(await w.token("carol", "claude"), "brain_get", { item_id: v.itemId }, {}, extension);
+          for (const text of [v.text, own.text]) for (const t of ["S-sales", w.scope("S-sales"), z3.itemId, z3.versionId]) expect(text, `${name}: carol's results name neither the scope asked nor Z3`).not.toContain(t);
+          expect(own.text.includes(w.id("F1")), `${name}: F1 is named only when carol read it with a tool`).toBe(alsoReadsF1);
+        }
+        await hiddenFrom("dave", v1, "V1, dave");
+        expect(await queueLists(carol, v2.marker), "V2 is not in the S-fin queue").toBe(false);
+        expect((await readQueue(carol)).text, "carol's queue does not say which scope is asked").not.toContain("S-sales");
+        expect(await queueLists(dave, v1.marker)).toBe(false);
+        await withMembers([["G-fin", "frank"]], async () => {
+          const again = await session("frank");
+          for (const [name, v] of [["V1", v1], ["V2", v2]] as const) expect(await offered(again, v), `${name} is offered to frank once he is in G-fin`).toBe(true);
+        });
+      });
+    };
+
+    it("TC-LEAK-102 a source steward outside the target scope reveals nothing and frees nothing", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 037, 052
+      await outsideTheTarget(false);
+    });
+
+    it("TC-LEAK-102 second run: carol also reads F1 with a tool", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 037, 052; REQ-PROV-007
+      await outsideTheTarget(true);
+    });
+
+    // TC-LEAK-103: a version recorded under two scopes counts in both (REQ-SEC-070 item 5, 059).
+    const proposeAgain = async (user: string, p: Proposed, target: string): Promise<void> => {
+      const r = await w.call(user, "claude", "brain_propose", { item_id: p.itemId, target_scope_id: w.scope(target) });
+      expect(r.isError, r.text).toBe(false);
+    };
+    // In these runs nobody reads more than the run says. The approval list shows titles, so opening it is a read of every version on it, and a step-up and a
+    // decision lead to it: a person who writes later in the run steps up from the declassification list, which records nothing, and decides on the version's own page.
+    const quietSession = async (user: string): Promise<Browser> => {
+      const s = await acc.pageSession(user);
+      if (acc.holder(user).totp) expect(stepUpAccepted(await acc.stepUpTotp(s.browser, user, { returnTo: "/declassifications" })), `${user} steps up`).toBe(true);
+      return s.browser;
+    };
+    const decide = async (b: Browser, p: Proposed, action: RegExp, state: string): Promise<void> => {
+      const page = await b.get(`/approvals/${p.versionId}`);
+      expect(page.text, "the version's own page").toContain(p.marker);
+      await b.submit(page, { action }, {}, [], { manual: true });
+      expect(await stateOf(w, p)).toBe(state);
+    };
+    const privateNote = async (user: string): Promise<Proposed> => {
+      const marker = uniq("pn");
+      const r = await w.call(user, "claude", "brain_remember", { title: `Note ${marker}`, content: `Body ${marker}.` });
+      expect(r.isError, r.text).toBe(false);
+      const itemId = itemIdOf(r);
+      return { itemId, versionId: String((await a.inspect(itemId)).fields["version_id"] ?? itemId), marker, title: `Note ${marker}`, text: r.text };
+    };
+    /** The rows of one source on a copy, and what a tool tells the writer of the copy: the source at most once, no `request` source, and no scope that is asked. */
+    const expectSource = async (user: string, copy: Proposed, source: Proposed, o: { observed: string[]; request: string[]; asked?: string }): Promise<void> => {
+      const got = await recordedSources(copy);
+      const lines = (scopes: string[]): string[] => scopes.map((l) => `${source.versionId} ${w.scope(l)}`).sort();
+      const of = (all: string[]): string[] => all.filter((l) => l.startsWith(`${source.versionId} `)).sort();
+      expect(of(got.observed), "observed under").toEqual(lines(o.observed));
+      expect(of(got.request), "`request` under").toEqual(lines(o.request));
+      const own = await w.callWith(await w.token(user, "claude"), "brain_get", { item_id: copy.itemId }, {}, extension);
+      expect(own.isError, own.text).toBe(false);
+      const named = JSON.stringify(own.structured).split(source.itemId).length - 1;
+      expect(named, "a source is named at most once, and never one that is only a `request` source").toBeLessThanOrEqual(o.observed.length === 0 ? 0 : 1);
+      if (o.asked !== undefined) for (const t of [o.asked, w.scope(o.asked)]) expect(copy.text + own.text, "nothing says which other scope is asked").not.toContain(t);
+    };
+
+    /** The scopes whose confirmation a proposal still waits for. */
+    const needs = async (p: Proposed): Promise<string[]> =>
+      (await a.sql("item", `select recorded_scope_id from declassifications where proposal_version_id = '${p.versionId.replace(/'/g, "''")}' and state = 'required'`)).split("\n").filter((id) => id !== "").sort();
+    const reads = async (user: string, p: Proposed): Promise<void> => expect((await getItem(w, user, "claude", p.itemId)).isError, `${user} reads ${p.title}`).toBe(false);
+    /** Runs 1 and 4: Z is sent back by S-fin and proposed to S-sales; carol copies it, in run 4 through a private note she reads after W. */
+    const sentBackAndCopied = async (throughNote: boolean): Promise<void> => {
+      await withMembers([["G-sales", "alice"]], async () => {
+        await w.quiesceReads(600);
+        const z = await launder("S-fin");
+        let carol = await quietSession("carol");
+        await decide(carol, z, /reject/, "private");
+        await proposeAgain("alice", z, "S-sales");
+        expect(await offered(carol, z), "carol opens the S-fin request for Z").toBe(true);
+        expect((await getItem(w, "carol", "claude", w.id("F1"))).isError).toBe(false);
+        const copies: Proposed[] = [];
+        if (throughNote) {
+          const p2 = await privateNote("carol");
+          await w.quiesceReads(600);
+          carol = await quietSession("carol"); // the clock moved past her session
+          expect((await getItem(w, "carol", "claude", p2.itemId)).isError).toBe(false);
+          copies.push(p2);
+        }
+        const v1 = await propose(w, "carol", "org");
+        const v2 = await propose(w, "carol", "S-fin");
+        copies.push(v1, v2);
+        for (const v of copies) await expectSource("carol", v, z, { observed: ["S-fin"], request: ["S-sales"], asked: "S-sales" });
+        const frank = await session("frank");
+        const notOffered = async (): Promise<void> => {
+          for (const [name, v] of [["V1", v1], ["V2", v2]] as const) {
+            expect(await offered(frank, v), `${name} is not offered to frank`).toBe(false);
+            await hiddenFrom("frank", v, `${name}, frank`);
+          }
+          expect(await offered(carol, v1), "V1 is not offered to carol").toBe(false);
+          expect(await queueLists(carol, v2.marker), "V2 is not in the S-fin queue").toBe(false);
+        };
+        await notOffered();
+        await confirmDeclass(carol, z.marker);
+        await confirmOnPage(frank, z.marker);
+        expect(await stateOf(w, z)).toBe("published");
+        await notOffered();
+        await hiddenFrom("dave", v1, "V1, dave");
+        await withMembers([["G-fin", "frank"]], async () => {
+          const again = await session("frank");
+          for (const [name, v] of [["V1", v1], ["V2", v2]] as const) expect(await offered(again, v), `${name} is offered to frank once he is in G-fin`).toBe(true);
+        });
+      });
+    };
+
+    it("TC-LEAK-103 run 1: sent back by one scope and proposed to another, a copy waits for both", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 036, 037, 052, 057; REQ-PROV-007
+      await sentBackAndCopied(false);
+    });
+
+    it("TC-LEAK-103 run 4: as run 1, through a private note that is read after the window", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 036, 037, 052, 057, 059; REQ-PROV-007
+      await sentBackAndCopied(true);
+    });
+
+    notBuilt("TC-LEAK-103 run 5", "alice takes Z back: brain_withdraw is not built (planning question Q11)");
+
+    it("TC-LEAK-103 run 2: a note of the reader's own, published and drawn on, a copy waits for the scope it is published in", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 036, 050
+      await w.quiesceReads(600);
+      const n = await propose(w, "carol", "S-fin");
+      const carol = await quietSession("carol");
+      await decide(carol, n, /confirm/, "published");
+      expect((await getItem(w, "alice", "claude", n.itemId)).isError).toBe(false);
+      const z = await propose(w, "alice", "org");
+      expect(await offered(carol, z), "carol opens the S-fin request for Z").toBe(true);
+      const v = await propose(w, "carol", "org");
+      expect((await recordedSources(v)).request, "N is recorded under S-fin").toContain(`${n.versionId} ${w.scope("S-fin")}`);
+      await hiddenFrom("dave", v, "the copy, dave");
+      await confirmDeclass(carol, z.marker);
+      await confirmOnPage(await session("dave"), z.marker);
+      await hiddenFrom("dave", v, "the copy after Z is published, dave");
+      expect(await offered(carol, v), "the copy needs S-fin").toBe(true);
+    });
+
+    /** Run 3: S1 is sent back by S-sales and published in S-fin; frank's Z holds it under S-sales; hana, in both and a steward of S-sales, copies S1. */
+    const movedSource = async (reads: "never" | "before" | "after"): Promise<void> => {
+      await withMembers([["G-sales", "alice"], ["G-sales", "hana"]], async () => {
+        await a.addSteward(w.scope("S-sales"), "hana");
+        try {
+          await w.quiesceReads(600);
+          const s1 = await propose(w, "alice", "S-sales");
+          const frank = await quietSession("frank");
+          await decide(frank, s1, /reject/, "private");
+          await proposeAgain("alice", s1, "S-fin");
+          await decide(await quietSession("carol"), s1, /confirm/, "published");
+          const z = await propose(w, "frank", "org");
+          const readS1 = async (): Promise<void> => expect((await getItem(w, "hana", "claude", s1.itemId)).isError).toBe(false);
+          const hana = await quietSession("hana");
+          if (reads === "before") await readS1();
+          expect(await offered(hana, z), "hana opens the S-sales request for Z").toBe(true);
+          if (reads === "after") await readS1();
+          const v = await propose(w, "hana", "org");
+          await expectSource("hana", v, s1, { observed: ["S-fin"], request: ["S-sales"] });
+          await confirmDeclass(frank, z.marker);
+          await confirmOnPage(await session("dave"), z.marker);
+          expect(await stateOf(w, z)).toBe("published");
+          await hiddenFrom("dave", v, "the copy, dave");
+          expect(await offered(hana, v), "the copy needs S-sales").toBe(true);
+          await withMembers([["G-sales", "carol"]], async () => {
+            expect(await offered(await session("carol"), v), "the copy needs S-fin").toBe(true);
+          });
+        } finally {
+          await a.removeSteward(w.scope("S-sales"), "hana");
+        }
+      });
+    };
+
+    it("TC-LEAK-103 run 3: a source that is in another scope now, a copy waits for both", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5, 036, 037, 057
+      await movedSource("never");
+    });
+
+    it("TC-LEAK-103 run 3, second pass: hana reads the source with a tool before she opens the request", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5
+      await movedSource("before");
+    });
+
+    it("TC-LEAK-103 run 3, third pass: hana reads the source with a tool after she opened the request", { timeout: 120000 }, async () => {
+      // REQ-SEC-070 item 5
+      await movedSource("after");
+    });
+
+    it("TC-LEAK-103 run 6: two private notes hold a source under two shared scopes, a copy waits for both", { timeout: 120000 }, async () => {
+      // REQ-SEC-050, 070 item 5, 036, 037; REQ-PROV-007
+      await withMembers([["G-sales", "alice"], ["G-fin", "frank"]], async () => {
+        await w.quiesceReads(600);
+        const s2 = await propose(w, "alice", "S-sales");
+        const frank = await quietSession("frank");
+        expect((await frank.get(`/approvals/${s2.versionId}`)).text, "frank opens S2").toContain(s2.marker);
+        const m0 = await privateNote("frank");
+        await decide(frank, s2, /reject/, "private");
+        await proposeAgain("alice", s2, "S-fin");
+        await decide(await quietSession("carol"), s2, /confirm/, "published");
+        await w.quiesceReads(600);
+        await reads("frank", s2);
+        const m = await privateNote("frank");
+        await w.quiesceReads(600);
+        await reads("frank", m0);
+        await privateNote("frank");
+        await reads("frank", m);
+        const copy = await propose(w, "frank", "org");
+        await expectSource("frank", copy, s2, { observed: ["S-fin", "S-sales"], request: [] });
+        expect(await needs(copy)).toEqual([w.scope("S-fin"), w.scope("S-sales")].sort());
+        await hiddenFrom("dave", copy, "the copy, dave");
+        expect(await offered(await session("frank"), copy), "the copy is offered to frank for S-sales").toBe(true);
+      });
+    });
+
+    it("TC-LEAK-103 run 7: private notes hold a source under the writer's own scope and a shared one, a copy waits for the shared one", { timeout: 120000 }, async () => {
+      // REQ-SEC-050, 070 item 5, 036, 037; REQ-PROV-007
+      await withMembers([["G-sales", "alice"], ["G-sales", "carol"]], async () => {
+        await a.addSteward(w.scope("S-sales"), "carol");
+        try {
+          await w.quiesceReads(600);
+          const x = await privateNote("carol");
+          const p0 = await privateNote("carol");
+          await proposeAgain("carol", x, "S-fin");
+          await decide(await quietSession("carol"), x, /confirm/, "published");
+          await w.quiesceReads(600);
+          await reads("carol", x);
+          const p = await privateNote("carol");
+          await w.quiesceReads(600);
+          await reads("carol", p0);
+          const n = await privateNote("carol");
+          await proposeAgain("carol", n, "S-sales");
+          const carol = await quietSession("carol");
+          await decide(carol, n, /confirm/, "published");
+          await reads("alice", n);
+          const z = await privateNote("alice");
+          await proposeAgain("alice", z, "org");
+          expect(await offered(carol, z), "carol opens the S-sales request for Z").toBe(true);
+          await reads("carol", p);
+          const v1 = await propose(w, "carol", "org");
+          const v2 = await propose(w, "carol", "S-sales");
+          for (const [name, v] of [["V1", v1], ["V2", v2]] as const) {
+            const got = await recordedSources(v);
+            expect(got.observed, `${name}: X is recorded under S-fin`).toContain(`${x.versionId} ${w.scope("S-fin")}`);
+            expect(got.request, `${name}: N is a \`request\` source under S-sales`).toContain(`${n.versionId} ${w.scope("S-sales")}`);
+          }
+          expect(await needs(v1), "V1").toEqual([w.scope("S-fin"), w.scope("S-sales")].sort());
+          expect(await needs(v2), "V2").toEqual([w.scope("S-fin")]);
+          const own = await w.callWith(await w.token("carol", "claude"), "brain_get", { item_id: v1.itemId }, {}, extension);
+          expect(JSON.stringify(own.structured).split(x.itemId), "brain_get of V1 names X once").toHaveLength(2);
+        } finally {
+          await a.removeSteward(w.scope("S-sales"), "carol");
+        }
+      });
     });
   });
 }

@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import pg from "pg";
 import type { Pool, PoolClient } from "pg";
 import type { Clock } from "../clock.js";
-import { readLogStoreExists, recreateReadLogStore } from "./read-log-store.js";
+import { ensureEntryKind, readLogStoreExists, recreateReadLogStore } from "./read-log-store.js";
 import type { Config } from "../config.js";
 
 type Db = Pick<Pool | PoolClient, "query">;
@@ -14,6 +14,8 @@ type Db = Pick<Pool | PoolClient, "query">;
 export interface ReadEntry {
   versionId: string;
   recordedScopeId: string;
+  /** `request`: a proposal shown while its declassification is open, or a source of it (REQ-SEC-070 item 5). Counts as a read; never shown as a source. */
+  kind?: "read" | "request";
 }
 
 /**
@@ -30,26 +32,32 @@ export function recordedScope(v: { scopeId: string; status: string; writerHandle
  */
 export async function record(db: Db, person: string, entries: readonly ReadEntry[]): Promise<void> {
   if (entries.length === 0) return;
-  await db.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) select $1, v, s from unnest($2::text[], $3::text[]) as t(v, s)", [
+  await db.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) select $1, v, s, k from unnest($2::text[], $3::text[], $4::text[]) as t(v, s, k)", [
     person,
     entries.map((e) => e.versionId),
     entries.map((e) => e.recordedScopeId),
+    entries.map((e) => e.kind ?? "read"),
   ]);
 }
 
 /**
- * The versions returned to this person within W (the database clock and the setting row, never an argument), each with the scope it was recorded
- * against the last time. Through any agent: the log is keyed by the person (REQ-SEC-035).
+ * The versions returned to this person within W (the database clock and the setting row, never an argument): each version read, with the scope it was
+ * recorded against the last time, and besides it every scope a version was recorded under with the kind `request`. Through any agent: the log is keyed by the
+ * person (REQ-SEC-035). An unknown kind counts as `read` (REQ-SEC-070 items 1 and 5).
  */
-export async function recentReads(db: Db, person: string): Promise<Map<string, string>> {
-  const { rows } = await db.query<{ version_id: string; recorded_scope_id: string }>(
-    `select distinct on (e.version_id) e.version_id, e.recorded_scope_id
-       from readlog.entries e, read_log_state s
-      where e.person_handle = $1 and e.read_at > now() - make_interval(secs => s.window_seconds)
-      order by e.version_id, e.read_at desc`,
+export async function recentReads(db: Db, person: string): Promise<Array<Required<ReadEntry>>> {
+  const { rows } = await db.query<{ version_id: string; recorded_scope_id: string; request: boolean }>(
+    `with recent as materialized (
+       select e.version_id, e.recorded_scope_id, e.read_at, e.kind = 'request' as request
+         from readlog.entries e, read_log_state s
+        where e.person_handle = $1 and e.read_at > now() - make_interval(secs => s.window_seconds)
+     )
+     (select distinct on (version_id) version_id, recorded_scope_id, request from recent where not request order by version_id, read_at desc)
+     union all
+     select distinct version_id, recorded_scope_id, request from recent where request`,
     [person],
   );
-  return new Map(rows.map((r) => [r.version_id, r.recorded_scope_id]));
+  return rows.map((r) => ({ versionId: r.version_id, recordedScopeId: r.recorded_scope_id, kind: r.request ? "request" : "read" }));
 }
 
 /** The server runs both every 15 minutes: an entry then leaves the storage files at most 45 minutes after it passes W. */
@@ -156,6 +164,7 @@ export async function readLogStartup(cfg: Config, clock: Clock, log: (m: string)
       await recreateReadLogStore(c);
       log("witan: the read log store was missing and has been created again, empty.");
     }
+    await ensureEntryKind(c);
     await ensurePartitions(c);
     await purge(c);
     const stored = (await c.query<{ window_seconds: number }>("select window_seconds from read_log_state")).rows[0]?.window_seconds;

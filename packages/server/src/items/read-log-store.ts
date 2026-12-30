@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 // The read log store (schema `readlog`), as startup recreates it when it is missing (REQ-SEC-071 item 4: the marker check comes first, then a missing
-// store is created, and a pause has already started if versions exist). This is the DDL of migrations 0010, 0011 and 0014 for that schema, in one place
+// store is created, and a pause has already started if versions exist). This is the DDL of migrations 0010, 0011, 0014 and 0082 for that schema, in one place
 // the startup can run; `test/items/restore-pause.test.ts` compares a recreated store with the migrated one, so the two cannot drift apart unseen.
 import type pg from "pg";
+
+const KIND_COLUMN = "kind text not null default 'read' check (kind in ('read', 'request'))";
 
 const STATEMENTS = [
   "create schema if not exists readlog",
@@ -11,7 +13,8 @@ const STATEMENTS = [
     person_handle text not null,
     version_id text not null,
     recorded_scope_id text not null,
-    read_at timestamptz not null default now()
+    read_at timestamptz not null default now(),
+    ${KIND_COLUMN}
   ) partition by range (read_at)`,
   `create table if not exists readlog.marker (
     singleton boolean primary key default true check (singleton),
@@ -71,6 +74,15 @@ end $$`,
 /** Whether the read log store's entries table exists. */
 export async function readLogStoreExists(c: pg.ClientBase): Promise<boolean> {
   return (await c.query<{ r: string | null }>("select to_regclass('readlog.entries')::text as r")).rows[0]?.r != null;
+}
+
+/**
+ * Adds the kind of an entry to a store that has none: an earlier release that starts on a database which already records migration 0082 creates the store
+ * as it knew it, and the migration does not run again. The entries that are there count as reads. Runs as the owner role.
+ */
+export async function ensureEntryKind(c: pg.ClientBase): Promise<void> {
+  const { rowCount } = await c.query("select 1 from pg_attribute where attrelid = 'readlog.entries'::regclass and attname = 'kind' and not attisdropped");
+  if (rowCount === 0) await c.query(`alter table readlog.entries add column if not exists ${KIND_COLUMN}`);
 }
 
 /** Creates what is missing of the read log store, in one transaction. Runs as the owner role. A store that is whole is left as it is. */

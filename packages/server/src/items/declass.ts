@@ -107,7 +107,8 @@ export async function openProposal(db: Db, a: { versionId: string; writerHandle:
 /**
  * The people who may confirm the declassification of recorded scope S for this proposal (REQ-SEC-037): a steward of S who is also a member of every
  * other recorded scope that has a requirement of the same proposal, because the proposal's content may carry any of them. Admins are the stewards of
- * the org scope, and every active person is a member of it. Evaluated when the page is shown and again at confirm. It runs as a database function that
+ * the org scope, and every active person is a member of it. When a direct source of the proposal has the kind `request`, the steward is a member of every
+ * recorded scope of its direct sources, compatible or not (REQ-SEC-070 item 5). Evaluated when the page is shown and again at confirm. It runs as a database function that
  * reads every requirement of the proposal whatever the caller's connection can see, so it cannot fail open on one that cannot see the proposal
  * (fix round 1, item 2). Readiness has one definition too: `witan_proposal_ready` (migration 0041).
  */

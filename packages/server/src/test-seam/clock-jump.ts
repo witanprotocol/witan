@@ -40,7 +40,7 @@ export async function retimeReadLog(pool: Pool, jumpMs: number): Promise<void> {
     await c.query("begin");
     await c.query("lock table readlog.entries in access exclusive mode");
     await c.query(
-      "create temporary table readlog_retime on commit drop as select person_handle, version_id, recorded_scope_id, read_at from readlog.entries",
+      "create temporary table readlog_retime on commit drop as select person_handle, version_id, recorded_scope_id, read_at, kind from readlog.entries",
     );
     const parts = await c.query<{ rel: string }>(
       "select c.oid::regclass::text as rel from pg_inherits i join pg_class c on c.oid = i.inhrelid where i.inhparent = 'readlog.entries'::regclass",
@@ -52,7 +52,7 @@ export async function retimeReadLog(pool: Pool, jumpMs: number): Promise<void> {
     );
     for (const s of slots.rows) await createPartition(c, s.at);
     await c.query(
-      "insert into readlog.entries (person_handle, version_id, recorded_scope_id, read_at) select person_handle, version_id, recorded_scope_id, read_at - $1 * interval '1 millisecond' from readlog_retime",
+      "insert into readlog.entries (person_handle, version_id, recorded_scope_id, read_at, kind) select person_handle, version_id, recorded_scope_id, read_at - $1 * interval '1 millisecond', kind from readlog_retime",
       [jumpMs],
     );
     await c.query("select readlog.ensure_partitions()");
