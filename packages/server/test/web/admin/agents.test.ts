@@ -668,7 +668,7 @@ describe("approve and the access matrix (wireframe 14)", () => {
     const t = textOf(r.body);
     expect(t).toContain("Give the agent at notes.example.com access to shared scopes?");
     expect(t).toContain("Warning: this agent returns only to the person's own computer (127.0.0.1).");
-    expect(t).toContain(`On shared scopes, this will allow: Read in Every group scope Read in Example Ltd Propose for sharing in Example Ltd Delete in Sales No longer denied: Reject proposals, Example Ltd ${second}`);
+    expect(t).toContain(`On shared scopes, this will allow: Read in Every group scope Read in Example Ltd Propose for sharing in Example Ltd Delete in Sales No longer denied: Reject proposals in Example Ltd ${second}`);
     expect(r.body).toContain('<button type="submit">Save access</button>');
     expect(t).toContain("Save access");
     expect(r.body).toMatch(/<a [^>]*href="\/admin\/agents\/D1\/access\?draft=dkw"[^>]*>Go back and change it<\/a>/);

@@ -719,7 +719,7 @@ export const AGENTS = {
   approveButton: "Approve and save access",
   // The warning page before a save (Uma, with Kai's words).
   sharedAllowH: "On shared scopes, this will allow:",
-  noLongerDenied: (action: string, row: string): string => `No longer denied: ${action}, ${row}`,
+  noLongerDenied: (cell: string): string => `No longer denied: ${cell}`,
   nothingSaved: "Nothing is saved yet.",
   saveAccess: "Save access",
   changeH1: (name: string): string => `Change the access of ${name}`,

@@ -105,7 +105,7 @@ export function sharedWideningText(d: AgentDetail, w: SharedWidening): string[] 
   const rows = rowsOf(d).map((r) => r.key);
   const place = (c: GrantCell): number => rows.indexOf(rowKey(c.selector)) * GRANT_ACTIONS.length + GRANT_ACTIONS.indexOf(c.action);
   const sorted = (cells: readonly GrantCell[]): GrantCell[] => [...cells].sort((x, y) => place(x) - place(y));
-  return [...sorted(w.allowed).map((c) => cellText(d, c)), ...sorted(w.noLongerDenied).map((c) => AGENTS.noLongerDenied(AGENTS.actions[c.action], rowLabel(d, c)))];
+  return [...sorted(w.allowed).map((c) => cellText(d, c)), ...sorted(w.noLongerDenied).map((c) => AGENTS.noLongerDenied(cellText(d, c)))];
 }
 
 /** The access of an agent in words: what it may and may not do, or that it uses only private notes. */
