@@ -150,7 +150,21 @@ export async function checkVersionForPage(c: PageCtx, v: VersionRef, purpose: Pa
  * superseded version of a scope the human is a member of. A source that is removed, or of a scope they cannot read, gets no permit and the page shows it as removed.
  */
 export async function checkSourceForPage(c: PageCtx, v: VersionRef): Promise<PagePermit | null> {
-  if (v.status !== "published" && v.status !== "superseded") return null;
+  return isShown(v) ? userMayRead(c, v, "declassify") : null;
+}
+
+/**
+ * May this steward read the version that a proposal of their scope corrects (REQ-WRT-021)? The user evaluation alone, as for any member who opens the version.
+ * One that is withheld or erased, that is a draft of the writer, or that this person cannot read gets no permit, and the page gives no sign of it.
+ */
+export async function checkPredecessorForPage(c: PageCtx, v: VersionRef): Promise<PagePermit | null> {
+  return isShown(v) ? userMayRead(c, v, "approve") : null;
+}
+
+const isShown = (v: VersionRef): boolean => v.status === "published" || v.status === "superseded";
+
+/** The user evaluation of `read` for one version: a failure of the decision point is a deny. */
+async function userMayRead(c: PageCtx, v: VersionRef, purpose: PagePurpose): Promise<PagePermit | null> {
   const context = requestContextOf(c);
   try {
     const resp = await guarded(c, () =>
@@ -160,7 +174,7 @@ export async function checkSourceForPage(c: PageCtx, v: VersionRef): Promise<Pag
       }),
     );
     const d = strictDecisions(resp, 1);
-    return d !== null && d[0] === true ? issuePagePermit(v, { personHandle: c.person, purpose: "declassify" }) : null;
+    return d !== null && d[0] === true ? issuePagePermit(v, { personHandle: c.person, purpose }) : null;
   } catch {
     return null;
   }

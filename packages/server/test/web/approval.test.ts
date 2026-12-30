@@ -449,6 +449,92 @@ describe("the approval page", () => {
     });
   });
 
+  // REQ-WRT-021, 023, REQ-AUTHZ-033, REQ-SEC-070 item 5; TC-POIS-065. The confirm itself is in `test/items/approve-successor.test.ts`.
+  describe("what a correction replaces", () => {
+    const old = (over: Partial<Parameters<typeof a.e.put>[0]> = {}) => a.e.put({ scope: a.e.w.scopes.fin, kind: "group", writer: a.e.w.carol, title: "Old forecast", content: "OLDCANARY", ...over });
+    async function correct(id: string, over: Record<string, unknown> = {}): Promise<string> {
+      const r = await a.e.call("brain_supersede", { item_id: id, title: "New forecast", content: "The right number", ...over }, { person: a.e.w.alice });
+      expect(r.isError, JSON.stringify(r.structured)).toBe(false);
+      return (r.structured as { item: { id: string } }).item.id;
+    }
+    const pageOf = async (id: string) => {
+      const res = await carol.req("GET", `/approvals/${id}`);
+      expect(res.statusCode).toBe(200);
+      return res.body;
+    };
+    const words = (body: string) => body.replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
+    const REPLACES = "Confirming replaces that note for every member of Finance.";
+
+    it("names the version by its title alone, says before the confirm that it is replaced for every member, and records that read", async () => {
+      const id = await old({ title: "Old <b>forecast</b>" });
+      const fix = await correct(id);
+      const body = await pageOf(fix);
+      expect(body).toContain('<p class="replaces">Replaces: <strong><span class="written">Old &#60;b&#62;forecast&#60;/b&#62;</span></strong></p>');
+      expect(words(body)).toContain(REPLACES);
+      expect(words(body)).not.toContain("older version");
+      expect(body.indexOf("Confirming replaces")).toBeLessThan(body.indexOf(`action="/approvals/${fix}/confirm"`));
+      // The title and nothing else of it: no content, no ID, and it is not among the sources, which the writer did not say.
+      for (const absent of ["OLDCANARY", id, "Sources you can read", "The note it replaces has"]) expect(body, absent).not.toContain(absent);
+      expect(await logged(a.e.w.carol, id)).toEqual([a.e.w.scopes.fin]);
+      expect(await logged(a.e.w.carol, fix)).toEqual([a.e.w.scopes.fin]);
+      // A writer who cites it sees it listed, like any source.
+      expect(await pageOf(await correct(id, { sources: [{ type: "item", item_id: id }] }))).toContain(id);
+    });
+
+    it("shows both labels when they differ, also when one has none, and says nothing when they are the same", async () => {
+      const labelled = await old({ label: "Confidential" });
+      expect(words(await pageOf(await correct(labelled)))).toContain("The note it replaces has the label Confidential. This correction has no label.");
+      expect(words(await pageOf(await correct(labelled, { label: "Public" })))).toContain("The note it replaces has the label Confidential. This correction has the label Public.");
+      expect(words(await pageOf(await correct(await old(), { label: "Public" })))).toContain("The note it replaces has no label. This correction has the label Public.");
+      expect(words(await pageOf(await correct(labelled, { label: "Confidential" })))).not.toContain("The note it replaces has");
+    });
+
+    it("marks a version that was replaced since as an older one and says that the correction cannot be published; reject returns it", async () => {
+      const id = await old();
+      const [first, second] = [await correct(id), await correct(id, { title: "Another forecast" })];
+      expect((await confirm(carol, first)).statusCode).toBe(303);
+      expect((await carol.req("GET", "/approvals")).body).toContain("Another forecast");
+      const body = await pageOf(second);
+      expect(words(body)).toContain("Replaces: Old forecast (an older version)");
+      expect(words(body)).toContain("This correction cannot be published now.");
+      expect(words(body)).not.toContain("Confirming replaces");
+      expect((await confirm(carol, second)).statusCode).toBe(409);
+      expect(await pending(second)).toBe(true);
+      expect((await carol.req("POST", `/approvals/${second}/reject`, formFields(body, `/approvals/${second}/reject`))).statusCode).toBe(303);
+      expect((await a.stateOf(second)).status).toBe("private");
+    });
+
+    it("gives no sign of a version the steward may not read, or that does not open: withheld, a private draft, damaged", async () => {
+      const draft = await a.e.put({ scope: a.e.w.scopes.priv.alice, kind: "private", writer: a.e.w.alice, title: "Old draft", content: "OLDCANARY" });
+      const fromDraft = await correct(draft);
+      expect((await a.e.call("brain_propose", { item_id: fromDraft, target_scope_id: a.e.w.scopes.fin }, { person: a.e.w.alice })).isError).toBe(false);
+      const withheld = await old();
+      const ofWithheld = await correct(withheld);
+      await pool().query("update item_versions set status = 'withheld' where id = $1", [withheld]);
+      const damaged = await old();
+      const ofDamaged = await correct(damaged);
+      await pool().query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [damaged]);
+      for (const [id, pred] of [[fromDraft, draft], [ofWithheld, withheld], [ofDamaged, damaged]] as const) {
+        const body = await pageOf(id);
+        for (const sign of [pred, "Old ", "OLDCANARY", "eplaces", "older version"]) expect(body, sign).not.toContain(sign);
+        expect(await logged(a.e.w.carol, pred)).toEqual([]);
+      }
+      await settleAllAlerts();
+    });
+
+    it("a read log fault gives neither title", async () => {
+      const fix = await correct(await old());
+      await pool().query("alter table readlog.entries rename to entries_off");
+      try {
+        const res = await carol.req("GET", `/approvals/${fix}`);
+        expect(res.statusCode).toBe(503);
+        for (const title of ["Old forecast", "New forecast"]) expect(res.body).not.toContain(title);
+      } finally {
+        await pool().query("alter table readlog.entries_off rename to entries");
+      }
+    });
+  });
+
   describe("confirm", () => {
     it("publishes: the same ID, scope and wrap move to the target, trust is reviewed, the approver and time are set, the proposal closes; members read it and the others do not", async () => {
       const id = await a.proposal({ agent: "ag-all" });

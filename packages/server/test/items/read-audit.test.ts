@@ -134,6 +134,18 @@ describe("the read audit", () => {
       for (const shown of ["title", "content"]) expect(got).toContainEqual({ person: a.e.w.carol, agent: null, session, versions: [{ id, shown }] });
     });
 
+    it("the approval page of a correction: its content, and the title alone of the version it replaces, in one record", async () => {
+      const old = await a.e.put({ scope: fin(), kind: "group", status: "published", writer: a.e.w.carol, title: "Old forecast", content: "The wrong number" });
+      const o = await a.e.call("brain_supersede", { item_id: old, title: "New forecast", content: "The right number" }, { person: a.e.w.alice });
+      const id = (o.structured as { item: { id: string } }).item.id;
+      expect(await rows()).toEqual([]); // the correction holds only what the caller sent: nothing of the old version was opened
+      expect((await carol.req("GET", `/approvals/${id}`)).body).toContain("Old forecast");
+      const got = await records();
+      expect(got).toHaveLength(1);
+      expect(got[0]).toMatchObject({ person: a.e.w.carol, agent: null });
+      expect(new Set((got[0]?.["versions"] as unknown[]).map((v) => JSON.stringify(v)))).toEqual(new Set([{ id, shown: "content" }, { id: old, shown: "title" }].map((v) => JSON.stringify(v))));
+    });
+
     it("the declassification page: the proposal and the sources it shows, opened in two steps, in one record", async () => {
       const src = await a.e.put({ scope: fin(), kind: "group", status: "published", writer: a.e.w.carol, title: "Finance source", content: "Salary bands" });
       const id = await a.proposal({ target: a.e.w.scopes.org, kind: "org", requires: [fin()] });

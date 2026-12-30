@@ -15,7 +15,7 @@ import { requireFresh } from "../accounts/fresh.js";
 import type { Guard } from "../accounts/guard.js";
 import type { AccountRecordStore } from "../accounts/store.js";
 import { SESSION_COOKIE, type PageSession, type Sessions } from "../auth/sessions.js";
-import { checkVersionForPage, commitPageReads, establishPageContext, type PageCtx } from "../authz/page.js";
+import { checkPredecessorForPage, checkVersionForPage, commitPageReads, establishPageContext, type PageCtx } from "../authz/page.js";
 import { ContextRejected, ContextUnavailable } from "../authz/context.js";
 import type { PagePermit, VersionRef } from "../authz/permit.js";
 import type { Clock } from "../clock.js";
@@ -33,7 +33,7 @@ import { doneLine, forbiddenPage, notFoundPage, page, sendHtml, steppedLine } fr
 import { pageOpener } from "./page-open.js";
 import { shellFor } from "./shell.js";
 import { humanRoute } from "./pages.js";
-import { declassPath, isProposalRef, isVersionId, oneValue, versionPath } from "./refs.js";
+import { declassPath, isProposalRef, isVersionId, notePath, oneValue, versionPath } from "./refs.js";
 import { fillPage, InvalidCursor, openPageCursor, sealPageCursor, type PageCursor } from "./page-cursor.js";
 import { csrfOk, issueCsrf } from "./signin.js";
 import { dayText } from "./time.js";
@@ -374,19 +374,22 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
     if (!isVersionId(id)) return notFoundPage(reply);
     const ctx = await contextFor(reply, session);
     if (!ctx) return reply;
-    let later: () => Promise<void> = async () => undefined;
+    const laters: Array<() => Promise<void>> = [];
     try {
       const ref = (await ctx.versionRefs([id]))[0];
       const permit = ref ? await checkVersionForPage(ctx, ref, "approve") : null;
       if (!ref || !permit) return notFoundPage(reply);
       const opened = await open(ctx, [permit]);
-      later = opened.later;
+      laters.push(opened.later);
       const body = opened.bodies.get(id);
       const meta = (await loadVersionMeta(ctx.client, [id]))[0];
       const proposal = (await ctx.client.query<{ ref: string }>("select ref from proposals where version_id = $1 and state = 'open'", [id])).rows[0];
       if (!body || !meta || !proposal) return notFoundPage(reply);
-      const { view, confirmable } = await versionView(ctx, meta, body);
-      await commitPageReads(ctx, [ref], "content");
+      const replaced = await replacedBy(ctx, meta);
+      laters.push(replaced.later);
+      const { view, confirmable } = await versionView(ctx, meta, body, replaced.note);
+      // The text of the proposal, and the title alone of the version it corrects, each recorded as what it is.
+      await commitPageReads(ctx, [ref, ...(replaced.note ? [replaced.note.ref] : [])], (v) => (v.id === id ? "content" : "title"));
       const csrf = issueCsrf(reply);
       await ctx.abort().catch(() => undefined);
       return sendHtml(reply, 200, page("Approval", html`${steppedLine(req.query, confirmable ? "Now choose Confirm and publish, or Reject." : "Now choose Reject.")}${view(csrf, proposal.ref)}`, { shell: await shellFor(reply, session.handle, "approvals", csrf) }));
@@ -395,12 +398,31 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
       return unavailablePage(reply);
     } finally {
       await ctx.abort().catch(() => undefined);
-      await later();
+      for (const later of laters) await later();
     }
   });
 
+  /** The version that a correction replaces, as far as this steward may read it. */
+  interface ReplacedNote {
+    ref: VersionRef;
+    body: ItemBody;
+  }
+
+  /**
+   * The predecessor of a proposal, when it is in the scope the proposal is for and this person may read it now (REQ-WRT-021). Any other gives nothing: no line and
+   * no sign (REQ-AUTHZ-033). One whose content does not open is reported like any version and left out the same way.
+   */
+  async function replacedBy(ctx: PageCtx, meta: VersionMeta): Promise<{ note: ReplacedNote | null; later: () => Promise<void> }> {
+    const ref = meta.supersedes !== null ? (await ctx.versionRefs([meta.supersedes]))[0] : undefined;
+    const permit = ref && ref.scopeId === meta.targetScopeId ? await checkPredecessorForPage(ctx, ref) : null;
+    if (!ref || !permit) return { note: null, later: async () => undefined };
+    const opened = await open(ctx, [permit]);
+    const body = opened.bodies.get(ref.id);
+    return { note: body ? { ref, body } : null, later: opened.later };
+  }
+
   /** What a version page shows, built from the opened body and the plaintext columns. Every value goes through `show`. */
-  async function versionView(ctx: PageCtx, meta: VersionMeta, body: ItemBody): Promise<{ confirmable: boolean; view: (csrf: string, proposalRef: string) => Html }> {
+  async function versionView(ctx: PageCtx, meta: VersionMeta, body: ItemBody, replaced: ReplacedNote | null): Promise<{ confirmable: boolean; view: (csrf: string, proposalRef: string) => Html }> {
     const q = ctx.client.query.bind(ctx.client) as PageCtx["client"]["query"];
     // The writer's name is read from the writer's own sealed record, never from a column (REQ-PRIN-026, TC-POIS-051). A record that does not open shows the
     // writer as unknown, and the open raises the alert once; an outage shows unknown and raises none.
@@ -415,8 +437,10 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
       await q<{ id: string; kind: string }>(
         `select distinct s.source_version_id as id, s.kind from version_sources s
           where s.version_id = $1 and s.kind not in ('chain', 'request') and exists (select 1 from item_versions v where v.id = s.source_version_id)
+            and (s.source_version_id is distinct from $2 or exists (select 1 from version_citations c where c.version_id = s.version_id and c.cited_version_id = $2))
           order by s.kind, s.source_version_id`,
-        [meta.id],
+        // The version this one corrects counts as a source (REQ-SEC-034) and is not one the writer cited, unless they listed it.
+        [meta.id, meta.supersedes],
       )
     ).rows;
     let markers = 0;
@@ -450,6 +474,15 @@ ${requests.map((r) => html`<li><a href="${declassPath(r.id)}">Content of <bdi>${
 <dt>Agent status now</dt><dd>${show(AGENT_STATUS[agent ?? ""] ?? agent ?? "unknown")}</dd>
 `;
     const external = body.external.map((c) => html`<li>${written(externalLink(c.uri))}${c.title ? html` <span class="muted">${written(show(c.title))}</span>` : ""}</li>`);
+    // What a correction replaces, in the sheet and not among the facts: the title was written by a person or an agent.
+    const labelled = (l: string | null): Html => (l === null ? html`no label` : html`the label ${written(show(l))}`);
+    const href = replaced ? notePath(replaced.ref.id) : null;
+    const older = replaced?.ref.status === "superseded";
+    const replacedTitle = replaced ? titleHtml(show, replaced.body.title) : null;
+    const replaces = replaced
+      ? html`<p class="replaces">Replaces: <strong>${href === null ? replacedTitle : html`<a href="${href}">${replacedTitle}</a>`}</strong>${older ? " (an older version)" : ""}</p>
+${replaced.body.label === body.label ? "" : html`<p>The note it replaces has ${labelled(replaced.body.label)}. This correction has ${labelled(body.label)}.</p>\n`}`
+      : "";
     const note = markerNote(markers);
     const blocked = agent === "blocked";
     // A confirm the writer check would refuse is not offered. The sentence names no cause: the spec does not say a steward may learn it (#168).
@@ -473,7 +506,7 @@ ${label ? html`<dt>Label</dt><dd>${label}</dd>\n` : ""}<dt>Agent</dt>${agentLine
 </dl>
 </section>
 <section class="body">
-${warnTop ? html`${warnTop}\n` : ""}<h2>Content</h2>
+${warnTop ? html`${warnTop}\n` : ""}${replaces}<h2>Content</h2>
 ${content}
 ${external.length > 0 ? html`<h2>External citations</h2>\n<ul class="links">\n${external}\n</ul>\n` : ""}${sources.length > 0 ? html`<h2>Sources you can read</h2>\n<ul class="links">\n${sources.map((s) => html`<li>${show(SOURCE_KINDS[s.kind] ?? s.kind)}: <span class="muted ref">${s.id}</span></li>`)}\n</ul>\n` : ""}${own ? html`<p role="note" class="self"><strong>${SELF_TEXT}</strong></p>\n` : ""}${
       held
@@ -483,6 +516,14 @@ ${external.length > 0 ? html`<h2>External citations</h2>\n<ul class="links">\n${
         : reset
           ? html`<p class="warning" role="note"><strong>Warning.</strong> The agent that wrote this has not been approved since it was reset.</p>\n`
           : ""
+    }${
+      !replaced
+        ? ""
+        : older
+          ? html`<p role="note" class="replacing">The note this corrects is an older version: it was replaced after this correction was written. This correction cannot be published now. You can reject it, which returns it to its writer.</p>\n`
+          : confirmable
+            ? html`<p role="note" class="replacing">Confirming replaces that note for every member of ${target}.</p>\n`
+            : ""
     }<div class="decision">
 ${
   !confirmable
