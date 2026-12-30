@@ -155,6 +155,8 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       expect((await rec(a.h))?.totp ?? null).toBeNull();
       expect((await rec(other.h))?.totp?.ref).toMatch(/^fac_[A-Za-z0-9_-]{22}$/);
       expect((await a.b.req("GET", FACTORS)).body).toContain("No second factor is added.");
+      // Recovery codes can appear on this page after a first passkey: the way back at the foot goes then, as the other stale lines do (#157).
+      expect((await a.b.req("GET", FACTORS)).body).toContain('<p data-stale><a href="/">Back</a></p>');
     });
 
     it("the limited recovery session reaches nothing", async () => {

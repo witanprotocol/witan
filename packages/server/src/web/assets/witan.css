@@ -3,81 +3,131 @@
 /* Two voices (DESIGN-B). Witan speaks in sans; what a person or an agent wrote is set in serif (.written). Stone and seal green. System fonts only, no image, nothing fetched from outside. */
 :root {
   color-scheme: light dark;
-  --bg: #e8ece7; --surface: #fbfcfa; --sunken: #dbe1da; --fg: #1b231f; --muted: #45534b; --line: #bcc6bd; --field: #63716a;
-  --accent: #1d5c45; --accent-fg: #ffffff; --band: #1d4d3b; --band-fg: #ffffff;
-  --err: #a01f29; --err-bg: #f8e3e2; --ok: #1d5c45; --ok-bg: #dcecdf; --info-bg: #dbe8e0;
-  --warn: #6b4300; --warn-bg: #f8ecc9; --warn-line: #946000; --star: #b7790a; --mark: #f3e58a; --mark-fg: #4f3400; --claim-bg: #f3f0e4;
-  --radius: 3px;
+  /* One scale for every gap: 4 inside one thing, 8 between things that belong together, 12 inside a card, 16 between blocks and at a card's sides, 24 under the last block. */
+  --s1: .25rem; --s2: .5rem; --s3: .75rem; --s4: 1rem; --s5: 1.5rem;
+  --bg: #edefe9; --surface: #ffffff; --sunken: #e2e5dd; --fg: #212a25; --muted: #4c5952; --line: #e1e5dd; --field: #74817a; --soft: #e1e6de; --card-line: transparent;
+  --accent: #1f5f48; --accent-fg: #ffffff; --focus: #1d5c45;
+  --band: #1d4d3b; --band-fg: #ffffff; --band-line: #a9c2b6; --band-hover: #2a604b; --band-press: #17402f;
+  --main: #246a50; --main-fg: #ffffff; --main-hover: #1c5741; --main-press: #154534; --main-sh: 0 1px 2px rgb(20 50 38 / .2), 0 4px 10px rgb(20 50 38 / .16);
+  --sec: #cfe3d8; --sec-fg: #184d3a; --sec-hover: #bfd7ca; --sec-press: #adcabb;
+  --dan: #f8e4e2; --dan-hover: #f2d3d0; --dan-press: #e9c0bd;
+  --quiet-hover: #dfe8e1; --quiet-press: #d0ddd4; --row-hover: #f4f7f3;
+  --err: #96202a; --err-bg: #f8e3e2; --ok: #1d5c45; --ok-bg: #d9eadf; --info-bg: #dbe8e0;
+  --warn: #6b4300; --warn-bg: #f9edcd; --warn-line: #946000; --star: #b7790a; --mark: #f3e58a; --mark-fg: #4f3400; --claim-bg: #f7f5ec;
+  --btn-r: .75rem; --field-r: .75rem; --panel-r: 1rem; --tag-r: 2rem; --radius: .375rem;
+  --lift: 0 1px 2px rgb(30 45 36 / .08), 0 6px 18px rgb(30 45 36 / .06);
   --sans: system-ui, sans-serif;
   --serif: Charter, "Bitstream Charter", "Sitka Text", Cambria, "Iowan Old Style", Georgia, serif;
-  --step--1: .875rem; --step-0: 1rem; --step-1: 1.25rem; --step-2: 1.5625rem; --step-3: 1.9375rem;
+  --step--1: .875rem; --step-0: 1rem; --step-1: 1.25rem; --step-2: 1.75rem; --step-3: 2rem;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #131714; --surface: #1b211d; --sunken: #0c0f0d; --fg: #e6ebe6; --muted: #a9b5ad; --line: #343e38; --field: #7f8d84;
-    --accent: #8fd3b2; --accent-fg: #0c2118; --band: #0f2019; --band-fg: #e6ebe6;
-    --err: #ff9c96; --err-bg: #3a1a1b; --ok: #8fd3b2; --ok-bg: #14301f; --info-bg: #17291f;
-    --warn: #f5c871; --warn-bg: #2a2311; --warn-line: #c0902f; --star: #f2b23a; --mark: #554600; --mark-fg: #ffe9a0; --claim-bg: #242a22;
+    --bg: #161a17; --surface: #202622; --sunken: #111512; --fg: #e8ece6; --muted: #b0bab3; --line: #313a34; --field: #849188; --soft: #29312c; --card-line: #333d37;
+    --accent: #93d6b5; --accent-fg: #0c2118; --focus: #a9e0c5;
+    --band: #0f2019; --band-fg: #e6ebe6; --band-line: #7f9a8c; --band-hover: #1a3429; --band-press: #24453a;
+    --main: #93d6b5; --main-fg: #0c2118; --main-hover: #addfc7; --main-press: #7cc09f; --main-sh: none;
+    --sec: #2c4137; --sec-fg: #bfe8d3; --sec-hover: #34493e; --sec-press: #213028;
+    --dan: #3d2223; --dan-hover: #4c2a2b; --dan-press: #301a1b;
+    --quiet-hover: #25302a; --quiet-press: #1a221d; --row-hover: #28302b;
+    --err: #ffaaa4; --err-bg: #3a1a1b; --ok: #8fd3b2; --ok-bg: #1b3a29; --info-bg: #17291f;
+    --warn: #f5c871; --warn-bg: #33290f; --warn-line: #c0902f; --star: #f2b23a; --mark: #554600; --mark-fg: #ffe9a0; --claim-bg: #2b3129;
+    --lift: none;
   }
 }
 *, *::before, *::after { box-sizing: border-box; }
+/* What is hidden stays hidden, whatever display a rule below gives its element. */
+[hidden] { display: none !important; }
 body { margin: 0; font: var(--step-0)/1.5 var(--sans); color: var(--fg); background: var(--bg); }
 /* A page with no band (sign-in, a refusal, an error) is one narrow column; a signed-in page (body.app) is at most 70rem wide. */
-main { max-width: 26rem; margin: 0 auto; padding: 2rem 1rem; }
+main { max-width: 26rem; margin: 0 auto; padding: var(--s5) var(--s4); }
 body.app { --pad: 1rem; --gutter: calc(max(0px, (100% - 70rem) / 2) + var(--pad)); }
-body.app main { max-width: 70rem; padding: 1.5rem var(--pad) 4rem; }
-@media (min-width: 48rem) { body.app { --pad: 2rem; } body.app main { padding-top: 2.5rem; padding-bottom: 5rem; } }
-h1 { margin: 0 0 1.5rem; font-size: var(--step-2); line-height: 1.2; font-weight: 600; text-wrap: balance; }
-h2 { margin: 2.25rem 0 .75rem; font-size: var(--step-1); line-height: 1.3; font-weight: 600; }
+body.app main { max-width: 70rem; padding: var(--s3) var(--pad) var(--s5); }
+@media (min-width: 48rem) { body.app { --pad: 2rem; } body.app main { padding-top: var(--s4); } }
+h1 { margin: 0 0 var(--s3); font-size: var(--step-2); line-height: 1.2; font-weight: 600; letter-spacing: -.01em; text-wrap: balance; }
+h2 { margin: var(--s4) 0 var(--s2); font-size: var(--step-1); line-height: 1.3; font-weight: 600; }
+p { margin: 0 0 var(--s3); }
 /* Titles and names are written by people and agents: a long word wraps instead of widening the page (WCAG 1.4.10). */
 h1, h2, h3, li, dd, dt, code { overflow-wrap: anywhere; }
 a { color: var(--accent); text-underline-offset: .15em; text-decoration-thickness: from-font; }
-:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 /* The second voice: words that came from a person or an agent, never from Witan itself. */
 .written { font-family: var(--serif); }
-label { display: block; margin-top: 1rem; }
+label { display: block; margin-top: var(--s3); }
 /* A field's label: the server's words above the field, small and bold. A label that wraps its field (the account and setup pages) takes the same look; the field itself stays regular. The admin pages and the queue filters keep their own. */
 .panel label, label:has(> input[type=text], > input[type=password]) { font-size: var(--step--1); font-weight: 600; }
-label > input[type=text], label > input[type=password] { display: block; margin-top: .375rem; font-size: var(--step-0); font-weight: 400; }
+label > input[type=text], label > input[type=password] { display: block; margin-top: var(--s1); font-size: var(--step-0); font-weight: 400; }
 /* The edge of a field is the only cue that it is one: 3:1 against the page in both themes (WCAG 1.4.11). */
-input[type=text], input[type=password] { width: 100%; padding: .6rem; font: inherit; border: 1px solid var(--field); border-radius: var(--radius); background: var(--surface); color: inherit; }
-button { margin-top: 1.25rem; min-height: 2.75rem; padding: .5rem 1.25rem; font: inherit; font-weight: 600; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--accent); color: var(--accent-fg); cursor: pointer; }
-/* The one action that undoes or refuses something (Reject, Cancel, Remove, Dismiss) is never the filled primary one. */
-button.secondary, button.danger { background: transparent; color: var(--fg); border-color: var(--field); }
-button.danger { color: var(--err); border-color: var(--err); }
+input[type=text], input[type=password], input[type=search], input[type=date], select { min-height: 2.75rem; padding: var(--s2) var(--s3); font: inherit; border: 1px solid var(--field); border-radius: var(--field-r); background: var(--surface); color: inherit; }
+input[type=text], input[type=password], input[type=search], input[type=date] { width: 100%; }
+input[aria-invalid=true] { border: 2px solid var(--err); }
+
+/* One set of buttons. The plain one is the page's action; .secondary any other choice; .quiet leaving without doing anything; .danger only where something is lost; .small for rows. */
+button, a.button {
+  --f: var(--main); --c: var(--main-fg); --fh: var(--main-hover); --fp: var(--main-press);
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); min-height: 2.75rem; padding: var(--s2) 1.125rem;
+  font: 600 var(--step-0)/1.25 var(--sans); text-align: center; text-decoration: none; color: var(--c); background: var(--f); border: 1px solid transparent; border-radius: var(--btn-r); box-shadow: var(--main-sh); cursor: pointer;
+}
+button { margin: var(--s4) 0 0; }
+form { margin: 0 0 var(--s3); }
+h2 + form > button:first-of-type { margin-top: var(--s1); }
+/* A button written as a link inside a line of text keeps its own room when the line wraps. */
+main p > a.button { margin: var(--s1) var(--s1) var(--s1) 0; }
+button.secondary, a.button.secondary { --f: var(--sec); --c: var(--sec-fg); --fh: var(--sec-hover); --fp: var(--sec-press); }
+button.danger, a.button.danger { --f: var(--dan); --c: var(--err); --fh: var(--dan-hover); --fp: var(--dan-press); }
+button.quiet, a.button.quiet { --f: transparent; --c: var(--accent); --fh: var(--quiet-hover); --fp: var(--quiet-press); text-decoration: underline; }
+button.secondary, button.danger, a.button.secondary, a.button.danger, button.quiet, a.button.quiet { box-shadow: none; }
+@media (hover: hover) { button:hover, a.button:hover { background: var(--fh); } }
+button:active, a.button:active { background: var(--fp); box-shadow: none; }
+/* Small: 36 px to look at, 44 px to touch. */
+button.small, a.button.small { min-height: 2.25rem; padding: var(--s1) var(--s3); font-size: var(--step--1); }
+button.small::after, a.button.small::after { content: ""; position: absolute; inset: calc(-.25rem - 1px); }
+/* Not available: flat, dashed edge, still readable. */
+button:disabled { color: var(--muted); background: var(--sunken); border: 1px dashed var(--field); box-shadow: none; cursor: not-allowed; }
 /* Forms are blocks and stack: only buttons that share a line need a gap, so a second form is never indented (BP-38). */
-button + button { margin-left: .75rem; }
+button + button { margin-left: var(--s3); }
 /* Slice 2d: the "or" between the password form and the passkey button sits as far from one as from the other (Ivy I-1); a busy passkey button says so (P-1). */
 #passkey-or + p > button { margin-top: 0; }
 button[aria-disabled="true"] { cursor: progress; }
+/* Buttons and links that belong together: the page's action first; on a phone each takes the full width. Bare refusal pages use them too. */
+.actions { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; margin-top: var(--s4); }
+.actions button, .actions a.button { margin: 0; }
+a.cancel, .actions > a:not(.button) { display: inline-flex; align-items: center; justify-content: center; min-width: 2.75rem; min-height: 2.75rem; }
+@media (max-width: 39.99rem) { .actions > :is(button, a.button, a.cancel) { flex: 1 0 100%; } }
 .error { color: var(--err); }
-.notice, .warning, .marker-note, .success { padding: .5rem .75rem; border: 1px solid var(--line); border-left-width: 4px; border-radius: var(--radius); }
-.success { border-color: var(--ok); }
-.warning, .marker-note { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn); }
-/* A warning can quote a long client ID or address: it wraps inside the box instead of widening the page (WCAG 1.4.10; Ivy R2-1). */
-.warning { overflow-wrap: anywhere; }
+.notice, .warning, .marker-note, .success { padding: var(--s2) var(--s3); line-height: 1.45; border: 1px solid transparent; border-radius: var(--panel-r); }
+.notice { background: var(--soft); }
+.success { background: var(--ok-bg); }
+.warning, .marker-note { background: var(--warn-bg); color: var(--warn); }
+/* A message can quote a long name, client ID or address: it wraps inside the box instead of widening the page (WCAG 1.4.10; Ivy R2-1). */
+.notice, .warning, .marker-note, .success { overflow-wrap: anywhere; }
+/* A link in a line of its own or in a list answers to 44 px without moving the lines around it. */
+main :is(p, li, dd, td) > a:not(.button), ul.links .written > a { padding: .875rem .25rem; margin-inline: -.25rem; }
+summary { min-height: 2.75rem; padding-block: var(--s3); }
+input[type=file] { min-height: 2.75rem; }
 .muted { color: var(--muted); }
 /* A name an agent chose for itself (REQ-PRIN-013): written by the agent, so in the written voice, italic, set apart in a box the server never uses for its own words. */
 .chosen { font-family: var(--serif); font-style: italic; background: var(--claim-bg); border: 1px solid var(--field); border-radius: var(--radius); padding: 0 .25em; unicode-bidi: isolate; overflow-wrap: anywhere; }
 /* As a block of its own: the server's label in sans above, the claim behind a double rule, as a quotation. */
-dl.agent-name { margin: .625rem 0 0; padding: .375rem .875rem .5rem; width: fit-content; max-width: 100%; background: var(--claim-bg); border-left: 4px double var(--field); }
+dl.agent-name { margin: var(--s2) 0 0; padding: var(--s1) var(--s3) var(--s2); width: fit-content; max-width: 100%; background: var(--claim-bg); border-left: 4px double var(--field); }
 dl.agent-name dt { font-size: .8125rem; color: var(--muted); }
 dl.agent-name dd { margin: 0; }
 /* The double rule marks the whole block; the name keeps its own field edge inside it. */
 dl.agent-name .chosen { padding: 0 .25em; background: none; font-size: 1.0625rem; line-height: 1.4; }
 dd > .agent-name { margin: .25rem 0 0; }
 .marker { padding: 0 .2em; font: .85em ui-monospace, monospace; color: var(--mark-fg); background: var(--mark); border-radius: 2px; }
-pre.content { margin: .5rem 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre.content { margin: var(--s2) 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Recovery codes and setup keys are copied by eye or by hand: a fixed-width face tells 0 from O and 1 from l. */
 pre.codes, .setup-key { font: 1rem/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-ul, dl { padding-left: 1.25rem; }
-li + li, dd + dt { margin-top: .75rem; }
+/* Recovery codes: one card, two columns where they fit, never a code cut in two. */
+pre.codes { columns: 12rem 2; column-gap: var(--s5); max-width: 30rem; margin: var(--s3) 0; padding: var(--s3) var(--s4); background: var(--surface); border: 1px solid var(--card-line); border-radius: var(--panel-r); box-shadow: var(--lift); }
+ul, ol, dl { margin-block: 0 var(--s3); padding-left: 1.25rem; }
+li + li, dd + dt { margin-top: var(--s2); }
 .skip { position: absolute; left: -999rem; }
-.skip:focus { left: var(--gutter, 0); top: 0; z-index: 2; min-height: 2.75rem; padding: .6rem 1rem; background: var(--fg); color: var(--bg); }
+.skip:focus { left: var(--gutter, 0); top: 0; z-index: 2; min-height: 2.75rem; padding: var(--s3) var(--s4); background: var(--fg); color: var(--bg); }
 
 /* The mark and the word (docs/brand/landing.md section 12): ink with a gold star on paper, white with a gold star on green. Only the star moves. */
-.brand { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.75rem; font: 600 1.375rem/1 var(--serif); color: var(--fg); text-decoration: none; }
-main > .brand { display: flex; width: fit-content; margin: 0 0 1rem; }
+.brand { display: inline-flex; align-items: center; gap: var(--s2); min-height: 2.75rem; font: 600 1.375rem/1 var(--serif); color: var(--fg); text-decoration: none; }
+main > .brand { display: flex; width: fit-content; margin: 0 0 var(--s3); }
 header.top, .about { --star: #f2b23a; }
 .mark { flex: none; width: 1.75rem; height: 1.75rem; }
 .mark .w { fill: none; stroke: currentColor; stroke-width: 4.6; stroke-linejoin: round; stroke-linecap: round; }
@@ -91,41 +141,45 @@ header.top, .about { --star: #f2b23a; }
 @media (forced-colors: active) { .mark .star { fill: currentColor; } }
 
 /* The band: Witan in the written voice's face, the places this person may go, who is signed in, Sign out. Wraps on a phone. */
-header.top { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 2rem; padding: .5rem var(--gutter); color: var(--band-fg); background: var(--band); border-bottom: 1px solid var(--line); }
+header.top { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s4); padding: var(--s1) var(--gutter); color: var(--band-fg); background: var(--band); border-bottom: 1px solid var(--line); }
 header.top .brand { color: inherit; }
 header.top :focus-visible { outline-color: var(--band-fg); }
 nav.primary { flex: 1 1 auto; }
-nav.primary ul { display: flex; flex-wrap: wrap; gap: 0 1.5rem; list-style: none; margin: 0; padding: 0; }
+nav.primary ul { display: flex; flex-wrap: wrap; gap: 0 var(--s1); list-style: none; margin: 0; padding: 0; }
 nav.primary li + li { margin-top: 0; }
-nav.primary a { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.75rem; color: inherit; text-decoration: none; }
-nav.primary a:hover { text-decoration: underline; }
-nav.primary a[aria-current=page] { font-weight: 650; box-shadow: inset 0 -3px 0 currentColor; }
-.count { display: inline-block; min-width: 1.5rem; padding: 0 .4rem; font-size: .8125rem; line-height: 1.375rem; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--band); background: var(--band-fg); border-radius: 1rem; }
+nav.primary a { display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); min-width: 2.75rem; min-height: 2.75rem; padding: 0 var(--s3); color: inherit; text-decoration: none; border-radius: var(--tag-r); }
+@media (hover: hover) { nav.primary a:hover { background: var(--band-hover); } }
+nav.primary a[aria-current=page] { font-weight: 600; background: var(--band-press); }
+.count { display: inline-block; min-width: 1.5rem; padding: 0 var(--s2); font-size: .8125rem; line-height: 1.375rem; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--band); background: var(--band-fg); border-radius: var(--tag-r); }
 /* A name is written by an admin and can be long and unbroken: it wraps inside the band instead of widening it (WCAG 1.4.10). */
-.who { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; min-width: 0; max-width: 100%; font-size: var(--step--1); overflow-wrap: anywhere; }
+.who { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s3); min-width: 0; max-width: 100%; font-size: var(--step--1); overflow-wrap: anywhere; }
 .who form { margin: 0; }
-.who button.quiet { min-height: 2rem; margin: 0; padding: .2rem .75rem; font-weight: 400; color: var(--band-fg); background: transparent; border-color: var(--band-fg); }
+.who button.quiet { --f: transparent; --c: var(--band-fg); --fh: var(--band-hover); --fp: var(--band-press); min-height: 2.25rem; margin: 0; padding: var(--s1) var(--s3); font-size: var(--step--1); font-weight: 500; text-decoration: none; border-color: var(--band-line); }
+.who button.quiet::after { content: ""; position: absolute; inset: calc(-.25rem - 1px); }
+/* On a phone the signed-in name and Sign out share the band's second line. */
+@media (max-width: 47.99rem) { nav.primary a { padding-inline: var(--s2); } header.top { padding-bottom: var(--s2); } .who { flex: 1 0 100%; justify-content: space-between; } }
 /* The sections of the admin pages, a row under the band; a "Menu:" disclosure on a phone. */
-nav.sections { padding: .5rem var(--gutter); border-bottom: 1px solid var(--line); }
-nav.sections summary { min-height: 2.75rem; padding: .6rem .75rem; border: 1px solid var(--field); border-radius: var(--radius); cursor: pointer; }
+nav.sections { padding: var(--s2) var(--gutter) 0; }
+nav.sections summary { min-height: 2.75rem; padding: var(--s3); border: 1px solid var(--field); border-radius: var(--field-r); background: var(--surface); cursor: pointer; }
 nav.sections ul { list-style: none; margin: 0; padding: 0; }
 nav.sections ul.row { display: none; }
 nav.sections li { margin: 0; border-bottom: 1px solid var(--line); }
-nav.sections a { display: block; min-height: 2.75rem; padding: .6rem .75rem; color: var(--fg); text-decoration: none; }
-nav.sections a[aria-current=page] { font-weight: 650; box-shadow: inset 3px 0 0 var(--accent); }
+nav.sections a { display: flex; align-items: center; min-height: 2.75rem; padding: var(--s2) var(--s3); color: var(--fg); text-decoration: none; }
+nav.sections a[aria-current=page] { font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
 @media (min-width: 48rem) {
-  nav.sections { padding-block: 0; }
+  nav.sections { padding-block: 0; background: var(--surface); border-bottom: 1px solid var(--line); }
   nav.sections details.menu { display: none; }
-  nav.sections ul.row { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
+  nav.sections ul.row { display: flex; flex-wrap: wrap; gap: 0 var(--s1); margin-inline-start: calc(var(--s3) * -1); }
   nav.sections li { border: 0; }
-  nav.sections a { min-height: 0; padding: .6rem 0; font-size: var(--step--1); }
-  nav.sections a[aria-current=page] { box-shadow: inset 0 -3px 0 var(--accent); }
+  nav.sections a { padding-block: 0; font-size: var(--step--1); }
+  nav.sections a[aria-current=page] { color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); }
   nav.sections li.home { margin-inline-start: auto; }
 }
+@media (hover: hover) { nav.sections a:hover { text-decoration: underline; } }
 @media (forced-colors: active) { .chosen, dl.agent-name, .warning, .marker-note { border-color: CanvasText; } }
 
 /* The banners (test build, write pause): an admin page and a bare admin refusal both show them, so witan.css, which every page loads, holds their rules. */
-.banner { display: block; padding: .75rem 1rem; margin: 0 0 .5rem; border: 1px solid var(--line); border-left-width: 4px; border-radius: var(--radius); }
+.banner { display: block; padding: var(--s3) var(--s4); margin: 0 0 var(--s2); border: 1px solid var(--line); border-left-width: 4px; border-radius: var(--panel-r); }
 .banner.warning { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn); }
 .banner.info { border-color: var(--accent); background: var(--info-bg); }
 /* On a page without the band the banner sits above main: it lines up with main's text column (26rem less its 1rem padding each side; 1rem from each edge of a phone). */
@@ -134,67 +188,71 @@ body:not(.app) > .banner { width: min(24rem, calc(100% - 2rem)); margin: 1rem au
 
 /* The sign-in page: the form in a panel, beside a green block that says what Witan is (above it on a phone). In the source the form comes first. */
 body.signin main { display: grid; grid-template-rows: auto 1fr; max-width: none; min-height: 100vh; margin: 0; padding: 0; }
-.panel { order: 2; width: 100%; max-width: 26rem; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
-.panel .brand { display: flex; margin: 0 0 2rem; }
+.panel { order: 2; width: 100%; max-width: 26rem; margin: 0 auto; padding: var(--s5) var(--s4); }
+.panel .brand { display: flex; margin: 0 0 var(--s4); }
 /* The mark leads on the page where people first meet it. */
 .panel .mark { width: 2.25rem; height: 2.25rem; }
-.panel h1 { margin-bottom: 1.25rem; }
-.panel label { margin-bottom: .25rem; }
+.panel h1 { margin-bottom: var(--s4); }
+.panel label { margin-bottom: var(--s1); }
 .panel button { width: 100%; }
 /* The "or" between the password form and the passkey button, with a rule each side. The script shows it with the button, so it stays hidden until then. */
-#passkey-or { display: flex; align-items: center; gap: .75rem; margin: 1rem 0; font-size: var(--step--1); }
+#passkey-or { display: flex; align-items: center; gap: var(--s3); margin: var(--s4) 0; font-size: var(--step--1); }
 #passkey-or[hidden] { display: none; }
 #passkey-or::before, #passkey-or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
-.about { order: 1; padding: 1.5rem 1.25rem; color: var(--band-fg); background: var(--band); }
+.about { order: 1; padding: var(--s4); color: var(--band-fg); background: var(--band); }
 .about p { margin: 0; max-width: 24rem; }
-.about .lead { margin-bottom: .5rem; font-size: var(--step-2); font-weight: 600; line-height: 1.15; text-wrap: balance; }
+.about .lead { margin-bottom: var(--s2); font-size: var(--step-2); font-weight: 600; line-height: 1.15; text-wrap: balance; }
 @media (min-width: 48rem) {
   body.signin main { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); grid-template-rows: none; }
   .about { display: flex; flex-direction: column; justify-content: flex-end; padding: 4rem 3rem; }
-  .about .lead { margin-bottom: 1rem; font-size: 2.75rem; }
-  .panel { align-self: center; padding: 3rem 2rem; }
+  .about .lead { margin-bottom: var(--s4); font-size: 2.75rem; }
+  .panel { align-self: center; padding: var(--s5); }
 }
 
 /* A long chosen agent name must not widen the filter select past the page (Ivy Q-1). */
-select { max-width: 100%; min-height: 2.75rem; padding: .5rem .6rem; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--field); border-radius: var(--radius); }
+select { max-width: 100%; }
 /* Until a page is laid out in columns, a line of text in the wide page stays readable. The queue and the version page set their own measure. */
 body.app:not(.admin) main > :is(p, ol, dl, ul:not(.queue)) { max-width: 45rem; }
 /* A short form is as wide as the bare pages' forms, not the whole page; the queue's filters lay themselves out. */
 body.app:not(.admin) main form:not(.filters) { max-width: 26rem; }
 /* The Sign out under a warning sits as far from it as the other blocks do (Ivy DB-2). */
 .warning + form > button { margin-top: 0; }
+/* On a phone, the buttons of a decision each take the full width, the page's action on top. */
+@media (max-width: 39.99rem) { .decision form, .decision button { flex: 1 0 100%; width: 100%; } }
 
-/* The queue: a ruled list on the page, no boxes. Each title is in the writer's voice; the server's account of the agent sits beside it from 56rem. */
-form.filters { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem 1rem; margin: 0 0 1.5rem; }
-form.filters .field label { margin: 0 0 .25rem; font-size: var(--step--1); font-weight: 600; }
+/* The filters are one card; the queue is one card with quiet lines inside. Each title is in the writer's voice; the server's account of the agent sits beside it from 56rem. */
+form.filters { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3) var(--s4); margin: 0 0 var(--s3); padding: var(--s3) var(--s4); background: var(--surface); border: 1px solid var(--card-line); border-radius: var(--panel-r); box-shadow: var(--lift); }
+form.filters .field label { margin: 0 0 var(--s1); font-size: var(--step--1); font-weight: 600; }
+form.filters .field select { width: 100%; }
 form.filters button { align-self: end; margin-top: 0; }
 @media (min-width: 40rem) { form.filters { grid-template-columns: repeat(3, minmax(0, 13rem)) auto; justify-content: start; } }
-ul.queue { list-style: none; margin: 0; padding: 0; border-top: 2px solid var(--fg); }
-.item { padding: 1.25rem 0; border-bottom: 1px solid var(--line); }
+ul.queue { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--card-line); border-radius: var(--panel-r); box-shadow: var(--lift); }
+.item { padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
+.item:last-child { border-bottom: 0; }
 li.item + li.item { margin-top: 0; }
 .item h3 { margin: 0; font-size: var(--step-1); font-weight: 600; line-height: 1.25; }
-.item h3 a { color: var(--fg); text-decoration-color: var(--field); }
-.item > .warning { margin: 0 0 .75rem; }
-.item-meta, .self { margin: .375rem 0 0; font-size: var(--step--1); color: var(--muted); }
+.item h3 a { display: inline-block; padding-block: .625rem; color: var(--fg); text-decoration-color: var(--field); }
+.item > .warning { margin: 0 0 var(--s2); }
+.item-meta, .self { margin: var(--s1) 0 0; font-size: var(--step--1); color: var(--muted); }
 .self { color: var(--fg); }
-.item-agent { margin-top: .75rem; font-size: var(--step--1); }
+.item-agent { margin-top: var(--s2); font-size: var(--step--1); }
 .agent-line { margin: 0; }
 @media (min-width: 56rem) {
-  .item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 2.5rem; }
+  .item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 var(--s5); }
   .item > .warning { grid-column: 1 / -1; }
   .item-agent { margin-top: 0; }
 }
-.pager { margin: 1rem 0 0; font-size: var(--step--1); }
-h2.section { margin-top: 2.5rem; }
-ul.links { margin: 0; padding-left: 1.25rem; }
-ul.links li + li { margin-top: .5rem; }
+.pager { margin: var(--s2) 0 0; font-size: var(--step--1); }
+h2.section { margin-top: var(--s5); }
+ul.links { margin: 0 0 var(--s3); padding-left: 1.25rem; }
+ul.links li + li { margin-top: var(--s2); }
 span.ref { font: .8125rem ui-monospace, monospace; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.back { margin: 0 0 1rem; font-size: var(--step--1); }
-.back a { display: inline-block; padding-block: .5rem; }
+.back { margin: calc(var(--s1) * -1) 0; font-size: var(--step--1); }
+.back a { display: inline-flex; align-items: center; min-height: 2.75rem; }
 
 /* A level is a chip: its code, then the server's words. A3 and A4 wear the warning colours (REQ-PRIN-013). */
-.level { display: inline-block; padding: 0 .45rem; font-size: .8125rem; line-height: 1.5rem; font-weight: 700; border: 1px solid var(--field); border-radius: var(--radius); background: var(--surface); white-space: nowrap; }
+.level { display: inline-block; padding: 0 var(--s2); font-size: .8125rem; line-height: 1.5rem; font-weight: 700; border: 1px solid var(--field); border-radius: var(--tag-r); background: var(--surface); white-space: nowrap; }
 .level.a3, .level.a4 { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
 .level-row.warn > span { color: var(--warn); }
 
@@ -202,31 +260,39 @@ span.ref { font: .8125rem ui-monospace, monospace; }
 h1.title { font-size: var(--step-3); line-height: 1.15; }
 dl.facts { margin: 0; padding: 0; }
 dl.facts > dt { font-size: .8125rem; color: var(--muted); }
-dl.facts > dd { margin: 0 0 1rem; }
-pre.content.written { margin: 0; padding: 1.5rem 1.25rem; font: 1.0625rem/1.65 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
-.body > h2:first-child { margin-top: 2rem; }
+dl.facts > dd { margin: 0 0 var(--s2); }
+.about-version dl.facts > dd:last-child { margin-bottom: 0; }
+pre.content.written { margin: 0; padding: var(--s3) var(--s4); font: 1.0625rem/1.6 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--card-line); border-radius: var(--panel-r); box-shadow: var(--lift); }
+.body > h2:first-child { margin-top: var(--s4); }
 /* The warning block opens the sheet; the heading after it keeps its ordinary space. The "You wrote this" line has room after the lists above it (Ivy DB-3). */
-.body > .warning:first-child { margin: 2rem 0 0; }
+.body > .warning:first-child { margin: var(--s4) 0 0; }
 section.body .self, main > .self { margin-top: 1.5rem; }
 .body > p, .about-version { max-width: 46rem; }
-.decision { display: flex; flex-wrap: wrap; gap: .75rem 1rem; margin-top: 2rem; padding-top: 1.5rem; border-top: 2px solid var(--fg); }
+/* The answer is one card. */
+.decision { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s4); padding: var(--s3) var(--s4); background: var(--surface); border: 1px solid var(--card-line); border-radius: var(--panel-r); box-shadow: var(--lift); }
 .decision form { margin: 0; }
 .decision button { margin-top: 0; }
-.about-version { padding: 1rem 0 0; border-block: 1px solid var(--line); }
+.about-version { margin-top: var(--s2); padding: var(--s3) var(--s4); font-size: var(--step--1); line-height: 1.45; background: var(--soft); border-radius: var(--panel-r); }
 /* The citations and the sources are lists of what the writer cited, not the server's own sentences. */
 /* The declassification page has no margin column: its sheet keeps the measure the version page's has. */
 main > pre.content.written { max-width: 46rem; }
-ul.sources > li > strong { display: block; margin-bottom: .25rem; }
+ul.sources > li > strong { display: block; margin-bottom: var(--s1); }
 ul.sources { list-style: none; padding-left: 0; }
-ul.sources pre.content.written { padding: 1rem 1.25rem; }
 @media (min-width: 60rem) {
-  .version { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; column-gap: 3rem; align-items: start; }
+  .version { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; column-gap: var(--s4); align-items: start; }
   .body { grid-column: 1; grid-row: 1; }
   .body > h2:first-child, .body > .warning:first-child { margin-top: 0; }
-  .about-version { grid-column: 2; grid-row: 1; max-width: none; padding: 0 0 0 1.5rem; border: 0; border-left: 1px solid var(--line); }
-  pre.content.written { padding: 2rem 2.25rem; }
+  .about-version { grid-column: 2; grid-row: 1; max-width: none; margin-top: 0; }
 }
-@media (forced-colors: active) { .level, .item > .warning, pre.content.written { border-color: CanvasText; } }
+/* A status, as a small tinted pill. */
+.status { display: inline-block; padding: 0 var(--s2); line-height: 1.5rem; font-size: .8125rem; font-weight: 600; white-space: nowrap; color: var(--sec-fg); background: var(--sec); border: 1px solid transparent; border-radius: var(--tag-r); }
+.status.attn { color: var(--warn); background: var(--warn-bg); }
+.status.off { color: var(--fg); background: var(--soft); }
+/* In forced colours the tints are gone: every control and card keeps an edge. */
+@media (forced-colors: active) {
+  button, a.button, input, select, textarea { border: 1px solid ButtonText; }
+  .level, .status, .item > .warning, .notice, .success, pre.content.written, pre.codes, form.filters, ul.queue, .decision, .about-version { border: 1px solid CanvasText; }
+}
 
 /* The count of invisible characters has room under it before the fields (Ivy DB-3 P-1); its width is capped with the other prose of main. */
 .marker-note { margin: 0 0 1.5rem; }

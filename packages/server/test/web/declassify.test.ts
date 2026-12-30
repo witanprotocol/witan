@@ -79,6 +79,8 @@ describe("the declassification page", () => {
     for (const text of ["Company note", "Derived from the salary bands", "Acme", "Finance source", "Salary bands"]) expect(res.body, text).toContain(text);
     // DESIGN-B: what the writers wrote is in the written voice, in its own element; the scope names are the server's, each in its own element; the two forms share one wrapper.
     expect(res.body).toContain('<h2><span class="written">Company note</span></h2>');
+    // Red is only for what is lost: returning a note to its writer loses nothing (#157).
+    expect(res.body).toContain('<button type="submit" class="secondary">Reject and return to the writer</button>');
     expect(res.body).toContain('<pre class="content written">Derived from the salary bands</pre>');
     expect(res.body).toContain('<strong><span class="written">Finance source</span></strong><pre class="content written">Salary bands</pre>');
     expect(res.body).toContain("<bdi>Finance</bdi>");

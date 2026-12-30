@@ -8,6 +8,7 @@ import { BAND, ICON_LINK, topBand } from "../layout.js";
 import { whenText } from "../time.js";
 import { banner, link } from "./components.js";
 import { NAV, SHELL, STATUS, type NavKey } from "./copy.js";
+import { assetUrl } from "../assets.js";
 
 export interface ShellOptions {
   /** The `<h1>` text; the document title is derived from it. */
@@ -74,10 +75,10 @@ export function adminPage(o: ShellOptions): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${SHELL.title(o.h1)}</title>
-<link rel="stylesheet" href="/assets/witan.css">
-<link rel="stylesheet" href="/assets/admin.css">
+<link rel="stylesheet" href="${assetUrl("witan.css")}">
+<link rel="stylesheet" href="${assetUrl("admin.css")}">
 ${ICON_LINK}
-${o.script ? html`<script src="/assets/${o.script}" defer></script>
+${o.script ? html`<script src="${assetUrl(o.script)}" defer></script>
 ` : ""}</head>
 <body class="admin app">
 <a class="skip" href="#main">${BAND.skip}</a>

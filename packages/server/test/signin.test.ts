@@ -9,6 +9,7 @@ import { hashPassword } from "../src/directory/builtin.js";
 import { createSessions, type Sessions } from "../src/auth/sessions.js";
 import { buildApp } from "../src/http/app.js";
 import { startTestDb, type TestDb } from "./helpers/testdb.js";
+import { assetUrl } from "../src/web/assets.js";
 
 const PASSWORD = "a long enough passphrase";
 
@@ -58,7 +59,7 @@ describe("sign-in page and sessions", () => {
     expect(res.body).toContain('<form method="post" action="/signin"');
     expect(res.body).toMatch(/name="csrf" value="[A-Za-z0-9_-]{20,}"/);
     // Slice 2d: the page offers passkey sign-in, so it loads the one first-party script and nothing else.
-    expect(res.body.match(/<script[^>]*>/g)).toEqual(['<script src="/assets/webauthn.js" defer>']);
+    expect(res.body.match(/<script[^>]*>/g)).toEqual([`<script src="${assetUrl("webauthn.js")}" defer>`]);
     expect(res.headers["cache-control"]).toBe("no-store");
     // DESIGN-B DB-2: the form sits in a panel, first in the source, and the block that says what Witan is follows it (the stylesheet puts it first on screen).
     // Each label is its own element tied to its field, and the page is bare: no band, no skip link.
