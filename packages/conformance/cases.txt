@@ -378,7 +378,6 @@ TC-AUTH-060 the setup page does not delay password sign-in TC-AUTH-060 (f) the s
 TC-AUTH-060 the setup page does not delay password sign-in TC-AUTH-060 (g) a new code ends the setup wait, also after a cancel; it does not reset the source counter
 TC-CRYPT TC-CRYPT-001 no directory string in the item store or the keyring (directory strings; the fixture gives alice no display name or email, so only her account name is searched)
 TC-CRYPT TC-CRYPT-001 no plaintext in the item store (item canaries)
-TC-CRYPT TC-CRYPT-002 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-003 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-004 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
 TC-CRYPT TC-CRYPT-005 [not built yet: backups, restore and erasure are not built (slices 4 and 5)]
@@ -409,8 +408,8 @@ TC-CRYPT TC-CRYPT-014 confirmation links [not built yet: confirmation links and 
 TC-CRYPT TC-CRYPT-014 opaque values are sealed (cursors)
 TC-CRYPT TC-CRYPT-015 [not built yet: the HTTPS route and HSTS are not built; declared so it is not forgotten]
 TC-CRYPT TC-CRYPT-016 KEK not with the data (item store, keyring, projection, read log store, logs)
-TC-CRYPT TC-CRYPT-016 backups [not built yet: backups are not built (slice 4)]
-TC-CRYPT TC-CRYPT-017 backup [not built yet: backups are not built (slice 4)]
+TC-CRYPT TC-CRYPT-016 backups
+TC-CRYPT TC-CRYPT-017 backup
 TC-CRYPT TC-CRYPT-017 crash run: a crash loses no read
 TC-CRYPT TC-CRYPT-017 read log expires; observed sources persist (expiry)
 TC-CRYPT TC-CRYPT-017 rollback [not built yet: rolling back SA1 moves the proposal to withheld; rollback is not built (slice 5)]
@@ -443,6 +442,7 @@ TC-CRYPT TC-CRYPT-030 (f) [not built yet: needs a server restart with the read l
 TC-CRYPT TC-CRYPT-031 [not built yet: needs harness-generated signing key pairs, tokens signed by them with the claim set of a real access token, and storage access that adds or changes keyring records (restart supports key file and keyring states only); runs (c) to (e) also need signing-key rotation (REQ-SEC-067) and org key rotation, which are not built; not built in 2a]
 TC-CRYPT TC-CRYPT-039 no item content in the projection's statistics (ANALYZE, then a physical copy with its WAL, the logical dump and the WAL written since Setup)
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-001 authenticator strings: no secret, code, hash or credential in the item store or the keyring
+TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-002 no plaintext in backups
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 approval run: after carol confirms, a storage change back to pending leaves the version unreadable
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 rewrap run (supersede) [not built yet: the last steps of the first run need brain_supersede, which is not built]
 TC-CRYPT authenticator strings, second-factor logs and the rewrap and approval runs TC-CRYPT-006 rewrap run, reject run: carol rejects PF on the approval page and alice reads it
