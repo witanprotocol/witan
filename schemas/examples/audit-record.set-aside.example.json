@@ -1,0 +1,25 @@
+{
+  "org_id": "org_fsyfvym4aeexzp3yjhbd658vnf",
+  "seq": 212,
+  "epoch": 1,
+  "time": "2026-12-30T12:41:18.406Z",
+  "action_id": "act_2m6x9c3v7b1n5z8t4w0k6q2r8d",
+  "actor_kind": "person",
+  "actor": "usr_77myd823y1fgdh651n6391xnzs",
+  "action": "version.set_aside",
+  "refs": [
+    {
+      "type": "version",
+      "id": "itm_4c8v2n6b0z3t7w1k5m9q4x8r2d",
+      "role": "pending"
+    },
+    {
+      "type": "scope",
+      "id": "scp_2d89jyapp79btcgaw8h2v5twdy",
+      "role": "source"
+    }
+  ],
+  "attrs": {},
+  "counts": {},
+  "mac": "7ad1c0e94b52f8361d7e0a9c35b48f12e6d90b7c4a1f58e23c6b9d07f4a2e815"
+}
