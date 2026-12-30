@@ -135,15 +135,15 @@ export function createProjection(d: ProjectionDeps): Projection {
         if (ok.length > 0) {
           const vectors = await d.embedder.embed(ok.map((o) => o.text));
           if (vectors.length !== ok.length) throw new Error("the embedder returned a different number of vectors");
-          await d.indexer.query(
-            `insert into search.entries (version_id, tsv, embedding)
-             select id, to_tsvector('simple', t), v::vector from unnest($1::text[], $2::text[], $3::text[]) as x(id, t, v)
-             on conflict (version_id) do nothing`,
-            [ok.map((o) => o.id), ok.map((o) => keywordText(o.text)), vectors.map(vectorLiteral)],
-          );
+          // Only what is still to be indexed: a version that was deleted or replaced while its batch was embedded is left out (migration 0087).
+          await d.indexer.query("select search.add_entries($1::text[], $2::text[], $3::text[])", [
+            ok.map((o) => o.id),
+            ok.map((o) => keywordText(o.text)),
+            vectors.map(vectorLiteral),
+          ]);
         }
       }
-      // A version that was replaced while its batch was embedded had no row yet to delete, and has one now: it goes. The three counts are read in one statement, so
+      // A row for a version that is not to be indexed goes, whatever wrote it. The three counts are read in one statement, so
       // a replacement between them cannot make them differ, and a version that did not open counts only while it is still one to index.
       const live = "v.status in ('private', 'pending', 'published')";
       await d.indexer.query(`delete from search.entries e where not exists (select 1 from item_versions v where v.id = e.version_id and ${live})`);

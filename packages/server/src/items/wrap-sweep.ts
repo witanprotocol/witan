@@ -6,7 +6,7 @@
 //
 // "Shows the outcome" is: the wrap is older than `graceSeconds` (longer than any request transaction, so a transition in flight has finished one way
 // or the other), and either the version's row is absent (a write that rolled back) or another wrap of the same data key matches the row's state (a
-// transition that committed leaves the old wrap stale, and one that rolled back leaves the new one stale). A data key with no matching wrap at all is
+// transition that committed leaves the old wrap stale, and one that rolled back leaves the new one stale). Every wrap of an erased version goes. A data key with no matching wrap at all is
 // never touched: that is an integrity problem for an operator, not a leftover. Nothing here reads item content or opens a key.
 //
 // Two guards (Cass B-9b-1). The sweep runs only against an item store whose organisation the server has verified (`guardedSweep`): an empty, new or
@@ -84,6 +84,11 @@ export async function sweepStaleWraps(ring: SweepRing, resolve: ResolveStates, o
           orphanCount++;
           if (orphans.length <= maxOrphans) orphans.push(w.wrapId);
         }
+        continue;
+      }
+      if (state.status === "erased") {
+        // The erase destroys the key itself. A wrap found here was left by a stop, or was added by a transition that had already lost its lock.
+        doomed.push(...wraps.filter((w) => w.ageSeconds > graceSeconds).map((w) => w.wrapId));
         continue;
       }
       const spec = wrapSpecOf(state);

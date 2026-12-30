@@ -80,6 +80,34 @@ describe("projection rebuild", () => {
     expect((await e.projection.rebuild()).ready).toBe(true);
   });
 
+  it("a version that is erased while its batch is being embedded is not put back into the index (REQ-ERA-002)", async () => {
+    const ids = await seed();
+    await e.k.db.pool.query("delete from search.entries");
+    const embed = e.embedder.embed.bind(e.embedder);
+    e.embedder.embed = async (texts) => {
+      const out = await embed(texts);
+      await e.k.db.pool.query(
+        "update item_versions set status = 'erased', body = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, erased_at = now(), erase_action_id = 'act_x' where id = $1",
+        [ids.note],
+      );
+      return out;
+    };
+    let added: string[];
+    try {
+      await e.k.db.pool.query("create table seen_entries (version_id text)");
+      await e.k.db.pool.query("create function seen_entry() returns trigger language plpgsql security definer as $$ begin insert into public.seen_entries values (new.version_id); return null; end $$");
+      await e.k.db.pool.query("create trigger seen_entry after insert on search.entries for each row execute function seen_entry()");
+      expect(await e.projection.rebuild()).toMatchObject({ ready: true, indexed: 2, expected: 2 });
+      added = (await e.k.db.pool.query("select version_id from seen_entries order by 1")).rows.map((r) => r.version_id);
+    } finally {
+      e.embedder.embed = embed;
+      await e.k.db.pool.query("drop trigger if exists seen_entry on search.entries");
+      await e.k.db.pool.query("drop function if exists seen_entry()");
+      await e.k.db.pool.query("drop table if exists seen_entries");
+    }
+    expect(added).toEqual([ids.org, ids.fin].sort()); // not even for a moment
+  });
+
   it("one tampered version: the rebuild becomes ready, leaves it out, and writes one failed-unwrap entry and one integrity alert", async () => {
     const ids = await seed();
     await e.k.db.pool.query("update item_versions set body = set_byte(body, length(body) - 1, get_byte(body, length(body) - 1) # 1) where id = $1", [ids.fin]);

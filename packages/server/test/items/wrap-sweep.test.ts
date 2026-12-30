@@ -77,6 +77,22 @@ describe("the stale-wrap sweep", () => {
     expect(await ids(v)).toEqual([match]);
   });
 
+  it("removes every wrap of an erased version once it is old, also one that was added while the version was erased, and leaves a young one", async () => {
+    const v = await pending();
+    const [first] = await ids(v);
+    const late = await addOther(v, { statusClass: "pending", targetScopeId: w.scopes.fin });
+    await k.db.pool.query(
+      "update item_versions set status = 'erased', body = null, trust_level = null, agent_written = null, agent_client_id = null, agent_level = null, agent_name = null, erased_at = now(), erase_action_id = 'act_x' where dek_id = $1",
+      [v.dekId],
+    );
+    await age(first as number, 3600);
+    expect(await sweep()).toBe(1);
+    expect(await ids(v)).toEqual([late]);
+    await age(late, 3600);
+    expect(await sweep()).toBe(1);
+    expect(await ids(v)).toEqual([]);
+  });
+
   it("removes the wraps of a data key that no item row holds (a write that rolled back), but only once they are old", async () => {
     const own = await ring.getDataKey((await pending()).dekId, "person");
     const orphan = "dk_orphan_" + Math.random().toString(36).slice(2);
