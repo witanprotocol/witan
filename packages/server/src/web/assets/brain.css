@@ -188,7 +188,8 @@ main .net .rest > a:only-child { display: inline-flex; align-items: center; min-
   .rest { grid-row: 5; }
   .near li, main .net ul.near > li:has(> a) { display: grid; align-items: stretch; padding-block: var(--s1); }
   main .net li > a:not(.button) { padding: var(--s2) var(--s3); border: 1px solid var(--card-line); border-radius: var(--field-r); box-shadow: var(--lift); }
-  main .net ul.near li > a:not(.button) { display: grid; align-content: center; }
+  /* A box fills its row, up to the height of a three line title: one link beside six stays a box, in the middle of its side. */
+  main .net ul.near li > a:not(.button) { display: grid; align-content: center; align-self: center; min-height: min(100%, 6.5rem); }
   .net ul.near .what { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
   main .net .rest > a:only-child { padding: 0 calc(var(--s3) + 1px); }
   .net ul.far { margin-top: var(--s2); }
