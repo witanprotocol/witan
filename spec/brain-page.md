@@ -2,7 +2,7 @@
 
 Requirement prefix: `REQ-BRAIN-`. Test cases: `TC-LEAK-` and `TC-POIS-` in `spec/security/conformance-cases.md`. Schemas: `schemas/provenance.schema.json` (the events the page records), `schemas/audit-log.schema.json` (the record of setting titles aside).
 
-Status: draft, 2026-12-30 (decisions #356, #357, #359, #360, #361 and #365 to #368), step 1: seeing what is in the brain, asking to share one's own private note, and taking the request back. The design is approved (decision #366). Moving a note that is already shared (step 2) is not specified here. Reviewed by the security model owner and the crypto architect the same day; their changes are in. 2026-12-31 (decisions #378 and #379): the fixed line, names of people and of a place one has left, and a server that leaves out some state changes. The same day (decision #381): matching the beginning of words, and search text kept for a short time. The links on a note page (`REQ-BRAIN-014` to `REQ-BRAIN-017`, decisions #367 and #368) came after that review; the security model owner set their rules and reviewed them the same day.
+Status: draft, 2026-12-30 (decisions #356, #357, #359, #360, #361 and #365 to #368), step 1: seeing what is in the brain, asking to share one's own private note, and taking the request back. The design is approved (decision #366). Moving a note that is already shared (step 2) is not specified here. Reviewed by the security model owner and the crypto architect the same day; their changes are in. 2026-12-31 (decisions #378 and #379): the fixed line, names of people and of a place one has left, and a server that leaves out some state changes. The same day (decision #381): matching the beginning of words, search text kept for a short time, who can read a waiting note, and the words for the trust level. The links on a note page (`REQ-BRAIN-014` to `REQ-BRAIN-017`, decisions #367 and #368) came after that review; the security model owner set their rules and reviewed them the same day.
 
 ## Purpose
 
@@ -69,7 +69,9 @@ The server MAY keep the text and the chosen scope of a search for the page sessi
 
 **REQ-BRAIN-011.** Note page. It MUST show the version's title and content in full, its status, its scope by name, its target scope while `pending`, its label when set, its trust level, its writer (REQ-PRIN-026), its agent as `REQ-WRT-021` shows it (origin, level when written and now where they differ, warning, registry status, chosen name last, REQ-PRIN-013), its approver and approval date when present, that no second person reviewed it when `REQ-WRT-014` item 3 says so, and those declared sources and version links the person may read (`REQ-RET-007`; `REQ-BRAIN-014` for how sources are shown as links). Its history MUST show only events that `REQ-PROV-010` allows in tool results, and MUST NOT show a `reject` event to anyone (`REQ-BRAIN-030`; what tool results show is OI-43). A withheld version is never shown here (REQ-SEC-039).
 
-The page MUST show a target scope by name only while the person is a member of it; otherwise it MUST say, without a name, that they are no longer in it. The page MUST NOT show an account name (REQ-PRIN-026), except that it MAY show the signed-in person their own as a sign of who is signed in. For a writer or approver without a display name it MUST say that a colleague wrote or approved it, or, where that is the signed-in person, that they did. This paragraph applies to every Brain page, lists and search results included.
+The page MUST show a target scope by name only while the person is a member of it; otherwise it MUST say, without a name, that they are no longer in it. The page MUST NOT show an account name (REQ-PRIN-026), except that it MAY show the signed-in person their own as a sign of who is signed in. For a writer or approver without a display name it MUST say that a colleague wrote or approved it, or, where that is the signed-in person, that they did. This paragraph applies to every Brain page, lists and search results included; a row of a list or of search results MAY leave out the writer of a version that someone else wrote.
+
+For a `pending` version the page MUST say that, besides the writer, the people who are asked to approve it can read it. The sentence MUST be the same for every `pending` version, apart from the target scope. A Brain page MUST NOT say that only the writer can read a `pending` version. The words for the trust level MUST NOT say or suggest that the content was found to be true.
 
 **REQ-BRAIN-012.** Recording reads. The Brain pages MUST record what they show as REQ-SEC-070 item 6 states: `read` for a version whose content or an extract of it is shown, `listed` for one of which only the title is shown, also where a note page names a source or another version by its title.
 
@@ -127,7 +129,7 @@ Informative: the button need not name the target, because asking publishes nothi
 2. In every other case, including while the proposal waits at its target, the page MUST show one and the same text, which names no scope but the target, and the target only while the writer is a member of it (`REQ-BRAIN-011`).
 3. After every return to `private` that the writer did not ask for (T4, whatever its trigger, and the return of `REQ-CRYPT-062` item 3), the page MUST show one and the same text: that the version came back, on which date, and that it is not shared.
 4. The page MUST NOT name the person who decides or decided, say that a scope has nobody who can approve, say that a source was removed, give a cause for a return, or say that another scope the writer may not see must agree.
-5. Apart from the text of items 1 to 3 and the line of item 7, the page MAY say what follows from the agent the version was written through, for example that nobody can approve while that agent is blocked (REQ-SEC-030). That text MUST depend on the agent alone.
+5. Apart from the text of items 1 to 3, the line of item 7 and the sentence of `REQ-BRAIN-011` on who can read the version, the page MAY say what follows from the agent the version was written through, for example that nobody can approve while that agent is blocked (REQ-SEC-030). That text MUST depend on the agent alone.
 6. No tool result carries any text or field of this requirement.
 7. Under the text of item 1 or 2, the page MUST show one fixed line for every `pending` version: that a version written after the writer opened someone else's request may have to wait until that request is decided or taken back, and that more people may then have to agree. The line MUST be the same whether or not it applies to the version shown, and MUST NOT name a version, person, scope or time. The page MUST NOT say whether it applies, and while the version stays `pending`, nothing on the page may change because such a request was decided or taken back. A list MAY show the line once for all waiting versions on the page; search results need not show it.
 
@@ -231,13 +233,15 @@ The links on the page of a Company note, for a person in Sales EMEA (`REQ-BRAIN-
 <p>Links are named by the writer or their AI app. Witan does not check that they are right.</p>
 ```
 
-Texts for `REQ-BRAIN-030`:
+Texts for `REQ-BRAIN-030`, and the sentence of `REQ-BRAIN-011` on who can read a waiting note:
 
 | Situation | Text |
 |---|---|
 | Item 1, a version in Sales was read | "Waiting for someone who approves for Sales. This note was written after you or your AI app read notes from Sales. After that, it goes to the people who approve for Company." |
 | Item 1, only titles in Sales were listed | "Waiting for someone who approves for Sales. You wrote this note after you saw titles of notes in Sales, or of your own notes that draw on Sales. After that, it goes to the people who approve for Company." |
 | Item 2 | "Waiting for approval." |
+| `REQ-BRAIN-011`, under every text of items 1 and 2 | "You asked to share it with Company. For now, only you and the people who are asked to approve it can read it." |
+| The same, when the writer has left the target scope | "You asked to share it with a place you are no longer in. For now, only you and the people who are asked to approve it can read it." |
 | Item 3 | "Returned to you on 30 December. Not shared." |
 | Item 7, under every text of items 1 and 2 | "If you opened someone else's request before you wrote this note, your note may have to wait until that request is decided or taken back, and more people may then have to agree." |
 
@@ -275,7 +279,7 @@ Texts for `REQ-BRAIN-030`:
 | REQ-BRAIN-001 to 003 | REQ-SEC-013, 026, 028, 078, REQ-AUTHZ-002, 015, 021, 043, REQ-PRIN-018 | TC-LEAK-088 to 091, 095, TC-POIS-056 |
 | REQ-BRAIN-004 to 008 | REQ-AUTHZ-030, 031, 038, REQ-RET-001 to 005, 009 | TC-LEAK-088, 089, 090, 097, 101, 113, 115 |
 | REQ-BRAIN-009, 010 | REQ-AUTHZ-032, 036, REQ-CRYPT-025 | TC-LEAK-089, 091, 096 |
-| REQ-BRAIN-011 | REQ-PRIN-013, 026, REQ-AUTHZ-035, REQ-SEC-078, REQ-PROV-010 | TC-LEAK-098, 113, 114, TC-POIS-054, 056, 066 |
+| REQ-BRAIN-011 | REQ-PRIN-013, 026, REQ-AUTHZ-035, REQ-SEC-078, REQ-PROV-010 | TC-LEAK-098, 111, 113, 114, TC-POIS-054, 056, 066 |
 | REQ-BRAIN-012 | REQ-SEC-070 item 6, 084 | TC-LEAK-092, 093, 095, 099 |
 | REQ-BRAIN-013 | REQ-CRYPT-073, 074, 131 | TC-CRYPT-023 (a), (b) and (d) |
 | REQ-BRAIN-020 to 022, 024 | REQ-SEC-024, 028, 048 | TC-POIS-053 to 055 |
