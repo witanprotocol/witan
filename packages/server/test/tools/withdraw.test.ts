@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
 import { randomBytes } from "node:crypto";
+import { settleAllAlerts } from "../../src/alerts/raise.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { INVALID_INPUT, INVALID_STATE, NOT_FOUND, UNAVAILABLE, type ToolOutcome } from "../../src/tools/result.js";
 import { validOutput } from "../../src/tools/schemas.js";
@@ -113,11 +114,23 @@ describe("brain_withdraw", () => {
       expect(await withdraw({ item_id: id })).toEqual(INVALID_STATE);
     });
 
-    it("is not_found and unchanged when its own key wrap is gone", async () => {
+    it.each(["damaged", "gone"] as const)("is taken back too when every key wrap of it is %s: the wraps stay as they are, an alert is raised, and nobody can publish it (TC-CRYPT-042 (a), (d))", async (how) => {
       const id = await a.proposal();
-      await a.e.kr.query("delete from item_data_keys where dek_id = $1", [(await pool().query<{ dek_id: string }>("select dek_id from item_versions where id = $1", [id])).rows[0]?.dek_id]);
+      const { dek } = (await pool().query<{ dek: string }>("select dek_id as dek from item_versions where id = $1", [id])).rows[0] as { dek: string };
+      const wraps = async () => (await a.e.kr.query("select wrap_id, wrapped, status_class from item_data_keys where dek_id = $1 order by wrap_id", [dek])).rows;
+      await a.e.kr.query(how === "gone" ? "delete from item_data_keys where dek_id = $1" : "update item_data_keys set wrapped = set_byte(wrapped, length(wrapped) - 1, get_byte(wrapped, length(wrapped) - 1) # 1) where dek_id = $1", [dek]);
+      const before = await wraps();
+      expect(before).toHaveLength(how === "gone" ? 0 : 1);
+      const carol = await a.browserFor(a.e.w.carol);
+      const url = `/approvals/${id}`;
+      expect((await carol.req("GET", url)).body).not.toContain(`action="${url}/confirm"`);
       expect(await withdraw({ item_id: id })).toEqual(NOT_FOUND);
-      expect((await a.stateOf(id)).status).toBe("pending");
+      expect((await a.stateOf(id)).status).toBe("private");
+      expect(await wraps()).toEqual(before);
+      await settleAllAlerts();
+      expect((await pool().query("select 1 from integrity_alerts")).rows.length).toBeGreaterThan(0);
+      expect(await a.e.call("brain_propose", { item_id: id, target_scope_id: a.e.w.scopes.fin }, { person: a.e.w.alice })).toEqual(NOT_FOUND);
+      expect((await a.stateOf(id)).status).toBe("private");
     });
 
     it("is unavailable and unchanged while the keyring is down", async () => {

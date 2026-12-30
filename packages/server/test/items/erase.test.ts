@@ -194,6 +194,17 @@ describe("erase (T7)", () => {
     ok(await get(z7, w().carol));
   });
 
+  it("a waiting version of another writer whose own key wraps are damaged goes back too, and does not hold the erase up (TC-CRYPT-042 (b))", async () => {
+    const p2 = await a.proposal({ writer: w().bob });
+    const z7 = await a.proposal({ writer: w().carol, target: org(), kind: "org" });
+    await a.e.source(z7, p2, "observed", fin());
+    const dek = await dekOf(z7);
+    await a.e.kr.query("update item_data_keys set wrapped = set_byte(wrapped, 20, get_byte(wrapped, 20) # 1) where dek_id = $1", [dek]);
+    expect(await erase(p2, w().bob)).toEqual({ kind: "erased" });
+    expect((await a.stateOf(z7)).status).toBe("private");
+    expect(await wrapsOf(dek)).toBe(1);
+  });
+
   it("the number of an erased version is not used again (REQ-ITEM-022)", async () => {
     const one = await a.proposal();
     const carol = await a.browserFor(w().carol);
