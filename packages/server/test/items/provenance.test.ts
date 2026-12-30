@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { applyRlsSettings } from "../../src/authz/context.js";
 import { ID_PREFIXES, mintId } from "../../src/ids.js";
+import { requirementScopes } from "../../src/items/declass.js";
 import { snapshotForWrite, type SnapshotRow } from "../../src/items/provenance.js";
 import { makeWorld, type World } from "../helpers/authz.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
@@ -36,10 +37,10 @@ describe("write-time provenance", () => {
     );
     return id;
   }
-  const source = (version: string, src: string, scope: string, kind: "declared" | "observed" | "chain", via: string | null = null) =>
+  const source = (version: string, src: string, scope: string, kind: SnapshotRow["kind"], via: string | null = null) =>
     db.pool.query("insert into version_sources (version_id, source_version_id, recorded_scope_id, via_version_id, kind) values ($1, $2, $3, $4, $5)", [version, src, scope, via, kind]);
-  const read = (person: string, version: string, scope: string) =>
-    db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ($1, $2, $3)", [person, version, scope]);
+  const read = (person: string, version: string, scope: string, kind: "read" | "request" = "read") =>
+    db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, $2, $3, $4)", [person, version, scope, kind]);
 
   /** Runs `fn` in a transaction as the app role with the request settings of `person`. */
   async function asRequest<T>(person: "alice" | "bob" | "carol", privateReadable: boolean, fn: (c: PoolClient) => Promise<T>): Promise<T> {
@@ -213,6 +214,76 @@ describe("write-time provenance", () => {
     expect(m[s1]).toMatchObject({ kind: "observed", recordedScopeId: w.scopes.org });
     expect(m[inner]).toMatchObject({ kind: "observed", recordedScopeId: w.scopes.priv.alice });
     expect(m[s2]).toMatchObject({ kind: "observed", recordedScopeId: w.scopes.fin });
+  });
+
+  // REQ-SEC-070 item 5: one row and one kind for each source; declared before observed, observed before `request`, wherever the entry comes from.
+  it("a `request` entry keeps its kind, also through the writer's own private version, unless the source is declared or observed too", async () => {
+    const [onlyLog, onlyNote, alsoDeclared, noteObserved, logRead] = [mintId(ID_PREFIXES.version), mintId(ID_PREFIXES.version), mintId(ID_PREFIXES.version), mintId(ID_PREFIXES.version), mintId(ID_PREFIXES.version)] as const;
+    const note = await raw({ scope: w.scopes.priv.alice, kind: "private", writer: w.alice });
+    await source(note, onlyNote, w.scopes.other, "request");
+    await source(note, noteObserved, w.scopes.fin, "observed");
+    await source(note, logRead, w.scopes.fin, "request");
+    await read(w.alice, note, w.scopes.priv.alice);
+    for (const v of [onlyLog, alsoDeclared, noteObserved]) await read(w.alice, v, w.scopes.fin, "request");
+    await read(w.alice, logRead, w.scopes.fin);
+    const rows = await asRequest("alice", true, (c) => snap(c, "alice", [{ versionId: alsoDeclared, recordedScopeId: w.scopes.fin }]));
+    expect(Object.fromEntries(rows.map((r) => [r.versionId, `${r.kind} ${r.recordedScopeId}`]))).toEqual({
+      [note]: `observed ${w.scopes.priv.alice}`,
+      [onlyLog]: `request ${w.scopes.fin}`,
+      [onlyNote]: `request ${w.scopes.other}`,
+      [alsoDeclared]: `declared ${w.scopes.fin}`,
+      [noteObserved]: `observed ${w.scopes.fin}`,
+      [logRead]: `observed ${w.scopes.fin}`,
+    });
+    expect(rows).toHaveLength(6);
+  });
+
+  // REQ-SEC-070 item 5, 059: the kinds are compared for each recorded scope apart.
+  it("a version recorded under two scopes keeps an entry for each, declared, observed or in the chain; two reads alone keep the newest", async () => {
+    const [seen, cited, moved, member_] = [mintId(ID_PREFIXES.version), mintId(ID_PREFIXES.version), mintId(ID_PREFIXES.version), await raw({ scope: w.scopes.org, kind: "org", writer: w.bob })] as const;
+    await source(member_, seen, w.scopes.fin, "observed");
+    await source(member_, seen, w.scopes.other, "request");
+    await read(w.alice, member_, w.scopes.org);
+    await read(w.alice, cited, w.scopes.other, "request");
+    await read(w.alice, moved, w.scopes.fin);
+    await read(w.alice, moved, w.scopes.other);
+    const rows = await asRequest("alice", true, (c) => snap(c, "alice", [{ versionId: cited, recordedScopeId: w.scopes.fin }]));
+    const of = (v: string) => rows.filter((r) => r.versionId === v).map((r) => `${r.recordedScopeId} ${r.kind} ${r.viaVersionId ?? ""}`.trim()).sort();
+    expect(of(seen)).toEqual([`${w.scopes.fin} chain ${member_}`, `${w.scopes.other} chain ${member_}`].sort());
+    expect(of(cited)).toEqual([`${w.scopes.fin} declared`, `${w.scopes.other} request`].sort());
+    expect(of(moved)).toEqual([`${w.scopes.other} observed`]);
+    // Once the member is removed, a later proposal asks both scopes (REQ-SEC-059).
+    await db.pool.query("update item_versions set status = 'withheld' where id = $1", [member_]);
+    const chain = rows.filter((r) => r.versionId === member_ || r.viaVersionId === member_);
+    expect(await asRequest("alice", true, (c) => requirementScopes(c, { rows: chain, targetScopeId: w.scopes.org, ownPrivateScopeId: w.scopes.priv.alice }))).toEqual([w.scopes.fin, w.scopes.other].sort());
+  });
+
+  // REQ-SEC-050, 070 item 5: every row of every private note comes along under its own scope, whichever note is newer.
+  it("private notes hand on every recorded scope of a version, as declared when this note declares it, and as a request only when nothing else has that scope", async () => {
+    const [x, y, z] = [mintId(ID_PREFIXES.version), mintId(ID_PREFIXES.version), mintId(ID_PREFIXES.version)] as const;
+    const notes = [await raw({ scope: w.scopes.priv.alice, kind: "private", writer: w.alice }), await raw({ scope: w.scopes.priv.alice, kind: "private", writer: w.alice })] as const;
+    const of = async () => {
+      const rows = await asRequest("alice", true, (c) => snap(c, "alice", [{ versionId: y, recordedScopeId: w.scopes.org }]));
+      return rows.filter((r) => r.viaVersionId === null && !notes.includes(r.versionId)).map((r) => `${r.versionId} ${r.recordedScopeId} ${r.kind}`).sort();
+    };
+    for (const n of notes) await read(w.alice, n, w.scopes.priv.alice);
+    for (const [one, two] of [notes, [...notes].reverse() as [string, string]]) {
+      await db.pool.query("delete from version_sources where version_id = any($1::text[])", [notes]);
+      await source(one, x, w.scopes.fin, "observed");
+      await source(one, y, w.scopes.other, "declared");
+      await source(one, z, w.scopes.fin, "request");
+      await source(two, x, w.scopes.priv.alice, "observed");
+      await source(two, x, w.scopes.other, "observed");
+      await source(two, z, w.scopes.fin, "observed");
+      await source(two, z, w.scopes.other, "request");
+      expect(await of()).toEqual(
+        [
+          `${x} ${w.scopes.fin} observed`, `${x} ${w.scopes.other} observed`, `${x} ${w.scopes.priv.alice} observed`,
+          `${y} ${w.scopes.org} declared`, `${y} ${w.scopes.other} declared`,
+          `${z} ${w.scopes.fin} observed`, `${z} ${w.scopes.other} request`,
+        ].sort(),
+      );
+    }
   });
 
   it("does the same when the agent may not read the private scope", async () => {

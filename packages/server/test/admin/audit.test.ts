@@ -8,16 +8,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { settleAllAlerts } from "../../src/alerts/raise.js";
-import type { AdminActor } from "../../src/admin/api.js";
+import { accountDetail, saveRoles } from "../../src/admin/accounts.js";
+import { createAccount, CREATE_FORM_REF } from "../../src/admin/accounts-create.js";
+import type { AdminActor, FormToken, GroupId, ScopeId } from "../../src/admin/api.js";
 import { auditPage, chainHead, checkLog, type AuditServiceDeps } from "../../src/admin/audit.js";
+import { issueForm } from "../../src/admin/forms.js";
+import { createGroup, NEW_GROUP_REF } from "../../src/admin/groups.js";
+import { createScope, NEW_SCOPE_REF } from "../../src/admin/scopes.js";
 import { pageActor } from "../../src/audit/actor.js";
 import { withAuditedTx } from "../../src/audit/tx.js";
 import type { AuditEntry } from "../../src/audit/vocabulary.js";
 import { runAuditCli } from "../../src/cli/audit.js";
 import { BuiltinDirectory } from "../../src/directory/builtin.js";
 import type { PersonHandle } from "../../src/directory/types.js";
+import { whatOf } from "../../src/web/admin/audit.js";
 import { addAgent } from "../helpers/authz.js";
 import { NO_WAIT, startFactorWorld, type FactorWorld } from "../helpers/factors.js";
+import { textOf } from "../web/admin/harness.js";
 
 const uniq = (p: string): string => `${p}${randomUUID().slice(0, 8)}`;
 
@@ -95,6 +102,54 @@ describe("the audit log section", () => {
     expect(await auditPage(d, member, { filters: {} })).toEqual({ kind: "page", entries: [] });
     expect(await checkLog(d, member, { heads: "" })).toEqual({ kind: "not_admin" });
     expect(await chainHead(d, member)).toBeNull();
+  });
+
+  // Quinn, ALPHA3-REL finding 1: the three steps, through the real actions and the page's sentences.
+  it("the page names every group of a new account and every scope of a roles change, each with its own verb", async () => {
+    const issue = (kind: "group.create" | "scope.create" | "account.create", ref: string) => issueForm(w.k.db.app, a.pageSessionId, kind, ref, {});
+    const value = <T>(r: { kind: string; value?: T }): T => {
+      if (r.kind !== "done" || !r.value) throw new Error(JSON.stringify(r));
+      return r.value;
+    };
+    const [sales, workshop] = [uniq("Sales"), uniq("Workshop")];
+    const place = async (name: string): Promise<{ group: GroupId; scope: ScopeId }> => {
+      const group = value(await createGroup(d, a, await issue("group.create", NEW_GROUP_REF), { name })).id;
+      return { group, scope: value(await createScope(d, a, await issue("scope.create", NEW_SCOPE_REF), { name, group: { existing: group } })).id };
+    };
+    const s = await place(sales);
+    const ws = await place(workshop);
+    const newest = async (action: string): Promise<string[]> => {
+      const p = await auditPage(d, a, { filters: { group: "groups_scopes" } });
+      const e = p.kind === "page" ? p.entries.find((x) => x.actions.some((y) => y.action === action)) : undefined;
+      if (!e) throw new Error(`no entry with ${action}`);
+      return e.actions.map((x) => textOf(whatOf(e, x).value));
+    };
+    const step = async (): Promise<void> => {
+      w.k.clock.advanceMinutes(1);
+      await w.k.keys.tick();
+    };
+
+    const fay = uniq("fay");
+    await step();
+    value(await createAccount(d, a, await issue("account.create", CREATE_FORM_REF), { name: fay, groups: [s.group, ws.group] }));
+    expect(await newest("group.member_add")).toContain(`added ${fay} to the groups ${sales} and ${workshop}`);
+
+    const ben = uniq("ben");
+    const handle = await w.mkUser(ben);
+    for (const g of [s.group, ws.group]) await pool().query("insert into group_members (group_id, person_id) select $1, id from persons where person_handle = $2", [g, handle]);
+    const roles = async (stewardOf: ScopeId[]): Promise<void> => {
+      await step();
+      const token = (await accountDetail(d, a, handle))?.forms["account.roles"] as FormToken;
+      expect(await saveRoles(d, a, token, handle, { admin: false, stewardOf })).toMatchObject({ kind: "done" });
+    };
+    const both = expect.stringMatching(new RegExp(` a steward of the scopes ${sales} and ${workshop}$`));
+    await roles([s.scope, ws.scope]);
+    expect(await newest("steward.add")).toEqual([both]);
+    await roles([]);
+    expect(await newest("steward.remove")).toEqual([both]);
+    await roles([s.scope]);
+    await roles([ws.scope]);
+    expect(await newest("steward.remove")).toEqual([`made ${ben} a steward of ${workshop}`, `removed ${ben} as a steward of ${sales}`]);
   });
 
   // Remy I-2, Opus I-1, Uma R1-1: the page links an entry's agent to its own page, so it needs the entry's reference; an agent no longer registered has none.

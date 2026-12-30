@@ -111,6 +111,18 @@ Outside contributors sign off every commit (see `CONTRIBUTING.md`). The reposito
 - **Open choice at install (decision #307).** Agent commits are unsigned today, so with the app as a required check an agent pull request would fail. At install the owner chooses between signing agent commits (a signing key registered on GitHub) and an own CI job that skips the owner's and agents' commits and checks the squash commit after merge. Open one agent pull request first to see what the app does. Not settled.
 - **Fallback** if the repository moves to a host or foundation without the app: a CI job that fails when any commit between the base and head of a pull request lacks a `Signed-off-by` line matching its author.
 
+**Check after merge.** The DCO app looks only at pull request commits, so it never sees the squash commit on `main`. The `signoff` workflow (`.github/workflows/signoff.yml`, running `scripts/check-signoff.mjs`) checks the newest commit on each push to `main`. It fails when the commit has no `Signed-off-by` trailer, or when no `Signed-off-by` line matches its author by name or email address (the DCO app needs both): the owner's line for maintainer and agent work, the contributor's own line for outside work. A commit authored by a bot needs only the trailer. A skip instruction in the message (such as `[skip ci]`) stops this workflow too, so look for one before merging.
+
+For outside work, the squash message carries the `Signed-off-by` lines of the pull request's commits. They must be in the pull request description, which becomes the message, each on a line of its own, with nothing before it. A maintainer may copy them there unchanged, all of them if there are several authors, and never writes a line the contributor did not write. If the commits carry no sign-off, do not merge; ask the contributor to sign off (see `CONTRIBUTING.md`).
+
+`main` is not rewritten. A failed run stays red, and a later signed-off commit that names the failed commit repairs the record:
+
+- The contributor signed off on the pull request commits and the line was lost in the squash: a maintainer records this, with the pull request number and the commit SHA, and adds no line in the contributor's name.
+- The contributor did not sign off: only they can repair it, with their own signed-off commit saying `I, <name> <email>, hereby add my Signed-off-by to this commit: <full sha>`. If they cannot or will not, the work is reverted.
+- A maintainer's own line is missing: the maintainer adds the same statement for themselves.
+
+The check reads only the newest commit and its author, so it does not see co-authors, or outside work committed under a maintainer's name.
+
 Commits made before the check is switched on are not rechecked.
 
 ## SPDX headers and REUSE

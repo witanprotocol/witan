@@ -53,6 +53,11 @@ function encodings(b: Buffer): string[] {
   return [...new Set(all.flatMap((s) => [s, s.toLowerCase(), s.toUpperCase()]))];
 }
 const secretOf = (body: string): Buffer => fromBase32(/secret=([A-Z2-7]+)/.exec(body)?.[1] ?? "");
+/** The mark and the word are there, and are not a way off the page (a page that shows something once, or an unfinished step). */
+function expectUnlinkedMark(body: string): void {
+  expect(body).toMatch(/<(p|span) class="brand"><svg class="mark"/);
+  expect(body).not.toContain('<a class="brand"');
+}
 const codesOf = (body: string): string[] => [...body.matchAll(/\b[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}\b/g)].map((m) => m[0]);
 
 describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () => {
@@ -150,6 +155,8 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       expect((await rec(a.h))?.totp ?? null).toBeNull();
       expect((await rec(other.h))?.totp?.ref).toMatch(/^fac_[A-Za-z0-9_-]{22}$/);
       expect((await a.b.req("GET", FACTORS)).body).toContain("No second factor is added.");
+      // Recovery codes can appear on this page after a first passkey: the way back at the foot goes then, as the other stale lines do (#157).
+      expect((await a.b.req("GET", FACTORS)).body).toContain('<p data-stale><a href="/">Back</a></p>');
     });
 
     it("the limited recovery session reaches nothing", async () => {
@@ -171,6 +178,9 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       expect(start.headers["referrer-policy"]).toBe("no-referrer");
       expect(start.headers["content-security-policy"]).toContain("default-src 'self'");
       expect(start.body).toContain("<svg");
+      expectUnlinkedMark(start.body); // the setup key is on this page only
+      // Before a first factor the factors page can print recovery codes into itself (a first passkey), so its band does not link either.
+      expectUnlinkedMark((await b.req("GET", FACTORS)).body);
       expect(start.body).not.toMatch(/data:|https?:\/\/(?!www\.w3\.org)/);
       // The address has the issuer and the account name only: no person handle.
       expect(start.body).toContain(`otpauth://totp/Witan:${name}?secret=`);
@@ -185,12 +195,19 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       // A wrong code binds nothing and shows no secret; the pending secret stays for a right code.
       const wrong = await b.req("POST", `${FACTORS}/totp/confirm`, { code: "000000" });
       expect(wrong.statusCode).toBe(401);
+      expect(wrong.body).toContain('<button type="submit" class="secondary">Start again</button>');
       expect(encodings(secret).some((e) => wrong.body.includes(e))).toBe(false);
       expect((await rec(h))?.totp ?? null).toBeNull();
       const ok = await b.req("POST", `${FACTORS}/totp/confirm`, { code: w.code(secret.toString("base64url")) });
       expect(ok.statusCode).toBe(200);
       expect(ok.headers["cache-control"]).toBe("no-store");
       // The first binding issues the recovery set, shown once.
+      expectUnlinkedMark(ok.body);
+      // With a factor bound, nothing on the factors page is shown once: the band links to the start again.
+      expect((await b.req("GET", FACTORS)).body).toContain('<a class="brand" href="/">');
+      // With a factor bound the page has other work to offer, and no one button of it leads (#157).
+      const bound = (await b.req("GET", FACTORS)).body;
+      for (const label of ["Replace your authenticator app", "Make a new set of recovery codes"]) expect(bound).toContain(`<button type="submit" class="secondary">${label}</button>`);
       const codes = codesOf(ok.body);
       expect(codes).toHaveLength(10);
       expect(new Set(codes).size).toBe(10);
@@ -520,6 +537,7 @@ describe("enrolment of second factors and recovery codes (BP-26 Task 12)", () =>
       expect(res.headers["cache-control"]).toBe("no-store");
       const codes = codesOf(res.body);
       expect(codes).toHaveLength(10);
+      expectUnlinkedMark(res.body);
       const after = (await rec(h))?.recoveryHashes ?? [];
       expect(after).toHaveLength(10);
       expect(after.some((x) => before.includes(x))).toBe(false);

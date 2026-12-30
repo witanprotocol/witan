@@ -121,7 +121,8 @@ export const written = (shown: Html, tag: "span" | "pre" = "span"): Html => (tag
 export const chosen = (shown: Html): Html => html`<bdi class="chosen">${shown}</bdi>`;
 
 /** The name an agent chose for itself, behind the server's label in a block of its own, last, with no quote characters (#93). Every page that shows such a name uses it. */
-export const nameBlock = (shown: Html): Html => html`<dl class="agent-name"><dt>Name chosen by the agent</dt><dd>${chosen(shown)}</dd></dl>`;
+export const CHOSEN_MARK = "Name chosen by the agent";
+export const nameBlock = (shown: Html): Html => html`<dl class="agent-name"><dt>${CHOSEN_MARK}</dt><dd>${chosen(shown)}</dd></dl>`;
 
 // --- Links an agent supplied -----------------------------------------------------------------------------------------------------------------
 

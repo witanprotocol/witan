@@ -89,6 +89,7 @@ const pageNumber = (q: unknown): number => {
 export function setupCodePage(ctx: AdminCtx, name: string, issued: SetupCodeIssued, again: boolean): Promise<FastifyReply> {
   const address = new URL("/setup-account", ctx.deps.cfg.publicBaseUrl).toString();
   return ctx.page({
+    showsOnce: true,
     h1: again ? ACCOUNTS.newCodeH1(name) : ACCOUNTS.codeH1(name),
     section: SECTION,
     narrow: true,
@@ -212,7 +213,7 @@ async function rolesPage(ctx: AdminCtx, d: AccountDetail, extra: PageExtra = {})
       h1: w.h1,
       section: SECTION,
       narrow: true,
-      body: html`<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${postForm({ action: P.account(a.handle, "/roles"), csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit" class="danger">${w.save}</button>`, cancelLink(P.account(a.handle, "/roles"), w.back))}` })}`,
+      body: html`<div class="warning"><strong>${w.lead}</strong> ${w.text}</div>${postForm({ action: P.account(a.handle, "/roles"), csrf: ctx.csrf, token: extra.confirm.token, children: html`${carried}${actions(html`<button type="submit">${w.save}</button>`, cancelLink(P.account(a.handle, "/roles"), w.back))}` })}`,
     });
   }
 

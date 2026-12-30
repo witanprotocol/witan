@@ -75,7 +75,7 @@ export interface ToolEnv extends SearchEnv {
   /** Declared item citations of a seeded version, at positions 0, 1, ... */
   cite(versionId: string, cited: string[]): Promise<void>;
   /** One `version_sources` row of a seeded version (owner pool). */
-  source(versionId: string, sourceId: string, kind: "declared" | "observed" | "chain", recordedScope: string, via?: string): Promise<void>;
+  source(versionId: string, sourceId: string, kind: "declared" | "observed" | "chain" | "request", recordedScope: string, via?: string): Promise<void>;
   /** Empties the item store, the projection and the read log, and marks the projection ready. */
   reset(): Promise<void>;
 }

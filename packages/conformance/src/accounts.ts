@@ -326,10 +326,10 @@ export class AccountDriver {
 
   // ---- step-up -----------------------------------------------------------------------------------------------------
 
-  async stepUpTotp(b: Browser, user: string, o: { code?: string } = {}): Promise<Pg> {
+  async stepUpTotp(b: Browser, user: string, o: { code?: string; returnTo?: string } = {}): Promise<Pg> {
     // Only when the code is computed here: a caller that chose its code (computed at a moment it picked) must not have the clock moved under it.
     if (o.code === undefined) await this.settle(user);
-    const page = await b.get("/stepup");
+    const page = await b.get(o.returnTo === undefined ? "/stepup" : `/stepup?return_to=${encodeURIComponent(o.returnTo)}`);
     const out = await b.submit(page, { field: CONTRACT.codeField }, { [CONTRACT.codeField]: o.code ?? (await this.code(user)) });
     // A code the caller chose (a wrong one, a recovery code, one of another step) may count as a failure whatever the page shows: let the next flow wait it out.
     if (o.code !== undefined || out.status >= 400 || out.hasForm({ field: CONTRACT.codeField })) this.owes.add(user);

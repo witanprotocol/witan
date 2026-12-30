@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { readdirSync } from "node:fs";
+import { runner } from "node-pg-migrate";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import { readLogStartup, writesPausedUntil } from "../../src/items/read-log.js";
+import { runItemMigrations } from "../../src/db/migrate.js";
 import { runtimeConfig } from "../../src/db/roles.js";
 import { makeWorld, type World } from "../helpers/authz.js";
 import { seedVersion } from "../helpers/items.js";
@@ -152,9 +155,12 @@ describe("read log markers, the write pause and the observation window", () => {
     const storeSignature = async (): Promise<unknown> =>
       (
         await q(`select json_build_object(
-          'columns', (select json_agg(json_build_array(c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull) order by c.relname, a.attnum)
+          'columns', (select json_agg(json_build_array(c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid)) order by c.relname, a.attnum)
                         from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+                        left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
                        where c.relnamespace = 'readlog'::regnamespace and c.relname in ('entries', 'marker')),
+          'checks', (select json_agg(json_build_array(c.conname, pg_get_constraintdef(c.oid)) order by c.conname) from pg_constraint c
+                       where c.conrelid in ('readlog.entries'::regclass, 'readlog.marker'::regclass) and c.contype = 'c'),
           'rls', (select json_build_array(relrowsecurity, relforcerowsecurity, relkind, pg_get_partkeydef(oid)) from pg_class where oid = 'readlog.entries'::regclass),
           'policies', (select json_agg(json_build_array(polname, polcmd, pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid), polroles::regrole[]::text[]) order by polname)
                          from pg_policy where polrelid = 'readlog.entries'::regclass),
@@ -194,6 +200,51 @@ describe("read log markers, the write pause and the observation window", () => {
         c.release();
       }
       await q("update read_log_state set resume_at = null");
+    });
+
+    it("migration 0082: an entry from before it counts as a read, and an item store restored without its read log store still migrates and starts", async () => {
+      await start();
+      const before = await storeSignature();
+      const v = "iv_0082";
+      await q(
+        `insert into item_versions (id, item_id, org_id, scope_id, scope_kind, status, writer_handle, agent_written, trust_level, dek_id, body)
+         values ($1, 'it_0082', $2, $3, 'private', 'private', $4, true, 'unreviewed', 'dk_0082', '\\x00')`,
+        [v, w.orgId, w.scopes.priv.alice, w.alice],
+      );
+      const row = (source: string, scope: string, kind: string, via: string | null = null) =>
+        q("insert into version_sources (version_id, source_version_id, recorded_scope_id, via_version_id, kind) values ($1, $2, $3, $4, $5)", [v, source, scope, via, kind]);
+      for (const [source, scope, kind, via] of [["iv_a", "sc_b", "observed"], ["iv_a", "sc_a", "request"], ["iv_b", "sc_a", "request"], ["iv_b", "sc_b", "request"], ["iv_c", "sc_a", "chain", "iv_a"], ["iv_c", "sc_b", "chain", "iv_a"]] as const) await row(source, scope, kind, via ?? null);
+      const dir = new URL("../../migrations", import.meta.url).pathname;
+      const down = () =>
+        runner({ databaseUrl: k.db.cfg.databaseUrl, dir, direction: "down", count: readdirSync(dir).filter((f) => f >= "0082").length, migrationsTable: "pgmigrations", log: () => undefined });
+      await down();
+      // One row for each edge again: an ordinary row stays before a `request` row.
+      expect((await q("select concat_ws(' ', source_version_id, recorded_scope_id, kind, via_version_id) as r from version_sources where version_id = $1 order by 1", [v])).rows.map((x) => x.r)).toEqual([
+        "iv_a sc_b observed",
+        "iv_b sc_a observed",
+        "iv_c sc_a chain iv_a",
+      ]);
+      await expect(row("iv_a", "sc_c", "observed")).rejects.toThrow(/version_sources_edge/);
+      await q("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ('ph_old', 'iv_x', 'sc_x')");
+      await runItemMigrations(k.db.cfg);
+      expect((await q("select kind from readlog.entries where person_handle = 'ph_old'")).rows).toEqual([{ kind: "read" }]);
+      expect(await storeSignature()).toEqual(before);
+      await down();
+      await q("drop schema readlog cascade"); // what a logical dump leaves out
+      await runItemMigrations(k.db.cfg);
+      await start();
+      expect(await storeSignature()).toEqual(before);
+      await q("update read_log_state set resume_at = null");
+    });
+
+    it("a read log store without the kind of an entry (made by an earlier release after the migration was recorded) gets it at the start, and keeps its entries", async () => {
+      await start();
+      const before = await storeSignature();
+      await q("alter table readlog.entries drop column kind");
+      await q("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ('ph_kept', 'iv_x', 'sc_x')");
+      await start();
+      expect(await storeSignature()).toEqual(before);
+      expect((await q("select kind from readlog.entries where person_handle = 'ph_kept'")).rows).toEqual([{ kind: "read" }]);
     });
 
     it("the app role can read the pause time and the window and write neither, and cannot read the marker", async () => {

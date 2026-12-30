@@ -94,6 +94,8 @@ describe("the approval page", () => {
       const second = await a.proposal({ title: "Second note" });
       const again = await a.browserFor(a.e.w.carol);
       const page2 = await again.req("GET", `/approvals/${second}`);
+      // Red is only for what is lost: returning a note to its writer loses nothing (#157).
+      expect(page2.body).toContain('<button type="submit" class="secondary">Reject and return to the writer</button>');
       const rejectForm = formFields(page2.body, `/approvals/${second}/reject`);
       expect(rejectForm["csrf"]).toBe(again.jar.get(CSRF_COOKIE));
       const rejected = await again.req("POST", `/approvals/${second}/reject`, rejectForm);
@@ -258,8 +260,8 @@ describe("the approval page", () => {
         const levelRow = /<dt>Agent level when it wrote this<\/dt><dd[^>]*>(.*?)<\/dd>/s.exec(pageBody)?.[1] ?? "";
         expect(plain(levelRow), `${k} level row`).toBe(LEVEL_ROW[c.written]);
         expect(levelRow, `${k} the colon is hidden from the eye`).toContain('</strong><span class="visually-hidden">:</span> <span>');
-        // The status row follows the registry's status, not a fixed word ("new, not yet approved" for driftUp).
-        expect(/<dt>Agent status now<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1], `${k} status row`).toBe(c.status === "new" ? "new, not yet approved" : "approved");
+        // The status row follows the registry's status, not a fixed word ("new, awaiting approval" for driftUp).
+        expect(/<dt>Agent status now<\/dt><dd>(.*?)<\/dd>/s.exec(pageBody)?.[1], `${k} status row`).toBe(c.status === "new" ? "new, awaiting approval" : "approved");
         expect(noChosen(pageBody), `${k} no forged level outside the name`).not.toContain("A1: proved");
         // The words for the levels say a true reason, not that the agent registered itself (REQ-PRIN-012).
         expect(pageBody).not.toContain("registered by itself");

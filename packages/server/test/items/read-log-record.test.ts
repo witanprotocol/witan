@@ -76,14 +76,23 @@ describe("read log record", () => {
       });
     });
 
-    it("reports the latest recorded scope of each version read within the window, for the person only", async () => {
-      const add = (person: string, version: string, scope: string) =>
-        db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ($1, $2, $3)", [person, version, scope]);
+    it("reports the latest recorded scope of each version read within the window, and every scope of a `request` entry, for the person only", async () => {
+      const add = (person: string, version: string, scope: string, kind?: "request") =>
+        kind
+          ? db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id, kind) values ($1, $2, $3, $4)", [person, version, scope, kind])
+          : db.pool.query("insert into readlog.entries (person_handle, version_id, recorded_scope_id) values ($1, $2, $3)", [person, version, scope]); // no kind: a read
       await add(w.alice, "iv_a", w.scopes.fin);
       await add(w.alice, "iv_a", w.scopes.org); // a later read: separate statements, so a later now()
       await add(w.bob, "iv_b", w.scopes.org);
+      await add(w.alice, "iv_c", w.scopes.fin);
+      await add(w.alice, "iv_c", w.scopes.other, "request"); // newer, in another scope: both count (REQ-SEC-070 item 5)
+      await add(w.alice, "iv_d", w.scopes.fin, "request");
+      await add(w.alice, "iv_d", w.scopes.fin, "request"); // the same again: one entry
+      await add(w.alice, "iv_d", w.scopes.org, "request");
       const got = await asAlice((c) => recentReads(c, w.alice));
-      expect([...got]).toEqual([["iv_a", w.scopes.org]]);
+      expect(got.map((r) => `${r.versionId} ${r.recordedScopeId} ${r.kind}`).sort()).toEqual(
+        [`iv_a ${w.scopes.org} read`, `iv_c ${w.scopes.fin} read`, `iv_c ${w.scopes.other} request`, `iv_d ${w.scopes.fin} request`, `iv_d ${w.scopes.org} request`].sort(),
+      );
     });
   });
 });

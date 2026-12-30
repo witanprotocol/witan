@@ -258,9 +258,12 @@ describe("the accounts section", () => {
       expect(await resetAccount(d, actor, form, h, { reason: "factors_lost", tick: false })).toEqual({ kind: "invalid", fields: { reset_tick: "reset_tick_missing" }, input: { reason: "factors_lost" } });
       await w.bindTotp(h);
       expect(await resetAccount(d, actor, form, h, { reason: "factors_lost", tick: true })).toEqual({ kind: "stale", why: "changed" });
+      // The order the reset page advises when the password may be known: off, reset, on again.
+      expect(await disableAccount(d, actor, await formFor(actor, h, "account.disable"), h)).toMatchObject({ kind: "done" });
       expect(await resetAccount(d, actor, await formFor(actor, h, "account.reset"), h, { reason: "factors_lost", tick: true })).toEqual({ kind: "done", line: "factors_reset" });
       const o = await w.store.openRecord(h);
       expect(o.kind === "ok" ? o.record.totp : "unopened").toBeNull();
+      expect(await enableAccount(d, actor, await formFor(actor, h, "account.enable"), h)).toMatchObject({ kind: "done" });
     });
 
     it("turning password sign-in back on clears the disable and tells the holder and every admin; with nothing disabled the form is `stale`", async () => {

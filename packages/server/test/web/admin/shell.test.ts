@@ -83,6 +83,12 @@ describe("admin shell", () => {
     expect(adminPage(base)).not.toContain('class="lines');
   });
 
+  it("shows the mark without a link on a page that shows something once", () => {
+    const out = adminPage({ ...base, showsOnce: true });
+    expect(out).toContain('<header class="top"><span class="brand"><svg class="mark"');
+    expect(out).not.toContain('<a class="brand"');
+  });
+
   it("loads nothing from another origin", () => {
     const out = adminPage(base);
     for (const m of out.matchAll(/(?:href|src|action)="([^"]*)"/g)) expect(m[1], m[0]).not.toMatch(/^(https?:)?\/\//);
@@ -99,7 +105,7 @@ describe("the signed-in band", () => {
     expect(out).toContain('<a class="skip" href="#main">Skip to main content</a>');
     expect(out.indexOf('class="skip"')).toBeLessThan(out.indexOf('<header class="top">'));
     expect(out.indexOf('<header class="top">')).toBeLessThan(out.indexOf('<main id="main" tabindex="-1">'));
-    expect(out).toContain('<a class="brand" href="/">Witan</a>');
+    expect(out).toMatch(/<a class="brand" href="\/"><svg class="mark"[^]*?<\/svg><span>Witan<\/span><\/a>/);
     expect(out).toContain("Signed in as <bdi>uma</bdi>");
     expect(out).toMatch(/<form method="post" action="\/signout"><input type="hidden" name="csrf" value="C"><button type="submit" class="secondary quiet">Sign out<\/button><\/form>/);
   });
@@ -129,6 +135,8 @@ describe("the signed-in band", () => {
   it("the admin shell wears the same band, with Administration current, and keeps nav.sections beneath it", () => {
     const out = adminPage(base);
     expect(out).toContain('<header class="top">');
+    expect(out).toContain('<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">');
+    expect(out.match(/<svg class="mark"/g)).toHaveLength(1);
     expect(out).toContain('<a href="/admin" aria-current="page">Administration</a>');
     expect(out).toContain('<nav class="sections"');
     expect(out.indexOf('<header class="top">')).toBeLessThan(out.indexOf('<nav class="sections"'));

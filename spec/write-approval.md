@@ -116,7 +116,7 @@ Example (informative), the agent field for an approved A2 client, with no chosen
 
 **REQ-WRT-023.** At the moment of confirmation the server MUST perform the checks of REQ-SEC-030 and, for a successor, check that `REQ-WRT-031` holds. If any check fails the server MUST NOT publish, and the page MUST say that the item is no longer available for confirmation without revealing why.
 
-**REQ-WRT-024.** The page MUST list the `pending` versions the signed-in human may review under REQ-AUTHZ-022: those whose target scope they steward and which need no source-scope declassification, or whose declassifications are complete (REQ-SEC-037). It MUST also list the declassification requests offered to the human under REQ-SEC-037. Wherever the server shows this list, a declassification request MUST show only the name of the source scope and the name of the target scope (the exception of REQ-SEC-037), and no title or other data of the version, and nothing is recorded for it. A steward can then confirm or reject without a link.
+**REQ-WRT-024.** The page MUST list the `pending` versions the signed-in human may review under REQ-AUTHZ-022: those whose target scope they steward and which need no source-scope declassification, or whose declassifications are complete (REQ-SEC-037). It MUST also list the declassification requests offered to the human under REQ-SEC-037. Wherever the server shows this list, a declassification request MUST show only the name of the source scope and the name of the target scope (the exception of REQ-SEC-037), and no title or other data of the version, and nothing is recorded in the read log for it until it is opened. A steward can then confirm or reject without a link.
 
 **REQ-WRT-029.** Paging and filters of the lists of `REQ-WRT-024`.
 

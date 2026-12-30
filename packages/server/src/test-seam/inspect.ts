@@ -54,7 +54,7 @@ export function registerInspect(app: FastifyInstance, d: InspectDeps): void {
     ).rows[0];
     const reads = (await pool.query<{ n: number }>("select count(*)::int as n from readlog.entries where version_id = $1", [versionId])).rows[0]?.n ?? 0;
     const src = (
-      await pool.query<{ source_version_id: string; recorded_scope_id: string; via_version_id: string | null; kind: "declared" | "observed" | "chain" }>(
+      await pool.query<{ source_version_id: string; recorded_scope_id: string; via_version_id: string | null; kind: "declared" | "observed" | "chain" | "request" }>(
         "select source_version_id, recorded_scope_id, via_version_id, kind from version_sources where version_id = $1 order by source_version_id, via_version_id nulls first",
         [versionId],
       )
@@ -126,6 +126,7 @@ export function registerInspect(app: FastifyInstance, d: InspectDeps): void {
         declared: src.filter((r) => r.kind === "declared").map(ref),
         observed: src.filter((r) => r.kind === "observed").map(ref),
         chain: src.filter((r) => r.kind === "chain").map(ref),
+        request: src.filter((r) => r.kind === "request").map(ref),
       },
       sealed:
         row && wrap && row.body.length >= 2

@@ -71,6 +71,15 @@ describe("recovery codes at sign-in and the recovery session (BP-26 Task 13)", (
       expect(res.statusCode).toBe(200);
       expect(res.headers["location"]).toBeUndefined(); // no redirect, no authorization code, no return to where the person was going
       expect(res.headers["cache-control"]).toBe("no-store");
+      // The new set is shown once: the mark is no way off this page, and the codes are in the face that tells 0 from O.
+      expect(res.body).toContain('<p class="brand"><svg class="mark"');
+      expect(res.body).not.toContain('<a class="brand"');
+      expect(res.body).toContain('<pre class="codes">');
+      // The recovery page is an unfinished step, and can print the codes of a first passkey.
+      const recovery = (await b.req("GET", "/recover")).body;
+      expect(recovery).toContain('<button type="submit" class="secondary">Finish and sign out</button>');
+      expect(recovery).toContain('<p class="brand"><svg class="mark"');
+      expect(recovery).not.toContain('<a class="brand"');
       const fresh = codesOf(res.body);
       expect(fresh).toHaveLength(10);
       expect(fresh.filter((c) => a.codes.includes(c))).toEqual([]);

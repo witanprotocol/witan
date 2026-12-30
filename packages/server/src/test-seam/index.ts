@@ -26,6 +26,7 @@ import { groupId, lockGroupNames, personOf, type Q } from "./lookup.js";
 import { Faults, registerFaults } from "./faults.js";
 import { auditInspector, registerAuditSeam, type AuditSeamDeps } from "./audit-seam.js";
 import { registerInspect } from "./inspect.js";
+import { registerAgentTexts } from "./agent-texts.js";
 import { registerLimits, type LimitsDeps } from "./limits.js";
 import { DEFAULT_WAITS_SECONDS, type ThrottleConfig } from "../accounts/waits.js";
 import { registerSeeding } from "./seed.js";
@@ -147,6 +148,7 @@ export function registerTestSeam(
   registerFaults(app, { pool, faults: deps.faults ?? new Faults() });
   const fallback: ThrottleConfig = { waitsSeconds: DEFAULT_WAITS_SECONDS, maxFailures: 10, sourceFailureLimit: 20, counterWindowSeconds: 86_400, trustedProxies: [] };
   registerLimits(app, deps.limits ?? { throttle: fallback, productionThrottle: fallback });
+  registerAgentTexts(app);
   // One pass of the sweeps, as the server's own hourly one runs them (REQ-CRYPT-032 item 4, REQ-CRYPT-111 item 2): never throws, so 204 whatever it found.
   app.post("/__test/sweep", async (_req, reply) => {
     if (!deps.sweep) return reply.code(501).send({ error: "not_available" });

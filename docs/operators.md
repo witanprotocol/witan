@@ -4,7 +4,7 @@
 
 What an operator sets, what the server does with it, and the limits to know about. For the first run see the README. For the test-only components of the test image see `test-only-components.md`.
 
-**Your compose files.** The commands in this document name the base file, `deploy/compose/compose.yaml`, which is the plain stack. A deployment that uses the Caddy file or the tunnel profile runs every command that starts, recreates, runs, stops or removes its containers (`up`, `run`, `stop`, `down`) with the same files and profiles it was started with: put `-f deploy/compose/compose.caddy.yaml` after the first file if you use Caddy, and `--profile tunnel` if you use the tunnel. Leaving them out is not harmless. An `up` with the base file alone recreates the server without Caddy's address in `WITAN_TRUSTED_PROXIES`, so every client behind Caddy shares one source rate limit (see "Behind a proxy"), and a `stop` or `down` with it leaves Caddy or the tunnel running. `exec` and `logs` work on running containers and need no files beyond the first. Where a command below says "with your compose files", this is what it means.
+**Your compose files.** The commands in this document name the base file, `deploy/compose/compose.yaml`, which is the plain stack. A deployment that uses the Caddy file or the tunnel profile runs every command that starts, recreates, runs, stops or removes its containers (`up`, `run`, `stop`, `down`) with the same files and profiles it was started with: put `-f deploy/compose/compose.caddy.yaml` after the first file if you use Caddy, and `--profile tunnel` if you use the tunnel. Leaving them out is not harmless. An `up` with the base file alone on a Caddy deployment changes the stack's network under it: the command fails and the server is left not running. To recover, take the stack down with both files (never with `-v`, which would delete the database) and start it with both again. A `stop` or `down` with the base file alone leaves Caddy or the tunnel running. `exec` and `logs` work on running containers and need no files beyond the first. Where a command below says "with your compose files", this is what it means.
 
 **Your project name.** Compose names the stack's containers, network, images and database volume after its project: `compose` when you start from `deploy/compose` and set none, otherwise the name you gave with `-p` or `COMPOSE_PROJECT_NAME`. Every command in this document must run under the project the stack already runs under. A command run under any other project starts, stops or reads a second project beside the stack. Set the name once, in every shell you use for this document: `export COMPOSE_PROJECT_NAME=<name>`, with `compose` as the name if you set none. `docker compose` reads it, so no command below needs `-p`. The database volume is called `<project>_witan-db`; "Upgrading from one alpha to the next" shows how to look it up and never to type it.
 
@@ -35,7 +35,11 @@ The optional tunnel profile connects from another address that is not trusted, s
 
 The default compose stack is the database, the key-file step and the server, and the server's port is published on this machine only (`127.0.0.1:3000`). It starts no proxy, uses no ports 80 and 443 and fixes no subnet. Nobody else on the network can reach the sign-in page or `/mcp`. Opening it is your choice, and it is the point where the exposure of a new server starts, so set a real host name and a strong admin password first.
 
-The way to open it is the Caddy file, which adds Caddy on ports 80 and 443 (also on this machine only until you say otherwise). Caddy is defined only in `compose.caddy.yaml`, so the base file alone cannot start it. Start it with both compose files:
+The way to open it is the Caddy file, which adds Caddy on ports 80 and 443 (also on this machine only until you say otherwise). Caddy is defined only in `compose.caddy.yaml`, so the base file alone cannot start it.
+
+If you already started the plain stack, take it down first with `docker compose -f deploy/compose/compose.yaml down` (without `-v`, which would delete the database). Adding the second file to a running stack changes its network, and the server can then fail to find the database. A later change of `WITAN_PROXY_SUBNET` does the same: take the stack down with both files before you start it with the new value.
+
+Start it with both compose files:
 
 ```sh
 docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml up -d --wait
@@ -95,6 +99,8 @@ The session and anti-forgery cookies are `Secure` and use the `__Host-` prefix. 
 ## Recovery codes and the hold after a recovery (REQ-SEC-077, 080)
 
 Recovery codes are shown once, when a holder binds the first second factor. Keep them where a person can reach them and an agent cannot, not in a password manager that an agent can use together with the password (R15). A recovery session can only remove second factors, bind a new one and show the new codes; it cannot set or change the password. For 24 hours after a recovery, an admin reset or a removal by the local operator command, a factor bound after that event cannot approve, step up or change the password, and the recovery notice goes to the holder and to every admin of the org. Another admin can reset a person's factors on the admin page (below). The local operator command of REQ-SEC-079 is not in this release, so a sole admin who loses every second factor and every recovery code has no way back in through the server: the host owner can restore a backup taken before the loss, and nothing else is offered (the open issue OI-25 covers what remains). Keep at least two admins, and keep the codes where they will be found, in more than one place.
+
+**After an admin reset** the account rests on its password alone until its holder adds a new second factor. A password shorter than 15 characters then opens only the page that adds one. A longer password opens the account as usual, also for an administrator or a steward: the page asks for a second factor, and the person can skip it. If someone else may know the password, turn the account off first, reset, and turn it on again only when the person is ready to sign in and add a second factor straight away. After that the person signs out once, which ends every other session of the account. The password itself can be changed 24 hours after the new second factor was added.
 
 ## The admin page (REQ-ADM, REQ-PRIN-029 to 031)
 
@@ -236,7 +242,7 @@ WITAN_INDEXER_DB_PASSWORD=<random value three>
    ```
 
 3. Set the same value as `POSTGRES_PASSWORD` in `deploy/compose/.env`, together with new values for the other two.
-4. Start again with your compose files: `docker compose -f deploy/compose/compose.yaml up -d --wait`, or, on a Caddy deployment, `docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml up -d --wait`. The base file alone would restart a Caddy deployment's server with an empty `WITAN_TRUSTED_PROXIES`. The server sets the passwords of `witan_app` and the indexer roles to the values in `.env` at every start, so those two need no step of their own.
+4. Start again with your compose files: `docker compose -f deploy/compose/compose.yaml up -d --wait`, or, on a Caddy deployment, `docker compose -f deploy/compose/compose.yaml -f deploy/compose/compose.caddy.yaml up -d --wait`. Do not use the base file alone on a Caddy deployment: the server would not come back (see "Your compose files"). The server sets the passwords of `witan_app` and the indexer roles to the values in `.env` at every start, so those two need no step of their own.
 
 The key file and the sealed data do not change, and nobody has to sign in again. The `.env` file is ignored by Git; keep it as secret as the key file.
 

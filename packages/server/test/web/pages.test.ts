@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { notify } from "../../src/accounts/notices.js";
 import { registerClient } from "../../src/oauth/clients.js";
+import { assetUrl } from "../../src/web/assets.js";
 import { HUMAN_PAGES } from "../../src/web/pages.js";
 import { CLIENT_ID, REDIRECT_URI, authorizeUrl, openConsent, pkce, setupOAuth, signIn, type OAuthEnv } from "../helpers/oauth.js";
 import { startTestDb, type TestDb } from "../helpers/testdb.js";
@@ -83,7 +85,7 @@ describe("human pages", () => {
         expect(res.headers["referrer-policy"], where).toBe("no-referrer");
         expect(res.headers["cache-control"], where).toBe("no-store");
         expect(res.headers["x-content-type-options"], where).toBe("nosniff");
-        expect(res.body.replace('<script src="/assets/webauthn.js" defer></script>', ''), where).not.toMatch(/<script|<style|\sstyle=|\son[a-z]+=/i);
+        expect(res.body.replace(`<script src="${assetUrl("webauthn.js")}" defer></script>`, ''), where).not.toMatch(/<script|<style|\sstyle=|\son[a-z]+=/i);
       }
     }
   });
@@ -115,6 +117,44 @@ describe("human pages", () => {
     expect(csp).not.toMatch(/unsafe-inline|unsafe-eval|\*/);
     // BP-38 V1: Cancel is the quiet button, never the filled one.
     expect(consent.res.body).toContain('<button type="submit" class="secondary" name="decision" value="deny">Cancel</button>');
+  });
+
+  it("every page shows the Witan mark once, named once, and has it as the tab icon", async () => {
+    const ICON = '<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">';
+    const LINK = /<a class="brand" href="\/"><svg class="mark"[^]*?<\/svg><span>Witan<\/span><\/a>/;
+    const cookie = await signIn(env.app, "ana");
+    const p = pkce();
+    const consent = await openConsent(env.app, cookie, { client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, code_challenge: p.challenge, code_challenge_method: "S256" });
+    const pages = {
+      signIn: (await env.app.inject({ method: "GET", url: "/signin" })).body,
+      refusal: (await env.app.inject({ method: "GET", url: "/authorize" })).body,
+      signedIn: (await env.app.inject({ method: "GET", url: "/", headers: { cookie } })).body,
+      signedOutHome: (await env.app.inject({ method: "GET", url: "/" })).body,
+      consent: consent.res.body,
+    };
+    for (const [name, body] of Object.entries(pages)) {
+      expect(body, name).toContain(ICON);
+      expect(body.match(/<svg class="mark"/g), name).toHaveLength(1);
+    }
+    expect(pages.signedIn).toMatch(LINK);
+    // A page without the band says whose it is above its heading, with the way to the start.
+    expect(pages.refusal).toContain("<h1>Cannot sign in</h1>");
+    expect(pages.refusal).toMatch(new RegExp(`<main>\\s*${LINK.source}\\s*<h1>`));
+    // The signed-out Home heading is the word itself, so the mark stands in it and "Witan" is not said twice.
+    expect(pages.signedOutHome).toMatch(/<h1 class="brand"><svg class="mark"[^]*?<\/svg><span>Witan<\/span><\/h1>/);
+    // The consent page offers no way out but its two buttons: no link, whatever the client sent.
+    expect(pages.consent).toMatch(/<main>\s*<p class="brand"><svg class="mark"[^]*?<\/svg><span>Witan<\/span><\/p>/);
+    expect(pages.consent).not.toMatch(/<a /);
+
+    // The mark leads on the sign-in panel; on hover it twinkles once, at once, and three times on the sign-in page itself.
+    const css = (await env.app.inject({ method: "GET", url: "/assets/witan.css" })).body;
+    expect(css).toContain(".panel .mark { width: 2.25rem; height: 2.25rem; }");
+    expect(css).toContain("a.brand:hover .mark .star { animation: twinkle .7s ease-in-out 1; }");
+    expect(css).toContain("body.signin .mark .star { animation: twinkle 1s ease-in-out .3s 3; }");
+    const icon = await env.app.inject({ method: "GET", url: "/assets/icon.svg" });
+    expect(icon.statusCode).toBe(200);
+    expect(icon.headers["content-type"]).toBe("image/svg+xml; charset=utf-8");
+    expect(icon.headers["x-content-type-options"]).toBe("nosniff");
   });
 
   it("self-hosted stylesheet: served from a fixed allow-list, nothing else is reachable, no inline style on any page", async () => {
@@ -187,7 +227,15 @@ describe("human pages", () => {
     expect(css.body).toMatch(/button\.secondary, button\.danger/);
     expect((await env.app.inject({ method: "GET", url: "/favicon.ico" })).statusCode).toBe(204);
     const signin = await env.app.inject({ method: "GET", url: "/signin" });
-    expect(signin.body).toContain('<link rel="stylesheet" href="/assets/witan.css">');
+    // Each sheet and script is named by its content, so a page served after an upgrade never wears the sheet a browser still holds from before (#157).
+    expect(signin.body).toContain(`<link rel="stylesheet" href="${assetUrl("witan.css")}">`);
+    expect(assetUrl("witan.css")).toMatch(/^\/assets\/witan\.css\?v=[0-9a-f]{12}$/);
+    expect(assetUrl("witan.css")).toBe(`/assets/witan.css?v=${createHash("sha256").update(css.body).digest("hex").slice(0, 12)}`);
+    expect((await env.app.inject({ method: "GET", url: assetUrl("witan.css") })).body).toBe(css.body);
+    // An address of another build is answered with what this one holds, and must not be kept under that name (#157).
+    for (const [url, cache] of [[assetUrl("witan.css"), "public, max-age=3600"], ["/assets/witan.css?v=000000000000", "no-store"], ["/assets/witan.css?v=", "no-store"]] as const) {
+      expect((await env.app.inject({ method: "GET", url })).headers["cache-control"], url).toBe(cache);
+    }
     expect(signin.body).not.toMatch(/<style|\sstyle=/i);
   });
 

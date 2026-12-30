@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Witan Authors
+import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -82,7 +83,8 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     return e;
   };
   /** An entry with what differs between deployments replaced: time, action_id and the IDs of readable versions. */
-  const normal = (e: ViewEntry) => ({ ...e, time: "T", actionId: "A", refs: e.refs.map((r) => (r.type === "version" ? { ...r, id: "V" } : r)) });
+  const normalRefs = (refs: ViewEntry["refs"]) => refs.map((r) => (r.type === "version" ? { ...r, id: "V" } : r));
+  const normal = (e: ViewEntry) => ({ ...e, time: "T", actionId: "A", refs: normalRefs(e.refs), actions: e.actions.map((a) => ({ ...a, refs: normalRefs(a.refs) })) });
 
   beforeAll(async () => {
     k = await startKeyed();
@@ -411,6 +413,53 @@ describe("the audit view data layer (REQ-AUD-051, REQ-AUTHZ-021, 030, 031 except
     expect(grants[0]).not.toHaveProperty("scope");
     expect(JSON.stringify(e)).not.toContain(w.scopes.fin);
     expect(JSON.stringify(e)).not.toContain(hidden!);
+  });
+
+  // AUDIT-VIEW: the page writes a sentence per action, so an action holds the references of its own records, and only pairs that belong together.
+  it("each action of an entry holds the references of its own records, apart by the person or the scope they are about; a split record stays one action", async () => {
+    const [swap, pairs, split] = [h.audit.newActionId(), h.audit.newActionId(), h.audit.newActionId()];
+    const otherGroup = randomUUID();
+    const steward = (action: string, person: string, scope: string): AuditEntry => ({ actionId: swap, action, actor: actor(w.carol), refs: [{ type: "person", id: person, role: "subject" }, ...refsOf("scope", [scope], "")] });
+    const map = (scope: string, group: string): AuditEntry => ({ actionId: pairs, action: "scope.map", actor: actor(w.carol), refs: [...refsOf("scope", [scope], "subject"), { type: "group", id: group, role: "mapped" }] });
+    const people = Array.from({ length: MAX_REFS_PER_RECORD + 1 }, (_, i) => `p${i}`);
+    await tick();
+    await append([steward("steward.add", w.alice, w.scopes.fin), steward("steward.add", w.alice, w.scopes.other), steward("steward.add", w.bob, w.scopes.fin), steward("steward.remove", w.alice, w.scopes.org)]);
+    await append([map(w.scopes.fin, finGroup), map(w.scopes.fin, otherGroup), map(w.scopes.other, finGroup)]);
+    await append({ actionId: split, action: "group.member_add", actor: actor(w.carol), refs: [{ type: "group", id: finGroup, role: "subject" }, ...people.map((id) => ({ type: "person" as const, id, role: "member" }))] });
+    const entries = await viewAll(dave);
+    const own = (id: string) => byId(entries, id).actions.map((a) => [a.action, ...a.refs.map((r) => r.id)]);
+    expect(own(swap)).toEqual([
+      ["steward.add", w.alice, w.scopes.fin, w.scopes.other],
+      ["steward.add", w.bob, w.scopes.fin],
+      ["steward.remove", w.alice, w.scopes.org],
+    ]);
+    expect(own(pairs)).toEqual([
+      ["scope.map", w.scopes.fin, finGroup, otherGroup],
+      ["scope.map", w.scopes.other, finGroup],
+    ]);
+    expect(own(split)).toEqual([["group.member_add", finGroup, ...people]]);
+  });
+
+  it("next to a record naming a hidden version, an admin who may read one of the scopes sees that one, and the entry is the same however many are hidden", async () => {
+    const [hidden] = await versions(1, { scopeId: w.scopes.fin, scopeKind: "group", status: "withheld", writer: w.alice });
+    const mixed = async (hiddenScopes: string[]): Promise<ViewEntry> => {
+      const id = h.audit.newActionId();
+      await tick();
+      const steward = (scope: string): AuditEntry => ({ actionId: id, action: "steward.add", actor: actor(w.carol), refs: [{ type: "person", id: w.bob, role: "subject" }, ...refsOf("scope", [scope], "")] });
+      const map = (scope: string): AuditEntry => ({ actionId: id, action: "scope.map", actor: actor(w.carol), refs: [...refsOf("scope", [scope], "subject"), { type: "group", id: finGroup, role: "mapped" }] });
+      await append([...hiddenScopes, w.scopes.org].flatMap((s) => [steward(s), map(s)]));
+      await append({ actionId: id, action: "version.restore", actor: actor(w.carol), refs: [...refsOf("version", [hidden!], "restored"), ...refsOf("scope", [w.scopes.fin], "")], attrs: { status: "published" } });
+      return byId(await viewAll(dave), id);
+    };
+    const one = await mixed([w.scopes.fin]);
+    expect(one.hasHidden).toBe(true);
+    expect(one.actions.map((a) => [a.action, ...a.refs.map((r) => r.id)])).toEqual([
+      ["steward.add", w.bob, w.scopes.org],
+      ["scope.map", finGroup, w.scopes.org],
+      ["version.restore"],
+    ]);
+    expect(normal(await mixed([w.scopes.fin, w.scopes.other]))).toEqual(normal(one));
+    expect(JSON.stringify(one)).not.toMatch(new RegExp([w.scopes.fin, w.scopes.other, hidden].join("|")));
   });
 
   it("a `client.register` record is an entry in the agents group for any admin, with the client ID as the only text of the client (decision #320)", async () => {

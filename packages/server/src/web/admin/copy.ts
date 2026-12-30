@@ -257,7 +257,7 @@ export const OVERVIEW = {
   noSteward: (scope: string, n: number): string => `${scope} has ${n} ${plural(n, "proposal", "proposals")} waiting and no steward who can approve them.`,
   chooseSteward: "Choose a steward",
   noFactorSteward: (name: string): string => `${name} is a steward but has no working second factor, so cannot approve.`,
-  noFactorAdmin: (name: string): string => `${name} is an administrator but has no working second factor, so cannot make changes.`,
+  noFactorAdmin: (name: string): string => `${name} is an administrator but has no working second factor, so cannot make most changes.`,
   openAccountOf: (name: string): string => `Open ${name}'s account`,
   noChannel: "Security notices reach people only when they next sign in. No email channel is set up.",
   whatThisMeans: "What this means",
@@ -280,7 +280,7 @@ export const OVERVIEW = {
     agents: ["Approve the AI apps people use", "/admin/agents"],
   } as const,
   whyTitle: "Why can I not make changes sometimes?",
-  why: "Most changes need you to confirm it is you within the last 10 minutes. After a recovery or a reset, a new second factor waits 24 hours before it can make those changes, so that a stolen recovery code cannot be used at once. Blocking agents, removing access, and signing out or turning off people who are not administrators always work, so you can stop a problem straight away. Actions against another administrator always need you to confirm it is you, so that a stolen session cannot lock the other administrators out.",
+  why: "Most changes need you to confirm it is you within the last 10 minutes. For 24 hours after a recovery or a reset, a new second factor cannot make those changes, so that a stolen recovery code cannot be used at once. Blocking agents, removing access, and signing out or turning off people who are not administrators always work, so you can stop a problem straight away. Actions against another administrator always need you to confirm it is you, so that a stolen session cannot lock the other administrators out.",
 } as const;
 
 // ---- Accounts (Task 16; Uma F1 to F6, I5, I8, I9, N1, N2) ------------------------------------------------------------------------------------------
@@ -385,7 +385,7 @@ export const ACCOUNTS = {
   turnOffStays: (name: string): string => `${name}'s notes, groups and roles stay as they are. ${name} is not told now, because they cannot sign in; they see a notice when the account is turned back on.`,
   turnOffCancel: "Cancel, keep it on",
   turnOnH1: (name: string): string => `Turn ${name}'s account back on?`,
-  turnOnBody: (name: string): string => `${name} can sign in again with their password and second factor. ${name} and every administrator are told.`,
+  turnOnBody: (name: string): string => `${name} can sign in again with their password, and with their second factor if they have one. ${name} and every administrator are told.`,
   turnOnButton: "Turn account back on",
   signOutH1: (name: string): string => `Sign ${name} out everywhere?`,
   signOutBody: (name: string): string => `${name} is signed out at once, on every device and in every AI app, including apps that stay signed in in the background. ${name} can sign in again straight away, and is told.`,
@@ -405,9 +405,10 @@ export const ACCOUNTS = {
   resetNext: "What happens next:",
   resetNextSignedOut: (name: string): string => `${name} is signed out everywhere, on every device and in every AI app.`,
   resetNextNotice: (name: string): string => `${name} and every administrator get a notice.`,
-  resetNextPrivileged: (name: string): string => `At the next sign-in, ${name} must add a new second factor before doing anything else.`,
+  resetNextPrivileged: (name: string): string => `If the password of ${name} is shorter than 15 characters, ${name} must add a new second factor at the next sign-in before doing anything else. Otherwise ${name} is asked to add one at every sign-in, but can skip it. In that case the password alone opens the account until one is added: anyone who knows it can read what ${name} can read, and connect an AI app.`,
   resetNextMember: (name: string): string => `If the password of ${name} is shorter than 15 characters, ${name} must add a new second factor at the next sign-in. Otherwise ${name} signs in with the password alone until a second factor is added.`,
-  resetHold: "For 24 hours after a new second factor is added, it cannot approve or make changes. Another steward or administrator can approve in the meantime.",
+  resetHold: "For 24 hours from this reset, a new second factor cannot approve or make most admin changes. After that it can, even if it was only just added. Another steward or administrator can approve in the meantime.",
+  resetTaken: (name: string): string => `If someone else may know the password, turn off the account first. Reset the second factors, and turn the account back on only when ${name} is ready to sign in and add a second factor straight away. After adding it, ${name} should sign out once: that ends every other session.`,
   resetTick: (name: string): string => `I have checked with ${name}, in person or by phone, that they asked for this.`,
   resetButton: "Reset second factors",
   resetCancel: "Cancel, keep them",
@@ -423,7 +424,7 @@ export const ACCOUNTS = {
   notMember: "Not a member",
   orgSteward: "All administrators are stewards of the organisation scope.",
   stewardInactive2: (name: string, scope: string): string => `Inactive: ${name} is no longer a member of ${scope}. Untick to remove the role.`,
-  noFactorHelper: (name: string): string => `${name} has no second factor. They can sign in as an administrator, but cannot make changes until they add one. They will be asked at every sign-in.`,
+  noFactorHelper: (name: string): string => `${name} has no second factor. Until they add one, they cannot make most changes as an administrator. They are asked to add one at every sign-in.`,
   saveRoles: "Save roles",
   // Setup page
   setupH1: "Set up your account",
@@ -570,6 +571,13 @@ export const SCOPES = {
 const EARLIER_H = "Access it had before";
 const MODE_CHOOSE = "Choose scopes and actions";
 
+/** The words of a warning that hold no host: the declared texts of conformance section 1 (served by the test build) are these, so a case can find the warning whatever hosts it shows. */
+const LOOPBACK_TAIL = "Any other program on that computer could claim to be it.";
+const OTHER_ORIGIN_TAIL = "Witan cannot tell whether that address belongs to the same app.";
+const LOOPBACK_AND_OTHER = "this agent returns both to the person's own computer and to a website. Any other program on that computer could claim to be it, and Witan cannot tie it to one website.";
+const DYNAMIC_REGISTRATION = "this agent registered itself with Witan. Nobody has checked its name or website.";
+export const AGENT_WARNING_TEXTS = { A3: [LOOPBACK_TAIL], A4: [OTHER_ORIGIN_TAIL, LOOPBACK_AND_OTHER, DYNAMIC_REGISTRATION] } as const;
+
 export const AGENTS = {
   h1: "Agents",
   intro: "An agent is an AI app that people use with Witan. An agent can never see more than the person using it. Here you decide how much of that it may use.",
@@ -590,10 +598,10 @@ export const AGENTS = {
   level: { A1: "A1: it proves its identity with a key", A2: "A2: its identity is tied to its own website", A3: "A3", A4: "A4" } as const,
   warningLead: "Warning:",
   reason: {
-    loopback_only: (hosts: string): string => `this agent returns only to the person's own computer (${hosts}). Any other program on that computer could claim to be it.`,
-    redirect_other_origin: (returns: string, site: string): string => `this agent sends people back to ${returns}, which is not where it published its description (${site}). Witan cannot tell whether that address belongs to the same app.`,
-    loopback_and_other: "this agent returns both to the person's own computer and to a website. Any other program on that computer could claim to be it, and Witan cannot tie it to one website.",
-    dynamic_registration: "this agent registered itself with Witan. Nobody has checked its name or website.",
+    loopback_only: (hosts: string): string => `this agent returns only to the person's own computer (${hosts}). ${LOOPBACK_TAIL}`,
+    redirect_other_origin: (returns: string, site: string): string => `this agent sends people back to ${returns}, which is not where it published its description (${site}). ${OTHER_ORIGIN_TAIL}`,
+    loopback_and_other: LOOPBACK_AND_OTHER,
+    dynamic_registration: DYNAMIC_REGISTRATION,
   } as const,
   resetNote: "It changed how it signs in, so it was set back to New and its access was removed.",
   seeChanged: "See what changed",
@@ -613,7 +621,7 @@ export const AGENTS = {
   method: { private_key_jwt: "Proves its identity with a key", none: "Public app, no secret", secret: "Uses a shared secret" } as const,
   signInMethod: "Sign-in method",
   registration: "Registration",
-  published: (url: string): string => `Published its own description at ${url}`,
+  published: (host: string, url: string): string => `Published its own description at ${host} (${url})`,
   preregistered: "Registered by an administrator",
   dcr: "Registered itself with Witan",
   changedH: "What changed",
@@ -788,7 +796,7 @@ export const NOTICE_ADMIN: Record<string, (name: string | null) => string> = {
 
 /** What an administrator does about it, for the kinds where there is something to do (wireframe 16). */
 export const NOTICE_ADVICE: Record<string, string> = {
-  recovery_used: "If the person did not expect this, reset the second factors of the account.",
+  recovery_used: "If the person did not expect this, someone else may know the password. Turn the account off first, then reset its second factors.",
   factor_disabled: "Someone may know the password.",
 };
 

@@ -49,23 +49,47 @@ const personOf = (e: AuditEntryView, role = "subject"): Html => {
   const r = refsOf(e, "person", role)[0];
   return r && r.type === "person" ? personName(r.account) : html`an account`;
 };
+const byName = (a: string, b: string): number => a.localeCompare(b);
+const joined = (parts: readonly Html[]): Html => html`${parts.map((p, i) => html`${i === 0 ? "" : i === parts.length - 1 ? " and " : ", "}${p}`)}`;
+/**
+ * Every group or scope of a list, the names in alphabetical order after their noun: "the groups Sales and Workshop". Without the noun two scopes would read as
+ * one whose name holds "and" (Remy 1). Those with no name to show come first ("a group", "several groups"), so that no name seems to hold them. No number: it
+ * could equal the number of records of the entry (REQ-AUD-051). `bare` leaves the noun out for one name alone: "a steward of Sales".
+ */
+function listOf(noun: "group" | "scope", names: readonly string[], more: readonly Html[], unnamed: number, bare = false): Html {
+  const sorted = joined([...names].sort(byName).map(named));
+  if (bare && names.length === 1 && more.length + unnamed === 0) return sorted;
+  const nameless = [...(unnamed > 0 ? [unnamed === 1 ? html`a ${noun}` : html`several ${noun}s`] : []), ...more];
+  if (names.length === 0) return nameless.length === 0 ? html`a ${noun}` : joined(nameless);
+  return joined([...nameless, html`the ${noun}${names.length > 1 ? "s" : ""} ${sorted}`]);
+}
 const groupOf = (e: AuditEntryView): Html => {
-  const r = refsOf(e, "group")[0];
-  return r && r.type === "group" ? (r.group.name !== null ? html`the group ${named(r.group.name)}` : html`a group whose name cannot be read (${r.group.shortRef})`) : html`a group`;
+  const groups = refsOf(e, "group").flatMap((r) => (r.type === "group" ? [r.group] : []));
+  const names = groups.flatMap((g) => (g.name !== null ? [g.name] : []));
+  const unreadable = groups.flatMap((g) => (g.name === null ? [html`a group whose name cannot be read (${g.shortRef})`] : []));
+  const gone = e.refs.filter((r) => r.type === "other" && r.refType === "group").length;
+  return listOf("group", names, unreadable, gone);
 };
-const scopeNameOf = (e: AuditEntryView): string | null => {
-  const r = (refsOf(e, "scope")[0] ?? refsOf(e, "version")[0]) as Extract<AuditRefView, { scope: unknown }> | undefined;
-  return r?.scope.name ? r.scope.name : null;
+/**
+ * The scopes an action names, or, where it names none, those of its versions: each once. Versions without a scope to name are in the viewer's own private one.
+ * On an entry that hides something it is always "a scope": a name on one line would show that the hidden scope belongs to another (Kai), and mappings and
+ * grants are not kept apart by scope there, so the name could be given another one's group or right.
+ */
+const scopesOf = (e: AuditEntryView, bare: boolean): Html => {
+  if (e.hasHidden) return html`a scope`;
+  const of = (type: "scope" | "version"): { names: string[]; unnamed: number } => {
+    const scopes = new Map(e.refs.flatMap((r) => (r.type === type ? [[r.scope.id as string, r.scope.name] as const] : r.type === "other" && r.refType === type ? [[type === "scope" ? r.id : "", null] as const] : [])));
+    const names = [...scopes.values()].flatMap((n) => (n ? [n] : []));
+    return { names, unnamed: scopes.size - names.length };
+  };
+  const own = of("scope");
+  const { names, unnamed } = own.names.length + own.unnamed > 0 ? own : of("version");
+  return listOf("scope", names, [], unnamed, bare);
 };
-const scopeOf = (e: AuditEntryView): Html => {
-  const name = scopeNameOf(e);
-  return name === null ? html`a scope` : named(name);
-};
-/** "the scope Sales", or "a scope" when the entry names none, never "the scope a scope" (Ivy). */
-const theScope = (e: AuditEntryView): Html => {
-  const name = scopeNameOf(e);
-  return name === null ? html`a scope` : html`the scope ${named(name)}`;
-};
+/** "Sales", "the scopes Sales and Workshop", or "a scope" when the action names none. */
+const scopeOf = (e: AuditEntryView): Html => scopesOf(e, true);
+/** "the scope Sales", or "a scope" when the action names none, never "the scope a scope" (Ivy). */
+const theScope = (e: AuditEntryView): Html => scopesOf(e, false);
 /** The host of a metadata document client's address, or nothing for any other client ID. */
 const hostOf = (address: string): string | null => {
   try {
@@ -94,7 +118,9 @@ const isAgentAction = (a: AuditEntryView["actions"][number]): boolean => a.actio
 const clientIdLine = (e: AuditEntryView): Html => {
   if (!e.actions.some(isAgentAction)) return html``;
   const r = refsOf(e, "agent")[0];
-  return r && r.type === "agent" && hostOf(r.address) !== null ? html`<p class="client-id">${AUDIT.clientIdLead} ${named(r.address)}</p>` : html``;
+  const host = r && r.type === "agent" ? hostOf(r.address) : null;
+  // The host stands on its own before the URL in this place too (REQ-PRIN-013 item 5), as on the agent page.
+  return r && r.type === "agent" && host !== null ? html`<p class="client-id">${AUDIT.clientIdLead} ${named(host)} (${named(r.address)})</p>` : html``;
 };
 /** The name the agent of an entry chose for itself, in the labelled block, once per entry, or nothing. */
 const chosenName = (e: AuditEntryView): Html => {
@@ -112,9 +138,11 @@ const plainActions = (v: string): string => {
   const list = v.split("+").map((x) => names[x] ?? x);
   return list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : (list[0] ?? "");
 };
-/** People named on an entry, each in an element of its own, joined as the sentence had them. */
+/** People named on an entry, in alphabetical order, each in an element of its own. An account name holds no space (REQ-PRIN-027), so ", " parts them. */
 const peopleOf = (e: AuditEntryView): Html => {
-  const people = refsOf(e, "person", "member").flatMap((r) => (r.type === "person" ? [personName(r.account)] : []));
+  const accounts = refsOf(e, "person", "member").flatMap((r) => (r.type === "person" ? [r.account] : []));
+  const sortKey = (a: AccountRef): string => (a.unreadable ? a.handle : a.name);
+  const people = accounts.sort((a, b) => Number(a.unreadable ?? false) - Number(b.unreadable ?? false) || byName(sortKey(a), sortKey(b))).map(personName);
   return people.length === 0 ? html`people` : html`${people.map((p, i) => html`${i > 0 ? ", " : ""}${p}`)}`;
 };
 
@@ -122,7 +150,9 @@ const peopleOf = (e: AuditEntryView): Html => {
 const selfOf = (e: AuditEntryView, a: AuditEntryView["actions"][number], text: string): string => (!e.hasHidden && attr(a, "self") === "true" ? `, ${text}` : "");
 
 /** The sentence of one action, without its actor. A note-level entry that hides anything names no scope, no count and no status (REQ-AUD-051 item 3). */
-export function whatOf(e: AuditEntryView, a: AuditEntryView["actions"][number]): Html {
+export function whatOf(entry: AuditEntryView, a: AuditEntryView["actions"][number]): Html {
+  // Only the references of this action's own records: another action of the entry can name other groups and scopes.
+  const e: AuditEntryView = { ...entry, refs: a.refs };
   const objects = e.hasHidden ? html`${AUDIT.hidden}` : html`a version in ${scopeOf(e)}`;
   switch (a.action) {
     case "account.create":

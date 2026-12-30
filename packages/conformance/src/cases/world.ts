@@ -65,7 +65,8 @@ export class World {
     let c = this.clients.get(agent);
     if (!c) {
       const h = this.harness();
-      const path = `/agents/${agent}`;
+      // A path that holds no part of any name a case reads (TC-AUTH-016 section 1, "Parts of a chosen name"): not the agent's name.
+      const path = `/fx/${{ claude: "a1", newbie: "a2", chatgpt: "a3", loopy: "a4" }[agent]}`;
       const clientId = h.serverUrl(path);
       // A2 (REQ-PRIN-012) needs every redirect on the document's own host, so the redirect is on the harness host too. loopy is the fixture's A3 entry
       // (registration cimd-loopback): its only redirect is loopback, which the harness reads from the Location header without following it.

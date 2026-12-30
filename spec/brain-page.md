@@ -117,12 +117,13 @@ Informative: the button need not name the target, because asking publishes nothi
 
 **REQ-BRAIN-030.** While a proposal waits, and after it comes back:
 
-1. The page MAY say that the proposal waits for the people who approve for a scope S only when all of these hold: the writer is a member of S now; S is not compatible with the target, and is the recorded scope of a member of the version's effective source set or a listed scope that is not set aside (REQ-SEC-084); and the declassification for S is still open. A scope reached only by the removed-source walk (REQ-SEC-059) MUST NOT be named.
+1. The page MAY say that the proposal waits for the people who approve for a scope S only when all of these hold: the writer is a member of S now; S is not compatible with the target; S is the recorded scope of a member of the version's effective source set that has another kind than `request` (REQ-SEC-070 item 5), or S is a listed scope that is not set aside (REQ-SEC-084) and no member of that set has the kind `request`; and the declassification for S is still open. A scope reached only by the removed-source walk (REQ-SEC-059), or only through a declassification request the writer opened, MUST NOT be named.
 2. In every other case, including while the proposal waits at its target, the page MUST show one and the same text, which names no scope but the target.
 3. After every return to `private` that the writer did not ask for (T4, whatever its trigger, and the return of `REQ-CRYPT-062` item 3), the page MUST show one and the same text: that the version came back, on which date, and that it is not shared.
 4. The page MUST NOT name the person who decides or decided, say that a scope has nobody who can approve, say that a source was removed, give a cause for a return, or say that another scope the writer may not see must agree.
-5. Apart from the text of items 1 to 3, the page MAY say what follows from the agent the version was written through, for example that nobody can approve while that agent is blocked (REQ-SEC-030). That text MUST depend on the agent alone.
+5. Apart from the text of items 1 to 3 and the line of item 7, the page MAY say what follows from the agent the version was written through, for example that nobody can approve while that agent is blocked (REQ-SEC-030). That text MUST depend on the agent alone.
 6. No tool result carries any text or field of this requirement.
+7. Under the text of item 1 or 2, the page MUST show one fixed line for every `pending` version: that a version written after the writer opened someone else's request may have to wait until that request is decided or taken back. The line MUST be the same whether or not it applies to the version shown, and MUST NOT name a version, person, scope or time. The page MUST NOT say or show in another way whether it applies.
 
 To show item 3 the server keeps, as item metadata, the time the version last came back; it MUST clear it when the version is proposed again and MUST NOT keep a cause with it.
 
@@ -214,6 +215,7 @@ Texts for `REQ-BRAIN-030`:
 | Item 1, only titles in Sales were listed | "Waiting for someone who approves for Sales. You wrote this note after you saw titles of notes in Sales, or of your own notes that draw on Sales. After that, it goes to the people who approve for Company." |
 | Item 2 | "Waiting for approval." |
 | Item 3 | "Returned to you on 30 December. Not shared." |
+| Item 7, under every text of items 1 and 2 | "If you opened someone else's request before you wrote this note, your note may have to wait until that request is decided or taken back." |
 
 ## Error cases
 
@@ -236,7 +238,7 @@ Texts for `REQ-BRAIN-030`:
 - **Titles bind lightly, opened notes fully.** A recorded title can make a later note wait and does nothing else, so browsing never hides a note later (REQ-SEC-084). Only the scope of a listed title is kept with a note, never which title, so no lasting record of the titles a person saw arises. An agent in the browser that copies titles into a wider scope still meets the source's steward (AB75).
 - **Browsing that was not meant.** Without `REQ-BRAIN-009` any web page could open a list in a member's browser and bind their next notes to it (AB76). A browser that sends no `Sec-Fetch-Site` cannot open a list at all; that fails closed. A link opened from a mail program can look like a typed address (`none`) and does open the list.
 - **Consent.** A forged, replayed or changed ask form changes nothing (`REQ-BRAIN-020`, AB77). Asking gives the target's stewards the text, which the page says before the click.
-- **What waiting reveals.** Naming a scope only when the writer is a member and read from it reveals nothing new (AB78). Known limits: a writer who last saw "waiting for Sales" can guess where a return came from, and tool results show a `reject` event only for a target steward's rejection (OI-43).
+- **What waiting reveals.** Naming a scope only when the writer is a member and read from it reveals nothing new (AB78). A note can also wait because its writer opened a colleague's request. Said only where it applies, that would tell the writer how the request stands, so one fixed line says it under every waiting note (`REQ-BRAIN-030` item 7). Known limits: a writer who last saw "waiting for Sales" can guess where a return came from, and tool results show a `reject` event only for a target steward's rejection (OI-43).
 - **Links between notes.** A link shows no fact that the page of the other note would not show the same person (`REQ-BRAIN-014`, AB83). The server cannot check that a named source was really used, so links carry no weight and the page says so (R24). Someone who opens a page twice can see that a link is gone; they could open that note before, so they learn only that it is no longer open to them.
 - For review by the security model owner: every requirement of this file. For review by the crypto architect: `REQ-BRAIN-006`, `REQ-BRAIN-010`, `REQ-BRAIN-013` and `REQ-BRAIN-030`.
 
@@ -251,5 +253,5 @@ Texts for `REQ-BRAIN-030`:
 | REQ-BRAIN-012 | REQ-SEC-070 item 6, 084 | TC-LEAK-092, 093, 095, 099 |
 | REQ-BRAIN-013 | REQ-CRYPT-073, 074, 131 | TC-CRYPT-023 (a) and (b) |
 | REQ-BRAIN-020 to 022, 024 | REQ-SEC-024, 028, 048 | TC-POIS-053 to 055 |
-| REQ-BRAIN-023 | REQ-SEC-085 | TC-LEAK-094, TC-POIS-062 |
-| REQ-BRAIN-030 | REQ-SEC-037, REQ-AUTHZ-033 | TC-LEAK-098 |
+| REQ-BRAIN-023 | REQ-SEC-085 | TC-LEAK-094, 110, TC-POIS-062 |
+| REQ-BRAIN-030 | REQ-SEC-037, 052, 070 item 5, REQ-AUTHZ-033 | TC-LEAK-098, 110, 111 |

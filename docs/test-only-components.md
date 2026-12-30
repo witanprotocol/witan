@@ -108,6 +108,7 @@ Slice 3 adds the admin page and the setup page (plan Task 23). Each component fo
     A version's status and scope combination (#154) needs no new store: `{"store": "item", "set": {"status", "scopeId"}}` already sets both with the cross-column checks lifted (item 17's rules).
 29. **Seeding groups and scopes** (`src/test-seam/index.ts`, `src/test-seam/seed.ts`): `POST /__test/seed-directory` creates each group with `createGroupRow`, and `POST /__test/scopes` creates each group scope with `createGroupScope` (`src/items/store.ts`): the same functions the admin page's group and scope creation use, never rows of the seam's own.
 30. **Declared limits** (`GET /__test/limits`): adds `setupVoidFailures`, the failed setup attempts after which a setup code is voided (REQ-PRIN-029 item 4.3; 10), handed in by the test entry point so that `limits.ts` imports no account code.
+31. **Declared agent texts** (`GET /__test/agent-texts`, `src/test-seam/agent-texts.ts`): the text each kind of page (consent, approval, admin) shows for the warning of an A3 and of an A4 client, each level, each registry status, the mark of a chosen name and the registration note, as `spec/security/conformance-cases.md` section 1 requires (TC-AUTH-016, TC-AUTH-059). Content-free: the server's own copy, read from the constants the pages use, with no client value and no state. `test/test-seam-agent-texts.test.ts` checks that no text of a kind of page is part of another.
 
 ### What no seam route does (Kai M5, decision #289)
 

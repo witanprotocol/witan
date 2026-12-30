@@ -90,8 +90,10 @@ describe("overview", () => {
       { kind: "password_disabled", account: ref(H.erin, "erin") },
       { kind: "failures", account: ref(H.carol, "carol"), count: 12 },
       { kind: "setup_code_ended", account: ref(H.erin, "erin") },
+      { kind: "no_factor", account: ref(H.erin, "erin"), role: "admin" },
     ] });
     expect(text).toContain("carol is a steward but has no working second factor, so cannot approve.");
+    expect(text).toContain("erin is an administrator but has no working second factor, so cannot make most changes.");
     expect(text).toContain("Password sign-in is turned off for erin, after too many wrong passwords.");
     expect(text).toContain("carol has had 12 wrong passwords in a row since the last successful sign-in.");
     expect(text).toContain("erin has not set up the account, and the setup code has ended.");
@@ -109,6 +111,7 @@ describe("overview", () => {
     const { body, text } = await overview({ entries: [] });
     expect(body).toContain('id="why-changes"');
     expect(text).toContain("Why can I not make changes sometimes?");
+    expect(text).toContain("For 24 hours after a recovery or a reset, a new second factor cannot make those changes, so that a stolen recovery code cannot be used at once.");
     expect(text).toContain("so that a stolen session cannot lock the other administrators out.");
   });
 

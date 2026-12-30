@@ -13,6 +13,7 @@ import { ensureUserId, registrationOptions, relyingParty, sweepChallenges, verif
 import { SESSION_COOKIE, SESSION_LIFETIME_MS } from "../../src/auth/sessions.js";
 import { SoftAuthenticator } from "../helpers/authenticator.js";
 import { BASE_THROTTLE, NO_WAIT, PASSWORD, startFactorWorld, type Browser, type FactorWorld } from "../helpers/factors.js";
+import { assetUrl } from "../../src/web/assets.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 type Opts = { challenge: string; allowCredentials?: { id: string }[]; userVerification: string; rpId: string };
@@ -91,19 +92,19 @@ describe("passkeys", () => {
     const code = await b.signin(uniq("x"), "y").catch(() => null);
     void code;
     const page = await w.browser().signin((await atCodePage("script2")).name, PASSWORD);
-    expect(page.body).toContain('<script src="/assets/webauthn.js" defer></script>');
+    expect(page.body).toContain(`<script src="${assetUrl("webauthn.js")}" defer></script>`);
     expect(page.body).toContain('data-passkey="signin"');
     expect((page.body.match(/<script/g) ?? []).length).toBe(1);
     expect(page.headers["content-security-policy"]).toContain("script-src 'self'");
     const { b: s } = await signedIn("script3");
     const step = await s.req("GET", "/stepup");
-    expect(step.body).toContain('<script src="/assets/webauthn.js" defer></script>');
+    expect(step.body).toContain(`<script src="${assetUrl("webauthn.js")}" defer></script>`);
     // Final review U1: a script in <head> runs before the body exists and finds no button. Every script tag of every page is deferred.
     for (const res of [page, step]) for (const tag of res.body.match(/<script[^>]*>/g) ?? []) expect(tag).toMatch(/\sdefer[\s>]/);
     for (const path of ["/", "/notices"]) expect((await s.req("GET", path)).body, path).not.toContain("<script");
     // Slice 2d: the sign-in form offers passkey sign-in, so it loads the same one script.
     const form = await w.browser().req("GET", "/signin");
-    expect((form.body.match(/<script[^>]*>/g) ?? [])).toEqual(['<script src="/assets/webauthn.js" defer>']);
+    expect((form.body.match(/<script[^>]*>/g) ?? [])).toEqual([`<script src="${assetUrl("webauthn.js")}" defer>`]);
     const js = await w.browser().req("GET", "/assets/webauthn.js");
     expect(js.statusCode).toBe(200);
     expect(js.headers["content-type"]).toBe("text/javascript; charset=utf-8");

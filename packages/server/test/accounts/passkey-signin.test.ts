@@ -24,6 +24,7 @@ import { registerClient } from "../../src/oauth/clients.js";
 import { uncheckedEntryRecords } from "../../src/test-seam/entry-unchecked.js";
 import { NO_WAIT, PASSWORD, startFactorWorld, type Browser, type FactorWorld } from "../helpers/factors.js";
 import { CLIENT_ID, REDIRECT_URI, authorizeUrl, pkce } from "../helpers/oauth.js";
+import { assetUrl } from "../../src/web/assets.js";
 
 const uniq = (p: string): string => `${p}-${randomUUID().slice(0, 8)}`;
 const sha256 = (t: string): string => createHash("sha256").update(t).digest("hex");
@@ -622,7 +623,7 @@ describe("passkey sign-in through the routes and the sign-in page (slice 2d Task
     const inForm = res.body.slice(res.body.indexOf("<form"), res.body.indexOf("</form>"));
     expect(inForm).not.toContain("data-passkey");
     expect(res.body.match(/<button type="submit">Sign in<\/button>/g)).toHaveLength(1);
-    expect(res.body.match(/<script[^>]*>/g)).toEqual(['<script src="/assets/webauthn.js" defer>']);
+    expect(res.body.match(/<script[^>]*>/g)).toEqual([`<script src="${assetUrl("webauthn.js")}" defer>`]);
     expect(res.headers["content-security-policy"]).toMatch(/^default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'/);
   });
 
