@@ -2,7 +2,7 @@
 
 Requirement prefix: `REQ-BRAIN-`. Test cases: `TC-LEAK-` and `TC-POIS-` in `spec/security/conformance-cases.md`. Schemas: `schemas/provenance.schema.json` (the events the page records), `schemas/audit-log.schema.json` (the record of setting titles aside).
 
-Status: draft, 2026-12-30 (decisions #356, #357, #359, #360, #361 and #365 to #368), step 1: seeing what is in the brain, asking to share one's own private note, and taking the request back. The design is approved (decision #366). Moving a note that is already shared (step 2) is not specified here. Reviewed by the security model owner and the crypto architect the same day; their changes are in. The links on a note page (`REQ-BRAIN-014` to `REQ-BRAIN-017`, decisions #367 and #368) came after that review; the security model owner set their rules and reviewed them the same day.
+Status: draft, 2026-12-30 (decisions #356, #357, #359, #360, #361 and #365 to #368), step 1: seeing what is in the brain, asking to share one's own private note, and taking the request back. The design is approved (decision #366). Moving a note that is already shared (step 2) is not specified here. Reviewed by the security model owner and the crypto architect the same day; their changes are in. 2026-12-31 (decisions #378 and #379): the fixed line, names of people and of a place one has left, and a server that leaves out some state changes. The links on a note page (`REQ-BRAIN-014` to `REQ-BRAIN-017`, decisions #367 and #368) came after that review; the security model owner set their rules and reviewed them the same day.
 
 ## Purpose
 
@@ -39,7 +39,7 @@ A request opened from Waiting for you is a page of the approval page (`spec/writ
 
 ### Access and responses
 
-**REQ-BRAIN-001.** Offer. A server MAY leave out the Brain pages in version 0.1 (`spec/open-issues.md` OI-47). A server that offers them MUST meet every requirement of this file, for every enabled account of the org and in every directory mode (`REQ-CORE-004`). An admin sees there exactly what the same person would see without the admin role, apart from the requests the role lets them review (REQ-PRIN-018).
+**REQ-BRAIN-001.** Offer. A server MAY leave out the Brain pages in version 0.1 (`spec/open-issues.md` OI-47). A server that offers them MUST meet every requirement of this file, apart from the state changes `REQ-BRAIN-020` lets it leave out, for every enabled account of the org and in every directory mode (`REQ-CORE-004`). An admin sees there exactly what the same person would see without the admin role, apart from the requests the role lets them review (REQ-PRIN-018).
 
 **REQ-BRAIN-002.** Session and responses. The Brain pages MUST accept only the browser session of REQ-SEC-026. They MUST refuse a bearer token, a binding session (REQ-SEC-063) and a recovery session (REQ-SEC-077 item 4). Every response MUST meet REQ-SEC-028 items 1 to 3 and 5 and REQ-SEC-078, and MUST carry `Cache-Control: private, no-store` (REQ-AUTHZ-039). Writing a read log entry is not a state change in the sense of REQ-SEC-028 item 1. The server MUST NOT require the freshness window of REQ-SEC-027 to read.
 
@@ -51,7 +51,7 @@ A request opened from Waiting for you is a page of the approval page (`spec/writ
 
 **REQ-BRAIN-006.** Paging. The server MUST apply the access decision before the page limit and MUST fill a page as `REQ-WRT-029` items 1 and 2 state. A cursor MUST be AEAD-sealed (REQ-CRYPT-025), bound to the page session, the list and, for search, the query, MUST stop working at most 15 minutes after it was issued, and MUST carry no permission. An expired, altered or foreign cursor, or one used with another list or query, MUST get one and the same answer. Waiting for you follows `REQ-WRT-029`.
 
-**REQ-BRAIN-007.** Search. Search covers what `REQ-RET-003` allows. The server MUST accept the search text only in the body of a POST with an anti-CSRF token, and MUST NOT put it in an address, a log, a trace or an audit record (REQ-CRYPT-070). Results MUST show titles and no extract, and no total (`REQ-RET-009`). The server SHOULD let the person limit a search to one scope they are a member of, because a search over everything can make later notes wait for the stewards of several scopes.
+**REQ-BRAIN-007.** Search. Search covers what `REQ-RET-003` allows. The server MUST accept the search text only in the body of a POST with an anti-CSRF token, and MUST NOT put it in an address, a log, a trace or an audit record (REQ-CRYPT-070). Results MUST show titles and no extract, and no total (`REQ-RET-009`). The server SHOULD let the person limit a search to one scope they are a member of, because a search over everything can make later notes wait for the stewards of several scopes. The server MAY leave out versions that hold no word of the search.
 
 **REQ-BRAIN-008.** Rate limit. The server MUST limit the rate of searches and of lists and notes opened, per person. A note page counts as one note opened, however many links it shows; a further page of links counts as a list opened. Whether a request is limited MUST NOT depend on what it names or finds, as `REQ-TOOL-014` items 1 and 3 state for tool calls.
 
@@ -64,6 +64,8 @@ A request opened from Waiting for you is a page of the approval page (`spec/writ
 **REQ-BRAIN-010.** Addresses. The address of a note page MUST carry no value about the version other than its ID, and the address of a scope list none about the scope other than its ID; the server shows either only to a person who may read the version or is a member of the scope (REQ-CRYPT-025). An address MUST NOT carry a title, a name or search text, and the page's `<title>`, which browsers keep in their history, MUST NOT hold a version's title, a scope name or search text. The answer for a version or scope the person may not or may no longer read MUST be exactly the answer for a random ID (REQ-AUTHZ-032).
 
 **REQ-BRAIN-011.** Note page. It MUST show the version's title and content in full, its status, its scope by name, its target scope while `pending`, its label when set, its trust level, its writer (REQ-PRIN-026), its agent as `REQ-WRT-021` shows it (origin, level when written and now where they differ, warning, registry status, chosen name last, REQ-PRIN-013), its approver and approval date when present, that no second person reviewed it when `REQ-WRT-014` item 3 says so, and those declared sources and version links the person may read (`REQ-RET-007`; `REQ-BRAIN-014` for how sources are shown as links). Its history MUST show only events that `REQ-PROV-010` allows in tool results, and MUST NOT show a `reject` event to anyone (`REQ-BRAIN-030`; what tool results show is OI-43). A withheld version is never shown here (REQ-SEC-039).
+
+The page MUST show a target scope by name only while the person is a member of it; otherwise it MUST say, without a name, that they are no longer in it. The page MUST NOT show an account name (REQ-PRIN-026), except that it MAY show the signed-in person their own as a sign of who is signed in. For a writer or approver without a display name it MUST say that a colleague wrote or approved it, or, where that is the signed-in person, that they did. This paragraph applies to every Brain page, lists and search results included.
 
 **REQ-BRAIN-012.** Recording reads. The Brain pages MUST record what they show as REQ-SEC-070 item 6 states: `read` for a version whose content or an extract of it is shown, `listed` for one of which only the title is shown, also where a note page names a source or another version by its title.
 
@@ -92,7 +94,7 @@ For any other linked version the page MUST show the name of its scope or, for on
 
 ### Asking and taking back
 
-**REQ-BRAIN-020.** State changes. The Brain pages offer exactly three state changes in this version: asking to share (T14), taking back (T15) and setting listed titles aside (REQ-SEC-085). Each MUST be a POST with an anti-CSRF token, for one version. The form MUST work once and MUST be bound to the version in the state shown and, while it is `pending`, to the proposal shown. When that state or proposal has changed, the server MUST change nothing and show the current state. A form that names a version the person may not act on MUST get the answer for a random reference, and MUST change nothing (REQ-SEC-028 item 5).
+**REQ-BRAIN-020.** State changes. The Brain pages offer exactly three state changes in this version: asking to share (T14), taking back (T15) and setting listed titles aside (REQ-SEC-085). A server MAY offer the pages without some or all of these state changes; it then reports their cases as not applicable. Each MUST be a POST with an anti-CSRF token, for one version. The form MUST work once and MUST be bound to the version in the state shown and, while it is `pending`, to the proposal shown. When that state or proposal has changed, the server MUST change nothing and show the current state. A form that names a version the person may not act on MUST get the answer for a random reference, and MUST change nothing (REQ-SEC-028 item 5).
 
 **REQ-BRAIN-021.** Asking to share. Only the writer of a `private` version may ask.
 
@@ -118,12 +120,12 @@ Informative: the button need not name the target, because asking publishes nothi
 **REQ-BRAIN-030.** While a proposal waits, and after it comes back:
 
 1. The page MAY say that the proposal waits for the people who approve for a scope S only when all of these hold: the writer is a member of S now; S is not compatible with the target; S is the recorded scope of a member of the version's effective source set that has another kind than `request` (REQ-SEC-070 item 5), or S is a listed scope that is not set aside (REQ-SEC-084) and no member of that set has the kind `request`; and the declassification for S is still open. A scope reached only by the removed-source walk (REQ-SEC-059), or that the version's effective source set holds only with the kind `request`, MUST NOT be named. The server decides this from the version's own snapshot alone: a listed scope taken over from one of the writer's own private versions (REQ-SEC-084 item 3 (b)) MAY be named under the conditions above, also when that private version got it through a request.
-2. In every other case, including while the proposal waits at its target, the page MUST show one and the same text, which names no scope but the target.
+2. In every other case, including while the proposal waits at its target, the page MUST show one and the same text, which names no scope but the target, and the target only while the writer is a member of it (`REQ-BRAIN-011`).
 3. After every return to `private` that the writer did not ask for (T4, whatever its trigger, and the return of `REQ-CRYPT-062` item 3), the page MUST show one and the same text: that the version came back, on which date, and that it is not shared.
 4. The page MUST NOT name the person who decides or decided, say that a scope has nobody who can approve, say that a source was removed, give a cause for a return, or say that another scope the writer may not see must agree.
 5. Apart from the text of items 1 to 3 and the line of item 7, the page MAY say what follows from the agent the version was written through, for example that nobody can approve while that agent is blocked (REQ-SEC-030). That text MUST depend on the agent alone.
 6. No tool result carries any text or field of this requirement.
-7. Under the text of item 1 or 2, the page MUST show one fixed line for every `pending` version: that a version written after the writer opened someone else's request may have to wait until that request is decided or taken back, and that more people may then have to agree. The line MUST be the same whether or not it applies to the version shown, and MUST NOT name a version, person, scope or time. The page MUST NOT say whether it applies, and while the version stays `pending`, nothing on the page may change because such a request was decided or taken back.
+7. Under the text of item 1 or 2, the page MUST show one fixed line for every `pending` version: that a version written after the writer opened someone else's request may have to wait until that request is decided or taken back, and that more people may then have to agree. The line MUST be the same whether or not it applies to the version shown, and MUST NOT name a version, person, scope or time. The page MUST NOT say whether it applies, and while the version stays `pending`, nothing on the page may change because such a request was decided or taken back. A list MAY show the line once for all waiting versions on the page; search results need not show it.
 
 To show item 3 the server keeps, as item metadata, the time the version last came back; it MUST clear it when the version is proposed again and MUST NOT keep a cause with it.
 
@@ -247,11 +249,11 @@ Texts for `REQ-BRAIN-030`:
 | Requirement | Security rule it relies on | Cases |
 |---|---|---|
 | REQ-BRAIN-001 to 003 | REQ-SEC-013, 026, 028, 078, REQ-AUTHZ-002, 015, 021, 043, REQ-PRIN-018 | TC-LEAK-088 to 091, 095, TC-POIS-056 |
-| REQ-BRAIN-004 to 008 | REQ-AUTHZ-030, 031, 038, REQ-RET-001 to 005, 009 | TC-LEAK-088, 089, 090, 097, 101 |
+| REQ-BRAIN-004 to 008 | REQ-AUTHZ-030, 031, 038, REQ-RET-001 to 005, 009 | TC-LEAK-088, 089, 090, 097, 101, 113 |
 | REQ-BRAIN-009, 010 | REQ-AUTHZ-032, 036, REQ-CRYPT-025 | TC-LEAK-089, 091, 096 |
-| REQ-BRAIN-011 | REQ-PRIN-013, 026, REQ-PROV-010 | TC-LEAK-098, TC-POIS-054, 056 |
+| REQ-BRAIN-011 | REQ-PRIN-013, 026, REQ-AUTHZ-035, REQ-SEC-078, REQ-PROV-010 | TC-LEAK-098, 113, 114, TC-POIS-054, 056, 066 |
 | REQ-BRAIN-012 | REQ-SEC-070 item 6, 084 | TC-LEAK-092, 093, 095, 099 |
 | REQ-BRAIN-013 | REQ-CRYPT-073, 074, 131 | TC-CRYPT-023 (a), (b) and (d) |
 | REQ-BRAIN-020 to 022, 024 | REQ-SEC-024, 028, 048 | TC-POIS-053 to 055 |
 | REQ-BRAIN-023 | REQ-SEC-085 | TC-LEAK-094, 110, TC-POIS-062 |
-| REQ-BRAIN-030 | REQ-SEC-037, 052, 070 item 5, REQ-AUTHZ-033 | TC-LEAK-098, 110, 111 |
+| REQ-BRAIN-030 | REQ-SEC-037, 052, 070 item 5, REQ-AUTHZ-033 | TC-LEAK-098, 110, 111, 114 |
