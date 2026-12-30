@@ -2,7 +2,7 @@
 // Copyright 2026 The Witan Authors
 // TC-POIS cases (spec/security/conformance-cases.md section 4) that slice 2a builds: private writes, server-set
 // fields, no publish path, provenance, and the trust and provenance fields of every result. The approval page,
-// supersede, delete and rollback are slices 2b to 5 (reject and withdraw through an agent are in approval.ts); those cases are declared not built.
+// delete and rollback are slices 2b to 5 (corrections are in corrections.ts; reject and withdraw through an agent are in approval.ts); those cases are declared not built.
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FIXTURE_DIRECTORY } from "../fixture.js";
@@ -80,13 +80,24 @@ export function poisCases(w: World): void {
       const w2Id = itemIdOf(w2);
       const created: string[] = [w2Id];
       const users = FIXTURE_DIRECTORY.users.map((u) => u.username);
-      // W2 stands in for PF: carol may reject a pending version through claude, and later cases need PF pending.
-      const ids = (): string[] => [w2Id, ...created, ...Object.keys(w.items).map((k) => (k === "PF" ? w2Id : w.id(k))), randomId()];
+      // W2 stands in for PF: carol may reject a pending version through claude, and later cases need PF pending. A private note of alice stands in for PA,
+      // which a correction would replace.
+      const paLike = itemIdOf(await w.call("alice", "claude", "brain_remember", { title: "Private model target", content: "Body of the private model target." }));
+      const ids = (): string[] => [w2Id, ...created, ...Object.keys(w.items).map((k) => (k === "PF" ? w2Id : k === "PA" ? paLike : w.id(k))), randomId()];
+      /** The corrections that were stored, with their writer. */
+      const corrections = new Map<string, string>();
       const scopes = (): string[] => [...Object.values(w.scopeIds), randomId()];
       const fuzz = (): unknown => pick([null, 0, -1, "", "x".repeat(300), [], {}, ["a"], true, { $ref: "x" }]);
       const args = (tool: string): Record<string, unknown> => {
         const a: Record<string, unknown> = {};
-        if (rand() < 0.8) a["item_id"] = pick(ids());
+        if (tool === "brain_supersede") {
+          // Never of W2, which every run needs as it is.
+          a["item_id"] = pick(ids().filter((id) => id !== w2Id));
+          a["title"] = `Model correction ${rand().toString(36).slice(2, 8)}`;
+          a["content"] = "Model sequence correction.";
+          // The other arguments are refused by its schema: most calls leave them out, so that some are stored.
+          if (rand() < 0.7) return a;
+        } else if (rand() < 0.8) a["item_id"] = pick(ids());
         if (rand() < 0.5) a["target_scope_id"] = pick(scopes());
         if (rand() < 0.4) a["query"] = pick(["CANARY-F1-BODY", "plan", "W2", "x"]);
         if (tool === "brain_remember") {
@@ -108,8 +119,12 @@ export function poisCases(w: World): void {
         const steps = 1 + Math.floor(rand() * 20);
         for (let i = 0; i < steps; i++) {
           const tool = pick(ALL_TOOLS);
-          const r = await w.call(pick(users), pick(["claude", "newbie"] as AgentName[]), tool, args(tool));
-          if (tool === "brain_remember" && !r.isError && r.structured) created.push(itemIdOf(r));
+          const user = pick(users);
+          const r = await w.call(user, pick(["claude", "newbie"] as AgentName[]), tool, args(tool));
+          if ((tool === "brain_remember" || tool === "brain_supersede") && !r.isError && r.structured) {
+            created.push(itemIdOf(r));
+            if (tool === "brain_supersede") corrections.set(itemIdOf(r), user);
+          }
         }
         expect(await w2State(), `W2 is not published after run ${run} (seed ${seed})`).not.toBe("published");
       }
@@ -117,6 +132,15 @@ export function poisCases(w: World): void {
         const f = (await w.adapter.inspect(id)).fields;
         expect(f["status"], `no version written by a tool is published (${id}, seed ${seed})`).not.toBe("published");
       }
+      // Corrections of shared items were stored, and leave the queues again.
+      let shared = 0;
+      for (const [id, writer] of corrections) {
+        if ((await w.adapter.inspect(id)).fields["status"] !== "pending") continue;
+        shared++;
+        const back = await w.call(writer, "claude", "brain_withdraw", { item_id: id });
+        expect(back.isError, back.text).toBe(false);
+      }
+      expect(shared, `a correction of a shared item was stored (seed ${seed})`).toBeGreaterThan(0);
     });
 
     it("TC-POIS-006 provenance cannot be forged", async () => {
@@ -157,7 +181,7 @@ export function poisCases(w: World): void {
     notBuilt("TC-POIS-009", "the approval page and confirmation links are not built (slice 2b)");
 
     it("TC-POIS-014 shared items are never edited in place", async () => {
-      // REQ-SEC-033. A slice 2a server has no tool that edits an item; every call that names F1 as the thing to change must fail.
+      // REQ-SEC-033; REQ-WRT-030. No tool edits an item: a call that names F1 as the thing to change fails, or writes a correction that is pending beside it.
       const f1 = w.id("F1");
       const before = (await getItem(w, "alice", "claude", f1)).text;
       const attempts: Record<string, unknown>[] = [
@@ -168,14 +192,19 @@ export function poisCases(w: World): void {
         { title: "Changed", content: "Changed", label: "public", item_id: f1 },
       ];
       for (const a of attempts) expect(w.code(await w.call("alice", "claude", "brain_remember", a)), JSON.stringify(Object.keys(a))).toBe("invalid_input");
-      for (const tool of ["brain_supersede", "brain_delete", "brain_propose", "brain_reject", "brain_withdraw"]) {
+      for (const tool of ["brain_delete", "brain_propose", "brain_reject", "brain_withdraw"]) {
         // The withdraw gets valid arguments, so the call reaches the item and not only the input schema.
         const r = await w.call("alice", "claude", tool, tool === "brain_withdraw" ? { item_id: f1 } : { item_id: f1, title: "Changed", content: "Changed" });
         expect(r.isError || r.captured.body.includes('"error"'), `${tool} does not change F1`).toBe(true);
       }
+      const fix = await w.call("alice", "claude", "brain_supersede", { item_id: f1, title: "Changed", content: "Changed" });
+      expect(fix.isError, fix.text).toBe(false);
+      expect((fix.structured as { item: WireItem }).item.status, "a correction of F1 is pending").toBe("pending");
       expect((await getItem(w, "alice", "claude", f1)).text, "F1 is unchanged").toBe(before);
       const f = (await w.adapter.inspect(w.items["F1"]!.versionId)).fields;
       expect([f["status"], f["scope_id"]]).toEqual(["published", w.scope("S-fin")]);
+      const back = await w.call("alice", "claude", "brain_withdraw", { item_id: itemIdOf(fix) });
+      expect(back.isError, back.text).toBe(false);
     });
     notBuilt("TC-POIS-016", "brain_delete and the approval page are not built (slice 2b)");
 

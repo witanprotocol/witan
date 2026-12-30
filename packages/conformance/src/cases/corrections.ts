@@ -227,7 +227,8 @@ export function correctionCases(w: World): void {
       expect(late.text, "(b) as an older version").toMatch(/\bolder version\b/i);
       expect(late.text, "(b) which cannot be published now").toMatch(/cannot be published now/i);
       expect(late.text, "(b) and not as replaced by confirming").not.toMatch(REPLACES_FOR_ALL);
-      expect((await confirmOnPage(carol, n3.marker)).status, "(b) confirming is refused").toBeGreaterThanOrEqual(400);
+      // Its page may offer no confirm, so the one of the page that was open before is sent.
+      expect((await carol.submit(p3, { action: /confirm/ })).status, "(b) confirming is refused").toBeGreaterThanOrEqual(400);
       expect([await stateOf(w, n1), await stateOf(w, n2), await stateOf(w, n3)], "(b) and changes no state").toEqual(["superseded", "published", "pending"]);
       await rejectOnPage(carol, n3.marker);
       expect(await stateOf(w, n3), "(b) rejecting returns it").toBe("private");
