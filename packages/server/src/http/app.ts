@@ -153,6 +153,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     // The admin input kept across a step-up goes with the page session that kept it (REQ-ADM-005, Kai M2).
     const drafts = new DraftStore(clock);
     sessions.addSessionRevoker((ids) => drafts.dropSessions(ids));
+    const stopPruning = drafts.startPruning();
+    app.addHook("onClose", async () => stopPruning());
     sessions.addRevoker(async (handle, db) => {
       // Outstanding authorization codes die with the sign-out (they are also bound to the page session).
       await db.query(
