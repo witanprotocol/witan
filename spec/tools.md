@@ -222,7 +222,7 @@ Proposes one of the caller's `private` versions to a group or org scope (T14). T
 
 Input: `item_id`, `target_scope_id` (both required). Output: `{ "item": WireItem }`, the version now `pending`.
 
-**REQ-TOOL-111.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`); `target_scope_id` MUST meet `REQ-TOOL-102` (else `not_found`); the version MUST be `private` (else `invalid_state`). For a version whose predecessor is in a group or org scope, `target_scope_id` MUST be that scope (`REQ-WRT-030`, else `invalid_input`, checked after step 2 of `REQ-TOOL-007`). The server MUST apply `REQ-WRT-035`.
+**REQ-TOOL-111.** The caller MUST be the writer of the version and the call MUST pass `REQ-TOOL-012` (else `not_found`); `target_scope_id` MUST meet `REQ-TOOL-102` (else `not_found`); the version MUST be `private` (else `invalid_state`). For a version whose predecessor is in a group or org scope, `target_scope_id` MUST be that scope (`REQ-WRT-030`, else `invalid_input`, checked after step 2 of `REQ-TOOL-007`). When that predecessor is `superseded` and the caller may read it, the call MUST fail with `invalid_state`, checked last, and the version stays `private`; the message SHOULD say that the item it corrects has been replaced since and that the newest version is the one to correct. When the caller may not read the predecessor, the server MUST NOT refuse for this reason and MUST NOT give a sign of it (REQ-AUTHZ-033). The server MUST apply `REQ-WRT-035`.
 
 **REQ-TOOL-112.** The returned item MUST have the same `id` as `item_id`, status `pending`, and a `target_scope`.
 
@@ -1077,7 +1077,7 @@ Errors: `invalid_input`, `not_found`, `invalid_state`, `unavailable`.
 
 ### brain_supersede
 
-Writes a corrected version of an existing one. A correction of a `published` version is `pending`, proposed to the predecessor's scope (T2), and the predecessor stays as it is until the correction is published. A correction of one of the caller's `private` versions is `private` (T1), and the private predecessor becomes `superseded` (T6). A correction that was rejected or withdrawn cannot be corrected itself: its writer proposes it again or supersedes the shared version anew. See `REQ-WRT-030` to `REQ-WRT-033`.
+Writes a corrected version of an existing one. A correction of a `published` version is `pending`, proposed to the predecessor's scope (T2), and the predecessor stays as it is until the correction is published. A correction of one of the caller's `private` versions is `private` (T1), and the private predecessor becomes `superseded` (T6). A correction that was rejected or withdrawn cannot be corrected itself: its writer proposes it again or, when the shared version has been replaced since, supersedes the newest version. See `REQ-WRT-030` to `REQ-WRT-033`.
 
 Input: `item_id`, `title`, `content` (required); `label`, `sources` (optional). There is no target scope argument (`REQ-WRT-030`). Output: `{ "item": WireItem, "predecessor_id" }`.
 
